@@ -532,3 +532,77 @@ async fn ghost_and_default_merge_share_one_authorized_binding_batch() {
         assert_eq!(reads, 4, "{queries:?}");
     }
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL 8; run by the backend Rust CI job"]
+async fn named_skills_decode_request_keys_with_column_collation() {
+    use brz_mysql::{MysqlResult, MysqlService};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
+        .expect("set the disposable MySQL address")
+        .parse()
+        .unwrap();
+    assert!(address.ip().is_loopback());
+    let url = |db: &str| format!("mysql://root@{address}/{db}?ssl-mode=disabled");
+    let admin = MysqlService::connect(&url("mysql")).await.unwrap();
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let database = format!("task_skills_{suffix}");
+    admin
+        .execute(format!("CREATE DATABASE {database}"), ())
+        .await
+        .unwrap();
+    let result: MysqlResult<_> = async {
+        let mysql = MysqlService::connect(&url(&database)).await?;
+        mysql.execute(
+            "CREATE TABLE kinds (id INT PRIMARY KEY, user_id INT, kind VARCHAR(50), \
+             name VARCHAR(100), namespace VARCHAR(100), json JSON, is_active BOOL, \
+             created_at DATETIME, updated_at DATETIME) CHARSET=utf8mb4 COLLATE utf8mb4_0900_ai_ci",
+            (),
+        ).await?;
+        mysql.execute(
+            "INSERT INTO kinds VALUES (1,17,'Skill','Café','default','{}',1,NOW(),NOW()), \
+             (2,17,'Skill','翻译','default','{}',1,NOW(),NOW())",
+            (),
+        ).await?;
+        let names = ["CAFE", "missing", "café", "翻译"].map(str::to_owned);
+        let modern_single = lookup_skill_keys(&mysql, &names[..1]).await?;
+        let modern_batch = lookup_skill_keys(&mysql, &names).await?;
+        mysql.execute(
+            "ALTER TABLE kinds MODIFY name VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+            (),
+        ).await?;
+        let unicode_single = lookup_skill_keys(&mysql, &names[..1]).await?;
+        let unicode_batch = lookup_skill_keys(&mysql, &names).await?;
+        Ok([(modern_single, modern_batch), (unicode_single, unicode_batch)])
+    }.await;
+    admin
+        .execute(format!("DROP DATABASE {database}"), ())
+        .await
+        .unwrap();
+    let expected = vec![
+        ("CAFE".to_owned(), 1),
+        ("café".to_owned(), 1),
+        ("翻译".to_owned(), 2),
+    ];
+    for (single, batch) in result.unwrap() {
+        assert_eq!(single, expected[..1]);
+        assert_eq!(batch, expected);
+    }
+}
+
+async fn lookup_skill_keys(
+    mysql: &impl Mysql,
+    names: &[String],
+) -> brz_mysql::MysqlResult<Vec<(String, i64)>> {
+    let rows = repo::named_skills(mysql, names, repo::SkillScope::Personal(17)).await?;
+    let mut keys: Vec<_> = rows
+        .into_iter()
+        .map(|(key, row)| (key, row.kinds_id))
+        .collect();
+    keys.sort_unstable();
+    Ok(keys)
+}
