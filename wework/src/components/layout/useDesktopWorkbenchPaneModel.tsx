@@ -15,6 +15,10 @@ const EMPTY_MODEL_OPTIONS: Record<string, string> = {}
 import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
+  isAntigravityModel,
+  isAntigravityProviderId,
+} from '@wegent/collaboration/controls/model-ui'
+import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
@@ -679,6 +683,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     if (activeHandoffDraft?.toolId === tool.id && !unavailableDraftTool) return
     const launcher = launcherForTool(tool)
     if (!paneContext.currentRuntimeTask) {
+      const toolSupportsGoal =
+        supportsRuntimeCapability(tool.runtime, 'supportsGoal') ||
+        (tool.runtime === 'acp' && isAntigravityProviderId(unqualifiedExecutionToolId(tool.id)))
+      if (!toolSupportsGoal && paneContext.paneSession.goalDraftActive) {
+        paneContext.paneSession.cancelGoalDraft()
+      }
       setNewChatLauncher(launcher)
       panelState.setCentralHarnessError(null)
       setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id, epochKey: '' })
@@ -856,6 +866,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   )
   const activeDeviceSupportsGoal = Boolean(activeDevice && isClaudeCodeDevice(activeDevice))
   const resolvedCurrentProvider = resolveRuntimeProvider(currentRuntime)
+  const currentRuntimeSupportsGoal =
+    resolvedCurrentProvider.capabilities.supportsGoal ||
+    (currentRuntime === 'acp' &&
+      isAntigravityProviderId(
+        paneContext.currentRuntimeTask?.runtimeHandle?.providerInstanceId ??
+          paneContext.runtimeTaskSummary?.runtimeHandle?.providerInstanceId
+      ))
   const messageEditPolicy = paneContext.currentRuntimeTask
     ? resolvedCurrentProvider.conversationPolicy.resolveMessageEditPolicy(
         paneContext.currentRuntimeTask,
@@ -886,11 +903,20 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const showToolRequiredModelOverride =
     requiresConversationToolSelection &&
     (hasPreferredConversationTool || nativeFallbackRuntimes.size > 0)
+  const activeNewChatSupportsGoal =
+    supportsRuntimeCapability(activeNewChatRuntime, 'supportsGoal') ||
+    (activeNewChatRuntime === 'acp' &&
+      (Boolean(
+        conversationTool && isAntigravityProviderId(unqualifiedExecutionToolId(conversationTool.id))
+      ) ||
+        isAntigravityModel(
+          pendingHandoffToolId
+            ? (activeHandoffDraft?.model ?? null)
+            : paneContext.paneModelChat.selectedModel
+        )))
   const composerSupportsGoal =
     activeDeviceSupportsGoal &&
-    (isNewChat || pendingHandoffToolId
-      ? supportsRuntimeCapability(activeNewChatRuntime, 'supportsGoal')
-      : resolvedCurrentProvider.capabilities.supportsGoal)
+    (isNewChat || pendingHandoffToolId ? activeNewChatSupportsGoal : currentRuntimeSupportsGoal)
   const activeDeviceUnavailable =
     Boolean(workspaceTargets.activeDeviceId) && !isWorkbenchDeviceOnline(activeDevice)
   const showConversationDeviceBanner =
