@@ -110,10 +110,13 @@ fn body_int_error(kind: &str, message: &str, input: &serde_json::Value) -> FastA
 /// `add_task_to_project_endpoint` (`POST /api/projects/{project_id}/tasks`).
 ///
 /// Adds an owned active task to a project and labels it. The response is the fixed message plus the task projection.
+///
+/// Dual authentication (JWT session or personal API key); both credentials
+/// resolve the same owner row for the project ownership check.
 #[brz_http_server::post("/api/projects/:project_id/tasks")]
 pub(super) async fn add_task_to_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::auth::SessionUser,
+    #[auth] current_user: crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     client_origin: Option<String>,
     body: serde_json::Value,
@@ -128,7 +131,7 @@ pub(super) async fn add_task_to_project(
 /// Handler body for `POST /api/projects/{project_id}/tasks`.
 async fn add_project_task(
     state: &Arc<ProjectsState>,
-    user: &crate::auth::SessionUser,
+    user: &crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     task_id: i64,
     client_origin: &str,

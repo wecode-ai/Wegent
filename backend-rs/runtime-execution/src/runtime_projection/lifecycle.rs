@@ -58,7 +58,7 @@ pub(super) async fn prepare_chat<'a>(
 ) -> MysqlResult<(super::ChatLookup<'a>, Option<i64>)> {
     use super::{ChatLookup, ChatProjectionDevices, event_seq};
 
-    let deferred = ChatLookup::Deferred(user_id, device_id);
+    let deferred = ChatLookup::Deferred(user_id, device_id, None);
     let Some(row) = execution else {
         return Ok((deferred, None));
     };
@@ -71,7 +71,9 @@ pub(super) async fn prepare_chat<'a>(
     let Some(devices) = ChatProjectionDevices::resolve(tx, user_id, device_id).await? else {
         return Ok((ChatLookup::Unavailable, item_version(tx, execution).await?));
     };
-    let id = devices.streaming_id(tx, &identity.runtime_task_id).await?;
+    let (id, _) = devices
+        .streaming_candidate(tx, &identity.runtime_task_id, None)
+        .await?;
     let version = if id.is_none() {
         lock_issue_version(tx, row.loop_item_id.as_deref()).await?
     } else {

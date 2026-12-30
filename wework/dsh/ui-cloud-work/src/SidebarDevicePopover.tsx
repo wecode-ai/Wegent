@@ -148,7 +148,7 @@ export function SidebarDevicePopover({
   cloudWorkStatus?: CloudWorkStatus
   onAddDevice: () => void
   onOpenCloudWork: () => void
-  renderEntry: (close: () => void) => ReactNode
+  renderEntry: (close: () => void, rowClassName: string) => ReactNode
 }) {
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
@@ -239,7 +239,7 @@ export function SidebarDevicePopover({
           <Plus className="size-4" aria-hidden="true" />
           {t('workbench.cloud_work_add_device')}
         </Button>
-        {open && renderEntry(() => setOpen(false))}
+        {open && renderEntry(() => setOpen(false), rowClass)}
       </PopoverContent>
     </Popover>
   )

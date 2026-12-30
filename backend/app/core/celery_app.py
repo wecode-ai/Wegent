@@ -33,6 +33,7 @@ from celery.signals import (
     task_postrun,
     task_prerun,
     worker_process_init,
+    worker_ready,
     worker_shutdown,
     worker_shutting_down,
 )
@@ -219,11 +220,37 @@ def clear_request_context_after_task(*args, **kwargs):
     set_request_context("")
 
 
+@worker_ready.connect
+def mark_celery_worker_ready(*args, **kwargs):
+    """Mark embedded Celery worker as ready after consumer initialization."""
+    from app.core.embedded_celery import (
+        is_embedded_celery_active,
+        mark_embedded_worker_ready,
+    )
+
+    if is_embedded_celery_active():
+        mark_embedded_worker_ready()
+
+
 @worker_shutting_down.connect
 @worker_shutdown.connect
 def mark_celery_worker_local_shutdown(*args, **kwargs):
     """Mark this Celery worker process as shutting down."""
+    from app.core.embedded_celery import (
+        is_embedded_celery_active,
+        is_embedded_shutdown_requested,
+        mark_embedded_worker_not_ready,
+    )
     from app.core.local_shutdown import mark_local_shutdown
+
+    if is_embedded_celery_active():
+        mark_embedded_worker_not_ready()
+        if not is_embedded_shutdown_requested():
+            logging.getLogger(__name__).warning(
+                "Embedded Celery worker exited unexpectedly; keeping process local "
+                "shutdown clear for worker restart"
+            )
+            return
 
     mark_local_shutdown()
     logging.getLogger(__name__).info("Marked Celery worker local shutdown")
