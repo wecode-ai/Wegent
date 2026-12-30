@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const repository = "wecode-ai/Wegent";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-export function validateMacosRuntimeProducer(run, jobs) {
+export function macosRuntimeProducerJob(run, jobs) {
   assert.equal(
     run.repository.full_name.toLowerCase(),
     repository.toLowerCase(),
@@ -26,6 +26,10 @@ export function validateMacosRuntimeProducer(run, jobs) {
   assert.equal(job.run_id, run.id);
   assert.equal(job.head_sha, run.head_sha);
   assert.equal(job.status, "completed");
+  return job;
+}
+
+export function validateMacosRuntimeSteps(job) {
   assert.equal(job.conclusion, "success");
   for (const name of [
     "Run Wework desktop macOS Inspector E2E",
@@ -37,7 +41,11 @@ export function validateMacosRuntimeProducer(run, jobs) {
       job.steps.find((step) => step.name === name)?.conclusion,
       "success",
     );
-  return { sha: run.head_sha, provenance: job.html_url };
+  return { sha: job.head_sha, provenance: job.html_url };
+}
+
+export function validateMacosRuntimeProducer(run, jobs) {
+  return validateMacosRuntimeSteps(macosRuntimeProducerJob(run, jobs));
 }
 
 async function request(path) {

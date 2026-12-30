@@ -371,7 +371,18 @@ test('a read-only fork update only reuses a complete build from its previous hea
   run.head_repository = { id: 99 }
   await assert.rejects(restore())
   run.head_repository = head.repo
+  run.conclusion = 'failure'
   job.conclusion = 'failure'
+  // The upload can succeed before a failing cleanup invalidates the producer.
+  assert.equal(await restore(), null)
+  assert.throws(() => validateMacosBuildProducer(run, [job]))
+  job.head_sha = head.sha
+  await assert.rejects(restore())
+  job.head_sha = run.head_sha
+  run.repository.full_name = 'other/project'
+  await assert.rejects(restore())
+  run.repository.full_name = identity.repository
+  job.conclusion = 'unknown'
   await assert.rejects(restore())
   job.conclusion = 'success'
   assert.equal(downloads, 0)

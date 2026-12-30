@@ -3,7 +3,10 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { validateMacosRuntimeProducer } from './restore-macos-ci-runtimes.mjs'
+import {
+  macosRuntimeProducerJob,
+  validateMacosRuntimeSteps,
+} from './restore-macos-ci-runtimes.mjs'
 import { currentIdentity } from './frontend-e2e-build.mjs'
 import {
   archiveName,
@@ -16,14 +19,17 @@ import {
 const repository = 'wecode-ai/Wegent'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
-export function validateMacosBuildProducer(run, jobs) {
-  const producer = validateMacosRuntimeProducer(run, jobs)
-  const job = jobs.find((job) => job.name === 'Wework Desktop macOS E2E')
+export function validateMacosBuildProducer(run, jobs, { optional = false } = {}) {
+  const job = macosRuntimeProducerJob(run, jobs)
   assert(Number.isSafeInteger(job.id) && job.id > 0)
   assert.equal(
     job.html_url,
     `https://github.com/${repository}/actions/runs/${run.id}/job/${job.id}`,
   )
+  // A post-job failure can invalidate an artifact after the upload completed.
+  if (optional && ['failure', 'cancelled', 'timed_out'].includes(job.conclusion))
+    return null
+  const producer = validateMacosRuntimeSteps(job)
   for (const name of [
     'Archive verified complete macOS E2E build',
     'Upload verified complete macOS E2E build',
@@ -99,7 +105,10 @@ export async function restoreMacosBuildFromCi(
     assert.equal(run.head_branch, previous.branch)
     if (run.status !== 'completed' || run.conclusion === 'cancelled') return null
   }
-  const producer = validateMacosBuildProducer(run, payload.jobs)
+  const producer = validateMacosBuildProducer(run, payload.jobs, {
+    optional: Boolean(previous),
+  })
+  if (!producer) return null
   download(run, directory)
   assert.deepEqual(
     readdirSync(directory).sort(),
