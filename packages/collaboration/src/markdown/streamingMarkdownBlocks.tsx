@@ -18,7 +18,8 @@ import type { AssistantMarkdownProps } from './AssistantMarkdown'
 
 export const MarkdownSourceLinesContext = createContext(false)
 type ListTarget = { index: number; block: string }
-type ListExtension = { completed: string[]; loose: boolean; count: number }
+type ListRow = ReturnType<typeof createProseComponents>['li']
+type ListExtension = { first: string; rows: ReactNode[]; loose: boolean; nextIndex: number }
 type ListTail = {
   source: string
   target: ListTarget
@@ -33,6 +34,7 @@ export const StreamingBlocks = createContext<
 export const StreamingListTail = createContext<ListTail | undefined>(undefined)
 
 function extendList(
+  ListItem: ListRow,
   block: string,
   next: string,
   lines: string[],
@@ -43,18 +45,33 @@ function extendList(
   if (isOversizedAtomicMarkdownChunk(next)) return
   const loose = previous?.loose ?? block.includes('\n\n')
   if (!loose && lines.includes('')) return
-  const completed = previous?.completed.slice() ?? []
+  const rows = previous?.rows.slice() ?? []
+  let nextIndex = previous?.nextIndex ?? block.split('- ').length - 1
+  let first = previous?.first
   for (let index = 0; index < lines.length - 1; index++) {
     const line = lines[index]
-    // Detach each finished row so a substring cannot retain an old response.
-    if (line) completed.push(Array.from(line.slice(2).trimEnd()).join(''))
+    if (!line) continue
+    // The last parsed row already exists. Only materialize newly completed
+    // rows and keep their text independent of the growing source buffer.
+    const text = Array.from(line.slice(2).trimEnd()).join('')
+    if (first === undefined) {
+      first = text
+      continue
+    }
+    rows.push(
+      <ListItem key={`li-${nextIndex}`} appended={loose ? 'loose' : 'tight'}>
+        {text}
+      </ListItem>,
+      '\n'
+    )
+    nextIndex++
   }
-  return { completed, loose, count: previous?.count ?? block.split('- ').length - 1 }
+  if (first !== undefined) return { first, rows, loose, nextIndex }
 }
 
 // Keep Streamdown's block boundaries while an already parsed plain list grows.
 // New rows update just that block. Literal appends update just its last item.
-export function createStreamingBlockParser() {
+export function createStreamingBlockParser(ListItem: ListRow) {
   let base: { source: string; target: ListTarget; start: number } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
@@ -95,7 +112,7 @@ export function createStreamingBlockParser() {
       const lines = plainProseLines(source.slice(lastItem))
       if (lines) {
         const next = source.slice(base.source.length - target.block.length)
-        const extension = extendList(block, next, lines, tail?.extension)
+        const extension = extendList(ListItem, block, next, lines, tail?.extension)
         projected = {
           source,
           target,
@@ -136,7 +153,7 @@ export function StreamingMarkdownBlock(props: BlockProps) {
   const tail = target ? use(StreamingListTail) : undefined
   const active = tail?.target === target ? tail : undefined
   return (
-    <PlainListTail.Provider value={active?.extension?.completed[0] ?? active?.text}>
+    <PlainListTail.Provider value={active?.extension?.first ?? active?.text}>
       <PlainListExtension value={active?.extension}>
         <AppendedText value={active?.extension && active.text}>
           <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
@@ -246,19 +263,13 @@ export function createProseComponents(
     const extension = use(PlainListExtension)
     let items = children
     if (extension) {
-      const { completed, loose, count } = extension
-      const rows = Array.isArray(children) ? children.slice() : [children]
-      // Match hast-util-to-jsx-runtime keys and whitespace so normal parsing can
-      // take over the same elements when formatting arrives or the reply settles.
-      for (let index = 0; index < completed.length; index++) {
-        rows.push(
-          <ListItem key={`li-${count + index}`} appended={loose ? 'loose' : 'tight'}>
-            {completed[index + 1]}
-          </ListItem>,
-          '\n'
-        )
-      }
-      items = rows
+      const { rows, loose, nextIndex } = extension
+      // Match the parsed keys and whitespace so rich Markdown can take over in place.
+      items = (Array.isArray(children) ? children : [children]).concat(
+        rows,
+        <ListItem key={`li-${nextIndex}`} appended={loose ? 'loose' : 'tight'} />,
+        '\n'
+      )
     }
     return (
       <ul
