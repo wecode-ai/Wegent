@@ -117,12 +117,12 @@ export function buildLocalRuntimeExecutionRequest(
     preload_skills: preloadSkills,
     user_selected_skills: preloadSkills,
     additional_skills: input.additionalSkills ?? [],
+    ...(workspaceProject || input.runtimeProjectKey ? { workspace_source: input.workspaceSource } : {}),
     ...(workspaceProject
       ? {
           workspace: {
             project: workspaceProject,
           },
-          workspace_source: input.workspaceSource,
           project_workspace_path: input.workspacePath,
         }
       : {}),
