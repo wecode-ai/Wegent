@@ -104,6 +104,56 @@ describe('device-owned model catalogs', () => {
     expect(state.selectedModel).toBe(cloud)
   })
 
+  it.each([true, false])(
+    'rechecks whether an automatic retry is still needed (%s) after a phone catalog read',
+    async needed => {
+      const pending = deferred<{ models: RunnerModel[] }>()
+      const { load, Harness } = setup(
+        vi
+          .fn()
+          .mockReturnValueOnce(pending.promise)
+          .mockResolvedValue({ models: [native] })
+      )
+      await act(() => {
+        renderer = create(<Harness />)
+      })
+      const phone = {
+        ...device(11),
+        device_id: 'mobile-local:phone:test',
+        device_type: 'local' as const,
+      }
+      let waiting = true
+      await act(async () => {
+        const first = state.loadDeviceModels(phone, true)
+        const second = state.loadDeviceModels(phone, true, () => waiting)
+        waiting = needed
+        pending.resolve({ models: [native] })
+        await Promise.all([first, second])
+      })
+      expect(load).toHaveBeenCalledTimes(needed ? 2 : 1)
+    }
+  )
+
+  it('coalesces simultaneous refreshes behind one pending read', async () => {
+    const pending = deferred<{ models: RunnerModel[] }>()
+    const { load, Harness } = setup(
+      vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue({ models: [native] })
+    )
+    await act(() => {
+      renderer = create(<Harness />)
+    })
+    await act(async () => {
+      const reads = [state.loadModels(), state.loadModels(true), state.loadModels(true)]
+      pending.resolve({ models: [] })
+      await Promise.all(reads)
+    })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(state.models).toHaveLength(2)
+  })
+
   it('isolates late responses and model options when switching between two computers', async () => {
     const pending = deferred<{ models: RunnerModel[] }>()
     const { Harness } = setup(
@@ -194,6 +244,29 @@ describe('device-owned model catalogs', () => {
     expect(state.selectedModel?.name).toBe(native.model_id)
     await act(() => state.loadModels())
     expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('drops cloud selection intent on the same phone after account change', async () => {
+    const phone = {
+      ...device(-1),
+      device_id: 'mobile-local:phone:stable',
+      device_type: 'local',
+    } as DeviceInfo
+    const api = {
+      listNativeModels: vi.fn().mockResolvedValue({ models: [native] }),
+    } as unknown as RuntimeApi
+    function Harness({ session }: { session: string }) {
+      state = useDeviceModels(api, phone, [cloud], session)
+      return null
+    }
+    await act(() => {
+      renderer = create(<Harness session="a" />)
+    })
+    await act(() => state.loadModels())
+    await act(() => state.selectModel(cloud))
+    expect(state.selectedModel).toBe(cloud)
+    await act(() => renderer.update(<Harness session="b" />))
+    expect(state.selectedModel?.name).toBe(native.model_id)
   })
 
   it('performs a requested forced refresh after a pending catalog read finishes', async () => {

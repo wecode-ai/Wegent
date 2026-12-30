@@ -26,6 +26,8 @@ const MODEL_RUNTIME_METHODS = new Set([
   'runtime.automations.update',
   'runtime.text.generate',
   'runtime.text.predict_reply',
+  'runtime.reply_prediction.learning.save',
+  'runtime.reply_prediction.learning.run',
   'runtime.harness_proxy.register',
   'runtime.collaboration.dispatch',
   'executions.enqueue',
