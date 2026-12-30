@@ -740,28 +740,29 @@ export function DesktopWorkbenchPaneView({
             startAdditionalHarnessSession(harnessId, harnessSessionPickerTarget ?? 'main', model)
           }
         />
-        <TaskForkDialog
-          key={forkDialogOpen ? `fork-open-${currentRuntimeTask?.taskId ?? 'none'}` : 'fork-closed'}
-          open={forkDialogOpen}
-          source={currentRuntimeTask}
-          runtimeWork={runtimeWork}
-          currentProject={currentProject}
-          devices={devices}
-          requiresStop={paneIsBusy}
-          onOpenChange={setForkDialogOpen}
-          onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
-          onPrepareDeviceWorkspace={prepareDeviceWorkspace}
-          onDeleteDeviceWorkspace={deleteDeviceWorkspace}
-          onGetDeviceHomeDirectory={getDeviceHomeDirectory}
-          onGetProjectWorkspaceRoot={getProjectWorkspaceRoot}
-          onListDeviceDirectories={listDeviceDirectories}
-          onCreateDeviceDirectory={createDeviceDirectory}
-          onFork={async target => {
-            await forkCurrentRuntimeTask(target, {
-              source: currentRuntimeTask ?? undefined,
-            })
-          }}
-        />
+        {forkDialogOpen && currentRuntimeTask && (
+          <TaskForkDialog
+            key={currentRuntimeTask.taskId}
+            source={currentRuntimeTask}
+            runtimeWork={runtimeWork}
+            currentProject={currentProject}
+            devices={devices}
+            requiresStop={paneIsBusy}
+            onOpenChange={setForkDialogOpen}
+            onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
+            onPrepareDeviceWorkspace={prepareDeviceWorkspace}
+            onDeleteDeviceWorkspace={deleteDeviceWorkspace}
+            onGetDeviceHomeDirectory={getDeviceHomeDirectory}
+            onGetProjectWorkspaceRoot={getProjectWorkspaceRoot}
+            onListDeviceDirectories={listDeviceDirectories}
+            onCreateDeviceDirectory={createDeviceDirectory}
+            onFork={async target => {
+              await forkCurrentRuntimeTask(target, {
+                source: currentRuntimeTask,
+              })
+            }}
+          />
+        )}
         <TaskSupervisorControl
           open={supervisorDialogOpen && !issueExecutionReadOnly}
           supervisor={supervisor}

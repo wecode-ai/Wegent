@@ -46,6 +46,11 @@ export function sampleInputThread(pid, idleTrace) {
         'processPageins',
         'threadCpuNs',
         'processCpuNs',
+        'processRunnableThreads',
+        'processContextSwitches',
+        'processPriority',
+        'hostBusyTicks',
+        'hostIdleTicks',
       ],
       samples: stdout
         .trim()
@@ -58,6 +63,35 @@ export function sampleInputThread(pid, idleTrace) {
       code: error.code ?? error.name,
     }))
   return { completed, stop: () => request.child.stdin?.destroy() }
+}
+
+// Only use samples wholly inside this task on the measured renderer thread.
+// Runnable snapshots do not prove continuous execution between observations.
+export function summarizeInputScheduling(input, task) {
+  if (!input?.samples || input.pid !== task.pid || input.tid !== task.tid) return null
+  const index = Object.fromEntries(input.columns.map((name, i) => [name, i]))
+  const rows = input.samples.filter(
+    row => row[index.startUs] >= task.ts && row[index.endUs] <= task.ts + task.dur
+  )
+  if (rows.length < 2) return null
+  const first = rows[0]
+  const last = rows.at(-1)
+  const delta = column => last[column] - first[column]
+  const busy = delta(index.hostBusyTicks)
+  const idle = delta(index.hostIdleTicks)
+  const validTicks =
+    first[index.hostBusyTicks] >= 0 && first[index.hostIdleTicks] >= 0 && busy >= 0 && idle >= 0
+  const runnable = rows.map(row => row[index.processRunnableThreads])
+  return {
+    samples: rows.length,
+    spanMs: delta(index.startUs) / 1000,
+    runnableSamples: rows.filter(row => row[index.machRunState] === 1).length,
+    processRunnableRange: [Math.min(...runnable), Math.max(...runnable)],
+    processContextSwitches: delta(index.processContextSwitches),
+    threadCpuMs: delta(index.threadCpuNs) / 1e6,
+    processCpuMs: delta(index.processCpuNs) / 1e6,
+    hostBusyPercent: validTicks && busy + idle > 0 ? (100 * busy) / (busy + idle) : null,
+  }
 }
 
 export function parseCpuCounters(stdout, rendererPids, executorPid) {
