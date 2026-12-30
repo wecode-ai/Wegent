@@ -39,11 +39,25 @@ function sameListPresentation(previous: Snapshot, current: Snapshot) {
 // before the deadline. Keep no history alive once a revision leaves the pane.
 function bufferTranscript(source: LiveTranscript, interval: number) {
   const batched = new WeakMap<Snapshot['messages'], Snapshot>()
+  const rowListeners = new Set<() => void>()
   let snapshot = source.getSnapshot()
   let timer: ReturnType<typeof setTimeout> | undefined
+  const read = () => (timer === undefined ? source.getSnapshot() : snapshot)
   return {
     batched,
-    getSnapshot: () => (timer === undefined ? source.getSnapshot() : snapshot),
+    // Only the streaming row follows every published revision. React can retain
+    // the list and its context until the layout or navigation preview changes.
+    row: {
+      getSnapshot: read,
+      subscribe(listener: () => void) {
+        rowListeners.add(listener)
+        return () => rowListeners.delete(listener)
+      },
+    },
+    getSnapshot() {
+      const current = read()
+      return batched.get(current.messages) ?? current
+    },
     subscribe(listener: () => void) {
       snapshot = source.getSnapshot()
       const flush = (atDeadline = false) => {
@@ -65,6 +79,7 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
         timer = undefined
         snapshot = current
         listener()
+        rowListeners.forEach(notify => notify())
       }
       const unsubscribe = source.subscribe(textOnly => {
         const before = snapshot.messages.at(-1)
@@ -105,10 +120,10 @@ export function usePresentedTranscript(
   const live = useConversationSnapshot(selected ? undefined : (buffer ?? transcript))
   const snapshot = selected ?? live
   const list = snapshot && buffer?.batched.get(snapshot.messages)
-  const message = list && snapshot?.messages.at(-1)
-  const batch = useMemo(
-    () => (message ? { message, turn: snapshot?.turns.at(-1) } : null),
-    [message, snapshot]
-  )
-  return { snapshot: selected ?? list ?? snapshot, batch }
+  const batch = useMemo(() => {
+    if (!list || !buffer) return null
+    // Find owns its selected revision, even when it was waiting for a flush.
+    return selected ? { getSnapshot: () => selected, subscribe: subscribeIdleResource } : buffer.row
+  }, [buffer, list, selected])
+  return { snapshot, batch }
 }

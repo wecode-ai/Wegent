@@ -191,8 +191,8 @@ function createAssistantMessageProjector() {
 }
 
 export const BatchedAssistantMessageContext = createContext<{
-  message: WorkbenchMessage
-  turn?: RuntimeConversationTurn
+  subscribe(listener: () => void): () => void
+  getSnapshot(): { messages: WorkbenchMessage[]; turns: RuntimeConversationTurn[] }
 } | null>(null)
 
 const StreamingProse = createContext<string | undefined>(undefined)

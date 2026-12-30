@@ -3,6 +3,7 @@ import {
   use,
   useCallback,
   useMemo,
+  useSyncExternalStore,
   type ComponentProps,
   type Dispatch,
   type SetStateAction,
@@ -11,6 +12,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { AssistantRow, BatchedAssistantMessageContext } from './AssistantMessage'
 import { isOversizedAtomicMarkdownChunk } from '../markdown/assistantMarkdownWindowing'
 import { getAssistantContentPresentation } from './assistantMessagePresentation'
@@ -72,6 +74,8 @@ function plainProse(message: WorkbenchMessage) {
   return content.trim() && !content.includes('![') ? content : undefined
 }
 
+const noBatch = () => null
+
 // Virtual coordinates change independently of message content. Keep scroll commits
 // outside the body while retaining React's default comparison of every input.
 export const MessageListMessage = memo(function MessageListMessage({
@@ -112,8 +116,12 @@ export const MessageListMessage = memo(function MessageListMessage({
 }: MessageListMessageProps) {
   // Only the live row follows text deltas. Preserve any answers projected onto its tools.
   const batch = isActiveTurn ? use(BatchedAssistantMessageContext) : null
-  const live = batch?.message.id === row.id ? batch : null
-  const latest = live?.message ?? row
+  const read = batch?.getSnapshot ?? noBatch
+  const snapshot = useSyncExternalStore(batch?.subscribe ?? subscribeIdleResource, read, read)
+  const tail = snapshot?.messages.at(-1)
+  const live = tail?.id === row.id ? tail : undefined
+  const turn = live && snapshot?.turns.at(-1)
+  const latest = live ?? row
   const batched = Boolean(live) && !isHistoricalTurn
   const retained = useMemo(() => (batched ? plainProse(row) : undefined), [batched, row])
   const prose =
@@ -132,8 +140,7 @@ export const MessageListMessage = memo(function MessageListMessage({
       : latest.blocks === row.blocks
         ? latest
         : { ...latest, blocks: row.blocks }
-  const runtimeTurn =
-    prose === undefined && rowTurn && live?.turn?.id === rowTurn.id ? live.turn : rowTurn
+  const runtimeTurn = prose === undefined && rowTurn && turn?.id === rowTurn.id ? turn : rowTurn
   const fork = useCallback(() => onForkMessage?.(message), [onForkMessage, message])
   return message.role === 'user' ? (
     <UserMessage
