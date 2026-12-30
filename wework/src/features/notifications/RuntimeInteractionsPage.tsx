@@ -142,10 +142,10 @@ function PendingSearchAction() {
 
 export function RuntimeInteractionsPage({
   selectedId,
-  backdropId,
+  previousTabId,
   active = true,
 }: {
-  backdropId?: string
+  previousTabId?: string
   selectedId?: string | null
   active?: boolean
 }) {
@@ -154,7 +154,10 @@ export function RuntimeInteractionsPage({
   const pendingQueue = usePendingWorkRows(interactions)
   const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
   const { t } = useTranslation('common')
-  const { originId, returnName, returnToWork, focusedWindow } = usePendingReturn(active, backdropId)
+  const { originId, onComplete, returnName, returnToWork, focusedWindow } = usePendingReturn(
+    active,
+    previousTabId
+  )
   const discussion = useQuestionDiscussion()
   const twoPanes = useIsDesktop()
   const unified = useUnifiedWorkspace() && !focusedWindow
@@ -177,7 +180,7 @@ export function RuntimeInteractionsPage({
     queue: pendingQueue,
     hasHandledWork: handled.length > 0,
     originId,
-    onComplete: returnToWork,
+    onComplete,
   })
   const {
     history,
@@ -219,7 +222,7 @@ export function RuntimeInteractionsPage({
   // Keep a single detail mounted across resizes. Only its anchor and available space change.
   const detailVisible = twoPanes || !showList
   const overlay = unified && detailVisible
-  const retainWorkspace = overlay && active && Boolean(backdropId)
+  const retainWorkspace = overlay && active && Boolean(previousTabId)
   const anchorToRow = twoPanes && !sidebarCollapsed
   const onOriginalUrlChange = useCallback(
     (id: string, url: string) => page.setOriginalNavigation(id, url),
@@ -321,7 +324,7 @@ export function RuntimeInteractionsPage({
     page.closePreview(rowId)
     if (sidebarCollapsed) setSidebarCollapsed(false)
   })
-  const projectPreview = Boolean(row?.projectItem && showContext)
+  const projectPreview = Boolean(row?.projectAction && showContext)
   const compareContext = showProcessing && showContext
   const compact = overlay && !showContext
   const taskHeading = !history && !actionItem && !projectPreview
@@ -640,7 +643,7 @@ export function RuntimeInteractionsPage({
                       title={entry.title}
                       question={entry.question}
                       waitingSince={entry.waitingSince}
-                      projectItem={entry.projectItem}
+                      projectAction={entry.projectAction}
                       dismissed={entry.dismissed}
                       historyLabel={history ? historyStatus(entry) : null}
                       draftLabel={
@@ -919,6 +922,7 @@ export function RuntimeInteractionsPage({
                           address={row.address}
                           active={active && showContext}
                           issueHeaderActions={issueHeaderActions}
+                          projectAction={row.projectAction}
                         />
                       </ReplyDestinationContext.Provider>
                     </WorkbenchErrorBoundary>

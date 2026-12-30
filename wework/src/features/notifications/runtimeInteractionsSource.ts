@@ -212,7 +212,6 @@ export function createRuntimeInteractionsSource(
   }
 
   const refresh = (force = true) => {
-    // Polls can share a read. Explicit refreshes need one fresh read after it.
     if (fetching && (!force || refreshQueued)) return fetching
     const start = () => {
       refreshQueued = false
@@ -220,8 +219,9 @@ export function createRuntimeInteractionsSource(
         if (!refreshQueued) fetching = undefined
       })
     }
-    refreshQueued = Boolean(fetching)
-    fetching = fetching ? fetching.then(start, start) : start()
+    // Queue one explicit refresh behind a read or the parent subscription in this React commit.
+    refreshQueued = Boolean(fetching) || (force && !active())
+    fetching = refreshQueued ? Promise.resolve(fetching).then(start, start) : start()
     return fetching
   }
   const read = async (force: boolean) => {

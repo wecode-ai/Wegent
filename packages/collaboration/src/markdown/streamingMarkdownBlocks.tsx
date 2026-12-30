@@ -18,11 +18,13 @@ import type { AssistantMarkdownProps } from './AssistantMarkdown'
 
 export const MarkdownSourceLinesContext = createContext(false)
 type ListTarget = { index: number; block: string }
+type ListItemComponent = ReturnType<typeof createProseComponents>['li']
 type ListExtension = {
-  completed: string[]
-  tail: number
-  loose: boolean
-  count: number
+  first: string
+  rows: ReactNode[]
+  length: number
+  appended: 'tight' | 'loose'
+  nextIndex: number
 }
 type ListTail = {
   source: string
@@ -38,6 +40,7 @@ export const StreamingBlocks = createContext<
 export const StreamingListTail = createContext<ListTail | undefined>(undefined)
 
 function extendList(
+  ListItem: ListItemComponent,
   block: string,
   next: string,
   lines: string[],
@@ -46,27 +49,37 @@ function extendList(
   // Bound the incremental row cache to an ordinary Markdown chunk. Larger
   // atomic blocks and changes in paragraph layout use the complete block.
   if (isOversizedAtomicMarkdownChunk(next)) return
-  const loose = previous?.loose ?? block.includes('\n\n')
-  if (!loose && lines.includes('')) return
-  // Only direct appends share this array. Capture the visible prefix separately
-  // so an older render never observes rows added after its own last item.
-  const completed = previous?.completed ?? []
+  const appended = previous?.appended ?? (block.includes('\n\n') ? 'loose' : 'tight')
+  if (appended === 'tight' && lines.includes('')) return
+  // Keep the parsed tail in place and reuse every finished JSX row. Only the
+  // last appended row reads AppendedText, so replace it when its text settles.
+  // The parser extends only its latest projection. Keep its length with each
+  // snapshot so an older render cannot observe rows appended after it.
+  const rows = previous?.rows ?? []
+  let first = previous?.first
+  let nextIndex = previous?.nextIndex ?? block.split('- ').length - 1
   for (let index = 0; index < lines.length - 1; index++) {
     const line = lines[index]
-    // Detach each finished row so a substring cannot retain an old response.
-    if (line) completed.push(Array.from(line.slice(2).trimEnd()).join(''))
+    if (!line) continue
+    const text = Array.from(line.slice(2).trimEnd()).join('')
+    if (first === undefined) first = text
+    else {
+      rows.push(
+        <ListItem key={`li-${nextIndex}`} appended={appended}>
+          {text}
+        </ListItem>,
+        '\n'
+      )
+      nextIndex++
+    }
   }
-  return {
-    completed,
-    tail: completed.length - 1,
-    loose,
-    count: previous?.count ?? block.split('- ').length - 1,
-  }
+  if (first === undefined) return
+  return { first, rows, length: rows.length, appended, nextIndex }
 }
 
 // Keep Streamdown's block boundaries while an already parsed plain list grows.
 // New rows update just that block. Literal appends update just its last item.
-export function createStreamingBlockParser() {
+export function createStreamingBlockParser(ListItem: ListItemComponent) {
   let base: { source: string; target: ListTarget; start: number } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
@@ -101,13 +114,20 @@ export function createStreamingBlockParser() {
       const lastItem = tail?.lastItem ?? start
       const text = source.slice(lastItem + 2)
       if (isPlainLine(text)) {
-        projected = { source, target, block, lastItem, text, extension: tail?.extension }
+        projected = {
+          source,
+          target,
+          block,
+          lastItem,
+          text,
+          extension: tail?.extension,
+        }
         return { content: base.source, tail: projected }
       }
       const lines = plainProseLines(source.slice(lastItem))
       if (lines) {
         const next = source.slice(base.source.length - target.block.length)
-        const extension = extendList(block, next, lines, tail?.extension)
+        const extension = extendList(ListItem, block, next, lines, tail?.extension)
         projected = {
           source,
           target,
@@ -148,7 +168,7 @@ export function StreamingMarkdownBlock(props: BlockProps) {
   const tail = target ? use(StreamingListTail) : undefined
   const active = tail?.target === target ? tail : undefined
   return (
-    <PlainListTail.Provider value={active?.extension?.completed[0] ?? active?.text}>
+    <PlainListTail.Provider value={active?.extension?.first ?? active?.text}>
       <PlainListExtension value={active?.extension}>
         <AppendedText value={active?.extension && active.text}>
           <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
@@ -181,7 +201,10 @@ export const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props
     <Block {...props} />
   )
 })
-type ListItemProps = { children?: ReactNode; appended?: 'tight' | 'loose' } & ExtraProps
+type ListItemProps = {
+  children?: ReactNode
+  appended?: 'tight' | 'loose'
+} & ExtraProps
 
 // A loose Markdown list wraps text in a paragraph between two line breaks.
 // Only reuse that exact shape or a tight list's literal text. Inline markup,
@@ -254,38 +277,18 @@ export function createProseComponents(
     },
     sourceLineAnchors ? undefined : sameListText
   )
-  let rowsByList: WeakMap<string[], ReactNode[]> | undefined
   function MarkdownList({ children, node }: ListItemProps) {
     const extension = use(PlainListExtension)
-    let items = children
-    if (extension) {
-      const { completed, loose, count, tail } = extension
-      const appended = loose ? 'loose' : 'tight'
-      // Rewrites and new prose components start fresh. The first completed item
-      // belongs to the parsed block, so only the following items need elements.
-      rowsByList ??= new WeakMap()
-      let finished = rowsByList.get(completed)
-      if (!finished) {
-        finished = []
-        rowsByList.set(completed, finished)
-      }
-      for (let index = finished.length / 2; index < tail; index++) {
-        finished.push(
-          <ListItem key={`li-${count + index}`} appended={appended}>
-            {completed[index + 1]}
-          </ListItem>,
+    // Match Streamdown's flat keys and whitespace through settlement.
+    const items = extension
+      ? (Array.isArray(children) ? children : [children]).concat(
+          extension.rows.length === extension.length
+            ? extension.rows
+            : extension.rows.slice(0, extension.length),
+          <ListItem key={`li-${extension.nextIndex}`} appended={extension.appended} />,
           '\n'
         )
-      }
-      // An older concurrent render may need a shorter prefix. Keep the live row
-      // separate and match the keys and whitespace of hast-util-to-jsx-runtime.
-      const base = Array.isArray(children) ? children : [children]
-      items = base.concat(
-        finished.length > 2 * tail ? finished.slice(0, 2 * tail) : finished,
-        <ListItem key={`li-${count + tail}`} appended={appended} />,
-        '\n'
-      )
-    }
+      : children
     return (
       <ul
         {...sourceLineData(node, sourceLineAnchors)}

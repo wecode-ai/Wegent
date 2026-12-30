@@ -21,7 +21,7 @@ interface PageView {
   queue: PendingWorkQueue
   hasHandledWork: boolean
   originId: string | null
-  onComplete(): void
+  onComplete?(): void
   owner: string
   active: boolean
   selectedId?: string | null
@@ -111,7 +111,6 @@ export function createRuntimeInteractionsPageState(
   let current: PageView | undefined
   let observation: { view: PageView; binding: PageObservation } | undefined
   let generation = 0
-  let attached = false
   let registered: { view: PageView; id: string | null } | undefined
   let finishPending = false
   const listeners = new Set<() => void>()
@@ -169,7 +168,7 @@ export function createRuntimeInteractionsPageState(
           state = getSnapshot()
           if (
             !view.active ||
-            !view.originId ||
+            !view.onComplete ||
             state.history ||
             state.selected ||
             !previous?.active ||
@@ -186,20 +185,18 @@ export function createRuntimeInteractionsPageState(
           synchronize()
           if (
             view.active &&
-            (!attached ||
-              !previous?.active ||
-              previous.interactions?.refresh !== view.interactions?.refresh)
+            (!previous?.active || previous.interactions?.refresh !== view.interactions?.refresh)
           )
             void view.interactions?.refresh()
           const interactions = view.interactions
+          // Failed reads retain pending rows. An unrelated source error must not
+          // block a completed queue once all reads and writes have settled.
           if (
             finishPending &&
             interactions &&
             !interactions.loading &&
             !interactions.busy.size &&
-            !interactions.projectIssues?.loading &&
-            !Object.keys(interactions.errors).length &&
-            !Object.values(interactions.projectIssues?.errors ?? {}).some(Boolean)
+            !interactions.projectIssues?.loading
           ) {
             queueMicrotask(() => {
               if (
@@ -210,16 +207,16 @@ export function createRuntimeInteractionsPageState(
                 !state.selected
               ) {
                 finishPending = false
-                view.onComplete()
+                view.onComplete?.()
               }
             })
           }
-          attached = true
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
               if (listeners.size) return
-              attached = false
+              // A hidden Activity can detach without publishing an inactive view.
+              current = undefined
               // Escape only closes the preview for this visit, even when the tab is retained.
               if (state.closedId !== null) state = { ...state, closedId: null }
               generation++
