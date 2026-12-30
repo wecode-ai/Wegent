@@ -7675,6 +7675,11 @@ describe('WorkbenchProvider runtime tasks', () => {
   test.each([
     [undefined, 1, 'current'],
     ['first-thread', 1, 'current'],
+    ['first-thread', 1, 'live'],
+    ['first-thread', 2, 'stand-in'],
+    ['first-thread', 2, 'after-cursor'],
+    ['replacement-thread', 2, 'live'],
+    ['first-thread', 2, 'different-user-message'],
     ['first-thread', 2, 'superseded'],
     ['first-thread', 2, 'evicted'],
     ['replacement-thread', 2, 'current'],
@@ -7682,6 +7687,12 @@ describe('WorkbenchProvider runtime tasks', () => {
     'keeps a newly created task running across a stale accepted-task refresh with %s (%i reads, %s)',
     async (threadId, reads, cacheState) => {
       const inventory = deferred<void>()
+      const live =
+        cacheState === 'live' ||
+        cacheState === 'stand-in' ||
+        cacheState === 'different-user-message' ||
+        cacheState === 'after-cursor'
+      let clientUserMessageId: string | undefined
       let createdTaskId = ''
       const initialRuntimeWork = createRuntimeWork({
         projects: [singleWorkspaceProject({ totalTasks: 0 })],
@@ -7721,6 +7732,26 @@ describe('WorkbenchProvider runtime tasks', () => {
             const competing = beginRuntimeConversationHydration(address)
             abortRuntimeConversationHydration(address, competing)
           }
+          if (live) {
+            const messages: NormalizedRuntimeMessage[] = [
+              {
+                id: 'user-1',
+                role: 'user',
+                content: '修复 CI',
+                clientUserMessageId:
+                  cacheState === 'different-user-message' ? 'other-message' : clientUserMessageId,
+              },
+            ]
+            return {
+              taskId: address.taskId,
+              workspacePath: '/workspace/project-alpha',
+              runtime: 'codex',
+              running: true,
+              messages,
+              turns: [],
+              afterCursor: cacheState === 'after-cursor' ? 'offset:1' : undefined,
+            }
+          }
           return {
             taskId: address.taskId,
             threadId: threadId && 'first-thread',
@@ -7731,6 +7762,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           }
         }),
         createRuntimeTask: vi.fn(async request => {
+          clientUserMessageId = request.clientUserMessageId
           createdTaskId = request.taskId
           return {
             accepted: true,
@@ -7741,9 +7773,17 @@ describe('WorkbenchProvider runtime tasks', () => {
           }
         }),
       })
-      const services = runtimeServices(runtimeWorkApi)
-
-      renderWorkbench(<ProjectSendProbe />, services)
+      const stream = captureStream(hasRuntimeStreamHandler)
+      const services = runtimeServices(runtimeWorkApi, live ? stream.subscribe : undefined)
+      const onAddress = vi.fn()
+      function LiveProbe() {
+        const { currentRuntimeTask } = useWorkbenchProbeSession()
+        onAddress(currentRuntimeTask?.threadId)
+        return <ProjectSendProbe />
+      }
+      const view = live
+        ? renderWorkbenchWithLifecycleCoordinator(<LiveProbe />, services)
+        : renderWorkbench(<ProjectSendProbe />, services)
 
       await userEvent.click(await screen.findByText('select project'))
       await userEvent.click(screen.getByText('set input'))
@@ -7757,11 +7797,56 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (cacheState === 'evicted') {
         for (let i = 0; i < 50; i++) cacheRuntimeConversationTurns(`other-${i}`, [])
       }
+      if (live) {
+        expect(clientUserMessageId).toBeTruthy()
+        const turn = { deviceId: 'device-1', taskId: createdTaskId, subtaskId: 'turn-1' }
+        const task = {
+          taskId: createdTaskId,
+          threadId: 'first-thread',
+          workspacePath: '/workspace/project-alpha',
+          title: '修复 CI',
+          runtimeHandle:
+            cacheState === 'stand-in' ? { origin: { type: 'stand_in_identity' } } : undefined,
+          runtime: 'codex' as const,
+          running: true,
+          executionState: {
+            revision: '1',
+            phase: 'running' as const,
+            turnId: turn.subtaskId,
+            latestTurnId: turn.subtaskId,
+            outcome: null,
+          },
+        }
+        await act(async () => {
+          stream.handlers.onRuntimeTurnUpdated?.({
+            ...turn,
+            status: 'started',
+            turnId: turn.subtaskId,
+            task,
+          })
+          stream.handlers.onChatStart?.({ ...turn, shellType: 'Codex', task, clientUserMessageId })
+          stream.handlers.onChatChunk?.({
+            ...turn,
+            itemId: 'answer',
+            offset: 0,
+            content: 'In progress',
+          })
+        })
+        await waitFor(() =>
+          expect(screen.getByTestId('message-roles')).toHaveTextContent('assistant:In progress')
+        )
+        expect(onAddress.mock.lastCall?.[0]).toBeFalsy()
+      }
       await act(async () => inventory.resolve())
+      if (live) await waitFor(() => expect(onAddress).toHaveBeenLastCalledWith(threadId))
+      if (cacheState === 'live' && threadId === 'first-thread') {
+        expect(screen.getByTestId('message-roles')).toHaveTextContent('assistant:In progress')
+      }
       expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(reads)
       expect(screen.getByTestId('current-created-runtime-task-running')).toHaveTextContent(
         'running'
       )
+      view.unmount()
     }
   )
 

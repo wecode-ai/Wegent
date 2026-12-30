@@ -2,12 +2,16 @@ import { findRuntimeProvider } from '@/providers'
 import { SupersededConversationRead } from '@/features/workbench/runtimeConversationSynchronization'
 
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
+import { isRuntimePaneTranscriptConfirmedIdle } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { transcriptRangeFromPage } from '@wegent/chat-core/runtime-transcript-page'
 
 import { scheduleDeferredLoad } from '@/lib/scheduleDeferredLoad'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
+import type { RuntimePaneTranscript } from '@/types/workbench'
 
 import {
+  adoptRuntimeConversationThread,
   beginRuntimeGoalSnapshot,
   getRuntimeConversationMessages,
   getRuntimeConversationTurns,
@@ -15,8 +19,12 @@ import {
   runtimeConversationSnapshotSettlesLatestTurn,
 } from '@/features/workbench/runtimeConversationCache'
 
-import { committedRuntimeTranscriptSource } from '@/features/workbench/runtimeConversationCacheStore'
-import type { PaneCommandContext } from './workbenchPaneCommandContext'
+import {
+  committedRuntimeTranscriptSource,
+  hasUnboundRuntimeTranscript,
+} from '@/features/workbench/runtimeConversationCacheStore'
+import type { PaneCommandContext, PaneTransactionState } from './workbenchPaneCommandContext'
+import type { RuntimeTaskLoadTarget } from './workbenchPaneSessionTypes'
 import { emptyTranscriptPage, type PaneTranscriptState } from './workbenchPaneSessionState'
 import {
   runtimeTaskLoadAddressKey,
@@ -83,6 +91,78 @@ export function hydrateRuntimePaneGoal(context: PaneCommandContext, signal: Abor
       }
     })
 }
+
+function loadedTranscriptForPane(
+  target: RuntimeTaskLoadTarget,
+  transcript: RuntimePaneTranscript,
+  hasMoreBefore: boolean
+): PaneTransactionState['loadedRuntimeTranscript'] {
+  const { address, key } = target
+  const source = committedRuntimeTranscriptSource(address)
+  // Partial pages need a fresh cursor and navigation scope on address changes.
+  if (
+    hasMoreBefore ||
+    transcript.hasMoreAfter ||
+    transcript.historyUnavailable ||
+    transcript.runtime !== address.runtime ||
+    source?.deref() !== transcript
+  )
+    return { key }
+  if (transcript.threadId)
+    return { key: runtimeTaskLoadAddressKey(address, transcript.threadId), source }
+
+  const opening = transcript.messages[0]
+  if (
+    transcript.runtime === 'codex' &&
+    !transcript.afterCursor &&
+    transcript.messages.length === 1 &&
+    opening.role === 'user' &&
+    !opening.contentTruncated &&
+    transcript.turns.length === 1 &&
+    !transcript.turns[0].contentTruncated &&
+    !isRuntimePaneTranscriptConfirmedIdle(transcript) &&
+    !transcript.handoffSegments?.length
+  )
+    return { key, source, initialUserMessageId: opening.id }
+  return { key }
+}
+
+// A newly accepted task can return its opening prompt before Codex assigns a thread.
+// Only the live turn connecting that exact prompt to the new thread can fill the gap.
+function bindOpeningTurn(context: PaneCommandContext): boolean {
+  const loaded = context.live.loadedRuntimeTranscript
+  const { runtimeTaskLoadTarget: target, taskLifecycle } = context.frame
+  if (!loaded?.initialUserMessageId || !loaded.source || !target) return false
+  const { address } = target
+  const task = taskLifecycle?.task
+  const turns = getRuntimeConversationTurns(address)
+  const turn = turns[0]
+  if (
+    !address.threadId ||
+    task?.threadId !== address.threadId ||
+    task.taskId !== address.taskId ||
+    task.runtime !== 'codex' ||
+    task.handoffCount ||
+    isStandInIdentityTask(address) ||
+    isStandInIdentityTask(task) ||
+    taskLifecycle?.execution.phase !== 'running' ||
+    !taskLifecycle.turn.id ||
+    taskLifecycle.turn.id !== task.executionState?.turnId ||
+    turns.length !== 1 ||
+    turn.id !== taskLifecycle.turn.id ||
+    turn.status !== 'streaming' ||
+    turn.contentTruncated ||
+    turn.clientUserMessageId !== loaded.initialUserMessageId ||
+    loaded.key !== runtimeTaskLoadAddressKey({ ...address, threadId: null, runtimeHandle: null }) ||
+    !hasUnboundRuntimeTranscript(address, loaded.source)
+  )
+    return false
+
+  adoptRuntimeConversationThread(address, address.threadId)
+  context.live.loadedRuntimeTranscript = { key: target.key }
+  return true
+}
+
 export function hydrateRuntimePaneTranscript(
   context: PaneCommandContext,
   signal: AbortSignal,
@@ -102,9 +182,10 @@ export function hydrateRuntimePaneTranscript(
     context.actions.setTranscriptLoadingKey(current => (current === loadKey ? null : current))
   const loaded = context.live.loadedRuntimeTranscript
   if (
-    loaded?.key === loadKey &&
-    (!loaded.source || loaded.source === committedRuntimeTranscriptSource(address)) &&
-    context.live.displayedTranscriptIdentity === runtimeTaskLoadTarget.identityKey
+    context.live.displayedTranscriptIdentity === runtimeTaskLoadTarget.identityKey &&
+    ((loaded?.key === loadKey &&
+      (!loaded.source || loaded.source === committedRuntimeTranscriptSource(address))) ||
+      bindOpeningTurn(context))
   ) {
     clearLoading()
     return
@@ -157,18 +238,11 @@ export function hydrateRuntimePaneTranscript(
         if (signal.aborted || !isTranscriptScopeCurrent()) return
         const nextMessages = getRuntimeConversationMessages(address)
         const hasMoreBefore = runtimeTranscriptHasMoreBefore(transcript)
-        // Reuse a complete read when the inventory catches up with its confirmed thread.
-        // Partial pages still need a fresh cursor and navigation scope on address changes.
-        const source = committedRuntimeTranscriptSource(address)
-        context.live.loadedRuntimeTranscript =
-          transcript.threadId &&
-          !hasMoreBefore &&
-          !transcript.hasMoreAfter &&
-          !transcript.historyUnavailable &&
-          transcript.runtime === address.runtime &&
-          source?.deref() === transcript
-            ? { key: runtimeTaskLoadAddressKey(address, transcript.threadId), source }
-            : { key: loadKey }
+        context.live.loadedRuntimeTranscript = loadedTranscriptForPane(
+          runtimeTaskLoadTarget,
+          transcript,
+          hasMoreBefore
+        )
         publishTranscript({
           transcriptLoadingKey: null,
           transcriptFullContent: transcript.fullContent === true,

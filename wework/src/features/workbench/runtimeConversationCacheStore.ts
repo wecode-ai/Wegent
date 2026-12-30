@@ -125,9 +125,21 @@ export function recordRuntimeTranscriptAuthority(
 export function committedRuntimeTranscriptSource(address: RuntimeTaskAddress) {
   const key = runtimeConversationKey(address)
   const receipt = transcriptAuthorityByConversation.get(key)
-  return receipt && receipt.threadId === threadIdsByConversation.get(key)
+  return receipt && receipt.threadId === (threadIdsByConversation.get(key) ?? null)
     ? receipt.source
     : undefined
+}
+
+export function hasUnboundRuntimeTranscript(
+  address: RuntimeTaskAddress,
+  source: WeakRef<RuntimePaneTranscript>
+): boolean {
+  const key = runtimeConversationKey(address)
+  return (
+    !threadIdsByConversation.has(key) &&
+    !hydrationByConversation.has(key) &&
+    committedRuntimeTranscriptSource(address) === source
+  )
 }
 
 export function hasRuntimeTranscriptAuthority(

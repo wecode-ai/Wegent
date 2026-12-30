@@ -21,7 +21,11 @@ export interface PaneTransactionState {
   inputRevision: number
   draftEditVersions: Map<string, number>
   activeInputScope: string
-  loadedRuntimeTranscript: { key: string; source?: WeakRef<RuntimePaneTranscript> } | null
+  loadedRuntimeTranscript: {
+    key: string
+    source?: WeakRef<RuntimePaneTranscript>
+    initialUserMessageId?: string
+  } | null
   refreshWorkLists: PaneSessionFrame['refreshWorkLists']
   currentRuntimeTask: RuntimeTaskAddress | null
   runtimeTaskLoadTarget: RuntimeTaskLoadTarget | null
