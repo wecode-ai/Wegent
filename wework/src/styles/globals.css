@@ -2614,15 +2614,39 @@ button.plugin-market-card-menu:active {
   }
 }
 
-/* A collapsed rail can hold five independent touch targets alongside the frame. */
+/* Wrap whole action groups when the native frame leaves too little room for touch targets. */
 @media (width < 420px) {
+  .workspace-split-header {
+    grid-template-rows: minmax(3rem, auto);
+  }
+
+  .workspace-split-header [data-testid='window-frame-controls'] {
+    height: 3rem;
+    align-self: start;
+  }
+
   .workspace-rail-header {
+    height: auto;
+    align-self: stretch;
+    flex-wrap: wrap;
     gap: 0;
     padding-right: 0;
   }
 
+  /* Let the preview use spare drag space before scrolling its text. */
+  .workspace-rail-preview {
+    flex: 1 1 4rem;
+  }
+
+  .workspace-rail-header:has(> .workspace-rail-preview)
+    > :is(.electron-titlebar-drag-region, [data-testid='compact-titlebar-drag-region']) {
+    flex-grow: 0;
+  }
+
   .workspace-rail-header > .electron-titlebar-drag-region {
     min-width: 0;
+    height: auto;
+    align-self: stretch;
   }
 
   .workspace-rail-header [data-testid='application-menu-button'] {

@@ -22,6 +22,7 @@ import {
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin, X } from 'lucide-react'
 import {
+  memo,
   useContext,
   useCallback,
   useMemo,
@@ -281,7 +282,7 @@ function WorkspaceTabButton({
   )
 }
 
-export function WorkspaceTabStrip({
+export const WorkspaceTabStrip = memo(function WorkspaceTabStrip({
   availableKinds = DEFAULT_AVAILABLE_KINDS,
   className,
   unified = false,
@@ -510,4 +511,4 @@ export function WorkspaceTabStrip({
       )}
     </>
   )
-}
+})
