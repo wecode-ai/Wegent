@@ -1,4 +1,4 @@
-import { useState, lazy, Suspense, type ReactNode } from 'react'
+import { useRef, useState, lazy, Suspense, type ReactNode } from 'react'
 import { TabsList, TabsPanel, TabsRoot, TabsTab } from '@wegent/collaboration/controls'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -7,19 +7,27 @@ const SkillsPanel = lazy(() => import('./SkillsPanel').then(m => ({ default: m.S
 export function CapabilityWorkspace({
   children,
   initialSkills,
+  sidebarCollapsed = false,
   topBarLeftActions,
 }: {
   children: ReactNode
   initialSkills?: boolean
+  sidebarCollapsed?: boolean
   topBarLeftActions?: ReactNode
 }) {
   const { t } = useTranslation('capabilities')
+  const saveSkills = useRef<() => void>(null)
+  const [restoreSkills, setRestoreSkills] = useState(initialSkills)
   const [active, setSelected] = useState(initialSkills ? 'skills' : 'plugins')
   return (
     <TabsRoot
       value={active}
       onValueChange={next => {
         if (next !== 'plugins' && next !== 'skills') return
+        if (next === 'plugins' && saveSkills.current) {
+          saveSkills.current()
+          setRestoreSkills(true)
+        }
         setSelected(next)
       }}
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-text-primary"
@@ -64,7 +72,11 @@ export function CapabilityWorkspace({
       >
         {active === 'skills' && (
           <Suspense fallback={<p role="status">{t('loading')}</p>}>
-            <SkillsPanel returning={initialSkills} />
+            <SkillsPanel
+              sidebarCollapsed={sidebarCollapsed}
+              returning={restoreSkills}
+              saveRef={saveSkills}
+            />
           </Suspense>
         )}
       </TabsPanel>

@@ -148,7 +148,7 @@ function catalogRows(
     const key = 'share:' + share.id
     rows.set(key, {
       key,
-      kind: 'shared',
+      kind: share.owner ? 'created' : 'shared',
       title: share.title,
       description: share.snapshot.description,
       version: share.version,

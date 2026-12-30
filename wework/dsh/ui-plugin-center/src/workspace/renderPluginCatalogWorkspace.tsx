@@ -1,8 +1,8 @@
+import { MarketplaceHeader, MarketplacePage } from './MarketplaceLayout'
 import { PluginDeviceHeader } from '@/features/device-management/PluginDeviceView'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { PluginReconciliationStatus } from '../PluginReconciliationStatus'
 import { RefreshCw, Settings2 } from 'lucide-react'
-import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { navigateTo } from '@/lib/navigation'
 import { InstalledPluginStrip } from './InstalledPluginStrip'
 import { MarketplaceCatalogView } from './MarketplaceCatalogView'
@@ -103,114 +103,78 @@ export function renderPluginCatalogWorkspace({
       data-testid="plugins-workspace"
       className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background text-text-primary"
     >
-      <div
-        data-testid="plugins-page-content"
-        className={[
-          'mx-auto flex h-full min-h-0 w-full max-w-[1120px] flex-col px-5 md:px-10',
-          sidebarCollapsed ? 'md:pl-6' : 'md:pl-7',
-          topBarLeftActions ? 'pt-3 md:pt-4' : 'pt-6 md:pt-7',
-        ].join(' ')}
+      <MarketplacePage
+        kind="plugins"
+        sidebarCollapsed={sidebarCollapsed}
+        topBarLeftActions={topBarLeftActions}
       >
-        {topBarLeftActions ? (
-          <div className="mb-3 flex min-h-8 items-center gap-2 md:mb-4">
-            <div data-testid="plugins-topbar-left-actions" className="shrink-0">
-              {topBarLeftActions}
-            </div>
-            <div
-              data-testid="plugins-topbar-drag-region"
-              className="min-h-8 min-w-0 flex-1 self-stretch"
-            >
-              <MacOSTitleBarDragRegion className="h-full w-full" />
-            </div>
-          </div>
-        ) : null}
-
-        <header
-          data-testid="plugins-topbar"
-          className="mb-5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
-        >
-          <div className="relative flex min-w-0 flex-1 basis-auto items-center gap-2">
-            {!topBarLeftActions ? (
-              <div
-                data-testid="plugins-topbar-drag-region"
-                className="pointer-events-none absolute inset-0 hidden md:block"
-                aria-hidden="true"
-              >
-                <MacOSTitleBarDragRegion className="h-full w-full" />
-              </div>
-            ) : null}
-            <h2 className="sr-only">{t('workbench.plugin_management_tab_plugins', '插件')}</h2>
-            <h1 className="heading-base shrink-0 text-text-primary">
-              {t('workbench.plugins_marketplace_title')}
-            </h1>
-            <PluginDeviceHeader />
-          </div>
-          <div
-            data-testid="plugins-topbar-right-actions"
-            className="ml-auto flex min-w-0 max-w-full flex-col items-end gap-2"
-          >
-            <div className="flex items-center gap-2 md:gap-[9px]">
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="plugins-refresh-button"
-                data-reconciling={isReconcilingPlugins}
-                data-local-sync={localSyncAvailable}
-                data-catalog-loading={pluginMarketplaceState.isLoading}
-                data-marketplace-refreshing={isMarketplaceRefreshing}
-                data-official-catalog-loading={openAiCatalog.loading}
-                data-official-catalog-view={isOfficialCatalogView}
-                data-reconciliation-revision={reconciliationRevision}
-                aria-label={t('workbench.plugins_refresh_marketplace')}
-                tooltip={t(
-                  deviceView.remote
-                    ? 'workbench.plugin_view_refresh_all'
-                    : 'workbench.plugins_refresh_marketplace'
-                )}
-                disabled={isCatalogRefreshBusy}
-                className="plugin-market-icon-button hidden disabled:opacity-50 md:inline-flex"
-                onClick={() => {
-                  if (deviceView.remote) deviceView.refresh()
-                  refreshMarketplace()
-                }}
-              >
-                <RefreshCw
-                  className={['h-4 w-4', isCatalogRefreshBusy ? 'animate-spin' : ''].join(' ')}
-                />
-              </ControlButton>
-              <PluginCreateMenu
-                showLocalScope={deviceView.remote}
-                isOpen={isCreateMenuOpen}
-                onOpenChange={setIsCreateMenuOpen}
-                onCreatePlugin={openPluginCreator}
-                onImportPlugin={() => {
-                  setShowPluginImportDialog(true)
-                }}
-                onAddMarket={() => {
-                  setIsCreateMenuOpen(false)
-                  setShowAddMarketDialog(true)
-                }}
-              />
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="plugins-manage-button"
-                className="plugin-market-action-button"
-                onClick={() => navigateTo('/plugins/manage')}
-              >
-                <Settings2 className="h-[17px] w-[17px]" aria-hidden="true" />
-                {t('workbench.plugins_manage_plugins', '管理插件')}
-              </ControlButton>
-            </div>
-            {isReconcilingPlugins && (
+        <MarketplaceHeader
+          kind="plugins"
+          title={t('workbench.plugins_marketplace_title')}
+          tabLabel={t('workbench.plugin_management_tab_plugins', '插件')}
+          device={<PluginDeviceHeader />}
+          draggable={!topBarLeftActions}
+          status={
+            isReconcilingPlugins && (
               <PluginReconciliationStatus
                 stage={reconciliation.stage}
                 startedAt={reconciliation.startedAt}
               />
+            )
+          }
+        >
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="plugins-refresh-button"
+            data-reconciling={isReconcilingPlugins}
+            data-local-sync={localSyncAvailable}
+            data-catalog-loading={pluginMarketplaceState.isLoading}
+            data-marketplace-refreshing={isMarketplaceRefreshing}
+            data-official-catalog-loading={openAiCatalog.loading}
+            data-official-catalog-view={isOfficialCatalogView}
+            data-reconciliation-revision={reconciliationRevision}
+            aria-label={t('workbench.plugins_refresh_marketplace')}
+            tooltip={t(
+              deviceView.remote
+                ? 'workbench.plugin_view_refresh_all'
+                : 'workbench.plugins_refresh_marketplace'
             )}
-          </div>
-        </header>
-
+            disabled={isCatalogRefreshBusy}
+            className="plugin-market-icon-button hidden disabled:opacity-50 md:inline-flex"
+            onClick={() => {
+              if (deviceView.remote) deviceView.refresh()
+              refreshMarketplace()
+            }}
+          >
+            <RefreshCw
+              className={['h-4 w-4', isCatalogRefreshBusy ? 'animate-spin' : ''].join(' ')}
+            />
+          </ControlButton>
+          <PluginCreateMenu
+            showLocalScope={deviceView.remote}
+            isOpen={isCreateMenuOpen}
+            onOpenChange={setIsCreateMenuOpen}
+            onCreatePlugin={openPluginCreator}
+            onImportPlugin={() => {
+              setShowPluginImportDialog(true)
+            }}
+            onAddMarket={() => {
+              setIsCreateMenuOpen(false)
+              setShowAddMarketDialog(true)
+            }}
+          />
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="plugins-manage-button"
+            className="plugin-market-action-button"
+            onClick={() => navigateTo('/plugins/manage')}
+          >
+            <Settings2 className="h-[17px] w-[17px]" aria-hidden="true" />
+            {t('workbench.plugins_manage_plugins', '管理插件')}
+          </ControlButton>
+        </MarketplaceHeader>
         <MarketplaceCatalogView
           hasMarketplace={hasMarketplace}
           marketplaces={marketplaces}
@@ -271,7 +235,7 @@ export function renderPluginCatalogWorkspace({
           onRevealMore={handleRevealMore}
           onAction={handleMarketplaceRowAction}
         />
-      </div>
+      </MarketplacePage>
       {pluginOverlayDialogs}
       {pluginOperationNoticeOverlay}
       {browsingCategorySection && (

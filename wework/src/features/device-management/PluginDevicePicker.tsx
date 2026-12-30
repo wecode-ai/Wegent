@@ -16,6 +16,7 @@ function deviceIcon(device: DeviceInfo) {
 }
 
 interface PickerProps {
+  testId?: string
   refreshing?: boolean
   menu?: {
     open: boolean
@@ -25,11 +26,10 @@ interface PickerProps {
   }
 }
 
-export function PluginDevicePicker({ refreshing, menu }: PickerProps) {
+export function PluginDevicePicker({ refreshing, menu, testId }: PickerProps) {
   const inDialog = !menu
   const { t } = useTranslation('common')
   const { directory, device, target, select, access } = usePluginDeviceSelection()
-  const testId = inDialog ? 'device-management-select' : 'plugin-device-select'
   const local = t('workbench.cloud_work_this_computer')
   const { options, firstByName } = useMemo(() => {
     const firstByName = new Map<string, SearchableSelectOption>()
@@ -82,7 +82,7 @@ export function PluginDevicePicker({ refreshing, menu }: PickerProps) {
       : undefined
   return (
     <SearchableSelect
-      testId={testId}
+      testId={testId ?? (inDialog ? 'device-management-select' : 'plugin-device-select')}
       accessibleLabel={[
         active && name,
         duplicate && active.device_id,

@@ -1,3 +1,7 @@
+import { createDeviceInventory } from '@/features/device-management/deviceInventorySource'
+import { WorkbenchContext } from '@/features/workbench/useWorkbench'
+import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
+import { rememberOrigin } from './skillOrigin'
 import JSZip from 'jszip'
 import type {
   PluginMarketplaceItem,
@@ -42,6 +46,15 @@ beforeEach(() => {
   vi.mocked(api.readCapabilityHome).mockResolvedValue('/isolated/codex')
   vi.mocked(api.discardSkillPreview).mockResolvedValue({})
 })
+function renderWorkspace(children: React.ReactNode) {
+  const workbench = { state: { devices: [] }, services: {} } as unknown as WorkbenchContextValue
+  return render(
+    <WorkbenchContext.Provider value={workbench}>
+      <CapabilityWorkspace>{children}</CapabilityWorkspace>
+    </WorkbenchContext.Provider>
+  )
+}
+
 describe('Plugins capability workspace', () => {
   test('keeps same-name copies and unreviewed releases visible and trusts the actual archive', () => {
     const item: SkillCatalogEntry = {
@@ -73,11 +86,7 @@ describe('Plugins capability workspace', () => {
     expect(hiddenByDefault('unavailable', 'unchecked')).toBe(true)
   })
   test('switches between plugins and skills without loading unused panels', async () => {
-    render(
-      <CapabilityWorkspace>
-        <div>Existing marketplace</div>
-      </CapabilityWorkspace>
-    )
+    renderWorkspace(<div>Existing marketplace</div>)
     expect(screen.getAllByRole('tab')).toHaveLength(2)
     expect(api.listStandaloneSkills).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('capability-tab-skills'))
@@ -85,6 +94,41 @@ describe('Plugins capability workspace', () => {
     expect(screen.getByTestId('skills-panel')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('capability-tab-plugins'))
     expect(screen.getByText('Existing marketplace')).toBeInTheDocument()
+  })
+  test('groups local imports with personal skills without relabeling shared or imported copies', async () => {
+    const skills = ['imported', 'created', 'shared', 'wegent'].map(name => ({
+      name,
+      path: '/isolated/codex/skills/' + name + '/SKILL.md',
+      enabled: true,
+      scope: 'user' as const,
+      description: '',
+    }))
+    rememberOrigin(skills[1].path, { kind: 'created' })
+    rememberOrigin(skills[2].path, { kind: 'shared' })
+    rememberOrigin(skills[3].path, { kind: 'wegent' })
+    vi.mocked(api.listStandaloneSkills).mockResolvedValue({ skills, errors: [] })
+    renderWorkspace(null)
+    fireEvent.click(screen.getByTestId('capability-tab-skills'))
+    fireEvent.click(await screen.findByTestId('skills-source-created'))
+    expect(await screen.findByTestId('skill-row-0')).toHaveTextContent('本地导入')
+    expect(screen.getByTestId('skill-row-1')).toHaveTextContent('个人创建')
+    expect(screen.queryByTestId('skill-row-2')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('skill-shortcut-2')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('skills-source-shared'))
+    expect(screen.getByTestId('skill-row-0')).toHaveTextContent('他人分享')
+    expect(screen.getByTestId('skill-shortcut-0')).toHaveAccessibleName('shared')
+    expect(screen.queryByTestId('skill-row-1')).not.toBeInTheDocument()
+    // Leave before the debounce expires, then clear the restored query and switch again.
+    fireEvent.change(screen.getByTestId('skills-search'), { target: { value: 'shared' } })
+    fireEvent.click(screen.getByTestId('capability-tab-plugins'))
+    fireEvent.click(screen.getByTestId('capability-tab-skills'))
+    expect(await screen.findByTestId('skills-search')).toHaveValue('shared')
+    fireEvent.click(screen.getByTestId('skills-search-clear'))
+    fireEvent.click(screen.getByTestId('capability-tab-plugins'))
+    fireEvent.click(screen.getByTestId('capability-tab-skills'))
+    expect(await screen.findByTestId('skills-search')).toHaveValue('')
+    expect(await screen.findByTestId('skill-row-0')).toHaveTextContent('他人分享')
+    expect(screen.queryByTestId('skill-row-1')).not.toBeInTheDocument()
   })
   test('preserves marketplace state while another capability tab is active', () => {
     function StatefulMarketplace() {
@@ -97,11 +141,7 @@ describe('Plugins capability workspace', () => {
         />
       )
     }
-    render(
-      <CapabilityWorkspace>
-        <StatefulMarketplace />
-      </CapabilityWorkspace>
-    )
+    renderWorkspace(<StatefulMarketplace />)
     fireEvent.change(screen.getByTestId('marketplace-state'), { target: { value: 'cached query' } })
     fireEvent.click(screen.getByTestId('capability-tab-skills'))
     expect(screen.getByTestId('capability-panel-skills')).toBeInTheDocument()
@@ -127,6 +167,48 @@ describe('Plugins capability workspace', () => {
     expect(screen.getByTestId('skill-remember-source')).toBeDisabled()
     resolvePreview({ token: 'preview', skills: [] })
     await waitFor(() => expect(screen.queryByTestId('skill-source')).not.toBeInTheDocument())
+  })
+  test('shares one peer catalog read while keeping bundled skills out of the marketplace', async () => {
+    const readCatalog = vi.fn().mockResolvedValue({
+      skills: [
+        { name: 'weekly', path: '/skills/weekly/SKILL.md', description: 'Summary' },
+        {
+          name: 'bundled',
+          path: '/skills/bundled/SKILL.md',
+          description: '',
+          plugin_name: 'tools',
+        },
+      ],
+      runtimePluginIds: [],
+      marketplaces: [],
+      store: { plugins: [] },
+    })
+    const services = { composerCatalogApi: { readCatalog } } as unknown as WorkbenchServices
+    const inventory = createDeviceInventory(services, 'peer', 'peer', 'scope', key => key)
+    const resource = createDeviceSkills(
+      services,
+      'peer',
+      'peer',
+      '',
+      'peer',
+      inventory.readDeviceCatalog
+    )
+    const stopPlugins = inventory.plugins.subscribe(() => {})
+    const stopSkills = resource.subscribe(() => {})
+    try {
+      await waitFor(() => expect(inventory.plugins.getSnapshot().status).toBe('ready'))
+      await waitFor(() => expect(resource.getSnapshot().status).toBe('ready'))
+      expect(resource.getSnapshot().data?.rows.map(row => row.title)).toEqual(['weekly'])
+      expect(resource.getSnapshot().data?.setEnabled).toBeUndefined()
+      expect(readCatalog).toHaveBeenCalledTimes(1)
+      readCatalog.mockResolvedValue({ skills: [] })
+      inventory.refresh()
+      await resource.reload()
+      expect(resource.getSnapshot().data?.rows).toEqual([])
+    } finally {
+      stopSkills()
+      stopPlugins()
+    }
   })
   test('labels enabled skill switches with their disabling action', async () => {
     vi.mocked(api.listStandaloneSkills).mockResolvedValue({

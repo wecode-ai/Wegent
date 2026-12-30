@@ -4,7 +4,7 @@ import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnect
 import { navigateTo } from '@/lib/navigation'
 import type { SkillSourceView } from '@/api/wegentSkillSource'
 
-export const sources = ['all', 'wegent', 'shared', 'created', 'imported'] as const
+export const sources = ['all', 'wegent', 'shared', 'created'] as const
 export interface MarketLocation {
   projectPath: string
   query: string
@@ -23,10 +23,14 @@ export function useSkillMarketNavigation() {
   const session = useContext(CloudConnectionContext)?.accountSession
   const services = useContext(WorkbenchContext)?.services
   const owner = session ?? services
+  function save(location: MarketLocation) {
+    if (owner) returns.set(owner, location)
+  }
   return {
+    save,
     previous: owner && returns.get(owner),
     manage(location: MarketLocation) {
-      if (owner) returns.set(owner, location)
+      save(location)
       navigateTo('/plugins/manage?tab=skills')
     },
   }

@@ -31,6 +31,7 @@ function PluginsWorkspaceContent({ initialSkills, ...props }: Props) {
     <CapabilityWorkspace
       key={String(initialSkills)}
       initialSkills={initialSkills}
+      sidebarCollapsed={props.sidebarCollapsed}
       topBarLeftActions={props.topBarLeftActions}
     >
       {renderPluginCatalogWorkspace({ ...view, topBarLeftActions: undefined })}

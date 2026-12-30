@@ -91,10 +91,10 @@ export function SkillIcon({ row, small = false }: { row: MarketRow; small?: bool
       className={
         'inline-flex shrink-0 items-center justify-center rounded-xl ' +
         color +
-        (small ? ' size-8' : ' size-10')
+        (small ? ' size-full !rounded-[3px]' : ' size-10')
       }
     >
-      <Icon size={small ? 17 : 21} />
+      <Icon size={small ? 11 : 21} />
     </span>
   )
 }

@@ -6,7 +6,10 @@ import {
   type StandaloneSkill,
 } from '@/api/local/capabilities'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import type { DeviceAccess } from '@/features/device-management/deviceInventorySource'
+import {
+  readRuntimeDeviceCatalog,
+  type DeviceAccess,
+} from '@/features/device-management/deviceInventorySource'
 import { devicePluginSkillsChangedEvent } from '@/features/plugins/pluginTrial'
 import { originOf } from './skillOrigin'
 
@@ -17,7 +20,8 @@ async function readDeviceSkills(
   services: WorkbenchServices,
   deviceId: string,
   access: DeviceAccess,
-  projectPath: string
+  projectPath: string,
+  peerCatalog?: () => ReturnType<typeof readRuntimeDeviceCatalog>
 ): Promise<SkillList> {
   if (access === 'local')
     return {
@@ -26,12 +30,10 @@ async function readDeviceSkills(
     }
   if (access === 'peer') {
     // Remote access to another desktop permits the composer catalog, not configuration RPCs.
-    const snapshot = await services.composerCatalogApi?.readCatalog(
-      { deviceId, scope: 'workspace', workspacePath: null, runtime: 'codex' },
-      true,
-      { deviceOnly: true }
-    )
-    if (!snapshot || snapshot.unavailableSources?.includes('codex-skills'))
+    const snapshot = await (peerCatalog
+      ? peerCatalog()
+      : readRuntimeDeviceCatalog(services, deviceId))
+    if (snapshot.unavailableSources?.includes('codex-skills'))
       throw new Error('Skill catalog unavailable')
     return {
       skills: snapshot.skills
@@ -57,14 +59,16 @@ export function createDeviceSkills(
   deviceId: string,
   access: DeviceAccess,
   projectPath: string,
-  resourceKey = deviceId
+  resourceKey = deviceId,
+  peerCatalog?: () => ReturnType<typeof readRuntimeDeviceCatalog>
 ) {
   return createAsyncResource(resourceKey, async () => {
     const { skills, setEnabled, errors } = await readDeviceSkills(
       services,
       deviceId,
       access,
-      projectPath
+      projectPath,
+      peerCatalog
     )
     const rows = skills
       .filter(skill => !isPluginSkill(skill))

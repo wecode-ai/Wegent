@@ -3,24 +3,19 @@ import { Switch, TextField } from '@wegent/collaboration/controls'
 import { IconButton } from '@wegent/collaboration/controls/IconButton'
 import { RefreshCw } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useWorkbench } from '@/features/workbench/useWorkbench'
 import {
   PluginManagementList,
   PluginManagementRow,
 } from '@/components/plugins/PluginManagementRows'
 import { PluginDevicePicker } from '@/features/device-management/PluginDevicePicker'
 import { DevicePickerFooter } from '@/features/device-management/PluginDeviceView'
-import { isDeviceReachable } from '@/features/device-management/useDeviceSections'
-import {
-  usePluginDeviceSelection,
-  useDeviceDirectoryRefresh,
-} from '@/features/device-management/usePluginDeviceSelection'
+import { useSkillDevice } from './useSkillDevice'
 import { ManagementLayout } from '../ManagementLayout'
 import { ManagementStateFilter, type Filter } from '../ManagementStateFilter'
 import { SkillIcon } from './SkillCards'
 import { PAGE_SIZE, SkillPager } from './SkillPager'
 import { useSkillMarketNavigation } from './skillMarketNavigation'
-import { createDeviceSkills, type DeviceSkillList } from './deviceSkills'
+import type { createDeviceSkills, DeviceSkillList } from './deviceSkills'
 
 export default function SkillManagementWorkspace(props: {
   sidebarCollapsed: boolean
@@ -29,38 +24,10 @@ export default function SkillManagementWorkspace(props: {
 }) {
   const { t } = useTranslation('capabilities')
   const { t: common } = useTranslation('common')
-  const { target, device, access } = usePluginDeviceSelection()
-  const { refreshing, refresh, failed } = useDeviceDirectoryRefresh(target)
   const [open, setOpen] = useState(false)
-  const { services } = useWorkbench()
   const { previous } = useSkillMarketNavigation()
-  const projectPath = access === 'local' ? (previous?.projectPath ?? '') : ''
-  const deviceId = device?.device_id
-  const resourceKey = JSON.stringify([
-    deviceId,
-    device?.id,
-    device?.runtime_instance_id,
-    access,
-    projectPath,
-  ])
-  const resource = useMemo(
-    () =>
-      deviceId && isDeviceReachable(access)
-        ? createDeviceSkills(services, deviceId, access, projectPath, resourceKey)
-        : undefined,
-    [services, deviceId, access, projectPath, resourceKey]
-  )
-  const refreshDevice = async () => {
-    const before = resource?.getSnapshot()
-    await refresh()
-    if (
-      resource?.hasSubscribers() &&
-      before === resource.getSnapshot() &&
-      before?.status !== 'loading' &&
-      !before?.data?.writing
-    )
-      await resource.reload()
-  }
+  const { device, access, projectPath, resource, resourceKey, refreshing, failed, refreshDevice } =
+    useSkillDevice(previous?.projectPath ?? '')
   return (
     <ManagementLayout
       {...props}

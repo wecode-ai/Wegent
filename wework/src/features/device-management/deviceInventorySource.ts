@@ -21,6 +21,16 @@ import type { InstalledPlugin, LocalDeviceSkill } from '@/types/api'
 export type DeviceAccess = 'local' | 'remote' | 'peer'
 type List<T> = { items: T[]; partial?: boolean }
 
+export async function readRuntimeDeviceCatalog(services: WorkbenchServices, deviceId: string) {
+  const snapshot = await services.composerCatalogApi?.readCatalog(
+    { deviceId, scope: 'workspace', workspacePath: null, runtime: 'codex' },
+    true,
+    { deviceOnly: true }
+  )
+  if (!snapshot) throw new Error('Device catalog unavailable')
+  return snapshot
+}
+
 export function createDeviceInventory(
   services: WorkbenchServices,
   deviceId: string,
@@ -32,15 +42,7 @@ export function createDeviceInventory(
   let api: ProjectDevicePluginApi | undefined
   const catalog = createRequestCache()
   const readDeviceCatalog = () =>
-    catalog.get(deviceId, async () => {
-      const snapshot = await services.composerCatalogApi?.readCatalog(
-        { deviceId, scope: 'workspace', workspacePath: null, runtime: 'codex' },
-        true,
-        { deviceOnly: true }
-      )
-      if (!snapshot) throw new Error('Device catalog unavailable')
-      return snapshot
-    })
+    catalog.get(deviceId, () => readRuntimeDeviceCatalog(services, deviceId))
   const skills = createAsyncResource<List<LocalDeviceSkill>>(
     deviceId,
     async () => {
@@ -146,5 +148,5 @@ export function createDeviceInventory(
     localList = undefined
     catalog.invalidate()
   }
-  return { plugins, skills, toggle, observe, beginWrite, refresh, busy }
+  return { plugins, skills, readDeviceCatalog, toggle, observe, beginWrite, refresh, busy }
 }
