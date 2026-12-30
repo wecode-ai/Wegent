@@ -2348,6 +2348,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return document.visibilityState
     case 'getNativeWindowState':
       return JSON.stringify(await invokeDesktopHost('window.getState'))
+    case 'computerUsePanel':
+      return JSON.stringify(
+        await invokeDesktopHost('e2e.computerUsePanel', { action: command.value })
+      )
     case 'getWindowBackgroundPolicy':
       return JSON.stringify(
         await invokeDesktopHost('e2e.getWindowBackgroundPolicy', {
