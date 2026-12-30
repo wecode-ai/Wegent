@@ -15,6 +15,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,6 +31,7 @@ import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import { ConversationListScreen } from '@/components/ConversationListScreen'
 import { WorkbenchWorkspace } from '@/components/WorkbenchWorkspace'
+import { DraftContext, createDrafts } from '@/components/collaboration/drafts'
 import { CollaborationServiceContext } from '@/components/workspaceContext'
 import type { Collaboration, createCollaboration } from '@/services/collaboration'
 import { MobileWorkbenchTabs } from '@/components/MobileWorkbenchTabs'
@@ -175,9 +177,14 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   const accountScope = JSON.stringify([config?.apiBaseUrl, userId, local.runtime?.accountScope])
   const { api } = runtime
   const phone = local.runtime
+  const [drafts] = useState(createDrafts)
+  const draftContext = useMemo(
+    () => ({ drafts, backend: devicePinScope, phone: phone?.accountScope }),
+    [drafts, devicePinScope, phone?.accountScope]
+  )
   const collaboration = useMemo(() => {
     let service: Collaboration | undefined
-    return (create: typeof createCollaboration) =>
+    const get = (create: typeof createCollaboration) =>
       (service ??= create(
         userId ? api.collaborationTransport() : null,
         phone,
@@ -185,7 +192,15 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
         userLabel,
         api
       ))
+    return { get, invalidate: (store: 'local' | 'backend') => service?.invalidateProjects(store) }
   }, [accountScope, api, phone, userId, userLabel])
+  const phoneReady = local.status.state === 'running'
+  useLayoutEffect(() => {
+    if (!phoneReady) collaboration.invalidate('local')
+  }, [collaboration, phoneReady])
+  useLayoutEffect(() => {
+    if (!runtime.cloudConnected) collaboration.invalidate('backend')
+  }, [collaboration, runtime.cloudConnected])
   useMobileTaskTelemetry({
     work: runtime.work,
     taskRunningByKey: runtime.taskRunningByKey,
@@ -304,8 +319,8 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                       state.routes[state.index - 1]?.name === 'assistantConversation')
                   }
                 >
-                  <CollaborationServiceContext.Provider value={collaboration}>
-                    {children}
+                  <CollaborationServiceContext.Provider value={collaboration.get}>
+                    <DraftContext.Provider value={draftContext}>{children}</DraftContext.Provider>
                   </CollaborationServiceContext.Provider>
                 </AssistantSessionProvider>
               )
@@ -593,6 +608,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                 <ModelPickerScreen
                   loading={runtime.modelsLoading}
                   error={runtime.modelsError}
+                  connectionIssue={runtime.modelConnectionIssue}
                   onLoadModels={runtime.loadModels}
                   models={runtime.models}
                   onDismiss={navigation.goBack}

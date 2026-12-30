@@ -193,7 +193,7 @@ export function createIssueDiscussion(
               previous.controller.abort()
               previous.apply = undefined
             }
-            if (ownsComposer()) options.onPersisted?.()
+            options.onPersisted?.()
           },
           onMessages: incoming => feed.mergeSendReceipt(epoch, incoming),
           canExecute: () => !options.commentOnly && current(),
@@ -205,7 +205,10 @@ export function createIssueDiscussion(
           },
         })
       } catch (error) {
-        if (ownsComposer() && !(error instanceof Error && error.name === 'RunnerSelectionCancelled'))
+        if (
+          ownsComposer() &&
+          !(error instanceof Error && error.name === 'RunnerSelectionCancelled')
+        )
           throw error
       } finally {
         if (previous && !persisted) {

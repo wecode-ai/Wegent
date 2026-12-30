@@ -1,3 +1,4 @@
+import { isCloudModelType } from '../../../packages/chat-core/src/local-runtime-model'
 import { createPendingSignals } from '@/domain/pendingSignals'
 import { useMobileFollowUp } from './mobileFollowUp'
 import { useProjectActions } from './useProjectActions'
@@ -196,8 +197,14 @@ export function useMobileRuntime(
     },
     target
   )
-  const { models, selectedModel, selectedModelOptions, loadLocalModels, modelSelection } =
-    deviceModels
+  const { models, selectedModel, selectedModelOptions, loadLocalModels } = deviceModels
+  const offlineModel =
+    target.isPhoneLocal &&
+    !cloudConnection.connected &&
+    isCloudModelType(deviceModels.modelSelection?.modelType ?? deviceModels.explicitModelType)
+  const modelSelection = offlineModel ? null : deviceModels.modelSelection
+  const offlineHint = offlineModel ? '云端模型暂不可用，请切换到本机模型或等待云端恢复连接' : null
+  const modelConnection = offlineModel ? failures.find(f => f.id === 'cloud-connection') : undefined
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [stoppingTaskKey, setStoppingTaskKey] = useState<string | null>(null)
@@ -286,6 +293,17 @@ export function useMobileRuntime(
     setStoppingTaskKey(current => (current === key ? null : current))
   }, [])
 
+  const retryCatalog = useCallback(
+    (address: RuntimeTaskAddress, commandExit = false) => {
+      if (!local?.ownsDevice(address.deviceId)) return
+      const stillNeeded = () =>
+        local.status.state === 'running' &&
+        !!localOptions?.models?.hasPendingCatalog(local, commandExit)
+      if (stillNeeded()) void loadLocalModels(stillNeeded)
+    },
+    [local, localOptions?.models, loadLocalModels]
+  )
+
   const observeTranscript = useCallback(
     (address: RuntimeTaskAddress, page?: 'older') => {
       const key = runtimeTranscriptKey(address)
@@ -293,11 +311,17 @@ export function useMobileRuntime(
       const observation = lifecycle.transcriptRequested(address)
       return (transcript: RuntimeTranscriptResponse) => {
         clearFailure(`transcript:${key}`)
+        const becameIdle =
+          transcript.running === false &&
+          lifecycle.isRunning(observation.key, tasksRef.current.get(observation.key)?.task)
         const projectionChanged =
           typeof transcript.running === 'boolean' &&
           lifecycle.transcriptReceived(observation, transcript.running)
         if (transcript.running === true && projectionChanged) clearMobileTaskOutcome(address)
-        if (projectionChanged) publishTaskLifecycle()
+        if (projectionChanged) {
+          publishTaskLifecycle()
+          if (becameIdle) retryCatalog(address)
+        }
         if (
           transcript.running === false &&
           lifecycle.snapshot().get(runtimeTaskKey(address)) === false
@@ -308,7 +332,7 @@ export function useMobileRuntime(
           setCurrentTitle(transcript.title)
       }
     },
-    [clearStoppingTask, lifecycle, publishTaskLifecycle, clearFailure]
+    [clearStoppingTask, lifecycle, publishTaskLifecycle, clearFailure, retryCatalog]
   )
 
   const {
@@ -710,7 +734,17 @@ export function useMobileRuntime(
 
   useRuntimeLifecycleEvents({
     pendingSignals,
-    onIdle,
+    onCommandExit: useCallback(
+      (address: RuntimeTaskAddress) => retryCatalog(address, true),
+      [retryCatalog]
+    ),
+    onIdle: useCallback(
+      (address: RuntimeTaskAddress) => {
+        onIdle(address)
+        retryCatalog(address)
+      },
+      [onIdle, retryCatalog]
+    ),
     readEventScope,
     stream,
     lifecycle,
@@ -895,6 +929,11 @@ export function useMobileRuntime(
     [publishSelectedDevice, resetTranscript]
   )
 
+  const usesPhoneCloudModel = target.isPhoneLocal && isCloudModelType(modelSelection?.modelType)
+  const checkSendAccount = useMemo(
+    () => (usesPhoneCloudModel ? api.captureBackendGuard() : undefined),
+    [api, backendIdentity, usesPhoneCloudModel]
+  )
   const send = useCallback(
     async (rawMessage: string, options?: NewConversationOptions): Promise<boolean> => {
       const trimmedMessage = rawMessage.trim()
@@ -905,6 +944,10 @@ export function useMobileRuntime(
         currentTaskRunning
       )
         return false
+      if (offlineHint) {
+        setError(offlineHint)
+        return false
+      }
       const message = trimmedMessage || attachmentFallbackMessage(options?.attachments)
       const displayTitle = titleFrom(
         trimmedMessage || options?.attachments?.[0]?.filename?.trim() || '图片消息'
@@ -912,8 +955,10 @@ export function useMobileRuntime(
       const userMessageId = Crypto.randomUUID()
       let sendTransition: RuntimeSendTransition | null = null
       const selection = selectionRevisionRef.current
-      const draftIsCurrent = () =>
-        selectionRevisionRef.current === selection && !currentAddressRef.current
+      const draftIsCurrent = () => {
+        checkSendAccount?.()
+        return selectionRevisionRef.current === selection && !currentAddressRef.current
+      }
       let pendingCreation = !currentAddressRef.current
       let sendReceipt: ReturnType<typeof api.sendMessage> | undefined
       let provisionalAddress: RuntimeTaskAddress | null = null
@@ -941,6 +986,7 @@ export function useMobileRuntime(
 
       try {
         if (!selectedModel || !modelSelection) throw new Error('请选择可用模型')
+        checkSendAccount?.()
         const initialGoal = options?.pursueGoal
           ? { objective: message, status: 'active' as const, tokenBudget: null }
           : undefined
@@ -954,6 +1000,7 @@ export function useMobileRuntime(
           subscription = subscribe(address)
           await subscription.ready
           subscription.requireCurrent()
+          checkSendAccount?.()
           sendReceipt = api.sendMessage(address, message, userMessageId, modelSelection, {
             attachmentIds: options?.attachmentIds,
             ...(isPhoneLocalDeviceId(address.deviceId)
@@ -1033,6 +1080,7 @@ export function useMobileRuntime(
                 runtimeWorkspaceRoots: selectedProject.roots.map(root => root.path),
               }
             : {}
+        checkSendAccount?.()
         const creation = api.createConversation({
           schemaVersion: 2,
           deviceId,
@@ -1143,6 +1191,7 @@ export function useMobileRuntime(
     },
     [
       api,
+      checkSendAccount,
       activateTranscript,
       discardDraft,
       stageUserMessage,
@@ -1154,6 +1203,7 @@ export function useMobileRuntime(
       selectedDeviceId,
       selectedModel,
       selectedModelOptions,
+      offlineHint,
       modelSelection,
       deviceModels.deviceId,
       selectedWorkspace,
@@ -1349,6 +1399,12 @@ export function useMobileRuntime(
     loadLocalModels,
     modelsLoading: deviceModels.modelsLoading,
     modelsError: deviceModels.modelsError,
+    modelConnectionIssue: offlineHint
+      ? {
+          error: offlineHint,
+          retry: modelConnection ? () => retryFailure(modelConnection) : undefined,
+        }
+      : undefined,
     send,
     stop,
     respondToUserInput: userInput.respondToUserInput,

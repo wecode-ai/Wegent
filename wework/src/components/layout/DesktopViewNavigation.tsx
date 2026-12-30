@@ -1,4 +1,4 @@
-import { useContext, useRef, type ReactNode } from 'react'
+import { memo, useContext, useRef, type ReactNode } from 'react'
 import type { SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications/usePendingQueue'
@@ -35,6 +35,7 @@ interface Props {
 
 function TaskNavigationBadge() {
   const { taskUnreadCount: count } = useWorkbenchSidebarReminders()
+  if (count <= 0) return null
   return <SidebarUnreadBadge count={count} unit="tasks" testId="workspace-tab-task-unread-count" />
 }
 
@@ -44,7 +45,7 @@ export function AssistantNavigationBadge() {
   return <SidebarUnreadBadge count={standInUnreadCount} testId="personal-stand-in-unread-count" />
 }
 
-function CollaborationTabLabel({ label }: { label: string }) {
+const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { label: string }) {
   const count = useContext(AssignmentCountContext)
   const { t } = useTranslation('common')
   const title = count
@@ -68,9 +69,9 @@ function CollaborationTabLabel({ label }: { label: string }) {
       />
     </>
   )
-}
+})
 
-function PendingViewTab({ tabId }: { tabId?: string }) {
+const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string }) {
   const { t } = useTranslation('common')
   const interactions = usePendingSummary()
   const projects = interactions?.projectsSupported
@@ -111,7 +112,7 @@ function PendingViewTab({ tabId }: { tabId?: string }) {
       />
     </TabsTab>
   )
-}
+})
 
 const viewText = 'text-base [@container(width<260px)]:text-sm'
 const viewClass = `flex min-w-0 items-center justify-center gap-0.5 px-0 hover:bg-sidebar-hover md:min-h-8 ${viewText}`

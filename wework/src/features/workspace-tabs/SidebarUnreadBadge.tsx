@@ -1,7 +1,8 @@
+import { memo } from 'react'
 import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 
-export function SidebarUnreadBadge({
+export const SidebarUnreadBadge = memo(function SidebarUnreadBadge({
   count,
   selected = false,
   unit = 'messages',
@@ -24,4 +25,4 @@ export function SidebarUnreadBadge({
       inverted={selected}
     />
   )
-}
+})

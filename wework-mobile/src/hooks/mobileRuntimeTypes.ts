@@ -59,6 +59,7 @@ export interface MobileRuntimeState {
   models: UnifiedModel[]
   modelsLoading: boolean
   modelsError: string | null
+  modelConnectionIssue?: { error: string; retry?: () => Promise<void> }
   loadModels: (force?: boolean) => Promise<void>
   loadLocalModels: () => Promise<void>
   selectedModel: UnifiedModel | null

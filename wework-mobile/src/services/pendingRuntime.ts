@@ -1,3 +1,4 @@
+import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import { randomUUID } from 'expo-crypto'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
@@ -21,7 +22,6 @@ import type {
   RequestUserInputResponse,
   RuntimeDeviceWorkspace,
   RuntimeProjectRef,
-  RuntimeTaskAddress,
   RuntimeWorkListResponse,
 } from '@/types/runtime'
 import { throwIfAborted } from './mobileAbort'
@@ -33,7 +33,15 @@ interface RuntimeReadOptions {
   force?: boolean
   deviceName?: string
   viewerIds?: number[]
-  onError?: (error: unknown, address: RuntimeTaskAddress) => void
+  onError?: (error: unknown, item: ConversationItem) => void
+}
+
+const phoneReaders = new WeakMap<RuntimeApi, object>()
+function readerScope(api: RuntimeApi, device: string) {
+  if (!isPhoneLocalDeviceId(device)) return api
+  let scope = phoneReaders.get(api)
+  if (!scope) phoneReaders.set(api, (scope = {}))
+  return scope
 }
 
 export function readPendingConversation(
@@ -42,7 +50,11 @@ export function readPendingConversation(
   signal: AbortSignal,
   createdAt?: number | string | null
 ): Promise<PendingEntry[]> {
-  return readLimited(api, () => readConversation(api, item, signal, createdAt), signal)
+  return readLimited(
+    readerScope(api, item.address.deviceId),
+    () => readConversation(api, item, signal, createdAt),
+    signal
+  )
 }
 
 async function readConversation(
@@ -182,7 +194,7 @@ export async function readPendingRuntime(
 ): Promise<PendingEntry[]> {
   throwIfAborted(signal)
   const work = await readLimited(
-    api,
+    readerScope(api, deviceId),
     () => api.pendingRuntimeWork(deviceId, signal, options.deviceName, options.viewerIds),
     signal
   )
@@ -234,7 +246,7 @@ export async function readPendingRuntime(
       } catch (error) {
         throwIfAborted(signal)
         if (!options.onError) throw error
-        options.onError(error, item.address)
+        options.onError(error, item)
         results[slot] = failedRead(item, previous)
       }
     }

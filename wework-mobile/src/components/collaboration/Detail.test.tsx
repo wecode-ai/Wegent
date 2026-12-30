@@ -1,3 +1,4 @@
+import { createDrafts, DraftContext } from './drafts'
 import { InlineBack } from '../InlineBack'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
@@ -12,7 +13,7 @@ import {
 } from '../../../../packages/collaboration/src/agent-form/runnerRouting'
 import type { ProjectChatClient } from '../../../../packages/chat-core/src/project-chat'
 import { FilePreviewContext, type MobileFilePreviewActions } from '../files/FilePreviewContext'
-import { Context, type Screen } from './context'
+import { Context, createAsyncResource, type Screen } from './context'
 import { Detail } from './Detail'
 import { IssueBody } from './IssueBody'
 import type { DetailRow, DetailSection } from './DetailRows'
@@ -110,7 +111,7 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 0.5 },
 }))
 
-async function mountDetail() {
+async function mountDetail(invited = false) {
   const project = {
     id: 'p',
     name: 'Mobile',
@@ -122,6 +123,7 @@ async function mountDetail() {
   const issue = {
     id: 'i',
     cloud_project_id: 'p',
+    invited_only: invited,
     title: '引用回复',
     is_unread: true,
     activity_read_sequence: 1,
@@ -231,9 +233,12 @@ async function mountDetail() {
     activity_read_sequence: 4,
     is_unread: false,
   }))
+  const projects = vi.fn(async () => ({ items: [project] }))
+  if (invited) projects.mockResolvedValueOnce({ items: [] })
   const service = createCollaboration(
     {
-      get: async <T,>(url: string) => (await get(url)) as T,
+      get: async <T,>(url: string) =>
+        (url === '/v1/cloud-projects' ? await projects() : await get(url)) as T,
       post: async <T,>(url: string, data: unknown) => (await post(url, data)) as T,
       patch: vi.fn(),
       delete: vi.fn(),
@@ -246,6 +251,8 @@ async function mountDetail() {
   const openTask = vi.fn()
   const value = {
     service,
+    cloudReady: true,
+    localReady: false,
     userId: 7,
     openTask,
     changed: vi.fn(),
@@ -263,17 +270,18 @@ async function mountDetail() {
   } as unknown as React.ContextType<typeof Context>
   const props = {
     navigation: { setOptions: vi.fn() },
-    route: { params: { id: 'i', project } },
+    route: { params: { id: 'i', project: invited ? null : project, projectId: 'p' } },
   } as unknown as Screen<'issue'>
   let renderer!: ReactTestRenderer
+  const screen = (cloudReady: boolean) => (
+    <FilePreviewContext.Provider value={{ openFile } as unknown as MobileFilePreviewActions}>
+      <Context.Provider value={{ ...value!, cloudReady }}>
+        <Detail {...props} />
+      </Context.Provider>
+    </FilePreviewContext.Provider>
+  )
   await act(async () => {
-    renderer = create(
-      <FilePreviewContext.Provider value={{ openFile } as unknown as MobileFilePreviewActions}>
-        <Context.Provider value={value}>
-          <Detail {...props} />
-        </Context.Provider>
-      </FilePreviewContext.Provider>
-    )
+    renderer = create(screen(true))
   })
   const control = (testID: string) => renderer.root.findByProps({ testID }).props
   const press = (testID: string) =>
@@ -282,6 +290,14 @@ async function mountDetail() {
     })
   return {
     renderer,
+    changed: value!.changed,
+    projects,
+    project,
+    connect: (ready: boolean) =>
+      act(async () => {
+        renderer.update(screen(ready))
+        if (!ready) service.invalidateProjects('backend')
+      }),
     issue,
     control,
     press,
@@ -468,6 +484,180 @@ it('renders provider attachments without exposing metadata, groups Issue discuss
     expect(unsubscribe).toHaveBeenCalledOnce()
   }
 })
+
+it('uses the current role after reconnect and keeps the draft while access is reduced', async () => {
+  const { renderer, control, finishComments, connect, projects, project } = await mountDetail()
+  try {
+    await act(async () => finishComments())
+    await act(() => control('collab-comment').onChangeText('pending edit'))
+    await connect(false)
+    projects.mockResolvedValueOnce({ items: [{ ...project, access_role: 'Viewer' }] })
+    await connect(true)
+    expect(control('collab-detail')).toBeDefined()
+    for (const testID of ['collab-owner', 'collab-comment'])
+      expect(renderer.root.findAllByProps({ testID })).toHaveLength(0)
+    await connect(false)
+    await connect(true)
+    expect(control('collab-comment').value).toBe('pending edit')
+    expect(control('collab-owner')).toBeDefined()
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it('restores project permissions for a route opened by invitation', async () => {
+  const { renderer, connect, issue, control, finishComments } = await mountDetail(true)
+  try {
+    await act(async () => finishComments())
+    expect(renderer.root.findAllByProps({ testID: 'collab-owner' })).toHaveLength(0)
+    await act(() => control('collab-comment').onChangeText('draft'))
+    await connect(false)
+    issue.invited_only = false
+    await connect(true)
+    expect(control('collab-owner')).toBeDefined()
+    expect(control('collab-comment').value).toBe('draft')
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it('ignores an old failure but reports a new failure after reconnect', async () => {
+  const { renderer, connect, post, press, finishComments } = await mountDetail()
+  try {
+    await act(async () => finishComments())
+    const receipt = Promise.withResolvers<never>()
+    post.mockReturnValueOnce(receipt.promise)
+    await press('collab-mark-read')
+    expect(post).toHaveBeenCalledOnce()
+    await connect(false)
+    await connect(true)
+    const old = new Error('old session')
+    await act(async () => receipt.reject(old))
+    expect(showErrorAlert).not.toHaveBeenCalledWith(old, expect.anything())
+    const current = new Error('current session')
+    post.mockRejectedValueOnce(current)
+    await press('collab-mark-read')
+    expect(showErrorAlert).toHaveBeenCalledWith(current, { title: '未能标记已读' })
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it('does not publish a read receipt from a disconnected session', async () => {
+  const { renderer, press, connect, post, changed, issue, control, finishComments } =
+    await mountDetail()
+  try {
+    await act(async () => finishComments())
+    const receipt = Promise.withResolvers<void>()
+    const respond = post.getMockImplementation()!
+    post.mockImplementationOnce(async (...args) => {
+      await receipt.promise
+      return respond(...args)
+    })
+    await press('collab-mark-read')
+    expect(post).toHaveBeenCalledOnce()
+    await connect(false)
+    issue.version++
+    await connect(true)
+    await act(async () => receipt.resolve())
+    expect(changed).not.toHaveBeenCalled()
+    expect(control('collab-mark-read')).toBeDefined()
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it('keeps detail retry available when the invitation is absent from the catalog', async () => {
+  const { renderer, connect, projects, get, control } = await mountDetail(true)
+  try {
+    await connect(false)
+    projects.mockResolvedValueOnce({ items: [] })
+    const detail = Promise.withResolvers<never>()
+    get.mockReturnValueOnce(detail.promise)
+    await connect(true)
+    expect(renderer.root.findAllByProps({ children: '项目已移除或无权访问' })).toHaveLength(0)
+    const failure = new Error('detail unavailable')
+    await act(async () => detail.reject(failure))
+    const notice = control('collab-error-detail')
+    expect(notice.error).toBe(failure)
+    await act(async () => notice.onRetry())
+    expect(control('collab-detail')).toBeDefined()
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it('keeps the invited discussion subscribed when the catalog has no matching project', async () => {
+  const { renderer, connect, projects, issue, subscribe, finishComments } = await mountDetail()
+  try {
+    await act(async () => finishComments())
+    await connect(false)
+    Object.assign(issue, { invited_only: true })
+    const pending = Promise.withResolvers<{ items: [] }>()
+    projects.mockReturnValueOnce(pending.promise)
+    await connect(true)
+    const count = subscribe.mock.calls.length
+    expect(count).toBeGreaterThan(1)
+    await act(async () => pending.resolve({ items: [] }))
+    expect(subscribe).toHaveBeenCalledTimes(count)
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it('restores a reply draft on reconnect without submitting it', async () => {
+  const { renderer, control, press, finishComments, connect, send, get, issue } =
+    await mountDetail()
+  try {
+    await act(async () => finishComments())
+    await press('collab-reply-root')
+    await act(() => control('collab-comment').onChangeText('keep my reply'))
+    await connect(false)
+    expect(renderer.root.findAllByProps({ testID: 'collab-comment' })).toHaveLength(0)
+    get.mockResolvedValueOnce({
+      ...issue,
+      title: 'Reconnected issue',
+      version: issue.version + 1,
+    })
+    await connect(true)
+    expect(JSON.stringify(renderer.toJSON())).toContain('Reconnected issue')
+    expect(control('collab-comment').value).toBe('keep my reply')
+    expect(control('collab-comment').placeholder).toBe('写回复…')
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
+it.each([false, true])(
+  'applies a late save receipt only to the submitted draft (edited=%s)',
+  async edited => {
+    const { renderer, control, press, finishComments, connect, send } = await mountDetail()
+    try {
+      await act(async () => finishComments())
+      const receipt = Promise.withResolvers<void>()
+      const save = send.getMockImplementation()!
+      send.mockImplementationOnce(() => receipt.promise.then(save))
+      await press('collab-reply-root')
+      await act(() => control('collab-comment').onChangeText('initial'))
+      await press('collab-comment-send')
+      await connect(false)
+      await connect(true)
+      await act(() => control('collab-comment').onChangeText(' initial  '))
+      expect(control('collab-comment').value).toBe(' initial  ')
+      await press('collab-reply-root')
+      expect(control('collab-comment-send').disabled).toBe(true)
+      await press('collab-comment-send')
+      expect(send).toHaveBeenCalledOnce()
+      if (edited) await act(() => control('collab-comment').onChangeText('new draft'))
+      await act(async () => receipt.resolve())
+      expect(control('collab-comment').value).toBe(edited ? 'new draft' : '')
+      expect(send).toHaveBeenCalledOnce()
+    } finally {
+      await act(() => renderer.unmount())
+    }
+  }
+)
 
 it('clears only saved drafts and distinguishes execution failure from send failure', async () => {
   const { renderer, control, press, finishComments, send, executeTaskComment } = await mountDetail()
@@ -668,6 +858,51 @@ it('confirms only requested routing fields and cancels without replaying the com
   }
 })
 
+it('restores an independent comment from creation when reopened through My Work', async () => {
+  const scope = { drafts: createDrafts(), backend: 'account' }
+  const value = {
+    cloudReady: true,
+    userId: 7,
+    runtime: { devices: [] },
+    service: {
+      cloudProjects: createAsyncResource('projects', async () => []),
+      detail: async () => ({
+        id: 'i',
+        title: 'Independent',
+        cloud_project_id: '',
+        status: 'pending',
+        edit_context: { resources: [] },
+      }),
+      attachments: () => ({ invalidate: vi.fn(), dispose: vi.fn() }),
+      comments: async () => [],
+    },
+  } as unknown as React.ContextType<typeof Context>
+  const screen = (projectId?: string) => (
+    <DraftContext.Provider value={scope}>
+      <Context.Provider value={value}>
+        <Detail
+          {...({
+            navigation: {},
+            route: { params: { project: null, id: 'i', projectId } },
+          } as unknown as Screen<'issue'>)}
+        />
+      </Context.Provider>
+    </DraftContext.Provider>
+  )
+  let renderer!: ReactTestRenderer
+  const input = () => renderer.root.findByProps({ testID: 'collab-comment' }).props
+  try {
+    await act(async () => {
+      renderer = create(screen())
+    })
+    await act(() => input().onChangeText('unsent'))
+    await act(() => renderer.update(screen('')))
+    expect(input().value).toBe('unsent')
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})
+
 it('reveals the requested discussion once when its replies and variable-height rows arrive', async () => {
   const message = {
     taskId: 'i',
@@ -677,10 +912,13 @@ it('reveals the requested discussion once when its replies and variable-height r
     content: '讨论',
     createdAt: '2026-12-27T04:01:00Z',
   }
+  const project = { id: 'p', project_store: 'local', access_role: 'Viewer' }
   const value = {
+    localReady: true,
     userId: 7,
     runtime: { devices: [] },
     service: {
+      localProjects: createAsyncResource('projects', async () => [project]),
       detail: async () => ({ id: 'i', title: '事项', cloud_project_id: 'p', status: 'pending' }),
       attachments: () => ({ invalidate: vi.fn(), dispose: vi.fn() }),
       comments: async () => [
@@ -692,7 +930,6 @@ it('reveals the requested discussion once when its replies and variable-height r
       ],
     },
   } as unknown as React.ContextType<typeof Context>
-  const project = { id: 'p', project_store: 'local', access_role: 'Viewer' }
   const props = {
     navigation: {},
     route: { params: { id: 'i', project, rootCommentId: 'root' } },
@@ -783,4 +1020,42 @@ it('keeps an attachment request alive while the same reply is streaming', async 
   } finally {
     await act(() => tree.unmount())
   }
+})
+
+it('only clears the submitted issue revision when a delayed receipt arrives', () => {
+  const { issues } = createDrafts()
+  const draft = { title: 'Before', description: '', requestId: 'request' }
+  issues.set('project', draft)
+  const acknowledge = issues.receipt('project')
+  issues.set('project', { ...draft, title: 'After' })
+  acknowledge()
+  expect(issues.get('project')?.title).toBe('After')
+  issues.receipt('project')()
+  expect(issues.has('project')).toBe(false)
+})
+
+it('reuses the request only for an unchanged issue after an uncertain submission', () => {
+  const { issues } = createDrafts()
+  const newId = vi.fn().mockReturnValueOnce('first').mockReturnValueOnce('second')
+  const fields = {
+    title: 'Review',
+    description: '',
+    assignee: { kind: 'human' as const, id: 7, key: 'human:7', name: 'Me' },
+  }
+  const first = issues.remember('project', fields, newId)
+  const confirmFirst = issues.receipt('project')
+  const spaced = { ...fields, title: ' Review ', description: '  ' }
+  expect(issues.remember('project', spaced, newId).requestId).toBe('first')
+  expect(issues.get('project')).toMatchObject(spaced)
+  expect(
+    issues.remember('project', { ...fields, assignee: { ...fields.assignee } }, newId).requestId
+  ).toBe(first.requestId)
+  const next = issues.remember(
+    'project',
+    { ...fields, assignee: { kind: 'agent', id: 7, key: 'agent:7', name: 'Agent' } },
+    newId
+  )
+  expect(next.requestId).toBe('second')
+  confirmFirst()
+  expect(issues.get('project')?.assignee?.key).toBe('agent:7')
 })

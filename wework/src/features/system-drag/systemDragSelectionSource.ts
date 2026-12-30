@@ -123,7 +123,7 @@ export function createSystemDragSelectionSource() {
   let selection: ManagedTextSelection | null = null
   let enabled = false
   let activePanel: Promise<number | undefined> | null = null
-  let stop: (() => void) | null = null
+  let bridge: ReturnType<typeof start> | null = null
   let generation = 0
   let title: string | null | undefined
   const observed = () => listeners.size > 0 && context !== null
@@ -292,12 +292,20 @@ export function createSystemDragSelectionSource() {
     if (request) dismissPanelAfter(request)
     else void dismissSystemDragPanel()
   }
-  function start() {
+  function start(initialTitle: string | null) {
     let disposed = false
     let retry: ReturnType<typeof setTimeout> | undefined
     let pending = false
     let dirty = false
-    const takePending = async () => {
+    const titleUpdate = (conversationTitle: string | null) => ({
+      conversationTitle,
+      requestedAt: performance.timeOrigin + performance.now(),
+    })
+    let unpublished: ReturnType<typeof titleUpdate> | undefined = titleUpdate(initialTitle)
+    const scheduleRetry = () => {
+      if (!disposed && !retry) retry = setTimeout(() => void takePending(), 1_000)
+    }
+    const takePending = async (activating = false) => {
       if (disposed || !observed()) return
       if (pending) {
         dirty = true
@@ -308,14 +316,18 @@ export function createSystemDragSelectionSource() {
       retry = undefined
       pending = true
       try {
+        const update = unpublished
         const payloads = await invokeDesktopHost<SystemDropPayload[]>('systemDrag.takePending', {
           windowLabel: getDesktopWindowLabel(),
+          ...update,
+          recovery: update && !activating,
         })
+        if (unpublished === update) unpublished = undefined
         if (!disposed && observed()) payloads.forEach(handlePayload)
       } catch (error) {
         if (!disposed) {
           reportTransferError(error)
-          retry = setTimeout(() => void takePending(), 1_000)
+          scheduleRetry()
         }
       } finally {
         pending = false
@@ -325,8 +337,19 @@ export function createSystemDragSelectionSource() {
     const unsubscribe = subscribeDesktopHostEvents(event => {
       if (event.type === 'systemDrag.pending') void takePending()
     })
-    void takePending()
-    stop = () => {
+    void takePending(true)
+    const publishTitle = async (conversationTitle: string | null) => {
+      const update = titleUpdate(conversationTitle)
+      unpublished = update
+      try {
+        await invokeDesktopHost('systemDrag.setContext', update)
+        if (unpublished === update) unpublished = undefined
+      } catch (error) {
+        console.error('[Wework] Failed to set system drag context:', error)
+        if (unpublished === update) scheduleRetry()
+      }
+    }
+    const stop = () => {
       disposed = true
       clearTimeout(retry)
       unsubscribe()
@@ -338,6 +361,7 @@ export function createSystemDragSelectionSource() {
       activePanel = null
       if (request) dismissPanelAfter(request)
     }
+    return { stop, publishTitle }
   }
   return {
     scheduleSelection,
@@ -356,18 +380,16 @@ export function createSystemDragSelectionSource() {
         findRuntimeTask(next.state.runtimeWork, next.state.currentRuntimeTask)?.title ?? null
       if (title !== nextTitle) {
         title = nextTitle
-        void invokeDesktopHost('systemDrag.setContext', { conversationTitle: title }).catch(error =>
-          console.error('[Wework] Failed to set system drag context:', error)
-        )
+        if (bridge) void bridge.publishTitle(nextTitle)
+        else bridge = start(nextTitle)
       }
-      if (!stop) start()
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
           generation++
-          stop?.()
-          stop = null
+          bridge?.stop()
+          bridge = null
           context = null
           title = undefined
         })

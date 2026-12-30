@@ -121,7 +121,7 @@ describe('dev-mac-app', () => {
     const inheritedNodePathReset = source.indexOf('unset WEWORK_NODE_PATH')
     const inheritedNodeKindReset = source.indexOf('unset WEWORK_NODE_RUNTIME_KIND')
     const electronBuild = source.indexOf('pnpm --dir electron run build')
-    const electronLaunch = source.indexOf('"$ELECTRON_BINARY" "$WEWORK_DIR/electron"')
+    const electronLaunch = source.indexOf('exec /usr/bin/open -nW')
     expect(electronNodeReset).toBeGreaterThan(-1)
     expect(inheritedNodePathReset).toBeGreaterThan(electronNodeReset)
     expect(inheritedNodeKindReset).toBeGreaterThan(inheritedNodePathReset)

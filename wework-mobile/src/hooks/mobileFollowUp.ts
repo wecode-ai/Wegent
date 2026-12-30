@@ -1,3 +1,4 @@
+import { isCloudModelType } from '../../../packages/chat-core/src/local-runtime-model'
 import { editableGuidance } from '@/domain/editableGuidance'
 import * as Crypto from 'expo-crypto'
 import { useLayoutEffect, useMemo, type RefObject } from 'react'
@@ -58,6 +59,7 @@ export function useMobileFollowUp(options: Options) {
     readMessages,
   } = options
   const local = useRegistry(api, options.localScope)
+  local.backendIdentity = options.backendIdentity
   const remote = useRegistry(api, options.backendIdentity)
   const registry = address && options.ownsLocal(address.deviceId) ? local : remote
   const key = address && runtimeTaskKey(address)
@@ -109,6 +111,12 @@ export function useMobileFollowUp(options: Options) {
         lifecycle.canGuideTurn(key, running, task))) &&
     (turn?.persistent ?? task?.modelSelection?.options?.reasoning === 'persistent')
   const checkCurrent = () => {
+    if (
+      registry === local &&
+      isCloudModelType(selection?.modelType) &&
+      local.backendIdentity !== options.backendIdentity
+    )
+      throw new Error('云端账号已变化，请重新操作')
     if (!registry.active || !current.current || runtimeTranscriptKey(current.current) !== scope)
       throw new Error('会话已切换')
   }

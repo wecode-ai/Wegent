@@ -25,7 +25,7 @@ import { throwIfAborted } from './mobileAbort'
 import { pendingReadConcurrency, readLimited } from './pendingReads'
 
 export { mergePendingProjects } from '@/domain/pendingProjects'
-type Report = (error: unknown) => void
+type Report = (error: unknown, rows?: PendingEntry[]) => void
 
 async function readAssignments(service: Collaboration, store: Store, signal: AbortSignal) {
   const page = service.pendingWork(store, signal)
@@ -80,7 +80,11 @@ async function discoverQuestions(
       const page = await service.pending.list(target, controller.signal)
       return { issue: page.issue, lookup: indexQuestions(target, page) }
     }
-    const result = readLimited(service, load, controller.signal).finally(() => {
+    const result = readLimited(
+      target.store === 'local' ? service.pending : service,
+      load,
+      controller.signal
+    ).finally(() => {
       if (pending.get(key)?.controller === controller) pending.delete(key)
     })
     read = { controller, readers: 0, result }
@@ -138,7 +142,7 @@ async function checkQuestions(
         } catch (error) {
           throwIfAborted(signal)
           if (!report) throw error
-          report(error)
+          report(error, items)
           if (keepOnError)
             for (const row of items) results.push({ ...row, replyTarget: undefined, cached: true })
         }

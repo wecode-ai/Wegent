@@ -66,6 +66,9 @@ interface ComposerToolbarProps extends Pick<
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
+  onClearSwarmMode?: () => void
   onSetGoal?: () => void
   onConfigureSupervisor?: () => void
   supervisorEnabled?: boolean
