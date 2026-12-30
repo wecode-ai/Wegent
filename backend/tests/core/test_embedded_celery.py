@@ -6,7 +6,6 @@ import os
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 from celery.platforms import EX_OK
 
@@ -80,105 +79,32 @@ def test_stop_embedded_celery_wakes_beat_sleep_and_signals_worker(
     assert embedded_celery.worker_state.should_stop == EX_OK
 
 
-def test_run_worker_restarts_with_backoff_until_shutdown(monkeypatch) -> None:
-    stop_event = threading.Event()
-    attempts = 0
-    waits: list[float] = []
-    clock = iter([10.0, 11.0, 20.0, 21.0, 30.0, 95.0, 100.0, 101.0])
-    reset_calls = 0
+def test_supervisor_handles_returns_and_errors_until_shutdown(monkeypatch) -> None:
+    stop = threading.Event()
+    ready = threading.Event()
+    waits = []
+    clock = iter([0, 1, 2, 3, 4, 65])
+    outcomes = iter([None, SystemExit(1), RuntimeError("broker error")])
 
-    def fake_worker_main(argv):
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            return None  # Celery.worker_main returns None after Click Exit
-        if attempts == 2:
-            raise SystemExit(1)
-        if attempts == 3:
-            raise RuntimeError("BUSY Redis is busy running a script")
-        stop_event.set()
-        return None
+    def run() -> None:
+        ready.set()
+        error = next(outcomes)
+        if error:
+            raise error
 
-    def fake_wait(delay: float) -> bool:
+    def wait(delay: float) -> bool:
+        assert not ready.is_set()
         waits.append(delay)
-        return stop_event.is_set()
+        if len(waits) == 3:
+            stop.set()
+        return stop.is_set()
 
-    def fake_reset() -> None:
-        nonlocal reset_calls
-        reset_calls += 1
-
-    monkeypatch.setattr(embedded_celery.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(stop_event, "wait", fake_wait)
-    monkeypatch.setattr(embedded_celery, "_reset_celery_worker_state", fake_reset)
-
-    app = SimpleNamespace(worker_main=fake_worker_main)
-    embedded_celery._run_worker(app, stop_event)
-
-    assert attempts == 4
-    assert reset_calls == 4
-    # 1st exit after 1s -> 1.0s; 2nd exit after 1s -> 2.0s;
-    # 3rd exit after 65s (>= 60s stable run) -> backoff resets to 1.0s.
-    assert waits == [1.0, 2.0, 1.0]
-
-
-def test_run_worker_stops_immediately_when_shutdown_requested_during_backoff(
-    monkeypatch,
-) -> None:
-    stop_event = threading.Event()
-    attempts = 0
-
-    def fake_worker_main(argv):
-        nonlocal attempts
-        attempts += 1
-        raise RuntimeError("transient broker error")
-
-    def fake_wait(delay: float) -> bool:
-        stop_event.set()
-        return True
-
-    monkeypatch.setattr(stop_event, "wait", fake_wait)
-    monkeypatch.setattr(embedded_celery, "_reset_celery_worker_state", lambda: None)
-
-    app = SimpleNamespace(worker_main=fake_worker_main)
-    embedded_celery._run_worker(app, stop_event)
-
-    assert attempts == 1
-
-
-def test_run_beat_restarts_with_backoff_until_shutdown(monkeypatch) -> None:
-    stop_event = threading.Event()
-    attempts = 0
-    waits: list[float] = []
-    created_beats = []
-
-    class FakeEmbeddedBeat:
-        def __init__(self, app, loglevel, stop_event=None):
-            self.app = app
-            self.loglevel = loglevel
-            self.stop_event = stop_event
-            created_beats.append(self)
-
-        def run(self):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise RuntimeError("transient beat error")
-            stop_event.set()
-
-    def fake_wait(delay: float) -> bool:
-        waits.append(delay)
-        return stop_event.is_set()
-
-    monkeypatch.setattr(embedded_celery, "_EmbeddedBeat", FakeEmbeddedBeat)
-    monkeypatch.setattr(stop_event, "wait", fake_wait)
-
-    embedded_celery._run_beat(MagicMock(), stop_event)
-
-    assert attempts == 2
-    assert len(created_beats) == 2
-    assert all(beat.stop_event is stop_event for beat in created_beats)
-    assert waits == [1.0]
-    assert embedded_celery._beat_service is None
+    monkeypatch.setattr(
+        embedded_celery, "time", SimpleNamespace(monotonic=lambda: next(clock))
+    )
+    monkeypatch.setattr(stop, "wait", wait)
+    embedded_celery._supervise("test", run, ready, stop)
+    assert waits == [1, 2, 1]
 
 
 def test_embedded_worker_unexpected_exit_does_not_mark_process_local_shutdown(
@@ -214,35 +140,6 @@ def test_standalone_worker_exit_still_marks_process_local_shutdown(
         assert local_shutdown.is_local_shutdown() is True
     finally:
         local_shutdown.reset_local_shutdown()
-
-
-def test_is_celery_running_reflects_worker_ready_and_crash_loop(monkeypatch) -> None:
-    alive = SimpleNamespace(is_alive=lambda: True)
-    monkeypatch.setattr(embedded_celery, "_worker_thread", alive)
-    monkeypatch.setattr(embedded_celery, "_beat_thread", alive)
-    monkeypatch.setattr(embedded_celery, "_last_worker_error", None)
-    monkeypatch.setattr(embedded_celery, "_last_beat_error", None)
-    embedded_celery._worker_ready.clear()
-    embedded_celery._beat_running.clear()
-
-    assert embedded_celery.is_celery_running() is False
-
-    embedded_celery.mark_embedded_worker_ready()
-    assert embedded_celery.is_celery_running() is False
-
-    embedded_celery._beat_running.set()
-    assert embedded_celery.is_celery_running() is True
-
-    # Unexpected worker shutdown clears readiness during crash/backoff.
-    monkeypatch.setattr(embedded_celery, "_embedded_mode_active", True)
-    monkeypatch.setattr(embedded_celery, "_shutdown_event", threading.Event())
-    celery_app.mark_celery_worker_local_shutdown()
-    assert embedded_celery.is_celery_running() is False
-    embedded_celery._beat_running.clear()
-
-
-def test_celery_app_enables_broker_channel_error_retry() -> None:
-    assert celery_app.celery_app.conf.broker_channel_error_retry is True
 
 
 def test_reset_celery_worker_state_clears_loop_and_inflight_but_keeps_revoked(

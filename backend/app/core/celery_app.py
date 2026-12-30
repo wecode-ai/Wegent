@@ -106,9 +106,6 @@ celery_app.conf.update(
     broker_transport_options={
         "visibility_timeout": settings.CELERY_BROKER_VISIBILITY_TIMEOUT,
     },
-    # Retry transient Redis broker channel errors (e.g. BUSY during a slow Lua
-    # script) in-place instead of terminating the worker immediately.
-    broker_channel_error_retry=True,
     result_backend_transport_options={
         "visibility_timeout": settings.CELERY_BROKER_VISIBILITY_TIMEOUT,
     },

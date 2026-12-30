@@ -24,7 +24,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from celery import Celery
 from celery.apps.beat import Beat
@@ -42,9 +42,8 @@ _shutdown_event = threading.Event()
 _embedded_mode_active = False
 _worker_ready = threading.Event()
 _beat_running = threading.Event()
-_last_worker_error: Optional[str] = None
-_last_beat_error: Optional[str] = None
 _lifecycle_lock = threading.Lock()
+_loader_lock = threading.Lock()
 
 _RESTART_INITIAL_DELAY_SECONDS = 1.0
 _RESTART_MAX_DELAY_SECONDS = 30.0
@@ -54,21 +53,17 @@ _RESTART_STABLE_RUN_SECONDS = 60.0
 class _InterruptibleBeatService(BeatService):
     """Celery Beat service whose sleep wakes immediately on embedded shutdown."""
 
-    def __init__(self, *args, stop_event: Optional[threading.Event] = None, **kwargs):
-        self._stop_event = stop_event
-        super().__init__(*args, **kwargs)
-
     def start(self, embedded_process: bool = False) -> None:
         from celery import signals
 
-        stop_event = getattr(self, "_stop_event", None) or _shutdown_event
         logger.info("[EmbeddedCelery] Beat service loop starting")
         signals.beat_init.send(sender=self)
         try:
-            while not self._is_shutdown.is_set() and not stop_event.is_set():
+            while not self._is_shutdown.is_set() and not _shutdown_event.is_set():
                 interval = self.scheduler.tick()
+                _beat_running.set()
                 if interval and interval > 0.0:
-                    if stop_event.wait(timeout=interval):
+                    if _shutdown_event.wait(timeout=interval):
                         break
                     if self.scheduler.should_sync():
                         self.scheduler._do_sync()
@@ -84,37 +79,21 @@ class _EmbeddedBeat(Beat):
 
     Service = _InterruptibleBeatService
 
-    def __init__(self, *args, stop_event: Optional[threading.Event] = None, **kwargs):
-        self._stop_event = stop_event
-        super().__init__(*args, **kwargs)
-
     def start_scheduler(self) -> None:
-        global _beat_service, _last_beat_error
-        stop_event = self._stop_event or _shutdown_event
-        service_kwargs = {
-            "app": self.app,
-            "max_interval": self.max_interval,
-            "scheduler_cls": self.scheduler_cls,
-            "schedule_filename": self.schedule,
-        }
-        if isinstance(self.Service, type) and issubclass(
-            self.Service, _InterruptibleBeatService
-        ):
-            service_kwargs["stop_event"] = stop_event
-        service = self.Service(**service_kwargs)
+        global _beat_service
+        service = self.Service(
+            app=self.app,
+            max_interval=self.max_interval,
+            scheduler_cls=self.scheduler_cls,
+            schedule_filename=self.schedule,
+        )
         _beat_service = service
-        if stop_event.is_set():
-            service.stop(wait=False)
-            return
-        _last_beat_error = None
-        _beat_running.set()
         try:
             if not self.quiet:
                 print(self.banner(service))
             self.setup_logging()
             service.start()
         finally:
-            _beat_running.clear()
             if _beat_service is service:
                 _beat_service = None
 
@@ -140,8 +119,6 @@ def is_embedded_celery_active() -> bool:
 
 def mark_embedded_worker_ready() -> None:
     """Record that the embedded worker consumer is ready to process tasks."""
-    global _last_worker_error
-    _last_worker_error = None
     _worker_ready.set()
 
 
@@ -151,195 +128,123 @@ def mark_embedded_worker_not_ready() -> None:
 
 
 def _reset_celery_worker_state() -> None:
-    """Clear module-level Celery and Kombu state before restarting an embedded worker."""
-    try:
-        worker_state.should_stop = None
-        worker_state.should_terminate = None
-        # Clear in-flight tracking without touching revoked task IDs.
-        worker_state.requests.clear()
-        worker_state.reserved_requests.clear()
-        worker_state.active_requests.clear()
-    except Exception:
-        logger.debug(
-            "[EmbeddedCelery] Unable to reset Celery worker state", exc_info=True
-        )
-    try:
-        from kombu.asynchronous import set_event_loop
+    """Discard the previous consumer's state but retain revoked task IDs."""
+    from kombu.asynchronous import set_event_loop
 
-        set_event_loop(None)
-    except Exception:
-        logger.debug("[EmbeddedCelery] Unable to reset Kombu event loop", exc_info=True)
+    worker_state.should_stop = None
+    worker_state.should_terminate = None
+    worker_state.requests.clear()
+    worker_state.reserved_requests.clear()
+    worker_state.active_requests.clear()
+    set_event_loop(None)
 
 
-def _next_restart_delay(current_delay: float, run_duration: float) -> float:
-    """Compute backoff delay before the next restart attempt."""
-    if run_duration >= _RESTART_STABLE_RUN_SECONDS:
-        return _RESTART_INITIAL_DELAY_SECONDS
-    return min(current_delay * 2.0, _RESTART_MAX_DELAY_SECONDS)
-
-
-def _run_worker(app: Celery, stop_event: Optional[threading.Event] = None) -> None:
-    """Run Celery worker in a thread, restarting with backoff on unexpected exit."""
-    global _last_worker_error
-    event = stop_event or _shutdown_event
-    restart_delay = _RESTART_INITIAL_DELAY_SECONDS
-    attempt = 0
-    while not event.is_set():
-        attempt += 1
-        started_at = time.monotonic()
-        _worker_ready.clear()
-        _reset_celery_worker_state()
-        if event.is_set():
-            break
-        exit_reason = "returned unexpectedly"
+def _supervise(
+    name: str, run: Callable[[], None], ready: threading.Event, stop: threading.Event
+) -> None:
+    """Restart one service until shutdown, including after a normal CLI return."""
+    delay = _RESTART_INITIAL_DELAY_SECONDS
+    while not stop.is_set():
+        started = time.monotonic()
         try:
-            logger.info(
-                "[EmbeddedCelery] Starting worker thread (attempt %d)...",
-                attempt,
-            )
-            # Use solo pool for thread-based execution
-            # concurrency=1 to avoid issues in embedded mode
-            app.worker_main(
-                argv=[
-                    "worker",
-                    "--loglevel=info",
-                    "--pool=solo",
-                    "--concurrency=1",
-                    "--without-heartbeat",
-                    "--without-gossip",
-                    "--without-mingle",
-                ]
-            )
-        except SystemExit as e:
-            exit_reason = f"raised SystemExit({e.code!r})"
-            if not event.is_set():
-                logger.error(f"[EmbeddedCelery] Worker {exit_reason}")
-        except Exception as e:
-            exit_reason = f"raised {type(e).__name__}: {e}"
-            if not event.is_set():
-                logger.error(f"[EmbeddedCelery] Worker error: {e}", exc_info=True)
+            run()
+        except (SystemExit, Exception):
+            if not stop.is_set():
+                logger.exception("[EmbeddedCelery] %s failed", name)
         finally:
-            _worker_ready.clear()
+            ready.clear()
 
-        if event.is_set():
-            break
-
-        _last_worker_error = exit_reason
-        run_duration = time.monotonic() - started_at
-        delay = (
-            _RESTART_INITIAL_DELAY_SECONDS
-            if run_duration >= _RESTART_STABLE_RUN_SECONDS
-            else restart_delay
-        )
-        logger.warning(
-            "[EmbeddedCelery] Worker %s after %.1fs; restarting in %.1fs...",
-            exit_reason,
-            run_duration,
-            delay,
-        )
-        if event.wait(delay):
-            break
-        restart_delay = _next_restart_delay(delay, run_duration)
+        if stop.is_set():
+            return
+        if time.monotonic() - started >= _RESTART_STABLE_RUN_SECONDS:
+            delay = _RESTART_INITIAL_DELAY_SECONDS
+        logger.warning("[EmbeddedCelery] %s exited, restarting in %.1fs", name, delay)
+        if stop.wait(delay):
+            return
+        delay = min(delay * 2, _RESTART_MAX_DELAY_SECONDS)
 
 
-def _run_beat(app: Celery, stop_event: Optional[threading.Event] = None) -> None:
-    """Run Celery beat scheduler in a thread, restarting with backoff on unexpected exit."""
-    global _beat_service, _last_beat_error
-    event = stop_event or _shutdown_event
-    restart_delay = _RESTART_INITIAL_DELAY_SECONDS
-    attempt = 0
-    while not event.is_set():
-        attempt += 1
-        started_at = time.monotonic()
-        _beat_running.clear()
-        exit_reason = "returned unexpectedly"
+def _initialize_loader(app: Celery) -> None:
+    # Celery marks the loader initialized before it finishes importing tasks.
+    # Keep that work on the daemon threads, but never consume a partial registry.
+    with _loader_lock:
         try:
-            logger.info(
-                "[EmbeddedCelery] Starting beat thread (attempt %d)...",
-                attempt,
-            )
-            beat = _EmbeddedBeat(app=app, loglevel="INFO", stop_event=event)
-            beat.run()
-        except SystemExit as e:
-            exit_reason = f"raised SystemExit({e.code!r})"
-            if not event.is_set():
-                logger.error(f"[EmbeddedCelery] Beat {exit_reason}")
-        except Exception as e:
-            exit_reason = f"raised {type(e).__name__}: {e}"
-            if not event.is_set():
-                logger.error(f"[EmbeddedCelery] Beat error: {e}", exc_info=True)
-        finally:
-            _beat_running.clear()
-            _beat_service = None
+            app.loader.init_worker()
+        except Exception:
+            app.loader.worker_initialized = False
+            raise
 
-        if event.is_set():
-            break
 
-        _last_beat_error = exit_reason
-        run_duration = time.monotonic() - started_at
-        delay = (
-            _RESTART_INITIAL_DELAY_SECONDS
-            if run_duration >= _RESTART_STABLE_RUN_SECONDS
-            else restart_delay
+def _run_worker(app: Celery) -> None:
+    _initialize_loader(app)
+    _reset_celery_worker_state()
+    if not _shutdown_event.is_set():
+        app.worker_main(
+            argv=[
+                "worker",
+                "--loglevel=info",
+                "--pool=solo",
+                "--concurrency=1",
+                "--without-heartbeat",
+                "--without-gossip",
+                "--without-mingle",
+            ]
         )
-        logger.warning(
-            "[EmbeddedCelery] Beat %s after %.1fs; restarting in %.1fs...",
-            exit_reason,
-            run_duration,
-            delay,
-        )
-        if event.wait(delay):
-            break
-        restart_delay = _next_restart_delay(delay, run_duration)
+
+
+def _run_beat(app: Celery) -> None:
+    _initialize_loader(app)
+    if not _shutdown_event.is_set():
+        _EmbeddedBeat(app=app, loglevel="INFO").run()
+
+
+def _start_thread(
+    name: str, run: Callable[[], None], ready: threading.Event
+) -> threading.Thread:
+    thread = threading.Thread(
+        target=_supervise,
+        args=(name, run, ready, _shutdown_event),
+        daemon=True,
+        name=name,
+    )
+    thread.start()
+    return thread
 
 
 def start_embedded_celery() -> None:
-    """Start embedded Celery worker and beat as daemon threads."""
-    global _worker_thread, _beat_thread, _shutdown_event, _embedded_mode_active
-    global _last_worker_error, _last_beat_error
-
+    """Only reuse a fully running pair. A draining pair must finish first."""
+    global _worker_thread, _beat_thread, _embedded_mode_active
     from app.core.celery_app import celery_app
 
     with _lifecycle_lock:
-        if (_worker_thread is not None and _worker_thread.is_alive()) or (
-            _beat_thread is not None and _beat_thread.is_alive()
-        ):
-            logger.warning(
-                "[EmbeddedCelery] Previous embedded Celery threads are still alive; "
-                "skipping duplicate start"
-            )
+        worker_alive = _worker_thread is not None and _worker_thread.is_alive()
+        beat_alive = _beat_thread is not None and _beat_thread.is_alive()
+        if worker_alive and beat_alive and not _shutdown_event.is_set():
             return
+        if worker_alive or beat_alive:
+            raise RuntimeError("Previous embedded Celery threads have not stopped")
 
-        stop_event = threading.Event()
-        _shutdown_event = stop_event
-        _embedded_mode_active = True
+        _shutdown_event.clear()
         _worker_ready.clear()
         _beat_running.clear()
-        _last_worker_error = None
-        _last_beat_error = None
-        worker_state.should_stop = None
-        worker_state.should_terminate = None
         _prepare_embedded_worker_environment()
-
-        # Start worker thread
-        _worker_thread = threading.Thread(
-            target=_run_worker,
-            args=(celery_app, stop_event),
-            daemon=True,
-            name="celery-worker",
+        # One retry owner: replace the whole consumer and its Hub on broker loss.
+        celery_app.conf.update(
+            broker_connection_retry=False, broker_connection_retry_on_startup=False
         )
-        _worker_thread.start()
-        logger.info("[EmbeddedCelery] Worker thread started")
-
-        # Start beat thread
-        _beat_thread = threading.Thread(
-            target=_run_beat,
-            args=(celery_app, stop_event),
-            daemon=True,
-            name="celery-beat",
-        )
-        _beat_thread.start()
-        logger.info("[EmbeddedCelery] Beat thread started")
+        _embedded_mode_active = True
+        try:
+            _worker_thread = _start_thread(
+                "celery-worker", lambda: _run_worker(celery_app), _worker_ready
+            )
+            _beat_thread = _start_thread(
+                "celery-beat", lambda: _run_beat(celery_app), _beat_running
+            )
+        except Exception:
+            _shutdown_event.set()
+            worker_state.should_stop = EX_OK
+            _embedded_mode_active = bool(_worker_thread and _worker_thread.is_alive())
+            raise
 
 
 def stop_embedded_celery(timeout: float = 10.0) -> None:
@@ -403,7 +308,7 @@ def stop_embedded_celery(timeout: float = 10.0) -> None:
             _beat_service = None
         if not still_alive:
             _embedded_mode_active = False
-        logger.info("[EmbeddedCelery] Embedded Celery stopped")
+            logger.info("[EmbeddedCelery] Embedded Celery stopped")
 
 
 def is_celery_running() -> bool:
@@ -413,8 +318,7 @@ def is_celery_running() -> bool:
         and _worker_thread.is_alive()
         and _beat_thread is not None
         and _beat_thread.is_alive()
+        and not _shutdown_event.is_set()
         and _worker_ready.is_set()
         and _beat_running.is_set()
-        and _last_worker_error is None
-        and _last_beat_error is None
     )
