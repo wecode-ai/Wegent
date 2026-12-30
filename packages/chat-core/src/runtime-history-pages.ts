@@ -357,12 +357,14 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
     next[index] = row
     return next
   }
-  if (index === previous.length - 1 && pages?.suffix[0]?.size === 1) {
+  // A non-tail edit invalidates the shared prefix even when the last chunk
+  // still has one row. Rebuild it once below before reusing the live tail.
+  const prior = index === previous.length - 1 ? appends.get(previous) : undefined
+  if (pages && prior?.tail.length === 1) {
     const suffix = pages.suffix.slice()
     suffix[0] = { rows: [row], start: 0, size: 1, level: 0 }
     const view = historyView({ front: pages.front, suffix }, previous.length)
-    const prior = appends.get(previous)
-    if (prior) appends.set(view, { base: prior.base, tail: suffix[0].rows })
+    appends.set(view, { base: prior.base, tail: suffix[0].rows })
     return view
   }
   const rows = previous.slice(index)
@@ -509,7 +511,8 @@ export function createHistoryFold<T, I>(
     else index = cached.index
     if (!cached || cached.pending) pages.set(base, { index })
     const snapshot = snapshots.get(rows)
-    if (tail.length && snapshot && !pages.has(snapshot)) pages.set(snapshot, { index, pending: tail })
+    if (tail.length && snapshot && !pages.has(snapshot))
+      pages.set(snapshot, { index, pending: tail })
     return { index, history, tail }
   }
 }
