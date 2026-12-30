@@ -95,7 +95,6 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
-  resumeLocalIssue?(task: RuntimeTaskAddress): Promise<string | null>
   subscribeMyWorkChanges?(listener: () => void): () => void
   batchMyWorkChanges?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>
   adoptPersonalTeam?(
