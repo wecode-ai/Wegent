@@ -2693,15 +2693,16 @@ mod tests {
                     auth_token: Some("fixture-token".into()),
                     backend_url: Some(api),
                     bot: json!([
-                        {"id": 1, "name": "lead", "shell_type": "ClaudeCode",
+                        {"id": 1, "name": "lead", "shell_type": "ClaudeCode", "capability_mode": "manual",
                          "native_capability_scope": "bot", "skills": ["leader-skill"],
                          "skill_refs": {"leader-skill": {"skill_id": 44, "namespace": "default"}}},
-                        {"id": 2, "name": "worker", "shell_type": "ClaudeCode",
+                        {"id": 2, "name": "worker", "shell_type": "ClaudeCode", "capability_mode": "manual",
                          "skills": ["member-skill"],
                          "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}},
-                        {"id": 3, "name": "peer", "shell_type": "ClaudeCode",
+                        {"id": 3, "name": "peer", "shell_type": "ClaudeCode", "capability_mode": "manual",
                          "skills": ["member-skill"], "preload_skills": ["member-skill"],
-                         "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}}
+                         "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}},
+                        {"id": 4, "name": "observer", "shell_type": "ClaudeCode", "capability_mode": "follow_device"}
                     ]),
                     ..Default::default()
                 };
@@ -2751,9 +2752,17 @@ mod tests {
                 };
                 let worker = &roles["worker-2"];
                 assert!(worker.get("skills").is_none());
+                let observer = &roles["observer-4"];
+                assert!(observer.is_object());
+                assert!(observer.get("skills").is_none());
+                assert!(observer.get("mcpServers").is_none());
                 if device {
                     assert!(spec.args().iter().any(|arg| arg == "--strict-mcp-config"));
                     assert!(worker["disallowedTools"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("mcp__lead__*")));
+                    assert!(observer["disallowedTools"]
                         .as_array()
                         .unwrap()
                         .contains(&json!("mcp__lead__*")));
@@ -2827,13 +2836,12 @@ mod tests {
             .err()
             .unwrap()
             .contains("field: plugins"));
-        request.bot[1]["plugins"] = Value::Null;
-        request.bot[1]["capability_mode"] = json!("follow_device");
-        assert!(super::super::coordinate_dispatch::prepare(&mut request)
+        request.bot[1] =
+            json!({"id":2,"shell_type":"ClaudeCode","capability_mode":"follow_device"});
+        assert!(coordinate_roles(&request, "ClaudeCode")
             .err()
             .unwrap()
-            .contains("field: capability_mode"));
-        request.bot[1]["capability_mode"] = Value::Null;
+            .contains("field: mcp_servers"));
         request.bot[0]["native_capability_scope"] = Value::Null;
         assert!(!claude_coordinate_enabled(&request).unwrap());
         assert!(validate_coordinate_grant_source(&request).is_err());
