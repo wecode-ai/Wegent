@@ -11,7 +11,10 @@ import {
 } from '@wegent/collaboration/conversation/conversationViewportCache'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { logSlowRuntimeSubscriber } from '@/lib/runtime-create-diagnostics'
-import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import {
+  getUnambiguousWorkbenchDeviceAliases,
+  resolveWorkbenchDeviceAlias,
+} from '@/lib/workbench-device'
 import type {
   DeviceInfo,
   RuntimeGoal,
@@ -193,7 +196,7 @@ let revisionByValue = new WeakMap<object, number>()
 let nextRevision = 1
 
 export function runtimeConversationKey(address: RuntimeTaskAddress): string {
-  return `${canonicalRuntimeConversationDeviceId(address.deviceId)}:${address.taskId}`
+  return `${resolveWorkbenchDeviceAlias(canonicalDeviceIdByAlias, address.deviceId.trim())}:${address.taskId}`
 }
 
 export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): void {
@@ -221,18 +224,6 @@ export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): voi
     notifyRuntimeConversation(key)
     notifyRuntimeConversationMetadata(key)
   }
-}
-
-function canonicalRuntimeConversationDeviceId(deviceId: string): string {
-  let current = deviceId.trim()
-  const visited = new Set<string>()
-  while (!visited.has(current)) {
-    visited.add(current)
-    const canonical = canonicalDeviceIdByAlias.get(current)
-    if (!canonical || canonical === current) break
-    current = canonical
-  }
-  return current
 }
 
 function conversationMaps(): Map<string, unknown>[] {

@@ -16,6 +16,7 @@ interface WorkspaceTasks {
 interface TaskLocations {
   workspaces: WorkspaceTasks[]
   projectIndex: number | null
+  firstExact?: WorkspaceTasks
   firstDeviceWorkspace?: WorkspaceTasks
   otherDeviceWorkspaces?: Map<string, WorkspaceTasks>
 }
@@ -26,6 +27,7 @@ type DeviceTasks = Map<string, TaskLocations>
 interface Inventory {
   tasks: Map<string, DeviceTasks>
   projects: Map<number, number>
+  uniqueWorkspace: Map<string, WorkspaceTasks | null>
 }
 
 const inventories = new WeakMap<RuntimeWorkListResponse, Inventory>()
@@ -45,6 +47,7 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
   if (existing) return existing
 
   const index = new Map<string, DeviceTasks>()
+  const uniqueWorkspace = new Map<string, WorkspaceTasks | null>()
   const addWorkspace = (
     workspace: RuntimeDeviceWorkspace,
     projectIndex: number | null,
@@ -58,10 +61,11 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
         index.set(deviceId, tasks)
       }
       workspace.tasks.forEach((task, taskIndex) => {
-        let locations = tasks.get(task.taskId)
+        const id = task.taskId
+        let locations = tasks.get(id)
         if (!locations) {
           locations = { workspaces: [], projectIndex }
-          tasks.set(task.taskId, locations)
+          tasks.set(id, locations)
         } else if (locations.projectIndex === null) {
           locations.projectIndex = projectIndex
         }
@@ -75,8 +79,11 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
             taskIndexes: [taskIndex],
           }
           locations.workspaces.push(location)
-          if (projectIndex !== null && deviceId === workspace.deviceId) {
-            indexDeviceWorkspace(locations, location, workspace.workspacePath)
+          if (deviceId === workspace.deviceId) {
+            locations.firstExact ??= location
+            uniqueWorkspace.set(id, uniqueWorkspace.has(id) ? null : location)
+            if (projectIndex !== null)
+              indexDeviceWorkspace(locations, location, workspace.workspacePath)
           }
         }
       })
@@ -92,7 +99,7 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
       addWorkspace(workspace, projectIndex, index)
     )
   })
-  const result = { tasks: index, projects }
+  const result = { tasks: index, projects, uniqueWorkspace }
   inventories.set(runtimeWork, result)
   return result
 }
@@ -134,6 +141,20 @@ export function findRuntimeTaskWorkspace(
   if (!runtimeWork || !address) return null
   const location = findTaskLocations(runtimeWork, address)?.workspaces[0]
   return location ? workspaceAt(runtimeWork, location) : null
+}
+
+/** A pane without a path needs the exact device or one unambiguous workspace across all devices. */
+export function resolveRuntimeTaskWorkspacePath(
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  address: RuntimeTaskAddress | null | undefined
+): string | null {
+  if (address?.workspacePath) return address.workspacePath
+  if (!runtimeWork || !address) return null
+  const { tasks, uniqueWorkspace } = inventory(runtimeWork)
+  const location =
+    tasks.get(address.deviceId)?.get(address.taskId)?.firstExact ??
+    uniqueWorkspace.get(address.taskId)
+  return location ? workspaceAt(runtimeWork, location).workspacePath : null
 }
 
 export function findRuntimeTaskProjectWork(

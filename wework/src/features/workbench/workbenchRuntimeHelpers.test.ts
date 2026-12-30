@@ -2,6 +2,7 @@ import type { RuntimeWorkListResponse } from '@/types/api'
 import {
   findRuntimeProjectWorkByUiId,
   findRuntimeTaskWorkspaceProject,
+  resolveRuntimeTaskWorkspacePath,
 } from '@wegent/chat-core/runtime-task-lookup'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
@@ -135,6 +136,13 @@ describe('workbenchRuntimeHelpers', () => {
     expect(otherProjectId).not.toHaveBeenCalled()
     otherTaskId.mockClear()
 
+    expect(resolveRuntimeTaskWorkspacePath(inventory, address)).toBeNull()
+    expect(resolveRuntimeTaskWorkspacePath(inventory, { ...address, deviceId: 'other' })).toBe(
+      '/workspace/other'
+    )
+    expect(
+      resolveRuntimeTaskWorkspacePath(inventory, { ...address, workspacePath: '/explicit' })
+    ).toBe('/explicit')
     const updated = updateRuntimeWorkTask(inventory, address, { title: 'Accepted' })
     expect(findRuntimeTask(updated, address)?.title).toBe('Accepted')
     expect(findRuntimeTaskProjectWork(updated, address)?.deviceWorkspaces[0].tasks[0].title).toBe(
@@ -149,6 +157,7 @@ describe('workbenchRuntimeHelpers', () => {
 
     const reidentified = updateRuntimeWorkTask(updated, address, { taskId: 'new-id' })
     expect(findRuntimeTask(reidentified, address)).toBeNull()
+    expect(resolveRuntimeTaskWorkspacePath(reidentified, address)).toBe('/workspace/other')
     expect(findRuntimeTask(reidentified, { ...address, taskId: 'new-id' })?.title).toBe('Accepted')
 
     const second = {

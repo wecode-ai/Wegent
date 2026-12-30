@@ -507,6 +507,21 @@ export function createWorkbenchPaneSessionSource(
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
   let displaySnapshot = transcriptSnapshot
   let terminalMessages = snapshot.messages
+  function canReuseDisplayCheck(next: typeof transcriptSnapshot) {
+    // Only the exact text append validated at the display deadline can be reused.
+    // Tool output and authorization objects can change without a new snapshot.
+    if (next !== displaySnapshot) return false
+    const before = transcriptSnapshot.messages.at(-1)
+    const after = next.messages.at(-1)
+    return (
+      !before?.blocks?.length &&
+      !after?.blocks?.length &&
+      !before?.error &&
+      !after?.error &&
+      !before?.connectorAuth &&
+      !after?.connectorAuth
+    )
+  }
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
     readDisplaySnapshot(atDeadline) {
@@ -518,7 +533,11 @@ export function createWorkbenchPaneSessionSource(
         presentationActivity() === 'foreground'
       ) {
         const next = liveTranscriptCandidate()
-        if (next && isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, true))
+        if (
+          next &&
+          !canReuseDisplayCheck(next) &&
+          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, true)
+        )
           displaySnapshot = next
       }
       return displaySnapshot
@@ -589,7 +608,8 @@ export function createWorkbenchPaneSessionSource(
           separateTranscript && streaming ? liveTranscriptCandidate() : null
         if (
           streamingTranscript &&
-          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, streamingTranscript)
+          (canReuseDisplayCheck(streamingTranscript) ||
+            isTranscriptOnlyStreamingUpdate(transcriptSnapshot, streamingTranscript))
         ) {
           transcriptSnapshot = streamingTranscript
           displaySnapshot = streamingTranscript
