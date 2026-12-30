@@ -20,10 +20,10 @@ use super::runner_annotation::{
 };
 use crate::board_snapshot::permissions::project_agent_grant;
 use crate::board_snapshot::repository::{
-    BoardSnapshotRepository, ProjectAccess, datetime_is_unset, has_permission,
+    BoardSnapshotRepository, ProjectMetadata, datetime_is_unset, has_permission, role_by_priority,
 };
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
-use crate::cloud_projects::members::workspace_kind;
+use crate::cloud_projects::members::WorkspaceRef;
 
 pub(super) async fn eligible_runner<M: Mysql>(
     mysql: &M,
@@ -176,26 +176,56 @@ impl RunnerPredicate {
 pub(super) struct ExecutionGrant {
     role: String,
     default_issue_security: &'static str,
-    pub(super) workspace_id: Option<i64>,
+    pub(super) workspace: WorkspaceRef,
     pub(super) membership_mode: String,
     revoked_devices: BTreeSet<i64>,
 }
 
-impl From<ProjectAccess> for ExecutionGrant {
-    fn from(access: ProjectAccess) -> Self {
+impl ExecutionGrant {
+    fn new(role: String, workspace: WorkspaceRef, metadata: Option<Json<ProjectMetadata>>) -> Self {
         Self {
-            role: access.role,
-            default_issue_security: access.project.default_issue_security(),
-            workspace_id: access.workspace_id,
-            membership_mode: access.project.membership_mode().to_owned(),
-            revoked_devices: access
-                .project
-                .metadata
+            role,
+            workspace,
+            default_issue_security: ProjectMetadata::issue_security(&metadata),
+            membership_mode: ProjectMetadata::membership_mode(&metadata).to_owned(),
+            revoked_devices: metadata
                 .and_then(|m| m.0.legacy_device_revocations)
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
         }
+    }
+
+    /// The sweep consumes the effective role, never its provenance. Reuse the
+    /// active parent for this execution only, keeping each grant check fresh.
+    async fn for_sweep(
+        mysql: &impl Mysql,
+        project_id: i64,
+        user_id: i32,
+    ) -> MysqlResult<Option<Self>> {
+        #[derive(FromMysqlRow)]
+        struct Grant {
+            workspace_id: i64,
+            workspace_owner: i32,
+            workspace_kind: String,
+            priority: i64,
+            metadata: Option<Json<ProjectMetadata>>,
+        }
+
+        let sql = crate::cloud_projects::sweep_access_statement(user_id, project_id);
+        let Some(row): Option<Grant> = mysql.fetch_optional(sql, ()).await? else {
+            return Ok(None);
+        };
+        let workspace = WorkspaceRef::Joined {
+            id: row.workspace_id,
+            owner: row.workspace_owner,
+            valid_kind: row.workspace_kind == "CollaborationWorkspace",
+        };
+        Ok(Some(Self::new(
+            role_by_priority(row.priority)?,
+            workspace,
+            row.metadata,
+        )))
     }
 }
 
@@ -237,9 +267,10 @@ pub(super) async fn check_execution<M: Mysql>(
         return Ok(Some("not_accessible"));
     };
     let repository = BoardSnapshotRepository::new(mysql);
-    // `collaboration_permission_service.check(..., "execute", ...)`: the point
-    // access query plus permission sources.
     let check_role = || async {
+        if matches!(issues, IssueSource::Sweep(..)) {
+            return ExecutionGrant::for_sweep(mysql, project_id, execution.assigner_user_id).await;
+        }
         let result = match viewer_id {
             Some(viewer) => {
                 repository
@@ -252,7 +283,9 @@ pub(super) async fn check_execution<M: Mysql>(
                     .await
             }
         };
-        result.map(|access| access.map(ExecutionGrant::from))
+        result.map(|access| {
+            access.map(|a| ExecutionGrant::new(a.role, a.workspace_id.into(), a.project.metadata))
+        })
     };
     let retained_agent = batch.as_ref().and_then(|checks| checks.agent);
     let current;
@@ -366,7 +399,7 @@ pub(super) async fn check_execution<M: Mysql>(
         mysql,
         redis,
         execution,
-        read_access.workspace_id,
+        read_access.workspace,
         id,
         execution.team_id,
         AgentReads {
@@ -435,7 +468,7 @@ pub(super) async fn require_agent_use<M: Mysql>(
     mysql: &M,
     redis: Option<&brz_redis::RedisService>,
     execution: &QueueExecution,
-    workspace_id: Option<i64>,
+    workspace_id: WorkspaceRef,
     agent_id: &str,
     mut team_id: Option<i64>,
     reads: AgentReads<'_>,
@@ -556,7 +589,7 @@ pub(crate) struct AuthorizedAgent {
 pub(crate) async fn require_project_agent(
     mysql: &impl Mysql,
     project_id: &str,
-    workspace_id: Option<i64>,
+    workspace_id: impl Into<WorkspaceRef>,
     agent: &ChatAgentRow,
     user_id: i32,
 ) -> MysqlResult<Option<AuthorizedAgent>> {
@@ -579,13 +612,10 @@ pub(crate) async fn require_project_agent(
         };
         return Ok(Some(AuthorizedAgent { team: Some(team) }));
     } else {
-        let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
+        let Some((workspace, _)) = workspace_id.into().active(&mut &*mysql).await? else {
             return Ok(None);
         };
-        if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
-            return Ok(None);
-        }
-        let grant = project_agent_grant(mysql, workspace.id, &agent.id).await?;
+        let grant = project_agent_grant(mysql, workspace, &agent.id).await?;
         let allowed = grant.as_ref().map_or_else(
             || !truthy(&metadata["authorization_version"]),
             |grant| {
@@ -891,7 +921,7 @@ async fn execution_device_authorized(
         .permits(
             mysql,
             project,
-            access.workspace_id,
+            access.workspace.id(),
             &access.revoked_devices,
             agent,
             id,

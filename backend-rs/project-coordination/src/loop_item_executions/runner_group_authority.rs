@@ -66,7 +66,7 @@ pub(super) async fn require_current_group(
         return Ok(false);
     }
     if group.namespace != format!("projects/{project_id}") {
-        let Some(workspace_id) = access.workspace_id else {
+        let Some(workspace_id) = access.workspace.id() else {
             return Ok(false);
         };
         if !group_granted(mysql, group.id, "workspace", workspace_id).await?
@@ -106,7 +106,7 @@ pub(super) async fn require_current_group(
     let humans = active_participants_on(
         &mut mysql,
         project_id,
-        access.workspace_id,
+        access.workspace,
         &access.membership_mode,
         "Developer",
         Some(&selected),
@@ -125,7 +125,7 @@ pub(super) async fn require_current_group(
                 mysql,
                 &execution.cloud_project_id,
                 execution.assigner_user_id,
-                access.workspace_id,
+                access.workspace,
                 &id,
                 agents.retained,
                 sweep_agents.as_deref_mut(),
@@ -149,7 +149,7 @@ pub(super) async fn require_current_group(
                 mysql,
                 redis,
                 execution,
-                access.workspace_id,
+                access.workspace,
                 &id,
                 None,
                 AgentReads { retained, ..agents },
@@ -260,7 +260,7 @@ async fn require_delegated_agent(
     mysql: &impl Mysql,
     project_id: &str,
     assigner: i32,
-    workspace_id: Option<i64>,
+    workspace_id: impl Into<crate::cloud_projects::members::WorkspaceRef>,
     id: &str,
     retained_agent: Option<&ChatAgentRow>,
     sweep_agents: Option<&mut super::revocation::SweepRows<ChatAgentRow>>,
