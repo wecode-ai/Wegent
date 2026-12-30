@@ -119,8 +119,10 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   let registration: RuntimeConversationStreamRegistration | null = null
   let unsubscribeWork: (() => void) | null = null
   let releaseConnections: (() => void) | null = null
-  const refreshChangedWork = (restored?: RuntimeTaskAddress) =>
-    owner.isHeld() ? owner.inputs().dataRefresh.source.invalidateWork(restored) : Promise.resolve()
+  const refreshChangedWork = (restored?: RuntimeTaskAddress, archived?: RuntimeTaskAddress) =>
+    owner.isHeld()
+      ? owner.inputs().dataRefresh.source.invalidateWork(restored, archived)
+      : Promise.resolve()
   const retainedMetricKeys = new Set<string>()
   const rememberTokenMetricsTask = (address: RuntimeTaskAddress) => {
     const task = acquireSharedTokenMetricTask(address, retainedMetricKeys)
@@ -343,12 +345,13 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
               clearArchivedCleanupFailures([key])
             }
           }
-          const restored =
-            payload.archived === false && payload.deviceId
-              ? { deviceId: payload.deviceId, taskId: payload.taskId }
-              : undefined
+          const address = payload.deviceId
+            ? { deviceId: payload.deviceId, taskId: payload.taskId }
+            : undefined
+          const archived = payload.archived === true ? address : undefined
+          const restored = payload.archived === false ? address : undefined
           if (restored) unmarkRuntimeConversationArchived(restored)
-          void refreshChangedWork(restored).catch(error =>
+          void refreshChangedWork(restored, archived).catch(error =>
             console.warn('[Wework] Failed to refresh changed runtime work', error)
           )
         },

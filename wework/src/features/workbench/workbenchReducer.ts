@@ -1,3 +1,4 @@
+import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import { updateRuntimeWorkProject } from '@/lib/runtime-project-update'
 import type {
   DeviceWorkspaceResponse,
@@ -231,6 +232,7 @@ export type WorkbenchAction =
       address: RuntimeTaskAddress
       task: RuntimeTaskSummary
     }
+  | { type: 'runtime_tasks_discovered'; additions: RuntimeWorkListResponse }
   | { type: 'runtime_tasks_archived'; addresses: RuntimeTaskAddress[] }
   | { type: 'current_task_cleared' }
   | { type: 'error_set'; error: string | null }
@@ -701,6 +703,13 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         },
       }
     }
+    case 'runtime_tasks_discovered':
+      return {
+        ...state,
+        runtimeWork: state.runtimeWork
+          ? mergeRuntimeWorkPreservingTaskOrder(action.additions, state.runtimeWork)
+          : action.additions,
+      }
     case 'runtime_task_created':
     case 'runtime_task_optimistic_upserted': {
       const upsert =
@@ -719,7 +728,10 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         return {
           ...state,
           runtimeWork,
-          currentRuntimeTask: reconcileRuntimeTaskAddress(current, action.task),
+          currentRuntimeTask: reconcileRuntimeTaskAddress(
+            current,
+            findRuntimeTask(runtimeWork, current) ?? action.task
+          ),
         }
       }
       return { ...state, runtimeWork }

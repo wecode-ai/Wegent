@@ -1,4 +1,9 @@
-import { createTaskPublication } from './runtimeTaskCreation'
+import {
+  createTaskPublication,
+  groupCreatedTasks,
+  type CreatedRuntimeTask,
+  type PendingInventoryTask,
+} from './runtimeTaskCreation'
 import { isRuntimeConversationArchived } from './runtimeConversationCache'
 import {
   getLocalRuntimeSourceIdentity,
@@ -528,6 +533,8 @@ export function createWorkbenchDataRefreshSource(
   let runtimeTaskPinRequestId = 0
   const supervisorSnapshots = new RuntimeSupervisorSnapshots()
   const archivedTasks = createArchivedTaskIndex()
+  // Hidden workbenches keep their last rendered inventory until activation.
+  const pendingCreations = new Map<string, CreatedRuntimeTask>()
   const applyRuntimeTaskOverrides = (
     runtimeWork: RuntimeWorkListResponse,
     confirmExecutorState = false,
@@ -557,6 +564,7 @@ export function createWorkbenchDataRefreshSource(
     if (!isActive()) return
 
     if (cachedRemoteRuntimeWork.ownershipKey !== cacheScope || addresses.length === 0) return
+    for (const address of addresses) pendingCreations.delete(getRuntimeTaskLifecycleKey(address))
     archivedTasks.add(addresses)
     const archivedAddresses = archivedTasks.items
     const runtimeWork = writeCachedRemoteRuntimeWork(
@@ -1169,7 +1177,21 @@ export function createWorkbenchDataRefreshSource(
     }
     await refreshWorkLists({ refreshDevices: false })
   })
-  const invalidateWork = (restored?: RuntimeTaskAddress) => {
+  const invalidateWork = (restored?: RuntimeTaskAddress, archived?: RuntimeTaskAddress) => {
+    if (archived) {
+      pendingCreations.delete(getRuntimeTaskLifecycleKey(archived))
+      archivedTasks.add([archived])
+      // Let the existing archive refresh remove this row, even before its first listing.
+      const task: PendingInventoryTask | null = findRuntimeTask(readState().runtimeWork, archived)
+      if (task?.awaitingInventory) {
+        const released: PendingInventoryTask = {
+          ...task,
+          awaitingInventory: false,
+          optimistic: false,
+        }
+        dispatch({ type: 'runtime_task_snapshot_updated', address: archived, task: released })
+      }
+    }
     if (restored) archivedTasks.release(restored)
     if (viewActive) return refreshQueue.refresh()
     invalidatedThrough = runtimeLoadGeneration
@@ -1601,9 +1623,20 @@ export function createWorkbenchDataRefreshSource(
       ? latestKnownCloudHostIds
       : undefined
   const deviceDiscovery = new Map<boolean, Promise<void>>()
-  const creations = createTaskPublication(cacheScope, ({ identity, project, workspace, task }) => {
+  const resolveCreation = ({
+    identity,
+    project,
+    workspace,
+    task,
+  }: CreatedRuntimeTask): CreatedRuntimeTask | undefined => {
     const address = { deviceId: workspace.deviceId, taskId: task.taskId }
-    if (!isActive() || isRuntimeConversationArchived(address)) return
+    if (
+      !isActive() ||
+      isRuntimeConversationArchived(address) ||
+      archivedTasks.has(address) ||
+      archivedTasks.has({ ...address, workspacePath: workspace.workspacePath })
+    )
+      return
     const device = findWorkbenchDevice(readState().devices, address.deviceId)
     const activeIdentity = device && getLocalRuntimeSourceIdentity(device)
     if (
@@ -1617,8 +1650,7 @@ export function createWorkbenchDataRefreshSource(
       current && !current.optimistic && !shouldReplaceRuntimeTaskProjection(current, task)
         ? current
         : task
-    dispatch({
-      type: 'runtime_task_created',
+    const resolved = {
       project,
       workspace:
         identity &&
@@ -1629,7 +1661,7 @@ export function createWorkbenchDataRefreshSource(
           ? qualifyLocalRuntimeSource(workspace, identity)
           : workspace,
       task: summary,
-    })
+    }
     const cloudOnly = Boolean(
       transport.cloudBackgroundApi?.listDevices &&
       !identity &&
@@ -1643,6 +1675,17 @@ export function createWorkbenchDataRefreshSource(
         })
       deviceDiscovery.set(cloudOnly, discovery)
     }
+    return resolved
+  }
+  const creations = createTaskPublication(cacheScope, (created, local) => {
+    if (!isActive()) return
+    if (local || viewActive) {
+      const resolved = resolveCreation(created)
+      if (resolved) dispatch({ type: 'runtime_task_created', ...resolved })
+      return
+    }
+    const address = { deviceId: created.workspace.deviceId, taskId: created.task.taskId }
+    pendingCreations.set(getRuntimeTaskLifecycleKey(address), created)
   })
   const commands = {
     publishCreatedTask: creations.publish,
@@ -1663,6 +1706,7 @@ export function createWorkbenchDataRefreshSource(
     updateLocalRuntimeTaskTitle,
   }
   const invalidateRequests = () => {
+    pendingCreations.clear()
     deviceDiscovery.clear()
     ownerRevision++
     workListRefreshRevision++
@@ -1693,6 +1737,19 @@ export function createWorkbenchDataRefreshSource(
         if (cloudBackgroundRequest) cloudBackgroundRequest.acceptsWork = false
       }
       viewActive = active
+      if (active && pendingCreations.size) {
+        const inventory = readState().runtimeWork
+        const additions: CreatedRuntimeTask[] = []
+        for (const created of pendingCreations.values()) {
+          const address = { deviceId: created.workspace.deviceId, taskId: created.task.taskId }
+          if (findRuntimeTask(inventory, address)) continue
+          const resolved = resolveCreation(created)
+          if (resolved) additions.push(resolved)
+        }
+        pendingCreations.clear()
+        if (additions.length)
+          dispatch({ type: 'runtime_tasks_discovered', additions: groupCreatedTasks(additions) })
+      }
       if (
         active &&
         started &&

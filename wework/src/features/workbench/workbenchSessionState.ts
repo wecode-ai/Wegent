@@ -1,3 +1,4 @@
+import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
@@ -178,11 +179,20 @@ export function createWorkbenchSessionState(
     // A local edit owns just one task. Replaying the cached list here can
     // overwrite live facts received for other tasks since the last refresh.
     // Inactive sessions still reconcile their pending inventory on activation.
-    if (
+    if (lifecycleEnabled && action.type === 'runtime_tasks_discovered') {
+      lifecycleStore.syncRuntimeWork(action.additions)
+    } else if (
       lifecycleEnabled &&
       (action.type === 'runtime_task_optimistic_upserted' || action.type === 'runtime_task_created')
     ) {
-      lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [action.task] }])
+      const task =
+        action.type === 'runtime_task_created'
+          ? findRuntimeTask(state.runtimeWork, {
+              deviceId: action.workspace.deviceId,
+              taskId: action.task.taskId,
+            })
+          : action.task
+      if (task) lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [task] }])
       if (previous.currentRuntimeTask !== state.currentRuntimeTask)
         lifecycleStore.setCurrentTask(state.currentRuntimeTask)
     } else if (!lifecycleEnabled || action.type !== 'runtime_task_optimistic_removed') {

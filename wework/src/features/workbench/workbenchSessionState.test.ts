@@ -1,3 +1,4 @@
+import { groupCreatedTasks } from './runtimeTaskCreation'
 import { createProjectSource, type ProjectControlInput } from './projectSource'
 import { expect, test, vi } from 'vitest'
 import { performance as diagnosticsPerformance } from 'node:perf_hooks'
@@ -120,6 +121,18 @@ test('isolates single-task changes from unrelated task lifecycle state', () => {
   store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Updated elsewhere' })
   session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
   session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Updated elsewhere')
+
+  const additions = groupCreatedTasks(
+    ['first', 'second'].map(taskId => ({
+      project: null,
+      workspace: inventory!.chats[0],
+      task: { ...pointTask, taskId },
+    }))
+  )
+  session.dispatch({ type: 'runtime_tasks_discovered', additions })
+  expect(session.getSnapshot().state.runtimeWork?.totalTasks).toBe(4)
+  expect(store.getTask({ ...address, taskId: 'second' })?.task?.title).toBe(pointTask.title)
   expect(store.getTask(otherAddress)?.task?.title).toBe('Updated elsewhere')
 
   session.dispatch({ type: 'runtime_work_load_started' })

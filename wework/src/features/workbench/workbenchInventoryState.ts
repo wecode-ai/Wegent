@@ -24,6 +24,7 @@ import {
   standaloneRuntimeProjectKey,
 } from '@/lib/runtime-project'
 import { findWorkbenchDevice, workbenchDeviceMatchesId } from '@/lib/workbench-device'
+import type { PendingInventoryTask } from './runtimeTaskCreation'
 import { runtimeWorkspaceMatches, workspaceLookup } from './runtimeWorkspaceIndex'
 import {
   findRuntimeTaskProjectWork,
@@ -371,7 +372,6 @@ function mergeRuntimeTaskListState(
 
 // Older in-flight inventories may arrive after the executor has acknowledged creation.
 // Retain membership until the owner lists the task or explicitly removes it.
-type PendingInventoryTask = RuntimeTaskSummary & { awaitingInventory?: boolean }
 
 export function applyCreatedRuntimeTask(
   current: RuntimeWorkListResponse | null | undefined,
@@ -380,15 +380,18 @@ export function applyCreatedRuntimeTask(
   task: RuntimeTaskSummary
 ): RuntimeWorkListResponse {
   const address = { deviceId: workspace.deviceId, taskId: task.taskId }
-  const previous = findRuntimeTask(current, address)
+  const previous: PendingInventoryTask | null = findRuntimeTask(current, address)
   const existing = findRuntimeTaskWorkspace(current, address)
   const receipt: PendingInventoryTask = { ...task, awaitingInventory: true }
   if (current && previous && existing) {
     if (
       isNewerRuntimeTaskSnapshotRevision(previous.snapshotRevision, task.snapshotRevision) ||
       (!previous.optimistic && !shouldReplaceRuntimeTaskProjection(previous, task))
-    )
-      return current
+    ) {
+      if (previous.awaitingInventory) return current
+      const pending: PendingInventoryTask = { ...previous, awaitingInventory: true }
+      return updateRuntimeWorkTask(current, address, pending)
+    }
     if (
       runtimeWorkspaceMatches(existing, workspace) &&
       existing.worktreeId === workspace.worktreeId &&

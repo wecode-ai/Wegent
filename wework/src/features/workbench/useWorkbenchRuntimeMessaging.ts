@@ -2125,8 +2125,9 @@ export function useWorkbenchRuntimeMessaging({
           })
         }
         if (response.status === 'queued') {
-          if (!snapshot)
-            lifecycleStore.syncRuntimeTask(address, {
+          lifecycleStore.syncRuntimeTask(
+            address,
+            snapshot ?? {
               taskId: address.taskId,
               workspacePath: resolvedWorkspacePath ?? '',
               title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
@@ -2135,7 +2136,8 @@ export function useWorkbenchRuntimeMessaging({
               status: 'queued',
               queuePosition: response.queuePosition,
               optimistic: true,
-            })
+            }
+          )
         } else {
           lifecycleStore.sendAccepted(address)
         }

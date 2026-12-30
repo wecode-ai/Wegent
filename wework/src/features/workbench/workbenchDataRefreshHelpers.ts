@@ -259,6 +259,9 @@ export function createArchivedTaskIndex() {
     get items() {
       return (snapshot ??= [...addresses.values()])
     },
+    has(address: RuntimeTaskAddress) {
+      return addresses.has(getRuntimeTaskRouteKey(address))
+    },
     add(incoming: RuntimeTaskAddress[]) {
       for (const address of incoming) addresses.set(getRuntimeTaskRouteKey(address), address)
       snapshot = undefined
