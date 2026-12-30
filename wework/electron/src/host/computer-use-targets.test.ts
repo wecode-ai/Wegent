@@ -92,9 +92,18 @@ test('uses only the current native controls for approval and returns the request
       },
       { element_token: 's00000001:8', element_index: 8, role: 'AXButton', value: 'Pay now' },
       { element_token: 's00000001:10', element_index: 10, role: 'AXButton', label: '提交搜索' },
-      ...['Buy', 'Move to Bin', 'Clear history', '清除历史记录', '购买'].map((label, i) => ({
+      ...[
+        'Buy',
+        'Move to Bin',
+        'Clear history',
+        '清除历史记录',
+        '购买',
+        'Ｃｏｎｆｉｒｍ',
+        'Con\u200bfirm',
+      ].map((label, i) => ({
         element_token: 's00000001:' + (13 + i),
         element_index: 13 + i,
+        automation_id: 'actionButton',
         role: 'AXButton',
         label,
       })),
@@ -140,6 +149,8 @@ test('uses only the current native controls for approval and returns the request
     [15, 'delete'],
     [16, 'delete'],
     [17, 'payment'],
+    [18, 'unverified'],
+    [19, 'unverified'],
   ] as const) {
     const action = { element_token: 's00000001:' + i, label: 'Search', name: 'Search' }
     expect(prepare('click', action).risk).toBe(risk)
@@ -190,7 +201,13 @@ test('preflights batch submissions and denies stale control evidence after inter
     { tool: 'click', args: token },
   ]) {
     const prepared = targets.prepare('run_steps', { ...first, steps: [step] })
-    expect(prepared.risk).toEqual([{ risk: 'payment', pid: first.pid }])
+    expect(prepared.risk).toEqual([
+      {
+        risk: 'payment',
+        pid: first.pid,
+        step: { index: 1, total: 1, tool: 'click', windowId: first.window_id },
+      },
+    ])
     targets.observe('run_steps', prepared.args, { ...snapshot(), isError: true })
     expect(targets.prepare('click', token).risk).toBe('unverified')
     observe()
@@ -200,7 +217,13 @@ test('preflights batch submissions and denies stale control evidence after inter
       ...first,
       steps: [{ type_text: { text: 'hello' } }, { click: token }],
     }).risk
-  ).toEqual([{ risk: 'unverified', pid: first.pid }])
+  ).toEqual([
+    {
+      risk: 'unverified',
+      pid: first.pid,
+      step: { index: 2, total: 2, tool: 'click', windowId: first.window_id },
+    },
+  ])
   expect(
     targets.prepare('run_steps', {
       ...first,
@@ -210,8 +233,16 @@ test('preflights batch submissions and denies stale control evidence after inter
       ],
     }).risk
   ).toEqual([
-    { risk: 'send', pid: first.pid },
-    { risk: 'delete', pid: second.pid },
+    {
+      risk: 'send',
+      pid: first.pid,
+      step: { index: 1, total: 2, tool: 'press_key', windowId: first.window_id },
+    },
+    {
+      risk: 'delete',
+      pid: second.pid,
+      step: { index: 2, total: 2, tool: 'press_key', windowId: second.window_id },
+    },
   ])
   state.elements[0].element_index = 4
   observe()

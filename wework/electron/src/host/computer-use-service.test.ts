@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   currentPermissions: vi.fn(),
   requestPermissions: vi.fn(),
   reveal: vi.fn(),
+  copy: vi.fn(),
   listToolsJson: vi.fn(),
   openExternal: vi.fn(),
   shutdown: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock('./computer-use-driver-process.js', () => ({
 }))
 
 vi.mock('electron', () => ({
+  clipboard: { writeText: mocks.copy },
   shell: { openExternal: mocks.openExternal, showItemInFolder: mocks.reveal },
 }))
 
@@ -112,62 +114,67 @@ describe('ComputerUseService', () => {
     await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })))
   })
 
-  test('takeover blocks the bridge until native settlement and explicit resume, including late panel frames', async () => {
-    const panel = { show: vi.fn(), close: vi.fn(), isOwnWindow: () => false }
-    const capture = Promise.withResolvers<{ image: string }>()
-    const finish = Promise.withResolvers<unknown>()
-    mocks.create.mockReturnValueOnce({
-      callTool: mocks.callTool,
-      preview: () => capture.promise,
-      shutdown: mocks.shutdown,
-    })
-    mocks.callTool.mockImplementationOnce((_name, _args, options) => {
-      options.onTarget({ pid: 5, window_id: 85 })
-      return finish.promise
-    })
-    const { service, call } = await openBridge(90_000, new ComputerUsePreview(panel))
-    const request = { action: 'callTool', name: 'click', arguments: { pid: 5, window_id: 85 } }
-    const pending = call(request)
-    await vi.waitFor(() => expect(panel.show).toHaveBeenCalled())
-    const takeOver = panel.show.mock.lastCall![0].onTakeOver
-    await expect(service.setBackgroundOnly(false)).rejects.toThrow('during')
-    takeOver()
-    await expect(pending.then(response => response.json())).resolves.toMatchObject({
-      ok: false,
-      error: expect.stringContaining('outcome is unknown'),
-    })
-    const before = panel.show.mock.calls.length
-    capture.resolve({ image: 'expired' })
-    await expect(service.resume()).rejects.toThrow('stopping')
-    finish.resolve({ isError: false })
-    await vi.waitFor(async () =>
-      expect(await service.status()).toMatchObject({ paused: true, currentTool: null })
-    )
-    await expect(call(request).then(response => response.json())).resolves.toMatchObject({
-      ok: false,
-      error: expect.stringContaining('paused'),
-    })
-    expect(panel.show).toHaveBeenCalledTimes(before)
-    expect(mocks.callTool).toHaveBeenCalledOnce()
-    await service.resume()
-    takeOver()
-    expect(await service.status()).toMatchObject({ paused: false })
-    for (const backgroundOnly of [false, true, false, true]) {
-      await service.setBackgroundOnly(backgroundOnly)
-      await service.setPreviewEnabled(!backgroundOnly)
-      await expect(call(request).then(response => response.json())).resolves.toMatchObject({
-        ok: true,
+  test.each(['panel', 'main'])(
+    '%s takeover blocks the bridge until native settlement and explicit resume',
+    async origin => {
+      const panel = { show: vi.fn(), close: vi.fn(), isOwnWindow: () => false }
+      const capture = Promise.withResolvers<{ image: string }>()
+      const finish = Promise.withResolvers<unknown>()
+      mocks.create.mockReturnValueOnce({
+        callTool: mocks.callTool,
+        preview: () => capture.promise,
+        shutdown: mocks.shutdown,
       })
-      expect(mocks.callTool.mock.lastCall![2].backgroundOnly).toBe(backgroundOnly)
+      mocks.callTool.mockImplementationOnce((_name, _args, options) => {
+        options.onTarget({ pid: 5, window_id: 85 })
+        return finish.promise
+      })
+      const { service, call } = await openBridge(90_000, new ComputerUsePreview(panel))
+      const request = { action: 'callTool', name: 'click', arguments: { pid: 5, window_id: 85 } }
+      const pending = call(request)
+      await vi.waitFor(() => expect(panel.show).toHaveBeenCalled())
+      const takeOver = panel.show.mock.lastCall![0].onTakeOver
+      await expect(service.setBackgroundOnly(false)).rejects.toThrow('during')
+      if (origin === 'main') await service.pauseCurrentAction()
+      else takeOver()
+      await expect(pending.then(response => response.json())).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('outcome is unknown'),
+      })
+      const before = panel.show.mock.calls.length
+      capture.resolve({ image: 'expired' })
+      await expect(service.resume()).rejects.toThrow('stopping')
+      finish.resolve({ isError: false })
+      await vi.waitFor(async () =>
+        expect(await service.status()).toMatchObject({ paused: true, currentTool: null })
+      )
+      await expect(call(request).then(response => response.json())).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('paused'),
+      })
+      expect(panel.show).toHaveBeenCalledTimes(before)
+      expect(mocks.callTool).toHaveBeenCalledOnce()
+      await service.resume()
+      await expect(service.pauseCurrentAction()).rejects.toThrow('No active')
+      takeOver()
+      expect(await service.status()).toMatchObject({ paused: false })
+      for (const backgroundOnly of [false, true, false, true]) {
+        await service.setBackgroundOnly(backgroundOnly)
+        await service.setPreviewEnabled(!backgroundOnly)
+        await expect(call(request).then(response => response.json())).resolves.toMatchObject({
+          ok: true,
+        })
+        expect(mocks.callTool.mock.lastCall![2].backgroundOnly).toBe(backgroundOnly)
+      }
+      await service.setBackgroundOnly(false)
+      await service.setEnabled(false)
+      expect(await service.setEnabled(true)).toMatchObject({
+        paused: false,
+        backgroundOnly: true,
+        previewEnabled: true,
+      })
     }
-    await service.setBackgroundOnly(false)
-    await service.setEnabled(false)
-    expect(await service.setEnabled(true)).toMatchObject({
-      paused: false,
-      backgroundOnly: true,
-      previewEnabled: true,
-    })
-  })
+  )
 
   test('publishes CUA tools and calls them through the private bridge', async () => {
     const executorHome = await mkdtemp(join(tmpdir(), 'wework-computer-use-'))
@@ -286,7 +293,13 @@ describe('ComputerUseService', () => {
     for (const other of [serviceFor('/bin/node'), serviceFor(executable, 'linux')]) {
       expect((await other.status()).permissionAppName).toBeUndefined()
       expect(() => other.revealPermissionApp(main)).toThrow('unavailable')
+      expect(() => other.copyPermissionAppPath(main)).toThrow('unavailable')
     }
+    expect(() => service.copyPermissionAppPath({ ...main, isFocused: () => false })).toThrow(
+      'focused'
+    )
+    service.copyPermissionAppPath(main)
+    expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(app)
     service.revealPermissionApp(main)
     expect(mocks.reveal).toHaveBeenCalledExactlyOnceWith(app)
   })
@@ -872,9 +885,9 @@ describe('ComputerUseService', () => {
         'run_steps',
         [32],
         [
-          { risk: 'send', pid: 32 },
-          { risk: 'delete', pid: 32 },
-          { risk: 'unverified', pid: 32 },
+          { risk: 'send', pid: 32, step: { index: 1, total: 4, tool: 'press_key', windowId: 5 } },
+          { risk: 'delete', pid: 32, step: { index: 3, total: 4, tool: 'click', windowId: 6 } },
+          { risk: 'unverified', pid: 32, step: { index: 4, total: 4, tool: 'click', windowId: 6 } },
         ]
       )
       delivered++
@@ -892,6 +905,8 @@ describe('ComputerUseService', () => {
       })
       if (risk) {
         expect(pending.name).toBe('Example')
+        if (pending.tool === 'run_steps' && risk === 'delete')
+          expect(pending.step).toEqual({ index: 3, total: 4, tool: 'click', windowId: 6 })
         expect(() => service.resolveApp(main, pending.requestId, 'always')).toThrow()
       }
       service.resolveApp(main, pending.requestId, decision)

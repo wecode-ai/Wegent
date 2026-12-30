@@ -1370,7 +1370,7 @@
     {
       "id": "computerUseAppApproval",
       "module": "settings",
-      "text": "When Computer use first requests app access, check the path at the top of the main WeWork window and choose Always allow for future local tasks. You still confirm each detected send, deletion or payment."
+      "text": "On Mac and Windows, when Computer use first requests app access, check the path at the top of the main WeWork window and choose Always allow for future local tasks. You still confirm each detected send, deletion or payment."
     }
   ]
 }

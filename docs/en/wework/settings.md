@@ -578,14 +578,14 @@ The script owns all Git capture. Its initial snapshot is an internal comparison 
 | Appshots → Appshot destination                                | Inspect the automatic destination: the current Wework composer                      | A status display, not an arbitrary folder picker                        |
 | Appshots → Play sound                                         | Toggle the successful-capture sound                                                 | Disabled while unsupported, loading or saving                           |
 | Settings → Integrations → Computer use → Enable computer use | Allow local Codex conversations to control desktop apps | Mac requires macOS 13 or later |
-| Computer use → Action approval | See which actions need your approval | Ordinary clicks and typing follow the Codex task’s review settings. You still confirm each detected sensitive action |
+| Computer use → Action approval | See which actions need your approval | Ordinary clicks and typing follow the Codex task’s review settings. On Mac and Windows, you also confirm each detected sensitive action |
 | Computer use → Allowed apps → Revoke | Remove an Always allow grant. WeWork asks again on next access | Mac and Windows. Revoking access stops the current action. Completed changes remain in place |
 | Computer use → Background only | Enabled by default. Input stops if the window cannot accept it in the background | Turn off between actions to allow explicit foreground requests. Write approval still applies |
 | Computer use → Picture-in-picture preview | A floating preview follows the target window. Drag the header to move it or collapse it to stop capturing | Enabled by default. Only status is shown if isolated pixels are unavailable. Restarting or re-enabling computer use resets both switches to on |
-| Computer use → Set up permissions | Click Allow to open the corresponding macOS pane and guide | Mac only. You can also click Request permissions in the Permission guide. To review an existing grant, use Open System Settings |
+| Computer use → Set up permissions | Click Allow to open the corresponding macOS pane and guide. Use Copy Path in the setup dialog to copy the app path using the keyboard | Mac only. You can also click Request permissions in the Permission guide. To review an existing grant, use Open System Settings |
 | Computer use → Window capture → Test preview | Check foreground and background capture of the current WeWork window | Mac only. Enable preview, grant both permissions and wait until computer use is idle. macOS may ask for separate direct capture consent |
 | Computer use → Windows capabilities → Run check | Check the driver’s reported background input modes and capture the current WeWork window | Windows only. Enable preview and wait until computer use is idle. Both platforms discard test images without saving them or sending them to the model |
-| Picture-in-picture → Take over | Pause desktop control for all local conversations and wait for the current action to settle | Choose Resume computer use in the main window or Computer use settings. Check for effects of dispatched actions. Resuming never retries them |
+| Main window or picture-in-picture → Take over | Pause desktop control for all local conversations and wait for the current action to settle | Choose Resume computer use in the main window or Computer use settings. Check for effects of dispatched actions. Resuming never retries them |
 
 ### Mac system permissions
 
@@ -610,7 +610,7 @@ The script owns all Git capture. Its initial snapshot is an internal comparison 
 **Why am I still asked after choosing Always allow?**
 
 - **How the app opens.** On Mac, WeWork can reuse your approval when it identifies the same app by name, bundle ID or full path. For example, an approved copy of Safari can open ordinary HTTP or HTTPS links. Windows requires a direct launch by full `.exe` path. Launches with extra arguments, other URL schemes or files require one-time approval, as do full desktop and clipboard access.
-- **What the task does.** Ordinary clicks and typing follow the Codex task’s AI or manual review setting. WeWork still asks you to confirm when it detects a send, deletion or payment, or when the consequences are unclear. Review the target and consequences yourself, as WeWork may miss some risks.
+- **What the task does.** Ordinary clicks and typing follow the Codex task’s AI or manual review setting. On Mac and Windows, WeWork also asks you to confirm when it detects a send, deletion or payment, or when the consequences are unclear. Review the target and consequences yourself, as WeWork may miss some risks.
 
 ## Narrow-window settings
 

@@ -11,6 +11,7 @@ export interface ComputerUseStatus {
     identifier?: string
     tool: string
     canRemember: boolean
+    step?: { index: number; total: number; tool: string; windowId: number }
     risk?: 'send' | 'delete' | 'payment' | 'unverified'
   }
   supported: boolean
@@ -76,6 +77,14 @@ export function requestComputerUsePermissions(): Promise<void> {
 
 export function revealComputerUsePermissionApp(): Promise<void> {
   return invokeDesktopHost('computerUse.revealPermissionApp')
+}
+
+export function copyComputerUsePermissionAppPath(): Promise<void> {
+  return invokeDesktopHost('computerUse.copyPermissionAppPath')
+}
+
+export function takeOverComputerUse(): Promise<ComputerUseStatus> {
+  return invokeDesktopHost('computerUse.takeOver')
 }
 
 export function resumeComputerUse(): Promise<ComputerUseStatus> {

@@ -1087,6 +1087,11 @@ export function createElectronCapabilityRouter(
   router.register('computerUse.requestPermissions', () =>
     computerUse.requestPermissions(requiredWindow(window))
   )
+  router.register('computerUse.copyPermissionAppPath', params => {
+    if (Object.keys(params).length) invalidParam('computerUse.copyPermissionAppPath')
+    return computerUse.copyPermissionAppPath(requiredWindow(window))
+  })
+  router.register('computerUse.takeOver', () => computerUse.pauseCurrentAction())
   router.register('computerUse.revealPermissionApp', params => {
     if (Object.keys(params).length) invalidParam('computerUse.revealPermissionApp')
     return computerUse.revealPermissionApp(requiredWindow(window))

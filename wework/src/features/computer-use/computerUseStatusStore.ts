@@ -3,6 +3,25 @@ import { getComputerUseStatus, type ComputerUseStatus } from '@/desktop/computer
 
 type Activity = Pick<ComputerUseStatus, 'currentTool' | 'paused' | 'pendingApp'>
 
+function validBatchStep(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { index, total, tool, windowId } = value as Record<string, unknown>
+  return (
+    typeof index === 'number' &&
+    Number.isInteger(index) &&
+    index > 0 &&
+    typeof total === 'number' &&
+    Number.isInteger(total) &&
+    total >= index &&
+    total <= 64 &&
+    typeof tool === 'string' &&
+    /^[a-z_]{1,32}$/.test(tool) &&
+    typeof windowId === 'number' &&
+    Number.isSafeInteger(windowId) &&
+    windowId > 0
+  )
+}
+
 function isAppRequest(value: unknown): value is NonNullable<Activity['pendingApp']> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const request = value as Record<string, unknown>
@@ -24,6 +43,9 @@ function isAppRequest(value: unknown): value is NonNullable<Activity['pendingApp
     request.name.length > 0 &&
     typeof request.tool === 'string' &&
     request.tool.length > 0 &&
+    (sensitive && request.tool === 'run_steps'
+      ? validBatchStep(request.step)
+      : request.step === undefined) &&
     (request.risk === undefined
       ? (request.canRemember === true &&
           hasExecutable &&

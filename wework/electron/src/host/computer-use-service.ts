@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
-import { shell, type BrowserWindow } from 'electron'
+import { clipboard, shell, type BrowserWindow } from 'electron'
 import { macosApplication } from '../runtime/macos-installation-paths.js'
 import { ComputerUseConsent, type AppPrompt } from './computer-use-consent.js'
 import { prepareAppLaunch } from './computer-use-launch.js'
@@ -210,10 +210,18 @@ export class ComputerUseService {
     await openMacOsScreenRecordingSettings()
   }
 
-  revealPermissionApp(main: HostWindow): void {
+  private focusedPermissionApp(main: HostWindow): string {
     requireFocusedWindow(main)
     if (!this.permissionApp) throw new Error('The permission app is unavailable')
-    shell.showItemInFolder(this.permissionApp)
+    return this.permissionApp
+  }
+
+  revealPermissionApp(main: HostWindow): void {
+    shell.showItemInFolder(this.focusedPermissionApp(main))
+  }
+
+  copyPermissionAppPath(main: HostWindow): void {
+    clipboard.writeText(this.focusedPermissionApp(main))
   }
 
   /** A status refresh must never prompt. Only a focused user request may call the native API. */
@@ -349,6 +357,12 @@ export class ComputerUseService {
       }
       return this.snapshot()
     })
+  }
+
+  async pauseCurrentAction(): Promise<ComputerUseStatus> {
+    if (!this.enabled || !this.currentActionController) throw new Error('No active desktop action')
+    this.takeOver()
+    return this.snapshot()
   }
 
   private takeOver(): void {

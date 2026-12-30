@@ -5,6 +5,7 @@ import {
   openComputerUseScreenRecordingSettings,
   requestComputerUsePermissions,
   revealComputerUsePermissionApp,
+  copyComputerUsePermissionAppPath,
 } from '@/desktop/computerUse'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -18,7 +19,7 @@ import { Button } from '@wegent/collaboration/markdown/Button'
 import { Check, ExternalLink, FolderSearch, MousePointer2, ScanEye, X } from 'lucide-react'
 import { useState } from 'react'
 
-type PermissionAction = 'request' | 'reveal' | 'permission'
+type PermissionAction = 'request' | 'reveal' | 'permission' | 'panel_guide_copy'
 
 interface GuideProps {
   status: ComputerUseStatus
@@ -200,6 +201,7 @@ function PermissionDialog({
   close,
 }: SetupProps & { close: () => void }) {
   const { t } = useTranslation('common')
+  const [copied, setCopied] = useState(false)
   const needsControl = !status.accessibilityPermissionGranted
   const permissions = [
     {
@@ -262,9 +264,28 @@ function PermissionDialog({
         >
           <p>{t('workbench.computer_use_setup_description')}</p>
           {status.permissionAppName && (
-            <p className="break-words">
-              {t('workbench.computer_use_setup_app', { app: status.permissionAppName })}
-            </p>
+            <>
+              <p className="break-words">
+                {t('workbench.computer_use_setup_app', { app: status.permissionAppName })}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                disabled={disabled}
+                data-testid="computer-use-setup-copy-path"
+                onClick={async () => {
+                  setCopied(false)
+                  setCopied(
+                    (await perform('panel_guide_copy', copyComputerUsePermissionAppPath)) !== false
+                  )
+                }}
+              >
+                {t('workbench.computer_use_panel_guide_copy_path')}
+              </Button>
+              {copied && <p role="status">{t('workbench.computer_use_panel_guide_paste')}</p>}
+            </>
           )}
         </div>
         <div className="mt-7 space-y-4">

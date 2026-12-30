@@ -187,6 +187,17 @@ test('keeps consecutive app requests distinct within a script and rejects late o
     expect(store.getSnapshot()?.pendingApp).toBeUndefined()
     publish(13, { ...desktop, risk: 'payment' })
     expect(store.getSnapshot()?.pendingApp?.risk).toBe('payment')
+    const batch = {
+      ...action,
+      tool: 'run_steps',
+      step: { index: 2, total: 3, tool: 'click', windowId: 4 },
+    }
+    publish(14, batch)
+    expect(store.getSnapshot()?.pendingApp).toEqual(batch)
+    publish(15, { ...batch, step: { ...batch.step, index: 4 } })
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
+    publish(16, { ...batch, step: undefined })
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
   } finally {
     unsubscribe()
     error.mockRestore()

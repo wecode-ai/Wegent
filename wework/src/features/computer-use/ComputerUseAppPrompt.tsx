@@ -66,6 +66,16 @@ export function ComputerUseAppPrompt({ request }: { request: AppRequest }) {
             })}{' '}
             <code className="text-xs text-text-secondary">{request.tool}</code>
           </p>
+          {request.step && (
+            <p className="mt-1 text-sm font-medium">
+              {t('workbench.computer_use_risk_step', {
+                index: request.step.index,
+                total: request.step.total,
+                tool: request.step.tool,
+                windowId: request.step.windowId,
+              })}
+            </p>
+          )}
           <p className="mt-1 text-text-secondary">
             {request.risk
               ? t(

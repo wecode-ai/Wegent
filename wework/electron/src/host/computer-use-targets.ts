@@ -10,7 +10,15 @@ import {
 } from './computer-use-delivery.js'
 import { actionRisk, indexControls, type ComputerUseRisk } from './computer-use-risk.js'
 
-export type ApprovalRisk = ComputerUseRisk | { risk: ComputerUseRisk; pid: number }[]
+export interface BatchStep {
+  index: number
+  total: number
+  tool: string
+  windowId: number
+}
+
+type BatchRisk = { risk: ComputerUseRisk; pid: number; step: BatchStep }
+export type ApprovalRisk = ComputerUseRisk | BatchRisk[]
 
 type Args = Record<string, unknown>
 type Prepared = { args: Args; pids: number[] | undefined; risk?: ApprovalRisk }
@@ -216,13 +224,18 @@ export class ComputerUseTargets {
     if (window) pids.add(window.pid)
     const steps = []
     let bound = false
-    const risks: { risk: ComputerUseRisk; pid: number }[] = []
+    const risks: BatchRisk[] = []
     let changed = false
-    for (const [tool, step] of batchSteps(args)) {
+    for (const [tool, step, total] of batchSteps(args)) {
       window = this.resolve(step, session, window)
       pids.add(window.pid)
       const next = actionRisk(tool, step, changed ? undefined : this.controls.get(window))
-      if (next) risks.push({ risk: next, pid: window.pid })
+      if (next)
+        risks.push({
+          risk: next,
+          pid: window.pid,
+          step: { index: steps.length + 1, total, tool, windowId: window.window_id },
+        })
       if (windowInputs.has(tool)) changed = true
       const tokenOnly = needsBinding(step)
       bound ||= tokenOnly

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { ComputerUseAppAccess, ComputerUseAppResolver } from './computer-use-app-access.js'
 import type { AppLaunch } from './computer-use-launch.js'
 import type { ComputerUseRisk } from './computer-use-risk.js'
-import type { ApprovalRisk } from './computer-use-targets.js'
+import type { ApprovalRisk, BatchStep } from './computer-use-targets.js'
 
 export interface AppPrompt {
   requestId: string
@@ -13,6 +13,7 @@ export interface AppPrompt {
   identifier?: string
   canRemember: boolean
   risk?: ComputerUseRisk
+  step?: BatchStep
 }
 type Decision = 'once' | 'always' | 'deny'
 
@@ -189,7 +190,7 @@ export class ComputerUseConsent {
       if (risk !== undefined) {
         prompted = true
         pausePreview()
-        const actions = Array.isArray(risk) ? risk : [{ risk, pid: pids[0] }]
+        const actions = Array.isArray(risk) ? risk : [{ risk, pid: pids[0], step: undefined }]
         if (!actions.length || (!Array.isArray(risk) && pids.length !== 1))
           throw new Error('Invalid approval targets')
         const byPid = new Map(pids.map((pid, index) => [pid, apps[index]]))
@@ -200,6 +201,7 @@ export class ComputerUseConsent {
             {
               tool,
               risk: action.risk,
+              step: action.step,
               name: app.name,
               canRemember: false,
               executable: app.executable,

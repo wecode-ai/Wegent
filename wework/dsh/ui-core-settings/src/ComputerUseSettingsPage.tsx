@@ -103,7 +103,7 @@ export function ComputerUseSettingsPage() {
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
   const [failure, setFailure] = useState<
-    'save' | 'permission' | 'request' | 'reveal' | 'resume' | null
+    'save' | 'permission' | 'request' | 'reveal' | 'panel_guide_copy' | 'resume' | null
   >(null)
   const error = failure
     ? t(`workbench.computer_use_${failure}_failed`)
@@ -144,6 +144,7 @@ export function ComputerUseSettingsPage() {
     [mutate]
   )
 
+  const appApprovals = status?.accessRevision !== undefined
   const stateLabel = () => {
     if (loading) return t('common.loading', '加载中...')
     if (!status || snapshot.status === 'error') return t('workbench.computer_use_load_failed')
@@ -287,10 +288,18 @@ export function ComputerUseSettingsPage() {
         )}
         <SettingsRow
           label={t('workbench.computer_use_approval')}
-          description={t('workbench.computer_use_approval_description')}
+          description={t(
+            appApprovals
+              ? 'workbench.computer_use_approval_description'
+              : 'workbench.computer_use_task_review_description'
+          )}
           children={
             <span className="rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-text-secondary">
-              {t('workbench.computer_use_approval_writes')}
+              {t(
+                appApprovals
+                  ? 'workbench.computer_use_approval_writes'
+                  : 'workbench.computer_use_task_review'
+              )}
             </span>
           }
         />

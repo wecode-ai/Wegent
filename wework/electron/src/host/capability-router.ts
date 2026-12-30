@@ -99,6 +99,8 @@ export const HOST_CAPABILITIES = [
   'computerUse.openScreenRecordingSettings',
   'computerUse.requestPermissions',
   'computerUse.revealPermissionApp',
+  'computerUse.copyPermissionAppPath',
+  'computerUse.takeOver',
   'computerUse.setEnabled',
   'computerUse.setBackgroundOnly',
   'computerUse.setPreviewEnabled',

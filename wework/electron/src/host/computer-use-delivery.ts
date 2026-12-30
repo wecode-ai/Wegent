@@ -110,7 +110,7 @@ function hasWindowToken(args: Args, bindTokens: boolean) {
 }
 
 /** Share the exact native batch grammar between delivery and app approval. */
-export function* batchSteps(args: Args): Generator<[string, Args]> {
+export function* batchSteps(args: Args): Generator<[string, Args, number]> {
   if (!Array.isArray(args.steps) || args.steps.length === 0 || args.steps.length > 64)
     throw new Error('Computer use expects 1 to 64 actions')
   for (const raw of args.steps) {
@@ -118,7 +118,7 @@ export function* batchSteps(args: Args): Generator<[string, Args]> {
     assertInlineCapture(step)
     if (!windowInputs.has(name) && name !== 'get_window_state')
       throw new Error('Invalid computer use batch action')
-    yield [name, step]
+    yield [name, step, args.steps.length]
   }
 }
 

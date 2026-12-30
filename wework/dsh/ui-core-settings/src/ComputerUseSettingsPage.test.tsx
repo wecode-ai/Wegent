@@ -37,6 +37,7 @@ test('only a user request prompts, and live grants override a still-running driv
       panes.push(method)
       return
     }
+    if (method === 'computerUse.copyPermissionAppPath') return
     if (method === 'computerUse.requestPermissions') {
       prompts++
       return
@@ -79,6 +80,8 @@ test('only a user request prompts, and live grants override a still-running driv
     await click('computer-use-setup')
     expect(screen.getByTestId('computer-use-setup-dialog')).toBeInTheDocument()
     expect(panes).toEqual([])
+    await click('computer-use-setup-copy-path')
+    expect(screen.getByText('workbench.computer_use_panel_guide_paste')).toBeInTheDocument()
     await click('computer-use-setup-allow-recording')
     expect(panes).toEqual(['computerUse.openScreenRecordingSettings'])
     await refresh(false, true)

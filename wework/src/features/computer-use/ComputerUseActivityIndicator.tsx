@@ -1,5 +1,9 @@
 import { CompositedSpinner } from '@/components/common/CompositedSpinner'
-import { resumeComputerUse, stopComputerUseCurrentAction } from '@/desktop/computerUse'
+import {
+  resumeComputerUse,
+  stopComputerUseCurrentAction,
+  takeOverComputerUse,
+} from '@/desktop/computerUse'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
@@ -24,13 +28,15 @@ export function ComputerUseActivityIndicator() {
   const paused = status?.paused
   const stopping = Boolean(paused && status.currentTool)
 
-  const act = async () => {
+  const act = async (takeOver = false) => {
     if (!status || pending.current === status || stopping || status !== store.getSnapshot()) return
     pending.current = status
     setSubmitting(status)
     setFailed(null)
     try {
-      await store.updateFrom(paused ? resumeComputerUse : stopComputerUseCurrentAction)
+      await store.updateFrom(
+        paused ? resumeComputerUse : takeOver ? takeOverComputerUse : stopComputerUseCurrentAction
+      )
     } catch (error) {
       console.error('[Wework] Failed to change computer use activity:', error)
       setFailed(status)
@@ -91,6 +97,19 @@ export function ComputerUseActivityIndicator() {
           </div>
         )}
       </div>
+      {!paused && (
+        <ControlButton
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="computer-use-take-over-button"
+          disabled={busy}
+          onClick={() => void act(true)}
+          className="h-7 shrink-0 text-xs"
+        >
+          {t('workbench.computer_use_panel_take_over')}
+        </ControlButton>
+      )}
       <ControlButton
         key={paused ? 'resume' : 'stop'}
         variant="primary"

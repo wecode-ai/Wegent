@@ -56,12 +56,18 @@ for (const language of ['en', 'zh-CN']) {
   await mkdir(resolve(root, 'dist/locales'), { recursive: true })
   await writeFile(resolve(root, `dist/locales/${language}.json`), JSON.stringify(copy))
 }
-for (const page of [
-  'feedback-confirmation.html',
-  'computer-use-panel.html',
-  'computer-use-guide.html',
-]) {
-  await cp(resolve(root, 'src', page), resolve(root, 'dist', page))
+await cp(
+  resolve(root, 'src/feedback-confirmation.html'),
+  resolve(root, 'dist/feedback-confirmation.html')
+)
+// These isolated pages do not load the renderer stylesheet. Inline only the shared type scale.
+const desktopText = await readFile(resolve(root, '../src/styles/desktop-text.css'), 'utf8')
+for (const page of ['computer-use-panel.html', 'computer-use-guide.html']) {
+  const html = await readFile(resolve(root, 'src', page), 'utf8')
+  await writeFile(
+    resolve(root, 'dist', page),
+    html.replace('<style>', () => '<style>\n' + desktopText)
+  )
 }
 const annotationPreload = await rolldown({
   input: resolve(root, 'src/browser-annotation-preload.cts'),
