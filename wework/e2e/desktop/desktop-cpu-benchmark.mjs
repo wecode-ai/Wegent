@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { setInterval } from 'node:timers/promises'
-import { promisify } from 'node:util'
 import { waitForClosedStartupSplash } from './modules/native-window-state.mjs'
+import { linuxProcessClock } from './process-identity.mjs'
 
-const execute = promisify(execFile)
 const CHECKPOINTS = new Set([
   'idle-executor-requests',
   'streaming-conversation-switching',
@@ -125,8 +123,7 @@ export function instrumentDesktopCpuBenchmark(scenario, checkpoint) {
   scenario.verify = async function (control) {
     // The startup splash owns a transient renderer outside these workloads.
     await waitForClosedStartupSplash(control)
-    const { stdout } = await execute('getconf', ['CLK_TCK'], { timeout: 2000 })
-    const ticksPerSecond = Number(stdout.trim())
+    const { ticksPerSecond } = linuxProcessClock()
     const uptime = Number((await readFile('/proc/uptime', 'utf8')).split(' ')[0])
     const startTicks = Math.ceil(uptime * ticksPerSecond)
     const before = { sample: await sampleCpu(control), ticksPerSecond, startTicks }
