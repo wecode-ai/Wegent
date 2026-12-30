@@ -1,3 +1,4 @@
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { dragBoardCard } from '../modules/collaboration-board-flows.mjs'
 import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
@@ -768,12 +769,7 @@ export function createDesktopScenario(options) {
 
       // A notification hands the reader the project it names, so the click has
       // to switch the workbench back even when another tab is on screen.
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command(
-        'waitFor',
-        '[data-testid="workspace-tab-select-fixed-task"][aria-selected="true"]',
-        { timeoutMs: uiTimeoutMs }
-      )
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       assert.equal(
         Number(
           await control.command(

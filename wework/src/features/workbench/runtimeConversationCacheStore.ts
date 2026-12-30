@@ -502,7 +502,13 @@ export function subscribeRuntimeConversation(
     const retainingListeners = retainingListenersByConversation.get(currentKey)
     retainingListeners?.delete(subscription)
     if (retainingListeners?.size === 0) retainingListenersByConversation.delete(currentKey)
-    scheduleTerminalConversationEviction(currentKey)
+    // Scrolling a summary out of view must not extend an existing idle deadline.
+    if (
+      options?.retainWhileSubscribed !== false ||
+      !terminalConversationEvictionTimers.has(currentKey)
+    ) {
+      scheduleTerminalConversationEviction(currentKey)
+    }
   }
 }
 
@@ -677,7 +683,10 @@ export function turnContainsClientUserMessage(
   )
 }
 
-export function evictRuntimeConversationKey(key: string): void {
+export function evictRuntimeConversationKey(
+  key: string,
+  reason: 'idle' | 'explicit' = 'explicit'
+): void {
   cancelPendingStreamingNotification(key)
   cancelTerminalConversationEviction(key)
   turnsByConversation.delete(key)
@@ -690,7 +699,8 @@ export function evictRuntimeConversationKey(key: string): void {
   goalSnapshotVersionsByConversation.delete(key)
   hydrationByConversation.delete(key)
   if (queuedMessagesByConversation.delete(key)) persistQueue(key)
-  queuedMessagesPausedByConversation.delete(key)
+  // A paused queue can outlive its idle transcript, even before the next message arrives.
+  if (reason !== 'idle') queuedMessagesPausedByConversation.delete(key)
   interruptedGuidanceIdsByConversation.delete(key)
   evictConversationViewport(key)
 }
@@ -757,7 +767,7 @@ export function scheduleTerminalConversationEviction(key: string): void {
   const timer = globalThis.setTimeout(() => {
     terminalConversationEvictionTimers.delete(key)
     if (!canEvictTerminalConversation(key)) return
-    evictRuntimeConversationKey(key)
+    evictRuntimeConversationKey(key, 'idle')
     notifyRuntimeConversation(key)
   }, terminalConversationIdleTtlMs())
   terminalConversationEvictionTimers.set(key, timer)

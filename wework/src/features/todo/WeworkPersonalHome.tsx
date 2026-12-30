@@ -132,7 +132,7 @@ export function WeworkPersonalHome({
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
   const headerVisible = useWorkbenchHeaderVisible('board', active)
-  const workbenchHeaderSlot = useMyWorkHeaderSlot(headerVisible && isDesktop)
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(isDesktop, headerVisible)
   const panelId = useId()
   // Mount the project editor on demand, then keep local drafts and attachments across toggles.
   const [composerOpen, setComposerOpen] = useState<boolean>()

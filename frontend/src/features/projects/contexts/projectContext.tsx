@@ -303,7 +303,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   const updateProject = useCallback(
     async (id: number, data: UpdateProjectRequest): Promise<ProjectWithTasks | null> => {
       try {
-        await projectApis.updateProject(id, data)
+        await projectApis.updateProject(id, data, { includeTaskCount: false })
         // Update local state
         updateProjects(prev => prev.map(p => (p.id === id ? { ...p, ...data } : p)))
         toast({
@@ -487,9 +487,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       const project = projects.find(p => p.id === projectId)
       if (project) {
         projectApis
-          .updateProject(projectId, {
-            is_expanded: nextIsExpanded,
-          })
+          .updateProject(projectId, { is_expanded: nextIsExpanded }, { includeTaskCount: false })
           .catch(err => {
             console.error('[ProjectContext] Failed to persist expanded state:', err)
           })

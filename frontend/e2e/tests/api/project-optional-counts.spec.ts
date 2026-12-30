@@ -40,3 +40,37 @@ test('project metadata and task pages can omit counts independently', async ({
     expect(deleted.status).toBe(204)
   }
 })
+
+test('project updates can skip counts without changing the default response', async ({
+  request,
+  testPrefix,
+}) => {
+  const api = createApiClient(request)
+  expect((await api.login(ADMIN_USER.username, ADMIN_USER.password, 1)).status).toBe(200)
+  const name = `${testPrefix}-update-count`
+  const created = await api.post<{ id: number }>('/api/projects', { name })
+  expect(created.status, JSON.stringify(created.data)).toBe(201)
+  const path = `/api/projects/${created.data!.id}`
+  try {
+    const saved = await api.put(`${path}?include_task_count=false`, {
+      is_expanded: false,
+      description: null,
+      color: null,
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.data).toMatchObject({
+      is_expanded: false,
+      description: '',
+      color: null,
+      task_count: null,
+    })
+
+    const invalid = await api.put(`${path}?include_task_count=invalid`, { name: 'invalid' })
+    expect(invalid.status).toBe(422)
+    const counted = await api.put(path, {})
+    expect(counted.status).toBe(200)
+    expect(counted.data).toMatchObject({ name, is_expanded: false, task_count: 0 })
+  } finally {
+    expect((await api.delete(path)).status).toBe(204)
+  }
+})

@@ -1,9 +1,11 @@
 import { workspaceTabForId } from './workspaceDisplayTabs'
 import { useState, type CSSProperties } from 'react'
 import { useDocumentEvent } from '@wegent/collaboration/dom-events'
-import { Pin } from 'lucide-react'
+import { Pencil, Pin } from 'lucide-react'
+import { TextInputDialog } from '@/components/common/TextInputDialog'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useWorkspaceTabs } from './workspaceTabsContextValue'
+import type { WorkspaceTab } from './workspaceTabs'
 import {
   getAppPreferences,
   type AppPreferences,
@@ -11,6 +13,7 @@ import {
 } from '@/desktop/appPreferences'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { namedWorkspaceTab } from './workspaceTabTitles'
 import { ActionMenu } from '@wegent/collaboration/controls/ActionMenu'
 import {
   fixedWorkspaceTabPreference,
@@ -41,9 +44,10 @@ function clampMenuPosition(position: MenuPosition, width: number, height: number
 
 export function WorkspaceTabContextMenu() {
   const { t } = useTranslation('common')
-  const { tabs, detachTab, closeTab, closeOtherTabs } = useWorkspaceTabs()
+  const { tabs, detachTab, closeTab, closeOtherTabs, updateTab } = useWorkspaceTabs()
   const appPreferences = useAppPreferencesState()
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null)
+  const [rename, setRename] = useState<WorkspaceTab | null>(null)
   const showMenu = (event: MouseEvent | KeyboardEvent) => {
     const trigger =
       event.target instanceof Element
@@ -63,8 +67,16 @@ export function WorkspaceTabContextMenu() {
   useDocumentEvent('keydown', event => {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showMenu(event)
   })
-  const contextTab = contextMenu ? workspaceTabForId(tabs, contextMenu.tabId) : null
+  const source = contextMenu ? workspaceTabForId(tabs, contextMenu.tabId) : null
+  const contextTab = source && namedWorkspaceTab(source)
   const detachedWindow = getDesktopWindowLabel().startsWith('workspace-')
+  const target = rename && workspaceTabForId(tabs, rename.id)
+  const renameTab = target && namedWorkspaceTab(target)
+  if (
+    rename &&
+    (renameTab?.contentRoute !== rename.contentRoute || renameTab.title !== rename.title)
+  )
+    setRename(null)
   const returnContextTabToMain = async () => {
     if (!contextTab || !detachedWindow) return
     setContextMenu(null)
@@ -120,7 +132,7 @@ export function WorkspaceTabContextMenu() {
         await saveFixedWorkspaceTabs(
           preferences.fixedWorkspaceTabs.map(tab =>
             tab.id === contextTab.id
-              ? { ...fixedWorkspaceTabPreference(contextTab), windowLabel: label }
+              ? { ...fixedWorkspaceTabPreference(contextTab, tab), windowLabel: label }
               : tab
           ),
           preferences.startupWorkspaceTabId
@@ -145,6 +157,23 @@ export function WorkspaceTabContextMenu() {
       console.error('Failed to open workspace tab in a new window', error)
     }
   }
+  if (rename && renameTab)
+    return (
+      <TextInputDialog
+        open
+        title={t('workbench.browser_tab_rename')}
+        label={t('workbench.browser_bookmark_name')}
+        initialValue={rename.title}
+        confirmLabel={t('common.save')}
+        cancelLabel={t('common.cancel')}
+        inputTestId="workspace-tab-title"
+        confirmTestId="workspace-tab-save-name"
+        onClose={() => setRename(null)}
+        onSubmit={title => {
+          if (title !== rename.title) updateTab(rename.id, { title })
+        }}
+      />
+    )
   if (!contextTab) return null
   return (
     <ActionMenu
@@ -167,6 +196,19 @@ export function WorkspaceTabContextMenu() {
             else void pinContextTab()
           },
         },
+        ...(fixedWorkspaceTabPreference(contextTab).kind === 'smart_app'
+          ? [
+              {
+                testId: 'workspace-tab-rename',
+                label: t('workbench.browser_tab_rename'),
+                icon: Pencil,
+                onSelect: () => {
+                  setContextMenu(null)
+                  setRename(contextTab)
+                },
+              },
+            ]
+          : []),
         {
           testId: 'workspace-tab-open-new-window',
           label: t('workbench.workspace_tab_open_new_window', '在新窗口中打开'),

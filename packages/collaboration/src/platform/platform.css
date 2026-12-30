@@ -284,7 +284,7 @@
 
 .collaboration-project-section-toggle > svg,
 .collaboration-workspace-section-heading:hover .collaboration-workspace-section-toggle > svg,
-.collaboration-workspace-section-heading:focus-within .collaboration-workspace-section-toggle > svg,
+.collaboration-workspace-section-heading:focus-within .collaboration-workspace-section-toggle > .collaboration-section-icon,
 .collaboration-workspace-section-toggle[aria-expanded='false'] > svg {
   opacity: 1;
 }

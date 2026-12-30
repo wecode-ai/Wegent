@@ -400,7 +400,9 @@ export function OwnedWorkbenchProvider({
     setTrialPluginAppByScope,
   })
   const applyQueuedPluginTrialToFreshChat = useApplyQueuedPluginTrialToFreshChat({
-    state,
+    getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    resumeTrials: session.consumeQueuedPluginTrial,
     ownershipKey,
     dispatch,
     user,
@@ -408,7 +410,9 @@ export function OwnedWorkbenchProvider({
   })
   const consumeQueuedPluginTrial = useConsumeQueuedPluginTrial({
     applyQueuedPluginTrialToFreshChat,
-    state,
+    getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    resumeTrials: session.consumeQueuedPluginTrial,
     applyQueuedPluginTrial,
     dispatch,
     user,

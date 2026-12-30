@@ -51,8 +51,8 @@ export function ElectronEmbeddedBrowserView({
       panelSlideOpen,
     })
   }
-  useWindowEvent('resize', port.measure)
-  useWindowEvent('scroll', port.measureOnScroll, { capture: true })
+  useWindowEvent('resize', port.measure, { enabled: active })
+  useWindowEvent('scroll', port.measureOnScroll, { capture: true, enabled: active })
   return (
     <>
       <div
