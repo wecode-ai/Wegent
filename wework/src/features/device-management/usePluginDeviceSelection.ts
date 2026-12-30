@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { DeviceInfo } from '@/types/api'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -57,4 +57,27 @@ export function usePluginDeviceSelection() {
   const access = target ? directory.access(target) : 'unavailable'
   const device = access === 'restricted' ? target : target && directory.byId.get(target.device_id)
   return { device, target, access, directory, select: store.select }
+}
+
+export function useDeviceDirectoryRefresh(target?: DeviceInfo) {
+  const { refreshDevices, cloudWorkStatus } = useWorkbench()
+  const remote = !!target && target.device_type !== 'local'
+  const [request, setRequest] = useState<{ target?: DeviceInfo; failed: boolean }>()
+  const current = request?.target === target ? request : undefined
+  const refreshing =
+    current?.failed === false || (remote && cloudWorkStatus.deviceInventory === 'syncing')
+  const failed = current?.failed || (remote && cloudWorkStatus.deviceInventory === 'unavailable')
+  const refresh = useCallback(async () => {
+    if (refreshing) return
+    const next = { target, failed: false }
+    setRequest(next)
+    try {
+      // A normal hybrid refresh returns local devices before cloud discovery completes.
+      await refreshDevices({ cloudOnly: remote })
+      setRequest(old => (old === next ? undefined : old))
+    } catch {
+      setRequest(old => (old === next ? { ...next, failed: true } : old))
+    }
+  }, [target, refreshDevices, refreshing, remote])
+  return { refreshing, failed, refresh }
 }

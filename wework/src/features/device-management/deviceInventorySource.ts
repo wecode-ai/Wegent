@@ -1,5 +1,5 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { createRequestCache } from '@wegent/chat-core/request-cache'
+import { createRequestCache, getClientRequestCache } from '@wegent/chat-core/request-cache'
 import { installedPluginsFromRuntimeSnapshot } from '@wegent/chat-core/runtime-composer-plugin-source'
 import {
   beginPluginDeviceSync,
@@ -8,7 +8,11 @@ import {
   subscribePluginDeviceSync,
 } from '@/features/plugins/pluginDeviceAutoSync'
 import { refreshInstalledPluginInventory } from '@/features/plugins/pluginInventory'
-import { capturePluginMarketplaceScope } from '@/features/plugins/pluginMarketplaceCache'
+import {
+  capturePluginMarketplaceScope,
+  getPluginInventoryMutationVersion,
+  getPluginMarketplaceAccountEpoch,
+} from '@/features/plugins/pluginMarketplaceCache'
 import { devicePluginSkillsChangedEvent } from '@/features/plugins/pluginTrial'
 import type { ProjectDevicePluginApi } from '@/providers'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -16,10 +20,6 @@ import type { InstalledPlugin, LocalDeviceSkill } from '@/types/api'
 
 export type DeviceAccess = 'local' | 'remote' | 'peer'
 type List<T> = { items: T[]; partial?: boolean }
-
-// The local manager and the mounted device view share one read after a write.
-// Only expose it during the synchronous lease notification, never to later sessions.
-const readbacks = new WeakMap<ProjectDevicePluginApi, Promise<List<InstalledPlugin>>>()
 
 export function createDeviceInventory(
   services: WorkbenchServices,
@@ -31,7 +31,7 @@ export function createDeviceInventory(
   const peer = access === 'peer'
   let api: ProjectDevicePluginApi | undefined
   const catalog = createRequestCache()
-  const readPeer = () =>
+  const readDeviceCatalog = () =>
     catalog.get(deviceId, async () => {
       const snapshot = await services.composerCatalogApi?.readCatalog(
         { deviceId, scope: 'workspace', workspacePath: null, runtime: 'codex' },
@@ -44,8 +44,9 @@ export function createDeviceInventory(
   const skills = createAsyncResource<List<LocalDeviceSkill>>(
     deviceId,
     async () => {
-      if (!peer) return { items: await services.deviceApi.listSkills(deviceId) }
-      const snapshot = await readPeer()
+      // ls_skills is a local command. Remote runtimes publish their own skills in the catalog.
+      if (access === 'local') return { items: await services.deviceApi.listSkills(deviceId) }
+      const snapshot = await readDeviceCatalog()
       return {
         items: snapshot.skills,
         partial: snapshot.unavailableSources?.includes('codex-skills'),
@@ -53,25 +54,48 @@ export function createDeviceInventory(
     },
     { refreshOnSubscribe: true }
   )
+  // Share pending reads across readers of this runtime. A settled local list
+  // belongs only to this dialog, including a read made while its sync tab is open.
+  const inventoryRevision = () =>
+    `${getPluginMarketplaceAccountEpoch()}:${getPluginInventoryMutationVersion()}:${getPluginDeviceSyncRevision(deviceId)}`
+  let localList: Awaited<ReturnType<ProjectDevicePluginApi['readInstalledPlugins']>> | undefined
+  const readPlugins = async () => {
+    if (localList?.isCurrent()) return localList
+    const client = (api ??= services.projectDevicePluginApi?.(deviceId))
+    if (!client) throw new Error('Device plugin inventory unavailable')
+    const revision = inventoryRevision()
+    const snapshot = await getClientRequestCache(client).get(
+      `installed:${cacheKey}:${deviceId}:${revision}`,
+      () => client.readInstalledPlugins(),
+      'in-flight'
+    )
+    const list = {
+      ...snapshot,
+      isCurrent: () => revision === inventoryRevision() && snapshot.isCurrent(),
+    }
+    if (access === 'local' && list.isCurrent()) localList = list
+    return list
+  }
   const plugins = createAsyncResource<List<InstalledPlugin>>(
     deviceId,
     async () => {
       if (peer) {
-        const snapshot = await readPeer()
+        const snapshot = await readDeviceCatalog()
         return {
           items: installedPluginsFromRuntimeSnapshot(snapshot, translate),
           partial: snapshot.unavailableSources?.includes('codex-marketplaces'),
         }
       }
-      api ??= services.projectDevicePluginApi?.(deviceId)
-      if (!api) throw new Error('Device plugin inventory unavailable')
-      return readbacks.get(api) ?? api.readInstalledPlugins()
+      return readPlugins()
     },
     { refreshOnSubscribe: true }
   )
 
   const busy = () => hasInFlightPluginDeviceSync(deviceId)
-  function observe(listener: () => void) {
+  function observe(
+    listener: () => void,
+    receipts?: Pick<ReturnType<typeof createAsyncResource>, 'reload' | 'hasSubscribers'>
+  ) {
     let writing = busy()
     return subscribePluginDeviceSync(() => {
       const next = busy()
@@ -82,6 +106,8 @@ export function createDeviceInventory(
       catalog.invalidate()
       if (skills.hasSubscribers()) void skills.reload()
       if (plugins.hasSubscribers()) void plugins.reload()
+      // Refresh the current reader even if the tab initiating the write has closed.
+      if (receipts?.hasSubscribers()) void receipts.reload()
     })
   }
 
@@ -92,22 +118,16 @@ export function createDeviceInventory(
     const revision = getPluginDeviceSyncRevision(deviceId)
     return () => {
       if (revision !== getPluginDeviceSyncRevision(deviceId)) return
-      const local = access === 'local' && current() ? api : undefined
-      try {
-        if (!local) return
-        const items = Promise.resolve().then(() => local.readInstalledPlugins())
-        readbacks.set(local, items)
-        void refreshInstalledPluginInventory({
-          cacheKey,
-          deviceId,
-          isCurrent: () => current() && getPluginDeviceSyncRevision(deviceId) === revision + 1,
-          readLocal: async () => ({ items: (await items).items, deviceId }),
-        }).catch(() => console.warn('[Wework] Local plugin inventory publication failed'))
-      } finally {
-        release()
-        if (local) readbacks.delete(local)
-        window.dispatchEvent(new Event(devicePluginSkillsChangedEvent(deviceId)))
-      }
+      release()
+      window.dispatchEvent(new Event(devicePluginSkillsChangedEvent(deviceId)))
+      const isCurrent = () => current() && getPluginDeviceSyncRevision(deviceId) === revision + 1
+      if (access !== 'local' || !isCurrent()) return
+      void refreshInstalledPluginInventory({
+        cacheKey,
+        deviceId,
+        isCurrent,
+        readLocal: async () => ({ items: (await readPlugins()).items, deviceId }),
+      }).catch(() => console.warn('[Wework] Local plugin inventory publication failed'))
     }
   }
 
@@ -122,5 +142,9 @@ export function createDeviceInventory(
     }
   }
 
-  return { plugins, skills, toggle, observe, beginWrite, refresh: () => catalog.invalidate(), busy }
+  const refresh = () => {
+    localList = undefined
+    catalog.invalidate()
+  }
+  return { plugins, skills, toggle, observe, beginWrite, refresh, busy }
 }
