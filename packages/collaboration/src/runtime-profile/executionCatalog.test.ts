@@ -57,4 +57,25 @@ describe("execution catalog shared by web and desktop", () => {
       },
     });
   });
+
+  it("keeps the web catalog on the frontend origin", async () => {
+    const responses: Record<string, unknown> = {
+      "/v1/cloud-projects/project/execution-environments": { items: [] },
+      "/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=frontend": {
+        data: [],
+      },
+      "/v1/runtime-profiles": [],
+    };
+    const get = vi.fn(async <T>(path: string): Promise<T> => {
+      if (!(path in responses)) throw new Error("Unexpected request " + path);
+      return responses[path] as T;
+    });
+
+    await createAutomationExecutionCatalogApi({ get }, "frontend").load("project");
+
+    expect(get).toHaveBeenCalledWith(
+      "/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=frontend",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+  });
 });

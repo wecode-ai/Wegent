@@ -1034,7 +1034,7 @@ export function createWebSharedWorkspaceApi(
         )
       },
     },
-    automationExecutionCatalog: createAutomationExecutionCatalogApi(client),
+    automationExecutionCatalog: createAutomationExecutionCatalogApi(client, 'frontend'),
     runtimeProfiles: {
       list() {
         return client.get('/v1/runtime-profiles')

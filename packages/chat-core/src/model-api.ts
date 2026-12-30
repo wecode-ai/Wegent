@@ -4,6 +4,7 @@ import { getClientRequestCache, withRequestDeadline } from './request-cache'
 export interface ModelRequestOptions {
   signal?: AbortSignal
   forceRefresh?: boolean
+  clientOrigin?: string
 }
 
 export function createModelApi(client: {
@@ -26,7 +27,7 @@ export function createModelApi(client: {
       query.set('include_config', 'true')
       query.set('scope', 'all')
       query.set('model_category_type', 'llm')
-      query.set('client_origin', 'wework')
+      query.set('client_origin', options?.clientOrigin ?? 'wework')
       const endpoint = `/models/unified?${query.toString()}`
       return catalog.get<{ data: UnifiedModel[] }>(
         endpoint,
