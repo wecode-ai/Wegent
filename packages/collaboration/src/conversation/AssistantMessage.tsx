@@ -14,7 +14,7 @@ import type {
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import { ChevronDown } from 'lucide-react'
-import { createContext, Fragment, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -194,6 +194,22 @@ export const BatchedAssistantMessageContext = createContext<{
   message: WorkbenchMessage
   turn?: RuntimeConversationTurn
 } | null>(null)
+
+const StreamingProse = createContext<string | undefined>(undefined)
+const MemoAssistantMessage = memo(AssistantMessage)
+
+export function AssistantRow({ prose, ...props }: AssistantMessageProps & { prose?: string }) {
+  return (
+    <StreamingProse value={prose}>
+      <MemoAssistantMessage {...props} />
+    </StreamingProse>
+  )
+}
+
+function MessageMarkdown(props: AssistantMarkdownProps) {
+  const content = use(StreamingProse)
+  return <AssistantMarkdown {...props} content={content ?? props.content} />
+}
 
 export function AssistantMessage(props: AssistantMessageProps) {
   recordComponentRenderDiagnostic('assistant-message')
@@ -459,7 +475,7 @@ function AssistantMessageContent({
     : null
   const renderMessageContent = (content: string, isTail: boolean) => (
     <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
-      <AssistantMarkdown
+      <MessageMarkdown
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
         textBatched={isTail && textBatched}

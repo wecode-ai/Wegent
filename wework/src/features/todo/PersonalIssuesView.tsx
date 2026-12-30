@@ -32,7 +32,7 @@ export function PersonalIssuesView(
       workbenchHeaderSlot={workbenchHeaderSlot}
       independent={independent}
       language={i18n.language}
-      translate={(key, options) => t(key, options)}
+      translate={t}
       renderActivity={activity => <PersonalHomeIssueActivity {...activity} />}
       subscribeChanges={subscribePersonalIssueChanges}
       renderIssueDetail={
