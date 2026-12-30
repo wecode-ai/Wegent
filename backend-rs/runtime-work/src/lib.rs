@@ -48,8 +48,8 @@ mod workspace_prepare;
 pub use mcp_app_ownership::Ownership;
 pub use runtime_auth_sync::replace_codex_auth;
 pub use runtime_request::{
-    RuntimeRequestIdentity, handle as handle_runtime_request, handle_device_role_request,
-    sync_runtime_auth_file,
+    RuntimeAuthSync, RuntimeRequestIdentity, handle as handle_runtime_request,
+    handle_device_role_request, sync_runtime_auth_file,
 };
 pub use runtime_rpc::{
     CallFailure, RuntimeRpcError, call as call_owned_runtime, relay_role_result_ready,
