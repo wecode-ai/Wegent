@@ -73,10 +73,10 @@ pub(super) async fn ask(
                 return Err(conflict("The manager is already waiting").into());
             }
             Some(signed) => {
-                if let Some(round) = signed.resumed_round {
-                    if !super::manager_reply::registered_resume(tx, run, who, &round).await? {
-                        return Err(conflict("The manager resume is no longer active").into());
-                    }
+                if let Some(round) = signed.resumed_round
+                    && !super::manager_reply::registered_resume(tx, run, who, &round).await?
+                {
+                    return Err(conflict("The manager resume is no longer active").into());
                 }
                 signed.root
             }
