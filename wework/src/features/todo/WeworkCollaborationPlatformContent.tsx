@@ -65,7 +65,6 @@ import { AddCloudDeviceDialog } from '@/components/settings/AddCloudDeviceDialog
 import { resolveDeviceResourceSettingsOptions } from './deviceResourceSettings'
 import { normalizeClipboardImageFiles } from '@/lib/clipboard-images'
 import { DesktopSidebarAccount } from '@/components/layout/DesktopSidebarAccount'
-import { SidebarTools } from '@/components/layout/SidebarTools'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import {
@@ -933,7 +932,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
           sidebarFooter={
             props.onOpenSettings && props.onLogout ? (
               <DesktopSidebarAccount
-                trailingActions={unified ? <SidebarTools placement="account" /> : undefined}
+                showTools={unified}
                 user={props.user}
                 onOpenSettings={props.onOpenSettings}
                 onLogout={props.onLogout}
