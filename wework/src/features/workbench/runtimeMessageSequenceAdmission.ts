@@ -8,6 +8,8 @@ import {
 import type { ScopedDraftStore } from './scopedDraftStore'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 
+type Bind = (address: RuntimeTaskAddress) => void
+
 interface Admission {
   steps: QueuedWorkbenchMessage[]
   followers: Map<string, RuntimePaneQueuedMessage>
@@ -15,8 +17,10 @@ interface Admission {
   scopes: Set<string>
   retainQueue?: (address: RuntimeTaskAddress) => () => void
   error?: string
-  /** The target of the pane now showing the message, because the submitting pane may be gone. */
-  retry: (target?: unknown) => void
+  /** Repeats the launch exactly as it was sent, so the device can recognise it. */
+  relaunch?: () => Promise<RuntimeTaskAddress>
+  /** Takes the scope and target of the pane now showing the message. */
+  retry: (scopeKey?: string, target?: unknown) => void
 }
 
 interface AdmissionScope {
@@ -110,10 +114,7 @@ export function admitSequence<Target>(
   owner: ScopedDraftStore,
   key: string,
   steps: QueuedWorkbenchMessage[],
-  send: (
-    bind: (address: RuntimeTaskAddress) => void,
-    target?: Target
-  ) => Promise<RuntimeTaskAddress>,
+  send: (bind: Bind, target?: Target) => Promise<RuntimeTaskAddress>,
   failureMessage: string
 ) {
   const scope = getScope(owner, key)
@@ -124,8 +125,12 @@ export function admitSequence<Target>(
     revision: Symbol(),
     scopes: new Set([key]),
     followers: new Map(),
-    retry: target => {
-      if (admission.error) start(target as Target | undefined)
+    retry: (scopeKey, target) => {
+      if (!admission.error) return
+      // Opening the task replaced the submitting pane. Back on the blank pane, nothing was sent, so
+      // the visible pane submits again. On the task, the request may have arrived: repeat it as is.
+      if (scopeKey === key || !admission.relaunch) start(bind => send(bind, target as Target))
+      else start(admission.relaunch)
     },
   }
   scope.current = admission
@@ -139,12 +144,12 @@ export function admitSequence<Target>(
     target.listeners.forEach(listener => listener())
   }
 
-  function start(target?: Target) {
+  function start(launch: (bind: Bind) => Promise<RuntimeTaskAddress> = send) {
     if (admission.error !== undefined) {
       admission.error = undefined
       publish(owner, admission)
     }
-    void send(bind, target).then(
+    void launch(bind).then(
       address => {
         if (admission.followers.size) {
           const releaseQueue = admission.retainQueue?.(address)
@@ -166,5 +171,5 @@ export function admitSequence<Target>(
     )
   }
 
-  return start
+  return () => start()
 }

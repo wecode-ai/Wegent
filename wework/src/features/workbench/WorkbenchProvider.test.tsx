@@ -1662,6 +1662,7 @@ function ProjectSendProbe({
         type="button"
         onClick={() =>
           readSequenceAdmission(paneSession.draftStore, paneSession.scopeKey)?.retry(
+            paneSession.scopeKey,
             paneSession.send
           )
         }
@@ -9964,6 +9965,37 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
     const request = runtimeWorkApi.createRuntimeTask.mock.calls[0][0]
     expect(request.initialMessageSequence.steps).toHaveLength(2)
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test('repeats the same create request when retrying a message sequence the device did not confirm', async () => {
+    const accept = acceptTaskCreation('claude_code')
+    const createRuntimeTask = vi
+      .fn(accept)
+      .mockRejectedValueOnce(new Error('Connection lost after sending'))
+    const runtimeWorkApi = createRuntimeWorkApiMock({ createRuntimeTask })
+    const prepareSequence = vi.fn(async (batch: RuntimeMessageSequenceBatch) => batch)
+
+    renderWorkbench(
+      <ProjectSendProbe prepareSequence={prepareSequence} />,
+      runtimeServices(runtimeWorkApi)
+    )
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('add code comment'))
+    await userEvent.click(screen.getByText('send message sequence'))
+    await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+    const address = screen.getByTestId('current-runtime-task-address').textContent
+    expect(address).not.toBe('none')
+
+    await waitFor(async () => {
+      await userEvent.click(screen.getByText('retry message sequence'))
+      expect(createRuntimeTask).toHaveBeenCalledTimes(2)
+    })
+
+    // The device recognises a repeated request only when its task and content are unchanged.
+    expect(createRuntimeTask.mock.calls[1][0]).toEqual(createRuntimeTask.mock.calls[0][0])
+    expect(screen.getByTestId('current-runtime-task-address').textContent).toBe(address)
     expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
   })
 

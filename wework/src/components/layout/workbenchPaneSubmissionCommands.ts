@@ -728,6 +728,22 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         ? { attachmentsByDevice: new Map() }
         : undefined
       const submissionModel = resolveSubmissionModelSelection()
+      if (sequenceAdmission) {
+        sequenceAdmission.relaunch = async () => {
+          let address: RuntimeTaskAddress | undefined
+          await sessionOwner.commands.send(inputOverride, {
+            ...options,
+            ...submissionModel,
+            initialSequenceCodeComments: codeCommentContexts,
+            onRuntimeTaskReady: ready => {
+              address = ready
+              options.onRuntimeTaskReady?.(ready)
+            },
+          })
+          if (!address) throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
+          return address
+        }
+      }
       const launchOptions: SendCurrentInputOptions = {
         launchBatch,
         forceNewTask: true,

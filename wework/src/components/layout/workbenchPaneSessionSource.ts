@@ -52,7 +52,7 @@ import { createPaneTranscriptCommands } from './workbenchPaneTranscriptCommands'
 import { createPaneMessagesCommands } from './workbenchPaneMessagesCommands'
 import { createPaneSubmissionCommands } from './workbenchPaneSubmissionCommands'
 import { createPaneQueueGoalCommands } from './workbenchPaneQueueGoalCommands'
-import { connectCodeComments } from './returnedCodeComments'
+import { connectCodeComments, mergeCodeComments } from './returnedCodeComments'
 import { createRuntimeConversationSearchSource } from './runtimeConversationSearchSource'
 import { hydrateRuntimePaneGoal, hydrateRuntimePaneTranscript } from './workbenchPaneHydration'
 import {
@@ -790,10 +790,7 @@ export function createWorkbenchPaneSessionSource(
         disconnectCodeComments = connectCodeComments(draftStore, currentInputScope(), {
           read: () => state.codeCommentContexts,
           receive: comments =>
-            actions.setCodeCommentContexts(current => [
-              ...current,
-              ...comments.filter(comment => !current.some(({ id }) => id === comment.id)),
-            ]),
+            actions.setCodeCommentContexts(current => mergeCodeComments(current, comments)),
         })
       }
       unsubscribeSearch ??= search.subscribe(publish)

@@ -42,18 +42,12 @@ export function useDesktopPaneMessageSequence({
   if (!task && !create) return undefined
   if (task && !runtime?.controlRuntimeMessageSequence) return undefined
 
-  const uploadedFiles = new Map<string | File, Attachment>()
-  const preparedSteps = new Map<string, RuntimeMessageSequenceStep>()
   async function upload(file: string | File) {
-    const cached = uploadedFiles.get(file)
-    if (cached) return cached
     const selected = typeof file === 'string' ? (await readDroppedFiles([file]))[0] : file
     if (!attachmentApi || !selected) {
       throw new Error(t('workbench.message_sequence_attachment_unavailable'))
     }
-    const attachment = await attachmentApi.uploadAttachment(selected)
-    uploadedFiles.set(file, attachment)
-    return attachment
+    return attachmentApi.uploadAttachment(selected)
   }
 
   return {
@@ -87,17 +81,15 @@ export function useDesktopPaneMessageSequence({
     async prepare(batch, drafts, preparationDeviceId) {
       const targetDeviceId = preparationDeviceId ?? task?.deviceId ?? deviceId
       const steps: RuntimeMessageSequenceStep[] = []
+      // Reuse uploads within one attempt only: the files can change before a retry.
+      const uploads = new Map<string | File, Attachment>()
       for (const [index, step] of batch.steps.entries()) {
-        const key = JSON.stringify([batch.id, targetDeviceId, step.id])
-        const cached = preparedSteps.get(key)
-        if (cached) {
-          steps.push(cached)
-          continue
-        }
         const draft = drafts[index]
         const records = [...(step.attachments ?? [])]
         for (const file of [...(draft.attachmentPaths ?? []), ...(draft.files ?? [])]) {
-          records.push(await upload(file))
+          const attachment = uploads.get(file) ?? (await upload(file))
+          uploads.set(file, attachment)
+          records.push(attachment)
         }
         const { content, attachments } = composeImageMarkupMessage(step.content, records)
         const transport = targetDeviceId
@@ -109,9 +101,7 @@ export function useDesktopPaneMessageSequence({
               attachmentApi?.uploadLocalAttachmentToCloud
             )
           : { attachments }
-        const prepared = { ...step, content, ...transport }
-        preparedSteps.set(key, prepared)
-        steps.push(prepared)
+        steps.push({ ...step, content, ...transport })
       }
       return { ...batch, steps }
     },

@@ -21,6 +21,13 @@ function getScope(owner: ScopedDraftStore, key: string): Scope {
   return scope
 }
 
+/** Adds comments that are not listed yet. A message and its queued follow-up can carry the same one. */
+export function mergeCodeComments(current: CodeCommentContext[], comments: CodeCommentContext[]) {
+  const merged = new Map(current.map(comment => [comment.id, comment]))
+  for (const comment of comments) if (!merged.has(comment.id)) merged.set(comment.id, comment)
+  return [...merged.values()]
+}
+
 /** Hands comments to the composer of a scope, or keeps them until its pane mounts again. */
 export function returnCodeComments(
   owner: ScopedDraftStore,
@@ -30,7 +37,7 @@ export function returnCodeComments(
   if (!comments.length) return
   const scope = getScope(owner, key)
   if (scope.composers.size) scope.composers.forEach(composer => composer.receive(comments))
-  else scope.pending.push(...comments)
+  else scope.pending = mergeCodeComments(scope.pending, comments)
 }
 
 /** Reads the unsent comments of a scope whose pane is about to be removed. */
