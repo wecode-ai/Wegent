@@ -365,7 +365,6 @@ function takeTrial() {
   }
   if (first < last) {
     storage.setItem(TRIAL_RANGE_KEY, JSON.stringify([first + 1, last]))
-    queueMicrotask(() => window.dispatchEvent(new Event(PLUGIN_TRIAL_QUEUED_EVENT)))
   } else if (last) storage.removeItem(TRIAL_RANGE_KEY)
   storage.removeItem(slot)
   return raw
@@ -423,6 +422,24 @@ export function consumePluginTrial(): PendingPluginTrial | null {
 
 export function consumePluginTrialInput(): string | null {
   return consumePluginTrial()?.input ?? null
+}
+
+// Claim the entire handoff when the destination tab becomes active. A different
+// tab must not take the remaining drafts while this tab is opening a preview.
+export function createPluginTrialInbox() {
+  const waiting = new Map<number, PendingPluginTrial>()
+  let first = 0
+  return (busy: boolean, resume: () => void) => {
+    for (let trial = consumePluginTrial(); trial; trial = consumePluginTrial()) {
+      waiting.set(first + waiting.size, trial)
+    }
+    if (busy || !waiting.size) return null
+    const trial = waiting.get(first)!
+    waiting.delete(first++)
+    if (!waiting.size) first = 0
+    else if (!trial.developmentPreview) queueMicrotask(resume)
+    return trial
+  }
 }
 
 export function devicePluginSkillsChangedEvent(deviceId: string) {

@@ -125,7 +125,6 @@ import {
   useUpdateGlobalImNotification,
 } from './useWorkbenchTaskCallbacks'
 import { useWorkspaceTabDraftInput } from './useWorkspaceTabDraftInput'
-import { hasPendingSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import type { WorkbenchPaneContextValue, WorkbenchProviderProps } from './workbenchContextTypes'
 import {
   getModelSelectionScopeKey,
@@ -411,7 +410,9 @@ export function OwnedWorkbenchProvider({
   })
   const consumeQueuedPluginTrial = useConsumeQueuedPluginTrial({
     applyQueuedPluginTrialToFreshChat,
-    state,
+    getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    resumeTrials: session.consumeQueuedPluginTrial,
     applyQueuedPluginTrial,
     dispatch,
     user,
@@ -1052,10 +1053,7 @@ export function OwnedWorkbenchProvider({
       draftStore,
       projectChatScopeKey,
     }),
-    stableConsumeQueuedPluginTrial() {
-      const key = getProjectChatScopeKey(stateSource.getSnapshot().state)
-      if (!hasPendingSmartAppDevelopmentPreview(draftStore, key)) consumeQueuedPluginTrial()
-    },
+    stableConsumeQueuedPluginTrial: consumeQueuedPluginTrial,
 
     stableSelectProject: selectProject,
     stableSetProjectExecutionMode: selectProjectExecutionMode,
