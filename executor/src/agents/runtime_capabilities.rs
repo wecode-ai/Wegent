@@ -2842,6 +2842,12 @@ mod tests {
             .err()
             .unwrap()
             .contains("field: mcp_servers"));
+        let mut same_grants = request.clone();
+        same_grants.bot[1]["mcp_servers"] = request.bot[0]["mcp_servers"].clone();
+        assert!(coordinate_roles(&same_grants, "ClaudeCode")
+            .err()
+            .unwrap()
+            .contains("field: capability_mode"));
         request.bot[0]["native_capability_scope"] = Value::Null;
         assert!(!claude_coordinate_enabled(&request).unwrap());
         assert!(validate_coordinate_grant_source(&request).is_err());
