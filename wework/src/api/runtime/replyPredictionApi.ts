@@ -1,10 +1,28 @@
 import { supportsRuntimeCapability } from '@/providers'
-import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import type {
+  ReplyPredictionLearningModelConfig,
+  ReplyPredictionLearningReport,
+  ReplyPredictionLearningSavePatch,
+  WorkbenchServices,
+} from '@/features/workbench/workbenchServices'
 import type { ModelSelectionConfig } from '@/types/api'
 import {
   cancellableTextGeneration,
   textGenerationRequest,
 } from '@/api/runtime/textGenerationCancellation'
+
+function toModelSelection(
+  model: ReplyPredictionLearningModelConfig | null | undefined
+): ModelSelectionConfig | null {
+  if (!model) return null
+  const modelName = model.executionModelId?.trim() || model.modelName.trim()
+  if (!modelName) return null
+  return {
+    modelName,
+    modelType: model.executionModelType ?? model.modelType ?? null,
+    ...(model.options ? { options: model.options } : {}),
+  }
+}
 
 export function createReplyPredictionApi(
   request: <T>(method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<T>,
@@ -46,6 +64,41 @@ export function createReplyPredictionApi(
             })
         )
       })
+    },
+    learning: {
+      get() {
+        return request<ReplyPredictionLearningReport>('runtime.reply_prediction.learning.get', {})
+      },
+      async save(patch: ReplyPredictionLearningSavePatch) {
+        const modelConfig =
+          patch.model !== undefined
+            ? patch.model === null
+              ? null
+              : await resolveModelConfig(toModelSelection(patch.model))
+            : undefined
+        return request<ReplyPredictionLearningReport>('runtime.reply_prediction.learning.save', {
+          ...patch,
+          ...(modelConfig !== undefined ? { modelConfig } : {}),
+        })
+      },
+      async run(model?: ReplyPredictionLearningModelConfig | null) {
+        const modelConfig = model ? await resolveModelConfig(toModelSelection(model)) : undefined
+        return request<{
+          status: 'started' | 'busy' | 'disabled' | 'insufficient'
+          report: ReplyPredictionLearningReport
+        }>('runtime.reply_prediction.learning.run', {
+          ...(modelConfig ? { modelConfig } : {}),
+        })
+      },
+      undo() {
+        return request<ReplyPredictionLearningReport>('runtime.reply_prediction.learning.undo', {})
+      },
+      clear(options) {
+        return request<ReplyPredictionLearningReport>('runtime.reply_prediction.learning.clear', {
+          clearSamples: options?.clearSamples ?? true,
+          clearProfile: options?.clearProfile ?? false,
+        })
+      },
     },
   }
 }

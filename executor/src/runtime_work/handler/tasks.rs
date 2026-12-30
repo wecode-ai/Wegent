@@ -2101,6 +2101,10 @@ impl RuntimeWorkRpcHandler {
                 && context.stand_in_admission.is_none()
                 && context.handoff_retry.is_none();
         let question = self.unanswered_async_question_reply(&payload)?;
+        let prediction_followup = self.extract_followup_hint_if_pending(
+            &payload,
+            matches!(context.owner_message, Some(OwnerMessage::Direct { .. })),
+        );
         let dispatch = super::dispatch::boxed_rpc(|| {
             self.dispatch_message_with_activity_checks(payload, context)
         })
@@ -2195,6 +2199,13 @@ impl RuntimeWorkRpcHandler {
                     })
                 }),
         };
+        if result["accepted"] == true {
+            if let (Some((actual_text, accepted_hint)), Some(task_id)) =
+                (prediction_followup, result["taskId"].as_str())
+            {
+                self.observe_reply_prediction_followup(task_id, actual_text, accepted_hint);
+            }
+        }
         if let Some((task_id, key)) = question {
             if result["accepted"] == true {
                 self.store.update_task(&task_id, |link| {

@@ -1882,6 +1882,7 @@ export function createHybridWorkbenchServices(
           selection => materializeCodexTaskModelConfig(selection, { cloudModelGateway }, false)
         ).predict(data)
       },
+      learning: localServices.replyPredictionApi?.learning,
     },
     aitableApi: localServices.aitableApi,
     dwsApi: localServices.dwsApi,
