@@ -279,6 +279,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
         multiple && 'max-md:min-w-[18.75rem]'
       )}
       data-testid="workspace-rail-header"
+      data-sidebar-collapsed={sidebarCollapsed || undefined}
       style={{ width: reserveRail ? width : 'auto' }}
     >
       {/* Animate the split independently of the space reserved for tabs and window controls. */}

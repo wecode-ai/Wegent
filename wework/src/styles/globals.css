@@ -770,6 +770,17 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
       @apply sidebar-section-heading mx-0 min-h-6;
     }
 
+    .collaboration-workspace-section-heading:has(
+      .collaboration-project-section-toggle[aria-expanded='false']
+    ) {
+      @apply mb-0;
+    }
+
+    :is(.collaboration-group-tree, .collaboration-workspace-section-heading)
+      + .collaboration-workspace-section-heading {
+      @apply mt-6;
+    }
+
     .collaboration-workspace-section-actions,
     .collaboration-workspace-toggle {
       @apply right-0.5;
@@ -2538,6 +2549,17 @@ button.plugin-market-card-menu:active {
 [data-unified-header] [data-testid='workbench-main-header-left-controls'],
 [data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
   display: none;
+}
+
+/* The boundary belongs to the two titlebar sections, independent of their contents. */
+.workspace-split-header > [data-sidebar-collapsed] + *::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  margin-block: auto;
+  height: 1.25rem;
+  border-left: 1px solid rgb(var(--color-border));
+  pointer-events: none;
 }
 
 @layer components {
