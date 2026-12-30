@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 
@@ -17,11 +17,14 @@ export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
   const mobileConfig = 'wework/e2e/desktop/modules/mobile-local-payload-builders.mjs'
   digest.update(execFileSync('git', ['ls-files', '-s', '--', mobileConfig], { cwd }))
   const mobileInputs = '.github/scripts/wework-desktop-mobile-inputs.txt'
-  // Include other extensions of the same module that could win resolution.
+  // An extensionless import can resolve to the bare file or a sibling extension.
   const mobileModules = readFileSync(join(cwd, mobileInputs), 'utf8')
     .trimEnd()
     .split(/\r?\n/)
-    .map(file => file.replace(/\.ts$/, '.*'))
+    .flatMap(file => {
+      const stem = file.slice(0, file.length - posix.extname(file).length)
+      return [stem, `${stem}.*`]
+    })
   const manifest = spawn(
     'git',
     [

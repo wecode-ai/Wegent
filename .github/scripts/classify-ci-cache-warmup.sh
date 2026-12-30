@@ -3,7 +3,7 @@
 set -euo pipefail
 
 declare -A mobile_modules=()
-while IFS= read -r input; do
+while IFS= read -r input || [[ -n "$input" ]]; do
   mobile_modules["${input%.*}"]=true
 done < "$(dirname "${BASH_SOURCE[0]}")/wework-desktop-mobile-inputs.txt"
 

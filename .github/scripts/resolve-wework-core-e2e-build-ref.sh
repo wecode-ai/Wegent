@@ -12,7 +12,11 @@ desktop_image="$2"
 executor_image="$3"
 backend_rs_image="$4"
 mobile_inputs=.github/scripts/wework-desktop-mobile-inputs.txt
-mapfile -t mobile_modules < "$mobile_inputs"
+mobile_modules=()
+# Match the same extensionless and extension-bearing candidates as Windows.
+while IFS= read -r file || [[ -n "$file" ]]; do
+  mobile_modules+=("${file%.*}" "${file%.*}.*")
+done < "$mobile_inputs"
 manifest="$(mktemp)"
 trap 'rm -f "$manifest"' EXIT
 
@@ -45,7 +49,7 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   pnpm-workspace.yaml \
   wework-mobile/package.json \
   "$mobile_inputs" \
-  "${mobile_modules[@]/%.ts/.*}" \
+  "${mobile_modules[@]}" \
   ':(exclude,glob)wework-mobile/src/**/*.test.*' \
   ':(exclude,glob)wework-mobile/src/**/*.spec.*' \
   ':(exclude,glob)wework-mobile/src/**/__tests__/**' \

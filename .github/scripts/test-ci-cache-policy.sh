@@ -110,6 +110,7 @@ assert_warmup_case "Desktop E2E selection does not rebuild packages" \
   "$warmup_all_false" "wework/e2e/desktop/checkpoints.mjs"
 client_only="${warmup_all_false/wework_client=false/wework_client=true}"
 for mobile_input in wework-mobile/src/domain/chatReducer.ts wework-mobile/src/services/projectWorkPreferences.ts \
+  wework-mobile/src/domain/messageActivity wework-mobile/src/domain/messageActivity.mjs \
   wework/e2e/desktop/modules/mobile-local-payload-builders.mjs; do
   assert_warmup_case "Desktop client only: $mobile_input" "$client_only" "$mobile_input"
 done

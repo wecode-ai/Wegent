@@ -227,14 +227,34 @@ test('immutable seed failures do not silently fall back to a compilation', (t) =
 })
 
 test('existing complete builds are verified without being overwritten', (t) => {
-  const { directory } = fixture(t)
+  const { root, directory } = fixture(t)
   const { calls, run } = registry(directory)
+  const local = join(root, 'local')
+  mkdirSync(local)
+  copyFileSync(join(directory, archiveName), join(local, archiveName))
+  const publisher = { ...identity, runId: '456' }
+  describeMacosBuild(local, metadata, publisher)
+  assert.throws(
+    () =>
+      publishVerifiedBuild(
+        local,
+        metadata.image,
+        macosSpecification(metadata),
+        identity,
+        run,
+      ),
+    /producer identity mismatch/,
+  )
+  assert.equal(calls.length, 0)
+  // A remote seed with the same inputs belongs to its own successful run.
   publishVerifiedBuild(
-    directory,
+    local,
     metadata.image,
     macosSpecification(metadata),
+    publisher,
     run,
   )
+  assert.ok(calls.some(({ args }) => args[0] === 'pull'))
   assert.equal(
     calls.some(({ args }) => args[0] === 'push'),
     false,

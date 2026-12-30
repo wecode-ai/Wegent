@@ -173,7 +173,7 @@ export const macosSpecification = (metadata) => ({
   manifestName,
   artifactType,
   label: 'macOS',
-  verify: (directory) => verifyMacosBuild(directory, metadata),
+  verify: (directory, identity) => verifyMacosBuild(directory, metadata, identity),
 })
 
 if (
@@ -210,11 +210,11 @@ if (
   } else if (mode === 'verify')
     verifyMacosBuild(directory, metadata, identity())
   else if (mode === 'publish') {
-    verifyMacosBuild(directory, metadata, identity())
     publishVerifiedBuild(
       directory,
       metadata.image,
       macosSpecification(metadata),
+      identity(),
     )
   } else throw new Error(`Unknown macOS build operation: ${mode}`)
 }

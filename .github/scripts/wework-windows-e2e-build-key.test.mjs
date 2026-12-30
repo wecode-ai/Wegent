@@ -127,6 +127,7 @@ test('Windows package reuse follows build inputs and toolchain, independently of
       'wework-mobile/src/services/projectWorkPreferences.ts',
       'wework-mobile/src/domain/runtimeTranscriptHydration.ts',
       'wework-mobile/src/domain/runtimeTranscriptHydration.js',
+      'wework-mobile/src/domain/messageActivity',
       'wework/e2e/desktop/modules/mobile-local-payload-builders.mjs',
       'patches/dependency.patch',
       'pnpm-lock.yaml',

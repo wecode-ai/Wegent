@@ -170,6 +170,7 @@ source_inputs=(
   wework-mobile/src/services/projectWorkPreferences.ts
   wework-mobile/src/domain/runtimeTranscriptHydration.ts
   wework-mobile/src/domain/runtimeTranscriptHydration.js
+  wework-mobile/src/domain/messageActivity
   wework/e2e/desktop/modules/mobile-local-payload-builders.mjs
   packages/process-explorer/src/contract.ts
   packages/wework-worker/index.js

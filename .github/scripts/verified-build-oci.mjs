@@ -73,9 +73,13 @@ export function publishVerifiedBuild(
   directory,
   reference,
   specification,
+  identity,
   run = execute,
 ) {
-  specification.verify(directory)
+  // Only the local handoff must belong to this run. An existing remote
+  // artifact is validated separately against the same build inputs.
+  assert(identity, 'Missing publication identity')
+  specification.verify(directory, identity)
   const temporary = mkdtempSync(join(tmpdir(), 'verified-build-publish-'))
   try {
     if (restoreVerifiedBuild(temporary, reference, specification, run)) {
