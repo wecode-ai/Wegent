@@ -25,25 +25,22 @@
 //! Errors the source raises as `RuntimeRpcError`/`DeviceCommandError` become
 //! the app-IPC error ACK; database and Redis failures escape unhandled.
 
-use std::time::Duration;
-
-use brz_redis::Redis as _;
 use brz_socket_io::ClientError;
 use serde_json::{Map, Value, json};
 
 use super::mcp_app_ownership::{self, AppInstance, Ownership};
-use crate::device_commands::{
-    DEFAULT_COMMAND_TIMEOUT_SECONDS, DEFAULT_MAX_OUTPUT_BYTES, MAX_COMMAND_TIMEOUT_SECONDS,
-    MAX_OUTPUT_BYTES, add_executor_command_key, build_local_device_command_argv, python_str,
-    python_truthy, resolve_local_device_command,
-};
+use crate::device_commands::python_truthy;
 use crate::http_compat::FastApiError;
 use crate::runtime_rpc::{self, CallFailure, RuntimeRpcError};
 use crate::runtime_work_transcript_access::resolve_owned_project_transcript;
 use crate::{
     NormalizedAddress, ProjectScope, RuntimeRequestServices, SearchRequest, TranscriptRequest,
-    remote_control_is_enabled, transcript_payload,
+    transcript_payload,
 };
+
+mod commands;
+use commands::{CommandFailure, CommandOrigin, execute_device_command};
+pub use commands::{RuntimeAuthSync, sync_runtime_auth_file};
 
 /// `DEFAULT_IPC_TIMEOUT_SECONDS`.
 const DEFAULT_IPC_TIMEOUT_SECONDS: i64 = 75;
@@ -63,16 +60,10 @@ const APP_DEVICE_TASK_READ_METHODS: [&str; 2] = [
 const TRANSCRIPT_SEARCH_METHOD: &str = "runtime.tasks.transcript.search";
 /// The configured command relay method.
 const EXECUTE_COMMAND_METHOD: &str = "device.execute_command";
-/// `LocalDeviceCommandService.execute_command`'s event name.
-const EXECUTE_COMMAND_EVENT: &str = "device:execute_command";
 /// Portable assistant definitions read while synchronizing a shared team.
 const ASSISTANT_SHARE_DEFINITION_METHOD: &str = "runtime.stand_in.share.definition";
 /// Native model and project discovery through the cross-device relay.
 const RUNNER_CATALOG_METHOD: &str = "runtime.runner.catalog";
-/// `DeviceNamespace("/local-executor")`.
-const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
-/// `SOCKET_ACK_GRACE_SECONDS` of the command service.
-const COMMAND_SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 /// `project_session_access_denied`.
 const PROJECT_SESSION_ACCESS_DENIED: &str = "project_session_access_denied";
 
@@ -284,16 +275,6 @@ fn device_relay_reads_are_bound_to_the_account_and_target_device() {
     ));
 }
 
-/// One failed command relay.
-enum CommandFailure {
-    /// A source `RuntimeRpcError` raised by the route/policy step.
-    Rpc(RuntimeRpcError),
-    /// A source `DeviceCommandError`, rendered with a fixed ACK code.
-    Device(String),
-    /// An unhandled source exception (database, Redis, argv construction).
-    Internal,
-}
-
 /// `WeworkRuntimeNamespace.on_runtime_request`.
 pub async fn handle(
     app: &RuntimeRequestServices<'_>,
@@ -370,9 +351,18 @@ pub async fn handle(
         let Some(params) = params.as_object() else {
             return Err(internal_error());
         };
-        match execute_device_command(app, rpc_user_id, &device_id, params, timeout_seconds).await {
+        match execute_device_command(
+            app,
+            rpc_user_id,
+            &device_id,
+            params,
+            timeout_seconds,
+            CommandOrigin::Ipc,
+        )
+        .await
+        {
             Ok(result) => result,
-            Err(CommandFailure::Device(message)) => {
+            Err(CommandFailure::Device(message) | CommandFailure::TransportClosed(message)) => {
                 return Ok(ipc_error(
                     &request_id,
                     "device_command_failed",
@@ -781,269 +771,11 @@ fn project_session_denied(error: FastApiError) -> CallFailure {
     })
 }
 
-/// Sync the saved auth file through the same owner-scoped device command path.
-pub async fn sync_runtime_auth_file(
-    app: &RuntimeRequestServices<'_>,
-    user_id: i64,
-    device_id: &str,
-    runtime: &str,
-    content: &str,
-) -> bool {
-    let params = Map::from_iter([
-        ("command_key".to_string(), json!("sync_runtime_auth_file")),
-        (
-            "env".to_string(),
-            json!({
-                "WEGENT_RUNTIME_CONFIG_RUNTIME": runtime,
-                "WEGENT_RUNTIME_CONFIG_CONTENT": content,
-            }),
-        ),
-    ]);
-    execute_device_command(
-        app,
-        user_id,
-        device_id,
-        &params,
-        DEFAULT_COMMAND_TIMEOUT_SECONDS,
-    )
-    .await
-    .is_ok_and(|ack| ack["success"] == true)
-}
-
-/// `relay_ipc_request`'s `device.execute_command` branch through
-/// `LocalDeviceCommandService.execute_command`.
-#[allow(clippy::result_large_err)]
-async fn execute_device_command(
-    app: &RuntimeRequestServices<'_>,
-    user_id: i64,
-    device_id: &str,
-    params: &Map<String, Value>,
-    timeout_seconds: i64,
-) -> Result<Value, CommandFailure> {
-    let command_key = params
-        .get("command_key")
-        .filter(|value| python_truthy(value))
-        .map(python_str)
-        .unwrap_or_default();
-    let definition = resolve_local_device_command(&command_key)
-        .map_err(|error| CommandFailure::Device(error.0))?;
-    let Some(definition) = definition else {
-        return Err(CommandFailure::Device(
-            "Device command key is not configured".to_string(),
-        ));
-    };
-
-    let route = match runtime_rpc::resolve_route(app, user_id, device_id).await {
-        Ok(route) => route,
-        Err(CallFailure::Rpc(error)) => return Err(CommandFailure::Rpc(error)),
-        Err(CallFailure::Internal) => return Err(CommandFailure::Internal),
-    };
-    if !remote_control_is_enabled(route.device_type) {
-        return Err(CommandFailure::Rpc(RuntimeRpcError {
-            code: "remote_control_disabled".to_string(),
-            message: runtime_rpc::REMOTE_CONTROL_DISABLED_MESSAGE.to_string(),
-            retryable: Some(false),
-            details: Some(json!({"deviceId": route.logical_device_id})),
-        }));
-    }
-
-    let max_output_bytes = match params
-        .get("max_output_bytes")
-        .filter(|value| python_truthy(value))
-    {
-        None => DEFAULT_MAX_OUTPUT_BYTES,
-        Some(value) => python_int(value).ok_or(CommandFailure::Internal)?,
-    };
-    let timeout_seconds = clamp_positive_int(
-        timeout_seconds,
-        DEFAULT_COMMAND_TIMEOUT_SECONDS,
-        MAX_COMMAND_TIMEOUT_SECONDS,
-    );
-    let max_output_bytes =
-        clamp_positive_int(max_output_bytes, DEFAULT_MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES);
-
-    let online = crate::device_online_state::read_online_state::<Value>(
-        app.transport.redis,
-        user_id,
-        &route.runtime_device_id,
-    )
-    .await
-    .map_err(|_| CommandFailure::Internal)?;
-    let Some(online) = online.filter(python_truthy) else {
-        return Err(CommandFailure::Device(format!(
-            "Device '{}' is offline",
-            route.runtime_device_id
-        )));
-    };
-    let Some(socket_id) = online
-        .get("socket_id")
-        .filter(|value| python_truthy(value))
-        .map(python_str)
-    else {
-        return Err(CommandFailure::Device(format!(
-            "Device '{}' has no socket information",
-            route.runtime_device_id
-        )));
-    };
-
-    let payload = command_payload(
-        &command_key,
-        &definition,
-        params,
-        timeout_seconds,
-        max_output_bytes,
-    )
-    .map_err(|error| {
-        tracing::error!(%error, user_id, "device command argv construction failed");
-        CommandFailure::Internal
-    })?;
-
-    let result = call_device_command(
-        app,
-        user_id,
-        &route.runtime_device_id,
-        &socket_id,
-        payload,
-        timeout_seconds,
-    )
-    .await?;
-    if !result.is_object() {
-        return Err(CommandFailure::Device(
-            "Command RPC returned an invalid response".to_string(),
-        ));
-    }
-    Ok(result)
-}
-
-fn command_payload(
-    command_key: &str,
-    definition: &crate::device_commands::CommandDefinition,
-    params: &Map<String, Value>,
-    timeout_seconds: i64,
-    max_output_bytes: i64,
-) -> Result<Value, crate::device_commands::CommandRegistryError> {
-    let args = params
-        .get("args")
-        .filter(|value| value.is_array())
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    let argv_args = args
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(python_str)
-        .collect::<Vec<_>>();
-    let argv = build_local_device_command_argv(&definition.command, &argv_args)?;
-    let cwd = params
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|path| !path.is_empty())
-        .or_else(|| params.get("cwd").and_then(Value::as_str));
-    let mut payload = json!({
-        "command": definition.command,
-        "cwd": cwd,
-        "args": args,
-        "argv": argv,
-        "env": params.get("env").filter(|value| value.is_object()).cloned().unwrap_or_else(|| json!({})),
-        "timeout_seconds": timeout_seconds,
-        "max_output_bytes": max_output_bytes,
-    });
-    add_executor_command_key(
-        payload
-            .as_object_mut()
-            .expect("command payload is an object"),
-        command_key,
-        definition.native_git,
-    );
-    Ok(payload)
-}
-
-/// The `device:execute_command` `sio.call` round trip.
-#[allow(clippy::result_large_err)]
-async fn call_device_command(
-    app: &RuntimeRequestServices<'_>,
-    user_id: i64,
-    device_id: &str,
-    socket_id: &str,
-    payload: Value,
-    timeout_seconds: i64,
-) -> Result<Value, CommandFailure> {
-    let Some(rpc) = app.transport.socketio_rpc else {
-        tracing::error!(user_id, "device command relay: no Socket.IO RPC subscriber");
-        return Err(CommandFailure::Internal);
-    };
-    let Some(redis) = app.transport.redis else {
-        tracing::error!(user_id, "device command relay: no Redis service");
-        return Err(CommandFailure::Internal);
-    };
-    let call = rpc
-        .begin(socket_id, LOCAL_EXECUTOR_NAMESPACE)
-        .map_err(|error| {
-            tracing::error!(%error, user_id, "device command relay callback registration failed");
-            CommandFailure::Device(format!("Command RPC failed: {error}"))
-        })?;
-    let data = crate::py_json::python_dumps(&Value::Array(vec![payload]));
-    let message = crate::socketio_emit::emit_message_with_callback(
-        EXECUTE_COMMAND_EVENT,
-        &data,
-        LOCAL_EXECUTOR_NAMESPACE,
-        socket_id,
-        Some((socket_id, call.id())),
-    );
-    if let Err(error) = redis
-        .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
-        .await
-    {
-        tracing::error!(%error, user_id, "device command relay publish failed");
-        return Err(CommandFailure::Device(format!(
-            "Command RPC failed: {error}"
-        )));
-    }
-
-    let acknowledgement_seconds = timeout_seconds + COMMAND_SOCKET_ACK_GRACE_SECONDS;
-    match call
-        .wait(Duration::from_secs(acknowledgement_seconds.max(0) as u64))
-        .await
-    {
-        Ok(args) => Ok(ack_argument(args)),
-        Err(crate::socketio_rpc::RpcError::Timeout) => Err(CommandFailure::Device(format!(
-            "Command RPC timed out after {acknowledgement_seconds} seconds while waiting for \
-             device '{device_id}' to acknowledge {EXECUTE_COMMAND_EVENT}. \
-             Reconnect or upgrade the local executor and retry."
-        ))),
-        Err(crate::socketio_rpc::RpcError::Closed) => Err(CommandFailure::Device(format!(
-            "Command RPC failed because device '{device_id}' disconnected before acknowledging \
-             {EXECUTE_COMMAND_EVENT}."
-        ))),
-        Err(crate::socketio_rpc::RpcError::Unavailable(reason)) => Err(CommandFailure::Device(
-            format!("Command RPC failed: {reason}"),
-        )),
-    }
-}
-
-/// `sio.call`'s return value: the single positional acknowledgement argument.
-fn ack_argument(args: Value) -> Value {
-    match args {
-        Value::Array(mut items) if items.len() == 1 => items.remove(0),
-        other => other,
-    }
-}
-
-/// `_clamp_positive_int`: a non-positive value is the default, and the result
-/// is capped at the source's upper bound.
-fn clamp_positive_int(value: i64, default: i64, upper_bound: i64) -> i64 {
-    if value <= 0 {
-        default
-    } else {
-        value.min(upper_bound)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn object(value: Value) -> Map<String, Value> {
+    pub(super) fn object(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("object")
     }
 
@@ -1244,62 +976,5 @@ mod tests {
             receipt["accepted"] = json!(true);
             assert!(runtime_rpc_failure(&receipt, method).details.is_none());
         }
-    }
-
-    #[test]
-    fn command_payload_preserves_the_resolved_command_key_for_executor_gates() {
-        let payload = command_payload(
-            "git_clone", &crate::device_commands::CommandDefinition {
-                command: "git clone".into(), post_processor: None, native_git: true,
-            }, &object(json!({
-                "args":["--branch","invalid..branch","--single-branch","https://example.test/repo.git","/target"],
-                "path":"/parent", "cwd":"/ignored", "env":{"GIT_TERMINAL_PROMPT":"0"},
-            })), 300, 512,
-        ).unwrap();
-        assert_eq!(payload["command_key"], "git_clone");
-        assert_eq!(
-            payload["argv"],
-            json!([
-                "git",
-                "clone",
-                "--branch",
-                "invalid..branch",
-                "--single-branch",
-                "https://example.test/repo.git",
-                "/target"
-            ])
-        );
-        assert_eq!(payload["cwd"], "/parent");
-        assert_eq!(payload["env"]["GIT_TERMINAL_PROMPT"], "0");
-        assert_eq!(payload["timeout_seconds"], 300);
-        assert_eq!(payload["max_output_bytes"], 512);
-    }
-
-    #[test]
-    fn overridden_commands_do_not_enter_native_git_execution() {
-        let definition = crate::device_commands::CommandDefinition {
-            command: "echo overridden".into(),
-            post_processor: None,
-            native_git: false,
-        };
-        let payload = command_payload("git_clone", &definition, &Map::new(), 60, 512).unwrap();
-        assert!(payload.get("command_key").is_none());
-        assert_eq!(payload["argv"], json!(["echo", "overridden"]));
-    }
-
-    #[test]
-    fn command_payload_clamps_match_the_command_service() {
-        assert_eq!(clamp_positive_int(0, 60, 600), 60);
-        assert_eq!(clamp_positive_int(900, 60, 600), 600);
-        assert_eq!(clamp_positive_int(30, 60, 600), 30);
-    }
-
-    #[test]
-    fn socket_arguments_unwrap_one_positional_value() {
-        assert_eq!(
-            ack_argument(json!([{"exit_code": 0}])),
-            json!({"exit_code": 0})
-        );
-        assert_eq!(ack_argument(json!([])), json!([]));
     }
 }
