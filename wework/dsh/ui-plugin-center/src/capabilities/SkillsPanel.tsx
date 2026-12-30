@@ -1,14 +1,36 @@
+import { TextField, SegmentedControl, Checkbox } from '@wegent/collaboration/controls'
+import { ActionMenu } from '@/components/common/ActionMenu'
+import { SkillIcon, SkillCard, SkillDetails, ManageSkills, type SkillCommand } from './SkillCards'
+import { SkillEditor, SkillShare } from './SkillEditor'
 import {
-  TextField,
-  Switch,
-  CollapsibleRoot,
-  CollapsiblePanel,
-  CollapsibleTrigger,
-} from '@wegent/collaboration/controls'
+  localIndex,
+  useSkillCloud,
+  useSkillMarket,
+  type MarketRow,
+  type SkillCloud,
+} from './skillMarket'
+import { needsSetup } from './skillCompatibility'
+import type { PluginAccessResponse } from '@/types/api'
+import { verifyShare } from '@/api/skillSharing'
+import {
+  readSkillDocument,
+  previewDraft,
+  installSkills,
+  discardSkillPreview,
+  type SkillDocument,
+} from '@/api/local/capabilities'
 import { SkillPager, PAGE_SIZE } from './SkillPager'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
-import { FileText, FolderOpen, RefreshCw } from 'lucide-react'
+import { useRef, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  FilePlus2,
+  GitBranch,
+  Plus,
+  Monitor,
+  SlidersHorizontal,
+  FolderOpen,
+  RefreshCw,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -17,16 +39,14 @@ import {
   listStandaloneSkills,
   setSkillEnabled,
   removeSkill,
-  isPluginSkill,
-  canRemoveSkill,
   readCapabilityHome,
   type StandaloneSkill,
 } from '@/api/local/capabilities'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { queueStandaloneSkillTrial } from '@/features/plugins/pluginTrial'
 import { navigateTo } from '@/lib/navigation'
-import { forgetInstallation } from './skillOrigin'
-import { WegentSkills } from './WegentSkills'
+import { forgetInstallation, rememberOrigin } from './skillOrigin'
+
 import { SkillInstallDialog } from './SkillInstallDialog'
 
 const EMPTY_SKILLS: StandaloneSkill[] = []
@@ -40,16 +60,29 @@ function createSkillInventoryResource(projectPath: string) {
   })
 }
 
-export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) {
+export function SkillsPanel() {
+  const cloud = useSkillCloud()
+  return <SkillMarket key={cloud?.account ?? 'local'} cloud={cloud} />
+}
+type Selection = {
+  row: MarketRow
+  mode: 'details' | 'config' | 'install' | 'copy' | 'edit' | 'share'
+  document?: SkillDocument
+  access?: PluginAccessResponse
+}
+const sources = ['all', 'wegent', 'shared', 'created', 'imported'] as const
+function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
   const { t } = useTranslation('capabilities')
   const [projectPath, setProjectPath] = useState('')
-  const [filter, setFilter] = useState('all')
+  const [filter, setFilter] = useState<(typeof sources)[number]>('all')
   const [query, setQuery] = useState('')
   const [pending, setPending] = useState('')
   const [actionError, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [kind, setKind] = useState<'git' | 'local' | 'draft' | null>(null)
-  const [source, setSource] = useState<'installedSkills' | 'wegent'>('installedSkills')
+  const [selection, select] = useState<Selection | null>(null)
+  const [managing, manage] = useState(false)
+  const [hideSetup, setHideSetup] = useState(false)
   const [removing, setRemoving] = useState<StandaloneSkill | null>(null)
   const skillResource = useMemo(() => createSkillInventoryResource(projectPath), [projectPath])
   const [homeResource] = useState(() => createAsyncResource('capability-home', readCapabilityHome))
@@ -64,11 +97,13 @@ export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) 
     homeResource.getSnapshot
   )
   const skills = snapshot.data?.skills ?? EMPTY_SKILLS
-  const installedPaths = useMemo(
-    () => new Set(skills.map(s => s.path.replaceAll('\\', '/'))),
-    [skills]
-  )
   const home = homeSnapshot.data ?? ''
+  const scroll = useRef<HTMLDivElement>(null)
+  const inventory = useMemo(
+    () => localIndex(skills, home, projectPath),
+    [skills, home, projectPath]
+  )
+  const market = useSkillMarket(cloud, inventory, home, projectPath)
   const loading = !snapshot.settled && snapshot.status !== 'error'
   const error =
     actionError ||
@@ -81,28 +116,6 @@ export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) 
     await Promise.all([skillResource.reload(), homeResource.reload()])
   }, [skillResource, homeResource])
   const [page, setPage] = useState(0)
-  const index = useMemo(
-    () =>
-      skills.map(skill => ({
-        skill,
-        text: [skill.name, skill.description].join(' ').toLocaleLowerCase(),
-        scope: isPluginSkill(skill)
-          ? 'fromPlugin'
-          : skill.scope === 'repo'
-            ? 'project'
-            : skill.scope === 'user'
-              ? 'personal'
-              : 'system',
-      })),
-    [skills]
-  )
-  const visible = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase()
-    return index.filter(
-      row => (filter === 'all' || row.scope === filter) && (!term || row.text.includes(term))
-    )
-  }, [index, filter, query])
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(visible.length / PAGE_SIZE) - 1))
   async function toggle(skill: StandaloneSkill) {
     setPending(skill.path)
     setError('')
@@ -132,16 +145,6 @@ export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) 
       setPending('')
     }
   }
-  function onInstalled(warning = false) {
-    setKind(null)
-    setSource('installedSkills')
-    setNotice(t(warning ? 'receiptFailed' : 'installed'))
-    setError('')
-    setPage(0)
-    setQuery('')
-    setFilter('all')
-    void refresh()
-  }
   function runSkill(skill: StandaloneSkill) {
     const deviceId = getKnownLocalExecutorDeviceId()
     try {
@@ -156,242 +159,520 @@ export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) 
       setError(t('useFailed'))
     }
   }
+  const [marketQuery, setMarketQuery] = useState('')
+  const index = useMemo(
+    () =>
+      market.items.map(row => ({
+        row,
+        text: [row.title, row.description, row.skill?.name, row.author].join(' ').toLowerCase(),
+      })),
+    [market.items]
+  )
+  const visible = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return index.filter(
+      ({ row, text }) =>
+        (filter === 'all' || row.kind === filter) &&
+        !(hideSetup && row.compatibility && needsSetup(row.compatibility)) &&
+        (!term || text.includes(term))
+    )
+  }, [index, filter, query, hideSetup])
+  const installed = useMemo(() => market.items.filter(row => row.skill), [market.items])
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(visible.length / PAGE_SIZE) - 1))
+  const busy = Boolean(pending)
+  const ready = snapshot.status === 'ready'
+  const browsing = filter === 'wegent' && market.view === 'market'
+  const remoteBusy = market.page.status === 'loading' || market.shares.status === 'loading'
+  const close = () => select(null)
+  function done(message: string) {
+    close()
+    setKind(null)
+    setNotice(message)
+    setError('')
+    setPage(0)
+    if (selection?.mode === 'share') {
+      skillResource.update(value => value && { ...value, skills: [...value.skills] })
+      void market.shared.reload()
+      return
+    }
+    if (kind || selection?.mode === 'copy') {
+      setFilter('all')
+      setQuery('')
+      market.change('available')
+    }
+    void refresh()
+  }
+  async function prepare(row: MarketRow, mode: 'share' | 'copy' | 'edit') {
+    if (!row.skill || !row.managed) return
+    setPending(row.key)
+    try {
+      const document = await readSkillDocument(
+        row.skill.path,
+        row.skill.scope === 'repo' ? projectPath : undefined
+      )
+      if (mode !== 'share') {
+        select({ row, mode, document })
+        return
+      }
+      if (!cloud) {
+        setError(t('signIn'))
+        return
+      }
+      const publication = row.origin?.publication
+      if (publication?.account === cloud.account && !row.share?.owner)
+        throw new Error('Missing publication')
+      const access: PluginAccessResponse = row.share?.owner
+        ? await cloud.api.getMarketplacePluginAccess(row.share.id)
+        : {
+            scope: 'private',
+            accessRevision: '',
+            pluginId: 0,
+            targets: [],
+            allowCopy: false,
+            revocationPendingCount: 0,
+          }
+      select({ row, mode, document, access })
+    } catch {
+      close()
+      setError(t(mode === 'share' ? 'shareFailed' : 'readFailed'))
+    } finally {
+      setPending('')
+    }
+  }
+  async function installShare(row: MarketRow) {
+    if (!cloud || !row.share) return
+    setPending(row.key)
+    try {
+      const share = await verifyShare(cloud.api, row.share)
+      const { name, description, body } = share.snapshot
+      const preview = await previewDraft(name, description, body)
+      try {
+        cloud.requireCurrent()
+        const result = await installSkills(preview.token, [preview.skills[0].path])
+        const path = result.installed[0] + '/SKILL.md'
+        forgetInstallation(path)
+        try {
+          rememberOrigin(
+            path,
+            share.owner
+              ? {
+                  kind: 'created',
+                  title: share.title,
+                  version: share.version,
+                  publication: {
+                    id: share.id,
+                    account: cloud.account,
+                    version: share.version,
+                    restricted: share.restricted,
+                  },
+                }
+              : {
+                  kind: 'shared',
+                  account: cloud.account,
+                  id: share.id,
+                  title: share.title,
+                  version: share.version,
+                }
+          )
+        } catch {
+          done(t('receiptFailed'))
+          return
+        }
+      } catch (e) {
+        await discardSkillPreview(preview.token)
+        throw e
+      }
+      done(t('installed'))
+    } catch {
+      close()
+      setError(t('sharedInstallFailed'))
+    } finally {
+      setPending('')
+    }
+  }
+  const act: SkillCommand = (action, row) => {
+    if (busy) return
+    setError('')
+    setNotice('')
+    if (action === 'install' && !ready) {
+      setError(t('loadFailed'))
+      return
+    }
+    if (action === 'details' || action === 'config') {
+      select({ row, mode: action })
+      return
+    }
+    if (action === 'install') {
+      if (row.remote) select({ row, mode: 'install' })
+      else if (selection?.row.key === row.key) void installShare(row)
+      else select({ row, mode: 'details' })
+      return
+    }
+    if (!row.skill) return
+    close()
+    if (action === 'toggle') {
+      void toggle(row.skill)
+      return
+    }
+    if (action === 'remove') {
+      setRemoving(row.skill)
+      return
+    }
+    if (action === 'use') {
+      if (row.skill.enabled) runSkill(row.skill)
+      return
+    }
+    void prepare(row, action)
+  }
+  const remote = selection?.row.remote
+  const next = market.page.data?.next
+  const removingRow = removing && inventory.rows.get(removing.path.replaceAll('\\', '/'))
+  const deleting = removingRow?.kind === 'created'
   return (
     <section
       data-testid="skills-panel"
-      className="mx-auto flex h-full min-h-0 w-full max-w-[1120px] flex-col px-5 py-5 md:px-10"
+      className="mx-auto flex h-full min-h-0 w-full max-w-[1120px] flex-col overflow-y-auto px-5 py-5 md:px-10"
     >
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="plugin-market-title">{t('skills')}</h2>
+          <div className="flex items-center gap-3">
+            <h2 className="plugin-market-title">{t('market')}</h2>
+            <Button
+              size="sm"
+              variant="ghost"
+              data-testid="skills-project"
+              disabled={busy}
+              title={projectPath || t('selectProject')}
+              onClick={async () => {
+                try {
+                  const path = await openNativeDirectoryPicker(projectPath || undefined)
+                  if (path && path !== projectPath) {
+                    setProjectPath(path)
+                    setPage(0)
+                    setError('')
+                    setNotice('')
+                  }
+                } catch {
+                  setError(t('pickerFailed'))
+                }
+              }}
+            >
+              {projectPath ? <FolderOpen /> : <Monitor />}
+              <span className="max-w-36 truncate">
+                {projectPath ? projectPath.split(/[\\/]/).at(-1) : t('device')}
+              </span>
+            </Button>
+          </div>
           <p className="mt-1 text-sm text-text-secondary">{t('skillsDescription')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <Button
             size="sm"
             variant="ghost"
-            disabled={loading}
+            disabled={loading || busy || remoteBusy}
             data-testid="skills-refresh"
             aria-label={t('refresh')}
             onClick={() => {
+              setNotice('')
               setError('')
               void refresh()
+              void market.reload()
             }}
           >
-            <RefreshCw className={loading ? 'animate-spin' : ''} />
+            <RefreshCw className={loading || remoteBusy ? 'animate-spin' : ''} />
           </Button>
+          <ActionMenu
+            testId="skills-create-menu"
+            placement="bottom-end"
+            icon={Plus}
+            ariaLabel={t('createMenu')}
+            triggerLabel={t('createMenu')}
+            disabled={busy}
+            items={[
+              {
+                icon: FilePlus2,
+                label: t('create'),
+                testId: 'skills-create',
+                onSelect: () => setKind('draft'),
+              },
+              {
+                icon: FolderOpen,
+                label: t('importLocal'),
+                testId: 'skills-import',
+                onSelect: () => setKind('local'),
+              },
+              {
+                icon: GitBranch,
+                label: t('installGit'),
+                testId: 'skills-install-git',
+                onSelect: () => setKind('git'),
+              },
+            ]}
+          />
           <Button
             size="sm"
             variant="outline"
-            data-testid="skills-import"
-            onClick={() => setKind('local')}
+            data-testid="skills-manage"
+            disabled={busy}
+            onClick={() => manage(true)}
           >
-            {t('importLocal')}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="skills-install-git"
-            onClick={() => setKind('git')}
-          >
-            {t('installGit')}
-          </Button>
-          <Button size="sm" data-testid="skills-create" onClick={() => setKind('draft')}>
-            {t('create')}
+            <SlidersHorizontal />
+            {t('manage')}
           </Button>
         </div>
       </header>
-      <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-border pb-3">
-        {(['installedSkills', 'wegent'] as const).map(id => (
-          <Button
-            key={id}
-            size="sm"
-            variant={source === id ? 'secondary' : 'ghost'}
-            aria-pressed={source === id}
-            data-testid={`skills-source-${id}`}
-            onClick={() => {
-              setSource(id)
-              setNotice('')
-              setError('')
-            }}
-          >
-            {t(id)}
-          </Button>
-        ))}
-        <div className="min-w-0 flex-1 truncate text-sm text-text-muted" title={projectPath}>
-          {projectPath}
+      {installed.length > 0 && (
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-sm font-medium">
+            {t('installedSkills')} · {installed.length}
+          </span>
+          {installed.slice(0, 10).map((row, i) => (
+            <Button
+              key={row.key}
+              variant="ghost"
+              size="sm"
+              className="!size-8 !p-0"
+              data-testid={'skill-shortcut-' + i}
+              title={row.title}
+              aria-label={row.title}
+              onClick={() => act('details', row)}
+            >
+              <SkillIcon row={row} small />
+            </Button>
+          ))}
+          {installed.length > 10 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              data-testid="skills-more-installed"
+              onClick={() => manage(true)}
+            >
+              +{installed.length - 10}
+            </Button>
+          )}
         </div>
-        <Button
-          size="sm"
-          variant="outline"
-          data-testid="skills-project"
-          onClick={async () => {
-            try {
-              const path = await openNativeDirectoryPicker(projectPath || undefined)
-              if (path && path !== projectPath) {
-                setError('')
-                setPage(0)
-                setProjectPath(path)
-                setNotice('')
-              }
-            } catch {
-              setError(t('pickerFailed'))
+      )}
+      <div className="my-5 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
+        <SegmentedControl
+          className="md:!w-[460px] max-w-full"
+          label={t('market')}
+          value={filter}
+          options={sources.map(value => ({
+            value,
+            label: t(value),
+            testId: 'skills-source-' + value,
+          }))}
+          onChange={value => {
+            setFilter(value)
+            setPage(0)
+            setNotice('')
+            setError('')
+            if (value !== 'wegent' && market.view !== 'available') market.change('available')
+          }}
+        />
+        <form
+          className="flex min-w-40 flex-1 items-center gap-2 md:max-w-72"
+          onSubmit={e => {
+            e.preventDefault()
+            if (browsing) {
+              market.change('market', marketQuery.trim())
+              setPage(0)
             }
           }}
         >
-          <FolderOpen />
-          {t('selectProject')}
-        </Button>
+          <TextField
+            type="search"
+            data-testid="skills-search"
+            className="w-full"
+            placeholder={t(browsing ? 'searchMarket' : 'searchSkills')}
+            aria-label={t('searchSkills')}
+            value={browsing ? marketQuery : query}
+            onChange={e => {
+              setPage(0)
+              if (browsing) setMarketQuery(e.target.value)
+              else {
+                if (scroll.current) scroll.current.scrollTop = 0
+                setQuery(e.target.value)
+              }
+            }}
+          />
+          {browsing && (
+            <Button size="sm" variant="outline" type="submit" data-testid="wegent-search-submit">
+              {t('search')}
+            </Button>
+          )}
+        </form>
       </div>
+      {filter === 'wegent' && cloud && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          {(['available', 'market'] as const).map(view => (
+            <Button
+              key={view}
+              variant={view === market.view ? 'secondary' : 'ghost'}
+              size="sm"
+              data-testid={'wegent-source-' + view}
+              onClick={() => {
+                market.change(view)
+                setPage(0)
+                setQuery('')
+                setMarketQuery('')
+              }}
+            >
+              {t(view === 'available' ? 'available' : 'published')}
+            </Button>
+          ))}
+          <label className="ml-auto flex items-center gap-2 text-sm text-text-secondary">
+            <Checkbox
+              checked={hideSetup}
+              data-testid="wegent-hide-setup"
+              onCheckedChange={v => setHideSetup(v === true)}
+            />
+            {t('hideSetup')}
+          </label>
+        </div>
+      )}
       {error && (
-        <p role="alert" className="my-3 text-sm text-red-600">
+        <p role="alert" className="mb-3 text-sm text-destructive">
           {error}
         </p>
       )}
       {notice && (
-        <p role="status" className="my-3 text-sm text-text-secondary">
+        <p role="status" className="mb-3 text-sm text-text-secondary">
           {notice}
         </p>
       )}
-      {source === 'wegent' ? (
-        <WegentSkills
-          home={home}
-          installedPaths={installedPaths}
-          localReady={snapshot.status === 'ready'}
-          projectPath={projectPath}
-          onInstalled={onInstalled}
-        />
-      ) : (
-        <>
-          <div className="my-4 flex gap-3">
-            <TextField
-              data-testid="skills-search"
-              className="w-full max-w-sm"
-              value={query}
-              onChange={e => {
-                setPage(0)
-                setQuery(e.target.value)
-              }}
-              placeholder={t('searchSkills')}
-              aria-label={t('searchSkills')}
-            />
-          </div>
-          <div className="mb-3 flex flex-wrap gap-1" role="group" aria-label={t('scope')}>
-            {['all', 'personal', 'project', 'fromPlugin'].map(value => (
-              <Button
-                key={value}
-                size="sm"
-                variant={filter === value ? 'secondary' : 'ghost'}
-                aria-pressed={filter === value}
-                data-testid={`skills-filter-${value}`}
-                onClick={() => {
-                  setPage(0)
-                  setFilter(value)
-                }}
-              >
-                {t(value)}
-              </Button>
-            ))}
-          </div>
-          {loading && <p role="status">{t('loading')}</p>}
-          <div className="min-h-0 flex-1 overflow-auto divide-y divide-border" aria-busy={loading}>
-            {!error && !loading && !visible.length && (
-              <p className="py-12 text-center text-text-secondary">
-                {t(query ? 'noSearchResults' : 'noSkills')}
-              </p>
-            )}
-            {visible
-              .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-              .map(({ skill, scope }, index) => (
-                <div
-                  key={skill.path}
-                  data-testid={`skill-row-${index}`}
-                  className="flex items-start gap-3 py-4"
-                >
-                  <FileText className="mt-1 size-5 shrink-0 text-text-secondary" />
-                  <div className="min-w-0 flex-1">
-                    <h3 className="font-medium">{skill.name}</h3>
-                    <p className="mt-1 text-sm text-text-secondary">{skill.description}</p>
-                    <p className="mt-1 text-xs text-text-muted">{t(scope)}</p>
-                    <CollapsibleRoot className="mt-1 text-xs text-text-muted">
-                      <CollapsibleTrigger
-                        data-testid={`skill-path-${index}`}
-                        className="cursor-pointer"
-                      >
-                        {t('viewPath')}
-                      </CollapsibleTrigger>
-                      <CollapsiblePanel>
-                        <p className="break-all py-1">{skill.path}</p>
-                      </CollapsiblePanel>
-                    </CollapsibleRoot>
-                  </div>
-                  {skill.enabled && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      data-testid={`skill-use-${index}`}
-                      onClick={() => runSkill(skill)}
-                    >
-                      {t('use')}
-                    </Button>
-                  )}
-                  {isPluginSkill(skill) ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      data-testid={`skill-manage-plugin-${index}`}
-                      onClick={onManagePlugin}
-                    >
-                      {t('managePlugin')}
-                    </Button>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        checked={skill.enabled}
-                        aria-label={t(skill.enabled ? 'disableSkill' : 'enableSkill', {
-                          name: skill.name,
-                        })}
-                        disabled={Boolean(pending)}
-                        data-testid={`skill-toggle-${index}`}
-                        onCheckedChange={() => void toggle(skill)}
-                      />
-                      {canRemoveSkill(skill, home, projectPath) && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          data-testid={`skill-remove-${index}`}
-                          disabled={Boolean(pending)}
-                          onClick={() => setRemoving(skill)}
-                        >
-                          {t('uninstall')}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))}
-          </div>
-          <SkillPager id="skills" page={currentPage} count={visible.length} setPage={setPage} />
-          <p className="mt-4 text-xs text-text-muted">{t('personalHint')}</p>
-        </>
+      {!cloud && (filter === 'wegent' || filter === 'shared') && (
+        <p data-testid="skills-wegent-login">{t('signIn')}</p>
       )}
-      {kind && (
+      {(market.page.status === 'error' || market.shares.status === 'error') && (
+        <p role="alert" className="mb-3 text-sm text-destructive">
+          {t(market.page.status === 'error' ? 'cloudFailed' : 'sharesFailed')}
+        </p>
+      )}
+      {loading && <p role="status">{t('loading')}</p>}
+      <div
+        ref={scroll}
+        key={JSON.stringify([currentPage, filter, market.view, market.history.length])}
+        className="min-h-36 flex-1 overflow-y-auto"
+        aria-busy={loading || remoteBusy}
+      >
+        {!loading && !remoteBusy && !visible.length && (
+          <p className="py-12 text-center text-text-secondary">
+            {t(query || browsing ? 'noSearchResults' : 'noSkills')}
+          </p>
+        )}
+        <div className="plugin-market-card-grid">
+          {visible
+            .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
+            .map(({ row }, index) => (
+              <SkillCard
+                key={row.key}
+                row={row}
+                index={index}
+                busy={busy}
+                ready={ready}
+                act={act}
+              />
+            ))}
+        </div>
+      </div>
+      <SkillPager id="skills" page={currentPage} count={visible.length} setPage={setPage} />
+      {(filter === 'wegent' || filter === 'all') && (market.history.length > 1 || next) && (
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={remoteBusy || market.history.length === 1}
+            data-testid="wegent-previous"
+            onClick={() => {
+              market.setHistory(a => a.slice(0, -1))
+              setPage(0)
+            }}
+          >
+            {t('previousSource')}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={remoteBusy || !next}
+            data-testid="wegent-next"
+            onClick={() => {
+              if (next) market.setHistory(a => [...a, next])
+              setPage(0)
+            }}
+          >
+            {t('nextSource')}
+          </Button>
+        </div>
+      )}
+      {managing && (
+        <ManageSkills rows={installed} busy={busy} act={act} close={() => manage(false)} />
+      )}
+      {selection && (selection.mode === 'details' || selection.mode === 'config') && (
+        <SkillDetails
+          row={selection.row}
+          act={act}
+          busy={busy}
+          close={close}
+          config={selection.mode === 'config'}
+        />
+      )}
+      {selection &&
+        selection.document &&
+        (selection.mode === 'copy' || selection.mode === 'edit') && (
+          <SkillEditor
+            row={selection.row}
+            document={selection.document}
+            cloud={cloud}
+            copy={selection.mode === 'copy'}
+            projectPath={projectPath}
+            close={close}
+            done={done}
+          />
+        )}
+      {cloud && selection?.mode === 'share' && selection.access && selection.document && (
+        <SkillShare
+          cloud={cloud}
+          row={selection.row}
+          access={selection.access}
+          document={selection.document}
+          close={close}
+          done={done}
+        />
+      )}
+      {(kind || (selection?.mode === 'install' && remote && cloud)) && (
         <SkillInstallDialog
-          kind={kind}
+          kind={kind ?? 'wegent'}
+          wegent={
+            remote && cloud
+              ? {
+                  source: cloud.source,
+                  item: remote,
+                  installedPaths: inventory.installedPaths,
+                  home,
+                }
+              : undefined
+          }
           projectPath={projectPath}
-          onClose={() => setKind(null)}
-          onInstalled={onInstalled}
+          onChecked={check => remote && market.checked(remote, check)}
+          onClose={() => {
+            setKind(null)
+            close()
+          }}
+          onInstalled={warning => done(t(warning ? 'receiptFailed' : 'installed'))}
         />
       )}
       <ConfirmDialog
         open={Boolean(removing)}
-        title={t('uninstall')}
-        description={t('removeSkillConfirm', { name: removing?.name })}
+        title={t(deleting ? 'delete' : 'uninstall')}
+        description={t(deleting ? 'deleteConfirm' : 'removeSkillConfirm', {
+          name: removingRow?.title,
+        })}
         cancelLabel={t('cancel')}
-        confirmLabel={t('uninstall')}
+        confirmLabel={t(deleting ? 'delete' : 'uninstall')}
         confirmTestId="skill-remove-confirm"
         destructive
-        pending={Boolean(pending)}
+        pending={busy}
         onClose={() => setRemoving(null)}
         onConfirm={() => void uninstall()}
       />

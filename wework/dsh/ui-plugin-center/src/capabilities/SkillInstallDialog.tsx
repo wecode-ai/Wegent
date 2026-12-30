@@ -5,7 +5,15 @@ import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import { installation, nameConflict, recordInstall, type WegentSelection } from './skillOrigin'
+import {
+  forgetInstallation,
+  rememberOrigin,
+  skillIdentifier,
+  installation,
+  nameConflict,
+  recordInstall,
+  type WegentSelection,
+} from './skillOrigin'
 import {
   previewDraft,
   previewWegentSkill,
@@ -13,7 +21,7 @@ import {
   installSkills,
 } from '@/api/local/capabilities'
 import { useTranslation } from '@/hooks/useTranslation'
-import { localCompatibility, type PreviewCheck } from './skillCompatibility'
+import { hiddenByDefault, localCompatibility, type PreviewCheck } from './skillCompatibility'
 import { CapabilityDialog } from './CapabilityDialog'
 
 const SOURCES_KEY = 'wework.skill-repositories'
@@ -58,6 +66,11 @@ export function SkillInstallDialog({
   const [selected, setSelected] = useState<string[]>([])
   const candidate = preview?.skills[0]
   const conflict = wegent && candidate && nameConflict(wegent, candidate.name, receipt, target)
+  const incompatible = Boolean(
+    preview &&
+    wegent &&
+    hiddenByDefault('downloaded', localCompatibility(wegent.item, preview.requirements))
+  )
   const [page, setPage] = useState(0)
   const selectedPaths = useMemo(() => new Set(selected), [selected])
   const [busy, setBusy] = useState(false)
@@ -87,7 +100,7 @@ export function SkillInstallDialog({
         downloaded = true
         result = await previewWegentSkill(wegent.item.name, wegent.item.id, archive)
       } else if (kind === 'draft') {
-        result = await previewDraft(name.trim(), description.trim(), source.trim())
+        result = await previewDraft(skillIdentifier(name.trim()), description.trim(), source.trim())
       } else {
         result = await previewSkills(
           source.trim(),
@@ -131,7 +144,7 @@ export function SkillInstallDialog({
     }
   }
   async function install() {
-    if (!preview || conflict) return
+    if (!preview || incompatible || conflict) return
     setBusy(true)
     setError('')
     try {
@@ -149,6 +162,28 @@ export function SkillInstallDialog({
         } catch {
           warning = true
         }
+      }
+      try {
+        for (const folder of result.installed) {
+          const path = folder + '/SKILL.md'
+          if (!wegent) forgetInstallation(path)
+          rememberOrigin(
+            path,
+            wegent
+              ? {
+                  kind: 'wegent',
+                  title: wegent.item.displayName || wegent.item.name,
+                  version: wegent.item.version,
+                  account: wegent.source.account,
+                  id: wegent.item.id,
+                }
+              : kind === 'draft'
+                ? { kind: 'created', title: name.trim(), version: '1.0.0' }
+                : { kind: 'imported' }
+          )
+        }
+      } catch {
+        warning = true
       }
       onInstalled(warning)
     } catch {
@@ -219,7 +254,6 @@ export function SkillInstallDialog({
                 autoFocus
                 className="w-full"
                 data-testid="skill-draft-name"
-                pattern="[a-zA-Z0-9_\-]+"
                 maxLength={100}
                 disabled={busy}
                 value={name}
@@ -435,7 +469,7 @@ export function SkillInstallDialog({
             disabled={
               busy ||
               (preview
-                ? conflict || !selected.length
+                ? incompatible || conflict || !selected.length
                 : !source.trim() || (kind === 'draft' && (!name.trim() || !description.trim())))
             }
           >

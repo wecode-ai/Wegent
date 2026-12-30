@@ -30,6 +30,7 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
         timeoutMs: 10000,
       })
       assert.deepEqual(JSON.parse(archive), { name: 'docs-e2e', scripts: true })
+      await click('skills-create-menu')
       await click('skills-import')
       await fill('skill-source', source)
       await click('skill-install-submit')
@@ -43,6 +44,8 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
       await wait('skills-panel', 'capability-e2e')
       assert.equal(await readFile(join(installed, 'scripts/check.txt'), 'utf8'), 'complete package')
       await fill('skills-search', 'capability-e2e')
+      await click('skills-manage')
+      await fill('skills-manage-search', 'capability-e2e')
       await wait('skill-toggle-0')
       await click('skill-toggle-0')
       await control.command(
@@ -56,11 +59,13 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
         '[data-testid="skill-toggle-0"][aria-checked="true"]:not(:disabled)',
         { timeoutMs: 5000 }
       )
+      await click('skills-manage-dialog-close')
       await captureScreenshot(
         control,
         'standalone-skills.png',
         '[data-testid="capability-workspace"]'
       )
+      await click('skills-create-menu')
       await click('skills-import')
       await fill('skill-source', source)
       await click('skill-install-submit')
@@ -72,11 +77,13 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
         timeoutMs: 5000,
       })
       await click('skill-install-cancel')
+      await click('skill-more-0')
       await click('skill-remove-0')
       await click('skill-remove-confirm')
       await wait('skills-panel', '没有匹配')
       await assert.rejects(access(installed))
 
+      await click('skills-create-menu')
       await click('skills-create')
       await fill('skill-draft-name', 'created-locally')
       await fill('skill-draft-description', 'Verify local authoring')
@@ -92,6 +99,13 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
       await wait('skill-row-0', 'created-locally')
       const draft = join(executorHome, 'codex/skills/created-locally/SKILL.md')
       assert.match(await readFile(draft, 'utf8'), /Write a brief report\./)
+      await click('skill-more-0')
+      await click('skill-edit-0')
+      await fill('skill-edit-body', 'Write an edited report.')
+      await click('skill-edit-save')
+      await wait('skills-panel', '已保存到本机')
+      assert.match(await readFile(draft, 'utf8'), /Write an edited report/)
+      await click('skill-more-0')
       await click('skill-use-0')
       const chip =
         '[data-testid="chat-message-input"] [data-testid="local-skill-chip-created-locally"]'
@@ -108,6 +122,7 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
       await click('capability-tab-skills')
       await fill('skills-search', 'created-locally')
       await wait('skill-row-0', 'created-locally')
+      await click('skill-more-0')
       await click('skill-remove-0')
       await click('skill-remove-confirm')
       await wait('skills-panel', '没有匹配')

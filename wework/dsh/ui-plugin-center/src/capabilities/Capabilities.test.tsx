@@ -1,3 +1,12 @@
+import JSZip from 'jszip'
+import type {
+  PluginMarketplaceItem,
+  PluginAccessTarget,
+  PluginSubmissionInitRequest,
+} from '@/types/api'
+import type { createPluginApi } from '@/api/plugins'
+import { sharedSkill, verifyShare, publishSkill } from '@/api/skillSharing'
+import { localIndex } from './skillMarket'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
@@ -135,6 +144,7 @@ describe('Plugins capability workspace', () => {
       </CapabilityWorkspace>
     )
     fireEvent.click(screen.getByTestId('capability-tab-skills'))
+    fireEvent.click(await screen.findByTestId('skills-manage'))
     expect(await screen.findByTestId('skill-toggle-0')).toHaveAccessibleName(
       /Disable weekly-report|停用 weekly-report/
     )
@@ -164,5 +174,102 @@ describe('Plugins capability workspace', () => {
     expect(api.installSkills).toHaveBeenCalledWith('preview', ['skills/weekly-report'], undefined)
     expect(onInstalled).not.toHaveBeenCalled()
     expect(screen.queryByTestId('skill-source')).not.toBeInTheDocument()
+  })
+})
+
+describe('Stand-alone publication permissions', () => {
+  const snapshot = {
+    schema: 1,
+    name: 'report',
+    description: 'Summarize',
+    body: 'Write the report.',
+  }
+  const item = {
+    id: 7,
+    name: 'wework-skill-test',
+    displayName: 'Report',
+    listingType: 'skill',
+    visibility: 'personal',
+    version: '1.0.0',
+    accessRole: 'recipient',
+    allowCopy: false,
+    manifest: { weworkStandaloneSkill: snapshot },
+  } as PluginMarketplaceItem
+  test('keeps single-skill plugins and ungranted listings out of standalone skills', () => {
+    expect(sharedSkill({ ...item, manifest: { skills: './skills/' } })).toBeUndefined()
+    expect(sharedSkill({ ...item, accessRole: 'catalog' })).toBeUndefined()
+    expect(
+      sharedSkill({
+        ...item,
+        manifest: { weworkStandaloneSkill: { ...snapshot, name: '../escape' } },
+      })
+    ).toBeUndefined()
+    const installed = { name: 'report', description: '', scope: 'user', enabled: true } as const
+    const inventory = localIndex(
+      [
+        { ...installed, path: '/codex/plugins/foo/skills/report/SKILL.md' },
+        { ...installed, path: '/codex/skills/other/SKILL.md', pluginId: 'foo' },
+        { ...installed, path: '/codex/skills/report/SKILL.md' },
+      ],
+      '/codex',
+      ''
+    )
+    expect([...inventory.rows.keys()]).toEqual(['/codex/skills/report/SKILL.md'])
+  })
+  test('refuses stale versions and revoked copy permissions before materializing a local copy', async () => {
+    const expected = sharedSkill({ ...item, allowCopy: true })!
+    const getSkillPublication = vi.fn().mockResolvedValue(item)
+    const client = { getSkillPublication } as unknown as ReturnType<typeof createPluginApi>
+    await expect(verifyShare(client, expected, true)).rejects.toThrow()
+    await expect(verifyShare(client, expected)).resolves.toMatchObject({ allowCopy: false })
+    getSkillPublication.mockResolvedValue({ ...item, version: '1.0.1' })
+    await expect(verifyShare(client, expected)).rejects.toThrow()
+    getSkillPublication.mockRejectedValue(new Error('access revoked'))
+    await expect(verifyShare(client, expected)).rejects.toThrow('access revoked')
+  })
+  test('publishes to selected users and departments only and omits local metadata', async () => {
+    const targets: PluginAccessTarget[] = [
+      { entityType: 'user', entityId: '2', displayName: 'Test' },
+      { entityType: 'namespace', entityId: '8', displayName: 'Department' },
+    ]
+    const publishSubmission = vi.fn(async (_file: File, request: PluginSubmissionInitRequest) => ({
+      plugin: { ...item, name: request.slug, accessRole: 'owner' },
+    }))
+    const client = { publishSubmission } as unknown as ReturnType<typeof createPluginApi>
+    const doc = { ...snapshot, digest: 'local-only', hasFiles: true }
+    const access = {
+      scope: 'private',
+      targets: [],
+      allowCopy: false,
+      accessRevision: '',
+      pluginId: 0,
+      revocationPendingCount: 0,
+    } as const
+    await publishSkill(
+      client,
+      'Report',
+      doc,
+      undefined,
+      { ...access, targets: [] },
+      { scope: 'restricted', targets, allowCopy: false },
+      () => {}
+    )
+    const [file, request] = publishSubmission.mock.calls[0]
+    expect(request).toMatchObject({
+      listingType: 'skill',
+      visibility: 'personal',
+      purpose: 'restricted_share',
+      targets,
+      allowCopy: false,
+    })
+    const zip = await JSZip.loadAsync(file)
+    const manifest = JSON.parse(await zip.file('.codex-plugin/plugin.json')!.async('text'))
+    expect(manifest.weworkStandaloneSkill).toEqual(snapshot)
+    expect(
+      Object.values(zip.files)
+        .filter(f => !f.dir)
+        .map(f => f.name)
+        .sort()
+    ).toEqual(['.codex-plugin/plugin.json', 'skills/report/SKILL.md'])
   })
 })

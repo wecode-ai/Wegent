@@ -90,3 +90,32 @@ export async function previewWegentSkill(name: string, skillId: number, blob: Bl
     skillOperation<SkillPreview>({ action: 'preview', sourceKind: 'wegent', name, skillId, source })
   )
 }
+
+export interface SkillDocument {
+  name: string
+  description: string
+  body: string
+  digest: string
+  hasFiles: boolean
+}
+export function readSkillDocument(path: string, projectPath?: string) {
+  return skillOperation<SkillDocument>({ action: 'read', path, projectPath })
+}
+export async function saveSkillDocument(
+  path: string,
+  document: SkillDocument,
+  projectPath?: string,
+  copyName?: string
+) {
+  const result = await skillOperation<{ path: string }>({
+    action: copyName ? 'copy' : 'edit',
+    path,
+    projectPath,
+    name: copyName,
+    description: document.description,
+    source: document.body,
+    replaceDigest: document.digest,
+  })
+  notifyLocalPluginSkillsChanged()
+  return result
+}

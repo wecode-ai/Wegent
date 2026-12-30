@@ -1,3 +1,4 @@
+import { isSkillPublication } from './skillSharing'
 import type {
   InstalledPlugin,
   InstalledPluginListResponse,
@@ -12,6 +13,7 @@ import type {
   PluginDeviceReportItem,
   PluginDeviceReportResponse,
   PluginDeviceSyncResponse,
+  PluginMarketplaceItem,
   PluginMarketplaceInstallResponse,
   PluginMarketplaceListResponse,
   PluginPublicationCreateRequest,
@@ -180,6 +182,12 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
       const query = new URLSearchParams({ device_id: deviceId, source_device_id: deviceId })
       return uninstallCloudPlugin(client, id, `?${query}`)
     },
+    getSkillPublication(id: number): Promise<PluginMarketplaceItem> {
+      return client.get('/plugins/marketplace/' + id, { cache: 'no-store' })
+    },
+    listSkillPublications(signal?: AbortSignal): Promise<PluginMarketplaceListResponse> {
+      return client.get('/plugins/marketplace?listing_type=skill', { signal, cache: 'no-store' })
+    },
     listMarketplacePlugins(
       params: { q?: string; source?: string; deviceId?: string; ownedSlug?: string } = {}
     ): Promise<PluginMarketplaceListResponse> {
@@ -189,7 +197,12 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
       if (params.source) query.set('source', params.source)
       if (params.deviceId?.trim()) query.set('device_id', params.deviceId.trim())
       const suffix = query.toString() ? `?${query.toString()}` : ''
-      return client.get(`/plugins/marketplace${suffix}`)
+      return client
+        .get<PluginMarketplaceListResponse>(`/plugins/marketplace${suffix}`)
+        .then(result => ({
+          ...result,
+          items: result.items.filter(item => !isSkillPublication(item)),
+        }))
     },
     installMarketplacePlugin(
       id: string | number,

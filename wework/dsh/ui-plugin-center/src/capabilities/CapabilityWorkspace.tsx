@@ -60,7 +60,7 @@ export function CapabilityWorkspace({
         data-testid="capability-panel-skills"
         className={active === 'skills' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
       >
-        {active === 'skills' && <SkillsPanel onManagePlugin={() => setSelected('plugins')} />}
+        {active === 'skills' && <SkillsPanel />}
       </TabsPanel>
     </TabsRoot>
   )

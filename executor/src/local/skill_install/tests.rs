@@ -345,3 +345,35 @@ fn limits_preview_metadata_without_truncating_the_installed_file() {
         .unwrap()
         .contains(&description));
 }
+
+#[test]
+fn edits_preserve_files_and_metadata_and_reject_stale_or_unmanaged_writes() {
+    let home = tempdir();
+    let root = home.path().join("skills");
+    fixture(&root, "example");
+    let path = root.join("example/SKILL.md");
+    fs::write(
+        &path,
+        "---\nname: example\ndescription: |\n  old\nmetadata:\n  title: keep\n---\noriginal",
+    )
+    .unwrap();
+    let read = |path: &Path| dispatch(request(json!({"action":"read","path":path})), home.path());
+    let info = read(&path).unwrap();
+    assert_eq!(info["body"], "original");
+    assert_eq!(info["hasFiles"], true);
+    let edit = json!({"action":"edit","path":path,"replaceDigest":info["digest"],"description":"new\ndescription","source":"new body"});
+    dispatch(request(edit.clone()), home.path()).unwrap();
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains("metadata:\n  title: keep\n"));
+    assert!(dispatch(request(edit), home.path()).is_err());
+    assert!(read(&root.join("example/scripts/example.sh")).is_err());
+    let after = read(&path).unwrap();
+    assert_eq!(after["body"], "new body");
+    assert_eq!(after["description"], "new\ndescription");
+    let copy = json!({"action":"copy","path":path,"replaceDigest":after["digest"],"name":"new-copy","description":"copy","source":"copied"});
+    dispatch(request(copy.clone()), home.path()).unwrap();
+    assert!(root.join("new-copy/scripts/example.sh").is_file());
+    assert!(dispatch(request(copy), home.path()).is_err());
+    assert_eq!(read(&path).unwrap()["body"], "new body");
+}

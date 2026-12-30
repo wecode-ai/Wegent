@@ -19,6 +19,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod document;
+
 const MAX_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_FILES: usize = 5000;
 const STAGE_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
@@ -90,6 +92,7 @@ fn dispatch(request: Request, home: &Path) -> Result<Value, String> {
             }
             Ok(json!({}))
         }
+        "read" | "edit" | "copy" => document::manage(&request, home),
         "remove" => remove(&request, home),
         _ => Err("Unknown skill operation".to_owned()),
     }
@@ -640,7 +643,7 @@ fn replace_skill(source: &Path, target: &Path, root: &Path) -> Result<(), String
     Ok(())
 }
 
-fn remove(request: &Request, home: &Path) -> Result<Value, String> {
+fn managed_manifest<'a>(request: &'a Request, home: &Path) -> Result<&'a Path, String> {
     let skill = Path::new(required(&request.path)?);
     let root = destination_root(home, &request.project_path)?;
     reject_symlink_components(skill)?;
@@ -653,8 +656,15 @@ fn remove(request: &Request, home: &Path) -> Result<Value, String> {
             .is_some_and(safe_name)
         || !skill.is_file()
     {
-        return Err("Only direct personal or selected-project skills can be removed".to_owned());
+        return Err("Only direct personal or selected-project skills can be managed".to_owned());
     }
+    Ok(skill)
+}
+
+fn remove(request: &Request, home: &Path) -> Result<Value, String> {
+    let directory = managed_manifest(request, home)?
+        .parent()
+        .ok_or("Invalid skill path")?;
     fs::remove_dir_all(directory).map_err(io_error)?;
     Ok(json!({}))
 }
