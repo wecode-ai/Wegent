@@ -116,6 +116,8 @@ function CollaborationPlatformAppContent({
   const ownsPageRequests =
     isDevicePage || isStandInPage || isTemplatePage || isPersonalIssuesPage || isIssuePage
   const keepContent = ownsPageRequests || hasDraft
+  const navigationLoading = state.navigationPending || projectsLoading(state.projectLists)
+  const navigationFailed = state.navigationIncomplete && !navigationLoading
   const defaultProjectWorkspace = useMemo(
     () =>
       state.workspaces.find(
@@ -525,8 +527,8 @@ function CollaborationPlatformAppContent({
           projects={state.navigationProjects}
           messages={messages}
           locale={locale}
-          navigationIncomplete={state.navigationIncomplete}
-          projectsLoading={projectsLoading(state.projectLists)}
+          navigationIncomplete={navigationFailed}
+          projectsLoading={navigationLoading}
           onCreateProject={startProjectCreation}
           onOpenProject={openProject}
           onOpenAutomation={
@@ -548,8 +550,8 @@ function CollaborationPlatformAppContent({
           onCreate={creation.useTemplate}
           catalog={{
             projects: state.navigationProjects,
-            loading: state.loading || projectsLoading(state.projectLists),
-            error: state.navigationIncomplete || Boolean(state.error),
+            loading: state.loading || navigationLoading,
+            error: navigationFailed || Boolean(state.error),
             retry: commands.reload,
           }}
           onApplied={(project, hasRule) => {
@@ -809,7 +811,7 @@ function CollaborationPlatformAppContent({
       workspaces={state.workspaces}
       workspaceNavigationContext={state.workspaceNavigationContext}
       projects={state.navigationProjects}
-      navigationIncomplete={state.navigationIncomplete || (keepContent && Boolean(state.error))}
+      navigationIncomplete={navigationFailed || (keepContent && Boolean(state.error))}
       onRetryNavigation={commands.reload}
       canCreateWorkspace={canCreateCloudWorkspace}
       onCreateWorkspace={creation.openWorkspaceDialog}
