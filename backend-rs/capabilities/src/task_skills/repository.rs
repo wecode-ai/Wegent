@@ -586,6 +586,25 @@ pub(super) async fn named_skills<M: Mysql>(
     if names.is_empty() {
         return Ok(Vec::new());
     }
+    // Single-name execution requests can use the indexed point lookups directly.
+    if let [name] = names {
+        let row = match scope {
+            SkillScope::Personal(owner) => {
+                kinds_personal(mysql, owner, "Skill", "default", name).await?
+            }
+            SkillScope::Group(namespace) => kinds_group(mysql, "Skill", namespace, name).await?,
+            SkillScope::Bound(_) => return named_skill_batch(mysql, names, scope).await,
+        };
+        return Ok(row.into_iter().map(|row| (name.clone(), row)).collect());
+    }
+    named_skill_batch(mysql, names, scope).await
+}
+
+async fn named_skill_batch<M: Mysql>(
+    mysql: &M,
+    names: &[String],
+    scope: SkillScope<'_>,
+) -> MysqlResult<Vec<(String, KindRow)>> {
     let filter = match scope {
         SkillScope::Personal(owner) => {
             format!("kinds.user_id = {owner} AND kinds.namespace = 'default'")
