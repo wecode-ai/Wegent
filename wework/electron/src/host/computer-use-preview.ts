@@ -10,7 +10,7 @@ export interface PreviewFrame {
   image: string
 }
 
-export function captureArguments(target: DesktopWindow): string {
+export function captureArguments(target: DesktopWindow, supportsCaptureTimeout: boolean): string {
   return JSON.stringify({
     pid: target.pid,
     window_id: target.window_id,
@@ -18,7 +18,7 @@ export function captureArguments(target: DesktopWindow): string {
     display_only: true,
     include_screenshot: true,
     include_accessibility_tree: false,
-    capture_timeout_ms: 1000,
+    capture_timeout_ms: supportsCaptureTimeout ? 1000 : undefined,
     max_image_dimension: 512,
     screenshot_format: 'jpeg',
     screenshot_quality: 72,

@@ -22,6 +22,7 @@ const send = process.send.bind(process)
 let driver: (ReturnType<typeof CuaDriver.create> & { uniffiDestroy?: () => void }) | null = null
 let readOnlyTools = new Set<string>()
 let deliveryTools = new Set<string>()
+let supportsCaptureTimeout = false
 const targets =
   process.platform === 'darwin' || process.platform === 'win32'
     ? new ComputerUseTargets()
@@ -78,6 +79,10 @@ async function handleRequest(request: Exclude<DriverRequest, { method: 'abort' |
       }>
     }
     if (!Array.isArray(catalog.tools)) throw new Error('CUA tool catalog is invalid')
+    // Linux Cua rejects capture_timeout_ms. Its timeout_ms controls the tree walk only.
+    const captureTimeout = catalog.tools.find(tool => tool.name === 'get_window_state')?.inputSchema
+      ?.properties?.capture_timeout_ms
+    supportsCaptureTimeout = objectArgs(captureTimeout) && captureTimeout.type === 'integer'
     deliveryTools =
       process.platform === 'win32'
         ? windowsBackgroundTools(catalog.tools)
@@ -130,9 +135,11 @@ async function handleRequest(request: Exclude<DriverRequest, { method: 'abort' |
       return JSON.stringify(catalog)
     }
     if (request.method === 'preview') {
-      const result = await driver.callTool('get_window_state', captureArguments(request.target), {
-        signal: controller.signal,
-      })
+      const result = await driver.callTool(
+        'get_window_state',
+        captureArguments(request.target, supportsCaptureTimeout),
+        { signal: controller.signal }
+      )
       return previewFrame(request.target, result)
     }
     if (request.method === 'listWindows')
