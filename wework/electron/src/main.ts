@@ -116,6 +116,7 @@ import {
   EMBEDDED_BROWSER_ROUTE_PARTITION_PREFIX,
   EmbeddedBrowserManager,
 } from './host/embedded-browser-manager.js'
+import { BrowserPasswords } from './host/browser-passwords.js'
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
 import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
 import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
@@ -1790,6 +1791,15 @@ async function updateDesktopPreferences(
     patch = { ...patch, appearanceThemeSnapshot: snapshot }
   }
   const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision, verify)
+  if (
+    Object.hasOwn(patch, 'language') ||
+    Object.hasOwn(patch, 'trayRunningEnabled') ||
+    Object.hasOwn(patch, 'trayUsageEnabled') ||
+    Object.hasOwn(patch, 'trayWegentUsageEnabled') ||
+    Object.hasOwn(patch, 'localCodexSubscriptionEnabled')
+  ) {
+    void trayNativeStatus?.refresh()
+  }
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
   }
@@ -2743,7 +2753,7 @@ function installIpc(): void {
     }
   )
   ipcMain.handle('cloud-credentials:clear', async () => {
-    const clear = changePortableCredentials(() => requiredCloudCredentials().clear())
+    const clear = changePortableCredentials(() => requiredCloudCredentials().disconnect())
     await Promise.all([clear, pluginNativeAuthorization.clear()])
   })
   ipcMain.handle('runtime:get-state', () => ({
@@ -3065,10 +3075,22 @@ async function configureDesktopRuntime(): Promise<void> {
     if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
     return desktopRuntime.requestExecutor(method, params)
   }
+  const createPersonalTask = (createParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
+    })
+  const sendPersonalMessage = (sendParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
+    })
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
       request: requestLocalRuntime,
+      createPersonalTask,
+      sendPersonalMessage,
       dispose: () => {},
     },
     input => cloudModelRuntime!.transport(input),
@@ -3094,6 +3116,32 @@ async function configureDesktopRuntime(): Promise<void> {
     label => browserAnnotations?.isActive(label) === true,
     (label, next) =>
       next ? browserAnnotations?.moveLabel(label, next) : browserAnnotations?.closeLabel(label)
+  )
+  const trustedPasswordWindow = (owner: Electron.WebContents) =>
+    !!desktopRuntime &&
+    !owner.isDestroyed() &&
+    dshWindowLabels.has(owner.id) &&
+    URL.canParse(owner.getURL()) &&
+    new URL(owner.getURL()).origin === new URL(desktopRuntime.coreDshUrl()).origin
+  new BrowserPasswords(
+    embeddedBrowser,
+    app.getPath('userData'),
+    async () => {
+      if (portableCredentialWrites || !rendererStorage) throw new Error('Account is changing')
+      const connection = (await readCloudConnection(rendererStorage)) as {
+        apiBaseUrl: string
+      } | null
+      if (!connection) return 'local'
+      return (await weworkSync.accountScope(connection.apiBaseUrl)).accountScope
+    },
+    trustedPasswordWindow,
+    event => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (trustedPasswordWindow(window.webContents))
+          window.webContents.send('browser-password:event', event)
+      }
+    },
+    async () => (await readNativeDialogCopy(nativeDialogLanguage)).browser_password_auth_reason
   )
   const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
   installDevicePermissions(
@@ -3568,21 +3616,13 @@ async function configureDesktopRuntime(): Promise<void> {
           openScheme: openSchemeInMainWindow,
           updatePreferences: updateDesktopPreferences,
           weworkSyncAccountScope: weworkSync.accountScope,
-          weworkSyncCreatePersonalTask: createParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
-            }),
+          weworkSyncCreatePersonalTask: createPersonalTask,
           weworkSyncRespondToPersonalApproval: approvalParams =>
             weworkSync.withVerifiedAccount(accountScope => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
               return desktopRuntime.respondToScopedPersonalApproval(accountScope, approvalParams)
             }),
-          weworkSyncSendPersonalMessage: sendParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
-            }),
+          weworkSyncSendPersonalMessage: sendPersonalMessage,
           weworkSyncReadPortableFeed: (accountScope, query) =>
             weworkSync.readForAccount(accountScope, () => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
@@ -3671,16 +3711,8 @@ async function configureDesktopRuntime(): Promise<void> {
             pendingTrayState = state
             trayManager?.setState(state)
             syncDockBadge(app.dock, state.unreadCount, developmentDockIdentity?.badge)
-            // Notification bursts update the badge without polling both quota providers.
-            // The native controller also tracks running tasks directly from executor events.
-            if (
-              !previous ||
-              previous.unreadCount === state.unreadCount ||
-              previous.language !== state.language ||
-              previous.showRunningStatus !== state.showRunningStatus ||
-              previous.usageTitle !== state.usageTitle ||
-              previous.usageTooltip !== state.usageTooltip
-            ) {
+            // Refresh quotas for task transitions, independently of menu and badge updates.
+            if (state.runningRevision > 0 && previous?.runningRevision !== state.runningRevision) {
               void trayNativeStatus?.refresh()
             }
           },
@@ -4077,7 +4109,8 @@ if (hasSingleInstanceLock) {
         realModelProfile || devCloud || app.getPath('userData'),
         undefined,
         undefined,
-        Boolean(realModelProfile)
+        Boolean(realModelProfile),
+        confirmDeviceIdentityRepair
       )
       startupRecovery = new StartupRecoveryService({
         rendererStorage,
@@ -4561,6 +4594,24 @@ function requiredPreferences(): PreferencesStore {
   return preferences
 }
 
+async function confirmDeviceIdentityRepair(action: 'retry' | 'reset', cloud?: string) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  const copy = await readNativeDialogCopy(nativeDialogLanguage)
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    message: copy[`cloud_identity_${action}_title`],
+    detail: copy[`cloud_identity_${action}_detail`].replace(
+      '{{cloud}}',
+      cloud ? new URL(cloud).origin : ''
+    ),
+    buttons: [copy.cancel, copy[`cloud_identity_${action}`]],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  })
+  return response === 1
+}
+
 function requiredCloudCredentials(): CloudCredentialService {
   if (!cloudCredentials) throw new Error('Desktop cloud credentials are unavailable')
   return cloudCredentials
@@ -4568,6 +4619,7 @@ function requiredCloudCredentials(): CloudCredentialService {
 
 async function invalidatePortableAccount() {
   portableAccountEpoch++
+  embeddedBrowser?.passwordGuard?.reset()
   await desktopRuntime?.invalidatePortableAccount()
 }
 

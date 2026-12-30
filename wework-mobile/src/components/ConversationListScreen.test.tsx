@@ -605,7 +605,13 @@ describe('new conversation controls', () => {
     environment.platform = 'android'
     const page = (screen: 'overview' | 'project', collaboration = true) => (
       <WorkspaceContext.Provider
-        value={{ collaboration, count: '', select: vi.fn(), setCount: vi.fn() }}
+        value={{
+          active: collaboration ? 'collaboration' : 'home',
+          pendingCount: '',
+          count: '',
+          select: vi.fn(),
+          setCount: vi.fn(),
+        }}
       >
         <WorkbenchDrawer
           accountScope="a"

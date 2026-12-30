@@ -23,6 +23,7 @@ pub use v1_resources::repository::OwnedKindRow;
 pub use v1_resources::market::MarketActivity;
 
 pub struct ResourceReadinessState {
+    pub executor_manager: wegent_executor_manager::executor_manager::ExecutorManager,
     pub activity: MarketActivity,
     pub runtime_task_scope: Arc<dyn wegent_backend_users::state::RuntimeTaskScope>,
     pub mysql: brz_mysql::MysqlService,

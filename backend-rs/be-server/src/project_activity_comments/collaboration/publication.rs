@@ -13,7 +13,9 @@ use super::{
 use crate::{http_compat::FastApiError, json_compat::python_json_value};
 use brz_mysql::MysqlTransaction;
 use serde_json::{Value, json};
-use wegent_project_coordination::loop_item_executions::CommentExecution;
+use wegent_project_coordination::{
+    loop_item_executions::CommentExecution, project_group_access::manager_reply_decision_id,
+};
 
 pub(super) struct Publication<'a> {
     pub dispatch: &'a CommentExecution,
@@ -24,6 +26,46 @@ pub(super) struct Publication<'a> {
     pub mentions: &'a [Value],
     pub target: Option<&'a str>,
 }
+pub(super) struct TurnStart {
+    pub dispatch: i64,
+    pub member: Option<i64>,
+    id: i64,
+    sender: String,
+    key: String,
+    metadata: Value,
+}
+
+// Only the server-recorded execution IDs select authority rows. A client
+// reference never substitutes for dispatch, device or speaker verification.
+pub(super) async fn load_start(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    item: &str,
+    id: &str,
+) -> Result<TurnStart, WriteError> {
+    let sql = format!(
+        "SELECT id,sender_id,client_message_id,metadata FROM project_chat_messages \
+         WHERE project_id=? AND task_id=? AND message_id=? AND sender_type='agent' \
+         AND {LIVE} FOR UPDATE"
+    );
+    let row: Option<(i64, String, String, brz_mysql::Json<Value>)> =
+        tx.fetch_optional(sql, (project, item, id)).await?;
+    let (id, sender, key, brz_mysql::Json(metadata)) =
+        row.ok_or_else(|| conflict("Missing Issue turn start"))?;
+    let dispatch = metadata["turn_dispatch_execution_id"]
+        .as_i64()
+        .filter(|_| metadata["collaboration_turn_start"] == true)
+        .ok_or_else(|| conflict("Missing Issue turn binding"))?;
+    Ok(TurnStart {
+        dispatch,
+        member: metadata["turn_member_execution_id"].as_i64(),
+        id,
+        sender,
+        key,
+        metadata,
+    })
+}
+
 fn status_key() -> String {
     let field =
         r#"JSON_EXTRACT(project_chat_messages.metadata, '$.\"collaboration_public_reply_key\"')"#;
@@ -107,7 +149,7 @@ impl Publication<'_> {
         &self,
         tx: &mut impl MysqlTransaction,
         runs: &[CommentExecution],
-    ) -> Result<Option<String>, WriteError> {
+    ) -> Result<(Option<String>, Option<i64>), WriteError> {
         let who = self.identity;
         let fallback = || self.author.activity.as_ref().map(|a| a.message_id.clone());
         let Some(trigger) = who
@@ -115,7 +157,7 @@ impl Publication<'_> {
             .as_ref()
             .or(who.trigger_comment_id.as_ref())
         else {
-            return Ok(fallback());
+            return Ok((fallback(), None));
         };
         if who
             .trigger_comment_id
@@ -144,8 +186,50 @@ impl Publication<'_> {
             run.execution.id
         );
         let found = first(tx, &filter).await?;
-        Ok(found.map(|m| m.message_id).or_else(fallback))
+        // Only automatic replies carry the execution trigger as well as the
+        // reply target. Explicit replies must keep their own thread identity.
+        let execution = who
+            .execution_trigger_comment_id
+            .as_deref()
+            .filter(|id| Some(*id) == who.trigger_comment_id.as_deref())
+            .map(|_| run.execution.id);
+        Ok((found.map(|m| m.message_id).or_else(fallback), execution))
     }
+    // The Issue lock serializes this transition with starts, duplicates and late replies.
+    pub(super) async fn settle_turn(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        start: TurnStart,
+    ) -> Result<i64, WriteError> {
+        let who = self.identity;
+        let status = who
+            .turn_status
+            .as_deref()
+            .ok_or_else(|| invalid("Missing turn outcome"))?;
+        let meta = &start.metadata;
+        if start.sender != self.author.id
+            || start.key != self.key(&who.message_id)
+            || meta["dispatch_id"] != who.dispatch_id
+            || self.target.is_some()
+            || !self.mentions.is_empty()
+        {
+            return Err(conflict("Turn receipt does not match the original dispatch").into());
+        }
+        match meta["collaboration_turn_status"].as_str() {
+            Some(previous) if previous == status => return Ok(start.id),
+            Some("running") => {}
+            _ => return Err(conflict("Invalid Issue turn transition").into()),
+        }
+        // The start has no stream revision. Its single terminal revision wins
+        // over a stale start even when both timestamps have the same precision.
+        tx.execute(
+            "UPDATE project_chat_messages SET metadata=JSON_SET(metadata,\
+             '$.collaboration_turn_status',?,'$.runtime_event_sequence','1'), updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
+            (status, start.id),
+        ).await?;
+        Ok(start.id)
+    }
+
     pub async fn reply(&self, tx: &mut impl MysqlTransaction) -> Result<ReplyContext, WriteError> {
         let who = self.identity;
         let mut target = self.target.map(str::to_owned);
@@ -182,6 +266,7 @@ impl Publication<'_> {
         tx: &mut impl MysqlTransaction,
         key: &str,
         reply: &ReplyContext,
+        reply_execution: Option<i64>,
     ) -> Result<Option<i64>, WriteError> {
         let agent = lit(&self.author.id);
         let client = lit(key);
@@ -208,10 +293,29 @@ impl Publication<'_> {
         if self.identity.wait_for_reply || self.author.member().is_some() {
             return Ok(None);
         }
-        let filter = format!(
+        let mut filter = format!(
             "{} AND project_chat_messages.agent_id = {agent}",
             self.scope
         );
+        // Limit a resumed manager's automatic output to this execution's
+        // two receipts, including on retries after the dispatch has moved on.
+        if let Some(execution) = reply_execution {
+            let row = &self.dispatch.execution;
+            let id = |receipt| {
+                lit(&manager_reply_decision_id(
+                    &row.cloud_project_id,
+                    &row.loop_item_id,
+                    &self.identity.dispatch_id,
+                    execution,
+                    receipt,
+                ))
+            };
+            filter.push_str(&format!(
+                " AND project_chat_messages.message_id IN ({}, {})",
+                id("progress_decision"),
+                id("final_decision")
+            ));
+        }
         if let Some(row) = first(tx, &format!("{filter} AND {} = {client}", status_key())).await? {
             verify(
                 &row,
@@ -219,11 +323,11 @@ impl Publication<'_> {
                 self.body,
                 self.mentions,
                 &reply.message_id,
-                self.target.is_some(),
+                self.target.is_some() && reply_execution.is_none(),
             )?;
             return Ok(Some(row.id));
         }
-        if self.target.is_some()
+        if (self.target.is_some() && reply_execution.is_none())
             || !self.mentions.is_empty()
             || self.identity.phase == Some(Phase::Start)
         {
@@ -279,6 +383,12 @@ impl Publication<'_> {
     }
     pub fn metadata(&self, mirror: Option<String>) -> Value {
         let mut meta = metadata(self.identity, self.author, self.mentions, mirror);
+        if self.identity.turn_status.is_some() && self.identity.phase == Some(Phase::Start) {
+            meta["turn_dispatch_execution_id"] = json!(self.dispatch.execution.id);
+            if let Some(run) = self.author.execution {
+                meta["turn_member_execution_id"] = json!(run.execution.id);
+            }
+        }
         self.body.record_digest(&mut meta);
         meta
     }
@@ -354,7 +464,10 @@ fn metadata(
         meta["mentions"] = json!(mentions)
     }
     if identity.phase == Some(Phase::Start) {
-        meta["collaboration_turn_start"] = json!(true)
+        meta["collaboration_turn_start"] = json!(true);
+        if identity.turn_status.is_some() {
+            meta["collaboration_turn_status"] = json!("running");
+        }
     } else if identity.phase == Some(Phase::Output) {
         meta["collaboration_turn_output"] = json!(true)
     }

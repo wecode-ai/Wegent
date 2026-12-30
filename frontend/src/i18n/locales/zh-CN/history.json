@@ -46,6 +46,8 @@
   "status": {
     "loading": "加载历史记录中...",
     "error": "加载历史记录失败",
+    "clear_failed": "未能清空全部历史记录。",
+    "delete_selected_failed": "部分选中记录未能删除，请重新选择剩余记录后重试。",
     "deleted": "项目已删除",
     "restored": "项目已恢复",
     "cleared": "历史记录已清空"

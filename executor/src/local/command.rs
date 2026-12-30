@@ -14,7 +14,7 @@ use std::{
 use serde_json::Value;
 use tokio::{process::Command, time};
 
-use crate::process_environment;
+use crate::{local::native_git::clear_local_git_env, process_environment};
 
 pub(crate) const GIT_CURRENT_BRANCH_ARGV: &[&str] =
     &["git", "symbolic-ref", "--quiet", "--short", "HEAD"];
@@ -118,8 +118,22 @@ impl CommandHandler {
         let mut command = process_command(&request);
         command.env_clear();
         command.envs(build_env(&request.env));
-        if origin_remote_query {
-            clear_git_repository_environment(&mut command);
+        // Workspace reads must use the same repository as the cwd boundary check.
+        if origin_remote_query
+            || matches!(
+                request.command_key.as_deref(),
+                Some(
+                    "git_branch"
+                        | "git_branch_list"
+                        | "git_status_porcelain"
+                        | "git_is_worktree"
+                        | "git_diff_unstaged"
+                        | "git_diff_staged"
+                        | "git_diff_last_commit"
+                )
+            )
+        {
+            clear_local_git_env(command.as_std_mut());
         }
         log_directory_command_phase(&request, "environment_ready", started_at);
         if let Some(cwd) = request.cwd.as_deref() {
@@ -204,12 +218,6 @@ impl CommandHandler {
     }
 }
 
-fn clear_git_repository_environment(command: &mut Command) {
-    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"] {
-        command.env_remove(key);
-    }
-}
-
 pub(crate) fn strip_http_userinfo(value: &str) -> Option<String> {
     if let Ok(mut url) = url::Url::parse(value.trim()) {
         if matches!(url.scheme(), "http" | "https") {
@@ -259,7 +267,7 @@ async fn execute_git_push_remote_url(
             .current_dir(request.cwd.as_deref().expect("validated workspace"))
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        clear_git_repository_environment(&mut command);
+        clear_local_git_env(command.as_std_mut());
         async move { command.output().await }
     };
     let read = async {
@@ -494,6 +502,63 @@ fn elapsed_seconds(started_at: Instant) -> f64 {
 mod tests {
     use super::normalize_windows_home_path;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn workspace_reads_use_cwd_despite_inherited_repository_selectors() {
+        use super::{CommandHandler, CommandRequest};
+        use std::process::Command;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut command = Command::new("git");
+            super::clear_local_git_env(&mut command);
+            let status = command
+                .args(args)
+                .current_dir(workspace.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(workspace.path().join("tracked.txt"), "workspace content\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        for (key, argv, expected) in [
+            (
+                "git_diff_staged",
+                &["git", "diff", "--binary", "--cached", "--"][..],
+                "+workspace content",
+            ),
+            ("git_branch_list", super::GIT_BRANCH_LIST_ARGV, ""),
+            (
+                "git_status_porcelain",
+                &["git", "--no-optional-locks", "status", "--porcelain"],
+                "A  tracked.txt",
+            ),
+        ] {
+            let result = CommandHandler
+                .execute(CommandRequest {
+                    command_key: Some(key.into()),
+                    command: argv.join(" "),
+                    argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+                    cwd: Some(workspace.path().to_string_lossy().into_owned()),
+                    env: [
+                        ("GIT_DIR".to_owned(), "foreign-git-dir".to_owned()),
+                        ("GIT_INDEX_FILE".to_owned(), "foreign-index".to_owned()),
+                    ]
+                    .into(),
+                    timeout_seconds: 10.0,
+                    max_output_bytes: 4096,
+                })
+                .await;
+            assert!(result.success, "{key} failed");
+            let output = result.stdout.as_str().unwrap();
+            if expected.is_empty() {
+                assert!(output.is_empty(), "{key}");
+            } else {
+                assert!(output.contains(expected), "{key}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn git_push_remote_url_obeys_git_precedence_and_pushurl() {

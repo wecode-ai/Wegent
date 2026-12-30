@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Click Scheduled beside + in the Personal assistants heading to see independent tasks and your assistants’ events together. Your chat draft stays in place."
+      "text": "Click Scheduled beside Personal assistants to filter schedules by assistant or status, with independent schedules in their own group. After a device change, open the schedule labeled with the original device to pause it."
     },
     {
       "id": "full",
@@ -1100,7 +1100,7 @@
     {
       "id": "linkTask",
       "module": "collab",
-      "text": "In issue details, open My tasks → Link existing task and search by title or ID to link a task without running it again."
+      "text": "Creating one Issue in a personal task links it automatically and keeps previous links. Say “Unlink this task from DEV-42” to remove just that link."
     },
     {
       "id": "stage",
@@ -1275,7 +1275,7 @@
     {
       "id": "focusedTaskWindow",
       "module": "sidebar",
-      "text": "Double-click a conversation in the sidebar to open a focused window. Click Full workspace in its title bar to show the sidebar and tabs."
+      "text": "Right-click a task conversation in the sidebar and choose Open in new window to view two chats side by side. Click Full workspace in the new window’s title bar to show the sidebar and tabs."
     },
     {
       "id": "appConnectionCredentials",
@@ -1315,7 +1315,32 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview beside the sidebar toggle to open the conversation or issue."
+      "text": "Select Pending in the main window’s sidebar to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
+    },
+    {
+      "id": "openCustomWorkbench",
+      "module": "workbench",
+      "text": "Select Workbenches next to WeWork at the upper left of the main window. Choose a local workbench or select Manage workbenches at the bottom to open the marketplace."
+    },
+    {
+      "id": "expandSmartAppSidebar",
+      "module": "workbench",
+      "text": "New Smart app tabs open with the sidebar collapsed. Select Expand sidebar in the upper left to see your tasks on the left and the app on the right."
+    },
+    {
+      "id": "messageGroupAssistant",
+      "module": "assistants",
+      "text": "If you own a group, ask your assistant in private to say hello to a member’s default assistant. You can read the reply and follow up in the same chat."
+    },
+    {
+      "id": "manageBrowserPasswords",
+      "module": "browser",
+      "text": "In the built-in browser, open More → Password manager to search, edit or delete logins saved on this device."
+    },
+    {
+      "id": "chooseStartupPage",
+      "module": "settings",
+      "text": "In Settings → General, use Open on startup to choose the first page you see. Reordering fixed tabs keeps that choice."
     }
   ]
 }

@@ -40,6 +40,7 @@ import { pickComposerWorkspacePaths } from './desktopComposerServices'
 export interface ComposerMessageSequenceTarget {
   scope: string
   draftOwner: ScopedDraftStore
+  pendingHandoff?: boolean
   normalOnly?: boolean
   queue?: ComposerMessageSequenceQueueState
   prepare?: (
@@ -261,8 +262,12 @@ export function useComposerMessageSequence({
     })
   }
 
-  const hasUnsupportedMode = (steps: ComposerMessageStep[]) =>
-    target.normalOnly === true && steps.some(step => step.mode !== 'normal')
+  // A sequence appends to the bound session. Only an ordinary send can commit a handoff.
+  const submitDisabledReason = target.pendingHandoff
+    ? 'pendingHandoff'
+    : visible?.open && target.normalOnly && visible.steps.some(step => step.mode !== 'normal')
+      ? 'normalOnly'
+      : undefined
 
   const resolveDraftSteps = (steps: ComposerMessageStep[]) =>
     Promise.all(steps.map(resolveSequenceStepTransfers)).catch(() => {
@@ -270,12 +275,7 @@ export function useComposerMessageSequence({
     })
 
   function submit(next: SequenceDraft) {
-    if (
-      !target ||
-      !next.steps.length ||
-      !next.steps.every(hasMessage) ||
-      hasUnsupportedMode(next.steps)
-    )
+    if (!target || submitDisabledReason || !next.steps.length || !next.steps.every(hasMessage))
       return
     const batch = {
       id: next.id,
@@ -348,7 +348,14 @@ export function useComposerMessageSequence({
         createdAt: '',
         status: 'sending',
       })),
-      bind => target.submit(batch, prepare, bind, modelSnapshot),
+      (bind, retryTarget: ComposerMessageSequenceTarget = target) =>
+        // Submitting replaces the blank pane. A retry from there must use the pane that is shown now.
+        (retryTarget.scope === target.scope ? retryTarget : target).submit(
+          batch,
+          prepare,
+          bind,
+          modelSnapshot
+        ),
       t('workbench.message_sequence_submit_failed')
     )
     if (!start) return
@@ -376,7 +383,7 @@ export function useComposerMessageSequence({
         getStepEditors={getStepEditors}
         allowFiles={Boolean(target.prepare)}
         normalOnly={target.normalOnly}
-        hasUnsupportedMode={hasUnsupportedMode(visible.steps)}
+        submitDisabledReason={submitDisabledReason}
         disabled={disabled}
         busy={busy}
         valid={Boolean(valid)}
@@ -444,7 +451,7 @@ export function useComposerMessageSequence({
         queuedMessages: readSequenceAdmissionMessages(draftOwner, scope),
         guidanceMessages: [],
         queuePaused: Boolean(admission.error),
-        onResumeQueue: admission.retry,
+        onResumeQueue: target.pendingHandoff ? undefined : () => admission.retry(target),
         resumeQueueLabel: t('workbench.message_sequence_retry'),
         onCancelQueuedMessage: id => cancelSequenceAdmissionMessage(draftOwner, scope, id),
         canCancelQueuedMessage: id => admission.followers.has(id),

@@ -1,8 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { dequal } from 'dequal'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
-import type { StandInExecutorApi } from '@/api/standIn'
-import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
+import type { RuntimeTaskReminderItem } from '../workbench/runtimeTaskLifecycle/types'
 import { reportSource } from './standInReportModel'
 
 type Target = { key: string; taskId: string; previous: number }
@@ -10,7 +9,15 @@ type Scope = {
   items: RuntimeTaskReminderItem[]
   userId: number
   roleId: string
-  standInApi?: StandInExecutorApi
+  standInApi?: {
+    reportRuns(
+      userId: number,
+      deviceId: string,
+      roleId: string,
+      reportTaskIds: string[],
+      signal?: AbortSignal
+    ): Promise<{ report: Record<string, unknown> }>
+  }
   offline: boolean
 }
 
@@ -60,7 +67,8 @@ function createHistoryLoader(standInApi: Scope['standInApi'], userId: number, ro
           userId,
           device,
           roleId,
-          batch.map(t => t.taskId)
+          batch.map(t => t.taskId),
+          signal
         )
         for (const { key, taskId, previous } of batch) {
           const runs = report?.[taskId]
@@ -102,8 +110,12 @@ export function useStandInRunHistory(
   )
   return {
     data: query.data,
-    loading: enabled && targets.size > 0 && !query.settled,
+    loading: enabled && targets.size > 0 && (!query.settled || query.status === 'loading'),
     failed: enabled && query.status === 'error',
-    retry: resource.reload,
+    error: query.error,
+    retry: () => {
+      if (resource.hasSubscribers() && resource.getSnapshot().status !== 'loading')
+        return resource.reload()
+    },
   }
 }

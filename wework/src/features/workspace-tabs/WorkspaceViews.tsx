@@ -1,39 +1,78 @@
-import { createElement, useSyncExternalStore, type ComponentType } from 'react'
-import type { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { Button } from '@wegent/collaboration/markdown/Button'
-import { DshSurfaceLoading } from '@/features/dsh-runtime/DshSurfaceLoading'
-import { useTranslation } from '@/hooks/useTranslation'
+import type { ReactElement } from 'react'
+import { reportRendererReady } from '@/desktop/rendererStartup'
+import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
+import { WorkspaceViewStatus } from './WorkspaceViewStatus'
+import { WorkspaceStatusDialog } from './WorkspaceStatusDialog'
+import { lazyWorkspaceView, workspaceView } from './lazyWorkspaceView'
 import { workspaceViewModules } from './workspaceViewModules'
 
-function workspaceView<P extends object>(
-  resource: ReturnType<typeof createAsyncResource<ComponentType<P>>>
-) {
-  return function WorkspaceView(props: P) {
-    const { t } = useTranslation('common')
-    const { status, data } = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
-    if (data) return createElement(data, props)
-    if (status === 'error') {
-      return (
-        <div
-          role="alert"
-          className="flex flex-1 items-center justify-center gap-2 text-sm text-text-secondary"
-        >
-          {t('workbench.load_failed')}
-          <Button
-            data-testid={`workspace-view-retry-${resource.key}`}
-            variant="ghost"
-            size="sm"
-            onClick={() => void resource.reload()}
-          >
-            {t('workbench.retry')}
-          </Button>
-        </div>
-      )
-    }
-    return <DshSurfaceLoading testId={`workspace-view-loading-${resource.key}`} />
-  }
+// A failed entry module cannot perform its own startup handoff. Reveal its retry UI once mounted.
+function revealRetry(node: HTMLDivElement | null) {
+  if (node && isElectronRuntime() && getDesktopWindowLabel() === 'main') reportRendererReady()
 }
 
-export const PersonalStandInWorkspace = workspaceView(workspaceViewModules.assistant)
-export const WeworkCollaborationPlatform = workspaceView(workspaceViewModules.board)
-export const RuntimeInteractionsPage = workspaceView(workspaceViewModules.pending)
+function startupStatus(
+  props: { startupActive?: boolean } | { active: boolean },
+  feedback: ReactElement,
+  failed: boolean
+) {
+  const active = 'active' in props ? props.active : props.startupActive
+  if (!active || !failed) return feedback
+  return (
+    <div className="contents" ref={revealRetry}>
+      {feedback}
+    </div>
+  )
+}
+
+function boardStatus(
+  props: { startupActive?: boolean; workspaceActive?: boolean },
+  feedback: ReactElement,
+  failed: boolean
+) {
+  return (
+    <WorkspaceViewStatus view="board" active={props.workspaceActive !== false}>
+      {startupStatus(props, feedback, failed)}
+    </WorkspaceViewStatus>
+  )
+}
+
+export const PersonalStandInWorkspace = workspaceView(workspaceViewModules.assistant, startupStatus)
+export const WeworkCollaborationPlatform = workspaceView(workspaceViewModules.board, boardStatus)
+export const RuntimeInteractionsPage = workspaceView(
+  workspaceViewModules.pending,
+  (props, feedback) => (
+    <WorkspaceViewStatus view="pending" active={props.active !== false}>
+      {feedback}
+    </WorkspaceViewStatus>
+  )
+)
+
+export const CloudTodoWorkspace = lazyWorkspaceView(
+  'project-workspace',
+  async () => (await import('@/features/todo/CloudTodoWorkspace')).CloudTodoWorkspace,
+  boardStatus
+)
+export const TaskBoardView = lazyWorkspaceView(
+  'task-board',
+  async () => (await import('@/features/todo/TaskBoardView')).TaskBoardView
+)
+
+export const AITableView = lazyWorkspaceView(
+  'ai-table',
+  async () => (await import('@/features/todo/AITableView')).AITableView
+)
+
+export const WorkspaceAppSidebarContent = workspaceView(workspaceViewModules.appSidebar)
+export const WorkspaceSearchDialog = workspaceView(
+  workspaceViewModules.search,
+  ({ onClose }, feedback) => (
+    <WorkspaceStatusDialog
+      labelKey="workbench.search_conversations"
+      closeTestId="workspace-search-load-close"
+      onClose={onClose}
+    >
+      {feedback}
+    </WorkspaceStatusDialog>
+  )
+)

@@ -270,6 +270,22 @@ pub(in crate::runtime_work::handler) struct Head {
     pub session: Option<String>,
 }
 
+pub(in crate::runtime_work::handler) fn has_pending_steps(
+    path: &Path,
+    task: &str,
+) -> StoreResult<bool> {
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !has_sequences(&db)? {
+        return Ok(false);
+    }
+    let codec = Codec::new(&read_key(path)?);
+    let header = read_header(&db, &codec.id(SEQUENCE_ID, task))?;
+    Ok(header.pending_count != 0 || header.attempt.is_some())
+}
+
 pub(in crate::runtime_work::handler) fn read_head(
     path: &Path,
     task: &str,
@@ -621,25 +637,42 @@ pub(in crate::runtime_work::handler) fn read_followup(
     allow_append: bool,
     check_owner: bool,
 ) -> StoreResult<Option<AppendResult>> {
+    let (receipt, pending) = read_batch_receipt(path, task, batch, FOLLOWUP_ID, check_owner)?;
+    Ok(receipt.or_else(|| (!allow_append || !pending).then_some(AppendResult::NoPending)))
+}
+
+pub(in crate::runtime_work::handler) fn read_group_receipt(
+    path: &Path,
+    task: &str,
+    batch: &Batch,
+) -> StoreResult<Option<AppendResult>> {
+    read_batch_receipt(path, task, batch, BATCH_ID, false).map(|(receipt, _)| receipt)
+}
+
+fn read_batch_receipt(
+    path: &Path,
+    task: &str,
+    batch: &Batch,
+    kind: i64,
+    check_owner: bool,
+) -> StoreResult<(Option<AppendResult>, bool)> {
     if !path.try_exists()? {
-        return Ok(Some(AppendResult::NoPending));
+        return Ok((None, false));
     }
     let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let tx = db.transaction()?;
     if !has_sequences(&tx)? {
-        return Ok(Some(AppendResult::NoPending));
+        return Ok((None, false));
     }
     let codec = Codec::new(&read_key(path)?);
     let owner = codec.id(SEQUENCE_ID, task);
-    let id = codec.id(FOLLOWUP_ID, &json!([task, batch.id]).to_string());
+    let id = codec.id(kind, &json!([task, batch.id]).to_string());
     let header = read_header(&tx, &owner)?;
     if check_owner && header.revision > 0 {
         read_owner(&tx, &codec, &owner)?;
     }
     let receipt = existing_batch(&tx, &owner, &id, batch, header.revision)?;
-    Ok(receipt.or_else(|| {
-        (!allow_append || header.pending_count == 0).then_some(AppendResult::NoPending)
-    }))
+    Ok((receipt, header.pending_count > 0))
 }
 
 fn existing_batch(

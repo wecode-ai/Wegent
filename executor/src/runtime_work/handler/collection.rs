@@ -9,10 +9,18 @@ mod catalog;
 pub(super) type TaskSendGates = Arc<Mutex<std::collections::BTreeMap<String, Weak<TaskSendGate>>>>;
 
 pub(in crate::runtime_work::handler) struct TaskSendGate {
-    id: String,
+    pub(super) id: String,
     registry: TaskSendGates,
     mutex: Arc<AsyncMutex<()>>,
     pub(super) prediction: AsyncMutex<()>,
+    pub(super) supervisor_settings: AsyncMutex<()>,
+    // Preparation can already own the send gate. Never wait for settings from it.
+    pub(super) supervisor_workspace: AsyncMutex<()>,
+    session_transition: AsyncMutex<()>,
+    pub(super) handoff_registration: Mutex<()>,
+    pub(super) codex_delivery: Mutex<()>,
+    #[cfg(test)]
+    pub(super) before_handoff_publish: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub(super) native_settled: tokio::sync::Notify,
 }
 
@@ -25,6 +33,17 @@ impl std::ops::Deref for TaskSendGate {
 }
 
 impl TaskSendGate {
+    pub(super) fn try_session_transition(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, AppIpcError> {
+        self.session_transition.try_lock().map_err(|_| {
+            AppIpcError::new(
+                "task_busy",
+                "Wait for the current compaction or tool switch to finish",
+            )
+        })
+    }
+
     pub(in crate::runtime_work::handler) async fn lock_owned(self: Arc<Self>) -> TaskSendGuard {
         TaskSendGuard {
             _guard: Arc::clone(&self.mutex).lock_owned().await,
@@ -132,15 +151,34 @@ impl RuntimeWorkRpcHandler {
         payload: &Value,
         archived: bool,
     ) -> Result<RuntimeTaskLink, AppIpcError> {
+        self.resolve_task_link(payload, archived, |id| self.local_task_link(id))
+            .await
+    }
+
+    // Restore and delete load the authoritative task under the send gate.
+    // Only its identity and revision are needed before acquiring the gate.
+    pub(super) async fn archived_task_identity(
+        &self,
+        payload: &Value,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        self.resolve_task_link(payload, true, |id| self.store.get_task_summary(id))
+            .await
+    }
+
+    async fn resolve_task_link(
+        &self,
+        payload: &Value,
+        archived: bool,
+        lookup: impl FnOnce(&str) -> Option<RuntimeTaskLink>,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         let local_task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(
             &local_task_id,
             runtime_session_id_from_payload(payload).as_deref(),
         )?;
-        let stored_link = self
-            .local_task_link(&local_task_id)
-            .or_else(|| self.local_task_by_thread_id(&local_task_id));
+        let stored_link =
+            lookup(&local_task_id).or_else(|| self.local_task_by_thread_id(&local_task_id));
         match stored_link {
             Some(link) if (link.status == "archived") == archived => {
                 log_runtime_archive_link(
@@ -267,8 +305,12 @@ impl RuntimeWorkRpcHandler {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
-        if let Some(thread_id) = codex_stream_thread_id(&params) {
-            self.register_thread_event_route_from_store(&thread_id);
+        // Archiving already detached the route. Rebinding it during deletion
+        // can write a native home and invalidate the pending deletion.
+        if method != "thread/delete" {
+            if let Some(thread_id) = codex_stream_thread_id(&params) {
+                self.register_thread_event_route_from_store(&thread_id);
+            }
         }
         self.ensure_notification_router().await;
         match method {
@@ -325,10 +367,13 @@ impl RuntimeWorkRpcHandler {
                 .is_some_and(|thread_id| self.store.is_deleted_archived_task_id(thread_id))
     }
 
-    pub(super) fn mark_archived_link_deleted(&self, link: &RuntimeTaskLink) -> std::io::Result<()> {
-        self.store.mark_deleted_archived_link(link)?;
+    pub(super) fn mark_archived_link_deleted(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> std::io::Result<(Option<String>, Option<i64>)> {
+        let version = self.store.mark_deleted_archived_link(link)?;
         self.discard_provider_sessions(link);
-        Ok(())
+        Ok(version)
     }
 
     pub(super) async fn archived_cleanup_links(
@@ -354,7 +399,7 @@ impl RuntimeWorkRpcHandler {
             let mut link = archived_link_from_payload_item(&item, local_task_id, payload_thread_id);
             let persisted = self
                 .store
-                .read_task(&link.local_task_id, Clone::clone)
+                .get_task_summary(&link.local_task_id)
                 .or_else(|| {
                     runtime_session_id_from_link(&link)
                         .and_then(|thread_id| self.local_task_by_thread_id(&thread_id))
@@ -414,6 +459,13 @@ impl RuntimeWorkRpcHandler {
             registry: Arc::clone(&self.task_send_gates),
             mutex: Arc::new(AsyncMutex::new(())),
             prediction: AsyncMutex::new(()),
+            supervisor_settings: AsyncMutex::new(()),
+            supervisor_workspace: AsyncMutex::new(()),
+            session_transition: AsyncMutex::new(()),
+            handoff_registration: Mutex::new(()),
+            codex_delivery: Mutex::new(()),
+            #[cfg(test)]
+            before_handoff_publish: Mutex::new(None),
             native_settled: tokio::sync::Notify::new(),
         });
         registry.insert(id.to_owned(), Arc::downgrade(&gate));
@@ -554,13 +606,7 @@ impl RuntimeWorkRpcHandler {
         self.with_goal_status_change(local_task_id, |mutating| {
             // A notification cannot settle the route being activated by an
             // in-flight mutation. Its response or a later read is authoritative.
-            self.update_runtime_task_goal_status(
-                local_task_id,
-                goal_status,
-                true,
-                !mutating,
-                false,
-            );
+            self.update_runtime_task_goal_status(local_task_id, goal_status, !mutating, false);
         });
         self.schedule_connection_goal_reconciliation(local_task_id);
     }
@@ -573,7 +619,7 @@ impl RuntimeWorkRpcHandler {
     ) {
         self.cancel_connection_goal_waits(local_task_id, goal_status.as_deref(), goal);
         self.with_goal_status_change(local_task_id, |_| {
-            self.update_runtime_task_goal_status(local_task_id, goal_status, true, true, false);
+            self.update_runtime_task_goal_status(local_task_id, goal_status, true, false);
         });
     }
 
@@ -586,7 +632,6 @@ impl RuntimeWorkRpcHandler {
                 local_task_id,
                 Some("active".into()),
                 true,
-                true,
                 registered,
             );
         });
@@ -594,17 +639,42 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn hydrate_runtime_task_goal_status(
         &self,
-        local_task_id: &str,
+        source: &RuntimeTaskLink,
         goal_status: Option<String>,
-    ) {
-        self.update_runtime_task_goal_status(local_task_id, goal_status, false, true, false);
+    ) -> Result<(), AppIpcError> {
+        let task = &source.local_task_id;
+        let inactive = goal_status.as_deref() != Some("active");
+        let mut completed = false;
+        // A peer can change the session even while local delivery is fenced.
+        // Settle both fields in the same guarded write, including on a retry.
+        self.store
+            .update_task_metadata_when(
+                task,
+                |live| source.same_goal_session(live),
+                |live| {
+                    completed = live.goal_status != goal_status
+                        && goal_status.as_deref() == Some("complete");
+                    live.goal_status.clone_from(&goal_status);
+                    if inactive && live.goal_execution_status.take().is_some() {
+                        live.updated_at = now_ms().max(live.updated_at);
+                    }
+                },
+            )
+            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+            .ok_or_else(super::tasks::stale_handoff_session)?;
+        if inactive {
+            self.retire_active_goal_turn(task, false);
+        }
+        if completed {
+            self.wake_message_sequence(task);
+        }
+        Ok(())
     }
 
     fn update_runtime_task_goal_status(
         &self,
         local_task_id: &str,
         goal_status: Option<String>,
-        update_activity_time: bool,
         settle_inactive: bool,
         mark_running: bool,
     ) {
@@ -620,7 +690,7 @@ impl RuntimeWorkRpcHandler {
                 if mark_running && link.goal_execution_status.as_deref() != Some("running") {
                     link.goal_execution_status = Some("running".into());
                     link.updated_at = now_ms().max(link.updated_at);
-                } else if changed && update_activity_time {
+                } else if changed {
                     link.updated_at = now_ms();
                 }
             });

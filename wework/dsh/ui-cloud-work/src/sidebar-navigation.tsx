@@ -6,8 +6,9 @@ import { SidebarDevicePopover } from './SidebarDevicePopover'
 export default function CloudWorkSidebarNavigation(props: WeworkDshSidebarNavigationModuleProps) {
   if (!isCloudConnectionUiAvailable()) return null
   const { devices, deviceSummary, cloudWorkStatus, item, presentation, selected } = props
-  const entry = (close?: () => void) => (
+  const entry = (close?: () => void, rowClassName?: string) => (
     <CloudConnectionSidebarButton
+      rowClassName={rowClassName}
       deviceSummary={deviceSummary}
       cloudWorkStatus={cloudWorkStatus}
       selected={selected}

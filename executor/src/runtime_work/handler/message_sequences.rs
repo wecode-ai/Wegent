@@ -4,7 +4,7 @@
 
 use super::command_journal::CommandState;
 use super::providers::{
-    message_sequence_policy, message_sequence_session, uses_executor_session, MessageSequencePolicy,
+    message_sequence_policy, personal_session_id, uses_executor_session, MessageSequencePolicy,
 };
 use super::turn_queue_store::message_sequences as storage;
 use super::*;
@@ -27,9 +27,24 @@ pub(super) struct SequenceWake {
 
 struct SequenceContext {
     provider_policy: MessageSequencePolicy,
+    receipt_policy: Option<MessageSequencePolicy>,
     session: Option<String>,
+    session_check: Result<(), AppIpcError>,
     goal_status: Option<String>,
     waiting_for_user: bool,
+}
+
+fn followup_mode(payload: &Value, policy: MessageSequencePolicy) -> storage::Mode {
+    if initial_thread_goal_from_payload(payload).is_some() {
+        storage::Mode::Goal
+    } else if payload["collaborationMode"] == "plan"
+        || payload["modelOptions"]["collaborationMode"] == "plan"
+        || policy.requests_plan(payload)
+    {
+        storage::Mode::Plan
+    } else {
+        storage::Mode::Normal
+    }
 }
 
 fn validate_sequence_modes(
@@ -95,7 +110,11 @@ fn queued_model_selection(
 }
 
 impl RuntimeWorkRpcHandler {
-    fn sequence_context(&self, task: &str) -> Result<SequenceContext, AppIpcError> {
+    fn sequence_context(
+        &self,
+        task: &str,
+        request: Option<&Value>,
+    ) -> Result<SequenceContext, AppIpcError> {
         let context = self.store.read_task(task, |link| {
             let provider_policy = message_sequence_policy(&link.runtime);
             let supported = link.status != "archived"
@@ -105,7 +124,24 @@ impl RuntimeWorkRpcHandler {
                 && super::turns::personal_runtime_handle_scope(&link.runtime_handle);
             supported.then(|| SequenceContext {
                 provider_policy,
-                session: message_sequence_session(link),
+                // The sending address identifies the tool used to encode the receipt.
+                // It cannot select the policy for a new queue entry.
+                receipt_policy: request
+                    .filter(|_| link.handoff_count > 0)
+                    .and_then(|payload| {
+                        let address = &payload["address"];
+                        address["runtime"]
+                            .as_str()
+                            .or_else(|| address["runtimeHandle"]["runtime"].as_str())
+                            .or_else(|| payload["runtime"].as_str())
+                            .filter(|runtime| *runtime != link.runtime)
+                            .map(message_sequence_policy)
+                    }),
+                session: personal_session_id(link),
+                // A committed receipt is valid even if the requesting window is stale.
+                session_check: request.map_or(Ok(()), |payload| {
+                    super::tasks::require_current_handoff_session(link, payload)
+                }),
                 goal_status: link.goal_status.clone(),
                 waiting_for_user: link.interaction_status.is_some(),
             })
@@ -122,11 +158,28 @@ impl RuntimeWorkRpcHandler {
                 "Sequential sending is available in personal persistent conversations",
             )
         })?;
+        self.check_sequence_queue(task)?;
+        Ok(context)
+    }
+
+    fn check_sequence_queue(&self, task: &str) -> Result<(), AppIpcError> {
         self.queue_isolation.check(task).map_err(queue_error)?;
         if self.queue_restore_failed {
             return Err(queue_error(super::turn_queue_store::REPAIR));
         }
-        Ok(context)
+        Ok(())
+    }
+
+    // The caller holds the task send gate. The wake index may still be restoring
+    // or retain an empty queue for follow-up deduplication.
+    pub(super) async fn has_stored_sequence_steps(&self, task: &str) -> Result<bool, AppIpcError> {
+        self.check_sequence_queue(task)?;
+        let path = self.turn_queue_path.clone();
+        let task = task.to_owned();
+        tokio::task::spawn_blocking(move || storage::has_pending_steps(&path, &task))
+            .await
+            .map_err(queue_error)?
+            .map_err(queue_error)
     }
 
     pub(super) fn prepare_initial_message_sequence(
@@ -152,10 +205,7 @@ impl RuntimeWorkRpcHandler {
                 "A message group requires a personal persistent conversation",
             ));
         }
-        if self.queue_restore_failed {
-            return Err(queue_error(super::turn_queue_store::REPAIR));
-        }
-        self.queue_isolation.check(&task).map_err(queue_error)?;
+        self.check_sequence_queue(&task)?;
         let batch: storage::Batch = serde_json::from_value(raw).map_err(invalid_sequence)?;
         batch.validate()?;
         validate_sequence_modes(
@@ -227,12 +277,13 @@ impl RuntimeWorkRpcHandler {
         let id = runtime_task_id(&payload).ok_or_else(|| invalid_sequence("taskId is required"))?;
         let task = self.canonical_local_task_id(&id);
         if method == "runtime.tasks.sequence.get" {
-            self.sequence_context(&task)?;
+            self.sequence_context(&task, None)?;
             return self.sequence_snapshot(&task).await;
         }
         let gate = self.task_send_gate(&task);
         let _guard = gate.lock().await;
-        let context = self.sequence_context(&task)?;
+        let context = self.sequence_context(&task, Some(&payload))?;
+        let mut replay_only = false;
         let path = self.turn_queue_path.clone();
         let task_for_storage = task.clone();
         let snapshot = match method {
@@ -240,9 +291,17 @@ impl RuntimeWorkRpcHandler {
                 let batch: storage::Batch =
                     serde_json::from_value(payload["batch"].clone()).map_err(invalid_sequence)?;
                 batch.validate()?;
-                validate_sequence_modes(context.provider_policy, &batch.steps)?;
+                let admission = context
+                    .session_check
+                    .and_then(|()| validate_sequence_modes(context.provider_policy, &batch.steps));
+                replay_only = admission.is_err();
                 let session = context.session;
                 let result = tokio::task::spawn_blocking(move || {
+                    if let Err(error) = admission {
+                        return storage::read_group_receipt(&path, &task_for_storage, &batch)
+                            .map_err(queue_error)?
+                            .ok_or(error);
+                    }
                     storage::append_sequence(
                         &path,
                         &task_for_storage,
@@ -250,10 +309,10 @@ impl RuntimeWorkRpcHandler {
                         session.as_deref(),
                         storage::Admission::Group,
                     )
+                    .map_err(queue_error)
                 })
                 .await
-                .map_err(queue_error)?
-                .map_err(queue_error)?;
+                .map_err(queue_error)??;
                 match result {
                     storage::AppendResult::Stored { revision }
                     | storage::AppendResult::Duplicate { revision } => {
@@ -276,6 +335,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             "runtime.tasks.sequence.change" => {
+                context.session_check?;
                 let expected = payload["revision"]
                     .as_i64()
                     .ok_or_else(|| invalid_sequence("revision is required"))?;
@@ -312,9 +372,11 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return Err(invalid_sequence("Unknown message sequence operation")),
         };
-        self.publish_message_sequence_change(&task);
-        self.register_message_sequence(&task, true, false);
-        self.wake_message_sequence(&task);
+        if !replay_only {
+            self.publish_message_sequence_change(&task);
+            self.register_message_sequence(&task, true, false);
+            self.wake_message_sequence(&task);
+        }
         Ok(snapshot)
     }
 
@@ -400,7 +462,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(receipt) = self.consume_cancelled_pending_send(&task, payload) {
             return Ok(Some(receipt));
         }
-        let Ok(context) = self.sequence_context(&task) else {
+        let Ok(context) = self.sequence_context(&task, Some(payload)) else {
             return Ok(None);
         };
         let Some(id) = string_field(payload, "clientUserMessageId") else {
@@ -426,43 +488,58 @@ impl RuntimeWorkRpcHandler {
             .flatten()
             .filter_map(Value::as_i64)
             .collect();
-        let mode = if initial_thread_goal_from_payload(payload).is_some() {
-            storage::Mode::Goal
-        } else if payload["collaborationMode"] == "plan"
-            || payload["modelOptions"]["collaborationMode"] == "plan"
-            || context.provider_policy.requests_plan(payload)
-        {
-            storage::Mode::Plan
-        } else {
-            storage::Mode::Normal
-        };
-        let batch = storage::Batch {
+        let policy = context.receipt_policy.unwrap_or(context.provider_policy);
+        let mut batch = storage::Batch {
             id: command.unwrap_or_else(|| id.clone()),
             steps: vec![storage::Step {
                 id,
                 content,
-                mode,
+                mode: followup_mode(payload, policy),
                 attachments,
                 attachment_ids,
                 additional_context: payload
                     .get("additionalContext")
                     .or_else(|| payload.get("additional_context"))
                     .cloned(),
-                model_selection: queued_model_selection(payload, context.provider_policy)?,
+                model_selection: queued_model_selection(payload, policy)?,
             }],
         };
         batch.validate()?;
-        validate_sequence_modes(context.provider_policy, &batch.steps)?;
+        // ACP addresses need not include a thread ID. A different source tool
+        // alone does not decide whether this is an eligible new submission.
+        let admission_options = if context.receipt_policy.is_some() && context.session_check.is_ok()
+        {
+            Some((
+                followup_mode(payload, context.provider_policy),
+                queued_model_selection(payload, context.provider_policy)?,
+            ))
+        } else {
+            None
+        };
         let path = self.turn_queue_path.clone();
         let id = task.clone();
         let check_owner = !self
             .message_sequence_restored
             .load(std::sync::atomic::Ordering::Acquire);
         let result = tokio::task::spawn_blocking(move || {
-            if let Some(receipt) =
-                storage::read_followup(&path, &id, &batch, !context.waiting_for_user, check_owner)?
+            let receipt =
+                storage::read_followup(&path, &id, &batch, !context.waiting_for_user, check_owner)
+                    .map_err(queue_error)?;
+            if let Some(
+                result @ (storage::AppendResult::Duplicate { .. }
+                | storage::AppendResult::ConflictingBatch),
+            ) = receipt
             {
-                return Ok(receipt);
+                return Ok(result);
+            }
+            context.session_check?;
+            if let Some((mode, selection)) = admission_options {
+                batch.steps[0].mode = mode;
+                batch.steps[0].model_selection = selection;
+            }
+            validate_sequence_modes(context.provider_policy, &batch.steps)?;
+            if let Some(result) = receipt {
+                return Ok(result);
             }
             storage::append_sequence(
                 &path,
@@ -471,10 +548,10 @@ impl RuntimeWorkRpcHandler {
                 context.session.as_deref(),
                 storage::Admission::FollowUp,
             )
+            .map_err(queue_error)
         })
         .await
-        .map_err(queue_error)?
-        .map_err(queue_error)?;
+        .map_err(queue_error)??;
         let revision = match result {
             storage::AppendResult::NoPending => return Ok(None),
             storage::AppendResult::Stored { revision } => {
@@ -641,7 +718,7 @@ impl RuntimeWorkRpcHandler {
 
     async fn advance_message_sequence(&self, task: &str) -> Result<(), AppIpcError> {
         loop {
-            let context = self.sequence_context(task)?;
+            let context = self.sequence_context(task, None)?;
             if self.is_busy_for_message_sequence(task) || context.waiting_for_user {
                 return Ok(());
             }
@@ -796,7 +873,7 @@ impl RuntimeWorkRpcHandler {
         let path = self.turn_queue_path.clone();
         let task = link.local_task_id.clone();
         let storage_task = task.clone();
-        let Some(session) = message_sequence_session(link) else {
+        let Some(session) = personal_session_id(link) else {
             return Ok(());
         };
         let head = tokio::task::spawn_blocking(move || {
@@ -904,7 +981,7 @@ impl RuntimeWorkRpcHandler {
         let mut payload = json!({
             "taskId":task,
             "runtime":link.runtime,
-            "threadId":message_sequence_session(link),
+            "threadId":personal_session_id(link),
             "workspacePath":link.workspace_path,
             "commandId":attempt,
             "clientUserMessageId":step.id,
@@ -966,6 +1043,237 @@ fn log_sequence_failure(task: &str, error: &AppIpcError) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn stale_handoff_window_can_replay_but_not_change_the_current_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let handler =
+            super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
+        handler.store.upsert_task(RuntimeTaskLink {
+            local_task_id: "task".into(),
+            runtime: "codex".into(),
+            thread_id: Some("current".into()),
+            handoff_count: 2,
+            status: "done".into(),
+            goal_status: Some("paused".into()),
+            ..Default::default()
+        });
+        let rpc = |method: &str, payload: Value| {
+            handler.handle_app_runtime_rpc(
+                json!({"method":method,"payload":payload}),
+                LocalEndpointRole::Owner,
+            )
+        };
+        let snapshot = || rpc("runtime.tasks.sequence.get", json!({"taskId":"task"}));
+        let append = |thread: &str, id: &str| {
+            rpc(
+                "runtime.tasks.sequence.append",
+                json!({
+                    "address":{"taskId":"task","threadId":thread},
+                    "batch":{"id":id,"steps":[{"id":id,"mode":"normal","content":"First"}]}
+                }),
+            )
+        };
+        let send = |thread: &str, id: &str| {
+            rpc(
+                "runtime.tasks.send",
+                json!({
+                    "address":{"taskId":"task","threadId":thread},
+                    "commandId":id,"clientUserMessageId":id,"message":"Next",
+                    "executionRequest":{"task_id":"task","subtask_id":id,"prompt":"Next"}
+                }),
+            )
+        };
+        let group = append("current", "group").await.unwrap();
+        assert_eq!(group["accepted"], true);
+        assert_eq!(append("original", "group").await.unwrap(), group);
+        let receipt = send("current", "queued").await.unwrap();
+        assert_eq!(receipt["sequenceQueued"], true);
+        let before = snapshot().await.unwrap();
+        assert_eq!(before["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(send("original", "queued").await.unwrap(), receipt);
+        assert_eq!(
+            send("original", "new").await.unwrap_err().code,
+            "stale_handoff_session"
+        );
+        assert_eq!(
+            append("original", "new").await.unwrap_err().code,
+            "stale_handoff_session"
+        );
+        let remove = json!({
+            "address":{"taskId":"task","threadId":"original"},"revision":before["revision"],
+            "change":{"action":"remove","id":"queued"}
+        });
+        assert_eq!(
+            rpc("runtime.tasks.sequence.change", remove)
+                .await
+                .unwrap_err()
+                .code,
+            "stale_handoff_session"
+        );
+        assert_eq!(snapshot().await.unwrap(), before);
+        assert_eq!(
+            send("current", "new").await.unwrap()["sequenceQueued"],
+            true
+        );
+        assert_eq!(snapshot().await.unwrap()["steps"][2]["id"], "new");
+    }
+
+    #[test]
+    fn stale_handoff_window_replays_codex_queue_on_acp() {
+        crate::test_env::run_with_executor_home(replay_after_tool_change("codex", "acp"));
+    }
+
+    #[test]
+    fn stale_handoff_window_replays_acp_queue_on_codex() {
+        crate::test_env::run_with_executor_home(replay_after_tool_change("acp", "codex"));
+    }
+
+    async fn replay_after_tool_change(source: &str, target: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler =
+            super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
+        handler.store = RuntimeWorkStore::open_device(
+            root.path().join("index.json"),
+            &root.path().join("tasks.sqlite"),
+            true,
+        );
+        handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(0);
+        let provider = serde_json::from_value(json!({
+            "id":"acp-local","kind":"acp","label":"Local","executable":"/bin/false","args":[]
+        }))
+        .unwrap();
+        handler
+            .persist_acp_provider(
+                &provider,
+                &acp_providers::Discovery::available_for_test(),
+                None,
+            )
+            .unwrap();
+        let mut link = RuntimeTaskLink {
+            local_task_id: "task".into(),
+            runtime: source.into(),
+            workspace_path: root.path().display().to_string(),
+            status: "done".into(),
+            goal_status: Some("paused".into()),
+            ..Default::default()
+        };
+        let mut switch_target = json!({"runtime":target});
+        if source == "codex" {
+            link.thread_id = Some("thread-1".into());
+            switch_target["providerInstanceId"] = json!("acp-local");
+            super::super::tests::install_native_history(
+                &mut handler,
+                root.path(),
+                vec![json!({"id":"first","status":"completed","items":[
+                    {"id":"input","type":"userMessage","content":[{"type":"text","text":"Start"}]}
+                ]})],
+                None,
+            );
+        } else {
+            link.runtime_handle = json!({
+                "executorSession":{"sessionId":"thread-1"},"providerInstanceId":"acp-local",
+                "providerRevision":provider.revision(),
+                "messages":[{"id":"first","role":"user","turnId":"first","content":"Start"}]
+            });
+        }
+        handler.store.try_upsert_task(link).unwrap();
+        let rpc = |method: &str, payload: Value| {
+            handler.handle_app_runtime_rpc(
+                json!({"method":method,"payload":payload}),
+                LocalEndpointRole::Owner,
+            )
+        };
+        let append = "runtime.tasks.sequence.append";
+        let send = "runtime.tasks.send";
+        let address = json!({"taskId":"task","runtime":source,"threadId":"thread-1"});
+        let mode = if source == "codex" { "plan" } else { "normal" };
+        let mut group = json!({
+            "address":address,
+            "batch":{"id":"group","steps":[{"id":"step","mode":mode,"content":"First"}]}
+        });
+        let mut followup = json!({
+            "address":address,"commandId":"queued","clientUserMessageId":"queued","message":"Next",
+            "executionRequest":{"task_id":"task","subtask_id":"queued","prompt":"Next"}
+        });
+        if source == "codex" {
+            followup["initialGoal"] = json!({"objective":"Next","status":"active"});
+        } else {
+            followup["modelSelection"] = json!({
+                "modelName":"local","modelType":"runtime",
+                "options":{"providerInstanceId":"acp-local","nativeModelId":"test-model"}
+            });
+        }
+        assert_eq!(rpc(append, group.clone()).await.unwrap()["accepted"], true);
+        let queued = rpc(send, followup.clone()).await.unwrap();
+        assert_eq!(queued["sequenceQueued"], true);
+        let mut revision = queued["sequenceRevision"].clone();
+        for id in ["step", "queued"] {
+            let removed = rpc(
+                "runtime.tasks.sequence.change",
+                json!({
+                    "address":address,"revision":revision,"change":{"action":"remove","id":id}
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(removed["accepted"], true);
+            revision = removed["revision"].clone();
+        }
+        let switched = rpc(send, json!({
+            "address":{"deviceId":"device","runtime":source,"threadId":"thread-1"},
+            "handoffTaskId":"task","handoffTarget":switch_target,
+            "clientUserMessageId":"switch","message":"Continue",
+            "executionRequest":{"task_id":"task","subtask_id":"switch","prompt":"Continue","new_session":true}
+        })).await.unwrap();
+        assert_eq!(switched["runtime"], target, "{switched}");
+        assert_eq!(switched["status"], "queued");
+        if source == "codex" {
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+        }
+        let snapshot = || rpc("runtime.tasks.sequence.get", json!({"taskId":"task"}));
+        let before = snapshot().await.unwrap();
+        assert_eq!(before["steps"], json!([]));
+        let replay = rpc(append, group.clone()).await.unwrap();
+        assert_eq!(replay["accepted"], true);
+        assert_eq!(replay["revision"], revision);
+        let receipt = rpc(send, followup.clone()).await.unwrap();
+        assert_eq!(receipt["sequenceQueued"], true);
+        assert_eq!(receipt["sequenceRevision"], revision);
+        followup["address"] = json!({"taskId":"task","runtime":source});
+        assert_eq!(rpc(send, followup.clone()).await.unwrap(), receipt);
+        group["batch"]["steps"][0]["content"] = json!("Changed");
+        assert_eq!(
+            rpc(append, group).await.unwrap_err().code,
+            "message_sequence_conflict"
+        );
+        if source == "acp" {
+            followup["modelSelection"]["options"]["nativeModelId"] = json!("different");
+            assert_eq!(
+                rpc(send, followup.clone()).await.unwrap_err().code,
+                "message_sequence_conflict"
+            );
+            followup["address"]["runtime"] = json!(target);
+        } else {
+            let mut fresh = followup.clone();
+            fresh["commandId"] = json!("fresh");
+            fresh["clientUserMessageId"] = json!("fresh");
+            assert_eq!(
+                rpc(send, fresh).await.unwrap_err().code,
+                "message_sequence_mode_unsupported"
+            );
+            followup["message"] = json!("Changed");
+        }
+        assert_eq!(
+            rpc(send, followup).await.unwrap_err().code,
+            "message_sequence_conflict"
+        );
+        assert_eq!(snapshot().await.unwrap(), before);
+    }
+
     #[test]
     fn acp_sequence_validates_modes_and_keeps_the_original_native_session() {
         let _lock = crate::test_env::lock();
@@ -1012,12 +1320,17 @@ mod tests {
                 "ACP".into(),
             );
             link.runtime = "acp".into();
+            link.handoff_count = 1;
             link.thread_id = Some("unrelated-thread".into());
             link.runtime_handle["executorSession"] = json!({"sessionId":"provider-session"});
             link.interaction_status = Some("awaiting_user_reply".into());
             handler.store.upsert_task(link);
             assert_eq!(
-                handler.sequence_context(task).unwrap().session.as_deref(),
+                handler
+                    .sequence_context(task, None)
+                    .unwrap()
+                    .session
+                    .as_deref(),
                 Some("provider-session"),
             );
             let append = "runtime.tasks.sequence.append";
@@ -1042,6 +1355,20 @@ mod tests {
             );
             let mut payload = payload;
             payload["batch"]["steps"][0]["mode"] = json!("normal");
+            payload["threadId"] = json!("unrelated-thread");
+            assert_eq!(
+                handler
+                    .control_message_sequence(append, payload.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                "stale_handoff_session",
+            );
+            assert_eq!(
+                handler.sequence_snapshot(task).await.unwrap()["steps"],
+                json!([])
+            );
+            payload["threadId"] = json!("provider-session");
             assert_eq!(
                 handler
                     .control_message_sequence(append, payload)

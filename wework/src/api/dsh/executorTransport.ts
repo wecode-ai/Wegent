@@ -1,4 +1,5 @@
 import {
+  BackgroundQueueTimeoutError,
   scheduleDshRequest,
   executorRequestPriority,
   dshRpcTimeoutMs,
@@ -81,6 +82,14 @@ interface DshExecutorErrorBody {
 export interface DshExecutorRequestOptions {
   signal?: AbortSignal
   priority?: DshRequestPriority
+}
+
+export function isExecutorTransportFailure(cause: unknown): boolean {
+  if (cause instanceof BackgroundQueueTimeoutError) return false
+  if (!(cause instanceof DshExecutorTransportError)) return true
+  if (['request_timeout', 'request_cancelled', 'runtime_read_busy'].includes(cause.code))
+    return false
+  return cause.retryable || cause.code === 'protocol_mismatch' || /^http_\d+$/.test(cause.code)
 }
 
 export class DshExecutorTransportError extends Error {

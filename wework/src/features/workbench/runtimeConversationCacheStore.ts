@@ -1,3 +1,4 @@
+import type { RuntimeHandoffIndex } from './runtimeHandoffIndex'
 import {
   mergeTranscriptRanges,
   type LoadedTranscriptRange,
@@ -20,6 +21,7 @@ import type {
 import type {
   RuntimeConversationTurn,
   RuntimePaneQueuedMessage,
+  RuntimePaneTranscript,
   RuntimeSubagentStatus,
   WorkbenchMessage,
 } from '@/types/workbench'
@@ -47,11 +49,13 @@ export interface RuntimeConversationMetadata {
   goal: RuntimeGoal | null
   taskPlan: RuntimePlanEventPayload | null
   subagentStatuses: RuntimeSubagentStatus[]
+  handoffSegments: RuntimeHandoffIndex
 }
 
 export const turnsByConversation = new Map<string, RuntimeConversationTurn[]>()
 export const loadedTranscriptRangesByConversation = new Map<string, LoadedTranscriptRange[]>()
 interface TranscriptAuthority {
+  source: WeakRef<RuntimePaneTranscript>
   scope: string | undefined
   threadId: string | null
   turns: Map<string, string>
@@ -88,7 +92,7 @@ export function beginTerminalTranscriptRead(
 /** Record only an accepted native hydration, never a live stream projection. */
 export function recordRuntimeTranscriptAuthority(
   address: RuntimeTaskAddress,
-  turns: RuntimeConversationTurn[],
+  transcript: RuntimePaneTranscript,
   scope: string | undefined,
   threadId: string | null
 ): void {
@@ -97,10 +101,11 @@ export function recordRuntimeTranscriptAuthority(
     return
   const currentTurns = turnsByConversation.get(key) ?? []
   transcriptAuthorityByConversation.set(key, {
+    source: new WeakRef(transcript),
     scope,
     threadId,
     turns: new Map(
-      turns.flatMap(turn => {
+      transcript.turns.flatMap(turn => {
         const current = turn.id ? currentTurns[findHistoryTurn(currentTurns, turn.id)] : undefined
         return turn.id && !turn.contentTruncated && current?.status === turn.status
           ? [[turn.id, turn.status]]
@@ -108,6 +113,15 @@ export function recordRuntimeTranscriptAuthority(
       })
     ),
   })
+}
+
+// The weak reference doubles as a receipt that expires on replacement or eviction.
+export function committedRuntimeTranscriptSource(address: RuntimeTaskAddress) {
+  const key = runtimeConversationKey(address)
+  const receipt = transcriptAuthorityByConversation.get(key)
+  return receipt && receipt.threadId === threadIdsByConversation.get(key)
+    ? receipt.source
+    : undefined
 }
 
 export function hasRuntimeTranscriptAuthority(
@@ -138,7 +152,12 @@ export const projectedMessagesByConversation = new Map<
   { turns: RuntimeConversationTurn[]; messages: WorkbenchMessage[] }
 >()
 export const metadataByConversation = new Map<string, RuntimeConversationMetadata>()
+export const messageStructureRevisionByConversation = new Map<string, number>()
 const listenersByConversation = new Map<string, Set<Subscription>>()
+const metadataListenersByConversation = new Map<
+  string,
+  Set<{ key: string; listener: () => void }>
+>()
 const retainingListenersByConversation = new Map<string, Set<Subscription>>()
 const archivedConversationKeys = new Set<string>()
 export const hydrationByConversation = new Map<
@@ -200,6 +219,7 @@ export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): voi
   for (const key of migratedKeys) {
     scheduleTerminalConversationEviction(key)
     notifyRuntimeConversation(key)
+    notifyRuntimeConversationMetadata(key)
   }
 }
 
@@ -225,7 +245,9 @@ function conversationMaps(): Map<string, unknown>[] {
     supersededTurnIdsByConversation,
     projectedMessagesByConversation,
     metadataByConversation,
+    messageStructureRevisionByConversation,
     listenersByConversation,
+    metadataListenersByConversation,
     retainingListenersByConversation,
     hydrationByConversation,
     queuedMessagesByConversation,
@@ -265,16 +287,28 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
         ? new Map([...previous.turns, ...current.turns])
         : current.turns,
   }))
-  // Filter each side before matching user IDs across aliases. A retired
-  // native turn must not claim a pending message from the other cache.
-  removeSupersededAliasTurns(previousKey, nextKey)
-  removeSupersededAliasTurns(nextKey, previousKey)
-  moveEntry(
-    supersededTurnIdsByConversation,
-    previousKey,
-    nextKey,
-    (previous, current) => new Set([...previous, ...current])
+  // Resolve retry attempts across both aliases before matching their user messages.
+  const retired = new Set<string>()
+  moveEntry(metadataByConversation, previousKey, nextKey, (previous, current) =>
+    mergeMetadata(
+      previous,
+      current,
+      (goalSnapshotVersionsByConversation.get(previousKey) ?? 0) >
+        (goalSnapshotVersionsByConversation.get(nextKey) ?? 0),
+      retired
+    )
   )
+  const handoffs = metadataByConversation.get(nextKey)?.handoffSegments
+  handoffs?.collectRetiredNativeTurns(turnsByConversation.get(previousKey), retired)
+  handoffs?.collectRetiredNativeTurns(turnsByConversation.get(nextKey), retired)
+  moveEntry(supersededTurnIdsByConversation, previousKey, nextKey, mergeSets)
+  const existing = supersededTurnIdsByConversation.get(nextKey)
+  const superseded = existing && retired.size ? mergeSets(existing, retired) : (existing ?? retired)
+  if (retired.size) supersededTurnIdsByConversation.set(nextKey, superseded)
+  if (superseded.size) {
+    removeSupersededAliasTurns(previousKey, superseded)
+    removeSupersededAliasTurns(nextKey, superseded)
+  }
   moveEntry(turnsByConversation, previousKey, nextKey, (previous, current) =>
     isMoreRecent(previous, current)
       ? mergeRuntimeConversationTurns(current, previous)
@@ -282,18 +316,19 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
   )
   projectedMessagesByConversation.delete(previousKey)
   projectedMessagesByConversation.delete(nextKey)
-  moveEntry(metadataByConversation, previousKey, nextKey, (previous, current) =>
-    mergeMetadata(
-      previous,
-      current,
-      (goalSnapshotVersionsByConversation.get(previousKey) ?? 0) >
-        (goalSnapshotVersionsByConversation.get(nextKey) ?? 0)
-    )
+  messageStructureRevisionByConversation.delete(previousKey)
+  messageStructureRevisionByConversation.set(
+    nextKey,
+    (messageStructureRevisionByConversation.get(nextKey) ?? 0) + 1
   )
   for (const subscription of listenersByConversation.get(previousKey) ?? []) {
     subscription.key = nextKey
   }
+  for (const subscription of metadataListenersByConversation.get(previousKey) ?? []) {
+    subscription.key = nextKey
+  }
   moveEntry(listenersByConversation, previousKey, nextKey, mergeSets)
+  moveEntry(metadataListenersByConversation, previousKey, nextKey, mergeSets)
   moveEntry(retainingListenersByConversation, previousKey, nextKey, mergeSets)
   moveEntry(hydrationByConversation, previousKey, nextKey, (previous, current) => ({
     token: current.token,
@@ -318,10 +353,10 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
   migrateConversationViewport(previousKey, nextKey)
 }
 
-function removeSupersededAliasTurns(key: string, otherKey: string): void {
+function removeSupersededAliasTurns(key: string, superseded: ReadonlySet<string>): void {
   const turns = turnsByConversation.get(key)
   if (!turns) return
-  const visible = excludeSupersededTurns(turns, supersededTurnIdsByConversation.get(otherKey))
+  const visible = excludeSupersededTurns(turns, superseded)
   if (visible.length === turns.length) return
   revisionByValue.set(visible, valueRevision(turns))
   turnsByConversation.set(key, visible)
@@ -359,7 +394,8 @@ function mergeSets<T>(previous: Set<T>, current: Set<T>): Set<T> {
 function mergeMetadata(
   previous: RuntimeConversationMetadata,
   current: RuntimeConversationMetadata,
-  previousGoalIsNewer: boolean
+  previousGoalIsNewer: boolean,
+  retired: Set<string>
 ): RuntimeConversationMetadata {
   const statuses = new Map(current.subagentStatuses.map(status => [status.id, status]))
   for (const status of previous.subagentStatuses) {
@@ -381,6 +417,10 @@ function mergeMetadata(
     subagentStatuses: [...statuses.values()]
       .sort((left, right) => (right.updatedAtMs ?? 0) - (left.updatedAtMs ?? 0))
       .slice(0, MAX_RUNTIME_SUBAGENT_STATUSES),
+    handoffSegments:
+      current.handoffSegments.length >= previous.handoffSegments.length
+        ? current.handoffSegments.mergeAlias(previous.handoffSegments, retired)
+        : previous.handoffSegments.mergeAlias(current.handoffSegments, retired),
   }
 }
 
@@ -426,6 +466,29 @@ export function scheduleStreamingConversationNotification(key: string): void {
   pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
 }
 
+export function subscribeRuntimeConversationMetadata(
+  address: RuntimeTaskAddress,
+  listener: () => void
+): () => void {
+  const key = runtimeConversationKey(address)
+  const subscription = { key, listener }
+  const listeners = metadataListenersByConversation.get(key) ?? new Set()
+  listeners.add(subscription)
+  metadataListenersByConversation.set(key, listeners)
+  return () => {
+    const currentKey = subscription.key
+    const currentListeners = metadataListenersByConversation.get(currentKey)
+    currentListeners?.delete(subscription)
+    if (currentListeners?.size === 0) metadataListenersByConversation.delete(currentKey)
+  }
+}
+
+export function notifyRuntimeConversationMetadata(key: string): void {
+  metadataListenersByConversation.get(key)?.forEach(subscription => {
+    subscription.listener()
+  })
+}
+
 export function notifyRuntimeConversation(
   key: string,
   action?: RuntimePaneMessageAction,
@@ -450,12 +513,26 @@ export function notifyRuntimeConversation(
 
 const terminalTranscriptStatuses = new Set(['done', 'completed', 'failed', 'cancelled'])
 
+export function getRuntimeConversationMessageStructureRevision(
+  address: RuntimeTaskAddress | null | undefined
+): number {
+  if (!address) return 0
+  return messageStructureRevisionByConversation.get(runtimeConversationKey(address)) ?? 0
+}
+
 export function cacheRuntimeConversationTurns(
   key: string,
   turns: RuntimeConversationTurn[],
-  changedTurns: RuntimeConversationTurn[] | string = turns
+  changedTurns: RuntimeConversationTurn[] | string = turns,
+  structuralChange = true
 ): void {
   if (archivedConversationKeys.has(key)) return
+  if (structuralChange) {
+    messageStructureRevisionByConversation.set(
+      key,
+      (messageStructureRevisionByConversation.get(key) ?? 0) + 1
+    )
+  }
   if (turns.length === 0) transcriptAuthorityByConversation.delete(key)
   const authority = transcriptAuthorityByConversation.get(key)
   if (authority?.turns.size) {
@@ -477,6 +554,7 @@ export function cacheRuntimeConversationTurns(
   if (turnsByConversation.get(key) !== turns) projectedMessagesByConversation.delete(key)
   cacheBoundedEntry(turnsByConversation, key, turns, evictedKey => {
     projectedMessagesByConversation.delete(evictedKey)
+    messageStructureRevisionByConversation.delete(evictedKey)
     loadedTranscriptRangesByConversation.delete(evictedKey)
     transcriptAuthorityByConversation.delete(evictedKey)
     cancelPendingStreamingNotification(evictedKey)
@@ -534,6 +612,7 @@ export function evictRuntimeConversationKey(key: string): void {
   pendingTerminalTranscripts.delete(key)
   projectedMessagesByConversation.delete(key)
   metadataByConversation.delete(key)
+  messageStructureRevisionByConversation.delete(key)
   goalSnapshotVersionsByConversation.delete(key)
   hydrationByConversation.delete(key)
   queuedMessagesByConversation.delete(key)

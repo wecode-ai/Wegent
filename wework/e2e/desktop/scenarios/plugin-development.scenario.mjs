@@ -17,8 +17,9 @@ import {
 import { createPluginPythonChat } from '../modules/plugin-python-chat.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { disconnectDesktopCloud, signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
-import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
 import { withNativePluginDecision } from '../modules/native-plugin-approval.mjs'
+import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+import { openSidebarTools } from '../modules/sidebar-tools.mjs'
 
 const STATUS = '[data-testid="wework-plugin-development-sidebar-status"]'
 const execFileAsync = promisify(execFile)
@@ -262,7 +263,7 @@ export async function createDesktopScenario({
       assert.equal(
         await control.command('getValueWhenReady', ACTIVE_COMPOSER_SELECTOR, {
           visible: true,
-          text: '开发这个 Wework 插件',
+          timeoutMs: uiTimeoutMs,
         }),
         'Wework 插件开发 开发这个 Wework 插件：',
         'The plugin project conversation did not receive its initial development prompt'
@@ -592,13 +593,8 @@ export async function createDesktopScenario({
           visible: true,
         }
       )
+      await openSidebarTools(childControl)
       const browserNavigation = '[data-testid="plugin-development-browser-navigation"]'
-      const moreTools = '[data-testid="sidebar-more-tools"]'
-      // Compact sidebars mount plugin navigation only while the tools menu is open.
-      await childControl.command('waitFor', `${browserNavigation}, ${moreTools}`, { visible: true })
-      if (Number(await childControl.command('getElementCount', moreTools, { visible: true })) > 0) {
-        await childControl.command('clickWhenEnabled', moreTools, { visible: true })
-      }
       await childControl.command('waitFor', browserNavigation, { visible: true })
       const dshSlots = JSON.parse(
         await control.commandForWindow(

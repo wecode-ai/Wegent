@@ -3,6 +3,7 @@ import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'reac
 import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native'
 import { Text } from 'react-native-paper'
 import type { ProjectChatMessage as Message } from '../../../../packages/chat-core/src/project-chat'
+import { projectReplyTarget } from '../../../../packages/collaboration/src/execution/projectComment'
 import { groupIssueTimelineThreads } from '../../../../packages/collaboration/src/issue-detail/issueThreads'
 import { issueActivityTimeline } from '../../../../packages/collaboration/src/issue-detail/issueActivityTimeline'
 import {
@@ -19,18 +20,24 @@ import { executionDisplayStatus } from '../../../../packages/collaboration/src/i
 import { managerAssignments } from '../../../../packages/collaboration/src/issue-detail/managerActivity'
 import { subscribeIdleResource } from '../../../../packages/chat-core/src/async-resource'
 import type { LiveDiscussion } from '@/services/issueDiscussion'
-import type { Issue, IssueFiles, IssueTarget } from '@/services/collaboration'
+import type { Issue, IssueFiles } from '@/services/collaboration'
 import { showErrorAlert } from '@/services/errorAlerts'
+import type { Routes } from './context'
 import { IssueBody } from './IssueBody'
 import { displayTime, type DiscussionItem } from './DetailRows'
 import { ChoiceRow, FormGroup } from './FormControls'
 import { Segments, styles, statusName, usePalette } from './controls'
 
-export type Reply = { id: string; name: string }
+export type Reply = { id: string; name: string; externalAgent?: Message['sender'] }
 type Source = { data?: Message[]; currentUserId?: string }
-export function useDiscussion(target: IssueTarget, issue: Issue, messages: Source, userId: number) {
+export function useDiscussion(
+  target: Routes['issue'],
+  issue: Issue,
+  messages: Source,
+  userId: number
+) {
   const [mode, setMode] = useState<DiscussionMode>('all')
-  const project = target.project
+  const { project, rootCommentId } = target
   const projectId = project?.id || target.projectId
   const [author, setAuthor] = useState('')
   const index = useMemo(() => {
@@ -69,7 +76,7 @@ export function useDiscussion(target: IssueTarget, issue: Issue, messages: Sourc
   const source = author ? index.byAuthor.get(author) : index.groups
   const entries = mode === 'unread' ? source?.unreadAt(cursor) : source?.[mode]
   const [overrides, setOverrides] = useState<Record<DiscussionMode, ReadonlySet<string>>>(() => ({
-    all: new Set(),
+    all: new Set(rootCommentId ? [rootCommentId] : []),
     mentions: new Set(),
     unread: new Set(),
   }))
@@ -87,19 +94,22 @@ export function useDiscussion(target: IssueTarget, issue: Issue, messages: Sourc
     },
     [mode]
   )
-  const rows = useMemo(() => {
+  const { rows, focusIndex } = useMemo(() => {
     const result: DiscussionItem[] = []
+    let focusIndex = -1
     for (const item of entries ?? []) {
+      if (rootCommentId && item.card.root.messageId === rootCommentId) focusIndex = result.length
       result.push(item)
       const replies = item.card.displayReplies ?? item.card.replies
       if (replies.length !== 1 && !expanded(item.card.root.messageId)) continue
       for (const [i, message] of replies.entries())
         result.push({ kind: 'reply', message, last: i === replies.length - 1 })
     }
-    return result
-  }, [entries, expanded])
+    return { rows: result, focusIndex }
+  }, [entries, expanded, rootCommentId])
   return {
     mode,
+    focusIndex,
     expanded,
     toggle,
     mentioned: index.mentioned,
@@ -277,6 +287,7 @@ const labels: Record<string, string> = {
 
 const Entry = memo(function Entry({
   message: m,
+  latest,
   nested,
   files,
   viewer,
@@ -285,7 +296,7 @@ const Entry = memo(function Entry({
   opening,
   live,
   mentioned,
-}: ThreadProps & { message: Message; nested?: boolean }) {
+}: ThreadProps & { message: Message; latest?: Message; nested?: boolean }) {
   const { accent, colors, sub, dark } = usePalette()
   const agent = m.sender.type === 'agent'
   const name = issueActivitySender(m, '助手代发', undefined, viewer).label
@@ -387,7 +398,10 @@ const Entry = memo(function Entry({
               accessibilityLabel={'回复' + name}
               accessibilityRole="button"
               style={ui.action}
-              onPress={() => reply({ id: m.messageId, name })}
+              onPress={() => {
+                const { rootMessageId, externalAgent } = projectReplyTarget(m, latest)
+                reply({ id: rootMessageId, name, externalAgent })
+              }}
             >
               <InterfaceIcon name="arrow-undo-outline" color={sub} size={18} />
             </Pressable>
@@ -428,12 +442,14 @@ const Entry = memo(function Entry({
 export const DiscussionRow = memo(function DiscussionRow({
   item,
   first,
+  flash,
   expanded,
   toggle,
   ...props
 }: ThreadProps & {
   item: DiscussionItem
   first: boolean
+  flash?: boolean
   expanded: boolean
   toggle: (id: string) => void
 }) {
@@ -470,7 +486,12 @@ export const DiscussionRow = memo(function DiscussionRow({
   const replies = item.card.displayReplies ?? item.card.replies
   const linked = replies.length === 1 || (expanded && replies.length > 1)
   return (
-    <View style={linked ? undefined : end}>
+    <View
+      style={[
+        !linked && end,
+        flash && { backgroundColor: colors.primaryContainer, borderRadius: 12 },
+      ]}
+    >
       {first && (
         <View style={[styles.row, { paddingTop: 12 }]}>
           <Text style={{ fontSize: 13, color: accent }}>新消息</Text>
@@ -479,7 +500,11 @@ export const DiscussionRow = memo(function DiscussionRow({
           />
         </View>
       )}
-      <Entry {...props} message={item.card.root} />
+      <Entry
+        {...props}
+        message={item.card.root}
+        latest={props.live ? item.card.replies.at(-1) : undefined}
+      />
       {replies.length > 1 && (
         <View style={stem}>
           <Pressable

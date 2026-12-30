@@ -21,7 +21,7 @@ use crate::runtime_work_im_notifications::{
 };
 
 /// `USER_PRIVATE_SESSIONS_PREFIX` (`IMSessionService._user_sessions_key`).
-const USER_PRIVATE_SESSIONS_PREFIX: &str = "channel:user_private_sessions:";
+pub(super) const USER_PRIVATE_SESSIONS_PREFIX: &str = "channel:user_private_sessions:";
 
 /// Resolution failures reach the source's best-effort `except Exception`
 /// boundary in `_notify_runtime_event`: the caller logs and stops.

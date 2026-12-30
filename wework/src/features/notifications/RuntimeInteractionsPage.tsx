@@ -1,7 +1,6 @@
-import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
-import { WorkspaceSidebarAccount } from '@/components/layout/SidebarTools'
+import { WorkspaceSidebarAccount } from '@/components/layout/DesktopSidebarAccount'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -11,10 +10,6 @@ import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimiti
 import { SidebarSearchButton } from '@/components/layout/SidebarSearchButton'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
-import {
-  WorkbenchMainHeaderPortal,
-  WORKBENCH_MAIN_HEADER_PORTAL_ID,
-} from '@/components/topnav/TitlebarActionsPortal'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { usePendingReturn } from './usePendingQueue'
 import {
@@ -30,7 +25,7 @@ import {
 } from '@wegent/collaboration/controls/Collapsible'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { ListPagination } from '@wegent/collaboration/controls/ListPagination'
-import { useFocusRequest } from '@wegent/collaboration/dom-events'
+import { useFocusRequest, useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowLeft,
@@ -103,15 +98,24 @@ function ReplyDestinationButton() {
   )
 }
 
-function InteractionSource({ row }: { row: PendingWorkRow }) {
+function InteractionSource({ row, heading }: { row: PendingWorkRow; heading?: boolean }) {
   const { t } = useTranslation('common')
-  const title =
-    row.title && row.title !== row.question ? row.title : t(`interactions.sources.${row.source}`)
+  const Title = heading ? 'h2' : 'span'
+  const title = heading
+    ? row.title || row.question
+    : row.title && row.title !== row.question
+      ? row.title
+      : t(`interactions.sources.${row.source}`)
   return (
     <>
       <span className="shrink-0 text-text-secondary">{sourceIcons[row.source]}</span>
       <Tooltip label={title} onlyWhenTruncated="not-full">
-        <span className="min-w-0 truncate">{title}</span>
+        <Title
+          className={cn('min-w-0', heading ? 'line-clamp-2 [overflow-wrap:anywhere]' : 'truncate')}
+          data-testid={heading ? 'interaction-question-heading' : undefined}
+        >
+          {title}
+        </Title>
       </Tooltip>
     </>
   )
@@ -159,12 +163,13 @@ export function RuntimeInteractionsPage({
   const discussion = useQuestionDiscussion()
   const twoPanes = useIsDesktop()
   const unified = useUnifiedWorkspace() && !focusedWindow
-  const headerTarget = usePortalTarget(unified ? WORKBENCH_MAIN_HEADER_PORTAL_ID : null, false)
   const owner = useId()
   const list = useRef<HTMLElement>(null)
+  const selectedButton = useRef<HTMLButtonElement>(null)
   const detailFocus = useRef<HTMLElement>(null)
-  const { sidebarCollapsed } = useDesktopSidebarCollapsed()
+  const { sidebarCollapsed, setSidebarCollapsed } = useDesktopSidebarCollapsed()
   const anchorId = useId()
+  const edgeId = useId()
   const [discussionId, setDiscussionId] = useState<string | null>(null)
   const [contextRowId, setContextRowId] = useState<string | null>(null)
   const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
@@ -183,7 +188,7 @@ export function RuntimeInteractionsPage({
     history,
     selected,
     closedId,
-    showList,
+    showList: listRequested,
     viewed,
     dismissing,
     dismissFailed,
@@ -192,22 +197,6 @@ export function RuntimeInteractionsPage({
     focusListVersion,
   } = useSyncExternalStore(view.subscribe, view.getSnapshot, view.getSnapshot)
   const { setSelected, setHistory, setShowList } = page
-  const onOriginalUrlChange = useCallback(
-    (id: string, url: string) => page.setOriginalNavigation(id, url),
-    [page]
-  )
-  useFocusRequest(detailFocus, JSON.stringify([twoPanes, showList, selected, viewed]), {
-    enabled: !twoPanes && !showList,
-  })
-  useFocusRequest(list, selected ?? undefined, {
-    enabled: Boolean(active && originId && twoPanes && selected && !history),
-    selector: '[data-testid="interaction-list-item"][aria-pressed="true"]',
-  })
-  useFocusRequest(list, focusListVersion, {
-    enabled: !twoPanes && showList && focusListRequested,
-    selector:
-      'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) [data-testid="interactions-current"]',
-  })
   const [requestedPage, setRequestedPage] = useState(0)
   const pages = Math.ceil(handled.length / INTERACTION_HISTORY_LIMIT)
   const historyPage = Math.max(0, Math.min(requestedPage, pages - 1))
@@ -230,6 +219,30 @@ export function RuntimeInteractionsPage({
         : pendingQueue,
     [history, handled, start, pendingQueue]
   )
+  const row = selected ? (byId.get(selected) ?? (history ? rows[0] : undefined)) : rows[0]
+  const showList = listRequested || (unified && !row)
+  // Keep a single detail mounted across resizes. Only its anchor and available space change.
+  const detailVisible = twoPanes || !showList
+  const overlay = unified && detailVisible
+  const retainWorkspace = overlay && active && Boolean(backdropId)
+  const anchorToRow = twoPanes && !sidebarCollapsed
+  const onOriginalUrlChange = useCallback(
+    (id: string, url: string) => page.setOriginalNavigation(id, url),
+    [page]
+  )
+  useFocusRequest(detailFocus, JSON.stringify([twoPanes, showList, selected, viewed]), {
+    enabled: !overlay && !twoPanes && !showList,
+  })
+  useFocusRequest(selectedButton, (overlay ? closedId : selected) ?? undefined, {
+    enabled: Boolean(
+      active && anchorToRow && (overlay ? closedId : originId && selected && !history)
+    ),
+  })
+  useFocusRequest(list, focusListVersion, {
+    enabled: !twoPanes && showList && focusListRequested,
+    selector:
+      'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) [data-testid="interactions-current"]',
+  })
   const dismissRows = async (entries: PendingWorkRow[]) => {
     if (!interactions || !page.beginDismiss()) return
     const isCurrent = page.capture()
@@ -271,7 +284,6 @@ export function RuntimeInteractionsPage({
     if (entry) void dismissRows([entry])
   })
   const dismissLabel = t('interactions.skip')
-  const row = selected ? (byId.get(selected) ?? (history ? rows[0] : undefined)) : rows[0]
   const draft = history && row ? unsent.get(row.id) : undefined
   const pendingQuestion = row?.request
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
@@ -283,6 +295,10 @@ export function RuntimeInteractionsPage({
     row?.source === 'stand_in' || pendingQuestion?.project ? pendingQuestion : undefined
   // The owning conversation and public discussion must never share a composer.
   const rowId = row?.id
+  useScrollRequest(selectedButton, null, rowId, {
+    enabled: Boolean(active && overlay && anchorToRow && rowId && closedId !== rowId),
+    container: 'nearest',
+  })
   const privateReply = replyTarget === 'owner'
   const showPrivateReply = privateReply && discussionId !== rowId
   const replyDestination = useMemo(
@@ -304,19 +320,17 @@ export function RuntimeInteractionsPage({
     !(actionItem && replyTarget === 'task') &&
     (contextRowId === row.id || (!expandable && !showProcessing))
   )
-  const overlay = Boolean(
-    active &&
-    backdropId &&
-    twoPanes &&
-    unified &&
-    !sidebarCollapsed &&
-    row &&
-    !showContext &&
-    (privateReply || row.source === 'stand_in')
-  )
-  const portalHeader = !overlay && active && unified && originId && !history && headerTarget
+  const closePreview = useStableEvent(() => {
+    if (!rowId) return
+    if (!twoPanes) return page.returnToList()
+    page.closePreview(rowId)
+    if (sidebarCollapsed) setSidebarCollapsed(false)
+  })
   const projectPreview = Boolean(row?.projectItem && showContext)
   const compareContext = showProcessing && showContext
+  const compact = overlay && !showContext
+  const taskHeading = !history && !actionItem && !projectPreview
+  const iconActions = overlay && !history && !actionItem && showContext
   const rowUrl = row ? originalUrl(row) || null : null
   const navigatedUrl = originalNavigation?.id === row?.id ? originalNavigation?.url : undefined
   const openOriginal = useMemo(
@@ -327,17 +341,17 @@ export function RuntimeInteractionsPage({
           size="sm"
           type="button"
           data-testid="interaction-open-original"
-          tooltip={portalHeader ? t('interactions.open_original') : undefined}
+          tooltip={iconActions ? t('interactions.open_original') : undefined}
           className="shrink-0 gap-1 px-2 font-normal text-text-secondary"
           onClick={() => openWeworkScheme(navigatedUrl ?? rowUrl)}
         >
-          <span className={portalHeader ? 'sr-only' : undefined}>
+          <span className={iconActions ? 'sr-only' : undefined}>
             {t('interactions.open_original')}
           </span>
           <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
         </ControlButton>
       ),
-    [rowUrl, navigatedUrl, t, portalHeader]
+    [rowUrl, navigatedUrl, t, iconActions]
   )
   const timestamp = row?.timestamp
   const detailTime = useMemo(
@@ -352,7 +366,7 @@ export function RuntimeInteractionsPage({
       privateReply ? (
         <ReplyDestinationButton />
       ) : (
-        !portalHeader &&
+        !overlay &&
         projectPreview && (
           <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2">
             {detailTime}
@@ -360,7 +374,7 @@ export function RuntimeInteractionsPage({
           </div>
         )
       ),
-    [privateReply, portalHeader, projectPreview, detailTime, openOriginal]
+    [privateReply, overlay, projectPreview, detailTime, openOriginal]
   )
   if (!interactions) return null
   const { errors } = interactions
@@ -372,8 +386,16 @@ export function RuntimeInteractionsPage({
       : entry.issueClosure
         ? t('interactions.auto_cleared')
         : handledLabel
-  const emptyLabel = t(history ? 'interactions.history_empty' : 'interactions.empty')
   const listLoading = !history && loading
+  const emptyLabel = t(
+    listLoading
+      ? 'interactions.loading'
+      : selected
+        ? 'interactions.expired'
+        : history
+          ? 'interactions.history_empty'
+          : 'interactions.empty'
+  )
   const canDismissAll = !history && rows.length > 0
   const dismissDisabled = dismissing || interactions.busy.size > 0
   const refresh = (
@@ -395,13 +417,13 @@ export function RuntimeInteractionsPage({
       size="sm"
       type="button"
       data-testid="interaction-discuss"
-      tooltip={portalHeader ? t('question_discussion.open') : undefined}
+      tooltip={iconActions ? t('question_discussion.open') : undefined}
       disabled={interactions.busy.has(liveQuestion.id)}
       onClick={() => discussion.open(liveQuestion.task.address, liveQuestion.payload)}
       className="gap-1.5 px-2 font-normal text-text-secondary"
     >
       <MessageCircle aria-hidden="true" />
-      <span className={portalHeader ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
+      <span className={iconActions ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
     </ControlButton>
   )
   const contextButton = row && expandable && (
@@ -417,8 +439,8 @@ export function RuntimeInteractionsPage({
       item={actionItem}
       target={replyTarget}
       contextButton={contextButton}
-      presentation={overlay ? 'popover' : privateReply && !showContext ? 'standalone' : 'inline'}
-      discuss={!portalHeader && discuss}
+      presentation={compact ? 'popover' : privateReply && !showContext ? 'standalone' : 'inline'}
+      discuss={discuss}
       approval={approval}
       originalUrl={originalUrl(row)}
       headingRef={element => {
@@ -427,6 +449,33 @@ export function RuntimeInteractionsPage({
       disabled={dismissing || interactions.busy.has(actionItem.id)}
       onDismiss={dismissRow}
     />
+  )
+  const backToQuestion = compareContext && (
+    <ControlButton
+      variant="ghost"
+      size="sm"
+      data-testid="interaction-show-pending"
+      onClick={() => setContextRowId(null)}
+      className="-ml-2 gap-1 px-2 text-text-secondary"
+    >
+      <ArrowLeft aria-hidden="true" />
+      {t('interactions.back_to_question')}
+    </ControlButton>
+  )
+  const detailHeading = row && (
+    <>
+      {backToQuestion}
+      <div className="flex min-w-0 flex-1 basis-24 items-center gap-2">
+        <InteractionSource row={row} heading={taskHeading} />
+      </div>
+      {!history && !actionItem && (
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {detailTime}
+          {showContext && discuss}
+          {showContext && openOriginal}
+        </div>
+      )}
+    </>
   )
   const filters = (
     <div
@@ -505,34 +554,11 @@ export function RuntimeInteractionsPage({
       data-testid="runtime-interactions-page"
       className={cn(
         'flex h-full min-h-0 min-w-0 flex-col text-text-primary',
-        twoPanes ? 'bg-transparent' : 'bg-background'
+        twoPanes || retainWorkspace ? 'bg-transparent' : 'bg-background'
       )}
     >
-      {!overlay && active && unified && history && (
-        <WorkbenchMainHeaderPortal>
-          <h2 className="electron-titlebar-drag-region flex h-full min-w-0 flex-1 items-center px-3 text-base font-medium">
-            {handledLabel}
-          </h2>
-        </WorkbenchMainHeaderPortal>
-      )}
-      {portalHeader && row && (
-        <WorkbenchMainHeaderPortal>
-          <div className="flex h-full min-w-0 flex-auto items-center gap-2 pl-3">
-            <h2 className="electron-titlebar-drag-region flex h-full min-w-0 flex-1 items-center text-base font-medium">
-              <span className="truncate" title={row.title || row.question}>
-                {row.title || row.question}
-              </span>
-            </h2>
-            {!actionItem && <span className="hidden xl:block">{detailTime}</span>}
-            <div className="electron-titlebar-interactive-region flex shrink-0 items-center gap-1">
-              {discuss}
-              {!actionItem && openOriginal}
-            </div>
-          </div>
-        </WorkbenchMainHeaderPortal>
-      )}
       <DesktopWorkbenchSplitLayout
-        overlay={overlay}
+        overlay={retainWorkspace}
         wide={twoPanes}
         unified={unified}
         active={active}
@@ -548,7 +574,7 @@ export function RuntimeInteractionsPage({
           className={cn(
             'interaction-queue relative flex min-h-0 min-w-0 w-full shrink-0 flex-col',
             twoPanes ? 'h-full' : 'bg-[rgb(var(--color-bg-subtle))]',
-            overlay && 'bg-[rgb(var(--color-bg-surface))]',
+            retainWorkspace && 'bg-[rgb(var(--color-bg-surface))]',
             !twoPanes && !showList && 'hidden'
           )}
         >
@@ -612,6 +638,7 @@ export function RuntimeInteractionsPage({
                   {entries.map(entry => (
                     <PendingWorkListRow
                       key={entry.id}
+                      ref={row?.id === entry.id ? selectedButton : undefined}
                       id={entry.id}
                       source={entry.source}
                       timestamp={entry.timestamp}
@@ -636,12 +663,12 @@ export function RuntimeInteractionsPage({
                 </div>
               )
             })}
-            {!rows.length && (!twoPanes || !unified || listLoading || selected) && (
+            {(!rows.length || (unified && !row)) && (
               <p
                 data-testid={listLoading ? 'interactions-loading' : 'interactions-empty'}
                 className="px-3 py-8 text-sm text-text-secondary"
               >
-                {listLoading ? t('interactions.loading') : emptyLabel}
+                {emptyLabel}
               </p>
             )}
             {Object.entries(errors)
@@ -694,15 +721,15 @@ export function RuntimeInteractionsPage({
           {unified && <WorkspaceSidebarAccount />}
         </section>
         <section
-          data-interaction-overlay={overlay || undefined}
+          data-interaction-overlay={retainWorkspace || undefined}
           aria-label={t('interactions.context')}
           className={cn(
             'relative flex min-h-0 min-w-0 flex-1 flex-col',
-            compareContext && 'interaction-comparison',
+            !overlay && compareContext && 'interaction-comparison',
             !twoPanes && showList && 'hidden'
           )}
         >
-          {!twoPanes && (
+          {!twoPanes && !unified && (
             <ControlButton
               ref={
                 projectPreview
@@ -723,7 +750,10 @@ export function RuntimeInteractionsPage({
               {t('interactions.back_to_list')}
             </ControlButton>
           )}
-          {overlay && (
+          {overlay && !anchorToRow && (
+            <span id={edgeId} aria-hidden="true" className="absolute inset-y-0 left-0 w-px" />
+          )}
+          {retainWorkspace && (
             <ControlButton
               variant="unstyled"
               showTooltip={false}
@@ -732,20 +762,22 @@ export function RuntimeInteractionsPage({
               aria-label={t('interactions.return_to', { name: returnName })}
               className={cn(
                 'absolute inset-0 cursor-default',
-                closedId !== rowId && 'bg-background/35 backdrop-blur-[1px]'
+                row && closedId !== rowId && 'bg-background/35 backdrop-blur-[1px]'
               )}
               onClick={returnToWork}
             />
           )}
           {row ? (
             <InteractionPopover
-              key={overlay ? row.id : undefined}
+              key={row.id}
               enabled={overlay}
-              anchorId={anchorId}
-              heading={<InteractionSource row={row} />}
+              expanded={showContext}
+              narrow={!twoPanes}
+              anchorId={anchorToRow ? anchorId : edgeId}
+              heading={detailHeading}
               label={row.question || row.title}
-              closed={closedId === row.id}
-              onClose={() => page.closePreview(row.id)}
+              closed={closedId === row.id || (overlay && !active)}
+              onClose={closePreview}
             >
               <div
                 className={cn(
@@ -760,7 +792,7 @@ export function RuntimeInteractionsPage({
                     data-testid="interaction-history-summary"
                     className={cn(
                       'min-h-0 overflow-y-auto overscroll-contain',
-                      overlay ? 'p-4' : 'interaction-issue-actions',
+                      compact ? 'p-4' : 'interaction-issue-actions',
                       showContext && 'max-h-[50%] shrink-0 border-b border-border py-4',
                       !showContext && !overlay && 'interaction-focus-panel flex-1'
                     )}
@@ -782,7 +814,7 @@ export function RuntimeInteractionsPage({
                         data-testid="interaction-question-heading"
                         className={cn(
                           'whitespace-pre-wrap outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-                          overlay
+                          compact
                             ? 'text-lg font-normal leading-relaxed'
                             : 'max-h-[22vh] overflow-y-auto overscroll-contain text-heading-md font-medium leading-relaxed'
                         )}
@@ -811,80 +843,45 @@ export function RuntimeInteractionsPage({
                     </div>
                   </header>
                 )}
-                {!history && !actionItem && !projectPreview && !portalHeader && (
+                {taskHeading && (!overlay || showProcessing) && (
                   <div
                     key={row.id}
                     className={cn(
-                      showContext
-                        ? 'shrink-0 border-border px-5 py-3'
-                        : 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6 md:px-10 md:pb-[clamp(32px,18vh,180px)]',
+                      compact
+                        ? 'min-h-0 overflow-y-auto overscroll-contain px-4 py-3'
+                        : showContext
+                          ? 'shrink-0 border-border px-5 py-3'
+                          : 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6 md:px-10 md:pb-[clamp(32px,18vh,180px)]',
                       showContext &&
-                        (compareContext ? 'interaction-comparison-summary' : 'border-b')
+                        (compareContext ? 'interaction-comparison-summary' : 'border-b'),
+                      overlay && compareContext && 'interaction-comparison-question'
                     )}
                   >
                     <div className={showContext ? 'contents' : 'mx-auto my-auto w-full max-w-2xl'}>
-                      <header
-                        className={cn(
-                          'flex min-w-0 items-center gap-2',
-                          showContext && 'flex-wrap'
-                        )}
-                      >
-                        {compareContext && (
-                          <ControlButton
-                            variant="ghost"
-                            size="sm"
-                            data-testid="interaction-show-pending"
-                            onClick={() => setContextRowId(null)}
-                            className="-ml-2 gap-1 px-2 text-text-secondary"
-                          >
-                            <ArrowLeft aria-hidden="true" />
-                            {t('interactions.back_to_question')}
-                          </ControlButton>
-                        )}
-                        {!showContext && (
-                          <span className="flex shrink-0 items-center gap-1.5 text-sm text-text-secondary">
-                            {sourceIcons[row.source]}
-                            {t(`interactions.sources.${row.source}`)}
-                            <span aria-hidden="true" className="mx-0.5 text-text-muted">
-                              /
-                            </span>
-                          </span>
-                        )}
-                        <Tooltip label={row.title || row.question} onlyWhenTruncated="not-full">
-                          <h2
-                            ref={element => {
-                              detailFocus.current = element
-                            }}
-                            tabIndex={0}
-                            data-testid="interaction-question-heading"
-                            className={cn(
-                              'min-w-0 outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-                              showContext
-                                ? 'line-clamp-2 flex-1 basis-48 text-heading-sm font-medium'
-                                : 'truncate text-sm font-normal text-text-secondary'
-                            )}
-                          >
-                            {row.title || row.question}
-                          </h2>
-                        </Tooltip>
-                        <span className="shrink-0 tabular-nums">{detailTime}</span>
-                        {showContext && (
-                          <div className="flex flex-wrap items-center gap-1">
-                            {discuss}
-                            {openOriginal}
-                          </div>
-                        )}
-                      </header>
+                      {!overlay && (
+                        <header
+                          ref={element => {
+                            detailFocus.current = element
+                          }}
+                          tabIndex={0}
+                          className="flex min-w-0 flex-wrap items-center gap-2 outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                        >
+                          {detailHeading}
+                        </header>
+                      )}
                       {showProcessing && (
                         <p
                           data-testid="interaction-question"
                           role="heading"
                           aria-level={3}
                           className={cn(
-                            'mt-4 whitespace-pre-wrap [overflow-wrap:anywhere]',
-                            showContext
-                              ? 'interaction-comparison-question text-base leading-relaxed'
-                              : 'text-heading-md font-medium leading-relaxed md:text-heading-lg md:leading-normal'
+                            'whitespace-pre-wrap [overflow-wrap:anywhere]',
+                            !overlay && 'mt-4',
+                            compact
+                              ? 'text-lg font-normal leading-relaxed'
+                              : showContext
+                                ? 'interaction-comparison-question text-base leading-relaxed'
+                                : 'text-heading-md font-medium leading-relaxed md:text-heading-lg md:leading-normal'
                           )}
                         >
                           {row.question}
@@ -893,7 +890,7 @@ export function RuntimeInteractionsPage({
                       {!showContext && (
                         <>
                           {quickReply && (
-                            <div className="mt-6">
+                            <div className={compact ? 'mt-3' : 'mt-6'}>
                               <RuntimeInteractionReply item={quickReply} detail />
                             </div>
                           )}
@@ -904,7 +901,8 @@ export function RuntimeInteractionsPage({
                           )}
                           <div
                             className={cn(
-                              'mt-6 flex flex-wrap items-center gap-1',
+                              'flex flex-wrap items-center gap-1',
+                              compact ? 'mt-3' : 'mt-6',
                               quickReply && 'border-t border-border/60 pt-3'
                             )}
                           >
@@ -931,7 +929,7 @@ export function RuntimeInteractionsPage({
                   </div>
                 )}
                 {!privateReply && actionSummary}
-                {showContext && (
+                {showContext && detailVisible && (
                   <div
                     className={cn(
                       'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
@@ -959,29 +957,18 @@ export function RuntimeInteractionsPage({
               </div>
             </InteractionPopover>
           ) : (
-            <div
-              data-testid={
-                twoPanes && unified && !listLoading && !selected ? 'interactions-empty' : undefined
-              }
-              className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-text-secondary"
-            >
-              {!selected &&
-                !listLoading &&
-                (history ? (
-                  <CircleCheck
-                    className="size-8 text-text-muted"
-                    strokeWidth={1.5}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Inbox className="size-8 text-text-muted" strokeWidth={1.5} aria-hidden="true" />
-                ))}
-              {selected
-                ? t('interactions.expired')
-                : listLoading
-                  ? t('interactions.loading')
-                  : emptyLabel}
-            </div>
+            !unified && (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-text-secondary">
+                {!selected &&
+                  !listLoading &&
+                  (history ? (
+                    <CircleCheck className="size-8 text-text-muted" aria-hidden="true" />
+                  ) : (
+                    <Inbox className="size-8 text-text-muted" aria-hidden="true" />
+                  ))}
+                {emptyLabel}
+              </div>
+            )
           )}
         </section>
       </DesktopWorkbenchSplitLayout>

@@ -43,6 +43,7 @@ use wegent_project_coordination::{
 enum Phase {
     Start,
     Output,
+    Terminal,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +58,8 @@ struct Identity {
     execution_trigger_comment_id: Option<String>,
     turn_id: Option<String>,
     phase: Option<Phase>,
+    turn_status: Option<String>,
+    turn_start_id: Option<String>,
     output_sha256: Option<String>,
 }
 
@@ -117,6 +120,24 @@ impl Identity {
             if let Some(id) = id {
                 bounded(id, 1, limit, &format!("collaboration.{field}"))?
             }
+        }
+        if who.turn_start_id.is_some() != (who.phase == Some(Phase::Terminal)) {
+            return Err(invalid("Invalid turn start reference"));
+        }
+        if let Some(id) = &who.turn_start_id {
+            bounded(id, 1, 64, "collaboration.turn_start_id")?;
+        }
+        match (&who.phase, who.turn_status.as_deref()) {
+            (Some(Phase::Start), Some("running"))
+            | (Some(Phase::Terminal), Some("completed" | "failed" | "cancelled"))
+                if who.turn_id.as_ref() == Some(&who.message_id)
+                    && !who.wait_for_reply
+                    && who.trigger_comment_id.is_none()
+                    && who.execution_trigger_comment_id.is_none() => {}
+            (Some(Phase::Terminal), _) | (_, Some(_)) => {
+                return Err(invalid("Invalid turn receipt"));
+            }
+            _ => {}
         }
         Ok(who)
     }
@@ -248,7 +269,16 @@ async fn write_on(
         .and_then(|v| v.0.as_object())
         .cloned()
         .unwrap_or_default();
-    let runs = CommentExecution::for_issue(tx, project, item_id).await?;
+    let start = if let Some(id) = &who.turn_start_id {
+        Some(publication::load_start(tx, project, item_id, id).await?)
+    } else {
+        None
+    };
+    let runs = if let Some(start) = &start {
+        CommentExecution::for_turn(tx, project, item_id, start.dispatch, start.member).await?
+    } else {
+        CommentExecution::for_issue(tx, project, item_id).await?
+    };
     let (dispatch, answer) = authority::dispatch(
         lookup,
         provider.0,
@@ -290,7 +320,11 @@ async fn write_on(
             .as_deref()
             .or(input.reply_to_comment_id.as_deref()),
     };
-    let mirror = publication.mirror(tx, &runs).await?;
+    if let Some(start) = start {
+        let id = publication.settle_turn(tx, start).await?;
+        return Ok((Saved::Existing { id }, Vec::new()));
+    }
+    let (mirror, reply_execution) = publication.mirror(tx, &runs).await?;
     let mut reply_meta = publication.metadata(mirror);
     let question = if who.wait_for_reply {
         reply_meta["wait_for_reply"] = Value::Bool(true);
@@ -329,7 +363,10 @@ async fn write_on(
         None => publication.key(&who.message_id),
     };
     let reply = publication.reply(tx).await?;
-    if let Some(id) = publication.previous(tx, &key, &reply).await? {
+    if let Some(id) = publication
+        .previous(tx, &key, &reply, reply_execution)
+        .await?
+    {
         return Ok((Saved::Existing { id }, Vec::new()));
     }
     let message_id = crate::wework_auth_tokens::uuid4_hex()?;
@@ -439,6 +476,20 @@ async fn write_on(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn terminal_receipt_requires_a_matching_native_turn_and_start() {
+        let mut receipt = json!({"device_id":"d","dispatch_id":"g","task_id":"t","message_id":"m","phase":"terminal","turn_status":"completed","turn_id":"m","turn_start_id":"root"});
+        assert!(Identity::decode(&receipt).is_ok());
+        receipt["turn_status"] = json!("running");
+        assert!(Identity::decode(&receipt).is_err());
+        receipt["turn_status"] = json!("failed");
+        receipt["turn_id"] = json!("other");
+        assert!(Identity::decode(&receipt).is_err());
+        receipt["turn_id"] = json!("m");
+        receipt["turn_start_id"] = Value::Null;
+        assert!(Identity::decode(&receipt).is_err());
+    }
+
     #[test]
     fn identity_requires_bounded_device_dispatch_and_turn_fields() {
         let mut identity = json!({"device_id":"d","dispatch_id":"g","task_id":"t","message_id":"m","phase":"start"});

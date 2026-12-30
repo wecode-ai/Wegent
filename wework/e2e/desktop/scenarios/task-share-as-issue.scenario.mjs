@@ -961,14 +961,14 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
-      const boardTab = selector('workspace-tab-select-fixed-board')
-      const badge = selector('workspace-tab-issue-assignment-count')
-      await wait(control, boardTab, { visible: true })
       assert.equal(
         (await request('/v1/me/issue-assignment-count', { token: colleagueToken })).count,
         0
       )
-      await wait(control, badge, { text: '0', visible: true })
+      const boardTab = `[data-workspace-tab-content][aria-hidden="false"] ${selector('workspace-tab-select-fixed-board')}`
+      const badge = `${boardTab} ${selector('workspace-tab-issue-assignment-count')}`
+      await wait(control, `${boardTab} [data-issue-assignment-count="0"]`, { visible: true })
+      assert.equal(Number(await control.command('getElementCount', badge)), 0)
       const userId = colleague.id
       const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
       const model = catalog.models.find(item => item.runtime === 'codex' && item.is_default)

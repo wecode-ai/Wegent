@@ -38,6 +38,15 @@ export function useWorkspaceTabsSession() {
   return session
 }
 
+// Event handlers read the last committed window state without subscribing every pane.
+export const WorkspaceTabsReaderContext = createContext<(() => WorkspaceTabsContextValue) | null>(
+  null
+)
+
+export function useWorkspaceTabsReader() {
+  return useContext(WorkspaceTabsReaderContext)
+}
+
 export const WorkspaceTabsContext = createContext<WorkspaceTabsContextValue | null>(null)
 export type WorkspaceTabActivity = (tabId: string) => boolean
 export const WorkspaceTabActivityContext = createContext<WorkspaceTabActivity | null>(null)

@@ -22,10 +22,10 @@ type MessageActions = Pick<
 
 function bindFileChangesAction<TResult>(
   action: (
-    ...args: Parameters<DesktopWorkbenchPaneRenderModel['loadTurnFileChangesDiff']>
+    ...args: Parameters<DesktopWorkbenchPaneRenderModel['paneContext']['loadTurnFileChangesDiff']>
   ) => TResult,
-  transcript: DesktopWorkbenchPaneRenderModel['paneSession']['transcript'],
-  task: DesktopWorkbenchPaneRenderModel['currentRuntimeTask']
+  transcript: DesktopWorkbenchPaneRenderModel['paneContext']['paneSession']['transcript'],
+  task: DesktopWorkbenchPaneRenderModel['paneContext']['currentRuntimeTask']
 ) {
   return (
     ...[subtaskId, fileChanges]: Parameters<NonNullable<MessageActions['onLoadFileChangesDiff']>>
@@ -38,27 +38,32 @@ export function useDesktopConversationMessageActions(
   selectionSharingMounted: boolean
 ): MessageActions {
   const {
-    currentRuntimeTask,
-    currentRuntimeConversationSource,
-    runtimeTaskWorkspacePath,
-    workbenchTitle,
-    issueExecutionReadOnly,
     currentRuntimeProvider,
-    startNewChat,
-    loadTurnFileChangesDiff,
-    revertTurnFileChanges,
-    previousTurnReviewRef,
     setHasPreviousTurnReview,
-    openReviewFromDiffLoader,
-    pendingModelRetryRef,
     setModelSelectorOpenSignal,
-    forkCurrentRuntimeTask,
-    t,
+    paneContext: {
+      currentRuntimeTask,
+      currentRuntimeConversationSource,
+      runtimeTaskWorkspacePath,
+      workbenchTitle,
+      issueExecutionReadOnly,
+      startNewChat,
+      loadTurnFileChangesDiff,
+      revertTurnFileChanges,
+      forkCurrentRuntimeTask,
+      t,
+    },
+    panelResources: { previousTurnReviewRef, pendingModelRetryRef },
+    fileActions: { openReviewFromDiffLoader },
   } = model
-  const { scopeKey, transcript, retryFailedMessage, clearError, setError } = model.paneSession
+  const { scopeKey, transcript, retryFailedMessage, clearError, setError } =
+    model.paneContext.paneSession
   const { getSelectedModel, getSelectedModelOptions, selectedModel, selectedModelOptions } =
-    model.paneModelChat
-  const runtimeTaskTitle = model.runtimeTaskSummary?.title
+    model.paneContext.paneModelChat
+  // Both ordinary retry actions send a follow-up. Only handoff recovery can
+  // open the unbound segment with the original input and conversation context.
+  const canRetryMessage = !issueExecutionReadOnly && !model.recoverableHandoffSegment
+  const runtimeTaskTitle = model.paneContext.runtimeTaskSummary?.title
   const taskKey = currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null
   const sourceKey = currentRuntimeConversationSource
     ? runtimeTaskLoadAddressKey(currentRuntimeConversationSource)
@@ -148,8 +153,8 @@ export function useDesktopConversationMessageActions(
   return {
     onContinueInNewConversation:
       !issueExecutionReadOnly && currentRuntimeTask ? continueInNewConversation : undefined,
-    onRetryFailedMessage: issueExecutionReadOnly ? undefined : retry,
-    onSwitchModelForFailedMessage: issueExecutionReadOnly ? undefined : switchModel,
+    onRetryFailedMessage: canRetryMessage ? retry : undefined,
+    onSwitchModelForFailedMessage: canRetryMessage ? switchModel : undefined,
     onLoadFileChangesDiff: loadDiff,
     onRevertFileChanges: issueExecutionReadOnly ? undefined : revert,
     onOpenFileChangesReview: openReview,

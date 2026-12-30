@@ -313,6 +313,22 @@ describe('runner model picker catalog', () => {
     expect(runnerModelKey(entries[0].identity)).not.toBe(runnerModelKey(entries[1].identity))
   })
 
+  it('restores same-name runners on the same account across repeated switches', () => {
+    const models = conversationRunnerModels([native, { ...native, runtime: 'claude_code' }])
+    const [codex, claude] = models
+    expect(isSameModelSelection(codex, claude)).toBe(false)
+    let options = { permissionMode: 'read-only' } as Record<string, string>
+    for (const model of [codex, claude, codex, claude]) {
+      const fields = selectedModelExecutionFields(model, options)
+      options = fields.modelOptions!
+      expect(options.permissionMode).toBe('read-only')
+      expect(options.runnerModelRuntime).toBe(model.runtime?.family)
+      expect(options.runnerModelProvider).toBe(model === claude ? native.provider : undefined)
+      const selection = { modelName: fields.modelId!, modelType: fields.modelType, options }
+      expect(findModelForSelection(model === claude ? models : [claude, codex], selection)).toBe(model)
+    }
+  })
+
   it.each(['codex', 'claude_code'] as const)(
     'keeps same-name %s native accounts distinct',
     runtime => {

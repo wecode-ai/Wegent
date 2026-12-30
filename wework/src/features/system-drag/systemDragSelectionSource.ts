@@ -1,10 +1,6 @@
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
-import {
-  getAppPreferences,
-  updateAppPreferences,
-  type AppPreferences,
-} from '@/desktop/appPreferences'
+import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import {
   findRuntimeTask,
   findRuntimeTaskWorkspace,
@@ -126,7 +122,6 @@ export function createSystemDragSelectionSource() {
   let context: WorkbenchContextValue | null = null
   let selection: ManagedTextSelection | null = null
   let enabled = false
-  let preferencesRevision = 0
   let activePanel: Promise<number | undefined> | null = null
   let stop: (() => void) | null = null
   let generation = 0
@@ -231,10 +226,9 @@ export function createSystemDragSelectionSource() {
     }
     void apply(payload).catch(reportTransferError)
   }
-  const preferencesChanged = (event: Event) => {
-    if (!observed()) return
-    preferencesRevision++
-    enabled = (event as CustomEvent<AppPreferences>).detail.systemDragEnabled
+  const setEnabled = (next: boolean) => {
+    if (enabled === next) return
+    enabled = next
     if (!enabled) {
       const request = activePanel
       activePanel = null
@@ -300,13 +294,6 @@ export function createSystemDragSelectionSource() {
   }
   function start() {
     let disposed = false
-    const initialPreferencesRevision = preferencesRevision
-    void getAppPreferences()
-      .then(preferences => {
-        if (observed() && !disposed && preferencesRevision === initialPreferencesRevision)
-          enabled = preferences.systemDragEnabled
-      })
-      .catch(error => console.error('[Wework] Failed to read system drag preferences:', error))
     let retry: ReturnType<typeof setTimeout> | undefined
     let pending = false
     let dirty = false
@@ -353,14 +340,14 @@ export function createSystemDragSelectionSource() {
     }
   }
   return {
-    preferencesChanged,
     scheduleSelection,
     finalizeSelection,
     selectedTextChanged,
     dragStart,
     dragEnd,
     getSnapshot: () => selection,
-    subscribe(next: WorkbenchContextValue, listener: () => void) {
+    subscribe(next: WorkbenchContextValue, dragEnabled: boolean, listener: () => void) {
+      setEnabled(dragEnabled)
       if (context && (targetKey(context) !== targetKey(next) || context.services !== next.services))
         generation++
       context = next

@@ -236,6 +236,7 @@ async fn verify(writer_url: String, reader_url: String) {
     verify_saved_rows(&writer, &reader, id).await;
     verify_interleaved_sharing(&state, &writer).await;
     verify_version_checks(&state).await;
+    verify_access(&state, &writer).await;
     state.mysql.close().await;
     verify_index_ownership(&writer).await;
     writer.close().await;
@@ -544,4 +545,76 @@ async fn verify_first_release(state: &SmartAppsState, writer: &MysqlService) {
         .await
         .unwrap();
     assert_eq!(selected, "1.0.0-rc.1");
+}
+
+async fn verify_access(state: &SmartAppsState, writer: &MysqlService) {
+    use crate::submissions::access::get_access;
+    let replica = get_access(state, owner(), "42")
+        .await
+        .map_err(|e| e.status())
+        .unwrap();
+    assert_eq!(replica["version"], "1.2.5");
+    assert_eq!(
+        replica["targets"],
+        json!([{"entityType":"user","entityId":"9","displayName":"Recipient"}])
+    );
+    let mut stranger = owner();
+    stranger.0.id = 8;
+    assert_eq!(
+        get_access(state, stranger, "42")
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    verify_edits(state, writer).await;
+}
+
+async fn verify_edits(state: &SmartAppsState, writer: &MysqlService) {
+    use crate::submissions::access::update_access;
+    writer
+        .execute(
+            "INSERT INTO namespace (id,name,owner_user_id,visibility,description,is_active) \
+             VALUES (1,'owned',7,'private','',1),(2,'other',8,'private','',1)",
+            (),
+        )
+        .await
+        .unwrap();
+    let edit = Body(
+        br#"{"scope":"restricted","targets":[
+        {"entityType":"user","entityId":"7"},
+        {"entityType":"namespace","entityId":"1","displayName":"spoof"},
+        {"entityType":"namespace","entityId":"1"}
+    ]}"#,
+    );
+    let updated = update_access(state, owner(), "42", edit)
+        .await
+        .map_err(|e| e.status())
+        .unwrap();
+    assert_eq!(updated["version"], "1.2.9");
+    assert_eq!(
+        updated["targets"],
+        json!([{"entityType":"namespace","entityId":"1","displayName":"owned"}])
+    );
+    let denied =
+        Body(br#"{"scope":"restricted","targets":[{"entityType":"namespace","entityId":"2"}]}"#);
+    assert_eq!(
+        update_access(state, owner(), "42", denied)
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    const GRANTS: &str =
+        "SELECT entity_id FROM resource_members WHERE resource_id=42 AND resource_type='SmartApp'";
+    let saved: Vec<String> = writer.fetch_all(GRANTS, ()).await.unwrap();
+    assert_eq!(saved, ["1"]);
+    let private = update_access(state, owner(), "42", Body(br#"{"scope":"private"}"#))
+        .await
+        .map_err(|e| e.status())
+        .unwrap();
+    assert_eq!(private["scope"], "private");
+    assert_eq!(private["targets"], json!([]));
+    let saved: Vec<String> = writer.fetch_all(GRANTS, ()).await.unwrap();
+    assert!(saved.is_empty());
 }

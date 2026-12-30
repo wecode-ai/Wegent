@@ -7,7 +7,9 @@ license.workspace = true
 description = "Owned agent readiness and execution environment queries"
 
 [dependencies]
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
+regex.workspace = true
+wegent-executor-manager.workspace = true
 brz-collections.workspace = true
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true

@@ -664,21 +664,8 @@ fn goal_reads_cannot_release_a_newer_activation_or_deadlock_conditional_mutation
         let reader = handler.clone();
         let reading =
             tokio::spawn(async move { reader.get_task_goal(json!({"taskId":"task-1"})).await });
-        let deferred = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(request) = fs::read_to_string(root.join("requests.jsonl"))
-                    .unwrap_or_default()
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|request| request["method"] == "thread/goal/get")
-                {
-                    break request;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let deferred =
+            native_history_test_support::wait_for_native_request(&root, "thread/goal/get").await;
         let writer = handler.clone();
         let activating = tokio::spawn(async move {
             writer
@@ -766,21 +753,8 @@ fn inactive_notification_during_activation_cannot_release_the_prepared_route() {
                 .set_task_goal(json!({"taskId":"task-1","status":"active"}))
                 .await
         });
-        let deferred = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(request) = fs::read_to_string(root.join("requests.jsonl"))
-                    .unwrap_or_default()
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|request| request["method"] == "thread/goal/set")
-                {
-                    break request;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let deferred =
+            native_history_test_support::wait_for_native_request(&root, "thread/goal/set").await;
         assert!(handler.thread_event_routing.lock().unwrap().routes[thread]
             .goal_model_route
             .is_some());

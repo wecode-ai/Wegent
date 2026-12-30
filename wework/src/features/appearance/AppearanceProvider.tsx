@@ -1,5 +1,5 @@
 import { AvatarThemeProvider } from './AvatarThemeProvider'
-import { useWorkerPool } from '@pierre/diffs/react'
+import type { useWorkerPool } from '@pierre/diffs/react'
 import type { useCodeTheme } from './useCodeTheme'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -273,8 +273,13 @@ export function AppearanceProvider({
   )
 }
 
-export function CodeAppearanceSync({ theme }: { theme: ReturnType<typeof useCodeTheme> }) {
-  const pool = useWorkerPool()
+export function CodeAppearanceSync({
+  theme,
+  pool,
+}: {
+  theme: ReturnType<typeof useCodeTheme>
+  pool: ReturnType<typeof useWorkerPool>
+}) {
   useEffect(() => {
     // Pierre reads provider options only on mount; update its existing pool in place.
     void pool?.setRenderOptions({ theme }).catch(error => {

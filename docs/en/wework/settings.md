@@ -8,7 +8,7 @@ Open **bottom-left account menu → Settings**, then select a page from the grou
 
 Settings cover language and startup behavior, the top-level tab activated when the main workspace opens, appearance, local Codex and compatible models, cloud models configured in Wegent and synchronized to Wework, proxies, local coding harnesses, context and default principles for the personal supervisor, quick phrases, keybindings, worktrees, browser data, and archived conversations.
 
-The startup choice in Fixed tabs applies only when the main workspace starts at its home route. After opening an explicit address or restoring the pending interactions page, choosing **New task** opens the task composer without reapplying that startup preference.
+**Open on startup** applies only when the main workspace starts at its home route. After opening an explicit address or restoring the pending interactions page, choosing **New task** opens the task composer without reapplying that startup preference.
 
 The context indicator beside the task composer shows the current model's context usage. The ratio
 is measured against the context available to the input, which is the model's maximum context minus
@@ -68,7 +68,7 @@ Personal tasks can list tabs, pin or unpin them, change their order and set the 
 
 Personal tasks can create a permanent Git worktree from the first directory of a local project or archive all conversations in that project. Confirm the source directory and worktree name or review the project and conversation count before archiving. Each conversation still requires authorization. After a partial failure, check the archive before taking further action. Successfully archived conversations remain there.
 
-With experimental features enabled, personal tasks can browse the Smart App marketplace, install a selected release or local ZIP, bind a model, launch an app in its tab and stop it. Check the app ID and confirm removal on this device. Removal preserves instance data and linked sources. Check installation state after a timeout.
+Personal tasks can browse the Smart app marketplace when connected to the cloud, install a selected release or local ZIP, bind a model, launch an app in its tab and stop it. Check the app ID and confirm removal on this device. Removal preserves instance data and linked sources. Check installation state after a timeout.
 
 The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
 
@@ -80,7 +80,11 @@ In a personal task you started directly, use `get_conversation_goal` to inspect 
 
 In a personal task you started directly, inspect the target with `get_conversation_supervisor`. For a writable local conversation that supports supervision, call `set_conversation_supervisor` with `conversation_id`, `model`, `mode` and `interval_seconds` (10, 30, 60 or 300). Optionally include `instructions`. Select a model by its unique available name or full desktop model key. Use `suggest` for suggestions only. In `auto` mode the supervisor may send corrections automatically.
 
+The `set_conversation_supervisor` tool schedules fast conversation checks at the specified interval. It clears any previous workspace access and review scope, even if the supervisor previously used deep checks. To include files or Git changes, confirm access again in the target conversation’s supervisor settings.
+
 Saving starts a check when the session is ready. To check again, wait for the current check to finish and call `run_conversation_supervisor_now`. An `accepted` response confirms scheduling. Read `lastEvaluatedAt` and `lastError` to verify the result. Use `clear_conversation_supervisor` to disable supervision.
+
+Older versions that lack trigger modes ignore supervisor settings saved by newer versions. If you edit a conversation after rolling back, check its supervisor settings when you upgrade again. You may need to configure them again.
 
 ## General controls
 
@@ -90,7 +94,7 @@ Saving starts a check when the session is ready. To check again, wait for the cu
 
 On desktop, open **Settings → Personal → General → Import work from other AI apps → Import** and select Codex to import configuration, instructions, plugins, and skills. Choose **Sign in to Codex in model settings** to open Models, then open **Codex subscription → Manage account**. Choose **Sign in** if there is no account, or **Add account** if an account is already configured.
 
-If General shows a preference loading error, choose Retry at the bottom. With experimental features enabled, a failed Smart app list for Fixed tabs has its own Retry; other general controls remain available. Cloud quota issues do not prevent saving local preferences.
+If General shows a preference loading error, choose Retry at the bottom. If **Fixed tabs** cannot load local workbenches, select **Retry** in that section. Other general controls remain available. Cloud quota issues do not prevent saving local preferences.
 <!-- ui-source: dsh/ui-core-settings/src/RuntimeConcurrencySettings.tsx -->
 <!-- ui-source: dsh/ui-core-settings/src/GeneralDownloadsSettings.tsx -->
 
@@ -104,7 +108,8 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Interface language                         | Select system language, Chinese or English                                                                   | Changes this device's UI, not task content                                                                                                          |
 | Message send shortcut                      | Select Enter or Command/Ctrl+Enter                                                                           | Check the option's newline behavior; composition input should not submit prematurely                                                                |
 | Follow-up behavior                         | Select queue or guide                                                                                        | Queue waits for the current turn; guide sends instructions to it. See [Task controls](./tasks.md#task-controls)                                     |
-| Fixed tabs                                 | Add Tasks, Collaboration or Wegent tabs, reorder with up/down, choose the startup item or remove a fixed item | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
+| Open on startup | Choose Tasks, Collaboration, Wegent, pending interactions or an extra pinned tab in the main window | Saves automatically for the next launch. Direct links take precedence |
+| Fixed tabs | Choose **+ Add fixed tab** to add a local workbench or right-click an extra tab and choose **Pin tab** | Use the arrows to reorder or × to unpin. Unpinned tabs do not reopen on restart |
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
 | Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |

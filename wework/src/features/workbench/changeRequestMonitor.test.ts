@@ -4,6 +4,8 @@ import { linkedChangeRequestTarget } from '@/api/changeRequests'
 import type { DeviceCommandApi } from '@/api/environment'
 import type { DeviceCommandResponse, DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { describe, expect, it, vi } from 'vitest'
+import { changeRequestObservations } from './changeRequestObservations'
+import { updateRuntimeWorkTask } from './workbenchRuntimeHelpers'
 import { ChangeRequestMonitor } from './changeRequestMonitor'
 import { ChangeRequestUiObserver } from './changeRequestUiObserver'
 import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
@@ -310,6 +312,7 @@ describe('ChangeRequestMonitor', () => {
           tasks: [
             {
               taskId: 'task',
+              title: 'Original',
               runtimeHandle: {
                 connectionEventSubscriptions: [
                   {
@@ -354,6 +357,26 @@ describe('ChangeRequestMonitor', () => {
       ],
     } as unknown as RuntimeWorkListResponse
   }
+
+  it('reuses observations across title changes but follows task identity and subscription changes', () => {
+    const work = observationWork()
+    const address = { deviceId: 'local-device', taskId: 'task' }
+    const original = changeRequestObservations(work)
+    const renamed = updateRuntimeWorkTask(work, address, { title: 'Edited' })
+    expect(changeRequestObservations(renamed)).toBe(original)
+
+    const moved = updateRuntimeWorkTask(renamed, address, { taskId: 'accepted' })
+    expect(changeRequestObservations(moved).map(item => item.taskId)).toEqual(['accepted'])
+    const removed = updateRuntimeWorkTask(
+      moved,
+      { ...address, taskId: 'accepted' },
+      {
+        runtimeHandle: undefined,
+      }
+    )
+    expect(changeRequestObservations(removed)).toEqual([])
+    expect(changeRequestObservations(work)).toEqual(original)
+  })
 
   it('does not refresh or notify an existing branch when an unrelated branch is registered', async () => {
     const fixture = createConnectionObserverFixture()

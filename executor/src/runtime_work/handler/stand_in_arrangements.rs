@@ -94,7 +94,16 @@ impl RuntimeWorkRpcHandler {
             .map_err(arrangement_error)?
             .into_iter()
             .collect();
-        for run in &self.automation_store.list_matching_runs(active) {
+        let mut runs = self.automation_store.list_matching_runs(active);
+        if let Err(error) =
+            self.automation_store
+                .coalesce_calendar_runs(&mut runs, chrono::Utc::now(), |run| {
+                    self.has_arrangement_receipt(run)
+                })
+        {
+            log_executor_event("Calendar backlog cleanup deferred", &[("error", error)]);
+        }
+        for run in runs.iter().filter(|run| active(run)) {
             if let Some(automation) = self.automation_store.get(&run.automation_id) {
                 if memory_review(&automation)
                     && run.status == AutomationRunStatus::Pending
@@ -289,16 +298,34 @@ impl RuntimeWorkRpcHandler {
         run: &AutomationRun,
     ) -> Result<Automation, AppIpcError> {
         let automation = self.arrangement_definition(run)?;
-        if !self
-            .automation_store
-            .allow_dispatch(&automation, run, chrono::Utc::now())
-            .map_err(arrangement_error)?
-        {
+        if !self.allow_arrangement_dispatch(&automation, run)? {
             return Err(arrangement_error(
-                "Scheduled execution skipped on a China non-workday",
+                "Scheduled occurrence is no longer eligible",
             ));
         }
         Ok(automation)
+    }
+
+    pub(super) fn allow_arrangement_dispatch(
+        &self,
+        automation: &Automation,
+        run: &AutomationRun,
+    ) -> Result<bool, AppIpcError> {
+        self.automation_store
+            .allow_calendar_dispatch(automation, run, chrono::Utc::now(), |candidate| {
+                self.has_arrangement_receipt(candidate)
+            })
+            .map_err(|error| AppIpcError::new("calendar_store_error", error))
+    }
+
+    fn has_arrangement_receipt(&self, run: &AutomationRun) -> bool {
+        run.coordination.as_ref().is_some_and(|binding| {
+            let key = super::command_journal::key(&binding.task_id, &command_id(run));
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .contains_key(&key)
+        })
     }
 
     pub(super) fn arrangement_definition(
@@ -313,9 +340,7 @@ impl RuntimeWorkRpcHandler {
             .automation_store
             .get(&run.automation_id)
             .ok_or_else(|| arrangement_error("The arrangement was cancelled"))?;
-        if automation.version != binding.automation_version
-            || automation.task_request["standInOwner"]["userId"] != binding.user_id
-            || automation.task_request["standInOwner"]["roleId"] != binding.role_id
+        if !automation.owns_arrangement(binding)
             || (!automation.enabled
                 && run.trigger != "manual"
                 && !matches!(
@@ -640,6 +665,104 @@ impl RuntimeWorkRpcHandler {
                 .map_err(settings_error)?;
         }
         Ok(())
+    }
+
+    // Older dispatches could fail before updating the run, leaving a claimed
+    // calendar event pending forever. Never replay work to establish its state.
+    pub(super) fn recover_pending_calendar_claim(
+        &self,
+        run: &AutomationRun,
+        user: i64,
+    ) -> Result<bool, AppIpcError> {
+        let Some(binding) = run.coordination.as_ref().filter(|b| b.user_id == user) else {
+            return Ok(false);
+        };
+        let gate = self.task_send_gate_for_canonical_id(&format!(
+            "automation-operation:{}",
+            run.automation_id
+        ));
+        let Ok(_guard) = gate.try_lock_owned() else {
+            return Ok(false);
+        };
+        if !self
+            .automation_store
+            .get_run(&run.id)
+            .is_some_and(|r| r.status == AutomationRunStatus::Pending)
+        {
+            return Ok(false);
+        }
+        let key = super::command_journal::key(&binding.task_id, &command_id(run));
+        let receipt = {
+            let journal = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            match journal.get(&key) {
+                Some(command)
+                    if command
+                        .turn
+                        .request
+                        .extra
+                        .get("user_id")
+                        .and_then(Value::as_i64)
+                        == Some(user)
+                        && (command.request_retired() || command.is_owner_abandoned()) =>
+                {
+                    Some(command.receipt())
+                }
+                Some(_) => return Ok(false),
+                None => None,
+            }
+        };
+        if let Some(receipt) = receipt {
+            self.apply_arrangement_receipt(run, Ok(receipt))?;
+        } else if let Some(reason) = self.calendar_start_rejection(run, &binding.task_id) {
+            self.settle_arrangement(
+                run,
+                AutomationRunStatus::NeedsAttention,
+                None,
+                Some(reason.into()),
+            )?;
+        } else {
+            return Ok(false);
+        }
+        log_executor_event(
+            "Recovered pending calendar claim",
+            &[("run_id", run.id.clone())],
+        );
+        Ok(self
+            .automation_store
+            .get_run(&run.id)
+            .is_some_and(|r| self.calendar_claim_released(&r, user)))
+    }
+
+    fn calendar_start_rejection(&self, run: &AutomationRun, task: &str) -> Option<&'static str> {
+        if !matches!(run.conversation_mode, Some(ConversationMode::Independent)) {
+            return None;
+        }
+        // Archiving changes the task status but retains its startup diagnostic.
+        // Only definite pre-admission errors prove that no queue write was attempted.
+        let reason = self.store.read_loaded_retained_task(task, |link| {
+            let handle = &link.runtime_handle;
+            let schedule = &handle["executionRequest"]["standInSchedule"];
+            if link.running
+                || !matches!(link.status.as_str(), "failed" | "archived")
+                || runtime_session_id_from_link(link).is_some()
+                || !Self::matches_schedule_binding(run, schedule, task)
+            {
+                return None;
+            }
+            match handle["startupFailure"]["code"].as_str()? {
+                "runtime_schedule_capacity" => Some(
+                    "Scheduled work could not start because execution capacity was unavailable",
+                ),
+                "RUNNER_MODEL_UNAVAILABLE" => Some(
+                    "Scheduled work could not start because the selected model was unavailable",
+                ),
+                _ => None,
+            }
+        })??;
+        (!self.is_busy_for_message_sequence(task)).then_some(reason)
     }
 
     pub(super) fn calendar_claim_released(&self, run: &AutomationRun, user: i64) -> bool {

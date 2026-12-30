@@ -69,6 +69,13 @@ Wework 启动后会管理本机执行环境。本地项目、会话、Codex 和�
 <!-- ui-source: src/pages/OidcCallbackPage.tsx -->
 <!-- ui-source: src/pages/WeworkAuthorizePage.tsx -->
 
+<a id="cloud-device-identity"></a>
+
+在 **设置 → 个人 → 云端连接** 断开后，Wework 会清除登录会话，保留该云端已保存的加密设备身份。
+
+- **保存失败时**，请先解锁系统钥匙串，再点 **重试保存**。如果设备身份还没有单独保存，取消重试会丢失这个身份。下次登录时会生成新身份，插件可能需要重新授权。
+- **重新连接时无法读取身份**，请先取消登录，解锁钥匙串后再试。确认无法恢复时才选择 **重置设备身份**。只有登录成功且服务端返回刷新令牌时，才会替换当前云端的身份。重置后插件可能需要重新授权，其他云端不受影响。仅返回访问令牌的旧版服务端不会完成重置。
+
 ### 登录页和授权回跳
 
 按部署配置，授权过程可能显示账号/密码登录或组织的 OIDC 登录按钮；只有服务端确需首次管理员初始化时才显示设置管理员密码表单。使用自己的已授权账号，不要把普通用户当成管理员初始化。
@@ -85,6 +92,12 @@ Wework 启动后会管理本机执行环境。本地项目、会话、Codex 和�
 ## 云设备
 
 <a id="cloud-device-upgrade-reminder"></a>
+
+### 收藏云设备 IDE
+
+如果部署已启用 IDE 代理，等 IDE 加载完成后再收藏地址栏中的 `/ide/` 或 `/ide/project/<id>/` 地址。不要保存或分享带有 `token` 的启动链接。会话过期后重新打开书签，按提示登录 Wegent。设备入口保留工作目录，项目入口使用当前绑定的设备和目录。设备需要在线，浏览器需要允许代理站点写入 Cookie。
+
+管理员需将 Executor 的 `DEVICE_IDE_PROXY_ORIGIN` 和 Web 的 `RUNTIME_DEVICE_IDE_PROXY_ORIGIN` 设为 Backend 生成启动链接所用的 HTTPS 代理源，将 Executor 的 `DEVICE_IDE_WEB_ORIGIN` 设为 Wegent Web 的 HTTPS 源。代理要去掉设备路径前缀，设置 `X-Forwarded-Host`、`X-Forwarded-Proto` 和 `X-Forwarded-Prefix`，返回时为站内重定向和 Cookie 路径补回设备前缀。
 
 ### 云设备升级提醒
 

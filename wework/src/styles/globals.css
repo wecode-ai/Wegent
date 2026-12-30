@@ -295,7 +295,9 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
 .workspace-view-underline {
   position: absolute;
   inset: auto 0 -2px;
+  width: 2em;
   height: 2px;
+  margin-inline: auto;
 }
 
 .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
@@ -309,21 +311,43 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
     view-transition-name: none;
   }
 
-  :root:active-view-transition-type(workspace-outgoing) [data-testid='app-route-host'] {
+  .workspace-route-host[data-workspace-outgoing] {
     view-transition-name: workspace-body;
   }
 
-  :root:active-view-transition-type(workspace-view)
-    [aria-selected='true']
-    > .workspace-view-underline {
+  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
     view-transition-name: workspace-underline;
+  }
+
+  /* A retained backdrop also has a selected tab. Only the active rail owns the snapshot. */
+  [inert] .workspace-view-navigation .workspace-view-underline {
+    view-transition-name: none;
   }
 
   :root:active-view-transition-type(workspace-view)::view-transition {
     pointer-events: none;
   }
 
-  ::view-transition-group(workspace-body),
+  /* The outgoing route only fades. Its bounds stay fixed. */
+  ::view-transition-group(workspace-body) {
+    animation: none;
+  }
+
+  /* Move one underline instead of blending two identical snapshots. */
+  ::view-transition-old(workspace-underline) {
+    display: none;
+  }
+
+  ::view-transition-new(workspace-underline) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+
+  ::view-transition-image-pair(workspace-underline) {
+    animation: none;
+    isolation: auto;
+  }
+
   ::view-transition-group(workspace-underline) {
     animation-duration: 150ms;
     animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
@@ -353,7 +377,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   0% {
     opacity: 0;
     transform: translateY(5px) scale(0.82);
-    width: 28px;
+    clip-path: inset(0 calc(100% - 28px) 0 0 round 8px);
   }
   62% {
     opacity: 1;
@@ -362,7 +386,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   100% {
     opacity: 1;
     transform: translateY(0) scale(1);
-    width: 144px;
+    clip-path: inset(0 round 8px);
   }
 }
 
@@ -2532,13 +2556,37 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-/* Paint both divider segments from the content pane into the rail. */
-.workspace-split-header > .workspace-rail-expanded + *,
+/* Extend the rail color behind the rounded corner without moving the divider. */
+.workspace-split-header {
+  --workspace-corner-radius: 12px;
+}
+
+.workspace-split-header > .workspace-rail-expanded {
+  box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
+}
+
+.workspace-split-header > .workspace-rail-expanded + * {
+  border-top-left-radius: var(--workspace-corner-radius);
+  background-color: rgb(var(--color-bg-base));
+}
+
+/* Keep the stroke even around the curve and clip only the decoration, not the controls. */
+.workspace-split-header > .workspace-rail-expanded + *::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--workspace-corner-radius);
+  border-top-left-radius: inherit;
+  outline: 0.5px solid rgb(var(--color-text-primary) / 8%);
+  clip-path: inset(0 0 0 -1px);
+  pointer-events: none;
+}
+
 .workspace-split-header
   ~ [data-testid='app-route-host']
   :is(.desktop-workbench-frame, .web-workbench-main) {
   border-radius: 0;
-  box-shadow: -1px 0 rgb(var(--color-text-primary) / 12%);
+  box-shadow: -0.5px 0 rgb(var(--color-text-primary) / 8%);
 }
 
 /* The text travels within its native scroll range so manual input can take over anywhere. */

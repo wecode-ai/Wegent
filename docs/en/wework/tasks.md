@@ -90,7 +90,9 @@ Click **Cancel automatic recovery** beside the composer countdown to stop recove
 
 ### Sidebar task management
 
-Click a conversation to view it in the current window. Double-click to open a separate window with just the conversation and composer. The conversation stays open in the original window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
+On desktop, click a task conversation in the left sidebar to view it in the current window. To keep your current page open, right-click another conversation and choose **Open in new window**. This option is disabled when the workspace is unavailable.
+
+The new window shows just the task title, conversation, and composer. Double-clicking a conversation also opens a focused window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
 
 On desktop, hover over a task in the left sidebar, then move to the row you want in the preview and click its copy icon. You get the full value even when the text is truncated or a path starts with `~`. To copy just part of a value, select the text and press `Command+C` on macOS or `Ctrl+C` on Windows.
 
@@ -184,12 +186,12 @@ In the **Codex conversation composer**, describe an operation such as “Create 
 
 <!-- ui-source: dsh/ui-automations/src/AutomationsPage.tsx -->
 
-1. Select **Assistants** in the sidebar and click the clock beside **Personal assistants** to open **Scheduled**. On narrow screens, use **More tools → Scheduled**. Search existing schedules or create one.
+1. In the sidebar, open **Assistants → Personal assistants → Scheduled**. The right pane groups schedules by assistant and lists independent tasks under **Independent schedules**. To configure a task yourself, click **New schedule** and choose **Custom task** under **Run by**.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.
 3. For a new task, choose the location, device, project, model and available reasoning effort. The model determines the execution tool. A continuation uses the existing task’s tool. Directory, accounts and plugins belong to the selected device. ACP tools currently do not support persistent goals for scheduled tasks.
 4. Choose Monday–Friday, daily, weekly, custom or once; set execution time and custom intervals. Recurring Cron schedules offer **Run only on mainland China statutory workdays**. It uses Beijing dates to exclude statutory days off and include make-up working weekends. Choose Daily to cover every make-up workday; Monday–Friday, weekly and custom Cron schedules retain their existing date constraints. Interval and once-only schedules do not offer this option. Notifications support every run, attention-only or none.
 5. The workday filter defaults to off, preserving existing Monday–Friday schedules. It works on local and cloud devices without changing execution location. Save and inspect schedule status; save again after editing. Open work from run history to inspect results: a saved schedule does not prove a successful run.
-6. Disable to suspend future scheduling or delete after confirmation. Personal schedules, project-board automation and stand-in calendars are separate flows.
+6. Disable to suspend future scheduling or delete after confirmation. Personal tasks and assistant schedules share this list. Manage project board automations in project settings.
 
 Reopen the details to see the saved project. After an Executor restart, a run that cannot resume is marked **Needs attention** and the schedule can continue at its next due time.
 
@@ -328,13 +330,15 @@ The task composer currently does not provide a direct cloud Wegent Agent selecto
 
 The execution tool selector is visible by default (with **Experimental features** off) in each new-task composer:
 
-- **Tasks → New task**: click **Choose execution tool** or the current tool name in the composer toolbar.
+- **Tasks → New task** — Click **Choose execution tool** or the current tool at the top of the composer. Click the model name at the bottom to change models.
 - **Collaboration → Project → Issue detail → Linked tasks → New task** (or **Let AI handle it**): click **Choose execution tool** or the current tool name in the task composer toolbar (visible for new task drafts without a fixed run configuration).
 - **Collaboration → My work** (task composer) or **Collaboration → New item** (when switched to task mode): click **Choose execution tool** or the current tool name in the composer toolbar.
 
 Choose an available tool such as Codex, Antigravity, or Claude Code, then select one of its models from the model menu. If loading the execution tool catalog fails, the menu offers **Could not load execution tools. Retry**. If a chosen tool has no available models, your draft stays in place while you check its settings or choose another tool; if no models are configured yet, the model selector remains openable so you can add a custom model or sign in to sync cloud models.
 
 For new local tasks, the tool menu offers setup actions based on device detection. Choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching sign-in or connection button in **Coding tools**. If Claude Code is not detected, choose **View Claude Code installation guide** to open the official instructions in your system browser. Reopen the menu after installation.
+
+When you select a single model that supports reasoning effort, the composer shows the current effort next to the model name even when the menu is closed.
 
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
@@ -351,7 +355,7 @@ Wework remembers the model, selection mode, and reasoning effort separately for 
 
 After a conversation starts, you can still switch between official GPT/Codex models and third-party models. Wework asks for confirmation when the selected model changes, and the new model applies to the next message.
 
-Once the task is created, the execution tool menu disappears. You can still switch between models supported by the current tool, including when reopening a bound task from an Issue. To use a different tool, start a new task.
+In an idle regular local task, use the same menu to [switch tools](#portable-handoff). In a bound Issue task, you can only switch between models supported by the current tool.
 
 In Codex tasks using official OAuth, official GPT and third-party models share the same compatibility layer. On a switch, the executor clears encrypted reasoning or compaction state owned by the previous provider. If third-party history stores readable reasoning in `reasoning.content`, the request sent to official GPT promotes it to `summary_text` and clears the restricted `content` array. These changes apply only to the outgoing copy; the original thread history stays intact. Portable messages, tool results, and other context remain available, so switching models does not require a new conversation or a reference to the old one.
 
@@ -396,22 +400,41 @@ Paste or drop files and images into the answer field. Use `Shift + Enter` for a 
 
 On business question cards, **Skip** hides asynchronous questions without sending a message or starting another AI reply. Blocking questions receive empty answers to end their wait. **Collapse** preserves the text and attachment drafts. **Talk it through** opens a discussion and lets you fill an answer for review before submitting. Permission approvals and connector authorization keep their existing controls and do not offer business-question skipping.
 
+<a id="portable-handoff"></a>
+
+## Switch execution tools in the same conversation (Portable Handoff)
+
+When an ordinary local conversation is idle (no response is running and no approval or blocking question is pending), click the **model name** at the bottom of the composer. Agent tabs appear only when more than one agent is available. Otherwise, choose a model directly. To switch agents, click a tab, drag the selection and release, or swipe horizontally with two fingers in the picker. The tab bar stays in place as you scroll the model list. With more than three agents, the bar scrolls horizontally. The picker stays open until you choose a model. Connect other tools in **Settings → Coding → Coding tools**.
+
+- **No side effects before sending**: Switching tools updates only the local draft state, refreshes the permission pill to match the target tool's real supported modes, and shows a compact banner above the composer with a **Restore original tool** action.
+- **Automatic bounded handoff on send**: Pressing Enter freezes the outgoing segment (preserving its original native `sessionId` permanently) and starts a clean native session on the target tool with bounded handoff context (default 16,000-token cap covering the original goal, workspace Git state, recent turns, and key outcomes; your new prompt is never truncated).
+- **Inspect segments and native session IDs**: Expand a handoff divider in the timeline or open the right-side **Environment** panel to view and copy each segment's execution tool and native `sessionId`. Protected Stand-in role tasks, scheduled tasks, and archived conversations keep their original tool binding locked.
+
 ## Use the personal supervisor
 
-Open the composer's **+** menu in a new Codex conversation or an existing Codex task and select **Personal supervisor**. While the main AI is working, the executor periodically reads its recent progress in the background and evaluates goal drift, missed constraints, destructive actions, and obvious blocked loops with a lightweight read-only call. Supervision is a regular feature and does not require **Experimental features**. It does not fork the original task, and checks continue without keeping the task view open.
+Open the composer's **+** menu in a new or existing local conversation and select **Personal supervisor**. While the main AI works or after each completed turn, the executor runs an independent read-only background check against your supervision principles (covering plan/spec review, code review, requirement checks, progress monitoring, or general verification) to catch goal drift, missed constraints, destructive actions, and blocked loops. Supervision is a regular feature and does not require **Experimental features**. It does not fork the original task, and checks continue without keeping the task view open.
 
-- **Suggest** shows a correction above the composer for you to approve or dismiss.
-- **Auto-correct** steers an active response when a clear deviation is found, or starts a normal follow-up just as if you had sent the instruction from the composer.
+- **Intervention modes**:
+  - **Suggest** shows a correction card above the composer. When you click **Send**, the executor checks the current conversation segment and supervisor settings revision. In a synced personal conversation with a verified account, a suggestion sent while Codex is replying queues for the next turn so other devices can show the full exchange. **Fill as draft** appends the suggestion to your existing draft. You can also **Dismiss** it.
+  - **Auto-correct** starts a follow-up when idle. In conversations with personal sync, corrections queue as separate turns. If you switch accounts during a review or the account cannot be verified, the correction stays pending for your confirmation and does not count toward the limit. In other conversations, a correction can steer an active Codex response. The default limit is 3 automatic corrections per user message, adjustable from 1 to 10. At the limit, the conversation switches to **Suggest**. Your next message resets the counter and restores automatic corrections.
+- **Trigger modes**:
+  - **Periodic interval (≥60s)**: checks on a repeating schedule (fast read-only mode only).
+  - **After each turn**: runs automatically whenever the main AI finishes a turn; supports both fast and deep read-only inspection.
+  - **Manual only**: runs only when you click **Review now**.
+- **Inspection depth & read-only isolation**:
+  - **Fast read-only check**: zero tools; sends recent visible progress together with a bounded workspace Git diff (covering commits since the task baseline plus uncommitted changes while excluding untracked files and sensitive paths such as `.env` and private keys by default).
+  - **Deep read-only check**: available with isolated **Codex** or **Claude Code** supervisor models, exposing only four host-enforced read-only tools (`read_file`, `search_code`, `read_diff`, `list_files`) under a 24-call / 64 KB per-evaluation cumulative budget with live workspace containment, denylist filtering, and config-revision re-verification before every call. Generic ACP providers are disabled as background supervisors because read-only isolation cannot be guaranteed.
+- **Optional focus targets and data sharing**. Enter one workspace-relative path per line. File names can contain commas. You can also specify a Git commit range such as `HEAD~1..HEAD`. Before you save, a notice explains which workspace summaries or read-only tool outputs the supervisor model receives.
 
-With auto-correct enabled, a background task sends its completion notification after the supervisor confirms that its latest response needs no correction. If the supervisor starts a follow-up, the notification waits for that response and its review.
-
-Supervision settings belong to the current task. Select an independent review model and a review frequency of 10 seconds, 30 seconds, 1 minute, or 5 minutes. Wework remembers the most recently saved review model and frequency on the current device and restores them when supervision is configured for a new task. Set default supervisor principles under **Settings → Context**; they are prefilled when supervision is first enabled and can then be customized for that task.
-
-After supervision starts, the right-side **Environment** panel shows its status and the next scheduled review time. Select **Review now** to inspect the current progress immediately. The action is temporarily disabled while a review is already running so the task cannot start concurrent supervisor checks.
+With auto-correct enabled (outside manual-only mode), a background task sends its completion notification after the supervisor confirms the latest response needs no correction. Supervision settings belong to the current task and appear in the right-side **Environment** panel with status, next scheduled time (for interval mode), and **Review now**. Default principles can be maintained under **Settings → Context**.
 
 ## Inspect failures and retry status
 
 While a reply is retrying, the processing area distinguishes server overload, rate limiting, and reconnection, and shows attempt counts when supplied by the runtime. The status disappears when progress resumes. A terminal failure shows the relevant timeout, connection, or overload message below the reply, with **Retry** and **Switch model and retry** when available. Select **Error details** to expand the original diagnostics, or select it again to collapse them. Internal recovery information such as an app-server restart appears only in these details. A response timeout means no progress arrived within the stated interval; it does not establish that the model provider was slow.
+
+<a id="retry-git-summary"></a>
+
+Select **Toggle summary** in the top-right corner of the task and look under **Environment**. If the workspace is available but Git information fails to load, select **Retry** beside the message to read the branch and change counts again. This leaves the repository unchanged. The counts beside **Changes** stay blank while unavailable. A confirmed count of zero additions and deletions appears as `+0 -0`.
 
 <a id="processing-activity"></a>
 

@@ -31,9 +31,22 @@ export async function selectDesktopView(control, view, timeoutMs) {
 
 const centerY = item => item.top + item.height / 2
 
-function assertSidebarHeader(brand, search, more, views) {
+export function assertWorkbenchLauncher(launcher, before, after) {
+  assert.ok(launcher.hitTestVisible, 'The workbench launcher must be unobstructed')
+  assert.equal(launcher.height, 28, 'Use the desktop toolbar target height')
+  assert.equal(centerY(launcher), centerY(before), 'Center the workbench on its row')
+  assert.ok(
+    before.right + 4 <= launcher.left && launcher.right + 4 <= after.left,
+    'Keep the workbench clear of adjacent controls'
+  )
+  assert.ok(launcher.scrollWidth <= launcher.clientWidth, 'Show the full workbench control')
+}
+
+function assertSidebarHeader(brand, launcher, search, more, views) {
   assert.equal(brand.text, 'WeWork')
   assert.ok(brand.width > 0 && brand.left >= views.left && brand.right <= search.left)
+  assertWorkbenchLauncher(launcher, brand, search)
+  assert.match(launcher.text, /^(工作台|Workbenches)$/)
   for (const item of [search, more]) {
     assert.ok(item.hitTestVisible, `Sidebar action ${item.testId} must be unobstructed`)
     assert.equal(item.width, 28)
@@ -47,6 +60,7 @@ function assertSidebarHeader(brand, search, more, views) {
 
 export function assertSidebarNavigation(
   brand,
+  launcher,
   search,
   more,
   views,
@@ -54,7 +68,7 @@ export function assertSidebarNavigation(
   label,
   lastAction = create
 ) {
-  assertSidebarHeader(brand, search, more, views)
+  assertSidebarHeader(brand, launcher, search, more, views)
   assert.ok(create.hitTestVisible, `Sidebar action ${create.testId} must be unobstructed`)
   assert.equal(create.top - views.bottom, 8, 'Leave 8px between the tabs and the create action')
   assert.equal(create.height, 32, 'Keep the create action one directory row high')
@@ -80,6 +94,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     'titlebar-main-actions',
     'wework-notifications-button',
     'workspace-rail-brand',
+    'workbench-launcher',
     'runtime-search-button',
     'sidebar-more-tools',
     'desktop-views',
@@ -106,22 +121,34 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     !controls.some(item => item.testId === 'automation-button'),
     'Scheduled must not appear in the task view'
   )
-  const [launcher, tools, bell, brand, search, more, strip, create, primary, trigger, ...views] =
-    ids.map(id => singleControl(controls, id))
+  const [
+    addTab,
+    tools,
+    bell,
+    brand,
+    launcher,
+    search,
+    more,
+    strip,
+    create,
+    primary,
+    trigger,
+    ...views
+  ] = ids.map(id => singleControl(controls, id))
   const sameRow = items =>
     Math.max(...items.map(item => item.top)) < Math.min(...items.map(item => item.bottom))
-  assert.ok(sameRow([launcher, tools, bell]), 'Conversation and window tools share one row')
-  assert.ok(tools.right <= launcher.left && launcher.right <= bell.left, 'Header actions must fit')
+  assert.ok(sameRow([addTab, tools, bell]), 'Conversation and window tools share one row')
+  assert.ok(addTab.right <= tools.left && tools.right <= bell.left, 'Header actions must fit')
   assert.ok(sameRow(views), 'All four views must fit on one row')
   const label = controls[controls.indexOf(create) + 1]
-  assertSidebarNavigation(brand, search, more, strip, create, label, trigger)
+  assertSidebarNavigation(brand, launcher, search, more, strip, create, label, trigger)
   assertTaskViewSplit(create, primary, trigger)
-  assert.ok(launcher.bottom <= brand.top, 'Keep the sidebar title below the window controls')
+  assert.ok(addTab.bottom <= brand.top, 'Keep the sidebar title below the window controls')
   assert.equal(views[0].left, strip.left)
   assert.ok(Math.abs(views.at(-1).right - strip.right) <= 0.5, 'Fill the entire view strip')
   assert.ok(views.every(view => launcher.bottom <= view.top && view.bottom <= create.top))
   assert.ok(
-    [...views, launcher, bell].every(item => item.hitTestVisible),
+    [...views, addTab, bell].every(item => item.hitTestVisible),
     'Navigation must be unobstructed'
   )
   assert.equal(views[0].attributes['aria-selected'], 'true')
@@ -136,6 +163,7 @@ async function verifyScheduledShortcut(control, shortcut) {
   const heading = `${navigation} .sidebar-section-heading:has([data-testid="automation-button"])`
   const ids = [
     'workspace-rail-brand',
+    'workbench-launcher',
     'runtime-search-button',
     'sidebar-more-tools',
     'desktop-views',
@@ -151,13 +179,13 @@ async function verifyScheduledShortcut(control, shortcut) {
     await control.command('getElementMetrics', selectors.join(', '), { value: 'includeText' })
   )
   assert.equal(buttons.length, ids.length + 4, 'Expected a single heading and labeled clock')
-  const [brand, search, more, views, directory, clock, icon, label] = buttons
+  const [brand, launcher, search, more, views, directory, clock, icon, label] = buttons
   assert.deepEqual(
     buttons.slice(0, ids.length).map(button => button.testId),
     ids
   )
   assert.equal(clock.testId, 'automation-button')
-  assertSidebarHeader(brand, search, more, views)
+  assertSidebarHeader(brand, launcher, search, more, views)
   assert.match(directory.text, /^(个人助理|Personal assistants)$/)
   assert.equal(directory.left - views.left, 4, 'Keep the section heading on the icon inset')
   assert.equal(centerY(directory) - views.bottom, 24, 'Align Personal assistants with New task')

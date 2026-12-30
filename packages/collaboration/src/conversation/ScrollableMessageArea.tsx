@@ -146,6 +146,7 @@ function ScrollableMessagePaneContent({
     loadedTranscriptRanges,
     autoScrollSuspended,
     initialScrollPosition,
+    messageTarget,
   })
   // The composer is a sticky overlay inside the scroller, so its height is part of
   // the viewport that the turn navigation must stay out of.
@@ -235,12 +236,16 @@ function ScrollableMessagePaneContent({
     onNavigationTargetChange: handleTurnNavigationScrollTargetChange,
     onNavigationFailure: onSearchNavigationFailure,
   })
+  const openingTarget = messageTarget === 'latest' ? undefined : messageTarget
   const scrollToBottomButton = showScrollButton ? (
     <ControlButton
       variant="unstyled"
       type="button"
       data-testid="scroll-to-bottom-button"
-      onClick={handleScrollToBottom}
+      onClick={() => {
+        openingTarget?.onJumpToLatest?.()
+        handleScrollToBottom()
+      }}
       className={cn(
         'absolute bottom-4 left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-border bg-surface text-text-primary shadow-sm hover:bg-muted',
         scrollButtonClassName
@@ -443,7 +448,7 @@ function ScrollableMessagePaneContent({
         </div>
       )}
       <MessageTurnNavigation
-        messageTarget={messageTarget}
+        messageTarget={openingTarget}
         key={currentScrollKey ?? 'keyless-conversation'}
         translate={translate}
         messages={messages}

@@ -467,10 +467,34 @@ async def retry_after_skill_and_restore_failure(
             redis.hget(f"wegent-sandbox-session:{runtime.task_id}", "__sandbox__")
         )
         assert "workspace_restore_pending" not in stored["metadata"]
+        await verify_completion_handoff(
+            client, redis, runtime.task_id, recovered["container_name"]
+        )
     print(
         "PASS failed Skill deployment and restore survive interrupted cleanup and restore on retry",
         flush=True,
     )
+
+
+async def verify_completion_handoff(
+    client: httpx.AsyncClient, redis: Redis, task_id: int, container: str
+) -> None:
+    url = f"{MANAGER}/sandboxes/{task_id}"
+    key = f"wegent-sandbox:lock:task-lifecycle:{task_id}"
+    owner = uuid4().hex
+    assert redis.set(key, owner, nx=True, ex=30)
+    state = json_response(await client.get(f"{url}/cleanup-state"))
+    assert state["present"] is True
+    endpoint = f"{url}/terminate-with-lease"
+    rejected = await client.post(endpoint, json={"owner_token": "stale"}, timeout=3)
+    assert rejected.status_code == 503 and redis.get(key) == owner.encode()
+    result = json_response(
+        await client.post(endpoint, json={"owner_token": owner}, timeout=10)
+    )
+    assert result["status"] == "terminated" and not redis.exists(key)
+    assert not docker("ps", "-aq", "--filter", f"name=^/{container}$").stdout.strip()
+    replay = await client.post(endpoint, json={"owner_token": owner}, timeout=3)
+    assert replay.status_code == 503 and not redis.exists(key)
 
 
 async def main() -> None:

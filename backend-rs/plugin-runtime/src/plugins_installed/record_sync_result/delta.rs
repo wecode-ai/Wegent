@@ -62,13 +62,9 @@ impl Receipt<'_> {
         payload: &serde_json::Value,
     ) -> MysqlResult<Option<i64>> {
         match self {
-            Self::Delta(id) => {
-                let owned: Vec<(i64,)> = tx.fetch_all(owned_scope(user), ()).await?;
-                Ok(
-                    (owned.contains(&(id,)) && payload_plugin_ids(payload).contains(&id))
-                        .then_some(id),
-                )
-            }
+            // installation_scope performs the exact owner, kind, namespace and
+            // primary-key check immediately below, before acquiring any lease.
+            Self::Delta(id) => Ok(payload_plugin_ids(payload).contains(&id).then_some(id)),
             Self::First(scope) => {
                 let ids = scope
                     .get_or_try_init(|| async {

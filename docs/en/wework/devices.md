@@ -67,6 +67,13 @@ Turning the switch off blocks subsequent remote task access. Keep Wework running
 <!-- ui-source: src/pages/OidcCallbackPage.tsx -->
 <!-- ui-source: src/pages/WeworkAuthorizePage.tsx -->
 
+<a id="cloud-device-identity"></a>
+
+Disconnecting in **Settings → Personal → Cloud connection** clears your session and keeps the encrypted device identity already saved for that cloud.
+
+- **If saving fails**, unlock your system keychain and select **Retry saving**. If the identity has never been saved separately, cancelling the retry discards it. The next sign-in creates a new identity and plugins may need authorization again.
+- **If reconnecting reports an unreadable identity**, cancel sign-in, unlock the keychain and try again. Choose **Reset device identity** only if recovery fails. A successful sign-in that returns a refresh token replaces only that cloud’s identity. You may need to authorize plugins again after a reset. Older servers that issue only an access token cannot complete the reset.
+
 ### Login and authorization return
 
 Depending on deployment, the authorization flow may show password login or the organization's OIDC button. Administrator password setup appears only when the service requires initial administrator setup; ordinary users should not initialize an administrator account.
@@ -80,6 +87,12 @@ The workbench then includes server models, cloud devices, and remote devices. Di
 ## Cloud and remote devices
 
 <a id="cloud-device-upgrade-reminder"></a>
+
+### Bookmark a cloud IDE
+
+On deployments with an IDE proxy, wait for the IDE to load and bookmark the final `/ide/` or `/ide/project/<id>/` address. Avoid saving or sharing launch links containing `token`. When the session expires, reopen the bookmark and sign in to Wegent if prompted. Device bookmarks retain the working directory. Project bookmarks use the current device binding and project directory. The device must be online and the browser must accept cookies for the proxy.
+
+Set Executor's `DEVICE_IDE_PROXY_ORIGIN` and Web's `RUNTIME_DEVICE_IDE_PROXY_ORIGIN` to the HTTPS proxy origin used by Backend for launch links. Set Executor's `DEVICE_IDE_WEB_ORIGIN` to the Wegent Web HTTPS origin. The proxy must strip the device prefix, set `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix`, and restore the prefix on root-relative redirects and cookie paths.
 
 ### Cloud device upgrade reminder
 

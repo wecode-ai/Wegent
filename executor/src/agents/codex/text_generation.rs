@@ -7,6 +7,7 @@ pub(super) async fn prepare_text_model_catalog(
 ) -> Result<(), String> {
     if request.extra.get("enable_tools").and_then(Value::as_bool) != Some(false)
         && !super::memory_review::applies(request)
+        && !super::supervisor_review::applies(request)
     {
         return Ok(());
     }
@@ -21,7 +22,10 @@ pub(super) async fn prepare_text_model_catalog(
         .flatten()
         .map(|entry| entry["effective"].clone())
         .collect();
-    let catalog = restricted_model_catalog(&effective, super::memory_review::applies(request))?;
+    let catalog = restricted_model_catalog(
+        &effective,
+        super::memory_review::applies(request) || super::supervisor_review::applies_deep(request),
+    )?;
     let mut temporary = tempfile::Builder::new()
         .prefix("wework-text-model-")
         .suffix(".json")

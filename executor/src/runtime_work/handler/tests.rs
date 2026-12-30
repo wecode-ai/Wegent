@@ -2870,9 +2870,11 @@ fn hydrating_goal_status_does_not_update_task_activity_time() {
         "Task".to_owned(),
     );
     link.updated_at = 1_780_000_000_000;
-    handler.upsert_local_task(link);
+    handler.upsert_local_task(link.clone());
 
-    handler.hydrate_runtime_task_goal_status("task-1", Some("active".to_owned()));
+    handler
+        .hydrate_runtime_task_goal_status(&link, Some("active".to_owned()))
+        .unwrap();
 
     let task = handler
         .local_task_link("task-1")
@@ -2895,9 +2897,11 @@ fn hydrating_unchanged_goal_status_does_not_update_task_activity_time() {
     );
     link.goal_status = Some("active".to_owned());
     link.updated_at = 1_780_000_000_000;
-    handler.upsert_local_task(link);
+    handler.upsert_local_task(link.clone());
 
-    handler.hydrate_runtime_task_goal_status("task-1", Some("active".to_owned()));
+    handler
+        .hydrate_runtime_task_goal_status(&link, Some("active".to_owned()))
+        .unwrap();
 
     let task = handler
         .local_task_link("task-1")
@@ -3105,21 +3109,21 @@ fn failed_responses_emit_runtime_turn_duration() {
     let _ = fs::remove_file(index_path);
 }
 
+pub(super) async fn cleanup_event(receiver: &mut broadcast::Receiver<Value>) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = receiver.recv().await.unwrap();
+            if event["payload"]["data"]["archiveCleanup"].is_object() {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("archive cleanup must publish its result")
+}
+
 #[test]
 fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
-    async fn cleanup_event(receiver: &mut broadcast::Receiver<Value>) -> Value {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let event = receiver.recv().await.unwrap();
-                if event["payload"]["data"]["archiveCleanup"].is_object() {
-                    return event;
-                }
-            }
-        })
-        .await
-        .expect("archive cleanup must publish its result")
-    }
-
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
@@ -3196,7 +3200,7 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
             .unwrap();
 
         handler
-            .delete_archived_link_background(link.clone(), false)
+            .delete_archived_link_background(&link.archived_delete_key(), false)
             .await;
 
         assert!(path.exists());
@@ -3213,7 +3217,9 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
             .is_empty());
 
         fs::write(path.join(".git"), marker).unwrap();
-        handler.delete_archived_link_background(link, false).await;
+        handler
+            .delete_archived_link_background(&link.archived_delete_key(), false)
+            .await;
         assert!(!path.exists());
         check_receipts(1);
         assert!(handler.local_task_link("task-1").is_none());
@@ -3659,6 +3665,9 @@ fn transcript_presentation_matches_a_complete_reference_token() {
 #[test]
 fn transcript_navigation_is_not_limited_to_the_visible_message_page() {
     let messages = vec![
+        navigation_message(
+            &json!({"role":"user","content":"hidden guidance","suppressedUserMessage":true}),
+        ),
         json!({
             "id": "user-old",
             "turnId": "turn-old",
@@ -3708,6 +3717,7 @@ fn transcript_navigation_is_not_limited_to_the_visible_message_page() {
     assert_eq!(response["messages"].as_array().unwrap().len(), 2);
     assert_eq!(response["messages"][0]["content"], "new prompt");
     assert_eq!(response["turnNavigation"].as_array().unwrap().len(), 2);
+    assert_eq!(response["turnNavigation"][0]["messageIndex"], 1);
     assert_eq!(response["turnNavigation"][0]["promptPreview"], "old prompt");
     assert_eq!(response["turnNavigation"][1]["promptPreview"], "new prompt");
 }
@@ -3779,18 +3789,20 @@ fn transcript_canonical_turns_preserve_provider_turn_and_item_order() {
 #[test]
 fn cached_shell_result_uses_the_assistant_stream_item_identity() {
     let builder = crate::emitter::ResponsesEventBuilder::new("task", "shell-turn", "model");
+    let body = "  A response sent once \n";
     let turns = transcript_canonical_turns(
         &[json!({
             "id": "task:assistant:shell-turn",
             "assistantItemId": builder.output_item_id(),
             "turnId": "shell-turn",
             "role": "assistant",
-            "content": "A response sent once",
+            "content": body,
             "status": "done",
         })],
         TranscriptTurnItemSource::CachedMessages,
     );
-    let streamed = builder.response_text_delta("A response sent once", 0);
+    let streamed = builder.response_text_delta(body, 0);
+    assert_eq!(turns[0]["items"][0]["content"], streamed.data["delta"]);
     assert_eq!(turns[0]["items"][0]["id"], streamed.data["item_id"]);
 }
 
@@ -4751,6 +4763,28 @@ fn native_router_publishes_parent_and_registers_child_route() {
         spawned["payload"]["data"]["block"]["id"],
         "subagent-thread-child"
     );
+    assert!(spawned["payload"]["data"]["block"]["parent_tool_use_id"].is_null());
+
+    handler.route_codex_notification(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "item": {
+                "id": "nested-spawn",
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "receiverThreadIds": ["thread-leaf"],
+                "status": "completed"
+            }
+        }
+    }));
+    let activity = event_rx.try_recv().expect("nested spawn activity");
+    assert_eq!(activity["event"], "response.subagent.activity");
+    let nested = event_rx.try_recv().expect("nested spawn block");
+    let block = &nested["payload"]["data"]["block"];
+    assert_eq!(block["id"], "subagent-thread-leaf");
+    assert_eq!(block["parent_tool_use_id"], "subagent-thread-child");
 
     handler.route_codex_notification(json!({
         "method": "item/started",
@@ -5974,7 +6008,7 @@ fn same_label_fixture_paths_are_unique_under_parallel_creation() {
     );
 }
 
-fn initialize_test_repository(path: &Path) {
+pub(super) fn initialize_test_repository(path: &Path) {
     fs::create_dir_all(path).unwrap();
     for args in [
         &["init"][..],
@@ -5988,15 +6022,10 @@ fn initialize_test_repository(path: &Path) {
     run_test_git(path, &["commit", "-m", "base"]);
 }
 
-fn run_test_git(path: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .output()
-        .unwrap();
+pub(super) fn run_test_git(path: &Path, args: &[&str]) {
+    let mut git = std::process::Command::new("git");
+    crate::local::native_git::clear_local_git_env(&mut git);
+    let output = git.arg("-C").arg(path).args(args).output().unwrap();
     assert!(
         output.status.success(),
         "git -C {} {} failed: {}",
@@ -6407,7 +6436,7 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
         .commit_native_restore(task("replacement"), Some(&original))
         .unwrap();
     assert_eq!(restored.thread_id.as_deref(), Some("replacement"));
-    assert!(store.finish_archived_task_deletion(&original).is_none());
+    assert!(!store.finish_archived_task_deletion(&original, &[]).unwrap());
     assert!(store
         .commit_native_restore(task("stale"), Some(&original))
         .is_err());
@@ -6415,7 +6444,7 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
     assert!(store
         .commit_native_restore(task("deleted"), Some(&restored))
         .is_err());
-    assert!(store.finish_archived_task_deletion(&restored).is_some());
+    assert!(store.finish_archived_task_deletion(&restored, &[]).unwrap());
     assert!(store
         .commit_native_restore(task("recreated"), None)
         .is_err());

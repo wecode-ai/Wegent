@@ -40,11 +40,11 @@ import {
   findRuntimeTaskProjectWork,
   findRuntimeTaskWorkspace,
   getRuntimeTaskRouteKey,
-  getRuntimeTaskWorkspacePath,
   isSameRuntimeTaskAddress,
   isSameRuntimeTaskIdentity,
   mergeRuntimeTaskAddresses,
   projectTaskAddresses,
+  workspaceOnDevice,
   workspaceTaskAddresses,
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
@@ -543,8 +543,8 @@ export function useWorkbenchRuntimeTasks({
 
       if (sourceTask && sourceWorkspace) {
         const now = new Date().toISOString()
-        const workspacePath =
-          response.target.workspacePath || getRuntimeTaskWorkspacePath(sourceWorkspace, sourceTask)
+        const { deviceId } = response.target
+        const workspacePath = response.target.workspacePath || target.workspacePath
         const modelSelection =
           options.modelSelection ??
           sourceTask.modelSelection ??
@@ -553,8 +553,9 @@ export function useWorkbenchRuntimeTasks({
           type: 'runtime_task_optimistic_upserted',
           project: state.currentProject,
           workspace: {
-            ...sourceWorkspace,
-            deviceId: response.target.deviceId,
+            available: true,
+            ...workspaceOnDevice(sourceWorkspace, deviceId, state.devices),
+            deviceId,
             workspacePath,
             tasks: [],
           },
@@ -616,6 +617,7 @@ export function useWorkbenchRuntimeTasks({
       setComposerErrorForScope,
       state.currentProject,
       state.currentRuntimeTask,
+      state.devices,
       state.runtimeWork,
       t,
     ]

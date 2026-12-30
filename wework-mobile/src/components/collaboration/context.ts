@@ -3,7 +3,13 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import type { useMobileRuntime } from '@/hooks/useMobileRuntime'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type { ConversationItem } from '@/types/runtime'
-import type { Collaboration, Project, IssueTarget, Issue } from '@/services/collaboration'
+import {
+  createCollaboration,
+  type Collaboration,
+  type Project,
+  type IssueTarget,
+} from '@/services/collaboration'
+import { CollaborationServiceContext } from '../workspaceContext'
 import {
   createAsyncResource,
   subscribeIdleResource,
@@ -22,8 +28,9 @@ export type CollaborationProps = {
 export type AgentChoice = { id: number; name: string }
 export type Routes = {
   overview: undefined
+  pendingDetail: { id: string; history: boolean }
   project: { project: Project }
-  issue: IssueTarget
+  issue: IssueTarget & { rootCommentId?: string }
   compose: { project?: Project; agent?: AgentChoice } | undefined
 }
 export type Screen<T extends keyof Routes> = NativeStackScreenProps<Routes, T>
@@ -32,11 +39,14 @@ export const Context = createContext<
   | (CollaborationProps & {
       service: Collaboration
       projects: Project[]
-      changed: (target: IssueTarget, updated?: Issue) => void
-      onChange: (listener: (target: IssueTarget, updated?: Issue) => void) => () => void
+      changed: Collaboration['changed']
+      onChange: Collaboration['onChange']
     })
   | null
 >(null)
+export function useCollaborationService() {
+  return useContext(CollaborationServiceContext)!(createCollaboration)
+}
 export function useCollaboration() {
   return useContext(Context)!
 }

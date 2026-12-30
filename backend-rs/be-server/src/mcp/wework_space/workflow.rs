@@ -26,7 +26,9 @@ use wegent_project_coordination::{
     project_chat_message::{
         InsertMessage, insert_message_on, message_activity_key, shared_message_payload,
     },
-    project_group_access::{coordination_key, current_dispatch_id, member_id},
+    project_group_access::{
+        coordination_key, current_dispatch_id, manager_reply_decision_id, member_id,
+    },
 };
 mod plan;
 mod reply;
@@ -323,7 +325,13 @@ async fn admit(
         let digest = hash(crate::json_compat::python_json_compact(&input));
         let previous:Option<(Json<Value>,)>=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? FOR UPDATE",(mid.as_str(),issue.cloud_project_id.as_str(),key)).await.map_err(internal)?;
         if let Some(reply) = manager.reply() {
-            reply.require_plan(&root, root_row, &mid, previous.as_ref().map(|(Json(v),)| v))?;
+            reply.admit_plan(
+                &mut root,
+                root_row,
+                &status,
+                &mid,
+                previous.as_ref().map(|(Json(v),)| v),
+            )?;
         }
         if let Some((Json(prior),)) = previous {
             manager.receipt(&prior, &digest, "request_digest")?;
@@ -472,7 +480,16 @@ async fn admit(
             ));
             let mut data = json!({"dispatch_role":"manager","activity_type":"manager_status_comment","dispatch_id":manager.dispatch,"target_status":target,"reason":a["reason"],"manager_runtime_task_id":manager.turn});
             public.record_digest(&mut data);
-            let message_id = store::new_uuid();
+            let message_id = match manager.reply() {
+                Some(reply) => manager_reply_decision_id(
+                    &issue.cloud_project_id,
+                    key,
+                    &manager.dispatch,
+                    reply.execution,
+                    receipt,
+                ),
+                None => store::new_uuid(),
+            };
             let inserted = manager
                 .message(tx, &issue, &message_id, &client, &public.text, data)
                 .await?;

@@ -47,7 +47,7 @@ import {
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
 } from '@/lib/workbench-device'
-import type { WorkbenchMessage } from '@/types/workbench'
+import type { RuntimeWorkLoadState, WorkbenchMessage } from '@/types/workbench'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeftRight, Bot, Menu } from 'lucide-react'
@@ -92,7 +92,11 @@ export function MobileWorkbenchLayout() {
           background.imagePath && background.inMain ? 'h-dvh bg-background/20' : 'h-dvh'
         )}
       >
-        <MobileWorkbenchPane key={getWorkbenchPaneKey(activePane)} pane={activePane} />
+        <MobileWorkbenchPane
+          key={getWorkbenchPaneKey(activePane)}
+          pane={activePane}
+          runtimeWorkLoad={state.runtimeWorkLoad}
+        />
       </div>
     </div>
   )
@@ -100,8 +104,10 @@ export function MobileWorkbenchLayout() {
 
 const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   pane,
+  runtimeWorkLoad,
 }: {
   pane: WorkbenchPaneIdentity
+  runtimeWorkLoad: RuntimeWorkLoadState
 }) {
   const appearanceContext = useOptionalAppearance()
   const appearance = appearanceContext?.appearance ?? defaultAppearance
@@ -758,7 +764,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
         devices={state.devices}
         projects={state.projects}
         runtimeWork={state.runtimeWork}
-        runtimeWorkLoad={state.runtimeWorkLoad}
+        runtimeWorkLoad={runtimeWorkLoad}
         currentProjectId={activeConversationProject?.id}
         currentRuntimeTask={currentRuntimeTask}
         unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
@@ -786,26 +792,27 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
         onOpenRuntimeTask={onOpenRuntimeTask}
         onRefreshWorkLists={onRefreshWorkLists}
       />
-      <TaskForkDialog
-        key={forkDialogOpen ? `open-${currentRuntimeTask?.taskId ?? 'none'}` : 'closed'}
-        open={forkDialogOpen}
-        source={currentRuntimeTask}
-        runtimeWork={state.runtimeWork}
-        currentProject={activeConversationProject}
-        devices={state.devices}
-        requiresStop={paneIsBusy}
-        onOpenChange={setForkDialogOpen}
-        onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
-        onPrepareDeviceWorkspace={onPrepareDeviceWorkspace}
-        onDeleteDeviceWorkspace={onDeleteDeviceWorkspace}
-        onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
-        onGetProjectWorkspaceRoot={onGetProjectWorkspaceRoot}
-        onListDeviceDirectories={onListDeviceDirectories}
-        onCreateDeviceDirectory={onCreateDeviceDirectory}
-        onFork={async target => {
-          await forkCurrentRuntimeTask(target)
-        }}
-      />
+      {forkDialogOpen && currentRuntimeTask && (
+        <TaskForkDialog
+          key={currentRuntimeTask.taskId}
+          source={currentRuntimeTask}
+          runtimeWork={state.runtimeWork}
+          currentProject={activeConversationProject}
+          devices={state.devices}
+          requiresStop={paneIsBusy}
+          onOpenChange={setForkDialogOpen}
+          onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
+          onPrepareDeviceWorkspace={onPrepareDeviceWorkspace}
+          onDeleteDeviceWorkspace={onDeleteDeviceWorkspace}
+          onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
+          onGetProjectWorkspaceRoot={onGetProjectWorkspaceRoot}
+          onListDeviceDirectories={onListDeviceDirectories}
+          onCreateDeviceDirectory={onCreateDeviceDirectory}
+          onFork={async target => {
+            await forkCurrentRuntimeTask(target)
+          }}
+        />
+      )}
     </div>
   )
 })

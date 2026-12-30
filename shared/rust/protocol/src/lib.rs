@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2a;
 pub mod assistant_share;
 pub mod chat_errors;
 pub mod collaboration;

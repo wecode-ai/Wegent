@@ -29,6 +29,7 @@ import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button as ControlButton } from '../markdown/Button'
 import { useCollaborationPortalTheme } from '../theme'
 import {
+  PROJECT_MENU_ACTION_BUTTON_CLASS,
   getProjectDeviceId,
   getProjectMenuDeviceLabel,
   getProjectMenuDeviceName,
@@ -711,10 +712,10 @@ export function ProjectWorkBar({
                 type="button"
                 data-testid="add-local-project-option"
                 onClick={() => handleCreateProject('existing')}
-                className="flex h-8 max-md:min-h-11 w-full items-center gap-3 rounded-lg px-4 text-left text-sm font-medium leading-[18px] text-text-secondary hover:bg-muted"
+                className={PROJECT_MENU_ACTION_BUTTON_CLASS}
               >
-                <FolderPlus className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1">
+                <FolderPlus aria-hidden="true" className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
                   {menuLabels?.addLocal ?? t('workbench.add_local_project', '添加本地项目')}
                 </span>
               </ControlButton>
@@ -729,10 +730,10 @@ export function ProjectWorkBar({
                 type="button"
                 data-testid="no-project-option"
                 onClick={handleClearProject}
-                className="flex h-8 max-md:min-h-11 w-full items-center gap-3 rounded-lg px-4 text-left text-sm font-medium leading-[18px] text-text-secondary hover:bg-muted"
+                className={PROJECT_MENU_ACTION_BUTTON_CLASS}
               >
-                <FolderX className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1">
+                <FolderX aria-hidden="true" className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
                   {menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
                 </span>
               </ControlButton>

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { commandExecutionPayload, mergeCommandExecutionPayload } from './command-execution'
+import { retainSubagentPath } from './workbench-subagent-activity'
 export { projectWorkbenchSubagentActivity } from './workbench-subagent-activity'
 
 export type WorkbenchMessageRole = 'user' | 'assistant' | 'system'
@@ -759,7 +760,7 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
     blockMap.set(
       block.id,
       existing
-        ? ({
+        ? retainSubagentPath(existing, {
             ...existing,
             ...blockWithoutChildren
           } as WorkbenchProcessingBlock<TFileChanges>)
@@ -1549,6 +1550,7 @@ function withBlockCompletionTime<TFileChanges>(
   previous: WorkbenchProcessingBlock<TFileChanges>,
   next: WorkbenchProcessingBlock<TFileChanges>
 ): WorkbenchProcessingBlock<TFileChanges> {
+  if (next.type === 'subagent') next = retainSubagentPath(previous, next)
   const wasActive = previous.status !== 'done' && previous.status !== 'error'
   const isComplete = next.status === 'done' || next.status === 'error'
   if (!wasActive || !isComplete || next.completedAt !== undefined) return next

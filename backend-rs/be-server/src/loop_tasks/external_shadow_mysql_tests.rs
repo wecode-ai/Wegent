@@ -551,6 +551,131 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
     ).await.unwrap();
     assert_eq!(response["id"], id);
     assert_eq!(response["loop_item_id"], "EXT-1");
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('EXT-2','task','1001',7,'',NOW(),NOW())",
+        (),
+    ).await.unwrap();
+    for target in ["EXT-2", "EXT-1", "EXT-2"] {
+        let binding = bind_task(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            state.task_store.as_ref(),
+            target,
+            7,
+            &input,
+        )
+        .await
+        .unwrap();
+        let actual = crate::json_contract_tests::serialized(binding).unwrap();
+        assert_eq!(actual["loop_item_id"], target);
+        if target == "EXT-1" {
+            assert_eq!(actual["id"], id);
+        }
+        let links:Vec<String>=writer.mysql.fetch_all(
+            "SELECT loop_item_id FROM loop_items WHERE resource_type='execution' AND task_user_id=7 AND task_id='session'
+             AND unlinked_at IS NULL ORDER BY sort_order DESC, linked_at DESC, id DESC",()
+        ).await.unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0], target);
+        assert_ne!(links[0], links[1]);
+    }
+    use wegent_project_coordination::loop_tasks::task_binding::{
+        selection_after_unlink, unlink_on,
+    };
+    // A newer retained link loses its project grant. Neither reads nor the
+    // writer's unlink receipt should install it as the task context.
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,project_key,name,description,status,created_by_user_id,metadata,created_at,updated_at)
+         VALUES ('1002','project','HIDDEN','Other project','','active',8,JSON_OBJECT('task_provider','local','default_issue_security','open'),NOW(),NOW())",()
+    ).await.unwrap();
+    writer.mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,json,is_active) VALUES (102,8,'CollaborationWorkspace','other','default',JSON_OBJECT(),1)",()).await.unwrap();
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status) VALUES
+         (4,'CloudProject',1002,'workspace','102',8,'Maintainer','approved'),
+         (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('HIDDEN-1','task','1002',8,'',NOW(),NOW())",()
+    ).await.unwrap();
+    bind_task(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        state.task_store.as_ref(),
+        "HIDDEN-1",
+        7,
+        &input,
+    )
+    .await
+    .unwrap();
+    let repository = super::super::loop_repository::LoopItemRepository::new(&writer.mysql);
+    assert_eq!(
+        repository
+            .find_cloud_context_binding(7, "device", "session")
+            .await
+            .unwrap()
+            .unwrap()
+            .loop_item_id
+            .as_deref(),
+        Some("HIDDEN-1")
+    );
+    writer
+        .mysql
+        .execute("DELETE FROM resource_members WHERE id=5", ())
+        .await
+        .unwrap();
+    let current = repository
+        .find_cloud_context_binding(7, "device", "session")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.loop_item_id.as_deref(), Some("EXT-2"));
+    let recover = |expected| selection_after_unlink(&mysql, 7, "device", "session", expected);
+    assert!(recover(Some(&id)).await.unwrap().is_none());
+    let recovery = recover(None).await.unwrap().unwrap().next.unwrap();
+    assert_eq!(recovery["loop_item_id"], "EXT-2");
+    mysql
+        .with_transaction(async |tx| {
+            let stale =
+                unlink_on(tx, 7, "device", "session", Some("EXT-2"), Some(&id), true).await?;
+            assert!(stale.is_none());
+            let current = unlink_on(tx, 7, "device", "session", None, None, true)
+                .await?
+                .unwrap();
+            assert_eq!(current.next.unwrap()["id"], id);
+            let last = unlink_on(tx, 7, "device", "session", Some("EXT-1"), Some(&id), true)
+                .await?
+                .unwrap();
+            assert!(last.next.is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    assert!(recover(Some(&id)).await.unwrap().unwrap().next.is_none());
+
+    // Even when no link is visible, the next selection must outrank a revoked link.
+    let conditional = serde_json::from_value(json!({
+        "deviceId":"device", "taskId":"session", "expectedBindingId":"", "expectedProjectId":"1001"
+    }))
+    .unwrap();
+    bind_task(
+        state.execution_queue().project_issues(),
+        &state.attachment_http,
+        state.task_store.as_ref(),
+        "EXT-1",
+        7,
+        &conditional,
+    )
+    .await
+    .unwrap();
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status)
+        VALUES (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    let restored = repository
+        .find_cloud_context_binding(7, "device", "session")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.loop_item_id.as_deref(), Some("EXT-1"));
     mysql.close().await;
     writer.close().await;
     reader.close().await;

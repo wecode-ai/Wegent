@@ -22,8 +22,10 @@ def binding_database(mysql_url):
         sa.Column("id", sa.String(64), primary_key=True),
         sa.Column("resource_type", sa.String(32)),
         sa.Column("task_user_id", sa.Integer),
+        sa.Column("cloud_project_id", sa.String(64), server_default="42"),
         sa.Column("device_id", sa.String(255)),
         sa.Column("task_id", sa.String(255)),
+        sa.Column("sort_order", sa.Integer, nullable=False, server_default="0"),
         sa.Column("linked_at", sa.DateTime),
         sa.Column("unlinked_at", sa.DateTime),
         sa.Column("deleted_at", sa.DateTime),
@@ -39,6 +41,7 @@ def _context(engine, owner_id, aliases, task_id="runtime-task"):
     query = SQL.format(
         columns="loop_items.id, loop_items.device_id",
         device_ids=", ".join("?" for _ in aliases),
+        project_access="loop_items.cloud_project_id = '42'",
     ).replace("?", "%s")
     with engine.connect() as db:
         return (
@@ -56,6 +59,7 @@ def test_rust_cloud_context_alias_sql_keeps_the_binding_address_and_owner(
     engine, bindings = binding_database
     baseline = {
         "resource_type": "execution",
+        "cloud_project_id": "42",
         "task_user_id": 19,
         "device_id": stored_alias,
         "task_id": "runtime-task",
@@ -64,6 +68,7 @@ def test_rust_cloud_context_alias_sql_keeps_the_binding_address_and_owner(
         "deleted_at": unset,
     }
     invalid_rows = [
+        {"id": "revoked", "cloud_project_id": "43"},
         {"id": "foreign-owner", "task_user_id": 20},
         {"id": "other-session", "task_id": "another-task"},
         {"id": "other-installation", "device_id": "app-record-8"},
@@ -125,4 +130,12 @@ def test_rust_cloud_context_alias_sql_selects_the_newest_active_binding(
     assert dict(_context(engine, 19, ["electron-app", "app-record-7"])) == {
         "id": "3",
         "device_id": "electron-app",
+    }
+
+    # A reactivated link can have the same second-level timestamp and a smaller ID.
+    with engine.begin() as db:
+        db.execute(bindings.update().where(bindings.c.id == "2").values(sort_order=1))
+    assert dict(_context(engine, 19, ["electron-app", "app-record-7"])) == {
+        "id": "2",
+        "device_id": "app-record-7",
     }

@@ -21,9 +21,32 @@ impl CommentExecution {
         project: &str,
         item: &str,
     ) -> MysqlResult<Vec<Self>> {
+        Self::read_scope(tx, project, item, "").await
+    }
+
+    pub async fn for_turn(
+        tx: &mut impl MysqlTransaction,
+        project: &str,
+        item: &str,
+        dispatch: i64,
+        member: Option<i64>,
+    ) -> MysqlResult<Vec<Self>> {
+        let ids = format!(
+            " AND loop_item_executions.id IN ({dispatch},{})",
+            member.unwrap_or(dispatch)
+        );
+        Self::read_scope(tx, project, item, &ids).await
+    }
+
+    async fn read_scope(
+        tx: &mut impl MysqlTransaction,
+        project: &str,
+        item: &str,
+        condition: &str,
+    ) -> MysqlResult<Vec<Self>> {
         let rows: Vec<ExecutionRow> = tx.fetch_all(format!(
             "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions \
-             WHERE loop_item_executions.cloud_project_id = {} AND loop_item_executions.loop_item_id = {}",
+             WHERE loop_item_executions.cloud_project_id = {} AND loop_item_executions.loop_item_id = {}{condition}",
             quote_sql_literal(project), quote_sql_literal(item)
         ), ()).await?;
         Ok(rows

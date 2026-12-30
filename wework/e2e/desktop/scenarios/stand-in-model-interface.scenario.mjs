@@ -9,8 +9,8 @@ import { MODEL_API_KEY } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { nativeApprovalModelResponse } from '../modules/native-approval-model.mjs'
 import { streamingEvents, textDeltaEvents } from '../modules/streaming-text-fixture.mjs'
-import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectDesktopView } from '../modules/workbench-navigation.mjs'
+import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -266,11 +266,21 @@ export function createDesktopScenario(options) {
         control,
         'Model-interface settings did not reload after fixture cleanup'
       )
-      // The window is ready before it finishes restoring the previous task.
+      // The control client reconnects before the restored task owns the active pane.
       await waitForWorkbenchDebugState(
         control,
-        snapshot => snapshot.workbench?.isBootstrapping === false,
-        'Task workspace did not finish restoring before assistant model selection'
+        ({ workbench, pane }) => {
+          const task = workbench?.currentRuntimeTask
+          const displayed = pane?.currentRuntimeTask
+          return (
+            workbench?.isBootstrapping === false &&
+            task?.taskId &&
+            displayed?.taskId === task.taskId &&
+            displayed.deviceId === task.deviceId
+          )
+        },
+        'The workbench and pane did not restore the same conversation after reload',
+        options.uiTimeoutMs
       )
       await selectDesktopView(control, 'assistant', options.uiTimeoutMs)
       await control.command('waitFor', `${selector('stand-in-primary-open')}[aria-current="page"]`)
