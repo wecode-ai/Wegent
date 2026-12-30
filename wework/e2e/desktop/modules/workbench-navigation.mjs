@@ -226,7 +226,9 @@ export async function openAssistantSchedules(control, timeoutMs) {
 
 export async function readReplyPresentation(control, surface, questionId) {
   const question = surface + ' [data-testid="' + questionId + '"]'
-  const prompt = await control.command('getText', surface + ' [data-testid="interaction-prompt"]')
+  const prompt = await control.command('getText', surface + ' [data-testid="interaction-prompt"]', {
+    visible: true,
+  })
   assert.ok(prompt.trim(), 'The reply destination must be visible before sending')
   return {
     prompt,
