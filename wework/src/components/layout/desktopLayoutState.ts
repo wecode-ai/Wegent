@@ -1,4 +1,3 @@
-import { getArchivedCleanupError } from '@/components/settings/archivedConversationsSettingsState'
 import type { ProjectWithTasks } from '@/types/api'
 import { isSettingsRoute } from '@/lib/navigation'
 import {
@@ -10,7 +9,6 @@ import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { SetStateAction } from 'react'
 export const SIDEBAR_AUTO_COLLAPSE_WINDOW_WIDTH = 960
 export interface DesktopLayoutSnapshot {
-  archivedCleanupError: string | null
   currentPath: string
   taskView: 'workbench' | 'default-work-items'
   localHarnessSessions: LocalHarnessWorkbenchSession[]
@@ -36,7 +34,6 @@ export function createDesktopLayoutState(initialPath: string) {
   let alive = true
   let harnessRevision = 0
   let snapshot: DesktopLayoutSnapshot = {
-    archivedCleanupError: getArchivedCleanupError(),
     currentPath: initialPath,
     taskView: 'workbench',
     localHarnessSessions: [],
@@ -83,8 +80,6 @@ export function createDesktopLayoutState(initialPath: string) {
     retire() {
       alive = false
     },
-    setArchivedCleanupError: (value: SetStateAction<string | null>) =>
-      update('archivedCleanupError', value),
     setCurrentPath: (value: SetStateAction<DesktopLayoutSnapshot['currentPath']>) =>
       update('currentPath', value),
     setTaskView: (value: SetStateAction<DesktopLayoutSnapshot['taskView']>) =>

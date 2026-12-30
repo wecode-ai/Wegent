@@ -14,6 +14,7 @@ interface WorkspaceTasks {
 }
 
 interface TaskLocations {
+  firstExact?: WorkspaceTasks
   workspaces: WorkspaceTasks[]
   projectIndex: number | null
 }
@@ -22,6 +23,7 @@ type DeviceTasks = Map<string, TaskLocations>
 
 // Published inventory membership and order are immutable. Summary updates share the index.
 interface Inventory {
+  uniqueWorkspace: Map<string, WorkspaceTasks | null>
   tasks: Map<string, DeviceTasks>
   projects: Map<number, number>
 }
@@ -33,6 +35,7 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
   if (existing) return existing
 
   const index = new Map<string, DeviceTasks>()
+  const uniqueWorkspace = new Map<string, WorkspaceTasks | null>()
   const addWorkspace = (
     workspace: RuntimeDeviceWorkspace,
     projectIndex: number | null,
@@ -46,10 +49,11 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
         index.set(deviceId, tasks)
       }
       workspace.tasks.forEach((task, taskIndex) => {
-        let locations = tasks.get(task.taskId)
+        const id = task.taskId
+        let locations = tasks.get(id)
         if (!locations) {
           locations = { workspaces: [], projectIndex }
-          tasks.set(task.taskId, locations)
+          tasks.set(id, locations)
         } else if (locations.projectIndex === null) {
           locations.projectIndex = projectIndex
         }
@@ -57,11 +61,16 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
         if (last?.projectIndex === projectIndex && last.workspaceIndex === workspaceIndex) {
           last.taskIndexes.push(taskIndex)
         } else {
-          locations.workspaces.push({
+          const location = {
             projectIndex,
             workspaceIndex,
             taskIndexes: [taskIndex],
-          })
+          }
+          locations.workspaces.push(location)
+          if (deviceId === workspace.deviceId) {
+            locations.firstExact ??= location
+            uniqueWorkspace.set(id, uniqueWorkspace.has(id) ? null : location)
+          }
         }
       })
     }
@@ -76,7 +85,7 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
       addWorkspace(workspace, projectIndex, index)
     )
   })
-  const result = { tasks: index, projects }
+  const result = { tasks: index, projects, uniqueWorkspace }
   inventories.set(runtimeWork, result)
   return result
 }
@@ -118,6 +127,19 @@ export function findRuntimeTaskWorkspace(
   if (!runtimeWork || !address) return null
   const location = findTaskLocations(runtimeWork, address)?.workspaces[0]
   return location ? workspaceAt(runtimeWork, location) : null
+}
+
+/** Prefer an exact device match. An alias alone cannot disambiguate multiple workspaces. */
+export function resolveRuntimeTaskWorkspacePath(
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  address: RuntimeTaskAddress | null | undefined
+): string | null {
+  if (!runtimeWork || !address) return null
+  const { tasks, uniqueWorkspace } = inventory(runtimeWork)
+  const location =
+    tasks.get(address.deviceId)?.get(address.taskId)?.firstExact ??
+    uniqueWorkspace.get(address.taskId)
+  return location ? workspaceAt(runtimeWork, location).workspacePath : null
 }
 
 export function findRuntimeTaskProjectWork(

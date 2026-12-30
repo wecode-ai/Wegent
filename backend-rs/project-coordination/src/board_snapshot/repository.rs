@@ -61,6 +61,26 @@ pub struct ProjectMetadata {
     pub legacy_device_revocations: Option<Vec<i64>>,
 }
 
+impl ProjectMetadata {
+    pub(crate) fn issue_security(metadata: &Option<Json<Self>>) -> &'static str {
+        let value = metadata
+            .as_ref()
+            .and_then(|json| json.0.default_issue_security.as_deref());
+        if value == Some("related") {
+            "related"
+        } else {
+            "open"
+        }
+    }
+
+    pub(crate) fn membership_mode(metadata: &Option<Json<Self>>) -> &str {
+        metadata
+            .as_ref()
+            .and_then(|json| json.0.membership_mode.as_deref())
+            .unwrap_or("inherit")
+    }
+}
+
 /// Read a string field from a typed project metadata row.
 fn project_metadata_str(metadata: &Option<Json<ProjectMetadata>>, key: &str) -> Option<String> {
     metadata.as_ref().and_then(|json| match key {
@@ -389,15 +409,7 @@ impl ProjectRow {
     /// `default_issue_security(project)`: `related` only when the project
     /// metadata sets it, otherwise `open`.
     pub fn default_issue_security(&self) -> &'static str {
-        let value = self
-            .metadata
-            .as_ref()
-            .and_then(|json| json.0.default_issue_security.as_deref());
-        if value == Some("related") {
-            "related"
-        } else {
-            "open"
-        }
+        ProjectMetadata::issue_security(&self.metadata)
     }
 
     /// The metadata `provider_config` object when present, as a borrowed
@@ -409,10 +421,7 @@ impl ProjectRow {
 
     /// `CloudProject.membership_mode`: `inherit` when the metadata omits it.
     pub fn membership_mode(&self) -> &str {
-        self.metadata
-            .as_ref()
-            .and_then(|json| json.0.membership_mode.as_deref())
-            .unwrap_or("inherit")
+        ProjectMetadata::membership_mode(&self.metadata)
     }
 
     /// `CloudProjectService._member_capabilities(project)`: the metadata
@@ -625,7 +634,7 @@ impl AgentRow {
 /// `ROLE_HIERARCHY` (`app.schemas.base_role`) inverted into `ROLES_BY_PRIORITY`
 /// (`app.services.cloud_project_visibility`): the role a
 /// `project_access_query` priority stands for.
-fn role_by_priority(priority: i64) -> MysqlResult<String> {
+pub(crate) fn role_by_priority(priority: i64) -> MysqlResult<String> {
     // The aggregated `CASE` only emits the five mapped priorities; the source
     // indexes `ROLES_BY_PRIORITY[priority]` and fails the request on any other
     // value.

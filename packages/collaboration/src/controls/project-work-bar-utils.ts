@@ -11,6 +11,9 @@ const PROJECT_MENU_DIVIDER_BLOCK_HEIGHT = 13
 const PROJECT_MENU_ACTION_HEIGHT = 32
 const PROJECT_MENU_ACTION_GAP = 2
 
+export const PROJECT_MENU_ACTION_BUTTON_CLASS =
+  'flex min-h-11 w-full items-center justify-start gap-3 rounded-lg px-3 text-left text-sm font-medium leading-[18px] text-text-secondary hover:bg-muted md:h-8 md:min-h-8'
+
 function getStackHeight(itemCount: number, itemHeight: number, gap: number) {
   if (itemCount <= 0) return 0
   return itemCount * itemHeight + (itemCount - 1) * gap

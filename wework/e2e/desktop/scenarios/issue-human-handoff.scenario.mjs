@@ -13,7 +13,10 @@ import {
   selectCollaborationProjectView,
 } from '../modules/workspace-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import {
+  openInteractionInbox,
+  verifyPendingInteractionsTab,
+} from '../modules/pending-interactions-tab.mjs'
 import { waitForElementWidth } from '../modules/layout-metrics.mjs'
 import { verifyIssueQuestionReflow } from '../modules/issue-question-reflow.mjs'
 import {
@@ -50,6 +53,7 @@ export const HUMAN_HANDOFF_USER_STORIES = [
   'transfer-has-an-exact-handoff-time-and-audit-trail',
   'queued-answer-does-not-complete-the-handoff',
   'accepted-answer-resumes-the-original-thread-exactly-once',
+  'confirm-reviews-in-pending-and-return-to-the-previous-tab',
 ]
 
 /**
@@ -133,6 +137,57 @@ export function createDesktopScenario({
     await control.command('clickWhenEnabled', scoped(`collaboration-issue-children-${parent.id}`))
     await control.command('waitFor', scoped(`cloud-todo-board-breadcrumb-${parent.id}`))
     await control.command('waitFor', childCard, { text: child.title })
+    return child
+  }
+  async function verifyReviewQueue(control, project, child) {
+    const ref = { project_id: project.id, task_id: child.id }
+    const current = await rpc(control, 'todos.get', ref)
+    await rpc(control, 'todos.update', {
+      ...ref,
+      todo: { version: current.version, status: 'in_review' },
+    })
+    const other = await rpc(control, 'todos.create', {
+      project_id: project.id,
+      todo: { title: '第二条待确认事项', status: 'in_review' },
+    })
+    const board = await control.command('getAttribute', ACTIVE, {
+      value: 'data-workspace-tab-content',
+    })
+    await openInteractionInbox(control, { showPending: true })
+    await control.command('clickWhenEnabled', scoped('interactions-refresh'))
+    await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 2 })
+    const row = id =>
+      scoped('interaction-list-item') +
+      '[data-interaction-id=' +
+      JSON.stringify('project-issue:local:' + project.id + ':' + id) +
+      ']'
+    await control.command('clickWhenEnabled', row(child.id))
+    for (const issue of [child, other]) {
+      await control.command('waitFor', row(issue.id) + '[aria-pressed="true"]', {
+        text: '请确认处理结果',
+        timeoutMs: uiTimeoutMs,
+      })
+      const button = scoped('issue-confirm-completion')
+      await control.command('clickWhenEnabled', button, {
+        text: '确认完成',
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await until(
+        () => rpc(control, 'todos.get', { project_id: project.id, task_id: issue.id }),
+        value => value.status === 'completed',
+        'Confirm completion must persist ' + issue.title
+      )
+    }
+    await control.command(
+      'waitFor',
+      '[data-workspace-tab-content=' + JSON.stringify(board) + '][aria-hidden="false"]',
+      {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      }
+    )
+    await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
   }
   async function recordSurface(control, name, selectors) {
     await captureScreenshot(control, `${name}.png`, 'body')
@@ -798,7 +853,8 @@ export function createDesktopScenario({
         )
         await control.command('waitFor', scoped('runtime-interactions-page'))
         await control.command('waitFor', pendingIssue, { visible: false })
-        await verifyPendingChild(control, project, foreign)
+        const child = await verifyPendingChild(control, project, foreign)
+        await verifyReviewQueue(control, project, child)
       } finally {
         finishIndependentWork()
         active = false

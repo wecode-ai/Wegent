@@ -1943,9 +1943,12 @@ async function verifyCloudCheckpoint({
       setPhase('cloud-project-chooser')
       await verification.prepareConversation()
       await verifyProjectMenuAttachment(control, DEFAULT_STEP_TIMEOUT_MS)
+      setPhase('cloud-rejected-attachment-recovery')
+      await verification.verifyRejectedAttachmentRecovery()
+      // The next step sends from the same composer, so it also proves that a retry creates the task.
       setPhase('cloud-attachment-submit-cleanup')
       await verifyAttachmentComposerClearsOnSubmit({ composerSelector, control })
-      await verification.verifySubmittedTask()
+      await verification.verifyRetriedTask()
       setPhase('cloud-attachment-sidebar')
       await verifyAttachmentOnlySidebarLifecycle({
         app,

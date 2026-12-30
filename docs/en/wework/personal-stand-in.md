@@ -234,6 +234,8 @@ New messages enter the selected stand-in’s persistent conversation. When Codex
 
 ## Manual and conversational configuration
 
+In the desktop **Assistants** sidebar, hover over a personal assistant and click **Assistant details**, or right-click the row and choose **Assistant details**. The details popover opens in the upper right. Select **Manage assistant** there to change settings.
+
 Select **Execution environment** in the default assistant settings to open its page. View the device and choose the local project, workspace and model. Back returns to the main settings and keeps your draft. Saved settings apply to the default working directory and model for new work and to the model for new stand-in chat turns.
 
 Open **Assistant details → Manage assistant** to edit responsibilities and work sources for each assistant. If the default assistant's settings show **Private preferences**, describe how you'd like it to communicate with you. For example, ask it to reply in English, start with the takeaway, then list action items. After you select **Save settings**, the assistant uses these preferences only in private chats with you. For work from external sources such as DingTalk groups, it follows **Assistant responsibilities**. You can edit or clear preferences and save again at any time.
