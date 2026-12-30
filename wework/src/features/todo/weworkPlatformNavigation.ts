@@ -35,6 +35,7 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
         initialLocation),
     },
     personalHomeEntryKey: 0,
+    activationRevision: 0,
   }
   const visit = createCollaborationVisit()
   let input = initial
@@ -51,6 +52,7 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
   const active = () => observers.size > 0
   const publish = (location: CollaborationPlatformLocation, homeEntry = false) => {
     snapshot = {
+      ...snapshot,
       location,
       personalHomeEntryKey: snapshot.personalHomeEntryKey + (homeEntry ? 1 : 0),
     }
@@ -161,6 +163,10 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: PlatformNavigationInput) {
       observers.set(listener, next)
+      // Refresh the directory on entry. Hiding the workspace needs no new reads.
+      if (next.startupActive && !input.startupActive) {
+        snapshot = { ...snapshot, activationRevision: snapshot.activationRevision + 1 }
+      }
       input = next
       syncRoute()
       visit(snapshot.location, input)

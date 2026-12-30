@@ -2066,15 +2066,20 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('pauses hidden home work while compact navigation preserves its draft', async () => {
     const { api } = createApi()
-    await renderPlatform(api, {
-      renderPersonalHome: ({ contentVisible }) => (
-        <section data-testid="home-visibility" data-active={String(contentVisible)}>
-          <input data-testid="home-draft" defaultValue="Unfinished work" />
-        </section>
-      ),
-    })
+    const page = (refreshKey: string) =>
+      renderPlatform(api, {
+        refreshKey,
+        renderPersonalHome: ({ contentVisible }) => (
+          <section data-testid="home-visibility" data-active={String(contentVisible)}>
+            <input data-testid="home-draft" defaultValue="Unfinished work" />
+          </section>
+        ),
+      })
+    await page('initial')
     const draft = byTestId('home-draft') as HTMLInputElement
     draft.value = 'Keep this draft'
+    await page('refresh')
+    expect(byTestId('home-draft')).toBe(draft)
     await click(byTestId('collaboration-navigation-toggle'))
     expect(byTestId('home-visibility').getAttribute('data-active')).toBe('false')
     expect(byTestId('home-draft')).toBe(draft)
@@ -6845,6 +6850,29 @@ describe('Issue permission separation in the real shared editor', () => {
     )
     projects[0] = { ...project, access_role: 'Developer' }
     await render(home('start'))
+    const directory = deferred<CollaborationWorkspace[]>()
+    vi.mocked(api.workspaces!.list).mockReturnValueOnce(directory.promise)
+    const recheck = deferred<CollaborationProject[]>()
+    vi.mocked(api.projects.list).mockReturnValueOnce(recheck.promise)
+    await render(home('recheck'))
+    expect(composer.selectedProject).toBeUndefined()
+    expect(await composer.onSubmit('Work')).toBe(false)
+    expect(api.issues.create).not.toHaveBeenCalled()
+    await act(async () => {
+      composer.onDraftChange?.('New draft')
+      composer.onChange('New draft')
+    })
+    await act(async () => directory.resolve([workspace]))
+    expect(await composer.onSubmit('New draft')).toBe(false)
+    expect(api.issues.create).not.toHaveBeenCalled()
+    await act(async () => recheck.resolve([...projects]))
+    expect(composer.projectId).toBe(project.id)
+    expect(composer.value).toBe('New draft')
+    await act(async () => {
+      composer.onDraftChange?.('')
+      composer.onChange('')
+    })
+    expect(composer.projectId).toBe(project.id)
     const file = new File(['notes'], 'notes.txt')
     await act(async () => composer.onFileSelect(file))
     expect(composer.pendingFiles).toEqual([file])

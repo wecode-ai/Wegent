@@ -138,8 +138,31 @@ export function useWorkbenchModels({
     selectedModelAvailable,
     configuredModelUnavailable,
     isSelectionReady,
-    modelSelectionDiagnostics,
+    effectiveSelectionConfig,
   } = modelView
+  // Capture the pane's selection at render time, but only fingerprint it for a diagnostic read.
+  const isCatalogReady = enabled && snapshot.hasCompletedModelLoad
+  const getModelSelectionDiagnostics = useCallback(
+    () => ({
+      scopeFingerprint: modelSelectionScopeFingerprint(scopeKey),
+      configured: modelSelectionIdentityDiagnostics(selectionConfig),
+      effective: modelSelectionIdentityDiagnostics(effectiveSelectionConfig),
+      selected: modelSelectionIdentityDiagnostics(
+        selectedModel ? toSelectionConfig(selectedModel, rawOptions) : null
+      ),
+      catalogReady: isCatalogReady,
+      selectionReady: isSelectionReady,
+    }),
+    [
+      scopeKey,
+      selectionConfig,
+      effectiveSelectionConfig,
+      selectedModel,
+      rawOptions,
+      isCatalogReady,
+      isSelectionReady,
+    ]
+  )
   const selectedModelOptions = useMemo(
     () => (persistentModeEnabled ? rawOptions : withoutPersistentMode(rawOptions)),
     [persistentModeEnabled, rawOptions]
@@ -383,8 +406,8 @@ export function useWorkbenchModels({
     refreshModels,
     selectedModel,
     selectedModelOptions,
-    modelSelectionDiagnostics,
-    isCatalogReady: enabled && snapshot.hasCompletedModelLoad,
+    getModelSelectionDiagnostics,
+    isCatalogReady,
     selectedModelAvailable,
     isSelectionReady,
     isConfiguredModelUnavailable: configuredModelUnavailable,

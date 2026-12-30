@@ -1,3 +1,4 @@
+import { reuseChangeRequestObservations } from './changeRequestObservations'
 import type { WorkbenchState } from '@/types/workbench'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
@@ -239,6 +240,7 @@ export function updateRuntimeWorkTask(
 ): RuntimeWorkListResponse | null {
   if (!runtimeWork) return null
 
+  let observationsUnchanged = true
   let trayEntriesUnchanged = true
   const changed = new Set<string>()
   const next = replaceRuntimeTaskSummaries(runtimeWork, address, (task, workspace) => {
@@ -248,12 +250,17 @@ export function updateRuntimeWorkTask(
       changed.add(
         getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: updated.taskId })
       )
+    observationsUnchanged &&=
+      updated.taskId === task.taskId &&
+      updated.runtimeHandle?.connectionEventSubscriptions ===
+        task.runtimeHandle?.connectionEventSubscriptions
     trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
     return updated
   })
   reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
   reuseListedIssueIndex(runtimeWork, next, changed)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)
+  if (observationsUnchanged) reuseChangeRequestObservations(runtimeWork, next)
   if (trayEntriesUnchanged) reuseTrayTaskIndex(runtimeWork, next)
   return next
 }

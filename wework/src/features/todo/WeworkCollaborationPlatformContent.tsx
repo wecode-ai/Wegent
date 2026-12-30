@@ -462,7 +462,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     (listener: () => void) => navigation.subscribe(listener, navigationInput),
     [navigation, navigationInput]
   )
-  const { location, personalHomeEntryKey } = useSyncExternalStore(
+  const { location, personalHomeEntryKey, activationRevision } = useSyncExternalStore(
     subscribeNavigation,
     navigation.getSnapshot,
     navigation.getSnapshot
@@ -669,7 +669,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
         <CollaborationPlatformApp
           api={platformApi}
           delegationOpen={independentIssueSelection !== undefined && independentSelection.delegated}
-          refreshKey={`${Boolean(props.startupActive)}:${migrationRevision}`}
+          refreshKey={`${activationRevision}:${migrationRevision}`}
           navigationApis={navigationApis}
           locale={locale}
           onReady={handleReady}

@@ -80,6 +80,7 @@ i18n
       'initiative',
       ...extensionNamespaces,
     ],
+    react: { bindI18nStore: 'added removed' },
     interpolation: { escapeValue: false },
   })
 
