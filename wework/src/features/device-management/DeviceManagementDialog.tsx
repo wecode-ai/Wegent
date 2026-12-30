@@ -59,7 +59,7 @@ function ManagementSession({ initialSection = 'plugins', onClose }: Props) {
         <div
           aria-label={title}
           data-testid="device-management-dialog"
-          className="z-modal flex w-[calc(100%_-_2rem)] max-w-2xl flex-col overflow-y-auto rounded-[20px] border border-border bg-popover text-text-primary shadow-xl"
+          className="z-modal flex w-[calc(100%_-_2rem)] max-w-2xl flex-col overflow-y-auto rounded-[20px] border border-border bg-popover text-text-primary shadow-xl has-[>.device-sync-confirmation]:max-w-[420px] [&:has(>.device-sync-confirmation)>div]:hidden"
         />
       }
     >

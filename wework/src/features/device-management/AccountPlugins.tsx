@@ -2,7 +2,8 @@ import { ActiveDeviceResources, createDeviceAccount } from './deviceAccountSourc
 import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown } from 'lucide-react'
-import { ConfirmDialog } from '@/components/common/ConfirmDialog'
+import { InlinePanel } from '@wegent/collaboration/controls/InlinePanel'
+import { createPortal } from 'react-dom'
 import { localPluginId } from '@/components/plugins/installedPluginMerge'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -51,7 +52,8 @@ function SyncInventory({
   const { t } = useTranslation('common')
   const deviceId = device.device_id
   const local = access === 'local'
-  const [confirm, setConfirm] = useState(false)
+  const [confirmationHost, setConfirmationHost] = useState<HTMLElement | null>(null)
+  const cancel = () => setConfirmationHost(null)
   const [result, setResult] = useState<'pending' | 'requested' | 'failed' | 'busy'>()
   const active = useContext(ActiveDeviceResources)
   const shared = active?.deviceId === deviceId ? active.account : undefined
@@ -63,7 +65,7 @@ function SyncInventory({
   const synchronize = async () => {
     if (busy || receipts.getSnapshot().status !== 'ready') return
     const release = beginWrite('reconcile')
-    setConfirm(false)
+    cancel()
     if (!release) return setResult('busy')
     setResult('pending')
     try {
@@ -109,7 +111,9 @@ function SyncInventory({
             size="sm"
             data-testid="device-plugin-sync"
             disabled={busy || status !== 'ready'}
-            onClick={() => setConfirm(true)}
+            onClick={event =>
+              setConfirmationHost(event.currentTarget.closest<HTMLElement>('[role="dialog"]'))
+            }
           >
             {action}
           </Button>
@@ -126,21 +130,50 @@ function SyncInventory({
           </div>
         )}
       />
-      <ConfirmDialog
-        open={confirm}
-        title={action}
-        description={t('workbench.device_management_sync_confirm', {
-          name: device.name,
-          id: deviceId,
-        })}
-        cancelLabel={t('common.cancel')}
-        confirmTestId="device-plugin-sync-confirm"
-        confirmLabel={action}
-        confirmDisabled={busy || status !== 'ready'}
-        focusCancel
-        onClose={() => setConfirm(false)}
-        onConfirm={() => void synchronize()}
-      />
+      {confirmationHost &&
+        createPortal(
+          <InlinePanel
+            className="device-sync-confirmation flex min-h-0 flex-col p-5"
+            aria-labelledby="device-plugin-sync-confirm-title"
+            aria-describedby="device-plugin-sync-confirm-description"
+            onEscape={cancel}
+            restoreFocus='[data-testid="device-management-close"]'
+          >
+            <h2
+              id="device-plugin-sync-confirm-title"
+              className="shrink-0 text-heading-sm font-medium"
+            >
+              {action}
+            </h2>
+            <p
+              id="device-plugin-sync-confirm-description"
+              className="mt-2 min-h-0 overflow-y-auto break-words text-sm leading-5 text-text-secondary"
+            >
+              {t('workbench.device_management_sync_confirm', { name: device.name, id: deviceId })}
+            </p>
+            <div className="mt-6 flex shrink-0 flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="device-plugin-sync-confirm-cancel-button"
+                onClick={cancel}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="device-plugin-sync-confirm"
+                disabled={busy || status !== 'ready'}
+                onClick={() => void synchronize()}
+              >
+                {action}
+              </Button>
+            </div>
+          </InlinePanel>,
+          confirmationHost
+        )}
     </div>
   )
 }
