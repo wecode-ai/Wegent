@@ -214,8 +214,8 @@ pub async fn history_payloads_on(
 
 /// Keep the JSON payload out of the ordering keys. A candidate-first plan
 /// can stop testing markers at the requested match without truncating
-/// the search to a recent page. The wildcard returns an array of matches, so
-/// JSON_OVERLAPS compares only direct, typed booleans (including later turns).
+/// the search to a recent page. JSON_CONTAINS also matches nested arrays,
+/// so verify candidate hits against the original, typed marker.
 fn checkpoint_statement(
     table: &str,
     candidates: &str,
@@ -239,9 +239,13 @@ fn checkpoint_statement(
         "SELECT {columns} FROM ({candidates}) AS candidate \
          JOIN {table} AS marker ON marker.id = candidate.id AND marker.task_id = candidate.task_id \
          WHERE marker.status = 'COMPLETED'{cache} \
-         AND JSON_OVERLAPS(JSON_EXTRACT(marker.result, \
-         '$.messages_chain[*].additional_kwargs.summary_compacted'), CAST('[true]' AS JSON)) \
+         AND JSON_CONTAINS(JSON_EXTRACT(marker.result, \
+         '$.messages_chain[*].additional_kwargs.summary_compacted'), 'true') \
          AND JSON_TYPE(JSON_EXTRACT(marker.result, '$.messages_chain')) = 'ARRAY' \
+         AND (SELECT 1 FROM JSON_TABLE(marker.result, '$.messages_chain[*]' \
+         COLUMNS(marker_index FOR ORDINALITY)) AS entries \
+         WHERE JSON_EXTRACT(marker.result, CONCAT('$.messages_chain[', marker_index - 1, \
+         '].additional_kwargs.summary_compacted')) = CAST('true' AS JSON) LIMIT 1) = 1 \
          ORDER BY candidate.message_id DESC, candidate.created_at DESC, candidate.id DESC LIMIT ?"
     )
 }
@@ -371,9 +375,9 @@ mod tests {
         assert!(checkpoint.contains("JOIN subtasks_0001 AS marker ON marker.id = candidate.id"));
         assert!(checkpoint.contains("marker.task_id = candidate.task_id"));
         assert!(checkpoint.contains("marker.status = 'COMPLETED'"));
-        assert!(checkpoint.contains("JSON_OVERLAPS"));
+        assert!(checkpoint.contains("$.messages_chain[*].additional_kwargs.summary_compacted"));
         assert!(checkpoint.contains("= 'ARRAY'"));
-        assert!(!checkpoint.contains("JSON_TABLE"));
+        assert!(checkpoint.contains("= CAST('true' AS JSON)"));
         assert!(checkpoint.ends_with("ORDER BY candidate.message_id DESC, candidate.created_at DESC, candidate.id DESC LIMIT ?"));
     }
 
