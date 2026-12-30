@@ -24,6 +24,7 @@ import {
   createSingleRootLocalProject,
   selectE2EModel,
 } from './shared.mjs'
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 function latestSkillCatalog(body) {
@@ -163,7 +164,9 @@ export function createPluginSkillHotUpdate({
 
   async function openConversation(control) {
     await control.command('navigate', 'body', { value: '/' })
-    await control.command('click', testId(`runtime-local-task-row-${identity.taskId}`))
+    // Retained workspaces can list the same task, but only the active one can navigate.
+    const openTask = `${ACTIVE_WORKSPACE} ${testId(`runtime-local-task-open-${identity.taskId}`)}`
+    await control.command('clickWhenEnabled', openTask, { visible: true })
     await waitForWorkbenchDebugState(
       control,
       state => state.workbench?.currentRuntimeTask?.taskId === identity.taskId,
