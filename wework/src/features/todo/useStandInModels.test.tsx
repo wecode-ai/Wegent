@@ -131,3 +131,23 @@ test('reports a stalled billing read after one timeout because its panes share o
   expect(services.standInApi!.catalog).toHaveBeenCalledTimes(2)
   expect(result.current.errors.native).toBeTruthy()
 })
+
+test('does not retry a timed out catalog after a newer read or after the page closes', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const superseded = servicesWithCatalog(async () => catalog)
+  vi.mocked(superseded.standInApi!.catalog).mockImplementationOnce(() => new Promise(() => {}))
+  const open = renderHook(() => useStandInModels(superseded, draft))
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+  act(() => open.result.current.refresh())
+  await act(() => vi.advanceTimersByTimeAsync(60_000))
+  expect(superseded.standInApi!.catalog).toHaveBeenCalledTimes(2)
+  expect(open.result.current.models).toHaveLength(1)
+
+  const stalled = servicesWithCatalog(() => new Promise(() => {}))
+  const closed = renderHook(() => useStandInModels(stalled, draft))
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+  closed.unmount()
+  await act(() => vi.advanceTimersByTimeAsync(60_000))
+  expect(stalled.standInApi!.catalog).toHaveBeenCalledTimes(1)
+})

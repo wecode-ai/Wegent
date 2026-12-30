@@ -14,6 +14,7 @@ import {
 import { verifyProjectIntakeBoundary } from '../modules/stand-in-project-intake-boundary.mjs'
 import { issueCommentFormSelector } from '../modules/issue-comment-selectors.mjs'
 import { toolDetailsMcpConfigToml } from '../modules/desktop-build-flows.mjs'
+import { verifyStandInCatalogRecovery } from '../modules/stand-in-catalog-recovery.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -1266,6 +1267,7 @@ export async function createDesktopScenario({
         waitForExecution,
         timeoutMs: modelResponseTimeoutMs,
       })
+      await verifyStandInCatalogRecovery(control, uiTimeoutMs)
     },
     diagnostics() {
       return { project: PROJECT, requests, agentRequests, tagRequests, directCalls, followCalls }

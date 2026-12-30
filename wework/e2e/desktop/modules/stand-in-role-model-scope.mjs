@@ -34,7 +34,7 @@ const CHOSEN_MODEL = {
 export const REMOTE_MODEL_OVERRIDES = [{ slug: CHOSEN_MODEL.id, fields: { visibility: 'hide' } }]
 const testId = value => `[data-testid=${JSON.stringify(value)}]`
 const MENU = testId('model-selector-menu')
-const modelOption = id =>
+export const modelOption = id =>
   `${MENU} ${testId(`model-option-${id}`)}[data-model-provider-id="${MODEL_PROVIDER_ID}"]`
 
 /** Replies to the role only when its turn runs on the model chosen in its conversation. */
@@ -44,7 +44,7 @@ export function localRoleReply(body) {
   return TURNS.find(({ prompt }) => input.includes(prompt))?.reply ?? null
 }
 
-async function openModelMenu(control, scope, timeoutMs) {
+export async function openModelMenu(control, scope, timeoutMs) {
   const trigger = `${scope} ${testId('model-selector-button')}`
   await control.command('clickWhenEnabled', trigger, { timeoutMs })
   await control.command('waitFor', MENU, { visible: true, timeoutMs })
