@@ -27,6 +27,7 @@ const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
 /// Controlled outcomes for a text INSERT or a rejected write statement.
 pub enum TextWriteReply {
     Inserted,
+    DuplicateKey,
     Rejected,
 }
 
@@ -194,6 +195,9 @@ async fn connection(
                     match reply {
                         TextWriteReply::Inserted => {
                             packet(&mut stream, 1, &[0, 1, 1, status, 0, 0, 0]).await;
+                        }
+                        TextWriteReply::DuplicateKey => {
+                            packet(&mut stream, 1, b"\xff\x26\x04#23000Duplicate entry").await;
                         }
                         TextWriteReply::Rejected => {
                             packet(&mut stream, 1, b"\xff\x51\x04#HY000injected write failure")
