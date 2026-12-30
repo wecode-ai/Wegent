@@ -26,7 +26,7 @@ export function PersonalIssuesView(
   const independent = useIndependentIssues()
   const isDesktop = useIsDesktop(1024)
   const headerVisible = useWorkbenchHeaderVisible('board', props.active)
-  const workbenchHeaderSlot = useMyWorkHeaderSlot(headerVisible && isDesktop)
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(isDesktop, headerVisible)
   const { renderIssueDetail } = props
   return (
     <SharedPersonalIssuesView
