@@ -1,8 +1,13 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { clearTaskProjectSelection } from '@/features/todo/projectTaskSelectionState'
-import { createDeliveryApi } from '@/api/deliveries'
-import type { HttpClient } from '@/api/http'
+import {
+  clearTaskProjectSelection,
+  setProjectSelectionOwner,
+  isSelectionCleared,
+  clearSessionProjectSelections,
+} from '@/features/todo/projectTaskSelectionState'
+import { createDeliveryApi, type CloudProject } from '@/api/deliveries'
+import { ApiError, type HttpClient } from '@/api/http'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import type { HandoffSegmentRecord, RuntimeTaskSummary, UnifiedModel } from '@/types/api'
 import { createRuntimeWorkApiFromIpc } from '@/api/local/localServices'
@@ -17,7 +22,9 @@ import {
   publishProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskBindingChanged,
   projectSpaceForRuntimeTask,
-  retryLocalRestoration,
+  reconcileProjectSpaceTaskBindings,
+  verifyCloudUnlink,
+  needsCloudUnlinkVerification,
   unlinkProjectTaskContext,
 } from '@/features/todo/projectSpaceSelection'
 import { createRuntimeChatStream } from '@/api/runtime/runtimeChatStream'
@@ -61,19 +68,17 @@ test.each([new TypeError('disconnected'), new SyntaxError('incomplete response')
     const remove = vi.fn().mockRejectedValue(failure)
     const get = vi.fn().mockResolvedValue({ current: { cloud_project_id: 'next' } })
     const api = createDeliveryApi({ delete: remove, get } as unknown as HttpClient)
-    const local = { resumeLocalIssue: vi.fn() }
     const project = { projectStore: 'backend', projectId: 'old' } as const
-    const unlink = () => unlinkProjectTaskContext(api, local, task, project)
+    const unlink = () => unlinkProjectTaskContext(api, task, project)
     const results = await Promise.allSettled([
       unlink(),
-      unlinkProjectTaskContext(api, local, task, project, 'A'),
+      unlinkProjectTaskContext(api, task, project, 'A'),
     ])
     expect(results.map(row => row.status)).toEqual(['rejected', 'rejected'])
     await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
-    await retryLocalRestoration(task, local)
+    await verifyCloudUnlink(task)
     expect(remove).toHaveBeenCalledOnce()
     expect(get).toHaveBeenCalledOnce()
-    expect(local.resumeLocalIssue).not.toHaveBeenCalled()
     expect(projectSpaceForRuntimeTask(task)?.projectId).toBe('next')
     forgetProjectSpaceTaskBinding(task, { ...project, projectId: 'next' })
   }
@@ -86,9 +91,8 @@ test('removing a project-only binding honors the surviving cloud Issue', async (
     .mockResolvedValueOnce({ current: { cloud_project_id: '44' } })
     .mockResolvedValueOnce(null)
   const api = createDeliveryApi({ delete: remove } as unknown as HttpClient)
-  const local = { resumeLocalIssue: vi.fn() }
   const project = { projectStore: 'backend', projectId: '42' } as const
-  const unlink = () => unlinkProjectTaskContext(api, local, task, project)
+  const unlink = () => unlinkProjectTaskContext(api, task, project)
   await unlink()
   expect(remove).toHaveBeenCalledWith(
     '/v1/runtime-tasks/cloud-context',
@@ -97,7 +101,6 @@ test('removing a project-only binding honors the surviving cloud Issue', async (
   )
   expect(projectSpaceForRuntimeTask(task)).toEqual({ ...project, projectId: '44' })
   await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
-  expect(local.resumeLocalIssue).not.toHaveBeenCalled()
   clearTaskProjectSelection(task)
 })
 
@@ -689,7 +692,10 @@ test('unlinking an older Issue preserves the store selected by the executor', ()
     receive({ event: 'project.task.linked', payload: { ...address, ...local, itemId: 'B' } })
     unlink('A', local)
     expect(projectSpaceForRuntimeTask(address)).toEqual(local)
-    unlink('B', cloud)
+    unlink('B')
+    expect(projectSpaceForRuntimeTask(address)).toBeUndefined()
+    receive({ event: 'project.task.linked', payload: { ...address, ...cloud, itemId: 'C' } })
+    unlink('A', cloud)
     expect(projectSpaceForRuntimeTask(address)).toEqual(cloud)
   } finally {
     receive({ event: 'project.task.unlinked', payload: { ...address, ...cloud, itemId: 'C' } })
@@ -697,26 +703,87 @@ test('unlinking an older Issue preserves the store selected by the executor', ()
   }
 })
 
-test('a committed unlink clears the composer and only retries local restoration', async () => {
-  const task = { deviceId: 'device', taskId: 'restore' }
+test('a failed lookup after clearing can retry a newer writer selection despite clock skew', async () => {
+  const task = { deviceId: 'device', taskId: 'retry-clear' }
+  const cloud = { projectStore: 'backend', projectId: 'cloud' } as const
+  const project = { id: 'cloud', project_store: 'backend', name: 'Project' }
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ project, issueId: 'A', linkedAt: '2001-01-01T00:00:00' })
+    .mockRejectedValueOnce(new ApiError('read failed', 500))
+    .mockResolvedValueOnce({ project, issueId: 'B', linkedAt: '2001-01-01T00:00:01' })
+  const input = {
+    active: true,
+    paneKey: 'retry',
+    currentRuntimeTask: task,
+    t: (key: string) => key,
+    services: {
+      workspaceRuntimePort: {
+        findCloudContextForTask: read,
+        findIssueForTask: vi
+          .fn()
+          .mockResolvedValueOnce({ id: 'A', cloud_project_id: 'cloud' })
+          .mockResolvedValueOnce({ id: 'B', cloud_project_id: 'cloud' }),
+      },
+    },
+  } as unknown as CloudProjectContextObservation
+  const open = () =>
+    createWorkbenchCloudProjectContextSource(
+      input,
+      workbenchCloudProjectPendingBindings(undefined, input.services)
+    )
+  setProjectSelectionOwner('test-retry')
+  let source = open()
+  let close = source.subscribe(input, vi.fn())
+  try {
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: cloud, itemId: 'A' })
+    close()
+    await Promise.resolve()
+    clearSessionProjectSelections()
+    source = open()
+    close = source.subscribe(input, vi.fn())
+    await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+    expect(source.prepareSubmission('retry').origin).toBeUndefined()
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+    try {
+      source.retryProjectSpaceContext()
+      await waitFor(() => expect(source.prepareSubmission('new').origin?.loopItemId).toBe('B'))
+      expect(write).toHaveBeenCalled()
+    } finally {
+      write.mockRestore()
+    }
+    expect(source.getSnapshot().contextAvailabilityError).toBeNull()
+    expect(read).toHaveBeenCalledTimes(3)
+  } finally {
+    close()
+    clearTaskProjectSelection(task)
+    setProjectSelectionOwner(undefined)
+  }
+})
+
+test('a committed unlink clears the composer without a fallback and lost receipts only verify the writer', async () => {
+  setProjectSelectionOwner('example-owner')
+  const task = { deviceId: 'device', taskId: 'unlink' }
   const cloud = { projectStore: 'backend', projectId: 'cloud' } as const
   const local = { projectStore: 'local', projectId: 'local' } as const
   let cloudItem = 'B'
   const unbindCloudContext = vi.fn().mockResolvedValue(null)
+  const verifyCloudSelection = vi.fn()
   const readIssue = vi.fn(async () => ({ id: cloudItem, cloud_project_id: 'cloud' }))
   const readCloud = vi.fn(async () => ({
     project: context(cloud).project,
     issueId: cloudItem,
+    linkedAt: '2099-01-01T00:00:00.000001',
   }))
-  const restoration = Promise.withResolvers<string>()
-  const resumeLocalIssue = vi
-    .fn()
-    .mockReturnValueOnce(restoration.promise)
-    .mockResolvedValue('local')
   const context = (ref: typeof cloud | typeof local) => ({
     project: { id: ref.projectId, project_store: ref.projectStore, name: 'Project' },
     loop_item: { id: 'A', cloud_project_id: ref.projectId },
   })
+  const readLocal = vi.fn(async () => ({ ...context(local), linked_at: '2026-01-01T00:00:00Z' }))
+  const bindTask = vi.fn<() => Promise<void>>()
   const input = {
     active: true,
     paneKey: 'test',
@@ -727,9 +794,14 @@ test('a committed unlink clears the composer and only retries local restoration'
         findCloudContextForTask: readCloud,
         findIssueForTask: readIssue,
         unbindCloudContext,
+        verifyCloudSelection,
       },
       projectSpaceApis: {
-        local: { resumeLocalIssue, findCloudContextForTask: async () => context(local) },
+        local: {
+          findCloudContextForTask: readLocal,
+          bindTask,
+          listLoopItems: async () => ({ items: [context(local).loop_item] }),
+        },
       },
     },
   } as unknown as CloudProjectContextObservation
@@ -760,42 +832,44 @@ test('a committed unlink clears the composer and only retries local restoration'
     source.removeCloudProjectContext()
     expect(unbindCloudContext).not.toHaveBeenCalled()
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('C'))
+    reconcileProjectSpaceTaskBindings(local, [task])
     expect(source.prepareSubmission('after').origin?.loopItemId).toBe('C')
+    readCloud.mockClear()
     source.removeCloudProjectContext()
-    await waitFor(() => expect(resumeLocalIssue).toHaveBeenCalledOnce())
-    expect(source.prepareSubmission('while restoring').origin).toBeUndefined()
-    expect(source.getSnapshot().boundCloudItem).toBeNull()
-    release()
-    source = createSource()
-    release = source.subscribe(input, vi.fn())
-    expect(source.prepareSubmission('after returning').origin).toBeUndefined()
-    restoration.reject(new Error('busy'))
-    await waitFor(() =>
-      expect(source.getSnapshot().contextAvailabilityError).toBe(
-        'workbench.cloud_project_restore_failed'
-      )
-    )
-    expect(source.getSnapshot().boundCloudItem).toBeNull()
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem).toBeNull())
+    reconcileProjectSpaceTaskBindings(local, [task])
+    reconcileProjectSpaceTaskBindings(cloud, [task])
+    expect(source.prepareSubmission('after unlink').origin).toBeUndefined()
+    expect(source.prepareSubmission('after unlink').additionalContext).toBeUndefined()
+    expect(source.getSnapshot().boundCloudProject).toBeNull()
     expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
     expect(changes).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'unbound', itemId: 'C', restorationFailed: true })
+      expect.objectContaining({ type: 'unbound', itemId: 'C', selectedProject: undefined })
     )
-    release()
-    source = createSource()
-    release = source.subscribe(input, vi.fn())
-    await waitFor(() =>
-      expect(source.getSnapshot().contextAvailabilityError).toBe(
-        'workbench.cloud_project_restore_failed'
-      )
-    )
-    expect(resumeLocalIssue).toHaveBeenCalledTimes(1)
-    source.retryProjectSpaceContext()
-    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
-    expect(projectSpaceForRuntimeTask(task)).toEqual(local)
     expect(source.getSnapshot().contextAvailabilityError).toBeNull()
-    expect(unbindCloudContext).toHaveBeenCalledTimes(1)
-    expect(resumeLocalIssue).toHaveBeenCalledTimes(2)
-
+    expect(unbindCloudContext).toHaveBeenCalledOnce()
+    expect(readLocal).not.toHaveBeenCalled()
+    expect(readCloud).not.toHaveBeenCalled()
+    // A second unlink can arrive while the first lookup is fetching the
+    // current Issue. Its late result must never be used by the next send.
+    cloudItem = 'B'
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'B' })
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('B'))
+    cloudItem = 'C'
+    const late = Promise.withResolvers<Awaited<ReturnType<typeof readCloud>>>()
+    readCloud.mockReturnValueOnce(late.promise)
+    publishProjectSpaceTaskBindingChanged(change)
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: cloud, itemId: 'C' })
+    late.resolve({
+      project: context(cloud).project,
+      issueId: cloudItem,
+      linkedAt: '2099-01-01T00:00:00.000001',
+    })
+    await act(async () => {
+      await late.promise
+    })
+    expect(source.getSnapshot().boundCloudProject).toBeNull()
+    expect(source.prepareSubmission('after two removals').origin).toBeUndefined()
     cloudItem = 'D'
     publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
     await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('D'))
@@ -805,12 +879,14 @@ test('a committed unlink clears the composer and only retries local restoration'
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ current: { cloud_project_id: 'cloud' } })
       .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
       .mockResolvedValueOnce({ current: null })
     const deadline = new AbortController()
     deadline.abort(new DOMException('expired', 'TimeoutError'))
     const remove = vi.fn().mockRejectedValue(deadline.signal.reason)
     const api = createDeliveryApi({ get, delete: remove } as unknown as HttpClient)
     unbindCloudContext.mockImplementation(api.unbindCloudContext)
+    verifyCloudSelection.mockImplementation(api.verifyCloudSelection)
     vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
     source.removeCloudProjectContext()
     await waitFor(() =>
@@ -834,20 +910,213 @@ test('a committed unlink clears the composer and only retries local restoration'
     source.removeCloudProjectContext()
     await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
     release()
+    setProjectSelectionOwner('offline', 'example-owner')
+    setProjectSelectionOwner('another-owner')
+    expect(needsCloudUnlinkVerification(task)).toBe(false)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      setProjectSelectionOwner('example-owner')
+      source = createSource()
+      release = source.subscribe(input, vi.fn())
+      expect(source.getSnapshot().contextAvailabilityError).toBeTruthy()
+      expect(source.prepareSubmission('unverified').origin).toBeUndefined()
+      source.retryProjectSpaceContext()
+      if (!attempt) {
+        await waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+        release()
+        setProjectSelectionOwner('offline', 'example-owner')
+      }
+    }
+    // Reactivating the pane starts a normal lookup while the retry is still in flight.
+    for (const active of [false, true, false, true]) {
+      release()
+      release = source.subscribe({ ...input, active }, vi.fn())
+    }
+    await waitFor(() =>
+      expect(changes).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'unbound', itemId: 'D' })
+      )
+    )
+    expect(source.getSnapshot().boundCloudProject).toBeNull()
+    expect(source.getSnapshot().contextAvailabilityError).toBeNull()
+    expect(source.prepareSubmission('after verification').origin).toBeUndefined()
+    expect(readLocal).not.toHaveBeenCalled()
+    expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(5)
+    expect(verifyCloudSelection).toHaveBeenCalledTimes(3)
+    expect(needsCloudUnlinkVerification(task)).toBe(false)
+
+    // The offline local writer cannot deselect D on the server.
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('D'))
+    setProjectSelectionOwner('offline', 'example-owner')
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
+    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
+    const offlineClear = isSelectionCleared(task)
+    expect(offlineClear).toBe(true)
+    setProjectSelectionOwner('another-owner')
+    expect(isSelectionCleared(task)).toBe(false)
+    setProjectSelectionOwner('example-owner')
+    expect(isSelectionCleared(task)).toBe(offlineClear)
+    // Unlinking an unrelated cloud Issue can report D, which predates the clear.
+    await act(async () => publishProjectSpaceTaskBindingChanged(change))
+    expect(source.prepareSubmission('older cloud receipt').origin).toBeUndefined()
+    expect(isSelectionCleared(task)).toBe(offlineClear)
+    readCloud.mockClear()
+    readLocal.mockClear()
+    readIssue.mockClear()
+    for (const restart of [false, true]) {
+      release()
+      await Promise.resolve()
+      if (restart) clearSessionProjectSelections()
+      reconcileProjectSpaceTaskBindings(cloud, [task])
+      source = createSource()
+      await act(async () => {
+        release = source.subscribe(input, vi.fn())
+        expect(source.prepareSubmission('reopened').additionalContext).toBeUndefined()
+      })
+      expect(readIssue).not.toHaveBeenCalled()
+      expect(source.prepareSubmission('still cleared').origin).toBeUndefined()
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+    }
+    expect(readLocal).toHaveBeenCalledTimes(2)
+    expect(readCloud).toHaveBeenCalledTimes(2)
+    // An explicit cloud selection made while the renderer was closed wins
+    // even when the stale local lookup finishes first.
+    release()
+    await Promise.resolve()
+    clearSessionProjectSelections()
+    cloudItem = 'E'
+    readCloud.mockResolvedValueOnce({
+      project: context(cloud).project,
+      issueId: cloudItem,
+      linkedAt: '2099-01-01T00:00:00.000002',
+    })
     source = createSource()
     release = source.subscribe(input, vi.fn())
-    expect(resumeLocalIssue).toHaveBeenCalledTimes(2)
-    source.retryProjectSpaceContext()
-    await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
-    expect(resumeLocalIssue).toHaveBeenCalledTimes(3)
-    expect(remove).toHaveBeenCalledTimes(2)
-    expect(get).toHaveBeenCalledTimes(4)
+    await waitFor(() => expect(source.prepareSubmission('newer').origin?.loopItemId).toBe('E'))
+    expect(projectSpaceForRuntimeTask(task)).toEqual(cloud)
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: cloud, itemId: 'E' })
+    // The write can finish after the pane has gone away.
+    const reselect = async () => {
+      const receipt = Promise.withResolvers<void>()
+      bindTask.mockReturnValueOnce(receipt.promise)
+      source.handleSelectCloudProject(context(local).project as CloudProject)
+      await waitFor(() => expect(source.getSnapshot().taskBoardAssociation?.loading).toBe(false))
+      source.associateRuntimeTaskWithExistingItem(
+        source.getSnapshot().taskBoardAssociation!.items[0]
+      )
+      expect(source.getSnapshot().taskBoardAssociation?.pending).toBe(true)
+      release()
+      await Promise.resolve()
+      return receipt
+    }
+    const stale = await reselect()
+    clearSessionProjectSelections()
+    stale.resolve()
+    await stale.promise
+    expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+    source = createSource()
+    release = source.subscribe(input, vi.fn())
+    const current = await reselect()
+    // Reopen before the bind finishes. The old empty lookup must not clear
+    // the binding receipt while its follow-up read is still pending.
+    const oldLookup = Promise.withResolvers<Awaited<ReturnType<typeof readLocal>>>()
+    const refresh = Promise.withResolvers<Awaited<ReturnType<typeof readLocal>>>()
+    readLocal.mockReturnValueOnce(oldLookup.promise).mockReturnValueOnce(refresh.promise)
+    source = createSource()
+    release = source.subscribe(input, vi.fn())
+    current.resolve()
+    await current.promise
+    expect(projectSpaceForRuntimeTask(task)).toEqual(local)
+    expect(source.prepareSubmission('reselected').origin?.loopItemId).toBe('A')
+    await act(async () =>
+      oldLookup.resolve({ ...context(local), linked_at: '2026-01-01T00:00:00Z' })
+    )
+    expect(source.prepareSubmission('after stale read').origin?.loopItemId).toBe('A')
+    await act(async () => refresh.resolve({ ...context(local), linked_at: '2026-01-01T00:00:01Z' }))
+    cloudItem = 'D'
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'D' })
+    await waitFor(() => expect(source.prepareSubmission('explicit').origin?.loopItemId).toBe('D'))
+    // A bind from an Issue detail while the pane is closed supersedes D.
+    // The newer E still predates the subsequent local selection and its clear.
+    release()
+    await Promise.resolve()
+    cloudItem = 'E'
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'E' })
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
+    publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
+    readCloud.mockResolvedValueOnce({
+      project: context(cloud).project,
+      issueId: 'E',
+      linkedAt: '2099-01-01T00:00:00.000003',
+    })
+    readCloud.mockClear()
+    source = createSource()
+    await act(async () => {
+      release = source.subscribe(input, vi.fn())
+    })
+    expect(source.prepareSubmission('cleared after E').origin).toBeUndefined()
+    expect(readCloud).not.toHaveBeenCalled()
+
+    // A local selection made offline must survive even if the old cloud
+    // context is still available when the same account reconnects.
+    for (const cycle of [1, 2]) {
+      publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'E' })
+      await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('E'))
+      if (cycle === 1) {
+        remove.mockRejectedValueOnce(new TypeError('lost receipt'))
+        await expect(unlinkProjectTaskContext(api, task, cloud, 'E')).rejects.toThrow(
+          'Missing cloud unlink receipt'
+        )
+      }
+      setProjectSelectionOwner('offline', 'example-owner')
+      publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
+      if (cycle === 2) setProjectSelectionOwner('example-owner')
+      readLocal.mockResolvedValue({ ...context(local), linked_at: `2026-01-01T00:00:0${cycle}Z` })
+      publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
+      await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
+      release()
+      await Promise.resolve()
+      setProjectSelectionOwner('example-owner')
+      clearSessionProjectSelections()
+      reconcileProjectSpaceTaskBindings(cloud, [task])
+      readLocal.mockClear()
+      readLocal.mockRejectedValueOnce(new Error('Local writer unavailable'))
+      source = createSource()
+      await act(async () => {
+        release = source.subscribe(input, vi.fn())
+      })
+      expect(source.getSnapshot().contextAvailabilityError).toBeTruthy()
+      expect(readLocal).toHaveBeenCalledOnce()
+      if (cycle === 1) {
+        expect(needsCloudUnlinkVerification(task)).toBe(true)
+        get.mockResolvedValueOnce({ current: null })
+      }
+      await act(async () => source.retryProjectSpaceContext())
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      expect(source.prepareSubmission('reconnected').origin?.loopItemId).toBe('A')
+      await act(async () => publishProjectSpaceTaskBindingChanged(change))
+      expect(source.prepareSubmission('retained cloud link').origin?.loopItemId).toBe('A')
+      readCloud.mockClear()
+      for (const active of [false, true, false, true]) {
+        release()
+        await act(async () => {
+          release = source.subscribe({ ...input, active }, vi.fn())
+        })
+      }
+      expect(readCloud).not.toHaveBeenCalled()
+      expect(source.prepareSubmission('reactivated').origin?.loopItemId).toBe('A')
+    }
   } finally {
     vi.restoreAllMocks()
     unsubscribe()
     release()
-    forgetProjectSpaceTaskBinding(task, local)
-    forgetProjectSpaceTaskBinding(task, cloud)
+    clearTaskProjectSelection(task)
+    setProjectSelectionOwner('offline')
+    clearTaskProjectSelection(task)
+    setProjectSelectionOwner(undefined)
   }
 })
 
