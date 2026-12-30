@@ -86,6 +86,8 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 核对新任务的启动顺序时，以 `singleTaskWindow.start.atUnixMs` 为零点，将同一任务的创建回执、首次 `runtime.tasks.sequence.get` 和工作区快照时间与 `renderOffsetsMs` 对齐。负偏移表示记录早于采样窗口。序列读取应在创建确认后开始，不能只根据两次渲染推断请求重复。
 
+初次读取到版本为 0、尚未启动且没有步骤或停止原因的空序列时，底层保留回执，输入区无需刷新。队列清空后的新版本仍会通知输入区。对照渲染次数时还应检查采样窗口内的垃圾回收。按线程汇总 `singleTaskWindow.trace.threadCpu.threads` 中的 `gcCpuUnionUs` 可以估算已记录的回收开销下界。该值已包含在进程 CPU 计数中，不要重复相加。
+
 门禁用一条有界的渲染线程时间线覆盖十任务的前台会话和待处理事项阶段。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录待处理事项窗口的线程 CPU 下界及整条 trace 的捕获完整性，便于与同一次运行的进程峰值对照；事件仅保留在 `concurrentTrace.traceEvents` 中。可手动运行 `profile:renderer --capture --thread-timing` 单独采集完整原生堆栈。
 
 绑定 Issue 刷新的状态投影最多执行 2 条 SQLite 语句。门禁按 RPC 请求 ID 测量整次刷新，覆盖存储就绪检查、状态投影和看板查询。本地基线使用含 2,633 条 Issue 的数据库，被测看板有 480 条 Issue。刷新检查 10 个运行任务和 2 个已完成任务的绑定状态，原实现执行 30 条语句和 52,844 条 SQLite 虚拟机指令。真实性能门禁显式将 10 个并发任务绑定到被测看板。此前完成的预热任务和单任务场景由 Executor 自动绑定到默认事项看板，也参与状态检查。门禁上限分别为 6 条语句和 10,568 条指令。SQLite 通过完成语句的虚拟机计数报告实际执行的指令，事务控制语句和 Codex 子进程的数据库不计入。

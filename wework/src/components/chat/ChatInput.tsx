@@ -839,6 +839,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     applyModelSelection(model, options)
     return true
   }
+  const selectModel = useStableEvent(requestModelSelection, controls.scopeKey)
 
   const selectPersistentModel = useStableEvent((model: UnifiedModel) => {
     const current = isSameModelSelection(model, controls.selectedModel)
@@ -1221,8 +1222,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
             runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
-            onSelectModel={model => requestModelSelection(model)}
-            onSelectModelAndOptions={requestModelSelection}
+            onSelectModel={selectModel}
+            onSelectModelAndOptions={selectModel}
             onSelectModelOption={controls.setSelectedModelOption}
             onBlockedModelSelect={controls.onBlockedModelSelect}
             onFileSelect={files => {
@@ -1418,10 +1419,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
           permissionControls={effectivePermissionControls}
-          onSelectModel={model => requestModelSelection(model)}
-          onSelectModelAndOptions={
-            controls.setSelectedModelAndOptions ? requestModelSelection : undefined
-          }
+          onSelectModel={selectModel}
+          onSelectModelAndOptions={controls.setSelectedModelAndOptions ? selectModel : undefined}
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}

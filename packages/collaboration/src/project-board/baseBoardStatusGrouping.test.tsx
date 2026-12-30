@@ -116,7 +116,7 @@ function mount(data: ReturnType<typeof fixture>, config?: ProjectBoardViews) {
   }
   act(() => root.render(<Harness />))
   cleanups.push(() => act(() => root.unmount()))
-  return () => current
+  return Object.assign(() => current, { refresh: () => act(() => root.render(<Harness />)) })
 }
 
 beforeEach(() => {
@@ -134,6 +134,27 @@ afterEach(() => {
 })
 
 describe('base board status grouping', () => {
+  it('withdraws successful drop feedback when the issue is reopened outside the board', async () => {
+    const data = fixture()
+    const current = mount(data, data.views)
+    act(() => current().views.select('default'))
+    const { columns, moveItem } = current().board
+    const from = columns.find(column => column.groupValue === 'in_progress')!
+    const to = columns.find(column => column.groupValue === 'completed')!
+    const issue = data.items[0]
+    const translate = createCollaborationTranslator('zh-CN')
+    const feedback = () => current().board.getDropFeedback(translate, item => item.id)
+    data.onMove.mockImplementation(() => {
+      data.items = [{ ...issue, status: 'completed' }]
+    })
+    await act(async () => moveItem(issue.id, to, null, from))
+    expect(feedback()).toMatchObject({ itemId: issue.id, columnKey: to.key })
+
+    data.items = [issue]
+    current.refresh()
+    expect(feedback()).toBeNull()
+  })
+
   it('keeps a matching subtree reachable when the saved view omits its parent lane', () => {
     const data = fixture()
     const parent = { ...data.items[0], id: 'parent', status: 'completed', tags: [] }

@@ -515,7 +515,7 @@ export function RuntimeInteractionsPage({
                 value={value}
                 data-testid={current ? 'interactions-current' : 'interactions-history'}
                 className={cn(
-                  '-mb-px flex min-w-0 shrink items-center gap-2 px-0 text-base',
+                  '-mb-px flex min-w-0 shrink items-center gap-1 px-1 text-base',
                   unified && 'md:min-h-8'
                 )}
               >
