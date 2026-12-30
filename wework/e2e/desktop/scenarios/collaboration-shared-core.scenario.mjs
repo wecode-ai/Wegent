@@ -1409,8 +1409,9 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="work-item-new-task-chat-panel"]'), {
           timeoutMs: uiTimeoutMs,
         })
+        const issueHref = `wework-issue://${encodeURIComponent(project.id)}/${encodeURIComponent(issue.id)}`
         const issueChip = scoped(
-          '[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"]'
+          `[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"][data-composer-skill-reference$="](${issueHref})"]`
         )
         // The chip renders its label in segments. A page's innerText can insert
         // a line break inside the issue key, so check the visible chip itself.
@@ -1419,16 +1420,6 @@ export function createDesktopScenario({
           text: `${issue.id} · ${ISSUE_TITLE}`,
           timeoutMs: uiTimeoutMs,
         })
-        const reference = await control.command('getAttribute', issueChip, {
-          visible: true,
-          value: 'data-composer-skill-reference',
-        })
-        assert.ok(
-          reference.endsWith(
-            `](wework-issue://${encodeURIComponent(project.id)}/${encodeURIComponent(issue.id)})`
-          ),
-          'The local Task composer reference must target the current Project and Issue'
-        )
         await control.command(
           'waitFor',
           scoped(
