@@ -31,6 +31,9 @@ import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
 import { resolveRuntimeProviderExtension } from '@/providers'
 import { resetLocalRuntimeChatStreamsForTests } from '@/api/local/localServices'
 import { LOCAL_USER } from '@/api/local/localSession'
+import { createWorkbenchSessionState } from './workbenchSessionState'
+import { createWorkbenchDataRefreshSource } from './workbenchDataRefreshSource'
+import { createExecutorClientForWorkbenchServices } from './workbenchServices'
 import { ChatInput } from '@/components/chat/ChatInput'
 import {
   getComposerApps,
@@ -12403,6 +12406,69 @@ describe('WorkbenchProvider runtime tasks', () => {
         },
       }
     )
+  })
+
+  test('drops an unlisted creation only after device discovery confirms host removal', async () => {
+    const host = createDevice({
+      device_id: 'cloud-created',
+      device_type: 'cloud',
+      status: 'online',
+    })
+    const listDevices = vi.fn().mockResolvedValue([host])
+    const empty = createRuntimeWork({ projects: [], chats: [], totalTasks: 0 })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: createRuntimeWorkApiMock({
+        listRuntimeWork: vi.fn().mockResolvedValue(empty),
+      }),
+      cloudBackgroundApi: {
+        listDevices,
+        listTeams: vi.fn().mockResolvedValue([]),
+        listRuntimeWork: vi.fn().mockResolvedValue(empty),
+      },
+    })
+    const stateSource = createWorkbenchSessionState(
+      LOCAL_USER,
+      new RuntimeTaskLifecycleStore('removed-receipt'),
+      true
+    )
+    const options = {
+      user: LOCAL_USER,
+      services,
+      stateSource,
+      executorClient: createExecutorClientForWorkbenchServices(services),
+    }
+    const source = createWorkbenchDataRefreshSource(options)
+    source.setViewActive(true, false)
+    source.observe(options)
+    const work = () => stateSource.getSnapshot().state.runtimeWork
+    try {
+      await waitFor(() => {
+        expect(stateSource.getSnapshot().state.devices.map(d => d.device_id)).toContain(
+          host.device_id
+        )
+        expect(work()?.totalTasks).toBe(0)
+      })
+      source.commands.publishCreatedTask({
+        project: null,
+        workspace: {
+          deviceId: host.device_id,
+          workspacePath: '/chat',
+          remoteHostId: host.device_id,
+          available: true,
+          tasks: [],
+        },
+        task: { taskId: 'pending', title: 'New task', workspacePath: '/chat', running: true },
+      })
+      expect(work()?.totalTasks).toBe(1)
+      listDevices.mockRejectedValueOnce(new Error('device discovery failed'))
+      await source.commands.refreshDevices({ cloudOnly: true })
+      expect(work()?.totalTasks).toBe(1)
+      listDevices.mockResolvedValue([])
+      await source.commands.refreshDevices({ cloudOnly: true })
+      expect(work()?.totalTasks).toBe(0)
+    } finally {
+      source.stop()
+    }
   })
 
   test('hides and prunes remote projects from deleted cloud devices while keeping offline registered devices', async () => {

@@ -99,7 +99,8 @@ export function updateRuntimeWorkDeviceStatus(
 
 export function mergeRuntimeWorkPreservingTaskOrder(
   current: RuntimeWorkListResponse | null | undefined,
-  next: RuntimeWorkListResponse | null
+  next: RuntimeWorkListResponse | null,
+  removedHostIds?: ReadonlySet<string>
 ): RuntimeWorkListResponse | null {
   const normalizedCurrent = current ? normalizeRuntimeWorkTasks(current) : null
   const normalizedNext = next ? normalizeRuntimeWorkTasks(next) : null
@@ -107,9 +108,12 @@ export function mergeRuntimeWorkPreservingTaskOrder(
 
   const merge = new WorkspaceMerge()
   // An executor can resolve a chat into a project or a prepared worktree.
-  const pending: PendingTaskFilter = (task, deviceId) =>
+  const pending: PendingTaskFilter = (task, workspace) =>
     isFreshOptimisticRuntimeTask(task) &&
-    !findRuntimeTask(normalizedNext, { deviceId, taskId: task.taskId })
+    !(
+      task.awaitingInventory && removedHostIds?.has(workspace.remoteHostId || workspace.deviceId)
+    ) &&
+    !findRuntimeTask(normalizedNext, { deviceId: workspace.deviceId, taskId: task.taskId })
   const projects = mergeProjects(merge, normalizedCurrent, normalizedNext.projects, pending)
   const chats = merge.workspaces(normalizedCurrent.chats, normalizedNext.chats, pending)
   merge.preserveOptimistic(normalizedCurrent.chats, chats, pending)
@@ -304,7 +308,7 @@ function indexTasks(workspace: RuntimeDeviceWorkspace, isPending: PendingTaskFil
     const positions = byId.get(task.taskId)
     if (positions) positions.push(index)
     else byId.set(task.taskId, [index])
-    if (isPending(task, workspace.deviceId)) pending.push(index)
+    if (isPending(task, workspace)) pending.push(index)
   })
   return { byId, pending, isPending }
 }
@@ -415,13 +419,13 @@ function isFreshOptimisticRuntimeTask(task: PendingInventoryTask): boolean {
   return Number.isNaN(timestamp) || Date.now() - timestamp < OPTIMISTIC_TASK_PRESERVE_MS
 }
 
-type PendingTaskFilter = (task: RuntimeTaskSummary, deviceId: string) => boolean
+type PendingTaskFilter = (task: PendingInventoryTask, workspace: RuntimeDeviceWorkspace) => boolean
 
 function optimisticWorkspaceOnly(
   workspace: RuntimeDeviceWorkspace,
   isPending: PendingTaskFilter
 ): RuntimeDeviceWorkspace | null {
-  const tasks = workspace.tasks.filter(task => isPending(task, workspace.deviceId))
+  const tasks = workspace.tasks.filter(task => isPending(task, workspace))
   return tasks.length > 0 ? { ...workspace, tasks } : null
 }
 

@@ -235,7 +235,10 @@ export function createWorkbenchDataRefreshSource(
     )
   }
   const dispatch = (action: WorkbenchAction) => {
-    if (isActive()) stateSource.dispatch(action)
+    if (!isActive()) return
+    if (action.type === 'runtime_work_refreshed' || action.type === 'lists_refreshed') {
+      stateSource.dispatch({ ...action, removedHostIds: removedReceiptHosts })
+    } else stateSource.dispatch(action)
   }
   let cachedRemoteRuntimeWork = {
     ownershipKey: cacheScope,
@@ -255,6 +258,9 @@ export function createWorkbenchDataRefreshSource(
   let liveCloudWorkGeneration = 0
   let latestLiveCloudRuntimeWork: RuntimeWorkListResponse | null = null
   const confirmedRemovedCloudHostIds = new Set<string>()
+  // Creation receipts can precede the first local listing of a remote host.
+  // Keep device removals separate from the native project cleanup index.
+  let removedReceiptHosts: ReadonlySet<string> = EMPTY_HOST_SET
   let confirmedRemovedCloudHostIdsRevision = 0
   const checkedUnscopedBootstrapHostIds = new Set<string>()
   let localWorkLoadedAtLeastOnce = false
@@ -374,10 +380,11 @@ export function createWorkbenchDataRefreshSource(
       ? getRuntimeWorkRemoteHostIndex(currentLocalInventory).allRemoteHostIds
       : null
     let removedChanged = false
+    const removed = new Set<string>()
     const checkCandidate = (id: string) => {
+      if (nextKnownIds.has(id) || newerLiveCloudHosts.has(id)) return
+      removed.add(id)
       if (
-        !nextKnownIds.has(id) &&
-        !newerLiveCloudHosts.has(id) &&
         (!presentLocalRemoteHosts || presentLocalRemoteHosts.has(id)) &&
         !confirmedRemovedCloudHostIds.has(id)
       ) {
@@ -420,6 +427,13 @@ export function createWorkbenchDataRefreshSource(
         newerLiveCloudHosts,
         baseline.checkedDeletedCandidateIds
       )
+    }
+    for (const id of confirmedRemovedCloudHostIds) removed.add(id)
+    removedReceiptHosts = removed
+    if (removed.size) {
+      for (const [key, { workspace }] of pendingCreations) {
+        if (removed.has(workspace.remoteHostId || workspace.deviceId)) pendingCreations.delete(key)
+      }
     }
     return { nextDeviceIndex, removedChanged }
   }
@@ -1633,6 +1647,7 @@ export function createWorkbenchDataRefreshSource(
     if (
       !isActive() ||
       isRuntimeConversationArchived(address) ||
+      removedReceiptHosts.has(workspace.remoteHostId || workspace.deviceId) ||
       archivedTasks.has(address) ||
       archivedTasks.has({ ...address, workspacePath: workspace.workspacePath })
     )

@@ -113,6 +113,7 @@ export type WorkbenchAction =
   | {
       type: 'lists_refreshed'
       projectionOnly?: boolean
+      removedHostIds?: ReadonlySet<string>
       projects: ProjectWithTasks[]
       devices: DeviceInfo[]
       runtimeWork?: RuntimeWorkListResponse | null
@@ -131,6 +132,7 @@ export type WorkbenchAction =
   | {
       type: 'runtime_work_refreshed'
       projectionOnly?: boolean
+      removedHostIds?: ReadonlySet<string>
       runtimeWork: RuntimeWorkListResponse
       loadPhase?: 'ready' | 'refreshing'
     }
@@ -352,7 +354,11 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       const runtimeWork =
         action.runtimeWork === undefined
           ? state.runtimeWork
-          : mergeRuntimeWorkPreservingTaskOrder(state.runtimeWork, action.runtimeWork)
+          : mergeRuntimeWorkPreservingTaskOrder(
+              state.runtimeWork,
+              action.runtimeWork,
+              action.removedHostIds
+            )
       const currentRuntimeTask = reconcileCurrentRuntimeTaskAddress(
         state.currentRuntimeTask,
         devices,
@@ -419,7 +425,11 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       })
     }
     case 'runtime_work_refreshed': {
-      const runtimeWork = mergeRuntimeWorkPreservingTaskOrder(state.runtimeWork, action.runtimeWork)
+      const runtimeWork = mergeRuntimeWorkPreservingTaskOrder(
+        state.runtimeWork,
+        action.runtimeWork,
+        action.removedHostIds
+      )
       const currentRuntimeTask = reconcileCurrentRuntimeTaskAddress(
         state.currentRuntimeTask,
         state.devices,
