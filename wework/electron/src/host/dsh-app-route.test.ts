@@ -31,32 +31,42 @@ describe('resolveDshAppRoute', () => {
 })
 
 describe('Smart app window ownership', () => {
-  test.each([true, false])('defers cleanup through Core restart, main first %s', mainFirst => {
-    const windows = new SmartAppWindows()
-    for (const id of [2, 4]) {
-      windows.restore(id, new Set(['pinned', 'temporary']))
-      windows.beginRestore()
-      expect(windows.takeUnused(windows.close(id))).toEqual([])
-      if (mainFirst) windows.setMainReady(true)
-      expect(windows.takeUnused([])).toEqual([])
-      windows.retain(id + 1, 'pinned')
-      windows.finishRestore()
-      if (!mainFirst) {
+  test.each([true, false])(
+    'defers cleanup through Core restart, main first %s',
+    async mainFirst => {
+      const windows = new SmartAppWindows()
+      for (const id of [2, 4]) {
+        windows.restore(id, new Set(['pinned', 'temporary']))
+        windows.beginRestore()
+        expect(windows.takeUnused(windows.close(id))).toEqual([])
+        if (mainFirst) windows.setMainReady(true)
         expect(windows.takeUnused([])).toEqual([])
+        await expect(
+          windows.finishRestore(async () => {
+            throw new Error('Window restore interrupted')
+          })
+        ).rejects.toThrow('Window restore interrupted')
+        expect(windows.takeUnused([])).toEqual([])
+        const restore = async () => windows.retain(id + 1, 'pinned')
+        expect(await windows.finishRestore(restore)).toBe(true)
+        expect(await windows.finishRestore(restore)).toBe(false)
+        if (!mainFirst) {
+          expect(windows.takeUnused([])).toEqual([])
+          windows.setMainReady(true)
+        }
+        expect(windows.takeUnused([])).toEqual(['temporary'])
+        expect(windows.takeUnused([])).toEqual([])
+        windows.setMainReady(false)
         windows.setMainReady(true)
+        expect(windows.takeUnused([])).toEqual(['temporary'])
+        expect(windows.cleaned('temporary')).toBe(true)
+        windows.setMainReady(false)
+        windows.setMainReady(true)
+        expect(windows.takeUnused([])).toEqual([])
+        expect(windows.close(id + 1)).toEqual(['pinned'])
       }
-      expect(windows.takeUnused([])).toEqual(['temporary'])
-      expect(windows.takeUnused([])).toEqual([])
-      windows.setMainReady(false)
-      windows.setMainReady(true)
-      expect(windows.takeUnused([])).toEqual(['temporary'])
-      expect(windows.cleaned('temporary')).toBe(true)
-      windows.setMainReady(false)
-      windows.setMainReady(true)
-      expect(windows.takeUnused([])).toEqual([])
-      expect(windows.close(id + 1)).toEqual(['pinned'])
     }
-  })
+  )
 
   test('does not restart a stopped sibling or clean up an app reclaimed during handoff', () => {
     const windows = new SmartAppWindows()

@@ -3,6 +3,7 @@ import {
   type HarnessAppInstallation,
   hostOwnsStartRoutes,
 } from '@/api/local/harnessApps'
+import { SmartAppPreviewError } from '@/lib/smart-app-error-message'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { harnessAppDecisionScope } from './harnessAppTabs'
@@ -17,7 +18,7 @@ interface StartHarnessAppDevelopmentRuntimeInput {
   installationId: string
   viewId: string
   isCurrent(): boolean
-  reload: boolean
+  beforeReload?: () => Promise<void>
   notFoundMessage: string
   sharedMessage: string
   modelOptions: LocalHarnessModelOption[]
@@ -35,17 +36,18 @@ async function retainPreview(installationId: string, viewId: string) {
 export async function addHarnessAppPreviewPlugin(
   { installationId, viewId }: { installationId: string; viewId: string },
   pluginSpec: string,
-  sharedMessage: string,
-  isCurrent: () => boolean,
+  assertCurrent: () => void,
   beforeStop: () => Promise<void>
 ) {
   return runHarnessAppRuntimeOperation(installationId, async () => {
-    if (!isCurrent()) return
-    if (!(await retainPreview(installationId, viewId))) throw new Error(sharedMessage)
-    if (!isCurrent()) return
+    assertCurrent()
+    const exclusive = await retainPreview(installationId, viewId)
+    assertCurrent()
+    if (!exclusive) throw new SmartAppPreviewError('workbench.smart_app_preview_shared')
     await beforeStop()
-    if (!isCurrent()) return
+    assertCurrent()
     await harnessAppsApi.stop(installationId)
+    assertCurrent()
     await harnessAppsApi.addPlugin(installationId, pluginSpec)
   })
 }
@@ -54,7 +56,7 @@ export async function startHarnessAppDevelopmentRuntime({
   installationId,
   viewId,
   isCurrent,
-  reload,
+  beforeReload,
   notFoundMessage,
   sharedMessage,
   modelOptions,
@@ -70,9 +72,14 @@ export async function startHarnessAppDevelopmentRuntime({
     if (!isCurrent()) return null
     const exclusive = await retainPreview(installationId, viewId)
     if (!isCurrent()) return null
-    if (installation.state === 'running' && installation.webUrl) {
-      if (!reload) return installation
-      if (!exclusive) throw new Error(sharedMessage)
+    const alreadyRunning = installation.state === 'running' && installation.webUrl
+    if (alreadyRunning && !beforeReload) return installation
+    if (beforeReload) {
+      if (alreadyRunning && !exclusive) throw new Error(sharedMessage)
+      await beforeReload()
+      if (!isCurrent()) return null
+    }
+    if (alreadyRunning) {
       await harnessAppsApi.stop(installationId)
       if (!isCurrent()) return null
     }

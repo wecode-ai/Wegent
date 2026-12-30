@@ -87,7 +87,7 @@ export interface DesktopPaneWorkspaceInput
 }
 interface PaneAccountOwner {
   ownershipKey: string
-  sessions: Map<string, { retire(releaseResources: boolean): void }>
+  sessions: Map<string, { retire(replacement?: DesktopPaneWorkspaceState): void }>
 }
 const paneAccountOwners = new WeakMap<
   ReturnType<typeof createWorkspaceTabsSession>,
@@ -269,7 +269,7 @@ export function createDesktopPaneWorkspaceSession(
   }
   const sidebarService = createDesktopPaneSidebarService(state)
   const browserService = createDesktopPaneBrowserService(state, resources)
-  function retire(releaseResources: boolean) {
+  function retire(replacement?: DesktopPaneWorkspaceState) {
     if (retired) return
     retired = true
     syncBrowserTarget(null)
@@ -285,7 +285,7 @@ export function createDesktopPaneWorkspaceSession(
     stopLaunch = null
     canRegisterView = false
     reconcileInteractionView()
-    if (releaseResources) browserService.disposePreviews()
+    browserService.disposePreviews(replacement)
     stopState?.()
     stopState = null
     stopTabs?.()
@@ -303,7 +303,7 @@ export function createDesktopPaneWorkspaceSession(
     }
   }
   function checkLifetime() {
-    if (!isHeld()) retire(true)
+    if (!isHeld()) retire()
     else reconcile()
   }
   function schedule() {
@@ -603,7 +603,7 @@ export function createDesktopPaneWorkspaceSession(
             let group = owners.get(next.workspaceTabId)
             if (group && group.ownershipKey !== next.ownershipKey) {
               owners.delete(next.workspaceTabId)
-              for (const previous of [...group.sessions.values()]) previous.retire(true)
+              for (const previous of [...group.sessions.values()]) previous.retire()
               group = undefined
             }
             if (!group) {
@@ -613,8 +613,8 @@ export function createDesktopPaneWorkspaceSession(
             if (accountOwner !== group) {
               const previous = group.sessions.get(next.paneKey)
               if (previous) {
-                previous.retire(false)
-                browserService.adoptPreviews()
+                previous.retire(state)
+                browserService.adoptPreviews(next.browser.loadSmartPreview)
               }
               owners.set(next.workspaceTabId, group)
               accountOwner = group
@@ -646,7 +646,7 @@ export function createDesktopPaneWorkspaceSession(
               canRegisterView = false
               reconcileInteractionView()
               sidebarService.suspend()
-              if (!isHeld()) retire(true)
+              if (!isHeld()) retire()
             })
           }
         },

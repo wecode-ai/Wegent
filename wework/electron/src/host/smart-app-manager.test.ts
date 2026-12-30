@@ -67,7 +67,8 @@ describe('SmartAppManager', () => {
         unregister: async (_kind, token) => {
           if (!active.delete(token)) throw new Error('Duplicate release')
         },
-      }
+      },
+      windows
     )
     try {
       const archivePath = await createSmartAppArchive(root, validManifest())
@@ -78,7 +79,7 @@ describe('SmartAppManager', () => {
       const start = manager.start({ installationId: id, proxyToken: 'primary' })
       await Promise.race([preparing.promise, start])
       const cleanup = windows.stopUnused(windows.takeUnused(windows.close(2)), key =>
-        manager.stop(key)
+        manager.stop(key, true)
       )
       resume.resolve()
       await expect(start).rejects.toMatchObject({
@@ -113,7 +114,8 @@ describe('SmartAppManager', () => {
           if (!active.delete(token)) throw new Error('Duplicate release')
           released.push(token)
         },
-      }
+      },
+      windows
     )
     for (const windowId of [2, 3]) {
       windows.setMainReady(true)
@@ -126,7 +128,7 @@ describe('SmartAppManager', () => {
       manager.storeDecisionToken('canvas', 'decision')
       const first = windows.takeUnused(windows.close(windowId))
       interrupted = true
-      expect(await windows.stopUnused(first, id => manager.stop(id))).toEqual({
+      expect(await windows.stopUnused(first, id => manager.stop(id, true))).toEqual({
         stopped: [],
         failed: ['canvas'],
       })
@@ -135,7 +137,7 @@ describe('SmartAppManager', () => {
       windows.setMainReady(true)
       const pending = windows.takeUnused([])
       interrupted = false
-      expect(await windows.stopUnused(pending, id => manager.stop(id))).toEqual({
+      expect(await windows.stopUnused(pending, id => manager.stop(id, true))).toEqual({
         stopped: ['canvas'],
         failed: [],
       })
@@ -143,6 +145,50 @@ describe('SmartAppManager', () => {
       expect(windows.cleaningUnused('canvas')).toBe(false)
     }
     expect(released).toHaveLength(10)
+  })
+
+  test('rechecks queued cleanup when another window takes over a running app', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workbench-reclaim-'))
+    roots.push(root)
+    const directory = join(root, 'data', 'harness-apps')
+    await mkdir(directory, { recursive: true })
+    const app = { id: 'canvas', state: 'running', webUrl: 'https://example.test/', error: null }
+    await writeFile(join(directory, 'installations.json'), JSON.stringify([app]))
+    const windows = new SmartAppWindows()
+    const close = vi.fn().mockResolvedValue(undefined)
+    const manager = createManager(
+      root,
+      undefined,
+      {},
+      {
+        open: vi.fn(),
+        close,
+        runtime: () => null,
+        unregister: vi.fn(),
+      },
+      windows
+    )
+    windows.setMainReady(true)
+    windows.retain(2, app.id)
+    for (const owner of [2, 3]) {
+      const unused = windows.takeUnused(windows.close(owner))
+      expect(unused).toEqual([app.id])
+      const queued = windows.stopUnused(unused, id => manager.stop(id, true))
+      windows.retain(owner + 1, app.id)
+      expect(await queued).toEqual({ stopped: [], failed: [] })
+      expect(close).not.toHaveBeenCalled()
+      expect(await manager.readSettings(app.id, 0, 1)).toEqual([app])
+    }
+    // An explicit stop in the same batch still wins over automatic cleanup.
+    await Promise.all([
+      manager.stop(app.id, true),
+      manager.stop(app.id),
+      manager.stop(app.id, true),
+    ])
+    expect(close).toHaveBeenCalledExactlyOnceWith('smart-app:canvas')
+    expect(await manager.readSettings(app.id, 0, 1)).toEqual([
+      { ...app, state: 'installed', webUrl: null },
+    ])
   })
 
   test('coalesces concurrent closes, isolates failures and preserves intervening reads', async () => {

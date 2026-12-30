@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import * as tar from 'tar'
 import { vi } from 'vitest'
+import { SmartAppWindows } from './smart-app-windows.js'
 import { SmartAppManager, type SmartAppRuntimeHost } from './smart-app-manager.js'
 import type { WorkbenchAppManifest } from '../runtime/workbench-dsh-runtime.js'
 import type { SmartAppVerificationReport } from './smart-app-verification-types.js'
@@ -30,9 +31,11 @@ export function createManager(
     close: vi.fn(),
     runtime: () => null,
     unregister: vi.fn().mockResolvedValue(undefined),
-  }
+  },
+  windows = new SmartAppWindows()
 ): SmartAppManager {
   return new SmartAppManager({
+    windows,
     dataDirectory: join(root, 'data'),
     documentsDirectory: () => join(root, 'Documents'),
     downloadsDirectory: () => join(root, 'downloads'),

@@ -18,9 +18,9 @@ function updateWindow(
     if (action === 'retain' || !unused) return
     // The last tab may destroy its renderer immediately. The primary window
     // owns cleanup and acknowledges it only after both operations finish.
-    await harnessAppsApi.stop(installationId)
-    await update('cleaned', installationId)
-    notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
+    await harnessAppsApi.stop(installationId, true)
+    if (await update('cleaned', installationId))
+      notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
   }).catch(error => {
     console.error('[Wework] Smart app window transition failed', action, installationId, error)
   })

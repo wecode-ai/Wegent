@@ -1286,6 +1286,8 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
       onRecovery: () =>
         console.warn('[startup-network-recovery] reloading interrupted entry modules'),
     })
+    // A retry after a failed Core restart goes through this loader too.
+    if (await smartAppWindows.finishRestore(restoreFixedWorkspaceWindows)) notifyUnusedSmartApps([])
     primaryDshLoaded = true
     runtimeError = null
     rendererHealth.ready()
@@ -1352,9 +1354,6 @@ async function restartPrimaryCoreDsh(): Promise<void> {
   await mainWindow?.webContents.loadURL('about:blank')
   await desktopRuntime.restartCoreDsh()
   await loadPrimaryDshView()
-  await restoreFixedWorkspaceWindows()
-  smartAppWindows.finishRestore()
-  notifyUnusedSmartApps([])
 }
 
 function scheduleCoreDshRestart(): void {
@@ -2652,14 +2651,14 @@ function installIpc(): void {
         const manager = smartApps
         if (!manager) throw new Error('Smart app manager is unavailable')
         if (action === 'unused')
-          return smartAppWindows.stopUnused(installationId, id => manager.stop(id))
+          return smartAppWindows.stopUnused(installationId, id => manager.stop(id, true))
         const unused = installationId.filter(id => smartAppWindows.release(event.sender.id, id))
         if (label !== 'main') {
           notifyUnusedSmartApps(unused)
           return { stopped: [], failed: [] }
         }
         const claimed = unused.filter(id => smartAppWindows.claimCleanup(id))
-        return smartAppWindows.stopUnused(claimed, id => manager.stop(id))
+        return smartAppWindows.stopUnused(claimed, id => manager.stop(id, true))
       }
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')
@@ -3459,6 +3458,7 @@ async function configureDesktopRuntime(): Promise<void> {
   const runtimeRoot = environment.WEWORK_HARNESS_RUNTIME_ROOT?.trim()
   if (runtimeRoot) {
     smartApps = new SmartAppManager({
+      windows: smartAppWindows,
       dataDirectory: app.getPath('userData'),
       documentsDirectory: () => app.getPath('documents'),
       downloadsDirectory,

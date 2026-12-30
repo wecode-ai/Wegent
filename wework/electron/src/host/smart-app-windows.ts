@@ -21,8 +21,11 @@ export class SmartAppWindows {
     this.restoringWindows = true
   }
 
-  finishRestore(): void {
+  async finishRestore(restoreWindows: () => Promise<void>): Promise<boolean> {
+    if (!this.restoringWindows) return false
+    await restoreWindows()
     this.restoringWindows = false
+    return true
   }
 
   setMainReady(ready: boolean): void {

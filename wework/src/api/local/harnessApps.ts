@@ -297,9 +297,9 @@ export const harnessAppsApi = {
       { properties: { startup_id: startupId } }
     )
   },
-  stop(installationId: string) {
+  stop(installationId: string, onlyIfUnused = false) {
     return observeOperation('smart_app.stop', () =>
-      invokeDesktopHost<void>('smartApps.stop', { installationId })
+      invokeDesktopHost<void>('smartApps.stop', { installationId, onlyIfUnused })
     )
   },
   verify(installationId: string) {

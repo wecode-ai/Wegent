@@ -1,3 +1,4 @@
+import { SmartAppPreviewError } from '@/lib/smart-app-error-message'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import type { WorkbenchMessage } from '@/types/workbench'
@@ -296,18 +297,27 @@ export function useDesktopPanePanelActions({
     [openRightPanelTab, rightPanelExtensionTabsRef, setRightPanelExtensionTabs, t]
   )
   const addSmartAppDevelopmentPlugin = useCallback(
-    async (tab: RightWorkspaceBrowserTab, installationId: string, pluginSpec: string) => {
+    async (
+      tab: RightWorkspaceBrowserTab,
+      installationId: string,
+      pluginSpec: string,
+      viewId: string
+    ) => {
       const preview = browserStatesRef.current[tab]?.developmentPreview
-      if (!preview || preview.installationId !== installationId) return
+      const missing = () => new SmartAppPreviewError('workbench.smart_app_preview_not_found')
+      if (preview?.viewId !== viewId || preview.installationId !== installationId) throw missing()
+      const request = smartAppDevelopmentPreviewRequestsRef.current.get(tab)
       const isCurrent = () =>
-        browserStatesRef.current[tab]?.developmentPreview?.viewId === preview.viewId
+        browserStatesRef.current[tab]?.developmentPreview?.viewId === viewId &&
+        smartAppDevelopmentPreviewRequestsRef.current.get(tab) === request
       let closed = false
       try {
         await addHarnessAppPreviewPlugin(
           preview,
           pluginSpec,
-          t('workbench.smart_app_preview_shared'),
-          isCurrent,
+          () => {
+            if (!isCurrent()) throw missing()
+          },
           async () => {
             await closeSmartAppDevelopmentPreviewBrowser(tab)
             closed = true
@@ -331,7 +341,7 @@ export function useDesktopPanePanelActions({
       browserStatesRef,
       closeSmartAppDevelopmentPreviewBrowser,
       loadSmartAppDevelopmentPreview,
-      t,
+      smartAppDevelopmentPreviewRequestsRef,
       updateBrowserState,
     ]
   )

@@ -152,7 +152,8 @@ export interface RightWorkspacePanelProps {
   onAddSmartAppDevelopmentPlugin?: (
     tab: RightWorkspaceBrowserTab,
     installationId: string,
-    pluginSpec: string
+    pluginSpec: string,
+    viewId: string
   ) => Promise<void>
   onVerifySmartAppDevelopmentPreview?: (
     tab: RightWorkspaceBrowserTab,

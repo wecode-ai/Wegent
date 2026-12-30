@@ -221,8 +221,13 @@ export function useDesktopPaneBrowserActions({
   const closeSmartAppDevelopmentPreviewBrowser = useCallback(
     async (tab: RightWorkspaceBrowserTab) => {
       const browserState = browserStatesRef.current[tab]
-      if (!browserState) return
+      if (!browserState?.developmentPreview) return
       await closeEmbeddedBrowser(browserState.label, browserState.nativeLabel ?? undefined)
+      if (
+        browserStatesRef.current[tab]?.developmentPreview?.viewId !==
+        browserState.developmentPreview.viewId
+      )
+        return
       updateBrowserState(tab, {
         nativeLabel: null,
         isLoading: false,
@@ -245,24 +250,18 @@ export function useDesktopPaneBrowserActions({
       const isCurrent = () =>
         smartAppDevelopmentPreviewRequestsRef.current.get(tab) === requestId &&
         browserStatesRef.current[tab]?.developmentPreview?.viewId === preview.viewId
-      if (reload) {
-        await closeSmartAppDevelopmentPreviewBrowser(tab)
-        if (!isCurrent()) return
-      }
-      updateBrowserState(tab, {
-        developmentPreview: {
-          viewId: preview.viewId,
-          installationId,
-          displayName:
-            initialDisplayName ??
-            browserStatesRef.current[tab]?.developmentPreview?.displayName ??
-            t('workbench.smart_apps_title', '智能工作台'),
-          workspaceTabId:
-            browserStatesRef.current[tab]?.developmentPreview?.workspaceTabId ?? workspaceTabId,
-          status: reload ? 'reloading' : 'starting',
-          verificationStatus: 'unverified',
-        },
-      })
+      const beginLoad = () =>
+        updateBrowserState(tab, {
+          developmentPreview: {
+            viewId: preview.viewId,
+            installationId,
+            displayName: initialDisplayName ?? preview.displayName,
+            workspaceTabId: preview.workspaceTabId ?? workspaceTabId,
+            status: reload ? 'reloading' : 'starting',
+            verificationStatus: 'unverified',
+          },
+        })
+      if (!reload) beginLoad()
       try {
         const modelOptions = getHarnessModelOptions('opencode')
         const missingWebUrlMessage = t(
@@ -273,7 +272,12 @@ export function useDesktopPaneBrowserActions({
           installationId,
           viewId: preview.viewId,
           isCurrent,
-          reload,
+          beforeReload: reload
+            ? async () => {
+                await closeSmartAppDevelopmentPreviewBrowser(tab)
+                if (isCurrent()) beginLoad()
+              }
+            : undefined,
           modelOptions,
           localHarnessModelApi: services.localHarnessModelApi,
           localDecisionRouterApi: services.localDecisionRouterApi,
@@ -313,18 +317,12 @@ export function useDesktopPaneBrowserActions({
         })
       } catch (error) {
         if (!isCurrent()) return
+        const current = browserStatesRef.current[tab]?.developmentPreview
+        if (!current) return
         updateBrowserState(tab, {
           developmentPreview: {
-            viewId: preview.viewId,
-            installationId,
-            displayName:
-              initialDisplayName ??
-              browserStatesRef.current[tab]?.developmentPreview?.displayName ??
-              t('workbench.smart_apps_title', '智能工作台'),
-            workspaceTabId:
-              browserStatesRef.current[tab]?.developmentPreview?.workspaceTabId ?? workspaceTabId,
-            status: 'error',
-            verificationStatus: 'unverified',
+            ...current,
+            status: current.status === 'ready' ? 'ready' : 'error',
             error: getErrorMessage(
               error,
               t('workbench.smart_app_preview_failed', 'DSH 开发预览启动失败')

@@ -31,6 +31,7 @@ import {
   type SmartAppTemplate,
 } from './smart-app-scaffold.js'
 import { SmartAppVerifier, type SmartAppPackResult } from './smart-app-verifier.js'
+import type { SmartAppWindows } from './smart-app-windows.js'
 import type { SmartAppVerificationReport } from './smart-app-verification-types.js'
 import { ensureDirectory } from './ensure-directory.js'
 import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
@@ -90,6 +91,7 @@ export interface SmartAppRuntimeHost {
 }
 
 export interface SmartAppManagerOptions {
+  windows: SmartAppWindows
   dataDirectory: string
   documentsDirectory: () => string
   downloadsDirectory: () => string
@@ -192,7 +194,7 @@ export class SmartAppManager {
   >()
   private readonly verificationService: SmartAppVerificationService
   private operation = Promise.resolve()
-  private pendingStops?: { ids: Set<string>; result: Promise<Map<string, unknown>> }
+  private pendingStops?: { ids: Map<string, boolean>; result: Promise<Map<string, unknown>> }
   private summaries?: Promise<readonly { id: string; displayName: string }[]>
 
   constructor(private readonly options: SmartAppManagerOptions) {
@@ -674,26 +676,29 @@ export class SmartAppManager {
     })
   }
 
-  async stop(installationId: string): Promise<void> {
+  async stop(installationId: string, onlyIfUnused = false): Promise<void> {
     // One window may release many installations at once. Adjacent stops can
     // share the registry transaction, but cannot cross another operation.
     if (!this.pendingStops) {
-      const ids = new Set<string>()
+      const ids = new Map<string, boolean>()
       this.pendingStops = { ids, result: this.serial(() => this.closeApps(ids)) }
     }
     const batch = this.pendingStops
-    batch.ids.add(installationId)
+    // Automatic cleanup must never suppress a user's explicit stop.
+    if (!onlyIfUnused || !batch.ids.has(installationId)) batch.ids.set(installationId, onlyIfUnused)
     const failures = await batch.result
     if (failures.has(installationId)) throw failures.get(installationId)
   }
 
-  private async closeApps(ids: Set<string>) {
+  private async closeApps(ids: Map<string, boolean>) {
     const failures = new Map<string, unknown>()
     const closed = new Set<string>()
     // Seal the batch before starting I/O. Later arrivals form the next batch.
     if (this.pendingStops?.ids === ids) this.pendingStops = undefined
-    for (const id of ids) {
+    for (const [id, onlyIfUnused] of ids) {
       try {
+        // A window can reclaim this app while queued or while a sibling closes.
+        if (onlyIfUnused && !this.options.windows.cleaningUnused(id)) continue
         const host = this.requiredRuntimeHost()
         await host.close(tabId(id))
         closed.add(id)

@@ -22,7 +22,7 @@ import {
   browserLabelForRightWorkspaceTab,
   isRightWorkspaceBrowserTab,
 } from './desktopWorkbenchMainHelpers'
-import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
+import { sameBrowserTab, type DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
 import type {
   RightWorkspaceBrowserState,
@@ -209,10 +209,15 @@ export function createDesktopPaneBrowserService(
     })
   }
   return {
-    adoptPreviews() {
+    adoptPreviews(load: DesktopPaneBrowserInput['loadSmartPreview']) {
       for (const [tab, browser] of Object.entries(state.getSnapshot().browserStates)) {
         const preview = browser?.developmentPreview
-        if (preview) trackPreview(tab as RightWorkspaceBrowserTab, preview.viewId)
+        if (!preview) continue
+        const key = tab as RightWorkspaceBrowserTab
+        trackPreview(key, preview.viewId)
+        // The old session invalidated pending results. Rejoin the same runtime under its lock.
+        if (preview.status === 'starting' || preview.status === 'reloading')
+          void load(key, preview.installationId, false, preview.displayName)
       }
     },
     reconcile(next: DesktopPaneBrowserInput) {
@@ -348,19 +353,38 @@ export function createDesktopPaneBrowserService(
       migration = null
       migrationKey = null
     },
-    disposePreviews() {
-      if (!input) return
+    disposePreviews(replacement?: DesktopPaneWorkspaceState) {
       const previews: RightWorkspaceBrowserState[] = []
+      const target = replacement?.getSnapshot().browserStates
+      const transferred: RightWorkspaceBrowserTab[] = []
+      const updates: NonNullable<WorkbenchPaneWorkspaceState['browserStates']> = {}
       for (const [tab, browser] of Object.entries(state.getSnapshot().browserStates)) {
-        if (!browser?.developmentPreview) continue
-        void releaseHarnessAppPreview(browser.developmentPreview)
+        const preview = browser?.developmentPreview
+        if (!preview) continue
         const key = tab as RightWorkspaceBrowserTab
-        resources.smartAppDevelopmentPreviewRequestsRef.current.set(
-          key,
-          (resources.smartAppDevelopmentPreviewRequestsRef.current.get(key) ?? 0) + 1
-        )
+        const next = target?.[key]
+        // Transfer live ownership only between matching panes, never from saved state.
+        if (
+          sameBrowserTab(next, browser) &&
+          (!next.developmentPreview || next.developmentPreview.viewId === preview.viewId)
+        ) {
+          updates[key] = {
+            ...next,
+            developmentPreview:
+              preview.verificationStatus === 'running'
+                ? { ...preview, verificationStatus: 'unverified' }
+                : preview,
+          }
+          transferred.push(key)
+          continue
+        }
+        void releaseHarnessAppPreview(preview)
         previews.push(browser)
       }
+      if (target && transferred.length)
+        replacement?.setBrowserStates(
+          recordBrowserStatesDelta(target, { ...target, ...updates }, transferred)
+        )
       void closeEmbeddedBrowsers(previews).catch(error =>
         console.error('Failed to close Smart app browsers during workbench disposal:', error)
       )
