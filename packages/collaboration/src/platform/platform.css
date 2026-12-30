@@ -3778,7 +3778,7 @@ button.collaboration-sidebar-action:hover,
 
 .collaboration-resource-authorization select,
 .collaboration-resource-list select,
-.collaboration-resource-dialog input,
+.collaboration-resource-dialog input:not(:where([role='combobox'])),
 .collaboration-resource-dialog select {
   min-height: 36px;
   padding: 7px 10px;
