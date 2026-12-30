@@ -256,10 +256,6 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   // A single streamed chunk has no sibling to window. Keep its mounted layout
   // through completion and let the conversation row own offscreen virtualization.
   const keepSingleStreamedChunk = hasStreamed && contentParts.length === 1
-  const blocks = useMemo(
-    () => (hasStreamed && !sourceLineAnchors ? createStreamingBlockParser() : undefined),
-    [hasStreamed, sourceLineAnchors]
-  )
   const indexedContent = headingIndex ? displayContent : undefined
   const headingRef = useMemo(
     () => headingIndex && indexedContent ? createHeadingRef(headingIndex) : undefined,
@@ -399,6 +395,10 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
       ),
     }),
     [headings, variant, sourceLineAnchors]
+  )
+  const blocks = useMemo(
+    () => (hasStreamed && !sourceLineAnchors ? createStreamingBlockParser(components.li) : undefined),
+    [hasStreamed, sourceLineAnchors, components.li]
   )
   // Streamdown's memo comparator skips the plugin and component props. Refresh
   // its context when those inputs change, and retain it across text deltas.

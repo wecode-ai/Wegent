@@ -26,6 +26,9 @@ const COLLABORATION_DECISIONS: &str = concat!(
 );
 
 pub(super) fn text(request: &ExecutionRequest, launch_config: &CodexLaunchConfig) -> String {
+    if investigation(request) {
+        return "Perform read-only investigation. Use sandboxed inspection commands to examine local code and logs. Never change files, access credentials, use the network, escalate permissions or perform implementation. Return evidence and limitations to the manager.".into();
+    }
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         // A tool-free Responses turn still belongs to its configured bot.
         // Auxiliary requests must not inherit unrelated workspace instructions.

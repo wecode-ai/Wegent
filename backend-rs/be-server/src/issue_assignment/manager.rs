@@ -304,29 +304,75 @@ impl Manager {
         issue: &store::Node,
         session: (&str, &str),
         decision: (&str, bool),
-    ) -> Result<i64, FastApiError> {
-        if self.batch != Some(0) {
-            return Err(denied());
-        }
+    ) -> Result<(i64, Option<String>), FastApiError> {
+        let batch_id = self.batch.filter(|id| *id >= 0).ok_or_else(denied)?;
         let (device, runtime) = session;
         let user = i64::from(board.actor.id);
         let (reply, trigger) = self
             .authorized_reply(tx, board.lookup, dispatch, issue, user, device)
             .await?;
-        if !valid_reply_turn(
-            &reply.status,
-            &reply.runtime_task_id,
-            reply.id,
-            runtime,
-            decision,
-        ) {
-            return Err(denied());
-        }
+        let resumed_round = if batch_id > 0 {
+            // A refreshed token names the exact finished investigation and reply.
+            let parent = dispatch.context();
+            let dispatch_id = parent["dispatch_id"].as_str().ok_or_else(denied)?;
+            let key = coordination_key(
+                "issue_coordination",
+                &[
+                    &dispatch.cloud_project_id,
+                    &dispatch.loop_item_id,
+                    dispatch_id,
+                ],
+            );
+            let active:Option<(String,)> = tx.fetch_optional(
+                "SELECT b.metadata->>'$.coordination_round_id' FROM project_chat_messages b
+                 JOIN project_chat_messages r ON r.message_id=? AND r.message_type='coordination'
+                 WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.agent_id=?
+                 AND r.status='active' AND r.metadata->>'$.last_batch'=b.message_id
+                 AND (r.metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+                      OR (r.metadata->'$.manager_answer' IS NULL
+                          AND r.metadata->'$.pending_reply' IS NULL
+                          AND b.metadata->'$.manager_reply_execution_id'=r.metadata->'$.manager_reply_execution_id'
+                          AND b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_reply_comment_id'
+                          AND b.metadata->'$.investigation_comment_id'=r.metadata->'$.investigation_comment_id'))
+                 AND r.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                 AND (b.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                      OR (CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)>0
+                          AND b.metadata->'$.investigation_question_id'=r.metadata->'$.manager_answer.question.question_id'
+                          AND (b.metadata->'$.manager_reply_comment_id' IS NULL OR b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_answer.comment_id')
+                          AND CAST(r.metadata->>'$.manager_reply_comment_id' AS SIGNED)>CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)
+                          AND r.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_answer.comment_id'))
+                 AND b.metadata->>'$.dispatch_id'=? AND b.metadata->>'$.activity_type'='manager_assignment'
+                 AND b.metadata->'$.investigation_execution_id' IS NOT NULL
+                 AND b.metadata->>'$.manager_runtime_task_id'=? FOR UPDATE",
+                (key,batch_id,dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),reply.agent_id.as_str(),reply.id,reply.id,reply.id,dispatch_id,runtime)
+            ).await.map_err(assignment_write_error)?;
+            let (round,) = active.ok_or_else(denied)?;
+            if decision.1
+                || round.is_empty()
+                || decision.0
+                    != crate::project_activity_comments::manager_round_turn(dispatch_id, &round)
+                || !matches!(reply.status.as_str(), "running" | "claimed" | "completed")
+            {
+                return Err(denied());
+            }
+            Some(round)
+        } else {
+            if !valid_reply_turn(
+                &reply.status,
+                &reply.runtime_task_id,
+                reply.id,
+                runtime,
+                decision,
+            ) {
+                return Err(denied());
+            }
+            None
+        };
         let (id,): (i64,) = tx.fetch_optional(
             format!("SELECT id FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? AND sender_type='user' AND sender_id=? AND {} FOR UPDATE",store::LIVE),
             (trigger,dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),user.to_string()),
         ).await.map_err(assignment_write_error)?.ok_or_else(denied)?;
-        Ok(id)
+        Ok((id, resumed_round))
     }
 
     async fn require_reply(
@@ -366,7 +412,11 @@ impl Manager {
                 || batch.task_id != dispatch.loop_item_id
                 || batch.agent_id != reply.agent_id
                 || batch.metadata.0["dispatch_id"] != dispatch.context()["dispatch_id"]
-                || batch.metadata.0["manager_reply_execution_id"] != reply.id
+                || (batch.metadata.0["manager_reply_execution_id"] != reply.id
+                    && !crate::project_activity_comments::investigation_matches(
+                        &root.metadata.0,
+                        &batch.metadata.0,
+                    ))
                 || batch.metadata.0["coordination_round_id"].is_null()
             {
                 return Err(denied());

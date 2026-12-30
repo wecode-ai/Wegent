@@ -3092,6 +3092,7 @@ impl<'a> CodexTurnConnection<'a> {
         if super::instance_home::request_home(&request).is_some()
             || coordinate_team(&request)
             || request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+            || investigation(&request)
             || memory_review::applies(&request)
             || supervisor
         {
@@ -5496,7 +5497,9 @@ fn build_codex_launch_config_with_route_scope(
     mcp_config::configure_task_mcp(request, &mut launch_config)?;
     stand_in_approval::configure_identity_review(request, &mut launch_config);
 
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    if investigation(request) {
+        text_generation::configure_investigation(&mut launch_config);
+    } else if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
     } else {
         external_work::configure(request, &mut launch_config, &codex_home)?;
@@ -7697,6 +7700,9 @@ pub(crate) const CODEX_READ_ONLY_PERMISSION_PROFILE: &str = ":read-only";
 pub(crate) const CODEX_WORKSPACE_PERMISSION_PROFILE: &str = ":workspace";
 
 pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value {
+    if investigation(request) {
+        return json!("never");
+    }
     let sandbox_approval = command_approval::has_permission_selection(request)
         || external_work::applies(request)
         || (!request.owner_stand_in_chat
@@ -7758,8 +7764,15 @@ fn prepare_codex_runtime_notification(request: &ExecutionRequest, message: &mut 
         .is_automatic()
 }
 
+fn investigation(request: &ExecutionRequest) -> bool {
+    request
+        .extra
+        .get("origin")
+        .is_some_and(|origin| origin["read_only_investigation"] == true)
+}
+
 fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str {
-    if supervisor_review::applies(request) {
+    if investigation(request) || supervisor_review::applies(request) {
         return CODEX_READ_ONLY_PERMISSION_PROFILE;
     }
     if let Some(profile) = external_work::profile(request) {
@@ -7897,7 +7910,9 @@ fn thread_start_params(request: &ExecutionRequest, launch_config: &CodexLaunchCo
     if request.uses_ephemeral_codex_thread() {
         params.insert("ephemeral".to_owned(), Value::Bool(true));
     }
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    if !investigation(request)
+        && request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+    {
         params.insert("environments".to_owned(), json!([]));
     }
     Value::Object(params)
@@ -8155,7 +8170,9 @@ fn turn_start_params(
         params.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
     }
     insert_runtime_workspace_roots(&mut params, request);
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    if !investigation(request)
+        && request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+    {
         // A per-turn cwd must not restore environment tools on an auxiliary turn.
         params.insert("environments".to_owned(), json!([]));
     }

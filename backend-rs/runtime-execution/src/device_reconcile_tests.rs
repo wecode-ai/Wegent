@@ -131,6 +131,22 @@ fn unconfirmed_start_requires_the_whole_source_predicate() {
 }
 
 #[test]
+fn manager_completion_requires_the_exact_execution_turn() {
+    let mut active = row("running", "running", None);
+    active.execution_payload=Some(json!({"origin_context":{"dispatch_role":"manager","comment_continue_task_id":"codex-queue-7"}}).to_string());
+    let refs = reconcile_execution_refs(&[active]);
+    let turn = "codex-queue-7-execution-7";
+    assert_eq!(refs[0].requested_outcome(), Some(turn));
+    for (reported, valid) in [("codex-queue-7-execution-6", false), (turn, true)] {
+        let payload = json!({"success":true,"tasks":[{"executionId":7,"taskId":"codex-queue-7","status":"completed","running":false,
+            "executionOutcome":{"executionId":7,"turnId":reported,"status":"completed"}}]});
+        let snapshots = reported_snapshots(payload, &refs).unwrap();
+        assert_eq!(snapshots[&7].confirms_turn(turn, "completed"), valid);
+        assert!(snapshots[&7].member_result(&refs[0]).is_none());
+    }
+}
+
+#[test]
 fn snapshots_are_scoped_to_the_requested_execution_and_task() {
     let first = row("running", "running", None);
     let mut second = first.clone();

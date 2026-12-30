@@ -70,7 +70,8 @@ export async function verifyRemoteDeviceConnections(control, deviceId, runtimeLo
 
   await openMarketplace(control, deviceId)
   const marketOffset = (await readFile(runtimeLog, 'utf8')).length
-  await control.command('clickWhenEnabled', testId('plugin-device-auth'))
+  await openMarketDeviceMenu(control)
+  await control.command('clickWhenEnabled', testId('plugin-device-auth'), { visible: true })
   await expectRemoteCatalog(control, deviceId, runtimeLog, marketOffset)
   await closeDeviceManagement(control)
   await verifyCloudPlugin(control, fixture)
@@ -107,14 +108,24 @@ async function openMarketplace(control, device) {
   await control.command('waitFor', deviceHeader(device), { visible: true })
 }
 
-async function selectMarketDevice(control, device) {
+async function openMarketDeviceMenu(control) {
   await control.command('clickWhenEnabled', testId('plugin-device-select'))
+  await control.command('waitFor', testId('plugin-device-select-menu'), { visible: true })
+}
+
+async function chooseDeviceOption(control, device) {
   await control.command('clickWhenEnabled', testId('plugin-device-select-option-' + device))
   await control.command('waitFor', deviceHeader(device), { visible: true })
 }
 
+async function selectMarketDevice(control, device) {
+  await openMarketDeviceMenu(control)
+  await chooseDeviceOption(control, device)
+}
+
 async function openSyncConfirmation(control, remote) {
-  await control.command('clickWhenEnabled', testId('plugin-device-sync'))
+  await openMarketDeviceMenu(control)
+  await control.command('clickWhenEnabled', testId('plugin-device-sync'), { visible: true })
   await control.command('waitFor', identity, { text: remote, visible: true })
   await control.command('waitFor', testId('device-plugin-receipts'), { visible: true })
   await control.command('clickWhenEnabled', testId('device-plugin-sync'))
@@ -161,6 +172,7 @@ async function verifyMarketplaceScope(control, { remote, local, offline }) {
   await control.command('waitFor', deviceInventory(remote, 'ready'), { visible: true })
   await selectMarketDevice(control, offline)
   await control.command('waitFor', deviceHeader(offline), { text: '这台设备已离线', visible: true })
+  await openMarketDeviceMenu(control)
   const stale = [
     deviceInventory(remote, 'ready'),
     localStrip,
@@ -172,7 +184,7 @@ async function verifyMarketplaceScope(control, { remote, local, offline }) {
     0,
     'The offline marketplace exposed another device’s inventory or active controls'
   )
-  await selectMarketDevice(control, local)
+  await chooseDeviceOption(control, local)
   await control.command('waitFor', localStrip, { visible: true })
 }
 
