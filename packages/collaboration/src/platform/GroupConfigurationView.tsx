@@ -1,4 +1,5 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
+import { observeChildLayout } from '../dom-events'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { TextField as ControlInput } from '../controls/TextField'
@@ -6,7 +7,6 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { useState } from 'react'
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { DialogForm } from '../controls/DialogForm'
 import { GroupTemplateActions } from '../templates/GroupTemplateActions'
@@ -20,6 +20,18 @@ import { GroupSettingsSection } from './GroupSettingsSection'
 import { participantKey, stageAssignee } from './agentTeamRoles'
 import { PanelFeedback } from './usePanelData'
 import type { GroupConfigurationModel } from './WorkspaceResourceConfiguration'
+
+function measureActions(actions: HTMLDivElement | null) {
+  if (!actions) return
+  const disconnect = observeChildLayout(actions, container => {
+    container.style.setProperty('--group-actions-height', `${actions.offsetHeight}px`)
+  })
+  const container = actions.parentElement
+  return () => {
+    disconnect?.()
+    container?.style.removeProperty('--group-actions-height')
+  }
+}
 
 export function GroupConfigurationView({ model }: { model: GroupConfigurationModel }) {
   const {
@@ -392,7 +404,10 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
               ) : null}
               <ErrorMessage message={error} />
               {canManage && commands.updateCollaborationGroup ? (
-                <div className="collaboration-resource-form-actions collaboration-group-save-actions">
+                <div
+                  ref={measureActions}
+                  className="collaboration-resource-form-actions collaboration-group-save-actions"
+                >
                   <ControlButton
                     variant="unstyled"
                     type="button"

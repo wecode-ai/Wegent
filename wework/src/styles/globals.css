@@ -381,6 +381,10 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   scrollbar-width: none;
 }
 
+.workspace-tab-strip-scrollbar.horizontal-scroll-fade:has(:focus-visible) {
+  mask-image: none;
+}
+
 .workspace-tab-strip-scrollbar::-webkit-scrollbar {
   display: none;
 }

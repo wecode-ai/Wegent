@@ -13,13 +13,15 @@ import type {
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
-import { runtimeTurnTailRevisionKey } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  isKnownTextAppend,
+  runtimeTurnTailRevisionKey,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import { getAssistantContentPresentation } from '@wegent/chat-core'
 import { ChevronDown } from 'lucide-react'
 import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
-import { isOversizedAtomicMarkdownChunk } from '../markdown/assistantMarkdownWindowing'
 import { Button as ControlButton } from '../markdown/Button'
 import { MarkdownOutputActionContext, useMarkdownServices } from '../markdown/MarkdownServices'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
@@ -223,11 +225,7 @@ export function AssistantRow(props: AssistantMessageProps) {
 
 function isPlainReply(message: WorkbenchMessage) {
   const items = message.runtimeDisplayItems
-  return (
-    (!items?.length || (items.length === 1 && items[0].type === 'assistant_text')) &&
-    !isOversizedAtomicMarkdownChunk(message.content) &&
-    !message.content.includes('![')
-  )
+  return !items?.length || (items.length === 1 && items[0].type === 'assistant_text')
 }
 
 function ReplyMarkdown(props: AssistantMarkdownProps) {
@@ -333,7 +331,20 @@ function streamingReplyText(
   )
     return null
   if (!row.blocks?.length) {
-    if (!isPlainReply(message) || !message.content.startsWith(row.content)) return null
+    if (!isPlainReply(message)) return null
+    // Markdown windowing belongs to the leaf. The reducer can prove a long
+    // append without comparing the entire retained prefix on every batch.
+    const first = before?.items.at(-1)
+    const next = after?.items.at(-1)
+    const appended =
+      before &&
+      after &&
+      first &&
+      next &&
+      first.id === row.runtimeDisplayItems?.[0]?.id &&
+      runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after) &&
+      isKnownTextAppend(first, next)
+    if (!appended && !message.content.startsWith(row.content)) return null
   } else if (
     // The reducer preserves this revision only when the tool prefix is unchanged.
     row.runtimeDisplayItems !== message.runtimeDisplayItems &&

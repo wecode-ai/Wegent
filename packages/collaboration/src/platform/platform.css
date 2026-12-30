@@ -3738,6 +3738,11 @@ button.collaboration-sidebar-action:hover,
   cursor: pointer;
 }
 
+/* Keep focused fields above the sticky actions, including when the buttons wrap. */
+.collaboration-group-settings-section :is(input, textarea, select, button, [tabindex]) {
+  scroll-margin-block-end: calc(var(--group-actions-height, 0px) + 4px);
+}
+
 .collaboration-group-save-actions {
   position: sticky;
   bottom: 0;

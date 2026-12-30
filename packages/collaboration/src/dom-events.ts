@@ -1338,6 +1338,28 @@ export function useConversationFrameProbeOwner(
 const HORIZONTAL_SCROLL_MAX_FADE_PX = 16;
 const HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX = 1;
 
+/** Reuse an existing strip's resize and scroll observers when it owns tab visibility. */
+export function updateHorizontalScrollFade(element: HTMLElement): void {
+  const maximum = Math.max(0, element.scrollWidth - element.clientWidth);
+  const overflowing =
+    element.clientWidth > 0 &&
+    maximum > HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX;
+  const start = overflowing
+    ? Math.max(0, Math.min(maximum, Math.abs(element.scrollLeft)))
+    : 0;
+  const end = overflowing ? maximum - start : 0;
+  element.style.setProperty("--horizontal-scroll-distance", String(maximum));
+  element.style.setProperty(
+    "--horizontal-scroll-fade-start",
+    `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, start)}px`,
+  );
+  element.style.setProperty(
+    "--horizontal-scroll-fade-end",
+    `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, end)}px`,
+  );
+  element.toggleAttribute("data-horizontal-scroll-overflow", overflowing);
+}
+
 /** Track horizontal overflow and edge fade distances for single-row scroll strips. */
 export function useHorizontalScrollFade(
   element: HTMLElement | null,
@@ -1345,26 +1367,7 @@ export function useHorizontalScrollFade(
 ): void {
   useEffect(() => {
     if (!enabled || !element) return;
-    const update = () => {
-      const maximum = Math.max(0, element.scrollWidth - element.clientWidth);
-      const overflowing =
-        element.clientWidth > 0 &&
-        maximum > HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX;
-      const start = overflowing
-        ? Math.max(0, Math.min(maximum, Math.abs(element.scrollLeft)))
-        : 0;
-      const end = overflowing ? maximum - start : 0;
-      element.style.setProperty("--horizontal-scroll-distance", String(maximum));
-      element.style.setProperty(
-        "--horizontal-scroll-fade-start",
-        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, start)}px`,
-      );
-      element.style.setProperty(
-        "--horizontal-scroll-fade-end",
-        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, end)}px`,
-      );
-      element.toggleAttribute("data-horizontal-scroll-overflow", overflowing);
-    };
+    const update = () => updateHorizontalScrollFade(element);
 
     let resizeObserver: ResizeObserver | null = null;
     const observed = new Set<Element>();
