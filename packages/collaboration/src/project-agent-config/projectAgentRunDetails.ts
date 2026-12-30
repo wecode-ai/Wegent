@@ -6,12 +6,16 @@ import type { CollaborationTranslate } from '../i18n'
 import type { CollaborationExecutionEnvironment } from '../types'
 import type { ProjectAgentConfigurationRecord } from './model'
 
-export function indexDeviceNames(devices: readonly CollaborationExecutionEnvironment[] | null) {
+export function indexDeviceNames(
+  devices: readonly CollaborationExecutionEnvironment[] | null,
+  offline: string
+) {
   const names = new Map<string, string>()
   for (const device of devices ?? []) {
-    names.set(device.id, device.name)
-    if (device.device_key) names.set(device.device_key, device.name)
-    if (device.device_id != null) names.set(String(device.device_id), device.name)
+    const name = device.status === 'offline' ? device.name + ' · ' + offline : device.name
+    names.set(device.id, name)
+    if (device.device_key) names.set(device.device_key, name)
+    if (device.device_id != null) names.set(String(device.device_id), name)
   }
   return names
 }

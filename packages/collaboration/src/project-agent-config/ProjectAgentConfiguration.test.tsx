@@ -4,6 +4,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { runnerModelKey, type RunnerModel } from '../agent-form/runnerRouting'
+import { ProjectAgentPages } from '../platform/ProjectAgentPages'
+import type { CollaborationPlatformHostAdapter } from '../platform/types'
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -245,6 +248,84 @@ describe("ProjectAgentConfiguration", () => {
       );
     });
   }
+
+  it('keeps both saved values until the replacement model is chosen and the write succeeds', async () => {
+    const agent = projectAgent({
+      runtime: 'codex', wegent_team_id: null,
+      executionPolicy: { mode: 'fixed', environment_id: 'mac' },
+      modelPolicy: { mode: 'fixed', model: {
+        runtime: 'codex', provider: 'local', model_id: 'Local model', source: 'native',
+      } },
+    })
+    const { api, list, update } = createApi({ agents: [agent] })
+    const devices = vi.fn(async () => [{ id: 'mac', name: 'My Mac', status: 'offline' }])
+    Object.assign(api.projects, { listExecutionEnvironments: devices })
+    const cloud = vi.fn(async () => [])
+    const host = { ...hostedCreationHost, listTemplateAgentEnvironments: devices,
+      listTemplateCloudAgentModels: cloud } as ProjectAgentConfigurationHost
+    await act(async () => root.render(
+      <ProjectAgentPages api={api} locale="zh-CN" workspaces={[]} isCurrent={() => true}
+        host={{} as CollaborationPlatformHostAdapter}>
+        <ProjectAgentConfiguration api={api} host={host} project={project}
+          onError={vi.fn()} translate={(_key, fallback) => fallback} />
+      </ProjectAgentPages>
+    ))
+    const device = 'project-agent-device-project-agent-1'
+    expect(element(device).textContent).toContain('My Mac · 离线')
+    await click(device)
+    expect(cloud).not.toHaveBeenCalled()
+    await click('project-device-project_pool')
+    expect(element(device).textContent).toContain('My Mac')
+    expect(element('project-agent-model-project-agent-1').textContent).toContain('Local model')
+    await click('project-model-cancel')
+    expect(update).not.toHaveBeenCalled()
+    await click(device)
+    await click('project-device-project_pool')
+    update.mockRejectedValueOnce(new Error('conflict'))
+    await click('project-model-inherit')
+    expect(element(device).textContent).toContain('My Mac')
+    expect(document.body.textContent).toContain('保存失败')
+    await click('project-model-inherit')
+    expect(element(device).textContent).toContain('项目设备自动分配')
+    expect(element('project-agent-model-project-agent-1').textContent).toContain('委托时选择')
+    expect(devices).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves a cloud choice once, retains the device and hides controls without management rights', async () => {
+    const model: RunnerModel = {
+      source: 'cloud', runtime: 'codex', provider: 'openai', model_id: 'cloud-id',
+      cloud_model: { type: 'public', name: 'Cloud A', namespace: 'default', resource_user_id: 1 },
+      label: 'Cloud A', local_model_id: '', account_label: '', is_default: false,
+    }
+    const agent = projectAgent({
+      runtime: 'codex', wegent_team_id: null, executionPolicy: { mode: 'project_pool' },
+    })
+    const { api, update } = createApi({ agents: [agent] })
+    const host = { ...hostedCreationHost, listTemplateAgentEnvironments: async () => [],
+      listTemplateCloudAgentModels: async () => [model] }
+    const renderRoster = (canManage: boolean) => act(async () => root.render(
+      <ProjectAgentPages api={api} locale="zh-CN" workspaces={[]} isCurrent={() => true}
+        host={{} as CollaborationPlatformHostAdapter}>
+        <ProjectAgentConfiguration api={api} host={host} project={project} canManage={canManage}
+          onError={vi.fn()} translate={(_key, fallback) => fallback} />
+      </ProjectAgentPages>
+    ))
+    await renderRoster(false)
+    expect(element('project-agent-row-project-agent-1').textContent).toContain('项目设备自动分配')
+    expect(container.querySelector('[data-testid="project-agent-model-project-agent-1"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-agent-device-project-agent-1"]')).toBeNull()
+    await renderRoster(true)
+    const trigger = 'project-agent-model-project-agent-1'
+    const option = 'project-model-' + encodeURIComponent(runnerModelKey(model))
+    await click(trigger)
+    await click(option)
+    expect(element(trigger).textContent).toContain('Cloud A')
+    expect(element('project-agent-device-project-agent-1').textContent).toContain('项目设备自动分配')
+    await click(trigger)
+    await click(option)
+    expect(update).toHaveBeenCalledTimes(1)
+  })
 
   it("confirms deletion and preserves the Agent when cancelled", async () => {
     const { api, remove } = createApi();
