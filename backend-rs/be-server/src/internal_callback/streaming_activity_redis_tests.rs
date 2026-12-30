@@ -125,17 +125,10 @@ async fn indexed_blocks_preserve_reserved_ids_and_python_writer_positions() {
 
         // Rebuilding a list larger than one scan chunk finds blocks across
         // multiple bounded chunks and advances the watermark cleanly.
-        for offset in 0..600 {
-            redis
-                .rpush(
-                    &list,
-                    (format!(
-                        r#"{{"id":"chunk-{offset}","type":"tool","tool_use_id":"chunk-{offset}","status":"pending"}}"#
-                    ),),
-                )
-                .await
-                .unwrap();
-        }
+        let blocks: Vec<_> = (0..600).map(|offset| format!(
+            r#"{{"id":"chunk-{offset}","type":"tool","tool_use_id":"chunk-{offset}","status":"pending"}}"#
+        )).collect();
+        redis.rpush(&list, blocks).await.unwrap();
         let mut expire_large = brz_redis::cmd("PEXPIREAT");
         expire_large
             .arg_encoded(&index)
@@ -157,9 +150,15 @@ async fn indexed_blocks_preserve_reserved_ids_and_python_writer_positions() {
                 .is_none()
         );
 
-        // Malformed/id-less entry on a chunk boundary and duplicate IDs across
-        // chunks must terminate cleanly and resolve to the last occurrence.
-        redis.rpush(&list, (r#"{"type":"text"}"#,)).await.unwrap();
+        // A direct position beyond the watermark must not mask a later duplicate.
+        let length = redis.rpush(&list, (r#"{"id":"suffix","status":"pending"}"#,
+            r#"{"id":"suffix","status":"done"}"#)).await.unwrap();
+        redis.hset(&index, "block:suffix", length - 2).await.unwrap();
+        assert_eq!(session::get_block(redis, id, "suffix").await.unwrap().unwrap()["status"], "done");
+
+        // Missing IDs and malformed rows still advance the cursor.
+        redis.rpush(&list, ("{", r#"{"type":"text"}"#)).await.unwrap();
+        assert!(session::get_block(redis, id, "missing").await.unwrap().is_none());
         redis
             .rpush(
                 &list,
@@ -181,6 +180,10 @@ async fn indexed_blocks_preserve_reserved_ids_and_python_writer_positions() {
                 .unwrap()["status"],
             "done"
         );
+
+        // The shared preview and callback index counts malformed slots.
+        let actual: Option<i64> = redis.hget(&index, "block:chunk-0").await.unwrap();
+        assert_eq!(actual, Some(length + 2));
 
         // Identified text append across an expired multi-chunk index retries
         // cleanly and still marks the previous active text block done.

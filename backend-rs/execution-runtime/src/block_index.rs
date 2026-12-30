@@ -8,21 +8,55 @@ use serde_json::{Map, Value};
 
 use super::{STREAMING_TTL, blocks_key};
 
-pub(super) const SCAN_CHUNK_SIZE: usize = 256;
-pub(super) const SCAN_MAX_BYTES: usize = 1024 * 1024;
-const MAX_SCAN_CHUNKS: usize = 4096;
+const SCAN_CHUNK_SIZE: usize = 256;
+const SCAN_MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_REPAIR_RETRIES: usize = 4096;
 
 const FIND_BLOCK: &str = concat!(
     include_str!("block_index.lua"),
-    "\nlocal index, raw, has_more = find_block_chunk(KEYS[1], KEYS[2], ARGV[1], ARGV[2], ARGV[3], ARGV[4])\n",
-    "if index then return {'found', tostring(index), raw} end\n",
-    "if has_more then return {'more'} end\n",
-    "return {}\n"
+    r#"
+-- Large hits are verified in Rust. Discard a stale mapping only if it is
+-- still the one that failed validation.
+if ARGV[2] ~= '' and redis.call('HGET', KEYS[2], 'block:' .. ARGV[1]) == ARGV[2] then
+    redis.call('UNLINK', KEYS[2])
+end
+local pos, raw, start = find_block(KEYS[1], KEYS[2], ARGV[1])
+if start then return {'more', tostring(start)} end
+if pos then return {'found', tostring(pos), raw} end
+return {}
+"#
+);
+
+// The list is append-only except for in-place updates preserving the ID.
+// Publish only if neither another repair nor a list reset moved our boundary.
+const PUBLISH_PAGE: &str = concat!(
+    include_str!("block_index.lua"),
+    r#"
+local blocks, index = KEYS[1], KEYS[2]
+local start = tonumber(ARGV[1])
+local length = redis.call('LLEN', blocks)
+local stop = start + #ARGV - 3
+if stop > length or watermark(blocks, index, length) ~= start then return 0 end
+local last = redis.call('LINDEX', blocks, stop - 1)
+if not last or redis.sha1hex(last) ~= ARGV[3] then return 0 end
+local previous = tonumber(redis.call('HGET', index, '_watermark') or '0')
+if previous > start and ARGV[4] ~= 'block:' .. (redis.call('HGET', index, '_watermark_id') or '') then
+    redis.call('UNLINK', index)
+    return 0
+end
+for i = 4, #ARGV do
+    if ARGV[i] ~= '' then
+        redis.call('HSET', index, ARGV[i], start + i - 4)
+    end
+end
+advance(index, stop, string.sub(ARGV[#ARGV], 7), last, ARGV[2])
+return length
+"#
 );
 
 const RECORD_BLOCK: &str = concat!(
     include_str!("block_index.lua"),
-    "\nrecord_block_position(KEYS[1], KEYS[2], ARGV[1], ARGV[2], ARGV[3])\nreturn 1\n"
+    "\nrecord_block_position(KEYS[1], KEYS[2], ARGV[1], tonumber(ARGV[2]), ARGV[3])\nreturn 1\n"
 );
 
 pub(super) fn key(subtask_id: i64) -> String {
@@ -51,6 +85,59 @@ pub(super) async fn record<R: Redis>(
     Ok(())
 }
 
+// Borrow the encoded values so large nested tool outputs are skipped without
+// allocating a JSON tree or unescaping their contents.
+fn index_field(raw: &[u8]) -> Option<String> {
+    use std::collections::BTreeMap;
+    let fields =
+        serde_json::from_slice::<BTreeMap<String, &serde_json::value::RawValue>>(raw).ok()?;
+    let id: String = serde_json::from_str(fields.get("id")?.get()).ok()?;
+    Some(format!("block:{id}"))
+}
+
+/// Read outside EVAL. Redis 4 lists have no byte-range cursor. Probe one
+/// row, cap growth and limit published fields independently of payload size.
+pub(super) async fn repair<R: Redis>(
+    redis: &R,
+    list: &str,
+    index: &str,
+    mut start: i64,
+) -> RedisResult<()> {
+    use sha1::{Digest, Sha1};
+    let mut page_size = 1;
+    // Finish the snapshot even for very long histories. Only a new attempt
+    // after contention consumes the caller's retry budget.
+    let mut snapshot = None;
+    loop {
+        // A replica may lag behind the EVAL that supplied this cursor.
+        let mut range = brz_redis::cmd("LRANGE");
+        range.arg(list).arg(start).arg(start + page_size as i64 - 1);
+        let rows: Vec<brz_redis::RedisBytes> = redis.command(range).await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let largest = rows.iter().map(|row| row.len()).max().unwrap_or(1).max(1);
+        page_size = (SCAN_MAX_BYTES / largest).clamp(1, SCAN_CHUNK_SIZE.min(page_size * 4));
+        let mut args = vec![start.to_string(), STREAMING_TTL.to_string(), String::new()];
+        let mut remaining = SCAN_MAX_BYTES;
+        for raw in &rows {
+            let field = index_field(raw).unwrap_or_default();
+            if field.len() > remaining && args.len() > 3 {
+                break;
+            }
+            remaining = remaining.saturating_sub(field.len());
+            args.push(field);
+        }
+        args[2] = format!("{:x}", Sha1::digest(&rows[args.len() - 4]));
+        start += (args.len() - 3) as i64;
+        let length: i64 = redis.eval(PUBLISH_PAGE, [list, index], args).await?;
+        if length == 0 || start >= *snapshot.get_or_insert(length) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn find<R: Redis>(
     redis: &R,
     subtask_id: i64,
@@ -58,31 +145,38 @@ pub(super) async fn find<R: Redis>(
 ) -> RedisResult<Option<(i64, Map<String, Value>)>> {
     let list_key = blocks_key(subtask_id);
     let index_key = key(subtask_id);
-    for _ in 0..MAX_SCAN_CHUNKS {
+    let mut stale = None;
+    for attempt in 0..=MAX_REPAIR_RETRIES {
         let result: Vec<String> = redis
             .eval(
                 FIND_BLOCK,
                 [list_key.as_str(), index_key.as_str()],
-                [
-                    block_id.to_string(),
-                    STREAMING_TTL.to_string(),
-                    SCAN_CHUNK_SIZE.to_string(),
-                    SCAN_MAX_BYTES.to_string(),
-                ],
+                [block_id, stale.as_deref().unwrap_or_default()],
             )
             .await?;
         match result.as_slice() {
-            [tag] if tag == "more" => {
-                tokio::task::yield_now().await;
-                continue;
+            [tag, start] if tag == "more" => {
+                let start = start.parse().map_err(|_| {
+                    brz_redis::RedisError::new(
+                        brz_redis::ErrorKind::ClientError,
+                        "invalid block index cursor",
+                    )
+                })?;
+                if attempt == MAX_REPAIR_RETRIES {
+                    break;
+                }
+                stale = None;
+                repair(redis, &list_key, &index_key, start).await?;
             }
             [tag, position, raw] if tag == "found" => {
-                let (Ok(position), Ok(Value::Object(block))) =
+                if let (Ok(pos), Ok(Value::Object(block))) =
                     (position.parse::<i64>(), serde_json::from_str::<Value>(raw))
-                else {
-                    return Ok(None);
-                };
-                return Ok(Some((position, block)));
+                    && block.get("id").and_then(Value::as_str) == Some(block_id)
+                {
+                    return Ok(Some((pos, block)));
+                }
+                stale = Some(position.clone());
+                continue;
             }
             _ => return Ok(None),
         }
@@ -90,12 +184,12 @@ pub(super) async fn find<R: Redis>(
     tracing::warn!(
         subtask_id,
         block_id,
-        max_chunks = MAX_SCAN_CHUNKS,
+        max_retries = MAX_REPAIR_RETRIES,
         "block_index::find exceeded chunk scan budget"
     );
     Err(brz_redis::RedisError::new(
         brz_redis::ErrorKind::ClientError,
-        format!("block_index::find exceeded chunk scan budget ({MAX_SCAN_CHUNKS})"),
+        format!("block_index::find exceeded chunk scan budget ({MAX_REPAIR_RETRIES})"),
     ))
 }
 
@@ -109,6 +203,7 @@ mod tests {
         Value as RedisValue,
     };
 
+    use super::super::identified_text::append;
     use super::*;
 
     struct ScriptedEvalRedis {
@@ -148,6 +243,13 @@ mod tests {
                 .pop_front()
                 .unwrap_or(RedisValue::Array(Vec::new()));
             R::from_redis_value(&next)
+        }
+
+        async fn command<R: FromRedisValue + Send>(
+            &self,
+            _command: brz_redis::Cmd,
+        ) -> RedisResult<R> {
+            R::from_redis_value(&RedisValue::Array(Vec::new()))
         }
 
         async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
@@ -217,8 +319,8 @@ mod tests {
     #[tokio::test]
     async fn find_loops_through_bounded_chunks_until_found() {
         let redis = ScriptedEvalRedis::new(vec![
-            RedisValue::Array(vec![bulk("more")]),
-            RedisValue::Array(vec![bulk("more")]),
+            RedisValue::Array(vec![bulk("more"), bulk("0")]),
+            RedisValue::Array(vec![bulk("more"), bulk("0")]),
             RedisValue::Array(vec![
                 bulk("found"),
                 bulk("600"),
@@ -239,16 +341,13 @@ mod tests {
             assert_eq!(call[0], "chat:streaming:blocks:42");
             assert_eq!(call[1], "chat:streaming:blocks_index:42");
             assert_eq!(call[2], "tool-600");
-            assert_eq!(call[3], STREAMING_TTL.to_string());
-            assert_eq!(call[4], SCAN_CHUNK_SIZE.to_string());
-            assert_eq!(call[5], SCAN_MAX_BYTES.to_string());
         }
     }
 
     #[tokio::test]
     async fn find_returns_none_after_final_chunk_miss() {
         let redis = ScriptedEvalRedis::new(vec![
-            RedisValue::Array(vec![bulk("more")]),
+            RedisValue::Array(vec![bulk("more"), bulk("0")]),
             RedisValue::Array(Vec::new()),
         ]);
 
@@ -260,7 +359,8 @@ mod tests {
 
     #[tokio::test]
     async fn find_returns_error_when_chunk_budget_is_exhausted() {
-        let replies = vec![RedisValue::Array(vec![bulk("more")]); MAX_SCAN_CHUNKS];
+        let replies =
+            vec![RedisValue::Array(vec![bulk("more"), bulk("0")]); MAX_REPAIR_RETRIES + 1];
         let redis = ScriptedEvalRedis::new(replies);
 
         let err = find(&redis, 42, "stuck")
@@ -268,7 +368,10 @@ mod tests {
             .expect_err("exhausted scan budget must return error, not None");
 
         assert!(err.to_string().contains("exceeded chunk scan budget"));
-        assert_eq!(redis.eval_args.lock().unwrap().len(), MAX_SCAN_CHUNKS);
+        assert_eq!(
+            redis.eval_args.lock().unwrap().len(),
+            MAX_REPAIR_RETRIES + 1
+        );
     }
 
     #[tokio::test]
@@ -288,6 +391,35 @@ mod tests {
                 "0",
                 &STREAMING_TTL.to_string()
             ]
+        );
+    }
+    #[tokio::test]
+    async fn append_retries_when_lua_needs_more_index_chunks() {
+        let redis = ScriptedEvalRedis::new(vec![
+            RedisValue::Int(-1),
+            RedisValue::Int(-1),
+            RedisValue::Int(5),
+        ]);
+
+        append(&redis, 9, "hello", "text-2", Some(0))
+            .await
+            .expect("append succeeds after chunked index warm");
+
+        assert_eq!(redis.eval_args.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn append_errors_when_chunk_retry_budget_is_exhausted() {
+        let redis = ScriptedEvalRedis::new(vec![RedisValue::Int(-1); MAX_REPAIR_RETRIES + 1]);
+
+        let err = append(&redis, 9, "hello", "text-2", Some(0))
+            .await
+            .expect_err("exhausted retry budget must error");
+
+        assert!(err.to_string().contains("exceeded chunk scan budget"));
+        assert_eq!(
+            redis.eval_args.lock().unwrap().len(),
+            MAX_REPAIR_RETRIES + 1
         );
     }
 }
