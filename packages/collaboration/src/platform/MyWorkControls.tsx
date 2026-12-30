@@ -113,7 +113,7 @@ export function MyWorkFilters({
         role="img"
         aria-label={t('personalHome.loading')}
         aria-hidden={!loading}
-        className={`mr-1 size-3 text-text-secondary ${loading ? '' : 'invisible'}`}
+        className={`mr-1 size-3 text-text-secondary ${loading ? '' : 'invisible animate-none will-change-auto'}`}
       />
       <Menu open={open} onOpenChange={setOpen}>
         <MenuTrigger
