@@ -3,7 +3,8 @@ import type {
   RuntimeConversationItem,
   RuntimeConversationTurn,
 } from "./runtime-conversation";
-import { projectRuntimeConversationTurn } from "./runtime-turn-projection";
+import { projectRuntimeConversationTurn, projectRuntimeConversationTurns } from './runtime-turn-projection'
+import { createHistoryProjection, createHistorySelection, createLastHistoryIndex } from './runtime-history-pages'
 import {
   appendRuntimeConversationGuidance,
   reduceRuntimeConversationTurns,
@@ -225,6 +226,58 @@ describe("assistant view identity", () => {
       "After",
     ]);
   });
+
+  it('preserves earlier guidance snapshots across successive live tail replacements', () => {
+    const prompts: RuntimeConversationItem[] = Array.from({ length: 48 }, (_, i) => ({
+      type: 'user_message',
+      id: String(i),
+      message: { id: String(i), role: 'user', content: 'Continue', runtimeGuidance: true },
+    }))
+    const initial = [{ ...turn, id: 'earlier', items: [text] }, { ...turn, items: [...prompts, text] }]
+    const append = (current: RuntimeConversationTurn[]) =>
+      reduceRuntimeConversationTurns(current, {
+        type: 'assistant_chunk',
+        subtaskId: 'turn-1',
+        itemId: text.id,
+        contentMode: 'delta',
+        content: '!',
+      })
+    const original = projectRuntimeConversationTurns(initial)
+    const updated = append(initial)
+    const first = projectRuntimeConversationTurns(updated)
+    const second = projectRuntimeConversationTurns(append(updated))
+    expect(second.slice(0, -1)).toEqual(original.slice(0, -1))
+    let reads = 0
+    const select = createHistorySelection<(typeof first)[number]>(row => {
+      reads++
+      return row.role === 'assistant' && Boolean(row.content)
+    })
+    select(first, () => {})
+    reads = 0
+    const positions: number[] = []
+    select(second, (_, index) => positions.push(index))
+    expect(positions).toEqual([0, second.length - 1])
+    expect(reads).toBe(1)
+    type Row = (typeof first)[number]
+    const last = createLastHistoryIndex<Row>(row => {
+      reads++
+      return row.content === 'absent'
+    })
+    const visible = createHistoryProjection<Row>(row => {
+      reads++
+      return Boolean(row.content)
+    })
+    last(first)
+    visible(first, new Map())
+    reads = 0
+    expect(last(second)).toBe(-1)
+    expect(visible(second, new Map())).toEqual(second.filter(row => row.content))
+    expect(reads).toBe(2)
+    expect(second[32]).toBe(original[32])
+    expect([original, first, second].map(rows => rows.at(-1)?.content)).toEqual([
+      text.content, text.content + '!', text.content + '!!',
+    ])
+  })
 
   it("splits an existing reply before the first user without a guidance flag", () => {
     const content = "API error: CORE_GUIDANCE";

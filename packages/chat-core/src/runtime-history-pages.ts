@@ -248,7 +248,7 @@ export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
     if (rows.length <= 1) return rows.length && matches(rows[0]) ? 0 : -1
     const cached = batches.get(rows)
     if (cached !== undefined) return cached
-    const index = lastHistoryIndex(rows, matches)
+    const index = appends.has(rows) ? lookup(rows) : lastHistoryIndex(rows, matches)
     batches.set(rows, index)
     return index
   }
@@ -256,7 +256,9 @@ export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
     const latest = latestIn(rows)
     return latest < 0 ? (previous ?? -1) : history.length - rows.length + latest
   })
-  return (rows: T[]) => {
+  return lookup
+
+  function lookup(rows: T[]): number {
     if (rows.length <= 1) return latestIn(rows)
     // A live hit supersedes every older match, even on a cold snapshot.
     const tail = appends.get(rows)?.tail as T[] | undefined
@@ -317,7 +319,10 @@ export function createHistoryProjection<T extends object>(
       else live.set(index - history.length, edit)
     }
     const prefix = prefixFor(history, stable, visible, visibility?.context)
-    const suffix = project(tail, live, visible)
+    // Only a context-independent filter can reuse a nested turn's prefix.
+    const suffix = !visibility && appends.has(tail)
+      ? apply(tail, live)
+      : project(tail, live, visible)
     const result = prefix === history && suffix === tail ? rows : appendHistory(prefix, suffix)
     // The next append seals this exact projection, including the tail's context.
     // Store only the identity needed to validate it, never the filter closure.
@@ -433,15 +438,29 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
   }
 
   return function visit<U extends T>(rows: U[], callback: (row: U, index: number) => void) {
-    const pages = snapshots.get(rows) as Pages<U> | undefined
-    const front = pages?.front ?? rows
-    for (const index of indices(front)) callback(front[index], index)
-    if (!pages) return
+    function visitRows(source: U[], offset: number): boolean {
+      const pages = snapshots.get(source) as Pages<U> | undefined
+      const front = pages?.front ?? source
+      const hits = indices(front)
+      for (const index of hits) callback(front[index], offset + index)
+      let found = hits.length > 0
+      if (!pages) return found
+      offset += front.length
+      for (let i = pages.suffix.length - 1; i >= 0; i--) {
+        const chunk = pages.suffix[i]
+        if (visitChunk(chunk, offset)) found = true
+        offset += chunk.size
+      }
+      return found
+    }
 
     function visitChunk(chunk: Chunk<U>, offset: number): boolean {
       if (empty.has(chunk)) return false
       let found = false
-      if ('rows' in chunk) {
+      // A complete turn may itself share pages across live updates.
+      if ('rows' in chunk && chunk.start === 0 && chunk.size === chunk.rows.length) {
+        found = visitRows(chunk.rows, offset)
+      } else if ('rows' in chunk) {
         for (const index of indices(chunk.rows)) {
           if (index < chunk.start || index >= chunk.start + chunk.size) continue
           callback(chunk.rows[index], offset + index - chunk.start)
@@ -455,11 +474,7 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
       return found
     }
 
-    let offset = front.length
-    for (let i = pages.suffix.length - 1; i >= 0; i--) {
-      visitChunk(pages.suffix[i], offset)
-      offset += pages.suffix[i].size
-    }
+    visitRows(rows, 0)
   }
 }
 

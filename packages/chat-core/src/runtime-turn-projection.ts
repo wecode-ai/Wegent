@@ -7,7 +7,7 @@ import {
   stripPluginWorkspaceResultMarkers,
 } from "./plugin-workspace-result";
 import { parseCodeCommentContexts } from "./code-comment-context";
-import { appendHistory, historyPrefix, prependHistory } from './runtime-history-pages'
+import { appendHistory, historyPrefix, prependHistory, replaceHistoryRow } from './runtime-history-pages'
 import type {
   ProcessingBlock,
   RuntimeAssistantDisplayItem,
@@ -252,8 +252,10 @@ function updateTailProjection(
 
   let next: WorkbenchMessage;
   if (before.type === "assistant_text" && after.type === "assistant_text") {
-    const displayItems = items.slice();
-    displayItems[displayItems.length - 1] = { ...before, content: after.content };
+    const displayItems = replaceHistoryRow(items, items.length - 1, {
+      ...before,
+      content: after.content,
+    })
     next = {
       ...message,
       content: message.content.slice(0, message.content.length - before.content.length) + after.content,
@@ -271,8 +273,7 @@ function updateTailProjection(
       lastBlock.id !== after.block.id
     ) return;
 
-    const nextBlocks = blocks.slice();
-    nextBlocks[nextBlocks.length - 1] = after.block;
+    const nextBlocks = replaceHistoryRow(blocks, blocks.length - 1, after.block)
     next = {
       ...message,
       blocks: nextBlocks,
@@ -280,9 +281,10 @@ function updateTailProjection(
     };
   }
 
-  const messages = previous.messages.slice();
-  messages[messages.length - 1] = next;
-  return { messages, textOnly: previous.textOnly };
+  return {
+    messages: replaceHistoryRow(previous.messages, previous.messages.length - 1, next),
+    textOnly: previous.textOnly,
+  }
 }
 
 export function runtimeAssistantViewId(
@@ -320,7 +322,7 @@ export function projectRuntimeConversationTurns(
   // message, or after the root starts another turn. Resolve ownership first.
   const hierarchy = changed.some(needsHierarchy) ? resolveBlockHierarchy(turns) : undefined
   let index = 0
-  const projected = (hierarchy ? turns : changed).flatMap(turn => {
+  const projectRows = (turn: RuntimeConversationTurn) => {
     const cached = flatTurnProjections.get(turn);
     if (cached && (!hierarchy || cached.textOnly)) {
       index += cached.messages.length
@@ -342,7 +344,12 @@ export function projectRuntimeConversationTurns(
     if (!hierarchy || textOnly)
       flatTurnProjections.set(turn, { messages, textOnly });
     return messages;
-  });
+  }
+  // A live suffix already owns its rows. Flatten only when combining turns
+  // or when detached dispatch metadata needs a separate array identity.
+  const projected = !hierarchy && !retained && changed.length === 1
+    ? projectRows(changed[0])
+    : (hierarchy ? turns : changed).flatMap(projectRows)
   let messages = projected
   if (!hierarchy && retained)
     messages = prependHistory(projected, retained.previous.messages, retained.replaced)
