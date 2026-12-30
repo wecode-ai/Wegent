@@ -133,11 +133,21 @@ async fn current_turn(
     if turn != manager_round_turn(&who.dispatch_id, &round) {
         return Ok(false);
     }
+    registered_resume(tx, run, who, &round).await
+}
+
+pub(super) async fn registered_resume(
+    tx: &mut impl MysqlTransaction,
+    run: &Execution,
+    who: &Identity,
+    round: &str,
+) -> MysqlResult<bool> {
+    let task = who.task_id.as_str();
     let resume:Option<(i64,)> = tx.fetch_optional(
         "SELECT id FROM project_chat_messages WHERE message_id=? AND runtime_task_id=?
          AND project_id=? AND task_id=? AND agent_id=? AND metadata->>'$.activity_type'='manager_execution'
          AND status IN ('pending','streaming') FOR UPDATE",
-        (manager_resume_id(&who.dispatch_id,&round),task,run.cloud_project_id.as_str(),run.loop_item_id.as_str(),run.agent_id.as_str()),
+        (manager_resume_id(&who.dispatch_id,round),task,run.cloud_project_id.as_str(),run.loop_item_id.as_str(),run.agent_id.as_str()),
     ).await?;
     Ok(resume.is_some())
 }

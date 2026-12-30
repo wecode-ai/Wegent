@@ -210,6 +210,30 @@ async fn verify_resumed_question(
         "{stale:?}"
     );
     let current = question("2");
+    let (root_id,): (i64,) = tx
+        .fetch_one(
+            "SELECT id FROM project_chat_messages WHERE message_id=?",
+            (key,),
+        )
+        .await?;
+    let verified = |round: &str, waiting| super::super::authority::VerifiedAnswer {
+        root: root_id,
+        waiting,
+        resumed_round: Some(round.to_owned()),
+    };
+    for (who, round, waiting) in [(&old, "1", false), (&current, "2", true)] {
+        let result = reply::ask(
+            tx,
+            dispatch,
+            (who, Some(verified(round, waiting))),
+            "blocked",
+            "blocked",
+            11,
+            audience,
+        )
+        .await;
+        assert!(matches!(result,Err(WriteError::Request(err)) if err.status().as_u16()==409));
+    }
     reply::ask(tx, dispatch, (&current, None), "next", "next", 11, audience)
         .await
         .unwrap();
@@ -220,6 +244,25 @@ async fn verify_resumed_question(
         )
         .await?;
     assert_eq!(root["pending_reply"]["thread"], "next");
+    tx.execute("UPDATE project_chat_messages SET metadata=JSON_REMOVE(metadata,'$.pending_reply') WHERE id=?",(root_id,)).await?;
+    reply::ask(
+        tx,
+        dispatch,
+        (&current, Some(verified("2", false))),
+        "follow",
+        "follow",
+        12,
+        audience,
+    )
+    .await
+    .unwrap();
+    let (thread,): (String,) = tx
+        .fetch_one(
+            "SELECT metadata->>'$.pending_reply.thread' FROM project_chat_messages WHERE id=?",
+            (root_id,),
+        )
+        .await?;
+    assert_eq!(thread, "follow");
     assert_eq!(
         root["pending_reply"]["turn_id"],
         manager_round_turn("d", "2")

@@ -72,7 +72,14 @@ pub(super) async fn ask(
             Some(signed) if signed.waiting => {
                 return Err(conflict("The manager is already waiting").into());
             }
-            Some(signed) => signed.root,
+            Some(signed) => {
+                if let Some(round) = signed.resumed_round {
+                    if !super::manager_reply::registered_resume(tx, run, who, &round).await? {
+                        return Err(conflict("The manager resume is no longer active").into());
+                    }
+                }
+                signed.root
+            }
             None => ManagerReply::target(tx, source, who).await?,
         };
         pending["runtime_task_id"] = json!(who.task_id);

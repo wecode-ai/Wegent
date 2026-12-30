@@ -304,14 +304,14 @@ impl Manager {
         issue: &store::Node,
         session: (&str, &str),
         decision: (&str, bool),
-    ) -> Result<i64, FastApiError> {
+    ) -> Result<(i64, Option<String>), FastApiError> {
         let batch_id = self.batch.filter(|id| *id >= 0).ok_or_else(denied)?;
         let (device, runtime) = session;
         let user = i64::from(board.actor.id);
         let (reply, trigger) = self
             .authorized_reply(tx, board.lookup, dispatch, issue, user, device)
             .await?;
-        if batch_id > 0 {
+        let resumed_round = if batch_id > 0 {
             // A refreshed token names the exact finished investigation and reply.
             let parent = dispatch.context();
             let dispatch_id = parent["dispatch_id"].as_str().ok_or_else(denied)?;
@@ -355,20 +355,24 @@ impl Manager {
             {
                 return Err(denied());
             }
-        } else if !valid_reply_turn(
-            &reply.status,
-            &reply.runtime_task_id,
-            reply.id,
-            runtime,
-            decision,
-        ) {
-            return Err(denied());
-        }
+            Some(round)
+        } else {
+            if !valid_reply_turn(
+                &reply.status,
+                &reply.runtime_task_id,
+                reply.id,
+                runtime,
+                decision,
+            ) {
+                return Err(denied());
+            }
+            None
+        };
         let (id,): (i64,) = tx.fetch_optional(
             format!("SELECT id FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? AND sender_type='user' AND sender_id=? AND {} FOR UPDATE",store::LIVE),
             (trigger,dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),user.to_string()),
         ).await.map_err(assignment_write_error)?.ok_or_else(denied)?;
-        Ok(id)
+        Ok((id, resumed_round))
     }
 
     async fn require_reply(
