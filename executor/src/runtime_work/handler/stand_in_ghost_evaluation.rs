@@ -282,11 +282,12 @@ impl Evaluation<'_> {
             ..Default::default()
         };
         // No notification sender: private trial answers never enter work history.
-        let turn = self
-            .handler
-            .codex_app_server
-            .run_turn_with_cancel(request, options);
-        tokio::pin!(turn);
+        // Keep the large Codex turn future out of the nested evaluation and scoring frames.
+        let mut turn = Box::pin(
+            self.handler
+                .codex_app_server
+                .run_turn_with_cancel(request, options),
+        );
         let result = match tokio::time::timeout(Duration::from_secs(120), &mut turn).await {
             Ok(result) => result,
             Err(_) => {

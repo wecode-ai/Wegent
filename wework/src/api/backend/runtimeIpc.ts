@@ -37,6 +37,8 @@ export function createCloudRuntimeIpcClient(options: RuntimeIpcClientOptions) {
             })
           : result
       } catch (error) {
+        const [signal] = cancellation
+        if (signal?.aborted && error === signal.reason) throw error
         if (method !== 'runtime.diagnostics.tail_logs') {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
           recordNetworkDiagnostic({
