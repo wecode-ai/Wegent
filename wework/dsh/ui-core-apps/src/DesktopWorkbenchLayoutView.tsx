@@ -54,10 +54,8 @@ export function DesktopWorkbenchLayoutView({
   model: ReturnType<typeof useDesktopWorkbenchLayoutModel>
 }) {
   const {
-    setArchivedCleanupError,
     routeActive,
     t,
-    archivedCleanupError,
     onLogout,
     runtimeTaskLifecycle,
     state,
@@ -681,11 +679,6 @@ export function DesktopWorkbenchLayoutView({
         message={notice?.message ?? null}
         tone={notice?.tone}
         onClear={() => setNotice(null)}
-      />
-      <TransientNotice
-        message={archivedCleanupError}
-        tone="error"
-        onClear={() => setArchivedCleanupError(null)}
       />
       <WorkbenchSearchDialog
         open={searchOpen}

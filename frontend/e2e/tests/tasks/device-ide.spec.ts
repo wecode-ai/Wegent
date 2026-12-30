@@ -199,8 +199,20 @@ async function verifyBookmarks(
         expect(edge.launches).toBe(2)
         await context.clearCookies({ name: 'wegent_ide_0' })
         edge.rejectCookies()
-        await page.goto(bookmark, { waitUntil: 'commit' })
-        await expect(page.getByTestId('retry-ide-authorization')).toBeVisible({ timeout: 15000 })
+        // The first commit opens the recovery page. Only the gateway's return navigation
+        // after cookie verification can render the retry action.
+        await Promise.all([
+          page.waitForURL(
+            url =>
+              url.origin === webOrigin &&
+              url.pathname === '/ide/authorize' &&
+              url.searchParams.get('device') === device &&
+              url.searchParams.get('failed') === '1',
+            { waitUntil: 'domcontentloaded', timeout: 10000 }
+          ),
+          page.goto(bookmark, { waitUntil: 'commit' }),
+        ])
+        await expect(page.getByTestId('retry-ide-authorization')).toBeVisible({ timeout: 5000 })
         expect(new URL(page.url()).searchParams.get('failed')).toBe('1')
         expect((await context.cookies(base)).some(c => c.name === 'wegent_ide_0')).toBe(false)
         expect(edge.launches, 'Cookie rejection must stop after one recovery attempt').toBe(3)
