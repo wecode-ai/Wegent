@@ -29,6 +29,7 @@ export interface CollaborationPlatformState {
   workspaceNavigationContext: CollaborationWorkspaceNavigationContext | null
   navigationProjects: CollaborationProject[]
   navigationIncomplete: boolean
+  navigationPending: boolean
   projectLists: ProjectLists
   projects: CollaborationProject[]
   projectIssues: Record<string, WorkspaceProjectIssuesSnapshot>
