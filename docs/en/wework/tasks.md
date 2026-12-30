@@ -338,6 +338,8 @@ Choose an available tool such as Codex, Antigravity, or Claude Code, then select
 
 For new local tasks, the tool menu offers setup actions based on device detection. Choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching sign-in or connection button in **Coding tools**. If Claude Code is not detected, choose **View Claude Code installation guide** to open the official instructions in your system browser. Reopen the menu after installation.
 
+When you select a single model that supports reasoning effort, the composer shows the current effort next to the model name even when the menu is closed.
+
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
 - **Recommended model set**: each slider position selects a model and reasoning effort combination. Moving the slider can change models. Other model sets display their own names.
