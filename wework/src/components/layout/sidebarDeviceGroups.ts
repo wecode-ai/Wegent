@@ -47,6 +47,15 @@ export function getSidebarDeviceIndex(devices: DeviceInfo[]): DeviceIndex {
   return resolve
 }
 
+export function isRuntimeWorkspaceOffline(
+  workspace: RuntimeDeviceWorkspace,
+  devices: DeviceInfo[]
+): boolean {
+  const location = getSidebarDeviceIndex(devices)(workspace.deviceId)
+  const device = location && devices[location.position]
+  return (device ? device.status : workspace.deviceStatus) === 'offline'
+}
+
 export interface SidebarDeviceGroup<T> {
   deviceId: string
   cachedName?: string

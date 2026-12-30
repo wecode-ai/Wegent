@@ -1,4 +1,3 @@
-import { haveDevicesChangedForRuntimeWork } from './workbenchCloudStatus'
 import { WorkspaceTabPortalOwnerContext } from '@/components/topnav/workspaceTabPortalOwnership'
 import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { createStandInChatDirectory } from './standInChatDirectory'
@@ -128,20 +127,13 @@ export function useStandInMessageReminders(
         : createStandInChatDirectory(userId, standInApi, accountApi, receipts),
     [shared, userId, standInApi, accountApi, receipts]
   )
-  const [routeDevices, setRouteDevices] = useState(devices)
-  if (
-    devices !== routeDevices &&
-    (!devices || !routeDevices || haveDevicesChangedForRuntimeWork(routeDevices, devices))
-  ) {
-    setRouteDevices(devices)
-  }
   const direct = useMemo(() => {
-    if (!inventoryReady || userId == null || !routeDevices) return
-    const chats = createStandInDirectChats<StandInMessageReminderIdentity>(routeDevices, userId)
+    if (!inventoryReady || userId == null || !devices) return
+    const chats = createStandInDirectChats<StandInMessageReminderIdentity>(devices, userId)
     const byKey = new Map<string, StandInMessageReminderIdentity>()
     for (const item of routes) if (chats.add(item)) byKey.set(item.key, item)
     return { ...chats, byKey, pendingIdentityKeys, cloudInventoryReady }
-  }, [routes, routeDevices, userId, inventoryReady, pendingIdentityKeys, cloudInventoryReady])
+  }, [routes, devices, userId, inventoryReady, pendingIdentityKeys, cloudInventoryReady])
   const observeDirectory = useCallback(
     (listener: () => void) => {
       const stop = directory.subscribe(listener)

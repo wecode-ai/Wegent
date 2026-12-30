@@ -6,7 +6,11 @@ import { useDesktopSidebarCatalog } from './useDesktopSidebarCatalog'
 import { useRuntimeSidebarProjectStatuses } from './runtimeSidebarProjectStatus'
 import { createRuntimeTaskPinSource } from './runtimeTaskPinSource'
 import { useScrollRequest, useWindowEvent } from '@wegent/collaboration/dom-events'
-import { createDesktopSidebarPreferences } from './desktopSidebarPreferences'
+import {
+  createDesktopSidebarPreferences,
+  getDesktopSidebarStorageScope,
+  useOfflineDeviceItems,
+} from './desktopSidebarPreferences'
 
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
@@ -20,7 +24,6 @@ import {
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
-  getRuntimeTaskLifecycleKey,
   useRuntimeTaskLifecycleReadStore,
   useRuntimeTaskLifecycleStore,
   useRuntimeTaskSidebarSnapshot,
@@ -74,10 +77,8 @@ import {
   EMPTY_RUNTIME_TASK_KEYS,
   EMPTY_SPLIT_GROUP_MEMBERSHIPS,
   normalizeSidebarWorkspacePath,
-  getDesktopSidebarStorageScope,
   getRuntimeTaskPriorityReason,
   getRuntimeTaskPriorityRank,
-  getRuntimeTaskSortableId,
   getRuntimeNotificationKey,
   isRuntimeTaskWaiting,
 } from './desktopSidebarHelpers'
@@ -163,7 +164,8 @@ export function useDesktopSidebarModel({
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
   const sidebarNavigation = useWorkspaceTools(experimentalFeaturesEnabled)
 
-  const storageScope = getDesktopSidebarStorageScope(user)
+  const storageScope = getDesktopSidebarStorageScope(user?.id)
+  const { showOfflineDeviceItems, setShowOfflineDeviceItems } = useOfflineDeviceItems(storageScope)
   const { sidebarPreferences, projectArchives } = useMemo(
     () => ({
       sidebarPreferences: createDesktopSidebarPreferences(storageScope),
@@ -175,7 +177,6 @@ export function useDesktopSidebarModel({
     projectsExpanded,
     chatsExpanded,
     priorityShowPinned,
-    showOfflineDeviceItems,
     groupProjectsByDevice,
     groupTasksByDevice,
     expandedProjectIds,
@@ -184,7 +185,6 @@ export function useDesktopSidebarModel({
     setProjectsExpanded,
     setChatsExpanded,
     setPriorityShowPinned,
-    setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
     setGroupTasksByDevice,
     setExpandedProjectIds,
@@ -299,7 +299,7 @@ export function useDesktopSidebarModel({
     visibleUnreadRuntimeTaskKeys,
     unreadKeySource
   )
-  const priorityInventory = useMemo<Omit<RuntimePriorityTaskItem, 'reason'>[]>(() => {
+  const { priorityInventory, priorityAttentionIndex } = useMemo(() => {
     const projectTasks = sidebarRuntimeProjects.flatMap(projectWork =>
       getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).map(({ workspace, task }) => ({
         workspace,
@@ -316,7 +316,18 @@ export function useDesktopSidebarModel({
       projectStateDeviceId: workspace.deviceId,
       isStandaloneChat: true,
     }))
-    return [...projectTasks, ...standaloneChatTasks]
+    const keys = new Set<string>()
+    let hasNativeWaiting = false
+    const priorityInventory = [...projectTasks, ...standaloneChatTasks].filter(
+      ({ workspace, task }) => {
+        const key = getRuntimeTaskReminderItemKey(workspace, task)
+        if (keys.has(key)) return false
+        keys.add(key)
+        if (isRuntimeTaskWaiting(task)) hasNativeWaiting = true
+        return true
+      }
+    )
+    return { priorityInventory, priorityAttentionIndex: { hasNativeWaiting, keys } }
   }, [chatTaskItemsWithPinState, sidebarRuntimeProjects])
   const readPrioritySources = useCallback(
     (
@@ -332,7 +343,7 @@ export function useDesktopSidebarModel({
           waitingKeys
         )
         return {
-          key: getRuntimeTaskSortableId(task.workspace, task.task),
+          key: getRuntimeTaskReminderItemKey(task.workspace, task.task),
           item: { ...task, reason },
           pinned: Boolean(task.task.pinned),
           pinnedOrder: task.task.pinnedOrder ?? Number.MAX_SAFE_INTEGER,
@@ -346,17 +357,6 @@ export function useDesktopSidebarModel({
     () => (priorityFilterActive ? readPrioritySources(runningTaskKeys, waitingTaskKeys) : []),
     [priorityFilterActive, readPrioritySources, runningTaskKeys, waitingTaskKeys]
   )
-  const priorityAttentionIndex = useMemo(() => {
-    let hasNativeWaiting = false
-    const reminderKeys = new Set<string>()
-    const lifecycleKeys = new Set<string>()
-    for (const { workspace, task } of priorityInventory) {
-      if (isRuntimeTaskWaiting(task)) hasNativeWaiting = true
-      reminderKeys.add(getRuntimeTaskReminderItemKey(workspace, task))
-      lifecycleKeys.add(getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task)))
-    }
-    return { hasNativeWaiting, reminderKeys, lifecycleKeys }
-  }, [priorityInventory])
   let currentPrioritySession = prioritySession
   if (currentPrioritySession) {
     const reconciledSession = reconcileDesktopSidebarPrioritySession(
