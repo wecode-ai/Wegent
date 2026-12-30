@@ -376,6 +376,11 @@ export function RuntimeInteractionsPage({
   )
   if (!interactions) return null
   const { errors } = interactions
+  const projectActions = {
+    reply: t('interactions.project_reply'),
+    review: t('interactions.project_review'),
+    handle: t('interactions.project_handle'),
+  }
   const handledLabel = t('interactions.history')
   const dismissedLabel = t('interactions.dismissed')
   const historyStatus = (entry: PendingWorkRow) =>
@@ -643,7 +648,9 @@ export function RuntimeInteractionsPage({
                       title={entry.title}
                       question={entry.question}
                       waitingSince={entry.waitingSince}
-                      projectAction={entry.projectAction}
+                      projectActionLabel={
+                        entry.projectAction && projectActions[entry.projectAction]
+                      }
                       dismissed={entry.dismissed}
                       historyLabel={history ? historyStatus(entry) : null}
                       draftLabel={

@@ -92,7 +92,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   title,
   question,
   waitingSince,
-  projectAction,
+  projectActionLabel,
   dismissed,
   historyLabel,
   draftLabel,
@@ -105,18 +105,12 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   onDismiss,
 }: Pick<
   PendingWorkRow,
-  | 'id'
-  | 'source'
-  | 'timestamp'
-  | 'title'
-  | 'question'
-  | 'waitingSince'
-  | 'projectAction'
-  | 'dismissed'
+  'id' | 'source' | 'timestamp' | 'title' | 'question' | 'waitingSince' | 'dismissed'
 > & {
   ref?: Ref<HTMLButtonElement>
   historyLabel: string | null
   draftLabel?: string
+  projectActionLabel?: string
   selected: boolean
   anchorId?: string
   expanded?: boolean
@@ -125,7 +119,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   onSelect: (id: string) => void
   onDismiss: (id: string) => void
 }) {
-  const { t } = useTranslation('common')
+  const projectAction = projectActionLabel !== undefined
   const history = historyLabel !== null
   const questionFirst = projectAction || history || source === 'stand_in'
   const heading = questionFirst ? question || title : title || question
@@ -196,9 +190,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           )}
           {!history && source === 'project' && (projectAction || waitingSince) && (
             <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
-              {projectAction && (
-                <span className="font-medium">{t(`interactions.project_${projectAction}`)}</span>
-              )}
+              {projectAction && <span className="font-medium">{projectActionLabel}</span>}
               {waitingSince && <IssueWaitingTime since={waitingSince} />}
             </span>
           )}
