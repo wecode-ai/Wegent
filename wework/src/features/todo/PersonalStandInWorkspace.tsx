@@ -256,13 +256,13 @@ function AccountStandInWorkspace({
   const target = binding?.target ?? undefined
   const deviceId = target?.deviceId
   const accountScope = JSON.stringify([userId, backendUrl, deviceId])
-  const assistantDeviceKey = JSON.stringify(
-    [
-      ...new Set(
-        [deviceId, localDeviceId, ...devices.flatMap(getWorkbenchDeviceIds)].filter(Boolean)
-      ),
-    ].sort()
-  )
+  // Keep settings services stable across device reordering and status updates.
+  const assistantDeviceKey = useMemo(() => {
+    const ids = new Set(devices.flatMap(getWorkbenchDeviceIds))
+    if (deviceId) ids.add(deviceId)
+    if (localDeviceId) ids.add(localDeviceId)
+    return JSON.stringify([...ids].sort())
+  }, [deviceId, localDeviceId, devices])
   const isKnownAssistantDevice = useMemo(() => {
     const known = new Set<string>(JSON.parse(assistantDeviceKey))
     return (id: string) => known.has(id)

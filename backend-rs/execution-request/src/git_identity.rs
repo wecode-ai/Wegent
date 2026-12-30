@@ -106,14 +106,12 @@ pub fn apply_identity(request: &mut ExecutionRequest, identity: &GitIdentity) {
 }
 
 fn matched_account<'a>(accounts: &'a Value, domain: Option<&str>) -> Option<&'a Value> {
-    let candidates = if let Some(values) = accounts.as_array() {
-        values.iter().collect::<Vec<_>>()
-    } else if accounts.is_object() {
-        vec![accounts]
-    } else {
-        Vec::new()
+    let candidates = match accounts {
+        Value::Array(values) => values.as_slice(),
+        Value::Object(_) => std::slice::from_ref(accounts),
+        _ => return None,
     };
-    candidates.into_iter().find(|account| {
+    candidates.iter().find(|account| {
         domain.is_none_or(|domain| {
             wegent_git_repositories::git_repositories::domains_match(
                 account["git_domain"].as_str().unwrap_or(""),

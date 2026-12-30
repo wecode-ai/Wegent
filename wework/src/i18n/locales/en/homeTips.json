@@ -990,7 +990,7 @@
     {
       "id": "unread",
       "module": "sidebar",
-      "text": "A dot beside a task that finished in the background means its reply is unread. Open the task to read it and clear the dot."
+      "text": "Task and collapsed projects show unread task counts. Click the arrow next to New task and choose Filter by priority to find tasks with unread dots."
     },
     {
       "id": "quota",

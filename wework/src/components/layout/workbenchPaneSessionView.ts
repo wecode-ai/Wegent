@@ -5,7 +5,7 @@ import {
 import { hasPendingRuntimeMessageSequence } from '@/features/workbench/runtimeMessageSequenceStore'
 import type { PaneSessionExternal, PaneSessionFrame } from './workbenchPaneSessionFrame'
 import type { PaneCommands } from './workbenchPaneCommandContext'
-import { equalExcept } from '@/lib/equalExcept'
+import { equalExcept } from './workbenchPaneConversationPresentation'
 import type { createRuntimeConversationSearchSource } from './runtimeConversationSearchSource'
 export function createPaneSessionView(
   frame: PaneSessionFrame,
