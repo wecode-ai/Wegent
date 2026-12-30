@@ -773,6 +773,7 @@ function PlatformHarness({
   onInvitedIssueViewed,
   onProjectCreationStep,
   accountScope = 'backend:account-7',
+  projectPins,
   templateStore,
   projectTemplateRequest,
   refreshKey,
@@ -803,6 +804,7 @@ function PlatformHarness({
   onInvitedIssueViewed?(): void
   onProjectCreationStep?: CollaborationPlatformHostAdapter['onProjectCreationStep']
   accountScope?: string
+  projectPins?: CollaborationPlatformHostAdapter['projectPins']
   templateStore?: CollaborationPlatformHostAdapter['templateStore']
   projectTemplateRequest?: CollaborationPlatformHostAdapter['projectTemplateRequest']
   refreshKey?: string
@@ -835,6 +837,7 @@ function PlatformHarness({
     onInvitedIssueViewed,
     onProjectCreationStep,
     accountScope,
+    projectPins,
     templateStore,
     projectTemplateRequest,
     cloudAccess,
@@ -928,6 +931,7 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }))
   HTMLElement.prototype.scrollIntoView = vi.fn()
+  window.localStorage.clear()
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -2128,7 +2132,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialWorkspaces: [workspace],
         initialProjects: [project],
       })
-      cloudApi.projects.list = vi.fn().mockRejectedValue(new Error('projects offline'))
+      const pending = deferred<CollaborationProject[]>()
+      cloudApi.projects.list = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockRejectedValue(new Error('projects offline'))
 
       await render(
         <PlatformHarness
@@ -2146,6 +2154,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         />
       )
 
+      expect(byTestId(`collaboration-workspace-project-${localProject.id}`)).toBeTruthy()
+      expect(container.querySelector('[data-testid="collaboration-navigation-error"]')).toBeNull()
+      pending.reject(new Error('projects offline'))
+      await flush()
+
       expect(byTestId('collaboration-navigation-error').textContent).toContain(
         '部分分组或项目加载失败'
       )
@@ -2162,8 +2175,13 @@ describe('CollaborationPlatformApp real component flow', () => {
       expect(cloudApi.projects.list).toHaveBeenCalledTimes(2)
       expect(byTestId(`collaboration-workspace-project-${localProject.id}`)).toBeTruthy()
 
-      vi.mocked(cloudApi.projects.list).mockResolvedValue([project])
+      const retry = deferred<CollaborationProject[]>()
+      vi.mocked(cloudApi.projects.list).mockReturnValueOnce(retry.promise)
       await click(byTestId('collaboration-navigation-retry'))
+      expect(container.querySelector('[data-testid="collaboration-navigation-error"]')).toBeNull()
+      expect(byTestId(`collaboration-workspace-project-${localProject.id}`)).toBeTruthy()
+      retry.resolve([project])
+      await flush()
 
       expect(cloudApi.projects.list).toHaveBeenCalledTimes(3)
       expect(container.querySelector('[data-testid="collaboration-navigation-error"]')).toBeNull()
@@ -2196,6 +2214,230 @@ describe('CollaborationPlatformApp real component flow', () => {
 
     expect(api.workspaces.list).toHaveBeenCalledTimes(2)
     expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('moves whole workspaces between peer personal categories without granting workspace permissions', async () => {
+    const { api } = createApi({
+      initialWorkspaces: [{ ...workspace, access_role: 'Viewer' }, groupWorkspace],
+      initialProjects: [project],
+    })
+    const open = (accountScope = 'one') =>
+      renderPlatform(api, { accountScope, capabilities: { projectNavigation: 'projects' } })
+    const tree = () => byTestId('collaboration-project-tree')
+    const workspaceRow = () => byTestId('collaboration-workspace-tree-' + workspace.id)
+    const projectRow = () => byTestId('collaboration-workspace-project-' + project.id)
+    const menu = () =>
+      click(workspaceRow().querySelector('.collaboration-workspace-action-trigger')!)
+    const saveName = async (name: string) => {
+      await change(portalByTestId('workspace-group-name') as HTMLInputElement, name)
+      await click(portalByTestId('workspace-group-save'))
+    }
+    await open()
+    expect(container.querySelector('[data-testid^="workspace-section-category:"]')).toBeNull()
+    await menu()
+    expect(
+      document.querySelector('[data-testid="collaboration-workspace-nav-settings"]')
+    ).toBeNull()
+    expect(
+      document.querySelector('[data-testid="collaboration-workspace-nav-create-project"]')
+    ).toBeNull()
+    await click(portalByTestId('workspace-move'))
+    expect(document.querySelector('[data-testid^="workspace-move-target-"]')).toBeNull()
+    await click(portalByTestId('workspace-create-and-move'))
+    await saveName('Test')
+    const custom = () =>
+      container.querySelector<HTMLElement>('[data-testid^="workspace-section-category:"]')!
+    expect(custom().parentElement).toBe(tree().parentElement)
+    expect(custom().contains(workspaceRow())).toBe(true)
+    expect(workspaceRow().contains(projectRow())).toBe(true)
+    expect(tree().contains(workspaceRow())).toBe(false)
+    await click(byTestId('collaboration-section-toggle-workspaces'))
+    await click(byTestId('workspace-move-undo'))
+    expect(tree().contains(workspaceRow())).toBe(true)
+    await menu()
+    await click(portalByTestId('workspace-move'))
+    await click(document.querySelector('[data-testid^="workspace-move-target-category:"]')!)
+    await open('two')
+    expect(custom()).toBeNull()
+    expect(tree().contains(workspaceRow())).toBe(true)
+    await render(<></>)
+    await open()
+    expect(custom().contains(projectRow())).toBe(true)
+    await click(container.querySelector('[data-testid^="workspace-group-menu-category:"]')!)
+    await click(portalByTestId('workspace-group-remove'))
+    await click(portalByTestId('workspace-group-delete-confirm'))
+    expect(custom()).toBeNull()
+    expect(tree().contains(projectRow())).toBe(true)
+    expect(api.projects.create).not.toHaveBeenCalled()
+  })
+
+  it('preserves personal categories when a rename fails and saves the retry', async () => {
+    const { api } = createApi()
+    const open = () => renderPlatform(api, { capabilities: { projectNavigation: 'projects' } })
+    const saveName = async (name: string) => {
+      await change(portalByTestId('workspace-group-name') as HTMLInputElement, name)
+      await click(portalByTestId('workspace-group-save'))
+    }
+    await open()
+    await click(byTestId('workspace-group-create'))
+    await saveName('Work')
+    const heading = () =>
+      container.querySelector('[data-testid^="collaboration-section-toggle-category:"]')!
+    await click(container.querySelector('[data-testid^="workspace-group-menu-category:"]')!)
+    await click(portalByTestId('workspace-group-rename'))
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    })
+    try {
+      await saveName('Daily')
+      expect(heading().textContent).toBe('Work')
+      expect(portalByTestId('workspace-group-name-overlay').textContent).toContain('无法保存')
+    } finally {
+      write.mockRestore()
+    }
+    await click(portalByTestId('workspace-group-save'))
+    await render(<></>)
+    await open()
+    expect(heading().textContent).toBe('Daily')
+  })
+
+  it('saves personal sidebar layout without changing workspace ownership and restores hidden groups', async () => {
+    const second = { ...project, id: 'second', name: 'Second' }
+    const { api } = createApi({
+      initialWorkspaces: [workspace, { ...groupWorkspace, access_role: 'Viewer' }],
+      initialProjects: [project, second],
+    })
+    const open = (accountScope = 'first') =>
+      renderPlatform(api, { accountScope, capabilities: { projectNavigation: 'projects' } })
+    const tree = () => byTestId('collaboration-project-tree')
+    const key = 'workspace:' + groupWorkspace.id
+    const group = () => byTestId('collaboration-workspace-tree-' + workspace.id)
+    const projectRow = (id: string) =>
+      byTestId('collaboration-workspace-project-' + id).parentElement!
+    const drag = async (from: HTMLElement, to: HTMLElement) => {
+      const dataTransfer = { setData: vi.fn() }
+      await act(async () => {
+        for (const type of ['dragstart', 'dragover', 'drop', 'dragend']) {
+          const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+            dataTransfer,
+          })
+          ;(type === 'dragstart' || type === 'dragend' ? from : to).dispatchEvent(event)
+        }
+      })
+    }
+    await open()
+    const initial = group().querySelector('nav')!.textContent
+    await drag(projectRow(project.id), projectRow(second.id))
+    const sorted = group().querySelector('nav')!.textContent
+    expect(sorted).not.toBe(initial)
+    await click(byTestId('collaboration-section-toggle-workspaces'))
+    await click(byTestId('layout-open-workspaces'))
+    const manager = () => portalByTestId('layout-list-workspaces')
+    const row = () => portalByTestId('layout-row-' + key)
+    await drag(row(), portalByTestId('layout-row-personal'))
+    expect(manager().querySelector('[data-testid^="layout-row-"]')).toBe(row())
+    await click(portalByTestId('layout-pin-' + key))
+    await click(portalByTestId('layout-visible-personal'))
+    await click(portalByTestId('layout-done'))
+    await click(byTestId('collaboration-section-toggle-workspaces'))
+    expect(tree().firstElementChild?.textContent).toContain(groupWorkspace.name)
+    expect(tree().textContent).not.toContain('个人分组')
+    await open('second')
+    expect(tree().textContent).toContain('个人分组')
+    await render(<></>)
+    await open()
+    expect(tree().textContent).not.toContain('个人分组')
+    expect(group().querySelector('nav')!.textContent).toBe(sorted)
+    await click(byTestId('layout-open-workspaces'))
+    expect(portalByTestId('layout-pin-' + key).getAttribute('aria-pressed')).toBe('true')
+    await click(portalByTestId('layout-reset'))
+    await click(portalByTestId('layout-done'))
+    expect(tree().firstElementChild?.textContent).toContain('个人分组')
+    expect(group().querySelector('nav')!.textContent).toBe(initial)
+  })
+
+  it('restores sidebar sections independently without resetting nested groups', async () => {
+    const pinned = { ...project, id: 'pinned' }
+    const { api } = createApi({ initialProjects: [project, pinned] })
+    const open = (accountScope: string) =>
+      renderPlatform(api, {
+        accountScope,
+        capabilities: { projectNavigation: 'projects' },
+        projectPins: {
+          keys: ['backend:pinned'],
+          heading: '常用项目',
+          pinLabel: '置顶',
+          unpinLabel: '取消置顶',
+          saveError: '保存失败',
+          setPinned: async () => {},
+        },
+      })
+    const section = (name: string) => byTestId('collaboration-section-toggle-' + name)
+    const nested = () => byTestId('collaboration-workspace-toggle-' + workspace.id)
+    await open('one')
+    await click(byTestId('workspace-group-create'))
+    await change(portalByTestId('workspace-group-name') as HTMLInputElement, 'Personal')
+    await click(portalByTestId('workspace-group-save'))
+    const custom = () =>
+      container.querySelector('[data-testid^="collaboration-section-toggle-category:"]')!
+    await click(nested())
+    await click(section('workspaces'))
+    await click(section('pinned'))
+    expect(container.querySelector('[data-testid="collaboration-project-tree"]')).toBeNull()
+    expect(
+      container.querySelector('[data-testid="collaboration-workspace-project-pinned"]')
+    ).toBeNull()
+    await render(<></>)
+    await open('one')
+    expect(section('pinned').getAttribute('aria-expanded')).toBe('false')
+    expect(section('workspaces').getAttribute('aria-expanded')).toBe('false')
+    expect(custom().getAttribute('aria-expanded')).toBe('true')
+    await click(section('workspaces'))
+    expect(nested().getAttribute('aria-expanded')).toBe('false')
+    await click(custom())
+    expect(byTestId('workspace-group-create')).toBeTruthy()
+    await open('two')
+    expect(custom()).toBeNull()
+    expect(byTestId('collaboration-workspace-project-pinned')).toBeTruthy()
+    await open('one')
+    expect(custom().getAttribute('aria-expanded')).toBe('false')
+    expect(section('workspaces').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('remembers manual expansion per account when reopening a selected project', async () => {
+    const { api } = createApi({
+      initialWorkspaces: [workspace, localWorkspace],
+      initialProjects: [
+        project,
+        { ...project, id: 'personal', workspace_id: localWorkspace.id, project_store: 'local' },
+      ],
+    })
+    const personal = () => byTestId(`collaboration-workspace-toggle-${localWorkspace.id}`)
+    const toggle = () => byTestId(`collaboration-workspace-toggle-${workspace.id}`)
+    const open = (accountScope: string) =>
+      renderPlatform(api, {
+        accountScope,
+        capabilities: { projectNavigation: 'projects' },
+        start: { projectId: project.id, workspaceId: workspace.id },
+      })
+
+    await open('first')
+    await click(personal())
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    await click(toggle())
+    await render(<></>)
+    await open('first')
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(personal().getAttribute('aria-expanded')).toBe('false')
+    await open('second')
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    await open('first')
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    await click(toggle())
+    await render(<></>)
+    await open('first')
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    expect(personal().getAttribute('aria-expanded')).toBe('false')
   })
 
   it('enters a cached local workspace without retrying an unavailable cloud source', async () => {
