@@ -258,7 +258,7 @@ export class PythonRuntimeManager {
     if (manual) this.manualPreparationRequested = true
     this.automaticPreparationAttempted = true
     if (this.activeEnsure) return this.activeEnsure
-    this.activeEnsure = this.performEnsure().finally(() => {
+    this.activeEnsure = this.performEnsure(manual).finally(() => {
       this.activeEnsure = null
       if (!this.waitingForLogin) this.manualPreparationRequested = false
     })
@@ -287,7 +287,7 @@ export class PythonRuntimeManager {
     })
   }
 
-  private async performEnsure(): Promise<PythonRuntimeStatus> {
+  private async performEnsure(manual: boolean): Promise<PythonRuntimeStatus> {
     this.log({
       event: 'python-runtime-ensure-started',
       version: PYTHON_VERSION,
@@ -360,7 +360,9 @@ export class PythonRuntimeManager {
         this.automaticPreparationAttempted = false
         this.log({ event: 'python-runtime-waiting-for-login', version: PYTHON_VERSION })
         const usable = installed ? await this.inspectInstalledPython() : null
-        this.setStatus(usable ?? this.statusValue('notInstalled'))
+        this.setStatus(usable ?? this.statusValue('notInstalled'), {
+          manualFailure: manual && !usable,
+        })
         if (usable) return { ...usable }
         throw error
       }
@@ -382,7 +384,8 @@ export class PythonRuntimeManager {
           errorCode: error instanceof PythonRuntimeDownloadTimeoutError ? error.code : undefined,
           // An attempt can fail before progress starts. Never reuse the previous failure's phase.
           phase: this.currentStatus.state === 'downloading' ? this.currentStatus.phase : null,
-        })
+        }),
+        { manualFailure: manual }
       )
       this.log({ event: 'python-runtime-install-failed', error: message })
       throw downloadFailure(error)
@@ -610,13 +613,14 @@ export class PythonRuntimeManager {
     return join(this.runtimeBin, this.platform === 'win32' ? 'python.exe' : 'python3')
   }
 
-  private setStatus(status: PythonRuntimeStatus): void {
+  private setStatus(status: PythonRuntimeStatus, { manualFailure = false } = {}): void {
     if (status.state !== 'downloading') this.temporaryPythonVersion = undefined
     else if (this.temporaryPythonVersion)
       status = { ...status, temporaryPythonVersion: this.temporaryPythonVersion }
     const previous = this.currentStatus
     this.currentStatus = status
-    if (JSON.stringify(previous) === JSON.stringify(status)) return
+    // Each manual retry needs its own result even when it fails before progress changes.
+    if (!manualFailure && JSON.stringify(previous) === JSON.stringify(status)) return
     const now = Date.now()
     if (
       status.state === 'downloading' &&

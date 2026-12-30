@@ -250,6 +250,33 @@ describe('PythonRuntimeManager', () => {
     )
   })
 
+  test.each([new PythonRuntimeDownloadTimeoutError(), new PythonRuntimeLoginRequiredError()])(
+    'publishes the same failure for each manual retry but not a status read: %s',
+    async failure => {
+      const onStatusChange = vi.fn()
+      const manager = new PythonRuntimeManager({
+        dataDirectory: await temporaryDirectory(),
+        environment: {},
+        resolveDownloads: vi.fn().mockRejectedValue(failure),
+        onStatusChange,
+      })
+      for (const attempt of [1, 2]) {
+        await expect(manager.ensure({ manual: true })).rejects.toThrow(failure.message)
+        expect(onStatusChange).toHaveBeenCalledTimes(attempt)
+        expect(onStatusChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            state: failure instanceof PythonRuntimeLoginRequiredError ? 'notInstalled' : 'error',
+            errorCode: failure.code,
+          })
+        )
+        await manager.status()
+        expect(onStatusChange).toHaveBeenCalledTimes(attempt)
+      }
+      await manager.prewarm()
+      expect(onStatusChange).toHaveBeenCalledTimes(2)
+    }
+  )
+
   test.each([new Error('backend is offline'), new PythonRuntimeLoginRequiredError()])(
     'retains a usable older managed Python when downloads are unavailable: %s',
     async failure => {

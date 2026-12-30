@@ -16,24 +16,24 @@ export function PluginPythonRuntimeNotice() {
   const status = snapshot.environments.find(environment => environment.id === 'python')
   const [dismissedRevision, setDismissedRevision] = useState<number | null>(null)
   const retrying = snapshot.preparingPython
-  if (
-    dismissedRevision === snapshot.noticeRevision ||
-    !status ||
-    !['downloading', 'error'].includes(status.state)
-  )
-    return null
+  if (dismissedRevision === snapshot.noticeRevision || !status) return null
+  const loginHint = status.state === 'notInstalled' ? pythonPreparationError(status, t) : null
+  const preparing = status.state === 'downloading'
   const failed = status.state === 'error'
+  if (!preparing && !failed && !loginHint) return null
   const determinate = status.phase === 'download' && status.totalBytes > 0
   const progress = determinate
     ? Math.max(0, Math.min(100, Math.floor((status.downloadedBytes / status.totalBytes) * 100)))
     : 0
-  const label = failed
-    ? t('workbench.plugin_python_failed', '插件 Python 环境准备失败')
-    : status.phase === 'install'
-      ? t('workbench.plugin_python_installing', '正在安装插件 Python 环境…')
-      : status.phase === 'verify'
-        ? t('workbench.plugin_python_verifying', '正在验证插件 Python 环境…')
-        : t('workbench.plugin_python_downloading', '正在下载插件 Python 环境…')
+  const label =
+    loginHint ??
+    (failed
+      ? t('workbench.plugin_python_failed', '插件 Python 环境准备失败')
+      : status.phase === 'install'
+        ? t('workbench.plugin_python_installing', '正在安装插件 Python 环境…')
+        : status.phase === 'verify'
+          ? t('workbench.plugin_python_verifying', '正在验证插件 Python 环境…')
+          : t('workbench.plugin_python_downloading', '正在下载插件 Python 环境…'))
   // AppShell is fixed and owns a stacking context; stay beside its modal descendants.
   return (
     <aside
@@ -58,20 +58,24 @@ export function PluginPythonRuntimeNotice() {
           <X className="h-4 w-4" />
         </ControlButton>
       </div>
-      <p className="mt-2 text-sm text-text-secondary">
-        {status.temporaryPythonVersion && !failed
-          ? t('workbench.plugin_python_temporary', {
-              defaultValue: '插件临时使用本机 Python {{version}}，托管环境继续准备。',
-              version: status.temporaryPythonVersion,
-            })
-          : failed
-            ? t('workbench.plugin_python_retry_hint', { reason: pythonPreparationError(status, t) })
-            : t(
-                'workbench.plugin_python_preparing_hint',
-                '插件运行环境正在后台准备，其他任务可以继续。'
-              )}
-      </p>
-      {failed ? (
+      {!loginHint && (
+        <p className="mt-2 text-sm text-text-secondary">
+          {status.temporaryPythonVersion && !failed
+            ? t('workbench.plugin_python_temporary', {
+                defaultValue: '插件临时使用本机 Python {{version}}，托管环境继续准备。',
+                version: status.temporaryPythonVersion,
+              })
+            : failed
+              ? t('workbench.plugin_python_retry_hint', {
+                  reason: pythonPreparationError(status, t),
+                })
+              : t(
+                  'workbench.plugin_python_preparing_hint',
+                  '插件运行环境正在后台准备，其他任务可以继续。'
+                )}
+        </p>
+      )}
+      {failed && (
         <Button
           className="mt-3 min-h-11 md:min-h-0"
           variant="outline"
@@ -82,7 +86,8 @@ export function PluginPythonRuntimeNotice() {
         >
           {t('workbench.execution_environment_retry', '重试安装')}
         </Button>
-      ) : (
+      )}
+      {preparing && (
         <div className="mt-3">
           <ProgressBar value={determinate ? progress : null} label={label} />
           {determinate && <p className="mt-1 text-xs text-text-secondary">{progress}%</p>}
