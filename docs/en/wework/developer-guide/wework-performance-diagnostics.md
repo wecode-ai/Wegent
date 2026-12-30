@@ -80,6 +80,8 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. Renderer CPU usage must stay below 3%, 10%, and 20%, respectively. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
+For a single streaming task, verify that `validPresentation` is true before comparing `measurements.singleTaskCpuPercent` with `singleTaskWindow.componentRenders`. Once the navigation preview and list structure stabilize, only the active reply row subscribes to subsequent text batches. List render counts therefore omit individual text updates. Opening Find immediately reveals pending text. Closing Find should retain that revision.
+
 If a later phase fails after idle sampling completes, `renderer-threshold-measurements.json` retains the starting and ending process CPU counters and timestamps in `idleCpuWindow`. A report with `incomplete: true` provides diagnostic evidence only and cannot establish a passing result.
 
 The gate uses one bounded renderer thread trace for the ten-task foreground conversation and Pending Issues phases. The CI artifact `renderer-threshold-measurements.json` includes the Pending Issues window's thread CPU lower bounds and whole-trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run; events are retained only in `concurrentTrace.traceEvents`. Run the separate manual `profile:renderer --capture --thread-timing` diagnostic for full native stacks.

@@ -133,6 +133,22 @@ describe('application menu workspace actions', () => {
     expect(context.closeTab).toHaveBeenCalledWith('active')
   })
 
+  test.each(['close-current', 'close-tab'])(
+    'targets the displayed tab for %s while browsing the sidebar',
+    action => {
+      const inbox = tab({ id: 'inbox', kind: 'auxiliary', fixed: true })
+      const app = tab({ id: 'app', kind: 'auxiliary' })
+      const { context, view, send, lastCapabilities } = setup({
+        kind: 'auxiliary',
+        tabs: [inbox, app],
+      })
+      view.rerender({ tabs: { ...context, backdrop: app }, pathname: '/pending-interactions' })
+      expect(lastCapabilities().canCloseTab).toBe(true)
+      send(action)
+      expect(context.closeTab).toHaveBeenCalledExactlyOnceWith(app.id)
+    }
+  )
+
   test.each(['close-current', 'close-tab'])('ignores a stale %s on workspace mount', action => {
     const { context, send } = setup({
       pendingEvents: [

@@ -1496,7 +1496,19 @@ impl RuntimeWorkRpcHandler {
             if let Some(runtime_handle) = link.runtime_handle.as_object_mut() {
                 runtime_handle.insert("lastTurnId".to_owned(), Value::String(turn_id.to_owned()));
                 if subtask_id == turn_id {
-                    runtime_handle.remove("lastRequestTurnId");
+                    // A native goal continuation has no new user request. Keep
+                    // the opening request only while its native binding agrees.
+                    let opening = link
+                        .execution_state
+                        .as_ref()
+                        .and_then(|state| state.request_turn_id.as_deref());
+                    let retained = runtime_handle
+                        .get("lastRequestTurnId")
+                        .and_then(Value::as_str)
+                        .and_then(|id| runtime_handle.get("turnIdsBySubtask")?.get(id)?.as_str());
+                    if opening.is_none() || opening != retained {
+                        runtime_handle.remove("lastRequestTurnId");
+                    }
                 } else {
                     runtime_handle.insert("lastRequestTurnId".to_owned(), json!(subtask_id));
                 }
