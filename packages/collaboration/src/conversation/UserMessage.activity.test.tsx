@@ -14,7 +14,7 @@ import {
 } from '@wegent/chat-core/runtime-conversation-turns'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
-import { UserMessage } from './UserMessage'
+import { createMessageSkillIndex, UserMessage } from './UserMessage'
 import { CONNECTOR_AUTH_CONTINUATION_PREFIX } from './connectorAuth'
 import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/MarkdownServices'
 import { ToolInteractionServicesProvider } from './ToolInteractionServices'
@@ -82,6 +82,40 @@ it('presents only host-issued authorization continuations as status updates', ()
   expect(container.querySelector('button, textarea')).toBeNull()
   render(<UserMessage message={ordinary} services={{ images }} editable />)
   expect(container.textContent).toContain(content)
+})
+
+it('updates a mounted skill link when a home-relative alias becomes ambiguous', () => {
+  const lookup = createMessageSkillIndex()
+  const changes = new EventTarget()
+  const open = vi.fn()
+  let skills = [{ name: 'build', path: '/home/me/skills/build/SKILL.md' }]
+  const skillCatalog = {
+    subscribe(notify: () => void) {
+      changes.addEventListener('change', notify)
+      return () => changes.removeEventListener('change', notify)
+    },
+    getSkill: (path: string) => lookup(path, skills, '/home/me'),
+  }
+  const content = '[$build](~/skills/build/SKILL.md)'
+  render(
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <UserMessage
+        message={{ ...message(), content }}
+        services={{ images, skillCatalog }}
+        onOpenLocalSkillFile={open}
+      />
+    </MarkdownServicesProvider>
+  )
+  const link = container.querySelector<HTMLAnchorElement>('[data-testid^="sent-local-skill-token-"]')!
+  link.click()
+  expect(open).toHaveBeenCalledWith(skills[0].path)
+  act(() => {
+    skills = [...skills, { name: 'other', path: '~/skills/build/SKILL.md' }]
+    changes.dispatchEvent(new Event('change'))
+  })
+  expect(link.getAttribute('aria-disabled')).toBe('true')
+  link.click()
+  expect(open).toHaveBeenCalledTimes(1)
 })
 
 it('keeps sent assistant execution references as labeled tokens', () => {
