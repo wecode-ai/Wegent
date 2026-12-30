@@ -9953,6 +9953,46 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(retry.steps.map(step => step.attachments?.[0]?.id)).toEqual([2, 3])
   })
 
+  test('shares cloud uploads across sequence steps only for the same local file and attempt', async () => {
+    const image = createLocalImageAttachment({ id: 0 })
+    const other = { ...image, local_path: '/other/photo.png' }
+    let failOther = true
+    let uploadId = 0
+    const uploadLocalAttachmentToCloud = vi.fn(async (attachment: Attachment) => {
+      if (failOther && attachment.local_path === other.local_path) throw new Error('Upload failed')
+      return createImageAttachment({ id: ++uploadId })
+    })
+    const services = createWorkbenchServices({
+      attachmentApi: { uploadAttachment: vi.fn(), uploadLocalAttachmentToCloud },
+    })
+    const draftOwner = createScopedDraftStore()
+    const { result } = renderHook(() =>
+      useDesktopPaneMessageSequence({
+        scope: 'blank',
+        draftOwner,
+        normalOnly: false,
+        devices: [createDevice()],
+        services,
+        create: vi.fn(),
+      })
+    )
+    const steps = [image, { ...image }, other].map((attachment, index) => ({
+      id: String(index),
+      mode: 'normal' as const,
+      content: String(index),
+      attachments: [attachment],
+    }))
+    const prepare = () => result.current!.prepare!({ id: 'batch', steps }, steps, 'device-1')
+    await act(async () => {
+      await expect(prepare()).rejects.toThrow('Upload failed')
+    })
+    failOther = false
+    const retry = await act(prepare)
+
+    expect(uploadLocalAttachmentToCloud).toHaveBeenCalledTimes(4)
+    expect(retry.steps.map(step => step.attachmentIds)).toEqual([[2], [2], [3]])
+  })
+
   test('creates a new task when retrying a message sequence whose attachment upload failed', async () => {
     const onSubmissionRestored = vi.fn()
     const runtimeWorkApi = createRuntimeWorkApiMock({

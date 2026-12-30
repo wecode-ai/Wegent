@@ -138,6 +138,48 @@ describe('optimistic sidebar task identity', () => {
     ])
   })
 
+  test('removes every optimistic projection while keeping confirmed rows and other devices', () => {
+    const confirmed = task(root, false)
+    const pending = task(root)
+    const creating = { ...confirmed, status: 'creating' }
+    const local = { ...workspace(root), tasks: [pending, confirmed, creating] }
+    const remote = { ...local, deviceId: 'device-2', remoteHostId: local.deviceId }
+    const other = { project: { key: 'other', name: 'Other' }, deviceWorkspaces: [remote] }
+    const runtimeWork = {
+      projects: [other, { project: { ...project, key: 'repo' }, deviceWorkspaces: [local] }],
+      chats: [{ ...workspace(worktree), tasks: [task(worktree)] }],
+      totalTasks: 7,
+    }
+    const remove = {
+      type: 'runtime_task_optimistic_removed',
+      address: { deviceId: local.deviceId, taskId: pending.taskId },
+    } as const
+
+    const next = workbenchReducer({ ...initialWorkbenchState, runtimeWork }, remove)
+    expect(next.runtimeWork?.projects[0]).toBe(other)
+    expect(next.runtimeWork?.projects[1].deviceWorkspaces[0].tasks).toEqual([confirmed])
+    expect(next.runtimeWork?.projects[1].totalTasks).toBe(1)
+    expect(next.runtimeWork?.chats[0].tasks).toEqual([])
+    expect(next.runtimeWork?.totalTasks).toBe(4)
+    expect(workbenchReducer(next, remove).runtimeWork).toBe(next.runtimeWork)
+
+    const withDraft = workbenchReducer(next, {
+      type: 'runtime_task_optimistic_upserted',
+      project,
+      workspace: workspace(root),
+      task: { ...pending, taskId: 'new-draft' },
+    })
+    expect(withDraft.runtimeWork?.totalTasks).toBe(5)
+    const rolledBack = workbenchReducer(withDraft, {
+      ...remove,
+      address: { ...remove.address, taskId: 'new-draft' },
+    })
+    expect(rolledBack.runtimeWork?.projects[1].deviceWorkspaces[0].tasks).toBe(
+      next.runtimeWork?.projects[1].deviceWorkspaces[0].tasks
+    )
+    expect(rolledBack.runtimeWork?.totalTasks).toBe(4)
+  })
+
   test('preserves other tasks and the same task id on another device', () => {
     const first = workbenchReducer(initialWorkbenchState, {
       type: 'runtime_work_refreshed',

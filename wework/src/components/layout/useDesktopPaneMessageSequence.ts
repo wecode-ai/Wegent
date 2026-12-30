@@ -8,6 +8,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { useRuntimeMessageSequence } from '@/features/workbench/runtimeMessageSequenceStore'
 import { useTranslation } from '@/hooks/useTranslation'
+import { createDeduplicatedCloudUploader } from '@/lib/cloud-attachments'
 import type { Attachment, DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 
 export function useDesktopPaneMessageSequence({
@@ -73,6 +74,10 @@ export function useDesktopPaneMessageSequence({
             }
           : undefined,
       async prepare(batch, drafts, preparationDeviceId) {
+        // A retry must read the files again, including those uploaded before a later step failed.
+        const uploadToCloud = createDeduplicatedCloudUploader(
+          attachmentApi?.uploadLocalAttachmentToCloud
+        )
         const uploadedFiles = new Map<string | File, Attachment>()
         async function upload(file: string | File) {
           const cached = uploadedFiles.get(file)
@@ -101,7 +106,7 @@ export function useDesktopPaneMessageSequence({
                 devices,
                 step.attachmentIds,
                 attachments,
-                attachmentApi?.uploadLocalAttachmentToCloud
+                uploadToCloud
               )
             : { attachments }
           steps.push({ ...step, content, ...transport })

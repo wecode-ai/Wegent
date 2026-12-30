@@ -378,6 +378,10 @@ function optimisticWorkspaceOnly(
   return tasks.length > 0 ? { ...workspace, tasks } : null
 }
 
+// An immutable workspace with an optimistic head can drop it without rescanning
+// history. Keep only its remaining rows, never a chain of old workspace objects.
+const optimisticTails = new WeakMap<RuntimeDeviceWorkspace, RuntimeTaskSummary[]>()
+
 function upsertRuntimeWorkspace(
   workspaces: RuntimeDeviceWorkspace[],
   workspace: RuntimeDeviceWorkspace,
@@ -398,6 +402,7 @@ function upsertRuntimeWorkspace(
     const tasks = found ? item.tasks.filter(row => row.taskId !== task.taskId) : item.tasks
     if (!placed && runtimeWorkspaceMatches(item, workspace)) {
       next[index] = { ...item, ...workspace, tasks: [task, ...tasks] }
+      if (isOptimisticRuntimeTask(task)) optimisticTails.set(next[index], tasks)
       placed = true
     } else if (found) {
       next[index] = { ...item, tasks }
@@ -487,32 +492,38 @@ export function removeOptimisticRuntimeTask(
 ): RuntimeWorkListResponse | null {
   if (!current) return null
 
-  const matches = (task: RuntimeTaskSummary) =>
-    task.taskId === address.taskId && isOptimisticRuntimeTask(task)
+  let totalTasks = 0
   const removeFromWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
-    if (workspace.deviceId !== address.deviceId || !workspace.tasks.some(matches)) return workspace
-    return { ...workspace, tasks: workspace.tasks.filter(task => !matches(task)) }
+    const { tasks } = workspace
+    totalTasks += tasks.length
+    if (workspace.deviceId !== address.deviceId) return workspace
+    const tail = optimisticTails.get(workspace)
+    if (tail && tasks[0].taskId === address.taskId) {
+      totalTasks--
+      return { ...workspace, tasks: tail }
+    }
+
+    let retained: RuntimeTaskSummary[] | undefined
+    for (let index = 0; index < tasks.length; index++) {
+      const task = tasks[index]
+      if (task.taskId === address.taskId && isOptimisticRuntimeTask(task)) {
+        retained ??= tasks.slice(0, index)
+        totalTasks--
+      } else {
+        retained?.push(task)
+      }
+    }
+    return retained ? { ...workspace, tasks: retained } : workspace
   }
   const projects = mapChanged(current.projects, project => {
+    const before = totalTasks
     const deviceWorkspaces = mapChanged(project.deviceWorkspaces, removeFromWorkspace)
     if (deviceWorkspaces === project.deviceWorkspaces) return project
-    return {
-      ...project,
-      deviceWorkspaces,
-      totalTasks: countRuntimeTasks(deviceWorkspaces),
-    }
+    return { ...project, deviceWorkspaces, totalTasks: totalTasks - before }
   })
   const chats = mapChanged(current.chats, removeFromWorkspace)
   if (projects === current.projects && chats === current.chats) return current
-  const nextRuntimeWork = {
-    ...current,
-    projects,
-    chats,
-  }
-  return {
-    ...nextRuntimeWork,
-    totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
-  }
+  return { ...current, projects, chats, totalTasks }
 }
 
 export function reconcileCurrentRuntimeTaskAddress(

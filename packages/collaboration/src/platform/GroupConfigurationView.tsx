@@ -33,16 +33,6 @@ function measureActions(actions: HTMLDivElement | null) {
   }
 }
 
-// Native focus may reveal only the caret. Include the field's sticky-footer margin.
-function revealEditor({ target }: SyntheticEvent) {
-  if (
-    target instanceof HTMLTextAreaElement ||
-    (target instanceof HTMLInputElement && target.type === 'text')
-  ) {
-    target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }
-}
-
 export function GroupConfigurationView({ model }: { model: GroupConfigurationModel }) {
   const {
     addCreatedAgent,
@@ -112,6 +102,19 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
   const [pendingDraftExit, setPendingDraftExit] = useState(false)
   const closeGroup = () => (onDetailClose ? onDetailClose() : setSelectedGroupId(null))
   const copyDialogRef = useRef<HTMLElement>(null)
+  const revealedEditor = useRef<EventTarget | null>(null)
+
+  // Native focus may reveal only the caret. Input can also arrive without focus.
+  function revealEditor({ target, type }: SyntheticEvent) {
+    if (type === 'input' && target === revealedEditor.current) return
+    if (
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement && target.type === 'text')
+    ) {
+      revealedEditor.current = target
+      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
+  }
 
   const content = (
     <>
@@ -296,7 +299,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
             <div
               className="collaboration-group-detail-main"
               onFocusCapture={revealEditor}
-              onInputCapture={dirty ? undefined : revealEditor}
+              onInputCapture={revealEditor}
             >
               <GroupSettingsSection
                 name="members"
