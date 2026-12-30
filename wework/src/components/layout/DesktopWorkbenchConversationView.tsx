@@ -18,7 +18,10 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
 import { BrowserMentionChatInput } from './BrowserMentionChatInput'
 import { CentralHarnessTerminal } from './CentralHarnessTerminal'
-import { DesktopConversationComposerContext } from './DesktopConversationComposerContext'
+import {
+  ComposerContextHeader,
+  DesktopConversationComposerContext,
+} from './DesktopConversationComposerContext'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
 import { DesktopEmptyTaskLauncher } from './DesktopEmptyTaskLauncher'
 import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
@@ -426,7 +429,6 @@ function DesktopWorkbenchConversationSurface({
     () => (!hasTask && toolMenu ? <WorkbenchHarnessSelector {...toolMenu} /> : null),
     [hasTask, toolMenu]
   )
-  const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
   const messageActions = useDesktopConversationMessageActions(
     model,
@@ -553,18 +555,12 @@ function DesktopWorkbenchConversationSurface({
   const composerContextHeader = useMemo(
     () =>
       (projectSpaceContext || hasTask) && (
-        <div
-          className={cn(
-            'flex min-w-0 items-center justify-between gap-1 [container-type:inline-size]',
-            transcriptLoading && 'invisible'
-          )}
-          inert={transcriptLoading}
-        >
+        <ComposerContextHeader>
           {projectSpaceContext}
           {selectionSharingMounted && <div ref={setIssueShareToolbarHost} className="contents" />}
-        </div>
+        </ComposerContextHeader>
       ),
-    [projectSpaceContext, hasTask, transcriptLoading, selectionSharingMounted]
+    [projectSpaceContext, hasTask, selectionSharingMounted]
   )
   return (
     <TaskDetailScrollArea

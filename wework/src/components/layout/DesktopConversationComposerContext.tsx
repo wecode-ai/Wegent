@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
+import { cn } from '@/lib/utils'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
 import { PersistentWorkingTimer } from '@/components/chat/composer/PersistentWorkingTimer'
 import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
@@ -17,6 +18,25 @@ import {
   pendingRequestUserInputResponses,
 } from './requestUserInputOverlay'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
+
+// Only the header depends on transcript hydration. Keep the editor and its
+// toolbar independent of the visibility changes around a history read.
+const TranscriptLoading = createContext(false)
+
+export function ComposerContextHeader({ children }: { children: ReactNode }) {
+  const loading = useContext(TranscriptLoading)
+  return (
+    <div
+      className={cn(
+        'flex min-w-0 items-center justify-between gap-1 [container-type:inline-size]',
+        loading && 'invisible'
+      )}
+      inert={loading}
+    >
+      {children}
+    </div>
+  )
+}
 
 export function DesktopConversationComposerContext({
   model,
@@ -160,7 +180,9 @@ export function DesktopConversationComposerContext({
           ) : null
         }
       >
-        {children}
+        <TranscriptLoading.Provider value={paneSession.transcriptLoading}>
+          {children}
+        </TranscriptLoading.Provider>
       </RequestUserInputComposer>
     </>
   )
