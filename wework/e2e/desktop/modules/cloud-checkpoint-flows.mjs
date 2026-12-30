@@ -490,6 +490,18 @@ async function verifyCloudProjectCreationSources(
   })
   await control.command('click', '[data-testid="close-local-project-edit-dialog"]')
 
+  // The original folder remains the project key and is still a valid secondary root.
+  assert.equal(saved.id, join(homePath, 'cloud-blank-project'))
+  await openCloudProjectConversation(control, `[data-testid="project-row-${projectId}"]`)
+  control.setScenario('fresh_chat')
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: FRESH_CHAT_PROMPT })
+  await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: FRESH_CHAT_COMPLETION_TEXT,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await readCloudProjectTask(control, cloudEnvironment, homePath)
+
   await runChecked('git', ['rev-parse', '--is-inside-work-tree'], { cwd: workspacePath })
   const gitRows = await createProjectAndSnapshotRows('remote-project-source-git')
   await waitForControlValue(

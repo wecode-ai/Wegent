@@ -3052,32 +3052,14 @@ describe('createLocalAppServices', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  test('resolves a remote sidebar project identity on its cloud executor', async () => {
-    const request = vi.fn().mockImplementation(async (method: string) => {
-      if (method === 'runtime.tasks.list') {
-        return {
-          success: true,
-          workspaces: [
-            {
-              workspacePath: '/srv/project',
-              label: 'Remote project',
-              workspaceSource: 'local',
-              projectKey: '/srv/project',
-              projectKind: 'local',
-              projectSource: 'local_project',
-              projectRoots: ['/srv/project'],
-              tasks: [],
-            },
-          ],
-        }
-      }
-      return {
-        accepted: true,
-        deviceId: 'cloud-device',
-        taskId: 'task-1',
-        workspacePath: '/srv/project',
-        runtime: 'codex',
-      }
+  test('uses the current primary root and preserves the remote project key after a move', async () => {
+    const currentPath = '/srv/workspace/project'
+    const request = vi.fn().mockResolvedValue({
+      accepted: true,
+      deviceId: 'cloud-device',
+      taskId: 'task-1',
+      workspacePath: currentPath,
+      runtime: 'codex',
     })
     const runtimeApi = createRuntimeWorkApiFromIpc(request, async () => 'cloud-device', {
       resolveDeviceId: async () => 'cloud-device',
@@ -3090,22 +3072,52 @@ describe('createLocalAppServices', () => {
       deviceId: 'cloud-device',
       runtimeProjectKey: 'wegent-remote:cloud-device:%2Fsrv%2Fproject',
       runtimeProjectName: 'Remote project',
+      runtimeWorkspaceRoots: [currentPath, '/srv/project'],
       runtime: 'codex',
       message: 'hello',
     })
 
-    expect(request).toHaveBeenCalledWith(
+    expect(request).toHaveBeenCalledExactlyOnceWith(
       'runtime.tasks.create',
       expect.objectContaining({
         schemaVersion: 2,
         deviceId: 'cloud-device',
         runtimeProjectKey: '/srv/project',
         runtimeProjectName: 'Remote project',
-        workspacePath: '/srv/project',
+        workspacePath: currentPath,
+        executionRequest: expect.objectContaining({
+          runtime_project_key: '/srv/project',
+          runtime_workspace_roots: [currentPath, '/srv/project'],
+          project_workspace_path: currentPath,
+        }),
         message: 'hello',
       }),
       'cloud-device'
     )
+  })
+
+  test('lets the executor resolve a path-shaped project key when roots are unknown', async () => {
+    const request = vi.fn().mockResolvedValue({
+      accepted: true,
+      taskId: 'task-1',
+      workspacePath: '/srv/workspace/project',
+    })
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'device-uuid')
+    const task = await api.createRuntimeTask({
+      schemaVersion: 2,
+      deviceId: 'local-device',
+      runtimeProjectKey: 'local:/srv/project',
+      runtime: 'codex',
+      message: 'hello',
+    })
+
+    const taskCalls = request.mock.calls.filter(([method]) => method.startsWith('runtime.tasks.'))
+    expect(taskCalls.map(([method]) => method)).toEqual(['runtime.tasks.create'])
+    const payload = taskCalls[0][1]
+    expect(payload.workspacePath).toBeUndefined()
+    expect(payload.executionRequest.runtime_project_key).toBe('local:/srv/project')
+    expect(payload.executionRequest.project_workspace_path).toBeUndefined()
+    expect(task.workspacePath).toBe('/srv/workspace/project')
   })
 
   test('resolves a backend project binding inside the Local Compiler', async () => {
@@ -3174,42 +3186,15 @@ describe('createLocalAppServices', () => {
 
   test('resolves an inherited task workspace inside the Local Compiler', async () => {
     const request = vi.fn().mockImplementation(async (method: string) => {
-      if (method === 'runtime.tasks.list') {
+      if (method === 'runtime.tasks.get') {
         return {
-          projects: [
-            {
-              project: {
-                key: 'local-project',
-                id: 7,
-                name: 'Local project',
-                kind: 'local',
-                source: 'local_project',
-                roots: [{ path: '/Users/me/project' }],
-              },
-              deviceWorkspaces: [
-                {
-                  id: 9,
-                  projectId: 7,
-                  deviceId: 'device-uuid',
-                  deviceName: 'Local Executor',
-                  deviceStatus: 'online',
-                  workspacePath: '/Users/me/project',
-                  mapped: true,
-                  available: true,
-                  tasks: [
-                    {
-                      taskId: 'source-task',
-                      title: 'Source',
-                      runtime: 'codex',
-                      workspacePath: '/Users/me/project/.worktrees/source',
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          chats: [],
-          totalTasks: 1,
+          success: true,
+          task: {
+            taskId: 'source-task',
+            title: 'Source',
+            runtime: 'codex',
+            workspacePath: '/Users/me/project/.worktrees/source',
+          },
         }
       }
       return {
@@ -3231,6 +3216,7 @@ describe('createLocalAppServices', () => {
         taskId: 'source-task',
       },
       runtimeProjectKey: 'wegent-remote:device-uuid:local-project',
+      runtimeWorkspaceRoots: ['/Users/me/project'],
       runtime: 'codex',
       message: 'continue',
     })
