@@ -412,6 +412,7 @@ pub async fn build_execution_request(
         generation,
         ExecutionOverrides {
             created_git_repository,
+            include_coordinate_members: true,
             ..Default::default()
         },
     )

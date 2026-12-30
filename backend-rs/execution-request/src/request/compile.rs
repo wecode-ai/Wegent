@@ -478,7 +478,14 @@ pub(super) async fn build(
     let collaboration = collaboration_model(team_json);
     let coordinate_team = include_coordinate_members && collaboration == "coordinate";
     let mut member_configs = if coordinate_team {
-        coordinate::members(state, input, runtime_model.as_ref(), &shell_type).await?
+        coordinate::members(
+            state,
+            input,
+            runtime_model.as_ref(),
+            &shell_type,
+            base_image.as_deref(),
+        )
+        .await?
     } else {
         Vec::new()
     };

@@ -111,13 +111,7 @@ pub(super) fn compile_roles(
 }
 
 fn member_upstream(config: &Value) -> Result<LocalModelProxyUpstream, String> {
-    let mut env = config["env"].clone();
-    if let Some(format) = config["apiFormat"].as_str() {
-        if let Some(map) = env.as_object_mut() {
-            map.insert("api_format".into(), Value::String(format.to_owned()));
-        }
-    }
-    local_model_proxy::upstream_from_model_config(&env)?
+    local_model_proxy::upstream_from_model_config(&config["env"])?
         .filter(|upstream| {
             upstream.model_id.is_some()
                 && !(upstream.is_official_chatgpt_codex() && upstream.api_key.is_empty())

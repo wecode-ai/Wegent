@@ -373,7 +373,9 @@ pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, Mo
     let default_headers = model_config
         .get("DEFAULT_HEADERS")
         .and_then(headers_value)
+        .or_else(|| model_config.get("default_headers").and_then(headers_value))
         .or_else(|| env.get("DEFAULT_HEADERS").and_then(headers_value))
+        .or_else(|| env.get("default_headers").and_then(headers_value))
         .or_else(|| {
             default_headers_from_executor_env(
                 crate::config::env_or_dotenv("EXECUTOR_ENV").as_deref(),
