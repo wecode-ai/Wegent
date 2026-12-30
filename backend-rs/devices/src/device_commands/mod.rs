@@ -67,10 +67,11 @@ pub const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub const INTERNAL_DEVICE_COMMAND_KEYS: [&str; 2] = ["environment_prepare", "sync_git_credentials"];
 
 /// `command_service.REMOTE_READ_ONLY_COMMAND_KEYS`.
-const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 27] = [
+const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 28] = [
     "task_artifact",
     "pwd",
     "home_dir",
+    "project_home",
     "ls_dirs",
     "ls_skills",
     "workspace_tree",
@@ -230,7 +231,7 @@ pub fn remote_command_allowed(key: &str, device_type: &str) -> bool {
 /// Only built-in read-only queries without caller arguments, environment, or a
 /// configured override can be delegated natively to the executor.
 pub(crate) fn native_executor_query(key: &str, no_args: bool, no_env: bool) -> bool {
-    matches!(key, "home_dir" | "ls_skills")
+    matches!(key, "home_dir" | "project_home" | "ls_skills")
         && no_args
         && no_env
         && configured_commands().is_ok_and(|commands| !commands.contains_key(key))
@@ -499,6 +500,8 @@ mod tests {
         for device in ["cloud", "remote"] {
             assert!(remote_command_allowed("git_clone", device));
             assert!(remote_command_allowed("ls_skills", device));
+            assert!(remote_command_allowed("project_home", device));
+            assert!(!remote_command_allowed("path_exists", device));
             assert!(!remote_command_allowed("git_config", device));
             assert!(!remote_command_allowed("setup_shared_skills", device));
         }
@@ -541,6 +544,7 @@ mod tests {
         for key in [
             "pwd",
             "home_dir",
+            "project_home",
             "workspace_tree",
             "workspace_read_text_file",
             "ls_a",

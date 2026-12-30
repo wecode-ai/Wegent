@@ -100,7 +100,7 @@ impl CommandHandler {
         }
 
         #[cfg(windows)]
-        if let Some(result) = execute_windows_builtin_command(&request) {
+        if let Some(result) = execute_windows_builtin_command(&request).await {
             return result;
         }
 
@@ -401,18 +401,19 @@ async fn execute_directory_command(request: &CommandRequest) -> Option<CommandRe
         directory_command_output(request.cwd.as_deref().unwrap_or(".")).await
     };
     let mut result = match output {
-        Ok(output) => {
-            let (text, truncated) =
-                decode_and_truncate(output.as_bytes(), request.max_output_bytes);
-            let mut result = CommandResult::ok(text);
-            result.stdout_truncated = truncated;
-            result
-        }
+        Ok(output) => directory_result(&output, request.max_output_bytes),
         Err(error) => CommandResult::error(error.to_string(), 0.0, false),
     };
     result.duration = elapsed_seconds(started_at);
     log_directory_command_phase(request, "native_completed", started_at);
     Some(result)
+}
+
+fn directory_result(output: &str, limit: usize) -> CommandResult {
+    let (text, truncated) = decode_and_truncate(output.as_bytes(), limit);
+    let mut result = CommandResult::ok(text);
+    result.stdout_truncated = truncated;
+    result
 }
 
 async fn directory_command_output(path: &str) -> std::io::Result<String> {
@@ -434,9 +435,36 @@ pub(crate) use wegent_runtime_config::home::configured_home_dir;
 #[cfg(test)]
 use wegent_runtime_config::home::normalize_windows_home_path;
 
+#[cfg(any(windows, test))]
+async fn project_home_output(home: &Path) -> String {
+    let marker = home.join(".wegent").join(".executor-home-id");
+    let docker = tokio::fs::metadata(marker)
+        .await
+        .is_ok_and(|meta| meta.is_file());
+    let kind = if docker { "docker" } else { "process" };
+    format!("{kind}:{}", home.display())
+}
+
 #[cfg(windows)]
-fn execute_windows_builtin_command(request: &CommandRequest) -> Option<CommandResult> {
+async fn execute_windows_builtin_command(request: &CommandRequest) -> Option<CommandResult> {
     match request.command_key.as_deref() {
+        Some("project_home") => {
+            let Some(home) = configured_home_dir() else {
+                return Some(CommandResult::error(
+                    "HOME is not configured".into(),
+                    0.0,
+                    false,
+                ));
+            };
+            let timeout = Duration::from_secs_f64(request.timeout_seconds.max(0.001));
+            let start = Instant::now();
+            let mut result = match time::timeout(timeout, project_home_output(&home)).await {
+                Ok(output) => directory_result(&output, request.max_output_bytes),
+                Err(_) => CommandResult::error("Project home query timed out".into(), 0.0, true),
+            };
+            result.duration = elapsed_seconds(start);
+            Some(result)
+        }
         Some("home_dir") => Some(CommandResult::ok(
             configured_home_dir()
                 .map(|path| path.display().to_string())
@@ -728,6 +756,23 @@ mod tests {
             assert!(result.success, "{:?}", result);
             assert_eq!(result.stdout["remoteUrl"], expected);
         }
+    }
+
+    #[tokio::test]
+    async fn project_home_only_reports_docker_for_a_volume_identity_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let data = home.join(".wegent");
+        std::fs::create_dir(&data).unwrap();
+        assert_eq!(
+            super::project_home_output(home).await,
+            format!("process:{}", home.display())
+        );
+        std::fs::write(data.join(".executor-home-id"), "private-id").unwrap();
+        assert_eq!(
+            super::project_home_output(home).await,
+            format!("docker:{}", home.display())
+        );
     }
 
     #[test]
