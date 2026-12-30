@@ -514,7 +514,12 @@ export function createWorkbenchDataRefreshSource(
   >()
   const runtimeTaskPinOverrides = new Map<
     string,
-    { request: RuntimeTaskPinRequest; base: boolean; requestId: number }
+    {
+      request: RuntimeTaskPinRequest
+      base: boolean
+      baseOrder: RuntimeTaskSummary['pinnedOrder']
+      requestId: number
+    }
   >()
   let runtimeTaskPinRequestId = 0
   const supervisorSnapshots = new RuntimeSupervisorSnapshots()
@@ -1363,15 +1368,17 @@ export function createWorkbenchDataRefreshSource(
     if (!task) return null
 
     const requestId = ++runtimeTaskPinRequestId
-    const key = `${request.deviceId}\0${request.threadId}`
+    const { deviceId, threadId, pinned } = request
+    const key = `${deviceId}\0${threadId}`
     runtimeTaskPinOverrides.set(key, {
-      request,
+      request: { deviceId, threadId, pinned },
       base: Boolean(task.pinned),
+      baseOrder: task.pinnedOrder,
       requestId,
     })
     localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), request))
 
-    dispatch({ type: 'runtime_task_pin_changed', ...request })
+    dispatch({ type: 'runtime_task_pin_changed', deviceId, threadId, pinned })
     return requestId
   }
 
@@ -1388,10 +1395,15 @@ export function createWorkbenchDataRefreshSource(
     if (!override || override.requestId !== requestId) return
 
     runtimeTaskPinOverrides.delete(key)
-    const rollbackRequest = { ...request, pinned: override.base }
-    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), rollbackRequest))
-
-    dispatch({ type: 'runtime_task_pin_changed', ...rollbackRequest })
+    const rollbackRequest = { ...override.request, pinned: override.base }
+    localRuntimeWork.replace(
+      updateRuntimeWorkTaskPinned(localRuntimeWork.get(), rollbackRequest, override.baseOrder)
+    )
+    dispatch({
+      type: 'runtime_task_pinned_updated',
+      request: rollbackRequest,
+      restoredOrder: override.baseOrder,
+    })
   }
 
   const updateLocalRuntimeTaskSupervisor = (
@@ -1412,13 +1424,14 @@ export function createWorkbenchDataRefreshSource(
   const applyPointTaskOverrides = (
     address: RuntimeTaskAddress,
     task: RuntimeTaskSummary,
-    supervisorRequestRevision: number
+    supervisorRequestRevision: number,
+    source: 'turn' | 'read'
   ): RuntimeTaskSummary => {
     const identity = { deviceId: address.deviceId, taskId: task.taskId }
     const taskKey = getRuntimeTaskLifecycleKey(identity)
     const supervisor = supervisorSnapshots.getNewerUpdate(identity, supervisorRequestRevision)
     const title = runtimeTaskTitleOverrides.get(taskKey)
-    const threadId = getRuntimeTaskThreadId(task)
+    const threadId = source === 'read' ? getRuntimeTaskThreadId(task) : null
     const pinKey = threadId
       ? getRuntimeTaskLifecycleKey({ deviceId: address.deviceId, taskId: threadId })
       : null
@@ -1434,7 +1447,16 @@ export function createWorkbenchDataRefreshSource(
     const next = Object.keys(updates).length
       ? normalizeRuntimeTaskSummary({ ...task, ...updates })
       : task
-    return { ...next, optimistic: false }
+    const snapshot = { ...next, optimistic: false }
+    // Native turn events carry the link's default pin, not the sidebar projection.
+    // Let the inventory merge retain its current pin, including any pending edit.
+    if (source === 'turn') {
+      delete snapshot.pinned
+      delete snapshot.pinnedOrder
+    } else if (snapshot.pinned === false) {
+      snapshot.pinnedOrder = undefined
+    }
+    return snapshot
   }
 
   const refreshRuntimeTask = async (address: RuntimeTaskAddress, settledTurnId?: string) => {
@@ -1458,7 +1480,12 @@ export function createWorkbenchDataRefreshSource(
           // Supervisor events update inventory independently of the native turn.
           !supervisorSnapshots.getNewerUpdate(address, 0)
         ) {
-          return applyPointTaskOverrides(address, task, supervisorRequestRevision)
+          const listed = findRuntimeTask(readState().runtimeWork, address)
+          const threadId = listed && getRuntimeTaskThreadId(listed)
+          // A different native thread needs its own sidebar projection.
+          if (!threadId || threadId === getRuntimeTaskThreadId(task)) {
+            return applyPointTaskOverrides(address, task, supervisorRequestRevision, 'turn')
+          }
         }
       }
       const readTask = taskSnapshotReader(
@@ -1472,7 +1499,7 @@ export function createWorkbenchDataRefreshSource(
         if (!isCurrent() || !task) return null
         return address.projectSession
           ? task
-          : applyPointTaskOverrides(address, task, supervisorRequestRevision)
+          : applyPointTaskOverrides(address, task, supervisorRequestRevision, 'read')
       }
       if (address.projectSession) return null
       const device = readState().devices.find(item => item.device_id === address.deviceId)

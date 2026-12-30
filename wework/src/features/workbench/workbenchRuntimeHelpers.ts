@@ -324,7 +324,8 @@ export function runtimeTaskPinPatch(pinned: boolean): Partial<RuntimeTaskSummary
 
 export function updateRuntimeWorkTaskPinned(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
-  request: RuntimeTaskPinRequest
+  request: RuntimeTaskPinRequest,
+  restoredOrder?: RuntimeTaskSummary['pinnedOrder']
 ): RuntimeWorkListResponse | null {
   if (!runtimeWork) return null
 
@@ -343,6 +344,7 @@ export function updateRuntimeWorkTaskPinned(
       return normalizeRuntimeTaskSummary({
         ...task,
         ...runtimeTaskPinPatch(request.pinned),
+        ...(request.pinned && restoredOrder !== undefined ? { pinnedOrder: restoredOrder } : {}),
       })
     })
     if (!changedPositions.length) return workspace
