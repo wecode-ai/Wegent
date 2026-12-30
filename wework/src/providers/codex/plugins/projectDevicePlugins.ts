@@ -69,24 +69,24 @@ function deviceInventory(
   type Inventory = { items?: WeakSet<InstalledPlugin>; assertCurrent(): void }
   let current: Inventory | undefined
   return {
+    getCacheScope: revision,
     async readInstalledPlugins() {
       const account = getPluginMarketplaceAccountEpoch()
       const owner = revision()
+      const isCurrent = (): boolean =>
+        snapshot === current &&
+        owner === revision() &&
+        account === getPluginMarketplaceAccountEpoch()
       const snapshot: Inventory = {
         assertCurrent() {
-          if (
-            snapshot !== current ||
-            owner !== revision() ||
-            account !== getPluginMarketplaceAccountEpoch()
-          )
-            throw new ExpiredPluginInventoryRequest()
+          if (!isCurrent()) throw new ExpiredPluginInventoryRequest()
         },
       }
       current = snapshot
       const inventory = await read()
       snapshot.assertCurrent()
       if (!inventory.partial) snapshot.items = new WeakSet(inventory.items)
-      return inventory
+      return { ...inventory, isCurrent }
     },
     async setPluginEnabled(plugin: InstalledPlugin, enabled: boolean) {
       if (!current?.items?.has(plugin)) throw new ExpiredPluginInventoryRequest()

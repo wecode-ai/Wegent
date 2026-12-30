@@ -2516,6 +2516,11 @@ async fn call_backend_tool(
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| "Collaboration assignment instructions are required".to_owned())?;
+            let assignee_type = if assignee_type == "investigator" {
+                "agent"
+            } else {
+                assignee_type
+            };
             let mut assignment = json!({
                 "assignee_type": assignee_type,
                 "assignment_id": assignment_id,
@@ -3399,7 +3404,7 @@ fn build_tools() -> Vec<Value> {
         human_requests::blocking_tool(),
         tool(
             "submit_workflow_plan",
-            "For a manager-bound Issue, first read get_board_item and get_assignment_candidates, then submit exactly one concurrent batch. Assign each item to a human or agent among the configured collaborators. The lead only coordinates and cannot execute an item. Use this tool instead of Codex subagents or doing member work yourself. For an agent with multiple models, choose one allowed model_id. Agent items start independent Executor runs; human items wait for delivery. End the manager turn after submitting. The Executor starts a fresh manager run after the batch finishes.",
+            "For a signed device manager reply requesting read-only investigation, use only investigator items, including while confirmation is pending. Investigation never grants approval. For a manager-bound Issue, first read get_board_item and get_assignment_candidates, then submit exactly one concurrent batch. Assign each item to a human or agent among the configured collaborators. The lead only coordinates and cannot execute an item. Use this tool instead of Codex subagents or doing member work yourself. For an agent with multiple models, choose one allowed model_id. Agent items start independent Executor runs; human items wait for delivery. End the manager turn after submitting. The Executor starts a fresh manager run after the batch finishes.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3417,7 +3422,7 @@ fn build_tools() -> Vec<Value> {
                                         "assignment_id": {"type": "string", "minLength": 1},
                                         "title": {"type": "string", "minLength": 1},
                                         "instructions": {"type": "string", "minLength": 1},
-                                        "assignee_type": {"enum": ["agent", "human"]},
+                                        "assignee_type": {"enum": ["agent", "human", "investigator"]},
                                         "assignee_id": {"type": "string", "minLength": 1},
                                         "model_id": {"type": "string", "minLength": 1},
                                         "workflow_stage_id": {"type": "string", "minLength": 1}

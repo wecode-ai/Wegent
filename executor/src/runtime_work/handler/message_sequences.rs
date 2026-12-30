@@ -504,7 +504,6 @@ impl RuntimeWorkRpcHandler {
                 model_selection: queued_model_selection(payload, policy)?,
             }],
         };
-        batch.validate()?;
         // ACP addresses need not include a thread ID. A different source tool
         // alone does not decide whether this is an eligible new submission.
         let admission_options = if context.receipt_policy.is_some() && context.session_check.is_ok()
@@ -521,37 +520,44 @@ impl RuntimeWorkRpcHandler {
         let check_owner = !self
             .message_sequence_restored
             .load(std::sync::atomic::Ordering::Acquire);
-        let result = tokio::task::spawn_blocking(move || {
-            let receipt =
-                storage::read_followup(&path, &id, &batch, !context.waiting_for_user, check_owner)
+        let result =
+            tokio::task::spawn_blocking(move || -> Result<storage::AppendResult, AppIpcError> {
+                let receipt = storage::read_followup(&path, &id, &batch, true, check_owner)
                     .map_err(queue_error)?;
-            if let Some(
-                result @ (storage::AppendResult::Duplicate { .. }
-                | storage::AppendResult::ConflictingBatch),
-            ) = receipt
-            {
-                return Ok(result);
-            }
-            context.session_check?;
-            if let Some((mode, selection)) = admission_options {
-                batch.steps[0].mode = mode;
-                batch.steps[0].model_selection = selection;
-            }
-            validate_sequence_modes(context.provider_policy, &batch.steps)?;
-            if let Some(result) = receipt {
-                return Ok(result);
-            }
-            storage::append_sequence(
-                &path,
-                &id,
-                &batch,
-                context.session.as_deref(),
-                storage::Admission::FollowUp,
-            )
-            .map_err(queue_error)
-        })
-        .await
-        .map_err(queue_error)??;
+                if let Some(
+                    result @ (storage::AppendResult::Duplicate { .. }
+                    | storage::AppendResult::ConflictingBatch),
+                ) = receipt
+                {
+                    return Ok(result);
+                }
+                if receipt.is_some() && admission_options.is_none() {
+                    return Ok(storage::AppendResult::NoPending);
+                }
+                batch.validate()?;
+                context.session_check?;
+                if let Some((mode, selection)) = admission_options {
+                    batch.steps[0].mode = mode;
+                    batch.steps[0].model_selection = selection;
+                }
+                validate_sequence_modes(context.provider_policy, &batch.steps)?;
+                if let Some(result) = receipt {
+                    return Ok(result);
+                }
+                if context.waiting_for_user {
+                    return Ok(storage::AppendResult::NoPending);
+                }
+                storage::append_sequence(
+                    &path,
+                    &id,
+                    &batch,
+                    context.session.as_deref(),
+                    storage::Admission::FollowUp,
+                )
+                .map_err(queue_error)
+            })
+            .await
+            .map_err(queue_error)??;
         let revision = match result {
             storage::AppendResult::NoPending => return Ok(None),
             storage::AppendResult::Stored { revision } => {
@@ -1353,6 +1359,32 @@ mod tests {
                 handler.sequence_snapshot(task).await.unwrap()["steps"],
                 json!([])
             );
+            assert!(handler
+                .append_followup_to_message_sequence(
+                    task,
+                    &json!({
+                        "taskId": task,
+                        "clientUserMessageId": "goal-without-sequence",
+                        "message": "Pursue goal",
+                        "initialGoal": {"objective": "Pursue goal", "status": "active"}
+                    })
+                )
+                .await
+                .unwrap()
+                .is_none());
+            assert!(handler
+                .append_followup_to_message_sequence(
+                    task,
+                    &json!({
+                        "taskId": task,
+                        "clientUserMessageId": "plan-without-sequence",
+                        "message": "Plan first",
+                        "modelOptions": {"collaborationMode": "plan"}
+                    })
+                )
+                .await
+                .unwrap()
+                .is_none());
             let mut payload = payload;
             payload["batch"]["steps"][0]["mode"] = json!("normal");
             payload["threadId"] = json!("unrelated-thread");

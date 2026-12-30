@@ -19,7 +19,7 @@ export interface BufferedComposerInput {
   replaceDraftKey?: number
   readDraftRevision?: () => number
   onChange(value: string): unknown
-  onSubmit(value: string, options?: ChatSubmitOptions): unknown
+  onSubmit(value: string, options?: ChatSubmitOptions): boolean | void | Promise<boolean | void>
   onDraftEdit?(value: string): void
   onParentCompositionStart?(): void
   onParentCompositionEnd?(): void
@@ -231,6 +231,7 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
       if (accepted !== false) return
       restoreSubmittedDraft()
     }, restoreSubmittedDraft)
+    return submission
   }
   const reconcileExternal = () => {
     const publications = publishedDraftsRef.current.get(scopeKey) ?? []

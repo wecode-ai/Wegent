@@ -2,7 +2,7 @@ import { formatOperationError } from '@/lib/operation-error'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpRight, Folder, MessageCircle, Pin, Settings } from 'lucide-react'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
@@ -18,7 +18,7 @@ import { ConversationProjectEditor } from './ConversationProjectEditor'
 import { getRuntimeSidebarTaskItems, shortenSidebarHomePath } from './runtimeTaskSidebarHelpers'
 import { Tooltip } from '@/components/ui/tooltip'
 
-export function ConversationHeaderTitle({
+export const ConversationHeaderTitle = memo(function ConversationHeaderTitle({
   title,
   displayTitle,
   address,
@@ -39,44 +39,10 @@ export function ConversationHeaderTitle({
   const [editingProject, setEditingProject] = useState(false)
   const project = projectWork?.project
   const workspacePath = address.workspacePath
-  const roots = Array.from(
-    new Set(
-      (project?.roots?.length
-        ? project.roots.map(root => root.path)
-        : projectWork
-          ? projectWork.deviceWorkspaces.map(workspace => workspace.workspacePath)
-          : [workspacePath ?? '']
-      )
-        .map(path => path.trim())
-        .filter(Boolean)
-    )
-  )
-  const taskCount = projectWork
-    ? (projectWork.totalTasks ?? getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).length)
-    : null
   const projectLabel = project?.name ?? t('workbench.conversation_workspace')
-  const localDeviceId = getLocalRuntimeStateDeviceId(state.devices)
-  const pinDeviceId = localDeviceId ?? project?.stateDeviceId ?? address.deviceId
-
-  const canOpenRoot = (path: string) =>
-    Boolean(
-      localDeviceId &&
-      isLocalTerminalAvailable() &&
-      project?.source !== 'remote_project' &&
-      project?.kind !== 'remote' &&
-      ((project?.roots?.some(root => root.path.trim() === path) &&
-        project.stateDeviceId === localDeviceId) ||
-        projectWork?.deviceWorkspaces.some(
-          workspace =>
-            workspace.workspacePath.trim() === path &&
-            workspace.deviceId === localDeviceId &&
-            workspace.workspaceSource !== 'remote'
-        ) ||
-        (!projectWork && address.deviceId === localDeviceId))
-    )
 
   const openRoot = async (path: string) => {
-    if (openingRoot || !canOpenRoot(path)) return
+    if (openingRoot) return
     setOpeningRoot(true)
     setActionError(null)
     try {
@@ -95,7 +61,8 @@ export function ConversationHeaderTitle({
     setActionError(null)
     try {
       await setRuntimeProjectPinned({
-        deviceId: pinDeviceId,
+        deviceId:
+          getLocalRuntimeStateDeviceId(state.devices) ?? project.stateDeviceId ?? address.deviceId,
         projectKey: getRuntimeProjectSidebarStateKey(project),
         pinned: !project.pinned,
       })
@@ -155,46 +122,12 @@ export function ConversationHeaderTitle({
                   </ControlButton>
                 )}
               </div>
-              {taskCount !== null && (
-                <div
-                  data-testid="conversation-project-task-count"
-                  className="flex h-7 items-center gap-2 px-1"
-                >
-                  <MessageCircle className="h-4 w-4 shrink-0 text-text-muted" />
-                  <span>{t('workbench.project_hover_task_count', { count: taskCount })}</span>
-                </div>
-              )}
-              {roots.length > 0 && (
-                <div className="my-1 border-t border-border/60 pt-1">
-                  {roots.map(path => (
-                    <ControlButton
-                      variant="unstyled"
-                      key={path}
-                      type="button"
-                      data-testid="conversation-project-root"
-                      disabled={openingRoot || !canOpenRoot(path)}
-                      onClick={() => void openRoot(path)}
-                      aria-label={t('workbench.open_project_source', {
-                        source: shortenSidebarHomePath(path),
-                      })}
-                      className="group/root flex min-h-6 w-full items-center gap-2 rounded-lg px-1 text-left enabled:hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:cursor-default"
-                    >
-                      <Folder className="h-4 w-4 shrink-0 text-text-muted" />
-                      <Tooltip label={path ?? ''} onlyWhenTruncated="not-full">
-                        <span className="min-w-0 flex-1 break-all">
-                          {shortenSidebarHomePath(path)}
-                        </span>
-                      </Tooltip>
-                      {canOpenRoot(path) && (
-                        <ArrowUpRight
-                          aria-hidden="true"
-                          className="h-4 w-4 shrink-0 text-text-muted opacity-0 group-hover/root:opacity-100 group-focus-visible/root:opacity-100"
-                        />
-                      )}
-                    </ControlButton>
-                  ))}
-                </div>
-              )}
+              <ProjectLocations
+                projectWork={projectWork}
+                address={address}
+                openingRoot={openingRoot}
+                onOpen={openRoot}
+              />
               {projectWork && (
                 <div className="mt-1 border-t border-border/60 pt-1">
                   <ControlButton
@@ -253,5 +186,101 @@ export function ConversationHeaderTitle({
         />
       )}
     </div>
+  )
+})
+
+// Mount project inventory work with the popover, including its exit transition.
+function ProjectLocations({
+  projectWork,
+  address,
+  openingRoot,
+  onOpen,
+}: {
+  projectWork?: RuntimeProjectWork
+  address: RuntimeTaskAddress
+  openingRoot: boolean
+  onOpen(path: string): Promise<void>
+}) {
+  const { t } = useTranslation('common')
+  const project = projectWork?.project
+  const roots = new Set<string>()
+  const localRoots = new Set<string>()
+  const explicitRoots = project?.roots
+  const { state } = useWorkbenchPaneContext()
+  const localDeviceId = getLocalRuntimeStateDeviceId(state.devices)
+  const local = Boolean(
+    localDeviceId &&
+    isLocalTerminalAvailable() &&
+    project?.source !== 'remote_project' &&
+    project?.kind !== 'remote'
+  )
+  const localOwner = projectWork
+    ? Boolean(explicitRoots?.length && project?.stateDeviceId === localDeviceId)
+    : address.deviceId === localDeviceId
+  if (explicitRoots?.length) {
+    for (const root of explicitRoots) {
+      const path = root.path.trim()
+      if (path) roots.add(path)
+    }
+  }
+  if (projectWork && (!explicitRoots?.length || (local && !localOwner))) {
+    for (const workspace of projectWork.deviceWorkspaces) {
+      const path = workspace.workspacePath.trim()
+      if (!path) continue
+      if (!explicitRoots?.length) roots.add(path)
+      if (workspace.deviceId === localDeviceId && workspace.workspaceSource !== 'remote')
+        localRoots.add(path)
+    }
+  } else if (!projectWork) {
+    const path = address.workspacePath?.trim()
+    if (path) roots.add(path)
+  }
+  const taskCount = projectWork
+    ? (projectWork.totalTasks ?? getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).length)
+    : null
+  return (
+    <>
+      {taskCount !== null && (
+        <div
+          data-testid="conversation-project-task-count"
+          className="flex h-7 items-center gap-2 px-1"
+        >
+          <MessageCircle className="h-4 w-4 shrink-0 text-text-muted" />
+          <span>{t('workbench.project_hover_task_count', { count: taskCount })}</span>
+        </div>
+      )}
+      {roots.size > 0 && (
+        <div className="my-1 border-t border-border/60 pt-1">
+          {Array.from(roots, path => {
+            const enabled = local && (localOwner || localRoots.has(path))
+            return (
+              <ControlButton
+                variant="unstyled"
+                key={path}
+                type="button"
+                data-testid="conversation-project-root"
+                disabled={openingRoot || !enabled}
+                onClick={() => enabled && void onOpen(path)}
+                aria-label={t('workbench.open_project_source', {
+                  source: shortenSidebarHomePath(path),
+                })}
+                className="group/root flex min-h-6 w-full items-center gap-2 rounded-lg px-1 text-left enabled:hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:cursor-default"
+              >
+                <Folder className="h-4 w-4 shrink-0 text-text-muted" />
+                <Tooltip label={path} onlyWhenTruncated="not-full">
+                  <span className="min-w-0 flex-1 break-all">{shortenSidebarHomePath(path)}</span>
+                </Tooltip>
+                {enabled && (
+                  <ArrowUpRight
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 text-text-muted opacity-0 group-hover/root:opacity-100 group-focus-visible/root:opacity-100"
+                  />
+                )}
+              </ControlButton>
+            )
+          })}
+        </div>
+      )}
+    </>
   )
 }

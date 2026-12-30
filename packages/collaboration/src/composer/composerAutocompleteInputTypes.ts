@@ -87,6 +87,8 @@ export interface ComposerAutocompleteInputProps<
   selectedModelOptions?: ModelOptions
   planModeActive?: boolean
   onSetPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
   onSetGoal?: () => void
   onSelectPersistentModel?: (model: UnifiedModel) => void
   onDraw?: () => void

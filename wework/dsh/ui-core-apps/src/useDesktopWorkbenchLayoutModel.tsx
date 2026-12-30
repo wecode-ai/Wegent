@@ -38,6 +38,7 @@ import {
   projectSpaceRouteTargetsDefaultWorkItems,
 } from '@/features/todo/projectSpaceRoute'
 import { useResizableSidebar } from '@/components/layout/useResizableSidebar'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import {
@@ -131,7 +132,7 @@ export function useDesktopWorkbenchLayoutModel({
   const workspaceTabs = useOptionalWorkspaceTabs()
   const ownedWorkspaceTab = workspaceTabs
     ? workspaceTabId
-      ? (workspaceTabs.tabs.find(tab => tab.id === workspaceTabId) ?? null)
+      ? (workspaceTabForId(workspaceTabs.tabs, workspaceTabId) ?? null)
       : workspaceTabs.activeTab
     : null
   const activePane = useMemo<WorkbenchPaneIdentity>(

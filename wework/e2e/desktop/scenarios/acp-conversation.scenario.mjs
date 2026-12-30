@@ -741,6 +741,29 @@ export async function createDesktopScenario({
       await selectOpenCodeModel(control, providerId, uiTimeoutMs, capture)
       await allowLocalExecution(control)
 
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/plan' })
+      await control.command('waitFor', testId('slash-command-option-plan'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        Number(await control.command('getElementCount', testId('slash-command-option-swarm'))),
+        0,
+        'Swarm mode must stay hidden for non-Antigravity ACP tools'
+      )
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/swarm' })
+      assert.equal(
+        Number(await control.command('getElementCount', testId('slash-command-option-swarm'))),
+        0,
+        'Typing /swarm under OpenCode must not expose Antigravity Swarm mode'
+      )
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/goal' })
+      assert.equal(
+        Number(await control.command('getElementCount', testId('slash-command-option-goal'))),
+        0,
+        'Typing /goal under OpenCode must not expose Goal mode'
+      )
+
       const source = await prepareAcpHandoff(
         control,
         customProviderId,

@@ -216,6 +216,19 @@ export function isCodexOfficialModel(model: UnifiedModel | null): boolean {
   return Boolean(model && getWeworkModelKind(model) === "codex-official");
 }
 
+export function isAntigravityProviderId(provider: unknown): boolean {
+  return provider === "antigravity" || provider === "antigravity_app";
+}
+
+export function isAntigravityModel(
+  model: UnifiedModel | null | undefined,
+): boolean {
+  if (!model || model.runtime?.family !== "acp") return false;
+  return isAntigravityProviderId(
+    model.config?.providerInstanceId ?? model.runtime?.provider,
+  );
+}
+
 export function supportsPersistentMode(model: UnifiedModel | null): boolean {
   return model?.type === 'runtime' && getConfigUi(model).supportsPersistentMode === true
 }

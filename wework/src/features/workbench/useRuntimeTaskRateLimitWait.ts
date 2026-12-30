@@ -17,13 +17,16 @@ export function useRuntimeTaskRateLimitWait(address: RuntimeTaskAddress): boolea
     [stableAddress]
   )
   const getSnapshot = useCallback(
-    () =>
-      getRuntimeConversationTurns(stableAddress).some(
-        turn =>
-          (turn.status === 'streaming' || turn.status === 'pending') &&
-          turn.items.some(item => item.type === 'block' && isRuntimeRateLimitWaitBlock(item.block))
-      ),
+    () => isRuntimeTaskRateLimitWaiting(stableAddress),
     [stableAddress]
   )
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+export function isRuntimeTaskRateLimitWaiting(address: RuntimeTaskAddress): boolean {
+  return getRuntimeConversationTurns(address).some(
+    turn =>
+      (turn.status === 'streaming' || turn.status === 'pending') &&
+      turn.items.some(item => item.type === 'block' && isRuntimeRateLimitWaitBlock(item.block))
+  )
 }

@@ -92,6 +92,9 @@ export function createAntigravityModelFixture(workspacePath, toolChecks, scopedE
   const models = new Set()
   const toolResults = new Set()
   const reviewDecisions = new Set()
+  const swarmPrompts = new Set()
+  const goalPrompts = new Set()
+  const planPrompts = new Set()
   let shellCallCount = 0
   let lastBypassCommandRisky = false
   return {
@@ -102,6 +105,9 @@ export function createAntigravityModelFixture(workspacePath, toolChecks, scopedE
     receivedModel: (marker, model) => models.has(`${marker}:${model}`),
     receivedShellResult: marker => toolResults.has(marker),
     receivedReviewDecision: decision => reviewDecisions.has(decision),
+    receivedSwarmPrompt: marker => swarmPrompts.has(marker),
+    receivedGoalPrompt: marker => goalPrompts.has(marker),
+    receivedPlanPrompt: marker => planPrompts.has(marker),
     async handleHttp(request, response, url) {
       if (serveBrowserFixture(request, response, url)) return true
       if (request.method !== 'POST') return false
@@ -139,7 +145,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks, scopedE
       const commandPattern =
         /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic|ai-safe|ai-risky|ai-bypass)-[a-f0-9]+\.txt'/
       const markerPattern =
-        /ANTIGRAVITY_(?:INTERRUPTED|RESUME|SIDE_CHAT|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK|ASSISTANT|ISSUE|ISSUE_TASK|ISSUE_TASK_FOLLOWUP|HUMAN_ISSUE|HUMAN_ISSUE_FOLLOWUP|CATALOG|RECOVERY)_[a-f0-9]+/
+        /ANTIGRAVITY_(?:SWARM|GOAL|PLAN|INTERRUPTED|RESUME|SIDE_CHAT|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK|ASSISTANT|ISSUE|ISSUE_TASK|ISSUE_TASK_FOLLOWUP|HUMAN_ISSUE|HUMAN_ISSUE_FOLLOWUP|CATALOG|RECOVERY)_[a-f0-9]+/
       const userIndex = messages.findLastIndex(message => {
         if (message.role !== 'user') return false
         const text = promptText(message)
@@ -153,6 +159,27 @@ export function createAntigravityModelFixture(workspacePath, toolChecks, scopedE
       const prompt = userIndex < 0 ? '' : promptText(messages[userIndex])
       const command = prompt.match(commandPattern)?.[0]
       const marker = prompt.match(markerPattern)?.[0]
+      if (marker?.startsWith('ANTIGRAVITY_SWARM_')) {
+        const hasSwarmInvocation =
+          /(?:^|<USER_REQUEST>\s*)\/swarm(?:\s|$)/i.test(prompt.trimStart()) ||
+          /\/swarm is a \[Slash Command\]/i.test(prompt)
+        assert.ok(hasSwarmInvocation, 'Antigravity did not receive the /swarm invocation')
+        swarmPrompts.add(marker)
+      }
+      if (marker?.startsWith('ANTIGRAVITY_GOAL_')) {
+        const hasGoalInvocation =
+          /(?:^|<USER_REQUEST>\s*)\/goal(?:\s|$)/i.test(prompt.trimStart()) ||
+          /\/goal is a \[Slash Command\]/i.test(prompt)
+        assert.ok(hasGoalInvocation, 'Antigravity did not receive the /goal invocation')
+        goalPrompts.add(marker)
+      }
+      if (marker?.startsWith('ANTIGRAVITY_PLAN_')) {
+        const hasPlanInvocation =
+          /(?:^|<USER_REQUEST>\s*)\/plan(?:\s|$)/i.test(prompt.trimStart()) ||
+          prompt.includes('<PLAN>')
+        assert.ok(hasPlanInvocation, 'Antigravity did not receive the native plan mode prompt')
+        planPrompts.add(marker)
+      }
       if (marker?.startsWith('ANTIGRAVITY_SIDE_CHAT_')) {
         const parentReply = marker.replace('SIDE_CHAT', 'RESUME')
         assert.ok(
@@ -241,9 +268,14 @@ export function createAntigravityModelFixture(workspacePath, toolChecks, scopedE
         )
       } else {
         // Native discovery and other short probes have no scenario marker.
+        const goalCompletionTag = marker?.startsWith('ANTIGRAVITY_GOAL_')
+          ? prompt.match(/Once complete, include (<!--[^>]+-->)/)?.[1]
+          : undefined
         const content = marker?.startsWith('ANTIGRAVITY_INTERRUPTED_')
           ? marker + '\n⚠ NOT_FOUND (code 404): Requested entity was not found.'
-          : (marker ?? 'Antigravity model ready.')
+          : goalCompletionTag
+            ? `${marker}\n${goalCompletionTag}`
+            : (marker ?? 'Antigravity model ready.')
         writeCompletion(response, body, { content }, 'stop')
       }
       return true
