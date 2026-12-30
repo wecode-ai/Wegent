@@ -5001,7 +5001,11 @@ export function createLocalAppServices(
     },
     runtimeWorkApi,
     standInApi: createStandInExecutorApi(
-      (method, payload) => request(method, payload),
+      (method, payload) =>
+        // The open assistant waits for its models; slow background observers must not delay them.
+        method === 'runtime.runner.catalog'
+          ? request(method, payload, undefined, { priority: 'foreground' })
+          : request(method, payload),
       deps.connectionDependencyPlugins,
       {
         enableConnectionPlugin: async (_deviceId, _providerId, packageName) => {
