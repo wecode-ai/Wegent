@@ -1336,6 +1336,11 @@
       "id": "manageBrowserPasswords",
       "module": "browser",
       "text": "In the built-in browser, open More → Password manager to search, edit or delete logins saved on this device."
+    },
+    {
+      "id": "chooseStartupPage",
+      "module": "settings",
+      "text": "In Settings → General, use Open on startup to choose the first page you see. Reordering fixed tabs keeps that choice."
     }
   ]
 }
