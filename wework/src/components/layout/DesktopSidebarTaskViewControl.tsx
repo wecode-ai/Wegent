@@ -167,18 +167,16 @@ export const DesktopSidebarTaskViewControlWithAttention = memo(
     const staticNeedsAttention = useMemo(
       () =>
         canShowAttention &&
-        (attentionIndex.hasNativeWaiting ||
-          setsIntersect(unreadTaskKeys, attentionIndex.reminderKeys)),
+        (attentionIndex.hasNativeWaiting || setsIntersect(unreadTaskKeys, attentionIndex.keys)),
       [attentionIndex, canShowAttention, unreadTaskKeys]
     )
-    const trackLifecycle =
-      canShowAttention && !staticNeedsAttention && attentionIndex.lifecycleKeys.size > 0
+    const trackLifecycle = canShowAttention && !staticNeedsAttention && attentionIndex.keys.size > 0
     const lifecycleAttentionSource = useMemo(
       () =>
         trackLifecycle
-          ? createPriorityLifecycleAttentionSource(attentionIndex.lifecycleKeys, lifecycleStore)
+          ? createPriorityLifecycleAttentionSource(attentionIndex.keys, lifecycleStore)
           : null,
-      [attentionIndex.lifecycleKeys, lifecycleStore, trackLifecycle]
+      [attentionIndex.keys, lifecycleStore, trackLifecycle]
     )
     const lifecycleNeedsAttention = useSyncExternalStore(
       lifecycleAttentionSource ? lifecycleAttentionSource.subscribe : subscribeIdleResource,
