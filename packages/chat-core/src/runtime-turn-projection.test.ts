@@ -3,7 +3,7 @@ import type {
   RuntimeConversationItem,
   RuntimeConversationTurn,
 } from "./runtime-conversation";
-import { projectRuntimeConversationTurn, projectRuntimeConversationTurns } from './runtime-turn-projection'
+import { projectRuntimeAssistantDisplay, projectRuntimeConversationTurn, projectRuntimeConversationTurns } from './runtime-turn-projection'
 import { createHistoryProjection, createHistorySelection, createLastHistoryIndex } from './runtime-history-pages'
 import {
   appendRuntimeConversationGuidance,
@@ -58,6 +58,31 @@ describe("assistant view identity", () => {
     expect(updated.at(-1)?.content).toBe("Last replacement");
     expect(updated.at(-1)?.blocks).toBe(previous.blocks);
   });
+
+  it('keeps earlier interleaved prose intact when the tail changes and tools are filtered', () => {
+    const original = { ...turn, items: [{ ...text, id: 'intro', content: 'Intro' }, reasoning, text] }
+    const before = projectRuntimeConversationTurn(original).at(-1)!
+    const blocks = before.blocks!
+    const first = projectRuntimeAssistantDisplay(before, blocks)
+    const [next] = reduceRuntimeConversationTurns([original], {
+      type: 'assistant_chunk',
+      subtaskId: turn.id!,
+      itemId: text.id,
+      content: 'Revised',
+      contentMode: 'snapshot',
+    })
+    const after = projectRuntimeConversationTurn(next).at(-1)!
+    expect(projectRuntimeAssistantDisplay(after, blocks).segments).toMatchObject([
+      { content: 'Intro' }, { kind: 'processing' }, { content: 'Revised' },
+    ])
+    expect(projectRuntimeAssistantDisplay(after, []).segments).toMatchObject([
+      { content: 'Intro\n\nRevised' },
+    ])
+    expect(first.segments.at(-1)).toMatchObject({ content: text.content })
+    expect(projectRuntimeAssistantDisplay(after, blocks, true).segments.at(-1)).toMatchObject({
+      sources: [{ itemId: text.id }],
+    })
+  })
 
   it("reuses display order while applying successive updates to the last reasoning block", () => {
     const original = { ...turn, items: [text, reasoning] };

@@ -240,6 +240,18 @@ export function retainProjectionForTailItem(
   if (projection) precedingTailProjections.set(after, projection);
 }
 
+// Replacing the final text changes neither the first prose item nor the block order.
+interface DisplayLayout {
+  firstTextIndex: number
+  processingAfterText: boolean
+  prefixes?: WeakMap<object, {
+    segments: RuntimeDisplaySegment<unknown>[]
+    prose: string
+    processingAfterText: boolean
+  }>
+}
+const displayLayouts = new WeakMap<RuntimeAssistantDisplayItem[], DisplayLayout>()
+
 function updateTailProjection(
   turn: RuntimeConversationTurn,
   previous: FlatTurnProjection,
@@ -256,6 +268,8 @@ function updateTailProjection(
       ...before,
       content: after.content,
     })
+    const layout = displayLayouts.get(items)
+    if (layout) displayLayouts.set(displayItems, layout)
     next = {
       ...message,
       content: message.content.slice(0, message.content.length - before.content.length) + after.content,
@@ -467,6 +481,7 @@ function projectTurn(
   let blocks: ProcessingBlock[] = [];
   let text: string[] = [];
   let firstTextAt: string | undefined;
+  let firstTextIndex = -1
 
   let followsGuidance = false;
   let assistantAnchor = "assistant";
@@ -480,6 +495,13 @@ function projectTurn(
     const fileChanges = isLast ? turn.fileChanges : undefined;
     if (!displayItems.length && !fileChanges && !shouldProjectEmptyAssistant) {
       return;
+    }
+    if (blocks.length) {
+      // Before the first text every item is a block.
+      displayLayouts.set(displayItems, {
+        firstTextIndex,
+        processingAfterText: firstTextIndex >= 0 && blocks.length > firstTextIndex,
+      })
     }
     // Reuse the matching root row as well as its detached sibling groups.
     const rows = hierarchy?.source.rows
@@ -528,6 +550,7 @@ function projectTurn(
     text = [];
     blocks = [];
     firstTextAt = undefined;
+    firstTextIndex = -1
     followsGuidance = false;
   };
 
@@ -584,7 +607,10 @@ function projectTurn(
       }
       displayItems.push(display);
     } else {
-      if (text.length === 0) firstTextAt = item.createdAt;
+      if (text.length === 0) {
+        firstTextAt = item.createdAt
+        firstTextIndex = blocks.length
+      }
       text.push(item.content);
       displayItems.push({ id: item.id, type: item.type, content: item.content });
     }
@@ -751,6 +777,46 @@ function getOrderedRuntimeDisplaySegments<
   return segments
 }
 
+// A layout is shared only by replacements of the last text. The host may
+// filter tools differently as prose grows, so also key by the visible blocks.
+function projectLiveSegments<Block extends { id: string; type: string; anchorBlockId?: string }>(
+  layout: DisplayLayout,
+  items: RuntimeAssistantDisplayItem[],
+  blocks: Block[],
+  presentation: string
+) {
+  const tail = items.at(-1)
+  if (tail?.type !== 'assistant_text') return
+  layout.prefixes ??= new WeakMap()
+  const prefixes = layout.prefixes
+  let prefix = prefixes.get(blocks)
+  if (!prefix) {
+    const segments = getOrderedRuntimeDisplaySegments(items.slice(0, -1), blocks, false)
+    const first = segments.findIndex(segment => segment.kind === 'content')
+    prefix = {
+      segments,
+      prose: segments.filter(segment => segment.kind === 'content').map(s => s.content).join('\n\n'),
+      processingAfterText: first >= 0 && segments.some((s, i) => i > first && s.kind === 'processing'),
+    }
+    prefixes.set(blocks, prefix)
+  }
+  // The last item cannot introduce processing after prose.
+  if (!prefix.processingAfterText) return []
+  const segments = prefix.segments as RuntimeDisplaySegment<Block>[]
+  const content = stripPluginWorkspaceResultMarkers(tail.content)
+  if (!content) return prefix.prose === presentation ? segments : []
+  if (prefix.prose + '\n\n' + content !== presentation) return []
+  const last = segments.at(-1)
+  if (last?.kind === 'content')
+    return replaceHistoryRow(segments, segments.length - 1, {
+      ...last,
+      content: last.content + '\n\n' + content,
+    })
+  return appendHistory<RuntimeDisplaySegment<Block>>(segments, [
+    { kind: 'content', id: tail.id, content, sources: [] },
+  ])
+}
+
 interface RuntimeAssistantContent {
   id: string;
   content: string;
@@ -836,38 +902,48 @@ export function projectRuntimeAssistantDisplay<
   const blocks = typeof processing === 'function' ? processing(presentation.content) : processing
   const hasContent = Boolean(presentation.content)
   const items = message.runtimeDisplayItems
+  const layout = !order && items ? displayLayouts.get(items) : undefined
   const firstTextIndex = order
     ? (order.textIndices[0] ?? -1)
-    : (items?.findIndex((item) => item.type === 'assistant_text') ?? -1)
+    : (layout?.firstTextIndex ?? items?.findIndex((item) => item.type === 'assistant_text') ?? -1)
   const firstItem = items?.[firstTextIndex]
   // Tool history followed by prose already has the default presentation order.
+  const needsTimeline =
+    hasContent &&
+    blocks.length &&
+    firstTextIndex >= 0 &&
+    (order
+      ? order.lastBlockIndex > firstTextIndex
+      : (layout?.processingAfterText ??
+        items?.some((item, index) => index > firstTextIndex && item.type === 'block')))
+  const live =
+    needsTimeline && layout && items && !includeSearchSources
+      ? projectLiveSegments(layout, items, blocks, presentation.content)
+      : undefined
   const ordered =
-    (hasContent &&
-      blocks.length &&
-      firstTextIndex >= 0 &&
-      (order
-        ? order.lastBlockIndex > firstTextIndex
-        : items?.some((item, index) => index > firstTextIndex && item.type === 'block'))) ||
-    includeSearchSources
+    live ??
+    (needsTimeline || includeSearchSources
       ? getOrderedRuntimeDisplaySegments(
-          message.runtimeDisplayItems,
+          items,
           blocks,
           includeSearchSources,
           includeSearchSources ? undefined : order
         )
-      : []
-  const contentSegments = !prose && ordered.length ? ordered.filter(segment => segment.kind === 'content') : undefined
+      : [])
+  const contentSegments =
+    !live && !prose && ordered.length ? ordered.filter(segment => segment.kind === 'content') : undefined
   const firstProseIndex = contentSegments?.length ? ordered.indexOf(contentSegments[0]) : -1
   // Per-item trimming only removes whitespace from the joined presentation.
   // An equal length means no separator or whitespace was lost between items.
-  const interleaved =
-    hasContent &&
-    (prose
-      ? !!order?.timelines.get(blocks)?.processingAfterText &&
-        prose.ordered.length === presentation.content.length
-      : !!contentSegments?.length &&
-        contentSegments.map(segment => segment.content).join('\n\n') === presentation.content &&
-        ordered.some((segment, index) => index > firstProseIndex && segment.kind === 'processing'))
+  const interleaved = live
+    ? live.length > 0
+    : hasContent &&
+      (prose
+        ? !!order?.timelines.get(blocks)?.processingAfterText &&
+          prose.ordered.length === presentation.content.length
+        : !!contentSegments?.length &&
+          contentSegments.map(segment => segment.content).join('\n\n') === presentation.content &&
+          ordered.some((segment, index) => index > firstProseIndex && segment.kind === 'processing'))
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
     content: presentation.content,
