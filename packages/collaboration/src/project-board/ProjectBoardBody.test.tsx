@@ -7,6 +7,7 @@ import { sdkSelectValue, sdkSelectItems } from '../test/selectControl'
 
 import { act, Children, useState, type ReactElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ProjectBoardColumnSortPicker } from './ProjectBoardColumnSortPicker'
 import { ProjectBoardGroupPicker } from './ProjectBoardGroupPicker'
@@ -374,27 +375,27 @@ describe('ProjectBoardBody', () => {
   it('scopes copies of the same Issue to their current group and column', () => {
     const options = props()
     options.state.groupBy = 'tag'
+    const contexts: unknown[] = []
+    options.renderItem = () => (
+      <ProjectBoardCardContext.Consumer>
+        {value => {
+          contexts.push(value)
+          return null
+        }}
+      </ProjectBoardCardContext.Consumer>
+    )
     const board = descendants(ProjectBoardBody(options)).find(node => node.type === KanbanBoard)!
-    const item = { id: 'shared-issue' }
-    const contexts = ['tag-backend', 'tag-shared'].map(columnKey => {
-      const rendered = board.props.renderItem(item, {
-        ...options.columns[0],
-        key: columnKey,
-      })
-      expect(rendered.type).toBe(ProjectBoardCardContext.Provider)
-      return rendered.props.value
-    })
+    const renderCard = (key: string) =>
+      renderToStaticMarkup(board.props.renderItem({ id: 'shared-issue' }, { ...options.columns[0], key }))
+    renderCard('tag-backend')
+    renderCard('tag-shared')
     expect(contexts).toEqual([
       { groupBy: 'tag', columnKey: 'tag-backend' },
       { groupBy: 'tag', columnKey: 'tag-shared' },
     ])
     options.state.groupBy = 'priority'
-    expect(
-      board.props.renderItem(item, {
-        ...options.columns[0],
-        key: 'priority-high',
-      }).props.value
-    ).toEqual({ groupBy: 'priority', columnKey: 'priority-high' })
+    renderCard('priority-high')
+    expect(contexts[2]).toEqual({ groupBy: 'priority', columnKey: 'priority-high' })
   })
 
   it('renders sorting in each lane header and preserves existing header actions', () => {

@@ -13,7 +13,14 @@ export type {
   WorkspaceTreeResponse,
 } from '@wegent/chat-core/workspace-files'
 
+export interface WorkspacePreviewReader {
+  local: boolean
+  readChunk(offset: number): Promise<WorkspaceFileChunkResponse>
+  readText(): Promise<WorkspaceTextFileResponse>
+}
+
 export interface WorkspaceFileApi {
+  resolvePreview?: (deviceId: string, path: string, root: string) => Promise<WorkspacePreviewReader>
   listWorkspaceEntries: (
     deviceId: string,
     path: string,
@@ -52,12 +59,8 @@ export interface WorkspaceTarget {
   workspaceSource?: 'local' | 'remote' | string | null
 }
 
-export interface WorkspaceFileOpenOptions {
-  lineStart?: number
-  lineEnd?: number
-  isDirectory?: boolean
-  traceId?: string
-}
+export type WorkspaceFileOpenOptions =
+  import('@wegent/collaboration/markdown').MarkdownFileOpenOptions
 
 export interface WorkspaceFileOpenRequest extends WorkspaceFileOpenOptions {
   id: number

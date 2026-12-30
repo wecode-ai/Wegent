@@ -32,6 +32,7 @@ const title = '核对测试网页'
 export function createOwnerFollowupStory({ tool, reply }) {
   const [dispatcher, specialist] = ownerFollowupRoles
   let taskId
+  const browserOpenRequests = new Set()
   return {
     handleRequest(body, response, latest, fixtureOrigin) {
       const work = turns.find(turn => latest.includes(turn.brief))
@@ -43,6 +44,7 @@ export function createOwnerFollowupStory({ tool, reply }) {
           const name = first ? 'browser_open' : 'browser_inspect'
           const args = first ? { url: pageUrl } : {}
           reply(response, tool(body, name, call, args, 'wework_browser'))
+          if (first) browserOpenRequests.add(work)
           return true
         }
         const output = readMcpToolOutput(body, call)
@@ -57,6 +59,7 @@ export function createOwnerFollowupStory({ tool, reply }) {
               response,
               tool(body, 'browser_open', navigateCall, { url: followupUrl }, 'wework_browser')
             )
+            browserOpenRequests.add(work)
             return true
           }
           const navigation = readMcpToolOutput(body, navigateCall)
@@ -107,14 +110,28 @@ export function createOwnerFollowupStory({ tool, reply }) {
       return true
     },
 
-    async verify({ control, rpc, send, waitForReply, userId, uiTimeoutMs }) {
+    async verify({
+      control,
+      rpc,
+      send,
+      waitForReply,
+      userId,
+      uiTimeoutMs,
+      modelResponseTimeoutMs,
+    }) {
       const tab = `[data-testid="stand-in-overview-role-${dispatcher.id}"]`
       await control.command('clickWhenEnabled', tab)
       await control.command('waitFor', `${tab}[aria-current="page"]`, { timeoutMs: uiTimeoutMs })
       const parentId = `stand-in-chat-${userId}-role-${dispatcher.id}`
       assert.equal((await rpc('runtime.tasks.get', { taskId: parentId })).code, 'task_not_found')
       // Respond to the actual one-time prompt without foregrounding the specialist's pane.
-      const allowBrowserCall = async toolName => {
+      const allowBrowserCall = async (turn, toolName) => {
+        await storyUntil(
+          () => browserOpenRequests.has(turn),
+          Boolean,
+          modelResponseTimeoutMs,
+          `The specialist model did not request ${toolName} for: ${turn.brief}`
+        )
         const pending = await storyUntil(
           async () =>
             taskId
@@ -139,7 +156,7 @@ export function createOwnerFollowupStory({ tool, reply }) {
         assert.equal(result.success, true, JSON.stringify(result))
       }
       await send(turns[0].input)
-      await allowBrowserCall('browser_open')
+      await allowBrowserCall(turns[0], 'browser_open')
       await waitForReply(turns[0].result)
       const readTask = async id => (await rpc('runtime.tasks.get', { taskId: id })).task
       const parentThread = await waitForCompletedOwnerTaskThread(readTask, parentId, uiTimeoutMs)
@@ -170,7 +187,7 @@ export function createOwnerFollowupStory({ tool, reply }) {
 
       await send(turns[1].input)
       // The read must find the original page before the restricted task asks to navigate.
-      await allowBrowserCall('browser_open')
+      await allowBrowserCall(turns[1], 'browser_open')
       await waitForReply(turns[1].result)
       assert.equal((await readTask(parentId)).threadId, parentThread)
       const { task: resumed } = await rpc('runtime.tasks.get', { taskId })

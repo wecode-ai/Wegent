@@ -27,7 +27,7 @@ fn search(bytes: &[u8], query: &str) -> Value {
         query,
         250,
         &HashSet::new(),
-        &HashMap::new(),
+        &Default::default(),
     )
     .unwrap()
 }
@@ -232,7 +232,10 @@ fn search_uses_restored_user_body_instead_of_injected_attachments() {
         "markdown",
         250,
         &HashSet::new(),
-        &restored,
+        &SearchUserPresentations {
+            restored,
+            ..Default::default()
+        },
     )
     .unwrap();
     let matches = response["matches"].as_array().unwrap();
@@ -331,7 +334,8 @@ fn failed_match_restores_complete_joined_answer_and_keeps_neighbor_pagination() 
     assert_eq!(failed["items"][0]["text"], "useful output");
     assert_eq!(failed["items"][151]["text"], "needle");
     assert_eq!(failed["error"], "needle");
-    let sources = codex_turn_search_sources(failed, &HashMap::new(), None, &mut Default::default());
+    let sources =
+        codex_turn_search_sources(failed, &Default::default(), None, &mut Default::default());
     let (_, text) = sources
         .iter()
         .find(|(id, _)| id == &cursor.item_id)
@@ -393,7 +397,8 @@ fn failed_match_restores_guidance_boundaries_beyond_the_item_radius() {
     let turn = hydrate(&bytes, &response["matches"][0]);
     assert_eq!(turn["items"].as_array().unwrap().len(), 123);
     assert_eq!(turn["items"][121]["clientId"], "guidance");
-    let sources = codex_turn_search_sources(&turn, &HashMap::new(), None, &mut Default::default());
+    let sources =
+        codex_turn_search_sources(&turn, &Default::default(), None, &mut Default::default());
     assert!(sources
         .iter()
         .any(|(id, text)| id == "item-1" && text.contains("needle")));
@@ -423,7 +428,7 @@ fn interrupted_match_restores_the_complete_meaningful_partial_answer() {
     assert_eq!(turn["items"].as_array().unwrap().len(), 141);
     assert_eq!(turn["items"][0]["text"], "partial 0");
     assert!(
-        codex_turn_search_sources(&turn, &HashMap::new(), None, &mut Default::default())
+        codex_turn_search_sources(&turn, &Default::default(), None, &mut Default::default())
             .iter()
             .any(|(_, text)| text.starts_with("partial 0\npartial 1")
                 && text.ends_with("partial 139\nneedle"))

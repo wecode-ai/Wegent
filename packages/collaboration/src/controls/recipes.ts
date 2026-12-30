@@ -8,6 +8,8 @@ export const controlPopupLayout =
 export const controlPopupSurface =
   'z-system-popover rounded-xl border border-border bg-popover text-text-primary shadow-lg outline-none'
 export const controlPopup = `${controlPopupLayout} ${controlPopupSurface}`
+// Extend the hit area into the panel gutter while keeping the content columns fixed.
+export const panelActionRowLayout = '-mx-2 w-[calc(100%+1rem)] px-2'
 export const controlMenuOption =
   'min-h-11 rounded-lg text-sm font-normal outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/40 hover:bg-muted data-[highlighted]:bg-muted data-[selected]:font-medium data-[checked]:font-medium data-[destructive]:text-destructive data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 md:min-h-8'
 export const controlOption =
@@ -46,7 +48,7 @@ export const controlMenuTriggerDensity: Record<ControlDensity, string> = {
 export const composerActionDensity = controlActionDensity.dense
 export const composerIconActionDensity = controlIconActionDensity.dense
 
-export const composerContextAction = `${composerActionDensity} inline-flex min-w-0 items-center gap-1.5 rounded-full border-0 bg-transparent px-2.5 text-sm font-normal leading-[18px] text-text-primary outline-none transition-colors enabled:hover:bg-text-primary/[0.06] aria-expanded:bg-text-primary/[0.08] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 [&_svg]:shrink-0 [&_svg]:text-text-secondary`
+export const composerContextAction = `${composerActionDensity} inline-flex min-w-0 items-center gap-1.5 rounded-full border-0 bg-transparent px-2 text-sm font-normal leading-[18px] text-text-primary outline-none transition-colors enabled:hover:bg-text-primary/[0.06] aria-expanded:bg-text-primary/[0.08] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 [&_svg]:shrink-0 [&_svg]:text-text-secondary`
 
 export type SelectionTriggerAppearance = ControlAppearance | 'composer' | 'property' | 'chip'
 

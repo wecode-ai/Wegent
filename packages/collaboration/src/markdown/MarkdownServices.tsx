@@ -7,6 +7,7 @@ export const MarkdownOutputActionContext = createContext<
 >(undefined)
 
 export interface MarkdownFileOpenOptions {
+  fragment?: string
   lineStart?: number
   lineEnd?: number
   isDirectory?: boolean

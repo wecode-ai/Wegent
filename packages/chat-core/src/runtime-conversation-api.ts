@@ -3,6 +3,7 @@ import type {
   RuntimeFileChangesRevertResponse,
 } from './runtime-file-changes'
 import type { RuntimeTaskAddress } from './runtime'
+import type { ModelSelectionConfig } from './runtime-stream-types'
 import type {
   RuntimeTaskCreateIntent,
   RuntimeTaskCreateResponse,
@@ -19,6 +20,16 @@ import type {
 interface ConversationHttpClient {
   get<T>(path: string, options?: { signal?: AbortSignal }): Promise<T>
   post<T>(path: string, body: unknown): Promise<T>
+}
+
+/** Carry the selected model in both the executor fields and the Backend selection. */
+export function runtimeContinuationModelFields(selection: ModelSelectionConfig) {
+  return {
+    modelId: selection.modelName,
+    modelType: selection.modelType,
+    modelOptions: selection.options,
+    modelSelection: selection,
+  }
 }
 
 /** Canonical backend runtime operations, also used by the PC cloud adapter. */

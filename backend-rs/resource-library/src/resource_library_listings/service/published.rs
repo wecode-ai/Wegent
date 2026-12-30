@@ -78,7 +78,7 @@ fn parse_params(query: &PublishedQuery) -> Result<PublishedParams, FastApiError>
 }
 
 /// FastAPI integer decoding and bounds for `page`.
-fn parse_page<'a>(value: Option<&'a str>, errors: &mut Vec<ValidationEntry<'a>>) -> i64 {
+pub(super) fn parse_page<'a>(value: Option<&'a str>, errors: &mut Vec<ValidationEntry<'a>>) -> i64 {
     let Some(value) = value else {
         return PAGE_DEFAULT;
     };

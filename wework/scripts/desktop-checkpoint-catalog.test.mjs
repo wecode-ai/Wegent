@@ -105,13 +105,16 @@ test('HTTP cloud authorization keeps Linux browser coverage outside the Windows 
   const verify = job.steps.find(
     step => step.name === 'Verify the existing external browser runtime'
   )
-  assert.ok(verify.if.includes("contains(matrix.segments, 'cloud-http-authorization')"))
   const run = job.steps.find(step => step.name === 'Run Wework desktop Cloud E2E checkpoints')
-  assert.ok(
-    run.env.WEWORK_E2E_EXTERNAL_BROWSER_PREREAD.includes(
-      "contains(matrix.segments, 'cloud-http-authorization')"
+  for (const checkpoint of ['cloud-http-authorization', 'connector-oauth']) {
+    assert.ok(verify.if.includes(`contains(matrix.segments, '${checkpoint}')`), checkpoint)
+    assert.ok(
+      run.env.WEWORK_E2E_EXTERNAL_BROWSER_PREREAD.includes(
+        `contains(matrix.segments, '${checkpoint}')`
+      ),
+      checkpoint
     )
-  )
+  }
 })
 
 test('every registered checkpoint retains a real module and a CI execution owner', () => {
@@ -120,6 +123,7 @@ test('every registered checkpoint retains a real module and a CI execution owner
     ...catalog.ci.core_segments,
     ...catalog.ci.cloud_segments,
     ...catalog.ci.formal_release_segments,
+    ...catalog.ci.macos_segments,
     ...UPGRADE_CHECKPOINTS,
   ])
   for (const id of catalog.DESKTOP_CHECKPOINTS) {
@@ -317,7 +321,10 @@ test('Connector fixture and OAuth checkpoint edits select only their existing cl
 test('embedded browser helper edits select the actual browser checkpoints', () => {
   for (const path of [
     'wework/e2e/desktop/modules/browser-full-control.mjs',
+    'wework/e2e/desktop/scenarios/browser-annotation-regression.mjs',
     'wework/e2e/desktop/scenarios/browser-chrome-focus.mjs',
+    'wework/e2e/desktop/scenarios/browser-document-exports.mjs',
+    'wework/e2e/desktop/scenarios/browser-profile-boundaries.mjs',
     'wework/e2e/desktop/scenarios/browser-video-settings-regression.mjs',
   ]) {
     const result = classified(path)
@@ -400,9 +407,21 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       ...before.mysql,
       digests: [
-        { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
+        {
+          digest: 'a',
+          statementPattern: 'EXECUTE SELECT ?',
+          statements: 0,
+          rowsExamined: 0,
+          firstTableFullScans: 0,
+        },
         { digest: 'a', statements: 3, rowsExamined: 14, firstTableFullScans: 2 },
-        { digest: 'b', statements: 2, rowsExamined: 7, firstTableFullScans: 0 },
+        {
+          digest: 'b',
+          statementPattern: 'SELECT ?',
+          statements: 2,
+          rowsExamined: 7,
+          firstTableFullScans: 0,
+        },
       ],
     },
     redis: parseRedisUsage(
@@ -422,6 +441,12 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   )
   assert.equal(actual.redisCommands, 4)
   assert.deepEqual(actual.commands, { get: 4 })
+  assert.deepEqual(actual.mysqlPreparedStatementDigests, {
+    prepare: 0,
+    execute: 1,
+    deallocate: 0,
+    rowsExamined: 4,
+  })
   const budget = {
     mode: 'enforce',
     reason: 'Two reads over fixed fixture rows and four cache operations',

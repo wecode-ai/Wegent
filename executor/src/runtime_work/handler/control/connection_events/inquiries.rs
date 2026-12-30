@@ -3,6 +3,7 @@ use super::*;
 mod ambiguity;
 mod delivery;
 mod intake;
+mod project;
 #[cfg(test)]
 mod tests;
 use crate::task_runtime::mcp::StandInMcpIdentity;
@@ -309,7 +310,21 @@ impl RuntimeWorkRpcHandler {
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
             .ok_or_else(|| denied("Inquiry conversation is unavailable"))?;
         let origin = &link.runtime_handle["origin"];
-        if origin["userId"] != identity.user
+        if identity.is_project_inquiry() {
+            if identity
+                .project
+                .as_ref()
+                .and_then(|p| p["command"].as_str())
+                != Some(field(
+                    &link.runtime_handle["executionRequest"],
+                    "runtime_command_id",
+                )?)
+                || identity.role.is_none()
+            {
+                return Err(denied("Project inquiry binding changed"));
+            }
+        } else if StandInMcpIdentity::inquiry_project_role(origin).is_some()
+            || origin["userId"] != identity.user
             || origin["standInId"].as_str() != identity.role.as_deref()
             || !matches!(
                 origin["type"].as_str(),
@@ -335,6 +350,9 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
     ) -> Result<Value, AppIpcError> {
         self.verify_local_stand_in_owner(user)?;
+        if role_id.starts_with("project-inquiry:") {
+            return self.project_inquiry_role(user, role_id, link).await;
+        }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::super::super::stand_in::settings_error)?;
         let settings = store
@@ -511,7 +529,9 @@ impl RuntimeWorkRpcHandler {
             };
             return event_store::read(&self.event_subscription_path(), scope, |state| {
                 Ok(
-                    json!({"items":state["inquiries"].as_object().unwrap().iter().map(|(id,record)| public_inquiry(id,record,owner)).collect::<Vec<_>>()}),
+                    json!({"items":state["inquiries"].as_object().unwrap().iter()
+                        .filter(|(_,record)| !identity.is_project_inquiry() || (record["role_id"] == role["id"] && record["user_id"] == identity.user))
+                        .map(|(id,record)| public_inquiry(id,record,owner)).collect::<Vec<_>>()}),
                 )
             });
         }
@@ -519,7 +539,10 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("ding-inquiry:{id}"));
         let _guard = gate.lock().await;
         let record = self.read_inquiry(id)?;
-        if record["user_id"] != identity.user || (record["task_id"] != identity.task_id && !owner) {
+        if record["user_id"] != identity.user
+            || (record["task_id"] != identity.task_id && !owner)
+            || (identity.is_project_inquiry() && record["role_id"] != role["id"])
+        {
             return Err(denied("Inquiry does not belong to this conversation"));
         }
         match name {
@@ -613,6 +636,11 @@ impl RuntimeWorkRpcHandler {
             )
         );
         if let Some(original) = original {
+            if identity.is_project_inquiry()
+                && (original["role_id"] != role["id"] || original["user_id"] != identity.user)
+            {
+                return Err(denied("Inquiry belongs to another assignment"));
+            }
             if original["intent"] != intent {
                 return Err(invalid("requestId belongs to another inquiry"));
             }

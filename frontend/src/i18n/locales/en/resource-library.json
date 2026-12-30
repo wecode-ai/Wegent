@@ -14,7 +14,9 @@
     "installed": "Added",
     "published": "Published by Me"
   },
+  "workbench_description": "Publish a Web workbench or add a project entry to an existing DSH app. Use the invitation reference from a project administrator to manage distribution.",
   "filters": {
+    "workbench": "Project workbenches",
     "all": "All",
     "agent": "Agent",
     "model": "Model",
@@ -253,6 +255,7 @@
     "placeholder": "Search resources",
     "agent_placeholder": "Search agents or descriptions",
     "skill_placeholder": "Search skills",
+    "team_skill_placeholder": "Search by skill name prefix",
     "model_placeholder": "Search model names",
     "shell_placeholder": "Search executor names",
     "retriever_placeholder": "Search retriever names",
@@ -308,12 +311,10 @@
     "remove_from_team_agent_confirm": "Remove “{{agent}}” from “{{group}}”? The source Agent will not be deleted."
   },
   "publish": {
-    "description": "Select an existing Agent or Skill and publish it to the marketplace",
-    "select_resource": "Select an existing capability"
+    "description": "Select an existing Agent or Skill and publish it to the marketplace"
   },
   "new_capability": {
     "description": "Choose the capability type. Set its publishing scope in the creation form.",
-    "core_resources": "Core capabilities",
     "common": "Common",
     "advanced": "Advanced",
     "advanced_description": "Models, executors, and retrievers",

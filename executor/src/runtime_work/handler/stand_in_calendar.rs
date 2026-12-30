@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime_work::automations::{Automation, AutomationRun};
 
 /// Keep later deadlines pending while the same arrangement owns an execution.
-pub(super) fn serialize_calendar_intake(events: Vec<Value>, busy: HashSet<String>) -> Vec<Value> {
+pub(super) fn serialize_calendar_intake(events: Vec<Value>, busy: &HashSet<String>) -> Vec<Value> {
     let mut earliest = HashMap::new();
     for (index, event) in events.iter().enumerate() {
         let Some(id) = event["automationId"]
@@ -49,7 +49,7 @@ impl RuntimeWorkRpcHandler {
         if run.status != AutomationRunStatus::Pending {
             return Ok(());
         }
-        let current = match self.current_arrangement(run) {
+        let current = match self.arrangement_definition(run) {
             Ok(current) => current,
             Err(error) => {
                 self.automation_store
@@ -63,18 +63,35 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
         };
+        if !self.allow_arrangement_dispatch(&current, run)? {
+            return Ok(());
+        }
         let owner = &current.task_request["standInOwner"];
         let user = owner["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("permission_denied", "Missing calendar owner"))?;
-        store.enqueue_stand_in_event(user, json!(["calendar",run.id]), json!({
-            "kind":"calendar", "roleScoped":true, "roleIds":[owner["roleId"]],
-            "runId":run.id, "automationId":automation.id, "automationVersion":current.version,
-            "notBefore":run.scheduled_for, "title":current.name,
-            "message":{"id":run.id,"text":current.prompt,"at":run.scheduled_for},
-            "source":{"providerId":"calendar","id":automation.id,"name":current.name}
-        })).map_err(super::stand_in::settings_error)?;
-        Ok(())
+        let result = store.enqueue_stand_in_event(
+            user,
+            json!(["calendar", run.id]),
+            json!({
+                "kind":"calendar", "roleScoped":true, "roleIds":[owner["roleId"]],
+                "runId":run.id, "automationId":automation.id, "automationVersion":current.version,
+                "notBefore":run.scheduled_for, "title":current.name,
+                "message":{"id":run.id,"text":current.prompt,"at":run.scheduled_for},
+                "source":{"providerId":"calendar","id":automation.id,"name":current.name}
+            }),
+        );
+        match result {
+            Ok(_) => Ok(()),
+            Err(crate::task_runtime::TaskRuntimeError::Database(error))
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+            {
+                self.automation_store
+                    .mark_needs_attention(&run.id, error.to_string())
+                    .map_err(|error| AppIpcError::new("calendar_store_error", error))
+            }
+            Err(error) => Err(super::stand_in::settings_error(error)),
+        }
     }
 
     pub(super) fn calendar_intake_run(
@@ -88,11 +105,11 @@ impl RuntimeWorkRpcHandler {
                 "The calendar entry changed or is no longer pending",
             )
         };
+        let run_id = event["runId"].as_str().ok_or_else(invalid)?;
         let run = self
             .automation_store
-            .list_runs(None)
-            .into_iter()
-            .find(|run| run.id == event["runId"] && run.status == AutomationRunStatus::Pending)
+            .get_run(run_id)
+            .filter(|run| run.status == AutomationRunStatus::Pending)
             .ok_or_else(invalid)?;
         let automation = self.current_arrangement(&run).map_err(|_| invalid())?;
         if !automation.task_request["standInCalendar"].is_object()
@@ -126,20 +143,20 @@ mod serialization_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(serialize_calendar_intake(events.clone(), HashSet::new())),
+            ids(serialize_calendar_intake(events.clone(), &HashSet::new())),
             vec!["a-first", "b-first", "work"]
         );
         assert_eq!(
             ids(serialize_calendar_intake(
                 events.clone(),
-                HashSet::from(["a".to_owned()])
+                &HashSet::from(["a".to_owned()])
             )),
             vec!["b-first", "work"]
         );
         assert_eq!(
             ids(serialize_calendar_intake(
                 events[1..].to_vec(),
-                HashSet::new()
+                &HashSet::new()
             )),
             vec!["a-next", "b-first", "work"]
         );
@@ -147,7 +164,7 @@ mod serialization_tests {
         assert_eq!(
             ids(serialize_calendar_intake(
                 events.into_iter().rev().collect(),
-                HashSet::new()
+                &HashSet::new()
             )),
             vec!["work", "b-first", "a-first"]
         );

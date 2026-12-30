@@ -1,14 +1,13 @@
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import {
+  resolveRuntimeProviderExtension,
+  type RuntimeLocalPluginApi as LocalCodexPluginApi,
+} from '@/providers'
 import type { createPluginApi } from '@/api/plugins'
 import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
-import {
-  peekLocalCodexPluginsReadState,
-  readLocalInstalledInventoryFromDisk,
-} from '@/api/local/codexPlugins'
 import { notifyComposerAppsListeners } from '@/components/chat/composer/composerAppsSnapshot'
-import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
+import { getLocalExecutorStatus, requestLocalExecutor } from '@/desktop/localExecutor'
 import { isSystemApplicationConnectorSlug } from '@/features/plugins/builtinPlugins'
 import {
   hydratePluginInventoryLogos,
@@ -25,11 +24,11 @@ import {
   pluginMarketplaceCacheKey,
   type PluginMarketplaceCacheSnapshot,
 } from '@/features/plugins/pluginMarketplaceCache'
-import type { LocalDeviceApp } from '@/types/api'
+import type { InstalledPlugin, LocalDeviceApp } from '@/types/api'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import {
   isWegentManagedStorePlugin,
-  localMatchesCloudPlugin,
+  indexPluginMatches,
 } from '@wegent/chat-core/installed-plugin-merge'
 import type { RefObject } from 'react'
 import { useCallback } from 'react'
@@ -69,10 +68,12 @@ export function useListLocalApps({
       const generation = localAppsLoadGenerationRef.current
       const isCurrent = () => generation === localAppsLoadGenerationRef.current
       const loadPromise = (async () => {
+        const status = await getLocalExecutorStatus()
+        const pluginService = resolveRuntimeProviderExtension('plugins')
         const deviceId =
-          peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId?.trim() ||
-          peekLocalCodexPluginsReadState()?.deviceId?.trim() ||
-          (await ensureLocalExecutorStarted()).deviceId?.trim()
+          pluginService.peekReadState({ mergeAllMarketplaces: true })?.deviceId?.trim() ||
+          pluginService.peekReadState()?.deviceId?.trim() ||
+          status.deviceId?.trim()
         if (!deviceId) throw new Error('Composer plugin inventory requires a device ID')
         if (!isCurrent()) return []
         const cached = getPluginMarketplaceCache(cacheKey)
@@ -80,27 +81,19 @@ export function useListLocalApps({
           !options?.supersedeInstalledRequest &&
           cached?.deviceId === deviceId &&
           (cached.installedPluginsFetchedAt ?? 0) + LOCAL_SKILLS_CACHE_TTL_MS > Date.now() &&
-          [...(projectPluginNamesRef.current ?? [])].every(name =>
-            cached.installedPlugins.some(plugin => plugin.spec.source.pluginKey === name)
-          )
+          includesProjectPlugins(cached.installedPlugins, projectPluginNamesRef.current)
         // Disk membership is cheap and can change outside this renderer (ZIP
         // import, CLI, restart). Presentation freshness never replaces this read.
-        const localInstalled = readLocalInstalledInventoryFromDisk()
+        const localInstalled = pluginService.readLocalInstalledInventoryFromDisk()
         const cloudInstalled = (async () => {
           if (!cloudConnection.isConnected) return undefined
           if (hasFreshInventory) {
             const local = await localInstalled
             // Unknown managed files may be awaiting an acknowledged uninstall's cleanup.
-            if (
-              local.items.every(
-                plugin =>
-                  !isWegentManagedStorePlugin(plugin) ||
-                  cached.installedPlugins.some(installed =>
-                    localMatchesCloudPlugin(plugin, installed)
-                  )
-              )
-            )
-              return undefined
+            const managed = local.items.filter(isWegentManagedStorePlugin)
+            if (!managed.length) return undefined
+            const matches = indexPluginMatches(cached.installedPlugins, managed)
+            if (managed.every((_, i) => matches.hasCloud(i))) return undefined
           }
           return (await cloudPluginApi.listInstalledPlugins(deviceId)).items
         })()
@@ -115,6 +108,12 @@ export function useListLocalApps({
         })
         if (!snapshot || !isCurrent()) return []
         const apps = projectSnapshot(snapshot)
+        if (
+          !resolveRuntimeProviderExtension('lifecycle').isRuntimeFeatureAvailable(
+            status.runtimeFeatures
+          )
+        )
+          return apps
 
         // Enrich the same domain cache asynchronously. Remote catalogs must not
         // block locally installed plugins or overwrite a newer installation.
@@ -196,7 +195,11 @@ export function useListLocalApps({
                 snapshot.connectorAppsFetchedAt + LOCAL_SKILLS_CACHE_TTL_MS <= Date.now())
             ) {
               observe(
-                listWegentInstalledConnectorApps(cloudConnection.apiBaseUrl, cloudConnection.token)
+                listWegentInstalledConnectorApps(
+                  cloudConnection.apiBaseUrl,
+                  cloudConnection.token,
+                  { loading: 'cached' }
+                )
                   .then(async installedConnectors => {
                     if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
                     const connected = installedConnectors.apps.filter(
@@ -257,4 +260,11 @@ export function useListLocalApps({
       projectPluginNamesRef,
     ]
   )
+}
+
+function includesProjectPlugins(plugins: InstalledPlugin[], names: Set<string> | null) {
+  if (!names?.size) return true
+  const keys = new Set(plugins.map(plugin => plugin.spec.source.pluginKey))
+  for (const name of names) if (!keys.has(name)) return false
+  return true
 }

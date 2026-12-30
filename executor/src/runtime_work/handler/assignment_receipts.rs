@@ -46,6 +46,9 @@ impl RuntimeWorkRpcHandler {
                 })
         } else {
             let device = self.cloud_device_id()?;
+            let expected_assignment = binding["humanAssignmentId"]
+                .as_str()
+                .filter(|_| config["manual"] != true && !binding["triggerCommentId"].is_string());
             let existing = self
                 .runtime_http(
                     reqwest::Method::GET,
@@ -58,6 +61,14 @@ impl RuntimeWorkRpcHandler {
                     && row["device_id"] == device
                     && row["task_user_id"] == config["userId"]
                     && row["stand_in_pending"] == true
+                    // A reused Issue conversation may already have a newer assignment.
+                    // Older rows without this field require the local task's exact origin.
+                    && expected_assignment.is_none_or(|id| {
+                        row["human_assignment_id"].as_str().map_or_else(
+                            || task.runtime_handle["origin"]["humanAssignmentId"] == id,
+                            |current| current == id,
+                        )
+                    })
             })
         };
         if pending {
@@ -252,7 +263,6 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_assignment_receipts(&self) -> Result<(), AppIpcError> {
-        self.queue_assignment_runtime_states()?;
         self.flush_assignment_receipts_at(chrono::Utc::now()).await
     }
 
@@ -267,37 +277,23 @@ impl RuntimeWorkRpcHandler {
             .open(&self.task_store_path)
             .map_err(settings_error)?;
         // Authorization can recover; retain failures for 30 days instead of guessing from 403/404.
+        let cutoff = (now - chrono::Duration::days(30)).to_rfc3339();
         store
-            .expire_assignment_receipts(&(now - chrono::Duration::days(30)).to_rfc3339())
+            .expire_assignment_receipts(&cutoff)
             .map_err(settings_error)?;
+        let Some(connection) = self.backend_connection_snapshot()? else {
+            return Ok(());
+        };
+        let Ok(owner) = self.connected_runtime_user(&connection).await else {
+            return Ok(());
+        };
+        self.queue_assignment_runtime_states(&connection.backend_url, owner, &store)?;
         for (id, receipt) in store
-            .pending_assignment_receipts()
+            .due_assignment_receipts(&connection.backend_url, owner, &now.to_rfc3339(), &cutoff)
             .map_err(settings_error)?
         {
-            if receipt["nextAttemptAt"]
-                .as_str()
-                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                .is_some_and(|retry_at| retry_at > now)
-            {
-                continue;
-            }
-            let Some(connection) = self.backend_connection_snapshot()? else {
-                self.log_stand_in_receipt(&receipt, "cloud_unavailable", json!({}));
-                continue;
-            };
-            if receipt["backendUrl"].as_str() != Some(connection.backend_url.as_str()) {
-                self.log_stand_in_receipt(&receipt, "backend_changed", json!({}));
-                continue;
-            }
-            // Match the recipient against the same connection used for the write.
-            let Ok(owner) = self.connected_runtime_user(&connection).await else {
-                self.log_stand_in_receipt(&receipt, "identity_verification_failed", json!({}));
-                defer_receipt(&store, &id, &receipt, now)?;
-                continue;
-            };
-            if receipt["userId"].as_i64() != Some(owner) {
-                self.log_stand_in_receipt(&receipt, "account_changed", json!({}));
-                continue;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+                break;
             }
             let path = format!(
                 "/v1/loop-items/{}/assignments/{}/receipt",
@@ -310,7 +306,7 @@ impl RuntimeWorkRpcHandler {
             }))).await {
                 Ok(response) if response.status().is_success() || response.status() == reqwest::StatusCode::CONFLICT => {
                     self.log_stand_in_receipt(&receipt, "completed", json!({"status":response.status().as_u16()}));
-                    store.complete_assignment_receipt(&id).map_err(settings_error)?;
+                    store.complete_assignment_receipt(&id, &receipt).map_err(settings_error)?;
                 }
                 Ok(response) => {
                     let status = response.status().as_u16();
@@ -334,6 +330,9 @@ fn receipt_failure_reason(body: Option<&Value>) -> &'static str {
         Some("A recipient-owned task binding is required") => "personal_binding_required",
         Some("Only the recipient can acknowledge an assignment") => "recipient_mismatch",
         Some("Assignment is no longer active") => "assignment_inactive",
+        Some("Cloud project not found") => "cloud_project_unavailable",
+        Some("Project not found") => "project_unavailable",
+        Some("Issue not found") => "issue_unavailable",
         _ => "unknown",
     }
 }
@@ -353,7 +352,8 @@ fn defer_receipt(
         .defer_assignment_receipt(
             id,
             attempts.saturating_add(1),
-            &(now + chrono::Duration::seconds(delay)).to_rfc3339(),
+            // A slow page or a queued flush may have consumed the entire delay.
+            &(now.max(chrono::Utc::now()) + chrono::Duration::seconds(delay)).to_rfc3339(),
         )
         .map_err(settings_error)
 }
@@ -686,7 +686,8 @@ mod tests {
         };
         let handler = make_handler(8);
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        let receipt = json!({"assignmentId":"one","issueId":"issue","taskId":"task","userId":7,"deviceId":"mac","backendUrl":url});
+        let mut receipt = json!({"assignmentId":"one","issueId":"issue","taskId":"task","userId":7,"deviceId":"mac","backendUrl":url,
+            "dispatch":{"state":"running","observedAt":"2026-12-27T00:00:01Z"}});
         store.queue_assignment_receipt(&receipt).unwrap();
         handler.flush_assignment_receipts().await.unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 0);
@@ -697,10 +698,24 @@ mod tests {
             .as_mut()
             .unwrap()
             .authenticated_user_id = Some(7);
-        handler.flush_assignment_receipts().await.unwrap();
-        assert_eq!(store.pending_assignment_receipts().unwrap().len(), 1);
+        let before_post = chrono::Utc::now();
+        // Simulate a flush that started before the HTTP failure was observed.
+        handler
+            .flush_assignment_receipts_at(chrono::Utc::now() - chrono::Duration::minutes(1))
+            .await
+            .unwrap();
+        let pending = store.pending_assignment_receipts().unwrap();
+        assert_eq!(pending.len(), 1);
+        let retry_at = pending[0].1["nextAttemptAt"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        assert!(retry_at >= before_post + chrono::Duration::seconds(5));
         drop(handler);
         let restarted = make_handler(7);
+        receipt["dispatch"]["observedAt"] = json!("2026-12-27T00:00:02Z");
+        store.queue_assignment_receipt(&receipt).unwrap();
         status.store(200, Ordering::SeqCst);
         restarted.flush_assignment_receipts().await.unwrap();
         assert_eq!(
@@ -710,10 +725,20 @@ mod tests {
         );
         assert_eq!(store.pending_assignment_receipts().unwrap().len(), 1);
         restarted
-            .flush_assignment_receipts_at(chrono::Utc::now() + chrono::Duration::seconds(6))
+            .flush_assignment_receipts_at(retry_at - chrono::Duration::milliseconds(1))
+            .await
+            .unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        restarted
+            .flush_assignment_receipts_at(retry_at)
             .await
             .unwrap();
         assert!(store.pending_assignment_receipts().unwrap().is_empty());
+        restarted
+            .flush_assignment_receipts_at(retry_at + chrono::Duration::milliseconds(1))
+            .await
+            .unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
         assert!(restarted.local_task_links(true).is_empty());
         store.queue_assignment_receipt(&receipt).unwrap();
         status.store(409, Ordering::SeqCst);

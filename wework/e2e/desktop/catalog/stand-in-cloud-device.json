@@ -28,12 +28,25 @@
     "wework/e2e/desktop/modules/stand-in-dingtalk-fixture.mjs",
     "wework/e2e/desktop/scenarios/stand-in-welcome.scenario.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-dingtalk.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-email.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-cold-start.mjs",
+    "executor/src/runtime_work/handler/providers/codex/catalog.rs",
     "wework/dsh/connection-dingtalk/**",
     "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs",
     "wework/e2e/desktop/modules/stand-in-retirement-recovery.mjs",
-    "wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs"
+    "wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs",
+    "executor/scripts/local_executor_install.sh",
+    "backend/app/services/device/remote_device_startup.py",
+    ".github/scripts/package-executor-runtime.sh",
+    ".github/scripts/package-executor-runtime-linux-amd64.sh",
+    ".github/scripts/prepare-executor-dws.sh",
+    ".github/scripts/prepare-executor-dws-linux-amd64.sh",
+    "scripts/stage-managed-connection-packages.mjs",
+    "wework/scripts/package-connection-runtime.mjs",
+    "backend-rs/users/src/managed_connection_packages.rs",
+    "executor/src/runtime_work/managed_connection_packages.rs",
+    "docker/device/Dockerfile"
   ],
   "ci": {
     "cloud": {

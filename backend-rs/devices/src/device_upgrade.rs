@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `POST /api/devices/{device_id}/upgrade`: send one remote upgrade command
-//! to an online device through the Socket.IO Redis adapter.
+//! `POST /api/devices/{device_id}/upgrade`: cloud upgrades use the
+//! deployment restart handler. Other upgrades use the Socket.IO Redis adapter.
 //!
 //! Mirrors `app.api.endpoints.devices.trigger_device_upgrade`:
 //!
@@ -23,6 +23,10 @@
 //! surfaces as the application's unhandled-exception body. Only the publish
 //! failure is converted, because the source's emit wrapper turns it into
 //! `False` and the endpoint then raises inside its own `try`.
+
+mod cloud_guard;
+pub mod cloud_restart;
+pub use cloud_guard::CapacityProbe;
 
 use brz_mysql::{MysqlError, MysqlService};
 use brz_redis::Redis as _;
@@ -76,6 +80,12 @@ struct DeviceUpgradeRequest {
     registry: Option<String>,
     #[serde(default)]
     registry_token: Option<String>,
+}
+
+impl DeviceUpgradeRequest {
+    fn requires_cloud_restart(&self, device: DeviceType) -> bool {
+        device == DeviceType::Cloud
+    }
 }
 
 /// `auto_confirm: bool = Field(default=True, ...)`.
@@ -284,6 +294,19 @@ async fn upgrade_device(
     };
 
     let device_type = provider_type(&device)?;
+    if request.requires_cloud_restart(device_type) {
+        if !request.force_stop_tasks && state.cloud_runtime_features.restart_configured() {
+            cloud_guard::guard(state, user_id, &device).await?;
+        }
+        let message = state
+            .cloud_runtime_features
+            .restart_cloud_upgrade(&state.mysql, user_id, &device.name)
+            .await?;
+        return Ok(DeviceUpgradeResponse {
+            success: true,
+            message,
+        });
+    }
     let Some(status) = provider_status(state, user_id, device_id, device_type, request_id).await?
     else {
         // The source indexes the provider's `None` result and raises
@@ -496,6 +519,17 @@ pub async fn owned_active_device(
     user_id: i64,
     device_id: &str,
 ) -> Result<Option<DeviceKindRow>, FastApiError> {
+    owned_active_device_with_conflict(mysql, user_id, device_id, unhandled).await
+}
+
+/// Destructive operations surface duplicate identities as a conflict while
+/// status lookups retain their own exception handling.
+pub async fn owned_active_device_with_conflict(
+    mysql: &MysqlService,
+    user_id: i64,
+    device_id: &str,
+    on_duplicate: impl FnOnce() -> FastApiError,
+) -> Result<Option<DeviceKindRow>, FastApiError> {
     if let Some(record_id) = record_id_from_route(device_id) {
         let sql = format!("{KINDS_DEVICE_QUERY} AND kinds.id = ?");
         let device: Option<DeviceKindRow> =
@@ -519,7 +553,7 @@ pub async fn owned_active_device(
             device_id,
             "device status: duplicate active device identity"
         );
-        return Err(unhandled());
+        return Err(on_duplicate());
     }
     Ok(devices.into_iter().next())
 }
@@ -640,6 +674,16 @@ mod tests {
 
     fn request(body: &str) -> DeviceUpgradeRequest {
         serde_json::from_str(body).expect("request body")
+    }
+
+    #[test]
+    fn forced_cloud_upgrade_uses_restart_without_changing_local_dispatch() {
+        let forced = request(r#"{"force_stop_tasks":true}"#);
+        assert!(forced.requires_cloud_restart(DeviceType::Cloud));
+        for kind in [DeviceType::App, DeviceType::Local, DeviceType::Remote] {
+            assert!(!forced.requires_cloud_restart(kind));
+        }
+        assert!(request(r#"{}"#).requires_cloud_restart(DeviceType::Cloud));
     }
 
     #[test]

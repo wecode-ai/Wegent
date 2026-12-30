@@ -39,7 +39,10 @@ async fn refresh_connector_connection(
 ) -> Result<super::models::ConnectionResponse, FastApiError> {
     crate::with_request_id(
         request_id,
-        refresh_for(&state.mysql, &principal.into_row(), &slug),
+        crate::apps_installed::coordination::scope(
+            state,
+            refresh_for(&state.mysql, &principal.into_row(), &slug),
+        ),
     )
     .await
 }
@@ -53,13 +56,12 @@ pub(crate) async fn refresh_for<M>(
 where
     M: Mysql,
 {
-    let rows = db::list_connector_app_kinds(mysql)
+    let app = db::find_connector_app(mysql, slug)
         .await
-        .map_err(internal_error)?;
-    let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    let app = service::list_visible_apps(&apps, user)
-        .into_iter()
-        .find(|app| app.slug == slug)
+        .map_err(internal_error)?
+        .as_ref()
+        .map(service::row_to_app)
+        .filter(|app| app.slug == slug && service::is_visible(app, user))
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, APP_NOT_FOUND))?;
     if app.auth_type != "oauth2" {
         return Err(FastApiError::detail(
@@ -67,7 +69,7 @@ where
             NOT_OAUTH,
         ));
     }
-    let Some(row) = db::find_connector_connection(mysql, slug, user.users_id)
+    let Some(row) = service::credential_row(mysql, &app, user.users_id)
         .await
         .map_err(internal_error)?
     else {
@@ -77,11 +79,10 @@ where
         ));
     };
 
-    let mut row = row;
     let connection = ConnectorConnection::from_row(&row);
     if connection::response(Some(&connection)).status == "expired" {
         let started = Instant::now();
-        let refreshed = refresh::refresh(mysql, app, user.users_id)
+        let refreshed = refresh::refresh(mysql, &app, user.users_id)
             .await
             .map_err(|error| {
                 tracing::warn!(
@@ -93,10 +94,6 @@ where
                 );
                 map_refresh_error(error)
             })?;
-        row = db::find_connector_connection(mysql, slug, user.users_id)
-            .await
-            .map_err(internal_error)?
-            .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
         refreshed.log(&app.slug, "manual", started);
     } else {
         tracing::info!(
@@ -108,10 +105,10 @@ where
         );
     }
 
-    match probe_upstream(mysql, app, user).await {
+    match probe_upstream(mysql, &app, user).await {
         Ok((tools, attempted_access)) => {
             let discovered_at = Utc::now().to_rfc3339();
-            let summaries = tool_summaries(app, &tools);
+            let summaries = tool_summaries(&app, &tools);
             let _ = refresh::write_discovery_state(
                 mysql,
                 &row,
@@ -124,6 +121,12 @@ where
                 },
             )
             .await;
+        }
+        Err(ProbeError::Busy) => {
+            return Err(FastApiError::detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MCP upstream busy, try again later",
+            ));
         }
         Err(ProbeError::Unauthorized(message, attempted_access)) => {
             // The upstream rejected the stored credential: an entry point for
@@ -154,11 +157,15 @@ where
         }
     }
 
-    let refreshed = db::find_connector_connection(mysql, slug, user.users_id)
+    let current = refresh::load_refresh_row_from_writer(mysql, &app, user.users_id)
         .await
-        .map_err(internal_error)?;
-    let current = refreshed.as_ref().map(ConnectorConnection::from_row);
-    Ok(connection::response(current.as_ref()))
+        .map_err(|error| match error {
+            RefreshError::Unavailable => map_refresh_error(error),
+            other => internal_error(other),
+        })?;
+    Ok(connection::response(Some(&ConnectorConnection::from_row(
+        &current,
+    ))))
 }
 
 /// Probe the app's MCP endpoint once with the stored credential.
@@ -183,11 +190,11 @@ where
         // never execute a potentially mutating tool just to refresh metadata.
         let definitions = super::http_tools::definitions(app)
             .map_err(|error| ProbeError::Transport(error.to_string(), attempted_access.clone()))?;
-        let allowlist = &app.tool_allowlist;
         let tools = definitions
             .iter()
-            .filter(|tool| allowlist.is_empty() || allowlist.contains(&tool.name))
+            .filter(|tool| app.allows_tool(&tool.name))
             .map(|tool| mcp::UpstreamTool {
+                output_schema: None,
                 name: tool.name.clone(),
                 title: None,
                 description: Some(tool.description.clone()),
@@ -197,24 +204,54 @@ where
             .collect();
         return Ok((tools, attempted_access));
     }
-    match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
-        Ok(tools) => Ok((tools, attempted_access)),
+    match crate::apps_installed::directory::discover(
+        mysql,
+        None,
+        None,
+        user.users_id,
+        app,
+        &headers,
+    )
+    .await
+    {
+        Ok(tools) => Ok((tools.to_vec(), attempted_access)),
         Err(error) => Err(ProbeError::from_mcp(error, attempted_access)),
     }
 }
 
+pub(crate) async fn discover_authorized_tools<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user: &UserRow,
+) -> Result<(Vec<serde_json::Value>, String), RefreshError> {
+    let (tools, expected_access) = probe_upstream(mysql, app, user)
+        .await
+        .map_err(|_| RefreshError::Provider("tool discovery failed".into()))?;
+    let expected_access = expected_access.ok_or(RefreshError::Unavailable)?;
+    Ok((tool_summaries(app, &tools), expected_access))
+}
+
 /// `_cache_tool_summaries`: the cached surface the settings view renders.
-fn tool_summaries(app: &ConnectorApp, tools: &[mcp::UpstreamTool]) -> Vec<serde_json::Value> {
-    let allowlist = &app.tool_allowlist;
+pub(crate) fn tool_summaries(
+    app: &ConnectorApp,
+    tools: &[mcp::UpstreamTool],
+) -> Vec<serde_json::Value> {
+    let revision = app.updated_at.to_string();
     tools
         .iter()
-        .filter(|tool| allowlist.is_empty() || allowlist.contains(&tool.name))
+        .filter(|tool| app.allows_tool(&tool.name))
         .map(|tool| {
             serde_json::json!({
                 "name": wegent_protocol::connector::qualify_tool(&app.slug, &tool.name),
                 "title": tool.title,
                 "description": tool.description.clone().unwrap_or_default(),
                 "rawToolName": tool.name,
+                "runtimeMetadata": {
+                    "appId": app.id,
+                    "appUpdatedAt": revision,
+                    "outputSchema": tool.output_schema.as_ref().map(brz_json::OpaqueJson::to_value),
+                    "annotations": tool.annotations.as_ref().map(brz_json::OpaqueJson::to_value),
+                },
                 "inputSchema": tool.input_schema.as_ref().map(brz_json::OpaqueJson::to_value),
             })
         })
@@ -224,6 +261,7 @@ fn tool_summaries(app: &ConnectorApp, tools: &[mcp::UpstreamTool]) -> Vec<serde_
 /// Why a probe could not list the upstream's tools.
 #[derive(Debug)]
 enum ProbeError {
+    Busy,
     /// The upstream answered `401`/`403`: the stored grant is rejected.
     Unauthorized(String, Option<String>),
     /// Any other transport, status, or configuration failure.
@@ -233,6 +271,7 @@ enum ProbeError {
 impl ProbeError {
     fn from_mcp(error: mcp::McpError, attempted_access: Option<String>) -> Self {
         match error {
+            mcp::McpError::Busy => Self::Busy,
             mcp::McpError::Unauthorized(message) => Self::Unauthorized(message, attempted_access),
             mcp::McpError::Transport(message) => Self::Transport(message, attempted_access),
         }
@@ -312,6 +351,7 @@ mod tests {
 
     fn tool(name: &str) -> mcp::UpstreamTool {
         mcp::UpstreamTool {
+            output_schema: None,
             name: name.to_string(),
             title: Some(format!("{name} title")),
             description: Some(format!("{name} description")),
@@ -335,6 +375,7 @@ mod tests {
                 "description": "read_doc description",
                 "rawToolName": "read_doc",
                 "inputSchema": null,
+                "runtimeMetadata": {"appId": 1, "appUpdatedAt": app.updated_at.to_string(), "outputSchema":null,"annotations":null},
             })]
         );
     }

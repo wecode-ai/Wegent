@@ -91,11 +91,20 @@ set -euo pipefail
 url="${@: -1}"
 printf '%s\n' "$url" >>"$TEST_TEMP_DIR/requests"
 output=""
+speed_limit=""
+speed_time=""
 previous=""
 for argument in "$@"; do
   if [[ "$previous" == "--output" ]]; then output="$argument"; fi
+  if [[ "$previous" == "--speed-limit" ]]; then speed_limit="$argument"; fi
+  if [[ "$previous" == "--speed-time" ]]; then speed_time="$argument"; fi
   previous="$argument"
 done
+if [[ "$url" == */zip ]]; then
+  [[ "$speed_limit" == 1 && "$speed_time" == 60 ]]
+else
+  [[ -z "$speed_limit" && -z "$speed_time" ]]
+fi
 : "${output:?curl response output is required}"
 if [[ "$url" != */zip ]]; then exec >"$output"; fi
 case "$url" in

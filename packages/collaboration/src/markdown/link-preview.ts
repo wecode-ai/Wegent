@@ -150,13 +150,35 @@ export function getRecognizedLink(url: string): RecognizedLink | undefined {
 }
 
 const TRAILING_PUNCTUATION_REGEX = /[),.;:]+$/;
+const PROSE_DELIMITERS = '（）【】《》「」『』，。；：！？、'
+export const HTTP_PROSE_DELIMITER = new RegExp(`[${PROSE_DELIMITERS}]`)
+const HTTP_URL_PATTERN = new RegExp(String.raw`https?://[^\s)\]}${PROSE_DELIMITERS}]+`, 'gi')
+export function matchHttpUrls(text: string): IterableIterator<RegExpExecArray> {
+  return text.matchAll(HTTP_URL_PATTERN)
+}
 
-export function matchHttpUrls(
-  text: string,
-): IterableIterator<RegExpMatchArray> {
-  return text.matchAll(
-    /https?:\/\/[^\s)\]}（）【】《》「」『』，。；：！？、]+/gi,
-  );
+const QUOTE_ENDS: Record<string, string> = { '"': '"', "'": "'", '“': '”', '‘': '’' }
+
+// GFM can include a closing wrapper and the prose following it in one bare
+// autolink. Preserve brackets that belong to the URL, including IPv6 hosts.
+export function splitHttpAutolink(text: string, preceding: string) {
+  const parts: { index: number; url: string }[] = []
+  const scheme = /https?:\/\//gi
+  for (let match = scheme.exec(text); match; match = scheme.exec(text)) {
+    const quote = QUOTE_ENDS[match.index ? text[match.index - 1] : preceding]
+    const brackets: string[] = []
+    let end = scheme.lastIndex
+    for (; end < text.length; end++) {
+      const char = text[end]
+      if (char === quote || PROSE_DELIMITERS.includes(char)) break
+      const open = '([{'.indexOf(char)
+      if (open >= 0) brackets.push(')]}'[open])
+      else if (')]}'.includes(char) && brackets.pop() !== char) break
+    }
+    if (end > scheme.lastIndex) parts.push({ index: match.index, url: text.slice(match.index, end) })
+    scheme.lastIndex = end + 1
+  }
+  return parts
 }
 
 export function extractFirstLink(text: string): LinkPreview | undefined {

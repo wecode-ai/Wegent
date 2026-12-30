@@ -76,30 +76,7 @@ impl brz_http_server::Authenticator<RuntimeAccount> for AppAuthenticator {
         &'a self,
         request: brz_http_server::AuthRequest<'a>,
     ) -> Result<RuntimeAccount, brz_http_server::AuthFailure> {
-        let authorization = request
-            .header("authorization")
-            .and_then(|value| std::str::from_utf8(value).ok());
-        let Some(key) = bearer_credential(authorization).filter(|key| key.starts_with("wg-"))
-        else {
-            return <Self as brz_http_server::Authenticator<SessionUser>>::authenticate(
-                self, request,
-            )
-            .await
-            .map(RuntimeAccount::from);
-        };
-        let user = crate::flexible_auth::verify_api_key(&self.state.mysql, key)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "runtime API key lookup failed");
-                brz_http_server::AuthFailure::Internal
-            })?
-            .ok_or_else(|| {
-                brz_http_server::AuthFailure::invalid_credentials(INVALID_RUNTIME_API_KEY)
-            })?;
-        Ok(RuntimeAccount {
-            user,
-            via_device_key: true,
-        })
+        authenticate_runtime_account(self, request, true).await
     }
 
     fn api_log_id<'a>(
@@ -127,6 +104,97 @@ impl brz_http_server::Authenticator<RuntimeAccount> for AppAuthenticator {
         }
         <Self as brz_http_server::Authenticator<SessionUser>>::reject(self, request, failure, arena)
     }
+}
+
+/// An active account authenticated by a user session or a personal device API
+/// key resolved without the `last_used_at` bookkeeping write.
+///
+/// Mirrors `app.core.security.get_runtime_account`, which calls
+/// `verify_api_key(db, token, update_last_used_at=False)`: only the personal
+/// key read and its owner read run, with no UPDATE, commit, or reloads. Use it
+/// for routes whose source dependency is `get_runtime_account`.
+#[derive(Debug)]
+pub struct ReadOnlyRuntimeAccount(RuntimeAccount);
+
+impl ReadOnlyRuntimeAccount {
+    pub fn via_device_key(&self) -> bool {
+        self.0.via_device_key
+    }
+}
+
+impl Deref for ReadOnlyRuntimeAccount {
+    type Target = UserRow;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl brz_http_server::Authenticator<ReadOnlyRuntimeAccount> for AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<ReadOnlyRuntimeAccount, brz_http_server::AuthFailure> {
+        authenticate_runtime_account(self, request, false)
+            .await
+            .map(ReadOnlyRuntimeAccount)
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a ReadOnlyRuntimeAccount,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        Some(&principal.user_name)
+    }
+
+    fn reject(
+        &self,
+        request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        <Self as brz_http_server::Authenticator<RuntimeAccount>>::reject(
+            self, request, failure, arena,
+        )
+    }
+}
+
+/// Shared runtime-account authentication for principals that differ only in
+/// whether the personal-key lookup writes `last_used_at`.
+async fn authenticate_runtime_account(
+    authenticator: &AppAuthenticator,
+    request: brz_http_server::AuthRequest<'_>,
+    update_last_used_at: bool,
+) -> Result<RuntimeAccount, brz_http_server::AuthFailure> {
+    let authorization = request
+        .header("authorization")
+        .and_then(|value| std::str::from_utf8(value).ok());
+    let Some(key) = bearer_credential(authorization).filter(|key| key.starts_with("wg-")) else {
+        return <AppAuthenticator as brz_http_server::Authenticator<SessionUser>>::authenticate(
+            authenticator,
+            request,
+        )
+        .await
+        .map(RuntimeAccount::from);
+    };
+    let resolved = if update_last_used_at {
+        crate::flexible_auth::verify_api_key(&authenticator.state.mysql, key).await
+    } else {
+        crate::flexible_auth::verify_personal_api_key_read_only(&authenticator.state.mysql, key)
+            .await
+    };
+    let user = resolved
+        .map_err(|error| {
+            tracing::error!(%error, "runtime API key lookup failed");
+            brz_http_server::AuthFailure::Internal
+        })?
+        .ok_or_else(|| {
+            brz_http_server::AuthFailure::invalid_credentials(INVALID_RUNTIME_API_KEY)
+        })?;
+    Ok(RuntimeAccount {
+        user,
+        via_device_key: true,
+    })
 }
 
 /// Session principal for endpoints whose source `get_current_user` shares the
@@ -437,43 +505,53 @@ pub fn decode_session_claims(config: &AuthConfig, token: &str) -> Option<Session
 /// Database user row (`users` table) for authentication.
 ///
 /// The projection mirrors the source SQLAlchemy `db.query(User)` column list
-/// exactly (all twelve mapped columns, aliased `<table>_<column>`), so the
+/// exactly (all mapped columns, aliased `<table>_<column>`), so the
 /// prepared statement matches the recorded exchange for replay. Only `id`
 /// and `is_active` are consumed by the devices endpoint. The result columns
 /// carry the `users_<column>` aliases, so every field is renamed.
-#[derive(Debug, FromMysqlRow)]
+#[derive(Debug)]
 pub struct UserRow {
-    #[mysql(rename = "users_id")]
     pub id: i32,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_user_name")]
     pub user_name: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_password_hash")]
     pub users_password_hash: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_email")]
     pub email: Option<String>,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_git_info")]
     pub git_info: Json<brz_json::OpaqueJson>,
-    #[mysql(rename = "users_is_active")]
     pub is_active: i8,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_role")]
     pub role: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_auth_source")]
     pub auth_source: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_preferences")]
     pub preferences: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_created_at")]
     pub created_at: chrono::NaiveDateTime,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_updated_at")]
     pub updated_at: chrono::NaiveDateTime,
+}
+
+impl FromMysqlRow for UserRow {
+    fn from_mysql_row(row: brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<Self> {
+        Ok(Self {
+            id: row.get_required("users_id")?,
+            user_name: row.get_required("users_user_name")?,
+            users_password_hash: row.get_required("users_password_hash")?,
+            email: row.get("users_email")?,
+            // Accounts without Git credentials can store SQL NULL or JSON null.
+            git_info: row.get("users_git_info")?.unwrap_or_else(|| {
+                Json(brz_json::OpaqueJson::from_serializable(brz_json::JsonNull))
+            }),
+            is_active: row.get_required("users_is_active")?,
+            role: row.get_required("users_role")?,
+            auth_source: row.get_required("users_auth_source")?,
+            preferences: row.get_required("users_preferences")?,
+            created_at: row.get_required("users_created_at")?,
+            updated_at: row.get_required("users_updated_at")?,
+        })
+    }
 }
 
 /// The source `db.query(User).filter(User.user_name == username).first()`
@@ -498,7 +576,7 @@ pub const USER_BY_NAME_QUERY: &str = "SELECT users.id AS users_id, users.user_na
 /// arguments) and reproduces the source line layout exactly, including the
 /// ` \n` separators and the leading space of ` LIMIT 1`. [`USER_BY_NAME_QUERY`]
 /// stays prepared for callers outside this recorded exchange.
-fn user_by_name_text_query(user_name: &str) -> String {
+pub fn user_by_name_text_query(user_name: &str) -> String {
     format!(
         "SELECT users.id AS users_id, users.user_name AS users_user_name, users.password_hash AS users_password_hash, users.email AS users_email, users.git_info AS users_git_info, users.is_active AS users_is_active, users.`role` AS users_role, users.auth_source AS users_auth_source, users.preferences AS users_preferences, users.created_at AS users_created_at, users.updated_at AS users_updated_at \nFROM users \nWHERE users.user_name = {} \n LIMIT 1",
         quote_literal(user_name)
@@ -508,7 +586,7 @@ fn user_by_name_text_query(user_name: &str) -> String {
 /// `quote_literal`: pymysql single-quoted string escaping for the request
 /// value the source renders inline. Iterates characters so multi-byte UTF-8
 /// stays intact.
-fn quote_literal(value: &str) -> String {
+pub fn quote_literal(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
     for character in value.chars() {
@@ -557,7 +635,7 @@ where
     active_user_by_name(mysql, &user_name).await
 }
 
-pub(crate) async fn active_user_by_name<M: brz_mysql::Mysql>(
+pub async fn active_user_by_name<M: brz_mysql::Mysql>(
     mysql: &M,
     user_name: &str,
 ) -> Result<UserRow, AuthFailure> {

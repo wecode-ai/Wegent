@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+export { ProjectLinkActions, CopyWebLink } from './WebLinkActions'
+
 export * from './automation'
 export * from './assistant-interaction'
 export type {
@@ -68,4 +70,5 @@ export { StandInIcon } from './StandInIcon'
 export type { Milestone, MilestoneInput, MilestonesApi } from './milestones/types'
 export type { MilestoneFilterProps, MilestoneFilterValue } from './milestones/useMilestoneFilter'
 export * from './issueParticipation'
+export { parseChangeRequestUrl, type ParsedChangeRequestUrl } from './changeRequestUrl'
 export { prepareIssueStartStatus } from './issue-detail/prepareIssueStartStatus'

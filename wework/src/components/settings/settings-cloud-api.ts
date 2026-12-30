@@ -1,7 +1,6 @@
 import { createDeviceApi } from '@/api/devices'
 import { createHttpClient } from '@/api/http'
 import { createModelApi } from '@/api/models'
-import { getRuntimeConfig } from '@/config/runtime'
 import {
   createRemoteTerminalClient,
   type RemoteTerminalClientFactory,
@@ -26,15 +25,6 @@ export function createSettingsDeviceApi(connection: CloudSettingsConnection) {
       redirectOnUnauthorized: false,
     })
   )
-}
-
-export function createActiveSettingsDeviceApi(connection: CloudSettingsConnection) {
-  if (connection.isConnected) {
-    return createSettingsDeviceApi(connection)
-  }
-
-  const { apiBaseUrl } = getRuntimeConfig()
-  return createDeviceApi(createHttpClient({ baseUrl: apiBaseUrl }))
 }
 
 export function createSettingsModelApi(connection: CloudSettingsConnection) {

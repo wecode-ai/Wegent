@@ -15,6 +15,7 @@ export function TemporaryConversationLayout({
   onRetry,
   expanded = false,
   wideComposer = false,
+  contentWidthClassName,
   showWorkbenchBackground = false,
   onRestoreConversation,
   translate: t,
@@ -31,6 +32,7 @@ export function TemporaryConversationLayout({
   onRetry?(): void
   expanded?: boolean
   wideComposer?: boolean
+  contentWidthClassName?: string
   showWorkbenchBackground?: boolean
   onRestoreConversation?(): void
   translate: CollaborationTranslate
@@ -130,12 +132,11 @@ export function TemporaryConversationLayout({
         <div
           className={cn(
             expanded &&
-              cn(
-                'relative mx-auto max-w-[calc(100%_-_2rem)]',
-                wideComposer
-                  ? 'w-[min(68rem,calc(100%_-_2rem))]'
-                  : 'w-[min(46rem,calc(100%_-_2rem))]'
-              )
+              (wideComposer
+                ? 'relative mx-auto w-[min(68rem,calc(100%_-_2rem))] max-w-[calc(100%_-_2rem)]'
+                : contentWidthClassName
+                  ? cn('relative', contentWidthClassName)
+                  : 'relative mx-auto w-[min(46rem,calc(100%_-_2rem))] max-w-[calc(100%_-_2rem)]')
           )}
         >
           {hasRestoreButton ? (
@@ -153,7 +154,10 @@ export function TemporaryConversationLayout({
           ) : null}
           <div
             data-testid="side-chat-composer-layout"
-            className={cn('pointer-events-auto', !expanded && DESKTOP_CHAT_CONTENT_WIDTH_CLASS)}
+            className={cn(
+              'pointer-events-auto',
+              !expanded && (contentWidthClassName ?? DESKTOP_CHAT_CONTENT_WIDTH_CLASS)
+            )}
           >
             {composer}
           </div>

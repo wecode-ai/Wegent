@@ -36,6 +36,7 @@ mod defaults_skills;
 mod defaults_workspace;
 mod post_process;
 mod request;
+pub(crate) use request::session_path;
 mod response;
 mod shlex;
 
@@ -96,8 +97,9 @@ const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 26] = [
 ];
 
 /// `command_service.REMOTE_MUTATING_COMMAND_KEYS`.
-const REMOTE_MUTATING_COMMAND_KEYS: [&str; 10] = [
+const REMOTE_MUTATING_COMMAND_KEYS: [&str; 11] = [
     "mkdir_p",
+    "git_clone",
     "git_checkout",
     "git_checkout_new",
     "git_add_all",
@@ -224,6 +226,15 @@ pub fn remote_command_allowed(key: &str, device_type: &str) -> bool {
         || registered_scope(key).is_some_and(|types| types.contains(&device_type))
 }
 
+/// Only the built-in home query can be delegated to the executor without
+/// losing user-provided arguments, environment, or a configured override.
+pub(crate) fn native_home_query(key: &str, no_args: bool, no_env: bool) -> bool {
+    key == "home_dir"
+        && no_args
+        && no_env
+        && configured_commands().is_ok_and(|commands| !commands.contains_key(key))
+}
+
 /// Preserve native command dispatch while respecting explicit Git overrides.
 /// Callers resolve the command first, which validates the startup configuration.
 pub fn add_executor_command_key(payload: &mut Map<String, Value>, key: &str, native_git: bool) {
@@ -293,7 +304,16 @@ pub fn resolve_local_device_command(
     Ok(default.map(|definition| CommandDefinition {
         command: Cow::Borrowed(definition.command),
         post_processor: definition.post_processor.map(Cow::Borrowed),
-        native_git: matches!(key, "git_clone" | "git_branch" | "git_branch_list"),
+        native_git: matches!(
+            key,
+            "git_clone"
+                | "git_branch"
+                | "git_branch_list"
+                | "git_branch_diff"
+                | "git_diff_unstaged"
+                | "git_diff_staged"
+                | "git_diff_last_commit"
+        ),
     }))
 }
 
@@ -474,8 +494,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn cloud_and_remote_allow_native_clone_without_opening_other_local_commands() {
+        for device in ["cloud", "remote"] {
+            assert!(remote_command_allowed("git_clone", device));
+            assert!(!remote_command_allowed("git_config", device));
+        }
+        assert!(!is_internal_command_key("git_clone"));
+        let definition = resolve_local_device_command("git_clone").unwrap().unwrap();
+        let mut payload = Map::new();
+        add_executor_command_key(&mut payload, "git_clone", definition.native_git);
+        assert_eq!(payload["command_key"], "git_clone");
+    }
+
+    #[test]
     fn native_git_dispatch_preserves_explicit_command_overrides() {
-        for key in ["git_clone", "git_branch", "git_branch_list"] {
+        for key in [
+            "git_clone",
+            "git_branch",
+            "git_branch_list",
+            "git_branch_diff",
+            "git_diff_unstaged",
+            "git_diff_staged",
+            "git_diff_last_commit",
+        ] {
             let definition = resolve_local_device_command(key).unwrap().unwrap();
             let mut payload = Map::new();
             add_executor_command_key(&mut payload, key, definition.native_git);

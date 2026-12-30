@@ -11,7 +11,9 @@ use wegent_http_compat as http_compat;
 use wegent_identity::headers;
 #[cfg(test)]
 use wegent_identity::jwt_compat;
+mod error_recommendations;
 mod models_unified;
+mod primary_group_icons;
 pub use models_unified::*;
 
 pub type ModelsState =
@@ -19,7 +21,7 @@ pub type ModelsState =
 
 brz_http_server::registry!(
     group = models_unified,
-    dependencies(mu: ModelsState),
+    dependencies(mu: ModelsState, mysql: brz_mysql::MysqlService),
     auth = wegent_identity::auth::AppAuthenticator
 );
 
@@ -30,17 +32,8 @@ pub fn routes(
     brz_http_server::Router<wegent_identity::auth::AppAuthenticator>,
     brz_http_server::RegistryError,
 > {
-    brz_http_server::handlers!(mu = state; group = models_unified)
+    let mysql = state.mysql.clone();
+    brz_http_server::handlers!(mu = state, mysql; group = models_unified)
 }
 
-/// Registered paths and HTTP method bits used to verify the active gateway route table.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_models_unified::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_models_unified);

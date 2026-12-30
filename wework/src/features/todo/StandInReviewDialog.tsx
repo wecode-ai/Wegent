@@ -66,7 +66,6 @@ export function StandInReviewDialog({
             data-dialog-close
             data-testid={`${testId}-close`}
             aria-label={t('standIn.close')}
-            title={t('standIn.close')}
             showTooltip={false}
             disabled={busy}
             onClick={close}

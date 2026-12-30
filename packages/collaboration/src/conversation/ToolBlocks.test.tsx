@@ -1,31 +1,21 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { ToolBlockItem } from './blocks/ToolBlockItem'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
 import { WebSearchSourcesChip } from './blocks/WebSearchSources'
+import { getWebSearchSourceItems } from './blocks/webSearchActivity'
 import type { ToolBlock } from './blocks/types'
 import { getBlockLabel } from './blocks/toolBlockLabels'
 import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/MarkdownServices'
 
-let container: HTMLDivElement
-let root: Root
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 function render(children: ReactNode) {
   act(() =>
-    root.render(
+    view.root.render(
       <ConversationTranslationProvider translate={createCollaborationTranslator('en')}>
         {children}
       </ConversationTranslationProvider>
@@ -80,11 +70,11 @@ describe('shared tool output without a desktop host', () => {
       />
     )
 
-    const toggle = container.querySelector<HTMLButtonElement>(
+    const toggle = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="connection-event-provider-result-toggle"]'
     )!
-    const output = () => container.querySelector('[data-testid="generic-tool-output"]')
-    expect(container.textContent).toContain('2 total, 1 ready')
+    const output = () => view.container.querySelector('[data-testid="generic-tool-output"]')
+    expect(view.container.textContent).toContain('2 total, 1 ready')
     expect(output()).toBeNull()
     act(() => toggle.click())
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
@@ -137,9 +127,9 @@ describe('shared tool output without a desktop host', () => {
           forceExpanded
         />
       )
-      expect(container.querySelector('[data-testid="auto-approval-review"]')).not.toBeNull()
-      expect(container.textContent).toContain('Check the authorized destination')
-      expect(container.textContent).toContain(
+      expect(view.container.querySelector('[data-testid="auto-approval-review"]')).not.toBeNull()
+      expect(view.container.textContent).toContain('Check the authorized destination')
+      expect(view.container.textContent).toContain(
         status === 'done'
           ? 'AI review approved'
           : status === 'error'
@@ -156,9 +146,9 @@ describe('shared tool output without a desktop host', () => {
         isStreaming={false}
       />
     )
-    const summary = container.querySelector('[data-testid="processing-summary-header"]')
+    const summary = view.container.querySelector('[data-testid="processing-summary-header"]')
     expect(summary?.textContent).toContain(count === 1 ? 'Called 1 tool' : 'Called 2 tools')
-    const toggle = container.querySelector<HTMLButtonElement>(
+    const toggle = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="processing-summary-toggle"]'
     )!
     act(() => toggle.click())
@@ -182,13 +172,13 @@ describe('shared tool output without a desktop host', () => {
         />
       </MarkdownServicesProvider>
     )
-    expect(container.querySelector('[data-testid="web-search-sources-chip"]')?.textContent).toBe(
+    expect(view.container.querySelector('[data-testid="web-search-sources-chip"]')?.textContent).toBe(
       'Sources'
     )
     vi.useFakeTimers()
     try {
       await act(async () => {
-        const trigger = container.querySelector<HTMLButtonElement>(
+        const trigger = view.container.querySelector<HTMLButtonElement>(
           '[data-testid="web-search-sources-chip"]'
         )!
         trigger.dispatchEvent(
@@ -210,6 +200,42 @@ describe('shared tool output without a desktop host', () => {
     await act(async () => link.click())
     expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/docs')
   })
+
+  it('renders domain-scoped web search without showing a missing-output notice', () => {
+    const search: ToolBlock = {
+      ...block('acp-web-search'),
+      toolName: 'web_search',
+      status: 'done',
+      toolInput: {
+        domain: 'antigravity.google',
+        query: 'antigravity.google plans',
+      },
+      toolOutput: undefined,
+    }
+    render(<ToolBlockItem block={search} forceExpanded />)
+    expect(
+      view.container.querySelector('[data-testid="web-search-activity-results"]')?.textContent
+    ).toContain('antigravity.google plans | antigravity.google')
+    expect(view.container.querySelector('[data-testid="web-search-source-icon"]')).not.toBeNull()
+    expect(view.container.textContent).not.toContain('Tool returned no content')
+    expect(getWebSearchSourceItems([search])).toEqual([
+      expect.objectContaining({
+        domain: 'antigravity.google',
+        label: 'antigravity.google',
+        url: 'https://antigravity.google',
+      }),
+    ])
+
+    render(
+      <ToolBlockItem
+        block={{ ...search, id: 'acp-web-search-error', status: 'error', toolOutput: 'Quota exceeded' }}
+        forceExpanded
+      />
+    )
+    expect(
+      view.container.querySelector('[data-testid="web-search-error-output"]')?.textContent
+    ).toBe('Quota exceeded')
+  })
   it('does not expose a working ignore button without a runtime handler', () => {
     const request: ToolBlock = {
       ...block('request-1'),
@@ -228,12 +254,68 @@ describe('shared tool output without a desktop host', () => {
       },
     }
     render(<ToolBlocksDisplay blocks={[request]} isStreaming forceExpanded />)
-    const ignore = container.querySelector<HTMLButtonElement>(
+    const ignore = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="request-user-input-ignore-button"]'
     )
     expect(ignore).not.toBeNull()
     expect(ignore?.disabled).toBe(true)
   })
+  it.each([
+    ['pending', undefined, 'Waiting for approval'],
+    ['answered', 'Decline', 'Operation denied'],
+    ['expired', undefined, 'Approval expired'],
+    ['cancelled', undefined, 'Approval cancelled'],
+    ['answered', 'Allow', 'Could not create report.md'],
+  ] as const)(
+    'shows %s approval separately from an execution failure',
+    (status, decision, label) => {
+      const request: ToolBlock = {
+        ...block('request'),
+        toolName: 'request_user_input',
+        status: status === 'pending' ? 'pending' : 'done',
+        renderPayload: {
+          kind: 'request_user_input',
+          requestId: 'approval',
+          toolCallId: 'linked',
+          interactionKind: 'mcp_form',
+          interactionStatus: status,
+          questions: [
+            {
+              id: '__mcp_approval',
+              question: 'Create report.md?',
+              options: [{ label: 'Allow' }, { label: 'Decline' }],
+            },
+          ],
+          response: decision ? { answers: { __mcp_approval: { answers: [decision] } } } : undefined,
+        },
+      }
+      const write: ToolBlock = {
+        ...block('linked'),
+        toolName: 'write',
+        toolInput: { file_path: '/work/report.md' },
+        status: status === 'pending' ? 'pending' : 'error',
+      }
+      render(
+        <ToolBlocksDisplay
+          blocks={[write, request, { ...write, id: 'unlinked', status: 'error' }]}
+          isStreaming={status === 'pending'}
+          hideRequestUserInputBlocks={status === 'pending'}
+          forceExpanded={status !== 'pending'}
+        />
+      )
+      expect(
+        view.container.querySelector('[data-processing-block-id="linked"]')?.textContent
+      ).toContain(label)
+      expect(
+        view.container.querySelector('[data-processing-block-id="unlinked"]')?.textContent
+      ).toContain('Could not create report.md')
+      if (decision !== 'Allow') {
+        expect(
+          view.container.querySelector('[data-testid="processing-summary-header"]')?.textContent
+        ).toContain('Tool activity')
+      }
+    }
+  )
   it('keeps a user-opened approval rationale when the conversation remounts', () => {
     const review: ToolBlock = {
       ...block('review-retained-details'),
@@ -244,7 +326,7 @@ describe('shared tool output without a desktop host', () => {
     const show = () =>
       render(<ToolBlocksDisplay blocks={[review]} isStreaming={false} forceExpanded />)
     show()
-    const details = container.querySelector<HTMLElement>(
+    const details = view.container.querySelector<HTMLElement>(
       '[data-testid="auto-approval-review-details"]'
     )!
     expect(details.getAttribute('aria-expanded')).toBe('false')
@@ -252,12 +334,12 @@ describe('shared tool output without a desktop host', () => {
     render(<div>Other conversation</div>)
     show()
     expect(
-      container
+      view.container
         .querySelector<HTMLElement>('[data-testid="auto-approval-review-details"]')
         ?.getAttribute('aria-expanded')
     ).toBe('true')
     expect(
-      container.querySelector('[data-testid="auto-approval-review-evidence"]')?.textContent
+      view.container.querySelector('[data-testid="auto-approval-review-evidence"]')?.textContent
     ).toContain('Private data is outside the task')
   })
 })
@@ -284,12 +366,12 @@ describe('automatic retry presentation', () => {
       <ToolBlocksDisplay blocks={[block('completed-command'), retry]} isStreaming forceExpanded />
     )
     expect(
-      container.querySelector('[data-testid="processing-summary-header"]')?.textContent
+      view.container.querySelector('[data-testid="processing-summary-header"]')?.textContent
     ).toContain(expected + ' (2/5)')
     expect(
-      container.querySelector('[data-testid="runtime-reconnecting-open-proxy-settings"]')
+      view.container.querySelector('[data-testid="runtime-reconnecting-open-proxy-settings"]')
     ).toBeNull()
-    expect(container.querySelector('[data-testid="assistant-error-card"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="assistant-error-card"]')).toBeNull()
     render(
       <ToolBlocksDisplay
         blocks={[block('completed-command'), { ...retry, status: 'done' }]}
@@ -297,7 +379,7 @@ describe('automatic retry presentation', () => {
         forceExpanded
       />
     )
-    expect(container.textContent).not.toContain('(2/5)')
+    expect(view.container.textContent).not.toContain('(2/5)')
   })
   it('uses native reconnect progress without showing the raw message', () => {
     render(
@@ -318,9 +400,9 @@ describe('automatic retry presentation', () => {
       />
     )
     expect(
-      container.querySelector('[data-testid="processing-summary-header"]')?.textContent
+      view.container.querySelector('[data-testid="processing-summary-header"]')?.textContent
     ).toContain('Reconnecting… (3/5)')
-    expect(container.textContent).not.toContain('Reconnecting... 3/5')
+    expect(view.container.textContent).not.toContain('Reconnecting... 3/5')
   })
   it('keeps overload progress through its countdown and clears it on completion', () => {
     vi.useFakeTimers()
@@ -338,11 +420,11 @@ describe('automatic retry presentation', () => {
         },
       }
       render(<ToolBlockItem block={retry} />)
-      const status = () => container.querySelector('[data-testid="runtime-overload-wait-status"]')
+      const status = () => view.container.querySelector('[data-testid="runtime-overload-wait-status"]')
       expect(status()?.textContent).toContain('10s')
       expect(status()?.textContent).toContain('(2/4)')
       expect(
-        container.querySelector('[data-testid="runtime-reconnecting-open-proxy-settings"]')
+        view.container.querySelector('[data-testid="runtime-reconnecting-open-proxy-settings"]')
       ).toBeNull()
       act(() => vi.advanceTimersByTime(10_000))
       expect(status()?.textContent).toContain('Retrying the same model')

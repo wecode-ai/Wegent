@@ -97,6 +97,54 @@ fn background_terminal_output_survives_before_execution_observes_native_completi
 }
 
 #[test]
+fn stale_turn_snapshot_cannot_reopen_exited_commands_on_a_later_page() {
+    let (handler, root) = isolated_runtime_work_handler("background-terminal-stale-turn");
+    let mut link = RuntimeTaskLink::new_pending("task-1".into(), "/project".into(), "Task".into());
+    link.thread_id = Some("thread-1".into());
+    handler.upsert_local_task(link);
+    handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+    let mut snapshots = Vec::new();
+    for (status, code) in [("completed", 0), ("failed", 1)] {
+        let mut item = json!({
+            "id":format!("cmd-{code}"), "type":"commandExecution", "command":"pwd",
+            "status":"inProgress", "processId":format!("{code}"), "aggregatedOutput":""
+        });
+        snapshots.push(item.clone());
+        item["status"] = json!(status);
+        item["exitCode"] = json!(code);
+        item["aggregatedOutput"] = json!("finished");
+        handler.record_active_codex_transcript_item(
+            "task-1",
+            "turn-1",
+            &json!({"method":"item/completed","params":{"item":item}}),
+        );
+    }
+    handler.persist_completed_codex_turn_from_notification(
+        "task-1",
+        &json!({"method":"turn/completed","params":{"threadId":"thread-1","turn":{
+            "id":"turn-1","status":"completed","items":snapshots
+        }}}),
+    );
+    handler.record_background_terminal_notification(
+        "task-1",
+        &json!({"method":"item/completed","params":{"item":snapshots[0]}}),
+    );
+    let link = handler.local_task_link("task-1").unwrap();
+    let later_page = [json!({"id":"turn-2","items":[]})];
+    let overlays = transcript_overlays::runtime_transcript_overlay_turns(&link, &later_page, &[]);
+    assert!(overlays.is_empty(), "{overlays:?}");
+    assert_eq!(handler.background_terminal_count(), 0);
+    let messages = completed_transcript_messages(&link);
+    for (index, status) in ["done", "error"].into_iter().enumerate() {
+        let block = &messages[0]["blocks"][index];
+        assert_eq!(block["status"], status);
+        assert_eq!(block["render_payload"]["exitCode"], index);
+        assert_eq!(block["tool_output"], "finished");
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn background_terminal_item_snapshot_preserves_output_received_after_initial_yield() {
     let (handler, root) = isolated_runtime_work_handler("background-terminal-item-snapshot");
     let mut link = RuntimeTaskLink::new_pending("task-1".into(), "/project".into(), "Task".into());

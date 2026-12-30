@@ -1,3 +1,4 @@
+import { createProjectSource, type ProjectControlInput } from './projectSource'
 import { expect, test, vi } from 'vitest'
 import { performance as diagnosticsPerformance } from 'node:perf_hooks'
 import { LOCAL_USER } from '@/api/local/localSession'
@@ -5,6 +6,13 @@ import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import { runtimeConversationKey } from './runtimeConversationCache'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { createWorkbenchSessionState } from './workbenchSessionState'
+import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
+import { getChangeRequestMonitor } from './changeRequestMonitor'
+import type { WorkbenchServices } from './workbenchServices'
+import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
+import { linkedChangeRequestTarget } from '@/api/changeRequests'
+import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
+import { createConnectionObserverFixture } from '@/test/connection-observer'
 
 test('restores and persists the active blank chat scope', () => {
   const onStandaloneChatKeyChange = vi.fn()
@@ -21,6 +29,117 @@ test('restores and persists the active blank chat scope', () => {
   expect(session.getSnapshot().state.standaloneChatKey).toBe(5)
   expect(onStandaloneChatKeyChange).toHaveBeenCalledOnce()
   expect(onStandaloneChatKeyChange).toHaveBeenCalledWith(5)
+})
+
+test('isolates single-task changes from unrelated task lifecycle state', () => {
+  const store = new RuntimeTaskLifecycleStore('workbench-point-update')
+  const session = createWorkbenchSessionState(LOCAL_USER, store, true)
+  const address = { deviceId: 'local-installation', taskId: 'selected-task' }
+  const pointTask = {
+    taskId: address.taskId,
+    title: 'Selected task',
+    runtime: 'acp',
+    workspacePath: '/workspace',
+  } as const
+  const task = { ...pointTask, pinned: true }
+
+  session.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: {
+      projects: [],
+      chats: [
+        {
+          deviceId: address.deviceId,
+          remoteHostId: 'registered-device',
+          workspacePath: '/workspace',
+          available: true,
+          tasks: [task, { ...task, taskId: 'other-task' }],
+        },
+      ],
+      totalTasks: 2,
+    },
+  })
+  const other = store.getTask({ ...address, taskId: 'other-task' })
+
+  const remoteAddress = { ...address, deviceId: 'registered-device' }
+  const expectedLifecycle = store.getTask(remoteAddress)
+  const updated = {
+    ...pointTask,
+    threadId: 'native-session',
+    snapshotRevision: '2',
+    running: true,
+    interactionStatus: 'waitingForUserInput',
+  } as const
+
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, updated, expectedLifecycle)).toBe(true)
+  const inventory = session.getSnapshot().state.runtimeWork
+  const settled = { ...pointTask, snapshotRevision: updated.snapshotRevision, running: false }
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, settled, expectedLifecycle)).toBe(false)
+  const stale = { ...updated, title: 'Stale title', snapshotRevision: '1' }
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, stale, store.getTask(remoteAddress))).toBe(
+    false
+  )
+  expect(session.getSnapshot().state.runtimeWork).toBe(inventory)
+
+  expect(store.getTask(address)?.task).toMatchObject({
+    threadId: 'native-session',
+    pinned: true,
+    interactionStatus: 'waitingForUserInput',
+  })
+  expect(store.getTask({ ...address, taskId: 'other-task' })).toBe(other)
+
+  const otherAddress = { ...address, taskId: 'other-task' }
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Live title' })
+  session.dispatch({
+    type: 'runtime_task_supervisor_updated',
+    address: remoteAddress,
+    supervisor: null,
+  })
+
+  expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  const newAddress = { ...address, taskId: 'new-task' }
+  session.dispatch({
+    type: 'runtime_task_optimistic_upserted',
+    project: null,
+    workspace: inventory!.chats[0],
+    task: { ...pointTask, taskId: newAddress.taskId, title: 'New task', optimistic: true },
+  })
+  expect(store.getTask({ ...remoteAddress, taskId: newAddress.taskId })?.task?.title).toBe(
+    'New task'
+  )
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.dispatch({ type: 'runtime_task_optimistic_removed', address: newAddress })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.setLifecycleEnabled(false)
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+
+  session.setLifecycleEnabled(false)
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Updated elsewhere' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Updated elsewhere')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'During read' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+  session.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: inventory!,
+    projectionOnly: true,
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Before return' })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
+  session.dispose()
 })
 
 test('keeps background context usage available without invalidating the rendered task', () => {
@@ -157,4 +276,205 @@ test('counts concurrent namespaces independently of colliding timestamps and ter
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
   }
+})
+
+test('inactive or unhydrated workbench tabs preserve shared change-request observations', async () => {
+  const fixture = createConnectionObserverFixture()
+  const executeCommand = vi.fn(async (_device: string, request: { command_key: string }) =>
+    request.command_key === 'git_push_remote_url'
+      ? { success: true, stdout: { remoteUrl: 'https://github.com/org/repo' }, stderr: '' }
+      : fixture(request as Parameters<typeof fixture>[0])
+  )
+  const services = { deviceApi: { executeCommand } } as unknown as WorkbenchServices
+  const nativeDevice = qualifyLocalRuntimeSource(
+    {
+      device_id: 'native-device',
+      device_type: 'local',
+      runtime_instance_id: 'installation',
+      runtime_features: { schemaVersion: 4, connectionEvents: { protocolVersion: 1 } },
+    } as DeviceInfo,
+    {
+      deviceId: 'native-device',
+      runtimeInstanceId: 'installation',
+      provenance: 'local-ipc',
+    }
+  )
+  const observedWork = {
+    projects: [],
+    chats: [
+      {
+        deviceId: nativeDevice.device_id,
+        tasks: [
+          {
+            taskId: 'runtime-1',
+            runtimeHandle: {
+              connectionEventSubscriptions: [
+                {
+                  subscription_key: 'watch',
+                  status: 'armed',
+                  observation_id: 'observation-account',
+                  last_collected_at: Date.parse('2026-11-15T00:00:00Z'),
+                  resource_states: [
+                    {
+                      kind: 'change_request',
+                      provider: 'github',
+                      topicId: 'https://github.com/org/repo/pull/1',
+                      observedAt: '2026-11-15T00:00:00Z',
+                      data: {
+                        number: 1,
+                        url: 'https://github.com/org/repo/pull/1',
+                        state: 'OPEN',
+                        title: 'Shared observation',
+                        headRefName: 'fix/pr-status',
+                      },
+                    },
+                  ],
+                  observed_events: 0,
+                  resource_events: [
+                    { key: 'a'.repeat(64), topicId: 'https://github.com/org/repo/pull/1' },
+                  ],
+                  source: {
+                    providerId: '@wegent/dsh-connection-git/github',
+                    profile: JSON.stringify(['https://github.com', 'account']),
+                    kind: 'repository',
+                    name: 'org/repo',
+                    monitoredObjects: [{ entityKind: 'change_request', number: 1 }],
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+    totalTasks: 1,
+  } as unknown as RuntimeWorkListResponse
+
+  const primaryState = createWorkbenchSessionState(
+    LOCAL_USER,
+    new RuntimeTaskLifecycleStore('primary-owner-observations'),
+    false
+  )
+  primaryState.dispatch({
+    type: 'bootstrapped',
+    user: LOCAL_USER,
+    projects: [],
+    devices: [nativeDevice],
+    standaloneDeviceId: nativeDevice.device_id,
+  })
+  primaryState.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: observedWork,
+  })
+  const primaryObservations = createWorkbenchOwnerObservations(primaryState, 'tab-1')
+
+  const secondaryState = createWorkbenchSessionState(
+    LOCAL_USER,
+    new RuntimeTaskLifecycleStore('secondary-owner-observations'),
+    false
+  )
+  const secondaryObservations = createWorkbenchOwnerObservations(secondaryState, 'tab-2')
+
+  const monitor = getChangeRequestMonitor(services.deviceApi)
+  const target = {
+    ...linkedChangeRequestTarget('local-device', 'https://github.com/org/repo/pull/1')!,
+    taskId: 'runtime-1',
+  }
+  const stop = monitor.register(target)
+  try {
+    primaryObservations.observe(services, false, true)
+    await monitor.refresh()
+    expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Shared observation')
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
+    expect(executeCommand).not.toHaveBeenCalled()
+
+    // Secondary tab mounting while bootstrapping or inactive must not clobber shared observations.
+    secondaryObservations.observe(services, false, false)
+    secondaryObservations.observe(services, false, true)
+    await monitor.refresh()
+    expect(executeCommand).not.toHaveBeenCalled()
+    expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Shared observation')
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
+
+    // Real bootstrapped transition clears isBootstrapping before runtimeWork arrives;
+    // activating this tab must still preserve shared observations instead of starting UI observers.
+    secondaryState.dispatch({
+      type: 'bootstrapped',
+      user: LOCAL_USER,
+      projects: [],
+      devices: [nativeDevice],
+      standaloneDeviceId: nativeDevice.device_id,
+    })
+    expect(secondaryState.getSnapshot().state.isBootstrapping).toBe(false)
+    expect(secondaryState.getSnapshot().state.runtimeWork).toBeNull()
+    secondaryObservations.observe(services, false, true)
+    await monitor.refresh()
+    expect(executeCommand).not.toHaveBeenCalled()
+    expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Shared observation')
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
+
+    // Receiving devices_refreshed while runtimeWork is still null also preserves observations.
+    secondaryState.dispatch({
+      type: 'devices_refreshed',
+      user: LOCAL_USER,
+      devices: [nativeDevice],
+      standaloneDeviceId: nativeDevice.device_id,
+    })
+    secondaryObservations.observe(services, false, true)
+    await monitor.refresh()
+    expect(executeCommand).not.toHaveBeenCalled()
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
+
+    // Once runtimeWork actually loads without that observation, the monitor transitions normally.
+    secondaryState.dispatch({
+      type: 'runtime_work_refreshed',
+      runtimeWork: { projects: [], chats: [], totalTasks: 0 },
+    })
+    secondaryObservations.observe(services, false, true)
+    await vi.waitFor(() =>
+      expect(
+        executeCommand.mock.calls.some(
+          ([, request]) => request.command_key === 'connection_observer_start'
+        )
+      ).toBe(true)
+    )
+  } finally {
+    stop()
+    primaryObservations.suspend()
+    secondaryObservations.suspend()
+  }
+})
+
+test('creation discovery can use the local device while project inventory is unavailable', async () => {
+  const source = createProjectSource('local')
+  const expiresAt = Date.now() + 59000
+  const state = {
+    devices: [{ device_id: 'local', device_type: 'local', status: 'online' }],
+    runtimeWork: null,
+  }
+  const input = { state } as unknown as ProjectControlInput
+  source.attach(input)
+  await source.prepare(expiresAt, false)
+  let ready = false
+  const edit = source.prepare(expiresAt, true).then(() => {
+    ready = true
+  })
+  await Promise.resolve()
+  expect(ready).toBe(false)
+  source.attach({
+    ...input,
+    state: { ...input.state, runtimeWork: { projects: [] } as RuntimeWorkListResponse },
+  })
+  await edit
+  expect(ready).toBe(true)
+})
+
+test('project archive approval belongs to one owner session and expires with the original request', () => {
+  const source = createProjectSource('owner')
+  const ticket = source.approveArchive(Date.now() + 59000)
+  expect(() => createProjectSource('owner').consumeArchive(ticket)).toThrow()
+  source.consumeArchive(ticket)
+  expect(() => source.consumeArchive(ticket)).toThrow()
+  const expired = source.approveArchive(Date.now() - 1)
+  expect(() => source.consumeArchive(expired)).toThrow()
 })

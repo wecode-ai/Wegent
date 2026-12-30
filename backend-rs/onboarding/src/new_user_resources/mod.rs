@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
-use crate::state::AppState;
+use crate::OnboardingResources;
 
 mod repository;
 mod schema;
@@ -26,7 +26,7 @@ pub fn resource_directory() -> PathBuf {
 }
 
 /// Apply defaults with the same best-effort per-resource failure boundary.
-pub async fn apply(state: &AppState, tasks: &dyn tasks::TaskResources, user_id: i64) {
+pub async fn apply(state: &OnboardingResources, user_id: i64) {
     let permit = match FILE_READS.acquire().await {
         Ok(p) => p,
         Err(_) => return,
@@ -44,7 +44,7 @@ pub async fn apply(state: &AppState, tasks: &dyn tasks::TaskResources, user_id: 
         }
     };
     for mut resource in resources {
-        if apply_one(state, tasks, user_id, &mut resource)
+        if apply_one(state, state.seed_tasks.as_ref(), user_id, &mut resource)
             .await
             .is_err()
         {
@@ -104,7 +104,7 @@ fn load_file(path: &Path) -> Result<Vec<Value>> {
 }
 
 async fn apply_one(
-    state: &AppState,
+    state: &OnboardingResources,
     tasks: &dyn tasks::TaskResources,
     user_id: i64,
     resource: &mut Value,

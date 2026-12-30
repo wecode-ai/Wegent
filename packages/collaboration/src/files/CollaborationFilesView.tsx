@@ -31,6 +31,7 @@ import type {
   CollaborationTaskAttachment,
   CollaborationTextPreviewFile,
 } from './types'
+import { Tooltip } from '../controls/Tooltip'
 
 const EMPTY_FILES: never[] = []
 
@@ -120,9 +121,7 @@ function CollaborationFilesContent({
         : null
   const error =
     operationError ??
-    (loadFailure
-      ? t('todo.files_load_failed', '无法加载文件，请检查连接后重试。')
-      : null)
+    (loadFailure ? t('todo.files_load_failed', '无法加载文件，请检查连接后重试。') : null)
   const [editingFileId, setEditingFileId] = useState<string | null>(null)
   const [editingPath, setEditingPath] = useState('')
   const [previewTarget, setPreviewTarget] = useState<FilePreviewTarget | null>(null)
@@ -162,9 +161,9 @@ function CollaborationFilesContent({
     renderTooltip ? (
       renderTooltip(label, child, align)
     ) : (
-      <span title={label} className="inline-flex">
-        {child}
-      </span>
+      <Tooltip label={label ?? ''} onlyWhenTruncated="not-full">
+        <span className="inline-flex">{child}</span>
+      </Tooltip>
     )
 
   async function loadPreview(target: FilePreviewTarget) {

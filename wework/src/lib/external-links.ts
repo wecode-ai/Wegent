@@ -7,6 +7,7 @@ import { browserDiagnosticOrigin } from './browser-url'
 import { getAppPreferences, type BrowserLinkTarget } from '@/desktop/appPreferences'
 import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import { parseConversationMentionHref } from './conversation-mentions'
+import { parseCloudIssueLink } from '@wegent/collaboration/weworkLinks'
 import { parseIssueMentionHref } from './issue-mentions'
 
 interface OpenExternalUrlOptions {
@@ -164,7 +165,11 @@ export function installExternalLinkHandler() {
     const anchor = findClickedAnchor(event)
     if (!anchor) return
     const href = anchorHref(anchor)
-    if (parseConversationMentionHref(href) || parseIssueMentionHref(href)) {
+    if (
+      parseConversationMentionHref(href) ||
+      parseIssueMentionHref(href) ||
+      parseCloudIssueLink(href)
+    ) {
       // Internal references navigate through their owning React handler, never the browser.
       event.preventDefault()
       return

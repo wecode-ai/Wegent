@@ -102,7 +102,7 @@ export function getRecommendedModelsForError(
  * Caches results for 5 minutes. Falls back to empty recommendations
  * if the API is unavailable.
  */
-export function useErrorRecommendations() {
+export function useErrorRecommendations(enabled = true) {
   const [recommendations, setRecommendations] = useState<Record<string, ErrorRecommendationEntry>>(
     getCachedRecommendations()
   )
@@ -110,7 +110,7 @@ export function useErrorRecommendations() {
   const fetchedRef = useRef(false)
 
   useEffect(() => {
-    if (fetchedRef.current) return
+    if (!enabled || fetchedRef.current) return
 
     if (hasFreshCache()) {
       setRecommendations(cachedEntry?.data ?? {})
@@ -127,7 +127,7 @@ export function useErrorRecommendations() {
       .finally(() => {
         setIsLoading(false)
       })
-  }, [])
+  }, [enabled])
 
   const getRecommendedModels = useCallback(
     (errorType: string): UnifiedModel[] => getRecommendedModelsForError(recommendations, errorType),

@@ -6,14 +6,14 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::super::{BackgroundJobRegistry, project, with_lock_watchdog};
-use crate::AppState;
+use crate::responses::dispatch::DispatchResources;
 
 pub(crate) const SCAN: &str = "wegent.managed_issue.scan";
 pub(crate) const EXECUTE: &str = "wegent.managed_issue.execute";
 
 pub(super) fn register(
     registry: &mut BackgroundJobRegistry,
-    app: Arc<AppState>,
+    app: Arc<DispatchResources>,
     interval: Duration,
 ) -> Result<()> {
     let scanner = app.clone();
@@ -29,13 +29,19 @@ pub(super) fn register(
                 return Ok(json!({"status":"skipped","reason":"scheduler_disabled"}));
             }
             Ok(with_lock_watchdog(
-                &app.background_jobs,
+                &app.hooks.background_jobs,
                 &context,
                 "wegent:lock:managed_issue_scan",
                 Duration::from_secs(120),
-                async {
-                    super::prepare_queued_assignments(&app).await?;
-                    super::managed::prepare(&app).await?;
+                || async {
+                    super::prepare_queued_assignments(
+                        app.requests.resource_lookup(),
+                        &app.requests.auth,
+                        &app.requests.erp,
+                        app.hooks.issue_im_recipient.as_deref(),
+                    )
+                    .await?;
+                    super::managed::prepare(&app.requests, &app.hooks).await?;
                     Ok(json!({"status":"ok"}))
                 },
             )

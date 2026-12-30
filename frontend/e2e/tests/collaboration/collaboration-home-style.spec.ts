@@ -205,3 +205,32 @@ test('renders the shared personal home and a continuous collaboration sidebar', 
     await archiveResource(page, `/api/v1/workspaces/${encodeURIComponent(workspace.id)}`)
   }
 })
+
+test('switches personal issue scopes in place outside the project sidebar', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 830 })
+  await page.goto('/collaboration/projects')
+  const sidebar = page.getByTestId('collaboration-platform-sidebar')
+  const home = sidebar.getByTestId('collaboration-primary-home')
+  const projects = sidebar.getByTestId('collaboration-primary-projects')
+  const create = sidebar.getByTestId('collaboration-primary-create-issue')
+  await expect(projects).toHaveAttribute('aria-current', 'page', { timeout: 10_000 })
+  await expect(projects).toHaveCSS('font-weight', '600')
+  await expect(create).toHaveCSS('justify-content', 'center')
+  await expect(sidebar.getByTestId('collaboration-primary-agents')).toBeVisible()
+  const items = page.getByTestId('personal-home-items-region')
+  await expect(home).not.toHaveAttribute('aria-expanded')
+  await expect(home).not.toHaveAttribute('aria-current')
+  await expect(items).toBeHidden()
+  await expect(projects).toHaveAttribute('aria-current', 'page')
+  await home.click()
+  await expect(home).toHaveAttribute('aria-current', 'page')
+  await expect(sidebar.getByTestId(/^collaboration-primary-issues-/)).toHaveCount(0)
+  for (const scope of ['assigned', 'participating', 'created']) {
+    const button = items.getByTestId(`personal-home-scope-${scope}`)
+    await expect(button).toBeVisible()
+    await button.click()
+    await expect(button).toHaveAttribute('aria-pressed', 'true')
+    await expect(home).toHaveAttribute('aria-current', 'page')
+    await expect(page).toHaveURL(/\/collaboration$/)
+  }
+})

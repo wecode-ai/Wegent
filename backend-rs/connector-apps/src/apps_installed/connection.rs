@@ -9,11 +9,11 @@
 //! the OAuth status and encrypted tokens in `spec`, and a stored expiry that is
 //! at or before the current UTC time turns a `connected` status into
 //! `expired`.
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDateTime, Timelike, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::sensitive_data::CryptoError;
+use crate::{personal_credentials, sensitive_data::CryptoError};
 
 use super::db::KindRow;
 use super::models::{ConnectionResponse, ToolSummary};
@@ -39,6 +39,8 @@ struct CachedToolSummary {
     /// tool call.
     #[serde(default, rename = "inputSchema")]
     input_schema: Option<brz_json::OpaqueJson>,
+    #[serde(default, rename = "runtimeMetadata")]
+    runtime_metadata: Option<brz_json::OpaqueJson>,
 }
 
 /// Parsed `spec` of one `ConnectorConnection` Kind (`_row_to_connection`).
@@ -46,6 +48,12 @@ struct CachedToolSummary {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ConnectionSpec {
+    #[serde(rename = "connectorAppSlug")]
+    connector_app_slug: Option<String>,
+    #[serde(rename = "personalBinding")]
+    personal_binding: Option<personal_credentials::Binding>,
+    #[serde(rename = "oauthDisconnectId")]
+    generation: Option<String>,
     /// `str(spec.get("status") or "disconnected")`.
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
     status: String,
@@ -70,6 +78,8 @@ struct ConnectionSpec {
     /// `spec.get("refreshTokenEncrypted")`: `None` when null or absent.
     #[serde(rename = "refreshTokenEncrypted")]
     refresh_token_encrypted: Option<String>,
+    #[serde(rename = "oauthRegistrationId")]
+    oauth_registration_id: Option<brz_json::OpaqueJson>,
     /// `spec.get("tokenType") or "bearer"`.
     #[serde(
         rename = "tokenType",
@@ -77,7 +87,11 @@ struct ConnectionSpec {
     )]
     token_type: String,
     /// `spec.get("toolSummaries")`: the last successful tool discovery cache.
-    #[serde(rename = "toolSummaries", default)]
+    #[serde(
+        rename = "toolSummaries",
+        default,
+        deserialize_with = "brz_json::adapters::null_as_default"
+    )]
     tool_summaries: Vec<CachedToolSummary>,
     /// `spec.get("toolsDiscoveredAt")`; only a string can parse into a datetime.
     #[serde(rename = "toolsDiscoveredAt")]
@@ -97,6 +111,8 @@ struct ConnectionDocument {
 /// `ConnectorConnection`: the authorization state one user has for one app.
 #[derive(Debug)]
 pub(crate) struct ConnectorConnection {
+    pub(crate) slug: String,
+    pub(crate) personal_revision: Option<String>,
     /// `status` after `str(... or "disconnected")`.
     pub status: String,
     pub external_account_name: Option<String>,
@@ -106,6 +122,7 @@ pub(crate) struct ConnectorConnection {
     pub access_token_encrypted: String,
     /// `ConnectorConnection.refresh_token_encrypted`.
     pub refresh_token_encrypted: Option<String>,
+    pub oauth_registration_id: Option<i64>,
     /// `ConnectorConnection.token_type`.
     pub token_type: String,
     /// Cached tool summaries from the last successful discovery.
@@ -114,6 +131,7 @@ pub(crate) struct ConnectorConnection {
     pub tools_discovered_at: Option<NaiveDateTime>,
     /// `ConnectorConnection.last_error`: the extracted failure message.
     pub last_error: Option<String>,
+    pub last_error_at: Option<NaiveDateTime>,
 }
 
 pub enum ConnectorCredentialError {
@@ -126,22 +144,22 @@ pub enum ConnectorCredentialError {
 
 /// Reads an active grant for callers that use the stored access token without refreshing it.
 pub async fn connected_access_token(
-    mysql: &brz_mysql::MysqlService,
+    mysql: &impl brz_mysql::Mysql,
     slug: &str,
     user_id: i64,
 ) -> Result<String, ConnectorCredentialError> {
-    let row = super::db::find_connector_connection(mysql, slug, user_id)
-        .await
-        .map_err(|_| ConnectorCredentialError::Lookup)?
-        .ok_or(ConnectorCredentialError::NotConnected)?;
+    let row = if slug == "github" {
+        super::db::find_connector_connection(mysql, slug, user_id).await
+    } else {
+        super::db::find_bound_app_connection(mysql, slug, user_id, None).await
+    }
+    .map_err(|_| ConnectorCredentialError::Lookup)?
+    .ok_or(ConnectorCredentialError::NotConnected)?;
     let connection = ConnectorConnection::from_row(&row);
     if connection.status != "connected" {
         return Err(ConnectorCredentialError::NotConnected);
     }
-    if connection
-        .expires_at
-        .is_some_and(|at| at <= Utc::now().naive_utc())
-    {
+    if is_expired(&connection) {
         return Err(ConnectorCredentialError::Expired);
     }
     let token = connection
@@ -156,13 +174,45 @@ pub async fn connected_access_token(
 impl ConnectorConnection {
     /// `_row_to_connection`: decode one `ConnectorConnection` kinds row.
     pub(crate) fn from_row(row: &KindRow) -> Self {
-        let spec = row
+        Self::decode(row, None)
+    }
+
+    pub(crate) fn for_app(row: &KindRow, app: &super::service::ConnectorApp, user_id: i64) -> Self {
+        Self::decode(row, Some((app, user_id)))
+    }
+
+    fn decode(row: &KindRow, context: Option<(&super::service::ConnectorApp, i64)>) -> Self {
+        let mut spec = row
             .kinds_json
             .0
             .project::<ConnectionDocument>()
             .and_then(|document| document.spec)
             .unwrap_or_default();
+        let generation = spec.generation.take().unwrap_or_default();
+        let personal = context.filter(|(app, _)| personal_credentials::managed(app));
+        let personal_authorized = personal.is_some_and(|(app, user_id)| {
+            spec.personal_binding.as_ref().is_some_and(|binding| {
+                spec.token_type == "personal"
+                    && !generation.is_empty()
+                    && spec.connector_app_slug.as_deref() == Some(app.slug.as_str())
+                    && !spec.access_token_encrypted.is_empty()
+                    && spec.refresh_token_encrypted.is_none()
+                    && spec.oauth_registration_id.is_none()
+                    && spec.expires_at.is_none()
+                    && binding.matches(app, user_id, row)
+            })
+        });
+        // Never expose a stale account, tool cache or secret through another
+        // auth mode. Keep the generation so a fresh form can replace the grant.
+        if !personal_authorized && (spec.personal_binding.is_some() || personal.is_some()) {
+            spec = ConnectionSpec::default();
+        }
+        let (last_error, last_error_at) = parse_last_error(spec.last_error.as_ref());
         Self {
+            slug: row.kinds_name.clone(),
+            personal_revision: personal.map(|(app, user_id)| {
+                personal_credentials::revision(app, user_id, Some(&generation))
+            }),
             status: if spec.status.is_empty() {
                 "disconnected".to_string()
             } else {
@@ -175,6 +225,11 @@ impl ConnectorConnection {
             refresh_token_encrypted: spec
                 .refresh_token_encrypted
                 .filter(|value| !value.is_empty()),
+            oauth_registration_id: spec
+                .oauth_registration_id
+                .as_ref()
+                .and_then(|value| value.project::<i64>())
+                .filter(|id| *id > 0),
             token_type: if spec.token_type.is_empty() {
                 "bearer".to_string()
             } else {
@@ -189,13 +244,15 @@ impl ConnectorConnection {
                     description: tool.description,
                     raw_tool_name: tool.raw_tool_name,
                     input_schema: tool.input_schema,
+                    runtime_metadata: tool.runtime_metadata,
                 })
                 .collect(),
             tools_discovered_at: spec
                 .tools_discovered_at
                 .as_deref()
                 .and_then(parse_expires_at),
-            last_error: parse_last_error(spec.last_error.as_ref()),
+            last_error,
+            last_error_at,
         }
     }
 
@@ -210,6 +267,8 @@ impl ConnectorConnection {
             crate::sensitive_data::decrypt_sensitive_data(&self.access_token_encrypted)?;
         Ok(if decrypted == self.access_token_encrypted {
             String::new()
+        } else if let Some(revision) = &self.personal_revision {
+            personal_credentials::open_fields(&decrypted, revision)?
         } else {
             decrypted
         })
@@ -225,17 +284,27 @@ impl ConnectorConnection {
 
     /// `_cached_tools`: the cached tool surface while it is still fresh, or
     /// `None` when discovery has to run again.
+    pub(crate) fn fresh_directory(&self) -> bool {
+        self.last_error.is_none()
+            && !self.tool_summaries.is_empty()
+            && self.tools_discovered_at.is_some_and(|at| {
+                // Spread active refreshes over minutes 8–10 without background polling.
+                let age = Utc::now().naive_utc() - at;
+                age >= chrono::TimeDelta::zero()
+                    && age
+                        <= chrono::TimeDelta::seconds(
+                            TOOL_CACHE_TTL_SECONDS
+                                - at.and_utc().timestamp_subsec_micros() as i64 % 121,
+                        )
+            })
+    }
+
     pub(crate) fn cached_tool_entries(
         &self,
         slug: &str,
         allowlist: &[String],
     ) -> Option<Vec<Value>> {
-        if self.tool_summaries.is_empty() {
-            return None;
-        }
-        let discovered_at = self.tools_discovered_at?;
-        let age = Utc::now().naive_utc() - discovered_at;
-        if age > chrono::TimeDelta::seconds(TOOL_CACHE_TTL_SECONDS) {
+        if !self.fresh_directory() {
             return None;
         }
         Some(
@@ -287,44 +356,76 @@ pub(crate) fn is_usable(connection: Option<&ConnectorConnection>) -> bool {
         // Stored authorization and decryption readiness are different states.
         // Let session setup report an unreadable credential as a configuration
         // fault rather than silently turning it into missing authorization.
-        "expired" => connection.refresh_token_encrypted.is_some(),
+        "expired" => has_oauth_client(connection) && connection.refresh_token_encrypted.is_some(),
         _ => false,
     }
 }
 
-/// `_parse_last_error`: an object's non-empty `message`, or a non-empty string.
-fn parse_last_error(value: Option<&brz_json::OpaqueJson>) -> Option<String> {
-    let value = value?;
-    if let Some(message) = value.project::<String>() {
-        return (!message.is_empty()).then_some(message);
-    }
-    let object = value.project::<LastErrorMessage>()?;
-    object.message.filter(|message| !message.is_empty())
+pub(crate) fn has_oauth_client(connection: &ConnectorConnection) -> bool {
+    connection.slug == "github" || connection.oauth_registration_id.is_some()
 }
 
-/// The `record_tool_error` payload (`{"message": ..., "at": ...}`).
+pub(crate) fn has_current_binding(connection: &ConnectorConnection) -> bool {
+    has_oauth_client(connection)
+        || (connection.personal_revision.is_some() && connection.token_type == "personal")
+}
+
+fn is_expired(connection: &ConnectorConnection) -> bool {
+    !has_current_binding(connection)
+        || connection.expires_at.is_some_and(|at| {
+            let now = Utc::now();
+            at <= now.naive_utc()
+        })
+}
+
+/// `_parse_last_error`: an object's non-empty `message`, or a non-empty string.
+fn parse_last_error(
+    value: Option<&brz_json::OpaqueJson>,
+) -> (Option<String>, Option<NaiveDateTime>) {
+    let Some(value) = value else {
+        return (None, None);
+    };
+    if let Some(message) = value.project::<String>() {
+        return ((!message.is_empty()).then_some(message), None);
+    }
+    let Some(object) = value.project::<LastErrorMessage>() else {
+        return (None, None);
+    };
+    (
+        object.message.filter(|message| !message.is_empty()),
+        object.at.as_deref().and_then(parse_expires_at),
+    )
+}
+
 #[derive(Debug, serde::Deserialize)]
 struct LastErrorMessage {
     message: Option<String>,
+    at: Option<String>,
 }
 
-/// `datetime.fromisoformat(raw.replace("Z", "+00:00"))`, then `.replace(tzinfo=None)`:
-/// a timezone suffix is dropped without converting the wall-clock value.
+/// Normalize timezone-aware stored timestamps to naive UTC, as in _parse_timestamp.
 fn parse_expires_at(raw: &str) -> Option<NaiveDateTime> {
     if raw.is_empty() {
         return None;
     }
     let normalized = raw.replace('Z', "+00:00");
-    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&normalized) {
-        // `replace(tzinfo=None)` drops the offset; it does not convert.
-        return Some(parsed.naive_local());
-    }
-    NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").ok()
+    let parsed = if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&normalized) {
+        parsed.naive_utc()
+    } else {
+        NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").ok()?
+    };
+    // Python datetimes discard fractional digits below microsecond precision.
+    parsed.with_nanosecond(parsed.nanosecond() / 1_000 * 1_000)
 }
 
 /// Pydantic's naive-datetime wire form (`2026-10-16T09:01:23.898264`).
 pub(crate) fn render_datetime(value: NaiveDateTime) -> String {
-    value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()
+    let format = if value.nanosecond() < 1_000 {
+        "%Y-%m-%dT%H:%M:%S"
+    } else {
+        "%Y-%m-%dT%H:%M:%S%.6f"
+    };
+    value.format(format).to_string()
 }
 
 /// `ConnectorConnectionService.response`: a missing connection answers
@@ -343,11 +444,7 @@ pub(crate) fn response(connection: Option<&ConnectorConnection>) -> ConnectionRe
         };
     };
     let mut status = connection.status.clone();
-    if status == "connected"
-        && connection
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= Utc::now().naive_utc())
-    {
+    if status == "connected" && is_expired(connection) {
         status = "expired".to_string();
     }
     ConnectionResponse {
@@ -401,6 +498,20 @@ mod tests {
     }
 
     #[test]
+    fn stored_offsets_are_normalized_before_comparing_and_rendering() {
+        let connection = ConnectorConnection::from_row(&row(serde_json::json!({
+            "expiresAt": "2026-10-16T01:01:23.898264+08:00",
+            "toolsDiscoveredAt": "2026-10-15T13:01:23.898264-04:00",
+        })));
+        let view = response(Some(&connection));
+        assert_eq!(
+            view.expires_at.as_deref(),
+            Some("2026-10-15T17:01:23.898264")
+        );
+        assert_eq!(view.last_discovered_at, view.expires_at);
+    }
+
+    #[test]
     fn decodes_the_stored_spec() {
         let connection = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
@@ -434,12 +545,14 @@ mod tests {
     fn a_stored_expiry_turns_connected_into_expired() {
         let expired = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
+            "oauthRegistrationId": 42,
             "expiresAt": iso(Utc::now().naive_utc() - Duration::days(2)),
         })));
         assert_eq!(response(Some(&expired)).status, "expired");
 
         let connected = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
+            "oauthRegistrationId": 42,
             "expiresAt": iso(Utc::now().naive_utc() + Duration::hours(1)),
         })));
         assert_eq!(response(Some(&connected)).status, "connected");
@@ -454,10 +567,36 @@ mod tests {
     }
 
     #[test]
+    fn response_renders_stored_expiry_with_python_microsecond_precision() {
+        let cases = [
+            (
+                "2025-08-09T03:04:05.123456789",
+                "2025-08-09T03:04:05.123456",
+            ),
+            ("2025-08-09T03:04:05.123", "2025-08-09T03:04:05.123000"),
+            ("2025-08-09T03:04:05.000000999", "2025-08-09T03:04:05"),
+            ("2025-08-09T03:04:05", "2025-08-09T03:04:05"),
+        ];
+        for (stored, expected) in cases {
+            let connection = ConnectorConnection::from_row(&row(serde_json::json!({
+                "status": "expired",
+                "expiresAt": stored,
+            })));
+
+            assert_eq!(
+                response(Some(&connection)).expires_at.as_deref(),
+                Some(expected),
+                "stored {stored}",
+            );
+        }
+    }
+
+    #[test]
     fn response_forwards_the_recorded_view() {
-        let expires_at = iso(Utc::now().naive_utc() + Duration::hours(1));
+        let expires_at = "2099-08-09T03:04:05.123456";
         let connection = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
+            "oauthRegistrationId": 42,
             "expiresAt": expires_at,
             "externalAccountName": "chenbo",
             "grantedScopes": ["user"],
@@ -465,12 +604,12 @@ mod tests {
         let view = response(Some(&connection));
         assert_eq!(view.status, "connected");
         assert_eq!(view.external_account_name.as_deref(), Some("chenbo"));
-        assert_eq!(view.expires_at.as_deref(), Some(expires_at.as_str()));
+        assert_eq!(view.expires_at.as_deref(), Some(expires_at));
     }
 
     #[test]
     fn response_carries_the_discovery_state() {
-        let discovered_at = iso(Utc::now().naive_utc());
+        let discovered_at = "2025-08-09T03:04:05.123456";
         let connection = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
             "toolsDiscoveredAt": discovered_at,
@@ -482,10 +621,7 @@ mod tests {
         let view = response(Some(&connection));
 
         assert_eq!(view.last_error.as_deref(), Some("upstream unavailable"));
-        assert_eq!(
-            view.last_discovered_at.as_deref(),
-            Some(discovered_at.as_str())
-        );
+        assert_eq!(view.last_discovered_at.as_deref(), Some(discovered_at));
         assert_eq!(view.tool_count, 1);
     }
 
@@ -589,6 +725,7 @@ mod tests {
         crate::sensitive_data::use_test_key();
         let expired: ConnectorConnection = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
+            "oauthRegistrationId": 42,
             "expiresAt": "2020-01-01T00:00:00",
             "accessTokenEncrypted": encrypt_sensitive_data("access").unwrap(),
             "refreshTokenEncrypted": encrypt_sensitive_data("refresh").unwrap(),
@@ -598,14 +735,36 @@ mod tests {
 
         let without_refresh = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
+            "oauthRegistrationId": 42,
             "expiresAt": "2020-01-01T00:00:00",
             "accessTokenEncrypted": encrypt_sensitive_data("access").unwrap(),
         })));
         assert!(!is_usable(Some(&without_refresh)));
         assert!(!is_usable(None));
+        for invalid_id in [
+            serde_json::json!(null),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!("42"),
+        ] {
+            let unbound = ConnectorConnection::from_row(&row(serde_json::json!({
+                "status": "connected",
+                "oauthRegistrationId": invalid_id,
+                "refreshTokenEncrypted": "legacy-token",
+                "externalAccountName": "previous-account",
+            })));
+            let view = response(Some(&unbound));
+            assert_eq!(view.status, "expired");
+            assert_eq!(
+                view.external_account_name.as_deref(),
+                Some("previous-account")
+            );
+            assert!(!is_usable(Some(&unbound)));
+        }
 
         let unreadable = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
+            "oauthRegistrationId": 42,
             "expiresAt": "2020-01-01T00:00:00",
             "accessTokenEncrypted": encrypt_sensitive_data("access").unwrap(),
             "refreshTokenEncrypted": "unreadable",

@@ -37,18 +37,26 @@ pub(super) async fn generation_context(
     user_id: i64,
     generation: Option<&Value>,
 ) -> Result<Option<Value>, FastApiError> {
-    let current_attachments = contexts::attachments_by_subtask(mysql, user_subtask_id)
-        .await
-        .map_err(super::request::dependency)?;
-    use brz_mysql::FromMysqlRow;
-    let task_attachments = task_store
-        .list_task_attachment_contexts_on(&mut &*mysql, task_id)
-        .await
-        .map_err(super::request::dependency)?
-        .into_iter()
-        .map(contexts::SubtaskContextRow::from_mysql_row)
-        .collect::<brz_mysql::MysqlResult<Vec<_>>>()
-        .map_err(super::request::dependency)?;
+    let (current_attachments, task_attachments) =
+        if wegent_execution_preparation::subscription::history_limit().is_some() {
+            orm_attachments(mysql, task_store, task_id, user_subtask_id)
+                .await
+                .map_err(super::request::dependency)?
+        } else {
+            let current_attachments = contexts::attachments_by_subtask(mysql, user_subtask_id)
+                .await
+                .map_err(super::request::dependency)?;
+            use brz_mysql::FromMysqlRow;
+            let task_attachments = task_store
+                .list_task_attachment_contexts_on(&mut &*mysql, task_id)
+                .await
+                .map_err(super::request::dependency)?
+                .into_iter()
+                .map(contexts::SubtaskContextRow::from_mysql_row)
+                .collect::<brz_mysql::MysqlResult<Vec<_>>>()
+                .map_err(super::request::dependency)?;
+            (current_attachments, task_attachments)
+        };
     Ok(skill_generation::enrich_skill_generation_context(
         generation,
         &current_attachments,
@@ -73,12 +81,19 @@ pub(super) async fn workspace<M: brz_mysql::Mysql>(
     project_id: i64,
     user_id: i64,
     created_git_repository: Option<&Value>,
+    direct_builder: bool,
 ) -> WorkspaceReads {
     let workspace_resource = if let Some(repository) = created_git_repository {
         let branch = repository["branchName"].as_str().unwrap_or_default();
         Some((repository.clone(), branch.to_owned()))
     } else {
-        super::project_workspace::workspace_repository(task_store, task_json, user_id).await
+        super::project_workspace::workspace_repository(
+            task_store,
+            task_json,
+            user_id,
+            direct_builder,
+        )
+        .await
     };
     let project_config =
         super::project_workspace::load_project_config(mysql, project_id, user_id).await;
@@ -86,4 +101,30 @@ pub(super) async fn workspace<M: brz_mysql::Mysql>(
         workspace_resource,
         project_config,
     }
+}
+
+// The internal ORM attachment lookup uses the ORM's scalar subquery against
+// the task's physical subtask table, including migrated legacy tasks.
+async fn orm_attachments(
+    mysql: &brz_mysql::MysqlService,
+    store: &dyn TaskStore,
+    task_id: i64,
+    user_subtask_id: i64,
+) -> brz_mysql::MysqlResult<(
+    Vec<contexts::SubtaskContextRow>,
+    Vec<contexts::SubtaskContextRow>,
+)> {
+    // Both queries filter to attachments, excluding remote workspace artifacts.
+    let projection = wegent_task_store::task_store_listing::full_subtask_context_columns();
+    let current = mysql
+        .fetch_all(
+            format!("SELECT {projection} FROM subtask_contexts WHERE subtask_contexts.subtask_id = {user_subtask_id} AND subtask_contexts.context_type = 'attachment' ORDER BY subtask_contexts.created_at"),
+            (),
+        )
+        .await?;
+    let table = store.message_edit_tables(task_id).await?.subtasks;
+    let query = format!(
+        "SELECT {projection} \nFROM subtask_contexts \nWHERE subtask_contexts.subtask_id IN (SELECT {table}.id \nFROM {table} \nWHERE {table}.task_id = {task_id}) AND subtask_contexts.context_type = 'attachment' AND subtask_contexts.status = 'ready' ORDER BY subtask_contexts.created_at"
+    );
+    Ok((current, mysql.fetch_all(query, ()).await?))
 }

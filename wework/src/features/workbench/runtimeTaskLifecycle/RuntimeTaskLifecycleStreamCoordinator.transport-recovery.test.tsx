@@ -8,6 +8,7 @@ import {
   getRuntimeConversationMetadata,
   getRuntimeConversationMessages,
   setRuntimeConversationGoal,
+  syncRuntimeConversationDeviceAliases,
 } from '../runtimeConversationCache'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { renderRuntimeTaskLifecycle } from './RuntimeTaskLifecycleStreamCoordinator.fixtures'
@@ -143,6 +144,65 @@ test('reconciles a completed turn when its terminal stream event is lost', async
 
   await act(() => vi.advanceTimersByTimeAsync(30_000))
   expect(runtime.getRuntimeTask).toHaveBeenCalledOnce()
+})
+
+test('keeps the settlement check when an active device alias resolves to its canonical identity', async () => {
+  vi.useFakeTimers()
+  const { store, runtime, mount, startTurn } = setup()
+  const canonical = { ...address, deviceId: 'canonical-installation' }
+  const device = {
+    id: 1,
+    device_id: canonical.deviceId,
+    socket_device_id: address.deviceId,
+    name: 'Executor',
+    status: 'online' as const,
+    is_default: true,
+    device_type: 'local' as const,
+  }
+  runtime.getRuntimeTask.mockResolvedValue(nativeTask(false, '2'))
+  mount()
+
+  await act(async () => startTurn())
+  await act(async () => {
+    syncRuntimeConversationDeviceAliases([device])
+    store.syncDevices([device])
+  })
+  expect(store.getTask(canonical)?.turn.phase).toBe('streaming')
+
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+
+  expect(runtime.getRuntimeTask).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(canonical),
+    {
+      signal: expect.any(AbortSignal),
+    }
+  )
+  expect(store.getTask(canonical)?.turn.phase).toBe('idle')
+})
+
+test('recovers a project turn through its bound lifecycle reader without reading the owner device', async () => {
+  vi.useFakeTimers()
+  const { store, runtime, mount, services } = setup()
+  const project = { ...address, projectSession: { projectId: '45', issueId: 'ISSUE-16' } }
+  const completed = nativeTask(false, '2')
+  services.readProjectRuntimeTaskSnapshot = vi.fn().mockResolvedValue({
+    taskId: 'canonical-task',
+    executionState: completed.executionState,
+    running: false,
+  })
+  mount()
+
+  await act(async () => store.syncRuntimeTask(project, nativeTask(true, '1')))
+  expect(store.getTask(project)?.turn.phase).toBe('streaming')
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+
+  expect(services.readProjectRuntimeTaskSnapshot).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(project),
+    { signal: expect.any(AbortSignal) }
+  )
+  expect(runtime.getRuntimeTask).not.toHaveBeenCalled()
+  expect(store.getTask(project)?.turn.phase).toBe('idle')
+  expect(store.getTask(project)?.task?.runtime).toBe('claude_code')
 })
 
 test('recovers the assistant response when only native turn settlement arrives', async () => {

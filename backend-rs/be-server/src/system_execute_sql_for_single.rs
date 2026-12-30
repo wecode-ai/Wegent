@@ -46,24 +46,8 @@ mod tests {
         assert_eq!(error.validation_detail(), r#""Not Found""#);
     }
 
-    /// Unverified cutovers keep Python ownership while their handlers stay registered.
-    /// Rust listener.
     #[test]
-    fn registered_route_keeps_python_ownership() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).unwrap();
-        assert!(
-            !config
-                .routes
-                .iter()
-                .any(|rule| rule.path == "/api/system/ExecuteSqlForSingle"
-                    && rule.methods.iter().any(|method| method == "POST")),
-            "POST /api/system/ExecuteSqlForSingle must remain on Python until cutover"
-        );
-        let table = crate::RouteTable::compile(config).unwrap();
-        assert!(!table.matches(&http::Method::POST, "/api/system/ExecuteSqlForSingle"));
-        assert!(!table.matches(&http::Method::GET, "/api/system/ExecuteSqlForSingle"));
-
+    fn route_is_registered() {
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
         let registered = brz_http_server::__private::inventory::iter::<

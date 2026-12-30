@@ -33,6 +33,25 @@ pub trait EventSink: Clone + Send + Sync + 'static {
     type SendFuture: Future<Output = Result<(), String>> + Send + 'static;
 
     fn send(&self, event: EventEnvelope) -> Self::SendFuture;
+
+    fn native_session_observed(&self, _session_id: &str) {}
+
+    fn claude_session_started(&self, _session_id: &str) {}
+
+    fn claude_journal_observed(&self, _journal: ClaudeJournalObservation) {}
+}
+
+pub struct ClaudeJournalObservation {
+    pub session_id: String,
+    pub project: String,
+    pub input: Option<ClaudeJournalInput>,
+}
+
+pub struct ClaudeJournalInput {
+    pub user_id: String,
+    pub parent_id: Option<String>,
+    pub user_offset: u64,
+    pub journal_end: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -51,7 +51,6 @@
     "modelLabel": "Model",
     "modelPlaceholder": "Use default model",
     "modelSearch": "Search model...",
-    "noModelFound": "No model found",
     "useDefaultModel": "Use default model",
     "loading": "Extracting collaboration preferences and methods from this conversation...",
     "resultTitle": "Title",

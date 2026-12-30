@@ -20,10 +20,16 @@
 mod artifact;
 mod gitlab;
 mod marketplace;
+mod webhook;
+pub(crate) use marketplace::{
+    analyze_package, emit_release, scan_report, valid_slug, valid_version,
+};
+pub(crate) use package::UploadInfo;
 mod metadata;
 mod package;
 mod service;
 mod settings;
+mod statements;
 
 use brz_http_server::{StatusCode, Upload};
 use brz_mysql::MysqlTransaction;
@@ -36,6 +42,64 @@ use crate::http_compat::FastApiError;
 use wegent_storage::s3_signing::hex_sha256;
 
 use metadata::{MAX_PLUGIN_PACKAGE_SIZE_BYTES, PluginReleaseMetadata};
+
+/// A package whose parsing, source-tree checks, and digest computation are complete.
+pub struct PreparedBundledPlugin {
+    package: Vec<u8>,
+    parsed: package::UploadInfo,
+    security_report: Value,
+    digest: String,
+}
+
+/// Run package parsing and security checks on a blocking worker before publication.
+pub fn prepare_bundled_official(package: Vec<u8>) -> Result<PreparedBundledPlugin, FastApiError> {
+    let (parsed, security_report) = marketplace::analyze_package(&package)?;
+    artifact::release_source_tree(&package, true)?;
+    let digest = hex_sha256(&package);
+    Ok(PreparedBundledPlugin {
+        package,
+        parsed,
+        security_report,
+        digest,
+    })
+}
+
+/// Publish trusted bundled resources in process, without exposing an HTTP upload entry point.
+pub async fn publish_bundled_official(
+    mysql: &brz_mysql::MysqlService,
+    slug: &str,
+    prepared: PreparedBundledPlugin,
+    source_revision: &str,
+    source_hash: &str,
+) -> Result<(), FastApiError> {
+    let source_revision = metadata::normalize_commit_sha(source_revision).ok_or_else(|| {
+        unprocessable("Bundled plugin source revision must be 40-64 hexadecimal characters")
+    })?;
+    crate::transaction_outcome::run(
+        mysql,
+        async |transaction| {
+            marketplace::publish_prepared_catalog_release(
+                transaction,
+                "wework-official",
+                slug,
+                &prepared.package,
+                "plugin",
+                "public",
+                0,
+                0,
+                &source_revision,
+                json!({"kind": "bundled", "sourceRevision": source_revision, "sourceHash": source_hash}),
+                &prepared.parsed,
+                prepared.security_report,
+                &prepared.digest,
+            )
+            .await?;
+            Ok(crate::transaction_outcome::Completion::Commit(()))
+        },
+        FastApiError::unhandled,
+    )
+    .await
+}
 
 /// `PluginReleasePublishResponse` (`app.schemas.plugin_publication`), rendered
 /// with the pydantic declaration order and the `catalogNamespace` default.
@@ -171,12 +235,8 @@ async fn authenticate(
             if record.expires_at <= now {
                 return Ok(None);
             }
-            transaction
-                .execute(
-                    "UPDATE api_keys SET api_keys.last_used_at = ? WHERE api_keys.id = ?",
-                    (sql_datetime(now), record.id),
-                )
-                .await?;
+            let used=Utc::now();
+            transaction.execute(format!("UPDATE api_keys SET last_used_at='{}', updated_at=now() WHERE api_keys.id = {}",sql_datetime(used.naive_utc()),record.id),()).await?;
             Ok(Some(record.id))
         })
         .await
@@ -220,7 +280,7 @@ fn sql_datetime(value: NaiveDateTime) -> String {
 /// before the body.
 fn require_idempotency_key(value: Option<&str>) -> Result<String, FastApiError> {
     let Some(value) = value else {
-        return Err(FastApiError::validation(vec![json!({
+        return Err(FastApiError::request_validation(vec![json!({
             "type": "missing",
             "loc": ["header", "idempotency-key"],
             "msg": "Field required",
@@ -229,7 +289,7 @@ fn require_idempotency_key(value: Option<&str>) -> Result<String, FastApiError> 
     };
     let length = value.chars().count();
     if length < 81 {
-        return Err(FastApiError::validation(vec![json!({
+        return Err(FastApiError::request_validation(vec![json!({
             "type": "string_too_short",
             "loc": ["header", "idempotency-key"],
             "msg": "String should have at least 81 characters",
@@ -238,7 +298,7 @@ fn require_idempotency_key(value: Option<&str>) -> Result<String, FastApiError> 
         })]));
     }
     if length > 81 {
-        return Err(FastApiError::validation(vec![json!({
+        return Err(FastApiError::request_validation(vec![json!({
             "type": "string_too_long",
             "loc": ["header", "idempotency-key"],
             "msg": "String should have at most 81 characters",
@@ -287,7 +347,7 @@ async fn bind_multipart(
     let metadata = metadata.expect("checked above");
     let package = package.expect("checked above");
     let Ok(metadata_text) = metadata.text() else {
-        return Err(FastApiError::validation(vec![json!({
+        return Err(FastApiError::request_validation(vec![json!({
             "type": "string_unicode",
             "loc": ["body", "metadata"],
             "msg": "Input should be a valid string",
@@ -298,7 +358,7 @@ async fn bind_multipart(
 }
 
 fn missing_parts_error() -> FastApiError {
-    FastApiError::validation(vec![
+    FastApiError::request_validation(vec![
         json!({
             "type": "missing",
             "loc": ["body", "metadata"],

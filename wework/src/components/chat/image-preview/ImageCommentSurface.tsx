@@ -4,6 +4,7 @@ import { Button } from '@ui-sdk/react/button'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useRef, useState, type PointerEvent } from 'react'
 import { Trash2 } from 'lucide-react'
+import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { ImageComment, ImagePoint } from './imageEdit'
 
@@ -100,19 +101,19 @@ export function ImageCommentSurface({
       {comments.map(
         (comment, index) =>
           draft?.index !== index && (
-            <Button
-              key={index}
-              type="button"
-              data-testid="attachment-image-comment-pin"
-              aria-label={t('image_preview.edit_comment', { number: index + 1 })}
-              className={pinClass}
-              style={pointStyle(comment)}
-              title={comment.text}
-              disabled={busy}
-              onClick={() => switchDraft({ ...comment, index })}
-            >
-              {index + 1}
-            </Button>
+            <Tooltip key={index} label={comment.text}>
+              <Button
+                type="button"
+                data-testid="attachment-image-comment-pin"
+                aria-label={t('image_preview.edit_comment', { number: index + 1 })}
+                className={pinClass}
+                style={pointStyle(comment)}
+                disabled={busy}
+                onClick={() => switchDraft({ ...comment, index })}
+              >
+                {index + 1}
+              </Button>
+            </Tooltip>
           )
       )}
       {draft && (

@@ -1,8 +1,11 @@
 //! First-class Issues with no project or space. Authority is owner or explicit invitation.
 use brz_http_server::{Query, StatusCode};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
+use brz_redis::RedisService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_project_coordination::loop_tasks::issue_invitation::{
     collaborator_exists, collaborator_people,
 };
@@ -11,23 +14,25 @@ use wegent_project_coordination::project_chat_message::{
     shared_message_payload, utc_timestamp,
 };
 use wegent_project_coordination::{
-    project_issues::issue_status_event,
-    project_store::{DATABASE_NOW_SQL, default_status_name},
+    project_issues::{NEXT_ISSUE_NUMBER_SQL, issue_status_event, reserve_issue_numbers},
+    project_store::{DATABASE_NOW_SQL, LIVE as LIVE_PROJECT, default_status_name},
 };
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use crate::socketio::issue_discussion::publish_comment_on;
 use crate::socketio::project_chat_messages::{HistoryPage, fetch_history};
 use crate::{
     auth::{RuntimeAccount, SessionUser},
     http_compat::FastApiError,
-    state::AppState,
 };
 
+pub(crate) mod agent_runs;
 mod assignment_count;
 mod assistant;
 mod create;
 mod invitations;
 mod participants;
+mod progress;
 pub(crate) mod share;
 use participants::{ResourceInvitation, ResourceParticipant};
 
@@ -37,13 +42,14 @@ fn select_issue(include_attachments: bool) -> String {
     } else {
         "JSON_REMOVE(loop_items.metadata,'$.share.files')"
     };
+    let due_at = effective_due_at();
     let people = collaborator_people("loop_items.id", false);
     let direct_people = collaborator_people("loop_items.id", true);
     let invited_user = collaborator_exists("loop_items.id", "u.id");
     format!(
         "SELECT id,NULLIF(parent_id,'') AS parent_id,COALESCE(title,'') AS title,description,status,priority,created_by_user_id AS creator_id,NULLIF(assignee_user_id,0) AS assignee_id,version,
          CAST(JSON_SET({metadata},
-           '$.due_at',COALESCE(DATE_FORMAT({STORED_DUE_AT},'%Y-%m-%d'),NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.due_at')),'null')),
+           '$.due_at',{due_at},
            '$.participants',COALESCE({people},JSON_ARRAY()),
            '$.direct_participants',COALESCE({direct_people},JSON_ARRAY())) AS JSON) AS metadata,
          CAST(DATE_SUB(created_at, INTERVAL 8 HOUR) AS CHAR) AS created_at,CAST(DATE_SUB(updated_at, INTERVAL 8 HOUR) AS CHAR) AS updated_at,(SELECT COALESCE(JSON_OBJECTAGG(CAST(u.id AS CHAR),u.user_name),JSON_OBJECT()) FROM users u WHERE u.id=loop_items.created_by_user_id OR {invited_user}) AS people FROM loop_items"
@@ -51,6 +57,12 @@ fn select_issue(include_attachments: bool) -> String {
 }
 const STORED_DUE_AT: &str = "CASE WHEN loop_items.due_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01') THEN NULL ELSE loop_items.due_at END";
 const LIVE: &str = "resource_type='task' AND (cloud_project_id IS NULL OR cloud_project_id='') AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))";
+
+fn effective_due_at() -> String {
+    format!(
+        "COALESCE(DATE_FORMAT({STORED_DUE_AT},'%Y-%m-%d'),NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.due_at')),'null'))"
+    )
+}
 
 fn unset_due_at_sql(required_columns: &std::collections::HashSet<String>) -> &'static str {
     if required_columns.contains("due_at") {
@@ -165,8 +177,11 @@ impl Issue {
     }
 
     fn can_run_assignment(&self, user: i32) -> bool {
-        self.can_read(user)
-            && self.assignee_id == Some(user)
+        self.can_read(user) && self.has_active_assignment(user)
+    }
+
+    fn has_active_assignment(&self, user: i32) -> bool {
+        self.assignee_id == Some(user)
             && !self.metadata.0.archived
             && self.status != "completed"
             && self.metadata.0.assignment_id.is_some()
@@ -210,6 +225,9 @@ fn missing() -> FastApiError {
     FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found")
 }
 fn internal(error: brz_mysql::MysqlError) -> FastApiError {
+    if let Some(conflict) = crate::cloud_projects::issue_creation::issue_number_conflict(&error) {
+        return conflict;
+    }
     tracing::error!(%error, "personal Issue storage failed");
     FastApiError::internal()
 }
@@ -243,7 +261,6 @@ impl Input {
                 .parent_id
                 .as_ref()
                 .is_some_and(|id| id.trim().is_empty() || id.len() > 64)
-            || (self.request_id.is_some() && self.parent_id.is_none())
             || self
                 .due_at
                 .as_ref()
@@ -312,11 +329,11 @@ use paging::{ListQuery, list_issues};
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id")]
 async fn get_issue_for_account(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: RuntimeAccount,
     issue_id: &str,
 ) -> Result<Issue, FastApiError> {
-    let issue = read_issue(&state.mysql, issue_id, user.id, true).await?;
+    let issue = read_issue(mysql, issue_id, user.id, true).await?;
     if user.via_device_key && !issue.can_run_assignment(user.id) {
         return Err(missing());
     }
@@ -324,11 +341,11 @@ async fn get_issue_for_account(
 }
 
 async fn get_issue(
-    state: &AppState,
+    mysql: &MysqlService,
     user: SessionUser,
     issue_id: &str,
 ) -> Result<Issue, FastApiError> {
-    read_issue(&state.mysql, issue_id, user.0.id, true).await
+    read_issue(mysql, issue_id, user.0.id, true).await
 }
 
 async fn read_issue(
@@ -381,13 +398,42 @@ fn assignee_is_invited(input: &Input, owner: i32) -> bool {
 
 #[brz_http_server::post("/api/v1/personal-issues")]
 async fn create_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: SessionUser,
     body: Input,
 ) -> Result<Issue, FastApiError> {
+    create_and_load_issue(
+        mysql,
+        redis.as_ref(),
+        issue_im_recipient.as_deref(),
+        user,
+        body,
+    )
+    .await
+}
+
+async fn create_and_load_issue(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    user: SessionUser,
+    body: Input,
+) -> Result<Issue, FastApiError> {
     let id = creation_id(user.0.id, &body)?;
-    create_issue_record(state, user.0.id, body, &id, None, None).await?;
-    get_issue(state, user, &id).await
+    create_issue_record(
+        mysql,
+        redis,
+        issue_im_recipient,
+        user.0.id,
+        body,
+        &id,
+        None,
+        None,
+    )
+    .await?;
+    get_issue(mysql, user, &id).await
 }
 
 #[derive(Deserialize)]
@@ -400,7 +446,9 @@ struct CreateLoopIssue<T = Input> {
 }
 
 async fn create_loop_issue(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     user: SessionUser,
     body: CreateLoopIssue,
 ) -> Result<Value, FastApiError> {
@@ -408,7 +456,8 @@ async fn create_loop_issue(
         if body.project_status.is_some() || body.request_id.is_some() {
             return Err(invalid("Project creation fields require a project"));
         }
-        let issue = create_issue(state, user, body.issue).await?;
+        let issue =
+            create_and_load_issue(mysql, redis, issue_im_recipient, user, body.issue).await?;
         return serde_json::to_value(issue).map_err(|_| FastApiError::internal());
     };
     crate::cloud_projects::parse_project_id(&project_id)?;
@@ -426,7 +475,17 @@ async fn create_loop_issue(
     let request_id = normalize_creation_request_id(&request_id)
         .ok_or_else(|| invalid("Invalid Issue request ID"))?;
     let id = format!("issue-{}-{request_id}", user.0.id);
-    create_issue_record(state, user.0.id, body.issue, &id, Some(&target), None).await?;
+    create_issue_record(
+        mysql,
+        redis,
+        issue_im_recipient,
+        user.0.id,
+        body.issue,
+        &id,
+        Some(&target),
+        None,
+    )
+    .await?;
     Ok(json!({"project_id": target.project_id, "issue_id": id}))
 }
 
@@ -434,11 +493,28 @@ fn creation_id(user_id: i32, body: &Input) -> Result<String, FastApiError> {
     match body.request_id.as_deref() {
         Some(request) => {
             let request_id = normalize_creation_request_id(request)
-                .ok_or_else(|| invalid("Invalid child Issue request ID"))?;
-            Ok(format!("child-{user_id}-{request_id}"))
+                .ok_or_else(|| invalid("Invalid Issue request ID"))?;
+            let scope = if body.parent_id.is_some() {
+                "child"
+            } else {
+                "personal"
+            };
+            Ok(format!("{scope}-{user_id}-{request_id}"))
         }
         None => identifier(),
     }
+}
+
+fn same_request(previous: &Issue, user: i32, body: &Input) -> bool {
+    previous.creator_id == user
+        && previous.parent_id == body.parent_id
+        && previous.title == body.title.trim()
+        && previous.description == body.description
+        && previous.assignee_id == body.assignee_id
+        && previous.metadata.0.direct_people() == body.metadata().participants
+        && previous.metadata.0.assignee_resource == body.assignee_resource
+        && participants::references(&previous.metadata.0.resource_participants)
+            == body.resource_participants
 }
 
 fn normalize_creation_request_id(request_id: &str) -> Option<String> {
@@ -470,8 +546,11 @@ async fn participation_notice(
     .await
 }
 
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 async fn create_issue_record(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     user_id: i32,
     body: Input,
     id: &str,
@@ -496,8 +575,7 @@ async fn create_issue_record(
         &chrono::Utc::now().to_rfc3339(),
     ));
     metadata.share = source.map(|_| share::Share { files: Vec::new() });
-    let created = state
-        .mysql
+    let created = mysql
         .with_transaction(async |tx| {
             if let Some(parent_id) = &body.parent_id {
                 if parent_id == id
@@ -516,8 +594,18 @@ async fn create_issue_record(
             if !valid_people(tx, &body.participants).await? {
                 return Ok(Err(Admission::InvalidPeople));
             }
+            let locked_target = if let Some(target) = project
+                && !body.resource_participants.is_empty()
+            {
+                let Some(editable) = editable_target(tx, user_id, target).await? else {
+                    return Ok(Err(Admission::InvalidPeople));
+                };
+                Some(editable)
+            } else {
+                None
+            };
             let Some(resources) =
-                participants::resolve(tx, user_id, &body.resource_participants).await?
+                participants::resolve(tx, user_id, &body.resource_participants, locked_target.as_ref()).await?
             else {
                 return Ok(Err(Admission::InvalidPeople));
             };
@@ -543,6 +631,16 @@ async fn create_issue_record(
             )
             .await;
             if let Err(error) = inserted {
+                // Let the primary key serialize concurrent sends. Never emit a second
+                // assignment or notification for a receipt that already committed.
+                if project.is_none() && upload.is_none() && body.request_id.is_some()
+                    && error.database_code() == Some(1062)
+                {
+                    return Ok(match locked(tx, id).await? {
+                        Some(previous) if same_request(&previous, user_id, &body) => Ok(Vec::new()),
+                        _ => Err(Admission::Conflict),
+                    });
+                }
                 if let Some(target) = project.filter(|_| upload.is_none() && error.database_code() == Some(1062)) {
                     let previous: Option<(String, i32)> = tx.fetch_optional(
                         "SELECT cloud_project_id,created_by_user_id FROM loop_items WHERE id=? AND resource_type='task' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE",
@@ -581,7 +679,7 @@ async fn create_issue_record(
             }
             if let Some(target) = project {
                 let mode = if source.is_some() { AssociationMode::Share } else { AssociationMode::Create };
-                let outcome = move_to_project(tx, user_id, id, target, mode).await?;
+                let outcome = move_to_project(tx, user_id, id, target, mode, locked_target).await?;
                 if outcome != Admission::Allowed {
                     return Err(share::association_error(outcome));
                 }
@@ -641,10 +739,10 @@ async fn create_issue_record(
         Err(_) => return Err(invalid("Invalid participant")),
     };
     for notice in notices {
-        notifications::deliver(state, notice).await;
+        notifications::deliver(mysql, redis, issue_im_recipient, notice).await;
     }
     if let Some(assignee) = body.assignee_id {
-        assignment_count::invalidate(state, assignee).await;
+        assignment_count::invalidate(redis, assignee).await;
     }
     Ok(())
 }
@@ -661,7 +759,7 @@ async fn update_human_assignment(
 
     let row = locked_issue_node(tx, issue_id).await?;
     if let Some(assignee) = issue.assignee_id {
-        let notify = assignee != actor && !issue.archived && issue.status != "completed";
+        let notify = !issue.archived && issue.status != "completed";
         let identity =
             assignments::record_manual_human(tx, &row, actor, assignee, notify, fresh_issue)
                 .await?;
@@ -740,7 +838,9 @@ fn admitted(result: Admission) -> Result<(), FastApiError> {
 
 #[brz_http_server::patch("/api/v1/personal-issues/:issue_id")]
 async fn update_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: Input,
@@ -751,7 +851,7 @@ async fn update_issue(
     }
     let mut affected = [None, None];
     let mut notices = Vec::new();
-    let result = state.mysql.with_transaction(async |tx| {
+    let result = mysql.with_transaction(async |tx| {
         let Some(row) = locked(tx, issue_id).await?.filter(|row| row.can_read(user.0.id)) else {
             return Ok(Admission::Missing);
         };
@@ -759,10 +859,13 @@ async fn update_issue(
         if result != Admission::Allowed { return Ok(result); }
         if body.assignee_id != row.assignee_id && !valid_people(tx, body.assignee_id.as_slice()).await? { return Ok(Admission::InvalidPeople); }
         let mut metadata = body.metadata();
-        let resources = if participants::references(&row.metadata.0.resource_participants) == body.resource_participants { row.metadata.0.resource_participants.clone() } else { let Some(resources) = participants::resolve(tx, user.0.id, &body.resource_participants).await? else { return Ok(Admission::InvalidPeople) }; resources };
+        let Some(resources) = participants::for_update(tx, user.0.id, &row.metadata.0, &body).await? else {
+            return Ok(Admission::InvalidPeople);
+        };
         metadata.set_resource_participants(resources);
         if !valid_people(tx, &metadata.participants).await? { return Ok(Admission::InvalidPeople); }
         invitations::sync(tx, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
+        agent_runs::binding::remove_departed(tx, issue_id, row.creator_id, &row.metadata.0, &metadata).await?;
         metadata.status_history = row.metadata.0.status_history;
         if row.status != body.status {
             metadata.status_history.push(issue_status_event(
@@ -820,12 +923,18 @@ async fn update_issue(
     }).await.map_err(internal)?;
     admitted(result)?;
     for notice in notices {
-        crate::background_jobs::project::notifications::deliver(state, notice).await;
+        crate::background_jobs::project::notifications::deliver(
+            mysql,
+            redis.as_ref(),
+            issue_im_recipient.as_deref(),
+            notice,
+        )
+        .await;
     }
     for assignee in affected.into_iter().flatten() {
-        assignment_count::invalidate(state, assignee).await;
+        assignment_count::invalidate(redis.as_ref(), assignee).await;
     }
-    get_issue(state, user, issue_id).await
+    get_issue(mysql, user, issue_id).await
 }
 
 #[derive(Deserialize)]
@@ -836,13 +945,15 @@ struct Version {
 
 #[brz_http_server::delete("/api/v1/personal-issues/:issue_id")]
 async fn delete_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: Version,
 ) -> Result<Value, FastApiError> {
     let mut assignee = None;
-    let result = state.mysql.with_transaction(async |tx| {
+    let result = mysql.with_transaction(async |tx| {
         let Some(row) = locked(tx, issue_id).await? else { return Ok(Err(Admission::Missing)); };
         if row.creator_id != user.0.id { return Ok(Err(Admission::Missing)); }
         if row.version != body.version { return Ok(Err(Admission::Conflict)); }
@@ -854,14 +965,14 @@ async fn delete_issue(
     }).await.map_err(internal)?;
     match result {
         Ok(()) => {
-            if let Err(error) = share::clean_deleted_share(state, issue_id).await {
+            if let Err(error) = share::clean_deleted_share(mysql, attachment_http, issue_id).await {
                 tracing::warn!(issue_id, %error, "Deleted issue attachment cleanup will be retried");
             }
         }
         Err(reason) => admitted(reason)?,
     }
     if let Some(assignee) = assignee {
-        assignment_count::invalidate(state, assignee).await;
+        assignment_count::invalidate(redis.as_ref(), assignee).await;
     }
     Ok(json!({"deleted":true}))
 }
@@ -876,16 +987,17 @@ struct Comment {
     assistant_name: Option<String>,
 }
 
-impl From<&MessageRow> for Comment {
-    fn from(row: &MessageRow) -> Self {
+impl Comment {
+    fn for_viewer(row: &MessageRow, viewer: i32) -> Self {
+        let author_id = row.sender_id.parse().unwrap_or_default();
         let assistant_name = row
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.0["assistant_name"].as_str())
-            .map(str::to_owned);
+            .map(|name| if author_id == viewer { name } else { "AI" }.to_owned());
         Self {
             id: row.message_id.clone(),
-            author_id: row.sender_id.parse().unwrap_or_default(),
+            author_id,
             body: row.content.clone(),
             created_at: utc_timestamp(row.created_at)
                 .format("%Y-%m-%d %H:%M:%S%.6f")
@@ -913,6 +1025,10 @@ enum DiscussionView {
 struct CommentInput {
     body: String,
     #[serde(default)]
+    assistant_generated: bool,
+    request_id: Option<String>,
+    assignment_version: Option<i64>,
+    #[serde(default)]
     mentioned_user_ids: Vec<i32>,
     #[serde(default)]
     reply_to_comment_id: Option<String>,
@@ -920,13 +1036,12 @@ struct CommentInput {
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id/comments")]
 async fn list_comments(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     query: Query<DiscussionQuery>,
 ) -> Result<Value, FastApiError> {
-    let messages: Option<Vec<MessageRow>> = state
-        .mysql
+    let messages: Option<Vec<MessageRow>> = mysql
         .with_transaction(async |tx| {
             let Some(row) = locked(tx, issue_id).await? else {
                 return Ok(None);
@@ -942,11 +1057,20 @@ async fn list_comments(
         .map_err(internal)?;
     let messages = messages.ok_or_else(missing)?;
     Ok(match query.0.view {
-        DiscussionView::Comment => json!(messages.iter().map(Comment::from).collect::<Vec<_>>()),
+        DiscussionView::Comment => json!(
+            messages
+                .iter()
+                .map(|row| Comment::for_viewer(row, user.0.id))
+                .collect::<Vec<_>>()
+        ),
         DiscussionView::Message => Value::Array(
             messages
                 .iter()
-                .map(|row| shared_message_payload(&message_view(row)))
+                .map(|row| {
+                    let mut view = shared_message_payload(&message_view(row));
+                    row.restore_private_sender(i64::from(user.0.id), &mut view);
+                    view
+                })
                 .collect(),
         ),
     })
@@ -954,7 +1078,9 @@ async fn list_comments(
 
 #[brz_http_server::post("/api/v1/personal-issues/:issue_id/comments")]
 async fn comment(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: CommentInput,
@@ -962,13 +1088,20 @@ async fn comment(
     if body.body.trim().is_empty() {
         return Err(invalid("Comment is empty"));
     }
-    let id = identifier()?;
     let actor = user.0.id;
+    let id = match &body.request_id {
+        Some(key) => {
+            let key = normalize_creation_request_id(key)
+                .ok_or_else(|| invalid("Invalid comment request ID"))?;
+            format!("comment-{actor}-{key}")
+        }
+        None => identifier()?,
+    };
     let mut recipients = body.mentioned_user_ids;
     recipients.sort_unstable();
     recipients.dedup();
     let outcome =
-        crate::transaction_outcome::run_mysql_with_deadlock_retry(&state.mysql, async |tx| {
+        crate::transaction_outcome::run_mysql_with_deadlock_retry(mysql, async |tx| {
             let Some(row) = locked(tx, issue_id).await? else {
                 return Ok(Err(Admission::Missing));
             };
@@ -982,13 +1115,16 @@ async fn comment(
             }
             let issue = locked_issue_node(tx, issue_id).await?;
             let actor_id = actor.to_string();
-            let (sender_type, sender_name) = issue_message_sender(&row, &actor_id, None);
+            // Attribution is limited to the signed-in account. A caller can
+            // mark its text as generated, never assert a verified source or role.
+            let label = body.assistant_generated.then_some("AI");
+            let (sender_type, sender_name) = issue_message_sender(&row, &actor_id, label);
             let mut message = issue_message(
                 &row,
                 &id,
                 (&actor_id, sender_type, &sender_name),
                 body.body.trim(),
-                None,
+                label,
             );
             message.metadata["mentions"] = json!(recipients.iter().map(|recipient| json!({
                 "type":"user", "id":recipient.to_string(),
@@ -1004,6 +1140,31 @@ async fn comment(
                 reply_root = root;
                 message.reply_to_message_id = parent_id;
                 message.thread_root_message_id = &reply_root;
+            }
+            // The Issue lock covers both the receipt check and publication. Check
+            // current access and the original audience even for a replay.
+            if body.request_id.is_some() {
+                let prior: Option<(String, String, Json<Value>)> = tx.fetch_optional(
+                    "SELECT content,COALESCE(reply_to_message_id,''),COALESCE(metadata,JSON_OBJECT()) FROM project_chat_messages WHERE message_id=? AND task_id=? AND project_id='' AND sender_id=? AND status='completed' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE",
+                    (id.as_str(), issue_id, actor_id.as_str()),
+                ).await?;
+                if let Some((text, reply, metadata)) = prior {
+                    let audience = |m: &Value| m["mentions"].as_array().into_iter().flatten()
+                        .map(|mention| mention["id"].clone()).collect::<Vec<_>>();
+                    return Ok(if text == body.body.trim()
+                        && reply == body.reply_to_comment_id.as_deref().unwrap_or_default()
+                        && metadata.0["assistant_name"].is_string() == body.assistant_generated
+                        && audience(&metadata.0) == audience(&message.metadata)
+                    { Ok(Vec::new()) } else { Err(Admission::Conflict) });
+                }
+            }
+            // A replay above only returns a receipt. A new reminder must still
+            // match the assignment the caller observed before composing it.
+            if let Some(version) = body.assignment_version
+                && (row.version != version
+                    || !matches!(recipients.as_slice(), [person] if row.has_active_assignment(*person)))
+            {
+                return Ok(Err(Admission::Conflict));
             }
             let recipients: Vec<i64> = recipients.iter().copied().map(i64::from).collect();
             let (_, notices) = publish_comment_on(
@@ -1022,7 +1183,13 @@ async fn comment(
     match outcome {
         Ok(notices) => {
             for notice in notices {
-                crate::background_jobs::project::notifications::deliver(state, notice).await;
+                crate::background_jobs::project::notifications::deliver(
+                    mysql,
+                    redis.as_ref(),
+                    issue_im_recipient.as_deref(),
+                    notice,
+                )
+                .await;
             }
         }
         Err(reason) => admitted(reason)?,
@@ -1058,6 +1225,7 @@ async fn write_comment(
     message.metadata["stand_in"] = json!({
         "user_id":author_id, "role_id":assistant.role,
         "device_id":assistant.device, "task_id":assistant.task, "binding_id":assistant.binding,
+        "assignment_id":issue.metadata.0.assignment_id,
     });
     insert_message_on(tx, &message).await?;
     crate::stand_in_comment_events::enqueue_comment_on(
@@ -1140,8 +1308,59 @@ struct ProjectInput {
 
 #[derive(FromMysqlRow)]
 struct TargetProject {
-    next_item_number: Option<i32>,
+    next_item_number: i64,
+    name: String,
+    project_key: String,
     metadata: Json<Value>,
+}
+
+struct EditableTarget {
+    project: TargetProject,
+    id: i64,
+    workspace_id: i64,
+    member_workspace: Option<i64>,
+}
+
+// Read the same CP13 authorization once, under the project lock. Resource selection
+// needs it before the Issue is inserted, other writes acquire it at association.
+async fn editable_target(
+    tx: &mut impl MysqlTransaction,
+    user_id: i32,
+    body: &ProjectInput,
+) -> brz_mysql::MysqlResult<Option<EditableTarget>> {
+    let id = body.project_id.parse().expect("validated project ID");
+    let project: Option<TargetProject> = tx
+        .fetch_optional(
+            format!(
+                "SELECT {NEXT_ISSUE_NUMBER_SQL} AS next_item_number,
+            COALESCE(name,'') AS name,COALESCE(project_key,'') AS project_key,
+            COALESCE(metadata,JSON_OBJECT()) AS metadata FROM loop_items
+            WHERE id=? AND resource_type='project' AND status='active' AND {LIVE_PROJECT} FOR UPDATE"
+            ),
+            (body.project_id.as_str(),),
+        )
+        .await?;
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    let access: Option<brz_mysql::MysqlRow> = tx
+        .fetch_optional(
+            crate::cloud_projects::collaboration_access::access_sql_for_project_ids(user_id, &[id]),
+            (),
+        )
+        .await?;
+    let Some(role) = access else { return Ok(None) };
+    if role.get_required::<i64>("anon_1_priority")? > 2 {
+        return Ok(None);
+    }
+    let workspace_id = role.get_required("workspace_id")?;
+    let member_workspace = role.get::<i64>("workspace_priority")?.map(|_| workspace_id);
+    Ok(Some(EditableTarget {
+        project,
+        id,
+        workspace_id,
+        member_workspace,
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1153,16 +1372,23 @@ enum AssociationMode {
 
 #[brz_http_server::post("/api/v1/personal-issues/:issue_id/project")]
 async fn associate_project(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     body: ProjectInput,
 ) -> Result<Value, FastApiError> {
     crate::cloud_projects::parse_project_id(&body.project_id)?;
-    let result = state
-        .mysql
+    let result = mysql
         .with_transaction(async |tx| {
-            move_to_project(tx, user.0.id, issue_id, &body, AssociationMode::Existing).await
+            move_to_project(
+                tx,
+                user.0.id,
+                issue_id,
+                &body,
+                AssociationMode::Existing,
+                None,
+            )
+            .await
         })
         .await
         .map_err(internal)?;
@@ -1176,11 +1402,8 @@ async fn move_to_project(
     issue_id: &str,
     body: &ProjectInput,
     mode: AssociationMode,
+    locked_target: Option<EditableTarget>,
 ) -> brz_mysql::MysqlResult<Admission> {
-    let number = body
-        .project_id
-        .parse::<i64>()
-        .expect("validated project ID");
     let Some(row) = locked(tx, issue_id).await? else {
         return Ok(Admission::Missing);
     };
@@ -1190,24 +1413,19 @@ async fn move_to_project(
     if mode == AssociationMode::Existing && row.version != body.version {
         return Ok(Admission::Conflict);
     }
-    let project: Option<TargetProject> = tx.fetch_optional("SELECT next_item_number,COALESCE(metadata,JSON_OBJECT()) AS metadata FROM loop_items WHERE id=? AND resource_type='project' AND status='active' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE", (body.project_id.as_str(),)).await?;
-    let Some(project) = project else {
+    let target = match locked_target {
+        Some(target) => Some(target),
+        None => editable_target(tx, user_id, body).await?,
+    };
+    let Some(EditableTarget {
+        mut project,
+        id: number,
+        workspace_id,
+        ..
+    }) = target
+    else {
         return Ok(Admission::Missing);
     };
-    let permissions: Vec<brz_mysql::MysqlRow> = tx
-        .fetch_all(
-            crate::cloud_projects::project_access_statement(user_id, Some(number), None),
-            (),
-        )
-        .await?;
-    let can_edit = permissions
-        .first()
-        .map(|row| row.get_required::<i64>("anon_1_priority"))
-        .transpose()?
-        .is_some_and(|priority| priority <= 2);
-    if !can_edit {
-        return Ok(Admission::Missing);
-    }
     let provider = project
         .metadata
         .0
@@ -1216,6 +1434,12 @@ async fn move_to_project(
         .unwrap_or("local");
     if !matches!(provider, "backend" | "local") {
         return Ok(Admission::InvalidTarget);
+    }
+    if mode == AssociationMode::Existing
+        && !participants::project_agents_allowed(tx, user_id, number, workspace_id, &row.metadata.0)
+            .await?
+    {
+        return Ok(Admission::InvalidPeople);
     }
     if mode == AssociationMode::Share && !row.metadata.0.participants.is_empty() {
         let permits_issue_guests = if provider == "local" {
@@ -1274,7 +1498,6 @@ async fn move_to_project(
     } else {
         requested_status
     };
-    let sequence = project.next_item_number.unwrap_or(1);
     let assignee_team = row
         .metadata
         .0
@@ -1297,9 +1520,13 @@ async fn move_to_project(
         .as_ref()
         .filter(|r| r.kind == "group")
     {
-        let grant: Option<UserId> = tx.fetch_optional("SELECT 1 AS id FROM resource_members g JOIN resource_members p ON p.entity_type='workspace' AND p.entity_id=g.entity_id AND p.status='approved' WHERE g.resource_type='CollaborationGroup' AND g.resource_id=? AND g.entity_type='workspace' AND g.status='approved' AND p.resource_type='CloudProject' AND p.resource_id=? LIMIT 1",(assigned.id,number)).await?;
-        if grant.is_none() {
-            return Ok(Admission::InvalidTarget);
+        // Existing independent Issues still require a grant in the target workspace.
+        // Creation and sharing already lock the target-scoped grants in participants::resolve.
+        if mode == AssociationMode::Existing {
+            let grant: Option<UserId> = tx.fetch_optional("SELECT 1 AS id FROM resource_members g JOIN resource_members p ON p.entity_type='workspace' AND p.entity_id=g.entity_id AND p.status='approved' WHERE g.resource_type='CollaborationGroup' AND g.resource_id=? AND g.entity_type='workspace' AND g.status='approved' AND p.resource_type='CloudProject' AND p.resource_id=? LIMIT 1",(assigned.id,number)).await?;
+            if grant.is_none() {
+                return Ok(Admission::InvalidTarget);
+            }
         }
         metadata["collaboration_group"] = row
             .metadata
@@ -1333,9 +1560,13 @@ async fn move_to_project(
         ));
     }
     metadata["status_history"] = json!(status_history);
-    tx.execute(
-        "UPDATE loop_items SET next_item_number=? WHERE id=?",
-        (sequence + 1, body.project_id.as_str()),
+    let sequence = reserve_issue_numbers(
+        tx,
+        &body.project_id,
+        &project.name,
+        &mut project.project_key,
+        project.next_item_number,
+        1,
     )
     .await?;
     let required = crate::loop_node_storage::required_columns(tx).await?;
@@ -1379,24 +1610,37 @@ mod tests;
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id/resources/:kind/:resource_id")]
 #[tracing::instrument(skip_all, name = "collaboration.processing_resource")]
 async fn processing_resource(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     kind: &str,
     resource_id: &str,
 ) -> Result<Value, FastApiError> {
-    let issue = read_issue(&state.mysql, issue_id, user.0.id, false).await?;
     let id = resource_id.parse::<i64>().map_err(|_| missing())?;
     let invitation = ResourceInvitation {
         kind: kind.into(),
         id,
     };
-    if !participants::references(&issue.metadata.0.resource_participants).contains(&invitation) {
-        return Err(missing());
-    }
-    let resources = state
-        .mysql
-        .with_transaction(async |tx| participants::resolve(tx, user.0.id, &[invitation]).await)
+    let invited = collaborator_exists("loop_items.id", "?");
+    let resources = mysql
+        .with_transaction(async |tx| {
+            // Invitation changes lock this Issue. Check only the requested
+            // resource, without fetching other participants or their snapshots.
+            let allowed: Option<(i32,)> = tx
+                .fetch_optional(
+                    format!(
+                        "SELECT 1 FROM loop_items WHERE id=? AND {LIVE}
+                         AND (created_by_user_id=? OR {invited})
+                         AND JSON_CONTAINS(metadata, ?, '$.resource_participants') FOR SHARE"
+                    ),
+                    (issue_id, user.0.id, user.0.id, Json(&invitation)),
+                )
+                .await?;
+            if allowed.is_none() {
+                return Ok(None);
+            }
+            participants::resolve(tx, user.0.id, &[invitation], None).await
+        })
         .await
         .map_err(internal)?
         .ok_or_else(missing)?;

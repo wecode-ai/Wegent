@@ -10,7 +10,8 @@ export type MobileFileRequest =
       lineStart?: number
       lineEnd?: number
     }
-  | { kind: 'attachment'; attachment: Attachment }
+  | { kind: 'attachment'; attachment: Attachment; taskId?: string; deviceId?: string }
+  | { kind: 'issue-attachment'; issueId: string; id: string; name: string; mimeType: string }
   | { kind: 'local'; uri: string; name: string; mimeType: string }
   | { kind: 'image'; dataUri: string; name: string }
   | { kind: 'diff'; summary: TurnFileChangesSummary; path?: string; taskId?: string }
@@ -18,6 +19,7 @@ export type MobileFileRequest =
       kind: 'git-diff'
       target: MobileWorkspaceFileTarget
       selection: WorkspaceGitSelection
+      oldPath?: string
       path?: string
     }
 

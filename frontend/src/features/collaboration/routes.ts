@@ -2,15 +2,18 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { projectWebPath } from '@wegent/collaboration/weworkLinks'
 import type {
   CollaborationPlatformLocation,
   CollaborationPlatformRootView,
+  CollaborationProject,
   CollaborationWorkspaceView,
 } from '@wegent/collaboration'
 
 const ROOT_PATHS: Record<CollaborationPlatformRootView, string> = {
   templates: '/resource-library?type=template',
   home: '/collaboration',
+  projects: '/collaboration/projects',
   agents: '/collaboration/agents',
   teams: '/collaboration/teams',
   devices: '/collaboration/devices',
@@ -32,10 +35,20 @@ export function collaborationRootViewForPath(
   )
 }
 
+// Web boards and settings need a workspace. Direct issue links can stand alone.
+export function canOpenProject(
+  project: CollaborationProject
+): project is CollaborationProject & { workspace_id: string } {
+  return Boolean(project.workspace_id)
+}
+
 export function collaborationLocationPath(location: CollaborationPlatformLocation): string {
   if (!location.workspaceId) {
     if (location.projectId && location.issueId) {
-      return `/collaboration/${encodeURIComponent(location.projectId)}/issues/${encodeURIComponent(location.issueId)}`
+      return projectWebPath(location.projectId, null, location.issueId)
+    }
+    if (location.rootView === 'agents' && location.agentTeamProjectId !== undefined) {
+      return `${ROOT_PATHS.agents}?teamProject=${encodeURIComponent(location.agentTeamProjectId)}`
     }
     return ROOT_PATHS[location.rootView ?? 'home']
   }
@@ -53,15 +66,38 @@ export function collaborationLocationPath(location: CollaborationPlatformLocatio
     }
     return `${workspaceBase}${suffix[location.workspaceView]}`
   }
-  const projectBase = `${workspaceBase}/projects/${encodeURIComponent(location.projectId)}`
   const params = new URLSearchParams()
-  if (location.projectView !== 'board') params.set('view', location.projectView)
+  if (location.projectView !== 'board' || location.explicitBoard)
+    params.set('view', location.projectView)
   if (location.projectView === 'manage' && location.projectSettingsSection) {
     params.set('section', location.projectSettingsSection)
   }
   const search = params.toString()
   const query = search ? `?${search}` : ''
-  return location.issueId
-    ? `${projectBase}/issues/${encodeURIComponent(location.issueId)}${query}`
-    : `${projectBase}${query}`
+  return projectWebPath(location.projectId, location.workspaceId, location.issueId) + query
+}
+
+interface WorkbenchLocation {
+  installationId?: string
+  native?: boolean
+  loc?: string
+}
+
+export function parseWorkbenchLocation(query: Pick<URLSearchParams, 'get'>): WorkbenchLocation {
+  if (query.get('view') || query.get('surface') || query.get('mode')) return { native: true }
+  const installationId = query.get('workbench')
+  if (!installationId) return {}
+  const loc = query.get('loc')
+  return {
+    installationId,
+    ...(loc && loc.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(loc) ? { loc } : {}),
+  }
+}
+
+export function workbenchPath(pathname: string, target: WorkbenchLocation) {
+  if (target.native) return pathname + '?view=board'
+  if (!target.installationId) return pathname
+  const params = new URLSearchParams({ workbench: target.installationId })
+  if (target.loc) params.set('loc', target.loc)
+  return pathname + '?' + params.toString()
 }

@@ -23,10 +23,9 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
+from app.ipc.model_lookup import scoped_model
+from app.ipc.models import extract_and_process_model_config
 from app.models.kind import Kind
-from app.services.chat.config.model_resolver import (
-    extract_and_process_model_config,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -153,29 +152,13 @@ def _lookup_model_spec(
     namespace; ``user`` → user_id-scoped; ``group`` → namespace-scoped (no
     user_id filter).
     """
-    if model_type == "public":
-        model = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == 0,
-                Kind.kind == "Model",
-                Kind.name == model_name,
-                Kind.namespace == "default",
-                Kind.is_active.is_(True),
-            )
-            .first()
-        )
-    else:
-        query = db.query(Kind).filter(
-            Kind.kind == "Model",
-            Kind.name == model_name,
-            Kind.namespace == model_namespace,
-            Kind.is_active.is_(True),
-        )
-        if model_type == "user":
-            query = query.filter(Kind.user_id == user_id)
-        model = query.first()
-
+    model = scoped_model(
+        db,
+        name=model_name,
+        namespace=model_namespace,
+        model_type=model_type,
+        user_id=user_id,
+    )
     if model is None:
         return None
     return (model.json or {}).get("spec", {})

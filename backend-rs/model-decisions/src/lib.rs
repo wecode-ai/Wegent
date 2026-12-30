@@ -5,6 +5,8 @@
 //! Authenticated decision-model catalog and execution, matching the Python contract.
 #![forbid(unsafe_code)]
 
+mod wizard;
+
 use brz_http_server::{HttpResponse, StatusCode};
 use serde_json::{Value, json};
 
@@ -179,23 +181,20 @@ pub struct DecisionState {
 }
 
 brz_http_server::registry!(
-    dependencies(state: Arc<DecisionState>),
+    dependencies(
+        state: Arc<DecisionState>,
+        mysql: brz_mysql::MysqlService,
+        attachment_http: brz_http::Client,
+    ),
     auth = AppAuthenticator
 );
 
 pub fn routes(
     state: Arc<DecisionState>,
+    attachment_http: brz_http::Client,
 ) -> Result<brz_http_server::Router<AppAuthenticator>, brz_http_server::RegistryError> {
-    brz_http_server::handlers!(state = state)
+    let mysql = state.mysql.clone();
+    brz_http_server::handlers!(state, mysql, attachment_http)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

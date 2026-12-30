@@ -60,9 +60,12 @@ export { issueTaskSummaryForMessage } from './issueTaskSummary'
 
 export { issueCommentBody } from './useIssueCommentAttachments'
 
+export { useIssueCommentDeletion } from './useIssueCommentDeletion'
 export { IssueCommentChildAction } from './IssueCommentChildAction'
 export type { CommentChildInput, CommentSubmissionOptions } from './useCommentAssignment'
 
 export { createTagDraft, type TagDraftStore } from './tagDraft'
 
 export { AvatarMark } from './IssueEditorControls'
+
+export { issueDiscussionCards, isIssueExecutionRecord } from './issueDiscussionCards'

@@ -38,8 +38,27 @@ export async function startModelRequestCapture({ target, resultDir }) {
   }
 }
 
+/** Parse only complete newline-terminated JSONL entries from a capture file. */
+export function parseCapturedModelRequests(raw) {
+  const lastNewline = raw.lastIndexOf('\n')
+  if (lastNewline === -1) return []
+  return raw
+    .slice(0, lastNewline)
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line))
+}
+
 async function serve(target, resultDir) {
   await mkdir(resultDir, { recursive: true })
+  const capturePath = join(resultDir, 'model-requests.jsonl')
+  let persistChain = Promise.resolve()
+  const persistRequest = serialized => {
+    const writeLine = () => appendFile(capturePath, `${serialized}\n`, 'utf8')
+    const current = persistChain.then(writeLine, writeLine)
+    persistChain = current.catch(() => {})
+    return current
+  }
   const server = createServer((request, response) => {
     void forward(request, response).catch(error => {
       console.error(error)
@@ -51,9 +70,10 @@ async function serve(target, resultDir) {
     let payload
     if (request.method === 'POST') {
       const body = await readRequestBody(request)
+      const serialized = JSON.stringify(body)
       // Never persist authentication headers; only synthetic E2E model payloads are evidence.
-      await appendFile(join(resultDir, 'model-requests.jsonl'), JSON.stringify(body) + '\n')
-      payload = Buffer.from(JSON.stringify(body))
+      await persistRequest(serialized)
+      payload = Buffer.from(serialized)
     }
     const headers = { ...request.headers }
     delete headers.host

@@ -4,6 +4,7 @@
 import { expect } from '@playwright/test'
 import { projectTest, type Resource } from '../../utils/collaboration-project-fixture'
 import {
+  openIssueParticipants,
   selectCollaborationProjectView,
   showAllProjectIssues,
   webApi,
@@ -84,7 +85,8 @@ for (const visibility of ['private', 'public'] as const) {
       await expect(page.getByTestId('collaboration-issue-detail')).toHaveCount(0)
       await selectCollaborationProjectView(page, 'manage')
       await page.goto(`${path}/issues/${issueId}`)
-      await page.getByTestId('cloud-todo-add-collaborator').click()
+      const participants = await openIssueParticipants(page)
+      await participants.getByTestId('cloud-todo-add-collaborator').click()
       const members = await webApi<Array<{ user_id: number; user_name: string }>>(
         page,
         `${projectPath}/members`
@@ -147,11 +149,10 @@ for (const visibility of ['private', 'public'] as const) {
             await expect(guestPage).toHaveURL(new RegExp(`${sharePath}$`))
           }
           await guestPage.goto(page.url())
-          await expect(
-            guestPage
-              .getByTestId('issue-primary-metadata')
-              .getByTestId('cloud-todo-add-collaborator')
-          ).toBeEnabled()
+          const guestParticipants = await openIssueParticipants(guestPage)
+          const addParticipant = guestParticipants.getByTestId('cloud-todo-add-collaborator')
+          await expect(addParticipant).toBeEnabled()
+          await guestPage.keyboard.press('Escape')
           await expect(guestPage.getByTestId('cloud-todo-detail-assignee')).toBeEnabled()
           const comment = `Invited participant comment ${crypto.randomUUID()}`
           await writeSharedComposer(guestPage.getByTestId('collaboration-issue-comment'), comment)
@@ -160,8 +161,9 @@ for (const visibility of ['private', 'public'] as const) {
           await expect.poll(() => received.some(message => message.content === comment)).toBe(true)
           await guestPage.reload()
           await expect(guestPage.getByTestId('collaboration-comments')).toContainText(comment)
+          await openIssueParticipants(guestPage)
           await expect(
-            guestPage.getByRole('button', {
+            guestParticipants.getByRole('button', {
               name: new RegExp(`移除参与者.*${outsider.user_name}|Remove.*${outsider.user_name}`),
             })
           ).toBeVisible()
@@ -182,11 +184,7 @@ for (const visibility of ['private', 'public'] as const) {
             fullPage: true,
           })
           await guestPage.setViewportSize({ width: 390, height: 844 })
-          await expect(
-            guestPage
-              .getByTestId('issue-primary-metadata')
-              .getByTestId('cloud-todo-add-collaborator')
-          ).toBeVisible()
+          await expect(addParticipant).toBeVisible()
           expect(
             await guestPage.evaluate(
               () => document.documentElement.scrollWidth <= window.innerWidth
@@ -223,10 +221,8 @@ for (const visibility of ['private', 'public'] as const) {
             204
           )
           await guestPage.reload()
-          await guestPage
-            .getByTestId('issue-primary-metadata')
-            .getByTestId('cloud-todo-add-collaborator')
-            .click()
+          await openIssueParticipants(guestPage)
+          await addParticipant.click()
           await guestPage.getByTestId('cloud-todo-collaborator-select').fill(owner.user_name)
           await guestPage.getByTestId(`cloud-todo-collaborator-option-${owner.user_id}`).click()
           await guestPage.getByTestId('cloud-todo-confirm-collaborator').click()
@@ -255,7 +251,8 @@ for (const visibility of ['private', 'public'] as const) {
         await webApi(page, `${projectPath}/members/${outsider.id}`, { method: 'DELETE' })
         expect((await guest.get(issuePath)).status).toBe(200)
         await page.reload()
-        await page
+        await openIssueParticipants(page)
+        await participants
           .getByRole('button', {
             name: new RegExp(`移除参与者.*${outsider.user_name}|Remove.*${outsider.user_name}`),
           })
@@ -366,3 +363,66 @@ for (const visibility of ['private', 'public'] as const) {
     }
   )
 }
+
+projectTest(
+  'a shared link explains missing access before invitation and after removal from a completed Issue',
+  async ({ page, request, browser, scheduledProject: { path } }) => {
+    const projectId = path.split('/').at(-1)!
+    const projectPath = `/api/v1/cloud-projects/${projectId}`
+    const guest = createApiClient(request)
+    const login = await guest.login(REGULAR_USER.username, REGULAR_USER.password, 1)
+    expect(login.status).toBe(200)
+    const users = await webApi<{ users: Array<{ id: number; user_name: string }> }>(
+      page,
+      `/api/users/search?q=${encodeURIComponent(REGULAR_USER.username)}`
+    )
+    const outsider = users.users.find(user => user.user_name === REGULAR_USER.username)!
+    await webApi(page, `${projectPath}/members/${outsider.id}`, { method: 'DELETE' })
+    const issue = await webApi<Resource>(page, `${projectPath}/loop-items`, {
+      method: 'POST',
+      body: { title: 'Completed private Issue', status: 'completed' },
+    })
+    const issuePath = `/api/v1/loop-items/${issue.id}`
+    const sharePath = `/collaboration/${projectId}/issues/${issue.id}`
+    const token = login.data!.access_token
+    const context = await browser.newContext({
+      storageState: buildStorageState(new URL(page.url()).origin, token, getJwtExpiryMs(token)),
+    })
+    try {
+      const visitor = await context.newPage()
+      const step = { timeout: 10_000 }
+      const expectUnavailable = async () => {
+        expect((await guest.get(issuePath)).status).toBe(404)
+        await visitor.goto(sharePath)
+        await expect(visitor.getByTestId('issue-unavailable')).toContainText(
+          /参与者|participant/,
+          step
+        )
+        await expect(visitor.getByTestId('collaboration-error')).toHaveCount(0)
+        await expect(visitor.getByTestId('issue-description-load')).toHaveCount(0)
+        await expect(visitor.getByTestId('cloud-todo-detail-title')).toHaveCount(0)
+      }
+      await expectUnavailable()
+      await page.goto(`${path}/issues/${issue.id}`)
+      const participants = await openIssueParticipants(page)
+      await participants.getByTestId('cloud-todo-add-collaborator').click(step)
+      await page.getByTestId('cloud-todo-collaborator-select').fill(outsider.user_name, step)
+      await page.getByTestId(`cloud-todo-collaborator-option-${outsider.id}`).click(step)
+      await page.getByTestId('cloud-todo-confirm-collaborator').click(step)
+      await page.getByTestId('issue-outside-collaborator-confirm').click(step)
+      await expect
+        .poll(async () => (await guest.get(issuePath)).status, {
+          ...step,
+          message: 'Invitation grants access to the completed Issue',
+        })
+        .toBe(200)
+      expect((await guest.get(projectPath)).status).toBe(404)
+      await visitor.goto(sharePath)
+      await expect(visitor.getByTestId('cloud-todo-detail-title')).toBeVisible(step)
+      await webApi(page, `${issuePath}/collaborators/${outsider.id}`, { method: 'DELETE' })
+      await expectUnavailable()
+    } finally {
+      await context.close()
+    }
+  }
+)

@@ -14,19 +14,17 @@ pub(crate) fn codex_error_type(error: &Value) -> Option<&'static str> {
         };
     }
     let variants = info.as_object()?;
-    if variants
+    for status in variants
         .values()
-        .any(|value| value.get("httpStatusCode").and_then(Value::as_u64) == Some(429))
+        .filter_map(|value| value.get("httpStatusCode").and_then(Value::as_u64))
     {
-        return Some("rate_limit");
-    }
-    if variants.values().any(|value| {
-        matches!(
-            value.get("httpStatusCode").and_then(Value::as_u64),
-            Some(408 | 504)
-        )
-    }) {
-        return Some("timeout_error");
+        match status {
+            429 => return Some("rate_limit"),
+            401 => return Some("authentication_expired"),
+            403 => return Some("forbidden"),
+            408 | 504 => return Some("timeout_error"),
+            _ => {}
+        }
     }
     variants
         .keys()
@@ -59,6 +57,18 @@ mod tests {
             (
                 json!({"responseStreamDisconnected": {"httpStatusCode": 429}}),
                 Some("rate_limit"),
+            ),
+            (
+                json!({"httpConnectionFailed": {"httpStatusCode": 401}}),
+                Some("authentication_expired"),
+            ),
+            (
+                json!({"responseStreamConnectionFailed": {"httpStatusCode": 401}}),
+                Some("authentication_expired"),
+            ),
+            (
+                json!({"httpConnectionFailed": {"httpStatusCode": 403}}),
+                Some("forbidden"),
             ),
             (
                 json!({"httpConnectionFailed": {"httpStatusCode": 503}}),

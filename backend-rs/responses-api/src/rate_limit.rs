@@ -21,6 +21,8 @@ use crate::config::env_or_dotenv;
 /// (`redis.register_script`); stable across limits releases.
 pub const INCR_EXPIRE_SHA: &str = "628bd136a573a06b346879695681af12ccef300f";
 
+const RATE_SCRIPT: &str = "local current\nlocal amount = tonumber(ARGV[2])\ncurrent = redis.call(\"incrby\", KEYS[1], amount)\n\nif tonumber(current) == amount then\n    redis.call(\"expire\", KEYS[1], ARGV[1])\nend\n\nreturn current\n";
+
 /// `RATE_LIMIT_CREATE_RESPONSE` (`app/core/config.py:338`).
 pub const CREATE_RESPONSE_LIMIT_ENV: &str = "RATE_LIMIT_CREATE_RESPONSE";
 
@@ -146,6 +148,22 @@ fn granularity_seconds(name: &str) -> Option<(&'static str, i64)> {
     })
 }
 
+/// Mirror Uvicorn's default trusted proxy walk for limiter keys.
+pub fn client_ip(forwarded: Option<&str>) -> &str {
+    let mut hosts = forwarded
+        .unwrap_or_default()
+        .rsplit(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let Some(last) = hosts.next() else {
+        return "unknown";
+    };
+    std::iter::once(last)
+        .chain(hosts)
+        .find(|host| *host != "127.0.0.1")
+        .unwrap_or(last)
+}
+
 /// `get_api_key_from_request`: X-API-Key > Authorization Bearer >
 /// wegent-source (each `wg-` prefixed, `#username` stripped), else the
 /// client IP.
@@ -198,14 +216,21 @@ where
         limit.multiples,
         limit.granularity
     );
-    let count: i64 = match redis
-        .evalsha(
-            INCR_EXPIRE_SHA,
-            [redis_key.as_str()],
-            [limit.expiry.to_string().as_str(), "1"],
-        )
-        .await
+    let expiry = limit.expiry.to_string();
+    let args = [expiry.as_str(), "1"];
+    let keys = [redis_key.as_str()];
+    let mut result = redis
+        .evalsha::<_, _, _, i64>(INCR_EXPIRE_SHA, keys, args)
+        .await;
+    // A cold Redis has no registered scripts. Only NOSCRIPT proves the first
+    // operation didn't increment the counter. EVAL also warms the next hit.
+    if result
+        .as_ref()
+        .is_err_and(|e| e.kind() == brz_redis::ErrorKind::NoScript)
     {
+        result = redis.eval(RATE_SCRIPT, keys, args).await;
+    }
+    let count: i64 = match result {
         Ok(count) => count,
         // slowapi swallows storage errors for decorated routes (the source
         // constructs the limiter with the default `swallow_errors=False`
@@ -224,6 +249,17 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn limit_address_skips_trusted_proxies_from_the_right() {
+        assert_eq!(
+            client_ip(Some("192.0.2.3, 198.51.100.7, 127.0.0.1")),
+            "198.51.100.7"
+        );
+        assert_eq!(client_ip(Some("127.0.0.1, 127.0.0.1")), "127.0.0.1");
+        assert_eq!(client_ip(Some(" , ")), "unknown");
+        assert_eq!(client_ip(None), "unknown");
+    }
+
     use super::*;
 
     fn headers<'a>(pairs: &'a [(&'a str, &'a str)]) -> crate::headers::HeaderSlice<'a> {

@@ -2,17 +2,24 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/runtime_rpc.rs"]
+mod runtime_rpc;
+use runtime_rpc::{temp_path, RuntimeRpc};
+
+#[path = "support/codex_state.rs"]
+mod codex_state;
+use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
+
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
-use rusqlite::Connection;
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::{
@@ -27,39 +34,13 @@ async fn env_lock() -> MutexGuard<'static, ()> {
     guard
 }
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 fn set_temp_codex_home(prefix: &str) -> EnvGuard {
-    EnvGuard::set(
-        "CODEX_HOME",
-        &temp_path(prefix, "dir").display().to_string(),
-    )
+    EnvGuard::set("CODEX_HOME", temp_path(prefix, "dir"))
 }
 
 fn set_temp_codex_sqlite_home(prefix: &str) -> (EnvGuard, PathBuf) {
     let sqlite_home = temp_path(prefix, "dir");
-    let guard = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
+    let guard = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     (guard, sqlite_home)
 }
 
@@ -68,14 +49,14 @@ async fn app_runtime_rejects_unsupported_task_create_schema_version() {
     let handler = RuntimeWorkRpcHandler::new("device-1", "codex".to_owned());
 
     let error = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "schemaVersion": 3,
                 "runtime": "codex",
                 "message": "unsupported contract"
-            }
-        }))
+            }),
+        )
         .await
         .expect_err("unknown runtime task create schemas must be rejected");
 
@@ -88,9 +69,7 @@ async fn app_runtime_lists_codex_threads_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-list-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-list-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-list-codex-home");
     let log_path = temp_path("wegent-app-runtime-list-log", "jsonl");
@@ -134,9 +113,7 @@ async fn app_runtime_preserves_codex_thread_list_recency_order() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-list-order-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-list-order-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-list-order-codex-home");
     let log_path = temp_path("wegent-app-runtime-list-order-log", "jsonl");
@@ -144,10 +121,7 @@ async fn app_runtime_preserves_codex_thread_list_recency_order() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("runtime task list should succeed");
 
@@ -169,24 +143,22 @@ async fn app_runtime_reads_codex_thread_transcript_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-transcript-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-transcript-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-transcript-codex-home");
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-transcript-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 50
-            }
-        }))
+            }),
+        )
         .await
         .expect("runtime transcript should succeed");
 
@@ -234,9 +206,7 @@ async fn app_runtime_restores_filtered_legacy_initial_user_message() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-legacy-preview-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-legacy-preview-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-legacy-preview-codex-home");
     let fake_codex = write_fake_legacy_codex(
@@ -246,15 +216,15 @@ async fn app_runtime_restores_filtered_legacy_initial_user_message() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-legacy",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-legacy"},
                 "limit": 50
-            }
-        }))
+            }),
+        )
         .await
         .expect("legacy runtime transcript should succeed");
 
@@ -274,9 +244,7 @@ async fn app_runtime_does_not_duplicate_legacy_multimodal_user_message() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-legacy-user-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-legacy-user-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-legacy-user-codex-home");
     let fake_codex = write_fake_legacy_codex(
@@ -286,15 +254,15 @@ async fn app_runtime_does_not_duplicate_legacy_multimodal_user_message() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-legacy",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-legacy"},
                 "limit": 50
-            }
-        }))
+            }),
+        )
         .await
         .expect("legacy multimodal runtime transcript should succeed");
 
@@ -318,9 +286,7 @@ async fn app_runtime_pages_codex_thread_transcript_from_provider() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-transcript-page-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-transcript-page-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-transcript-page-codex-home");
     let log_path = temp_path("wegent-app-runtime-transcript-page-log", "jsonl");
@@ -384,9 +350,7 @@ async fn app_runtime_pages_codex_turn_items_before_older_turns() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-item-page-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-item-page-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-item-page-codex-home");
     let log_path = temp_path("wegent-app-runtime-item-page-log", "jsonl");
@@ -394,15 +358,15 @@ async fn app_runtime_pages_codex_turn_items_before_older_turns() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let latest = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 1
-            }
-        }))
+            }),
+        )
         .await
         .expect("latest transcript page should succeed");
     let item_cursor = latest["beforeCursor"]
@@ -419,16 +383,16 @@ async fn app_runtime_pages_codex_turn_items_before_older_turns() {
     );
 
     let older_items = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 1,
                 "beforeCursor": item_cursor
-            }
-        }))
+            }),
+        )
         .await
         .expect("older item page should succeed");
 
@@ -463,9 +427,7 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-full-transcript-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-full-transcript-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-full-transcript-codex-home");
     let log_path = temp_path("wegent-app-runtime-full-transcript-log", "jsonl");
@@ -473,16 +435,16 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 1,
                 "includeFullContent": true
-            }
-        }))
+            }),
+        )
         .await
         .expect("full transcript should succeed");
 
@@ -514,17 +476,14 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
 #[tokio::test]
 async fn app_runtime_persists_local_task_thread_mapping() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-store-home", "dir")
-            .display()
-            .to_string(),
-    );
+    let executor_home = temp_path("wegent-app-runtime-store-home", "dir");
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let codex_home = temp_path("wegent-app-runtime-store-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     fs::create_dir_all(&codex_home).unwrap();
+    let legacy_path = codex_home.join(".codex-global-state.json");
     fs::write(
-        codex_home.join(".codex-global-state.json"),
+        &legacy_path,
         serde_json::to_vec_pretty(&json!({
             "electron-saved-workspace-roots": ["/tmp/project"],
             "project-order": ["/tmp/project"],
@@ -534,9 +493,10 @@ async fn app_runtime_persists_local_task_thread_mapping() {
         .unwrap(),
     )
     .unwrap();
+    let legacy_state = fs::read(&legacy_path).unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-store-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-store-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -579,27 +539,26 @@ async fn app_runtime_persists_local_task_thread_mapping() {
         restored["workspaces"][0]["tasks"][0]["runtimeHandle"]["threadId"],
         "thread-1"
     );
-    let codex_state: Value = serde_json::from_str(
-        &fs::read_to_string(codex_home.join(".codex-global-state.json")).unwrap(),
+    let project_state: Value = serde_json::from_str(
+        &fs::read_to_string(executor_home.join("runtime-work/project-state.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
-        codex_state["thread-workspace-root-hints"]["thread-1"],
+        project_state["thread-workspace-root-hints"]["thread-1"],
         "/tmp/project"
     );
-    assert_eq!(codex_state["projectless-thread-ids"], json!([]));
+    assert_eq!(project_state["projectless-thread-ids"], json!([]));
+    assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
 }
 
 #[tokio::test]
 async fn app_runtime_create_standalone_chat_generates_default_workspace() {
     let _lock = env_lock().await;
     let home = temp_path("wegent-app-runtime-chat-home", "dir");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let _executor_home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-chat-store-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-chat-store-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-chat-codex-home");
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-chat-log", "jsonl"));
@@ -642,14 +601,12 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-archive-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-archive-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-archive-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let log_path = temp_path("wegent-app-runtime-archive-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
@@ -660,13 +617,13 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     );
 
     let archived = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should succeed");
 
@@ -681,10 +638,7 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     assert_eq!(changed["payload"]["taskId"], "thread-1");
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.archived_conversations.list",
-            "payload": {}
-        }))
+        .rpc("runtime.archived_conversations.list", json!({}))
         .await
         .expect("archived list should succeed");
 
@@ -694,13 +648,13 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     assert_eq!(listed["items"][0]["source"], "local");
 
     let unarchived = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.archived_conversations.unarchive",
-            "payload": {
+        .rpc(
+            "runtime.archived_conversations.unarchive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("unarchive should succeed");
 
@@ -726,9 +680,7 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-missing-rollout-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-missing-rollout-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-missing-rollout-codex-home");
     let log_path = temp_path("wegent-app-runtime-missing-rollout-log", "jsonl");
@@ -736,13 +688,13 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let archived = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive cleanup should succeed");
 
@@ -752,10 +704,7 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
     assert_eq!(archived["cleanupReason"], "missing_rollout");
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("runtime task list should succeed");
     let active_task_ids = listed["workspaces"]
@@ -773,6 +722,98 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
 }
 
 #[tokio::test]
+async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_without_local_running_flag(
+) {
+    let _lock = env_lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-interrupt-fail");
+    let log_path = root.path().join("calls.jsonl");
+    let fail_interrupt_marker = root.path().join("fail-interrupt");
+    let fail_read_marker = root.path().join("fail-interrupt.read-fail");
+    fs::write(&fail_interrupt_marker, "1").unwrap();
+    fs::write(&fail_read_marker, "1").unwrap();
+    let fake_codex = write_fake_codex_active_interrupt_failure(&log_path, &fail_interrupt_marker);
+    let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
+
+    // Materialize the thread in local store with running=false so archiving exercises
+    // the Codex provider-active stop check without any local running flag.
+    let renamed = handler
+        .rpc(
+            "runtime.tasks.rename",
+            json!({
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project",
+                "title": "Active thread"
+            }),
+        )
+        .await
+        .expect("rename should materialize the local task");
+    assert_eq!(renamed["accepted"], true);
+
+    // A provider read error (other than missing_rollout) must refuse archival
+    // even when the local task has running=false.
+    let read_rejected = handler
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project"
+            }),
+        )
+        .await
+        .expect("archive should return a structured timeout refusal on Codex read failure");
+    assert_eq!(read_rejected["success"], false);
+    assert_eq!(read_rejected["accepted"], false);
+    assert_eq!(read_rejected["code"], "runtime_task_stop_timeout");
+    assert!(!read_json_lines(&log_path)
+        .iter()
+        .any(|call| call["method"] == "thread/archive"));
+
+    fs::remove_file(&fail_read_marker).unwrap();
+    let rejected = handler
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project"
+            }),
+        )
+        .await
+        .expect("archive should return a structured timeout refusal");
+    assert_eq!(rejected["success"], false);
+    assert_eq!(rejected["accepted"], false);
+    assert_eq!(rejected["code"], "runtime_task_stop_timeout");
+
+    let calls_before_retry = read_json_lines(&log_path);
+    assert!(calls_before_retry
+        .iter()
+        .any(|call| call["method"] == "turn/interrupt"));
+    assert!(!calls_before_retry
+        .iter()
+        .any(|call| call["method"] == "thread/archive"));
+
+    fs::remove_file(&fail_interrupt_marker).unwrap();
+    let accepted = handler
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project"
+            }),
+        )
+        .await
+        .expect("archive retry should succeed once Codex turn stops");
+    assert_eq!(accepted["success"], true);
+    assert_eq!(accepted["accepted"], true);
+
+    let calls_after_retry = read_json_lines(&log_path);
+    assert!(calls_after_retry
+        .iter()
+        .any(|call| call["method"] == "thread/archive"));
+}
+
+#[tokio::test]
 async fn app_runtime_background_archive_cleanup_emits_completion_event() {
     let _lock = env_lock().await;
     for (delete_error, cleanup_succeeded) in [
@@ -784,7 +825,10 @@ async fn app_runtime_background_archive_cleanup_emits_completion_event() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-        let _codex_home = set_temp_codex_home("archive-cleanup-event");
+        let _codex_home = EnvGuard::set(
+            "WEGENT_CODEX_HOME",
+            root.path().join("codex").to_str().unwrap(),
+        );
         let fake_codex = write_fake_codex(&root.path().join("calls.jsonl"));
         if let Some(message) = delete_error {
             set_fake_codex_delete_error(&fake_codex, message);
@@ -892,7 +936,7 @@ async fn app_runtime_retries_archived_thread_delete_after_fork_reference_is_rele
         json!([])
     );
     let archived = handler
-        .handle_runtime_rpc(json!({"method": "runtime.archived_conversations.list", "payload": {}}))
+        .rpc("runtime.archived_conversations.list", json!({}))
         .await
         .unwrap();
     assert!(!archived["items"]
@@ -961,7 +1005,7 @@ async fn app_runtime_reports_persistent_fork_reference_after_bounded_retries() {
         .unwrap()
         .contains("forked history still references it"));
     let archived = handler
-        .handle_runtime_rpc(json!({"method": "runtime.archived_conversations.list", "payload": {}}))
+        .rpc("runtime.archived_conversations.list", json!({}))
         .await
         .unwrap();
     assert!(archived["items"]
@@ -985,9 +1029,7 @@ async fn app_runtime_deletes_archived_codex_threads_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-delete-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-delete-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-delete-codex-home");
     let log_path = temp_path("wegent-app-runtime-delete-log", "jsonl");
@@ -995,24 +1037,24 @@ async fn app_runtime_deletes_archived_codex_threads_through_app_server() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should succeed");
 
     let deleted = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.archived_conversations.delete",
-            "payload": {
+        .rpc(
+            "runtime.archived_conversations.delete",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("delete should succeed");
 
@@ -1030,14 +1072,12 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-rename-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-rename-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-rename-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-rename-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let log_path = temp_path("wegent-app-runtime-rename-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
@@ -1048,14 +1088,14 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     );
 
     let renamed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.rename",
-            "payload": {
+        .rpc(
+            "runtime.tasks.rename",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "title": "New Codex Title"
-            }
-        }))
+            }),
+        )
         .await
         .expect("rename should succeed");
 
@@ -1073,10 +1113,7 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     );
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("runtime task list should succeed");
 
@@ -1096,22 +1133,31 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-search-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-search-home", "dir"),
     );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-search-codex-home");
+    let codex_home = temp_path("wegent-app-runtime-search-codex-home", "dir");
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(
+        codex_home.join(".codex-global-state.json"),
+        json!({
+            "local-projects": {"assigned": {"id": "assigned", "name": "Assigned project"}},
+            "project-writable-roots": {
+                "assigned": [{"kind": "local", "path": "/tmp/assigned-project"}]
+            },
+            "thread-project-assignments": {"thread-1": {"projectId": "assigned"}},
+        })
+        .to_string(),
+    )
+    .unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-search-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let title_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "fix", "limit": 10}
-        }))
+        .rpc("runtime.tasks.search", json!({"query": "fix", "limit": 10}))
         .await
         .expect("title search should succeed");
 
@@ -1125,6 +1171,12 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     assert_eq!(title_result["items"][0]["title"], "Fix CI");
     assert_eq!(title_result["items"][0]["snippet"], "Fix CI");
     assert_eq!(title_result["items"][0]["messageRole"], "title");
+    assert_eq!(title_result["items"][0]["projectKey"], "assigned");
+    assert_eq!(title_result["items"][0]["projectName"], "Assigned project");
+    assert_eq!(
+        title_result["items"][0]["address"]["workspacePath"],
+        "/tmp/project"
+    );
 
     let transcript_from_search_result = handler
         .handle_runtime_rpc(json!({
@@ -1141,10 +1193,10 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     );
 
     let transcript_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "please", "limit": 10}
-        }))
+        .rpc(
+            "runtime.tasks.search",
+            json!({"query": "please", "limit": 10}),
+        )
         .await
         .expect("transcript search should succeed");
 
@@ -1155,6 +1207,7 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     );
     assert_eq!(transcript_result["items"][0]["snippet"], "please fix ci");
     assert_eq!(transcript_result["items"][0]["messageRole"], "user");
+    assert_eq!(transcript_result["items"][0]["projectKey"], "assigned");
 }
 
 #[tokio::test]
@@ -1162,40 +1215,35 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-search-archive-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-search-archive-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-search-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-archive-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-search-archive-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should succeed");
 
     let default_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "fix", "limit": 10}
-        }))
+        .rpc("runtime.tasks.search", json!({"query": "fix", "limit": 10}))
         .await
         .expect("default search should succeed");
     let archived_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "fix", "limit": 10, "includeArchived": true}
-        }))
+        .rpc(
+            "runtime.tasks.search",
+            json!({"query": "fix", "limit": 10, "includeArchived": true}),
+        )
         .await
         .expect("archived search should succeed");
 
@@ -1205,13 +1253,11 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
 }
 
 #[tokio::test]
-async fn app_runtime_fork_loads_paginated_transcript_before_returning() {
+async fn app_runtime_fork_defers_transcript_to_v2_transport() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-fork-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("wegent-app-runtime-fork-home", "dir"),
     );
     let _codex_home = set_temp_codex_home("wegent-app-runtime-fork-codex-home");
     let log_path = temp_path("wegent-app-runtime-fork-log", "jsonl");
@@ -1219,37 +1265,59 @@ async fn app_runtime_fork_loads_paginated_transcript_before_returning() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.fork_at_turn",
-            "payload": {
+        .rpc(
+            "runtime.tasks.fork_at_turn",
+            json!({
                 "taskId": "source-thread",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "source-thread"},
                 "lastTurnId": "01a0b60e-ba6d-7582-bc98-2025c7e40015"
-            }
-        }))
+            }),
+        )
         .await
-        .expect("fork should load its canonical transcript");
+        .expect("fork should succeed without loading its transcript");
 
     assert_eq!(response["accepted"], true);
     assert_eq!(response["target"]["taskId"], "thread-1");
-    let messages = response["transcript"]["messages"].as_array().unwrap();
-    assert!(messages.iter().any(|message| message["content"] == "done"));
-    assert!(!response["transcript"]["turns"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(response.get("transcript").is_none());
+    assert!(response.get("setupError").is_none());
     let calls: Vec<Value> = fs::read_to_string(&log_path)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    for method in ["thread/fork", "thread/turns/list", "thread/timeline/list"] {
+    assert!(calls.iter().any(|call| call["method"] == "thread/fork"));
+    for method in ["thread/turns/list", "thread/timeline/list"] {
         assert!(
-            calls.iter().any(|call| call["method"] == method),
-            "{method}"
+            calls.iter().all(|call| call["method"] != method),
+            "fork must not load transcript through {method}"
         );
     }
+
+    let transcript = handler
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
+                "taskId": "thread-1",
+                "transcriptProtocolVersion": 2
+            }),
+        )
+        .await
+        .expect("forked transcript should load through the v2 transport");
+    assert_eq!(transcript["transcriptProtocolVersion"], 2);
+    assert_eq!(transcript["transfer"]["encoding"], "gzip+base64+json");
+    let compressed = BASE64_STANDARD
+        .decode(transcript["transfer"]["payload"].as_str().unwrap())
+        .unwrap();
+    let mut decoder = GzDecoder::new(compressed.as_slice());
+    let mut packed = String::new();
+    decoder.read_to_string(&mut packed).unwrap();
+    let packed: Value = serde_json::from_str(&packed).unwrap();
+    assert!(packed["transcript"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"] == "done"));
 }
 
 fn write_fake_codex(log_path: &Path) -> PathBuf {
@@ -1291,6 +1359,9 @@ while IFS= read -r line; do
     *'"method":"thread/resume"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1"}}}}}}'
       ;;
+    *'"method":"thread/name/set"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      ;;
     *'"method":"thread/archive"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1"}}}}}}'
       ;;
@@ -1319,17 +1390,7 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1410,17 +1471,7 @@ done
         shell_single_quote(&read_response.to_string()),
         shell_single_quote(&turns_response.to_string()),
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1532,6 +1583,9 @@ while IFS= read -r line; do
     *'"method":"thread/list"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"thread-1","cwd":"/tmp/project","name":"Fix CI","preview":"fix ci","path":"/tmp/codex/thread-1.jsonl","createdAt":1780000000,"updatedAt":1780000060,"status":"idle","turns":[]}}],"nextCursor":null,"backwardsCursor":null}}}}'
       ;;
+    *'"method":"thread/name/set"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      ;;
     *'"method":"thread/archive"'*)
       printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32000,"message":"no rollout found for thread id thread-1"}}}}'
       ;;
@@ -1543,17 +1597,70 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
+    path
+}
+
+fn write_fake_codex_active_interrupt_failure(log_path: &Path, fail_marker: &Path) -> PathBuf {
+    let path = temp_path("fake-codex-app-runtime-active-interrupt-fail", "sh");
+    let _ = fs::remove_file(log_path);
+    let content = format!(
+        r#"#!/bin/sh
+LOG_PATH='{}'
+FAIL_MARKER='{}'
+INTERRUPTED_MARKER="$FAIL_MARKER.interrupted"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG_PATH"
+  request_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{"protocolVersion":1}}}}'
+      ;;
+    *'"method":"initialized"'*)
+      ;;
+    *'"method":"thread/list"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"thread-1","cwd":"/tmp/project","name":"Active thread","preview":"active thread","path":"/tmp/codex/thread-1.jsonl","createdAt":1780000000,"updatedAt":1780000060,"status":"idle","turns":[]}}],"nextCursor":null,"backwardsCursor":null}}}}'
+      ;;
+    *'"method":"thread/turns/list"'*)
+      if [ -f "$FAIL_MARKER.read-fail" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32000,"message":"simulated turns read failure"}}}}'
+      elif [ -f "$INTERRUPTED_MARKER" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"turn-active","status":"interrupted","completedAt":1780000070,"items":[]}}]}}}}'
+      else
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"turn-active","status":"inProgress","items":[]}}]}}}}'
+      fi
+      ;;
+    *'"method":"thread/read"'*)
+      if [ -f "$INTERRUPTED_MARKER" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1","cwd":"/tmp/project","status":{{"type":"idle"}},"turns":[]}}}}}}'
+      else
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1","cwd":"/tmp/project","status":{{"type":"active"}},"turns":[]}}}}}}'
+      fi
+      ;;
+    *'"method":"turn/interrupt"'*)
+      if [ -f "$FAIL_MARKER" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32000,"message":"simulated interrupt failure"}}}}'
+      else
+        : > "$INTERRUPTED_MARKER"
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      fi
+      ;;
+    *'"method":"thread/name/set"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      ;;
+    *'"method":"thread/archive"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      ;;
+    *'"method":"thread/unsubscribe"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{"status":"notLoaded"}}}}'
+      ;;
+  esac
+done
+"#,
+        log_path.display(),
+        fail_marker.display()
+    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1580,125 +1687,12 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
-}
-
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
 }
 
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
-struct CodexStateDbThread<'a> {
-    id: &'a str,
-    cwd: &'a str,
-    title: &'a str,
-    preview: &'a str,
-    rollout_path: &'a str,
-    created_at_ms: i64,
-    updated_at_ms: i64,
-    archived: bool,
-}
-
-fn write_codex_state_db_thread(sqlite_home: &Path, thread: CodexStateDbThread<'_>) {
-    fs::create_dir_all(sqlite_home).unwrap();
-    let connection = Connection::open(sqlite_home.join("state_5.sqlite")).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                rollout_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                model_provider TEXT NOT NULL,
-                cwd TEXT NOT NULL,
-                title TEXT NOT NULL,
-                sandbox_policy TEXT NOT NULL DEFAULT '',
-                approval_mode TEXT NOT NULL DEFAULT '',
-                tokens_used INTEGER NOT NULL DEFAULT 0,
-                has_user_event INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0,
-                archived_at INTEGER,
-                git_sha TEXT,
-                git_branch TEXT,
-                git_origin_url TEXT,
-                cli_version TEXT NOT NULL DEFAULT '',
-                first_user_message TEXT NOT NULL DEFAULT '',
-                agent_nickname TEXT,
-                agent_role TEXT,
-                memory_mode TEXT NOT NULL DEFAULT 'enabled',
-                model TEXT,
-                reasoning_effort TEXT,
-                agent_path TEXT,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER,
-                thread_source TEXT,
-                preview TEXT NOT NULL DEFAULT ''
-            );
-            "#,
-        )
-        .unwrap();
-    connection
-        .execute(
-            r#"
-            INSERT INTO threads (
-                id, rollout_path, created_at, updated_at, source, model_provider,
-                cwd, title, archived, cli_version, created_at_ms, updated_at_ms, preview
-            )
-            VALUES (?1, ?2, ?3, ?4, 'vscode', 'openai', ?5, ?6, ?7, 'test', ?8, ?9, ?10)
-            "#,
-            (
-                thread.id,
-                thread.rollout_path,
-                thread.created_at_ms / 1000,
-                thread.updated_at_ms / 1000,
-                thread.cwd,
-                thread.title,
-                if thread.archived { 1_i64 } else { 0_i64 },
-                thread.created_at_ms,
-                thread.updated_at_ms,
-                thread.preview,
-            ),
-        )
-        .unwrap();
-}
-
-fn write_default_codex_state_db_thread(sqlite_home: &Path, archived: bool) {
-    write_codex_state_db_thread(
-        sqlite_home,
-        CodexStateDbThread {
-            id: "thread-1",
-            cwd: "/tmp/project",
-            title: "Fix CI",
-            preview: "fix ci",
-            rollout_path: "/tmp/codex/thread-1.jsonl",
-            created_at_ms: 1780000000000,
-            updated_at_ms: 1780000060000,
-            archived,
-        },
-    );
 }
 
 fn read_json_lines(path: &Path) -> Vec<Value> {
@@ -1723,10 +1717,7 @@ async fn wait_for_codex_method(path: &Path, method: &str) -> Vec<Value> {
 async fn wait_for_persisted_mapping(handler: &RuntimeWorkRpcHandler) -> Value {
     for _ in 0..50 {
         let response = handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.list",
-                "payload": {}
-            }))
+            .rpc("runtime.tasks.list", json!({}))
             .await
             .expect("runtime task list should succeed");
         if response["workspaces"][0]["tasks"][0]["taskId"] == "local-task-1"

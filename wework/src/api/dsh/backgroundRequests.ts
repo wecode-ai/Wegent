@@ -1,8 +1,20 @@
+import { PROVIDER_BACKGROUND_EXECUTOR_METHODS } from '@/providers/transportMetadata'
+
 export type DshRequestPriority = 'foreground' | 'background'
 
 const BACKGROUND_SLOTS = ['wework.dsh.background.0', 'wework.dsh.background.1'] as const
 export const DSH_BACKGROUND_CONCURRENCY = BACKGROUND_SLOTS.length
 const BACKGROUND_QUEUE_TIMEOUT_MS = 30_000
+
+/** The operation never reached the host or executor. */
+export class BackgroundQueueTimeoutError extends Error {
+  readonly name = 'TimeoutError'
+  readonly code = 'background_queue_timeout'
+
+  constructor(cause: unknown) {
+    super('Timed out waiting for background request capacity', { cause })
+  }
+}
 
 // Allow the DSH-to-executor deadline to report its error before closing HTTP.
 export function dshRpcTimeoutMs(method: string): number {
@@ -99,12 +111,13 @@ export function scheduleDshRequest<T>(
         .catch(error => {
           if (claimed) return
           claimed = true
+          const timedOut = queueDeadline.aborted && cancellation.reason === queueDeadline.reason
           waiting.abort()
           log('background_wait_ended', {
             queueMs: Math.round(performance.now() - enqueuedAt),
-            reason: queueDeadline.aborted ? 'timeout' : signal?.aborted ? 'cancelled' : 'error',
+            reason: timedOut ? 'timeout' : signal?.aborted ? 'cancelled' : 'error',
           })
-          reject(error)
+          reject(timedOut ? new BackgroundQueueTimeoutError(error) : error)
         })
     }
   })
@@ -151,10 +164,11 @@ const BACKGROUND_DEVICE_COMMANDS = new Set([
 ])
 
 const BACKGROUND_EXECUTOR_METHODS = new Set([
+  ...PROVIDER_BACKGROUND_EXECUTOR_METHODS,
+  'runtime.runner.catalog',
   'runtime.tasks.list',
   'runtime.stand_in.work.list',
   'runtime.stand_in.telemetry.list',
   'runtime.tasks.archive',
-  'runtime.codex.plugin.sync_bundled',
   'executor.plugins.initialize_bundled_marketplace',
 ])

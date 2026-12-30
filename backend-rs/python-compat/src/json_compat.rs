@@ -207,9 +207,7 @@ pub fn python_repr(value: &Value) -> String {
 }
 
 /// Python `repr()` of a JSON scalar: `None`, `True`, `False`, and decimals.
-/// Floats use Rust's shortest round-trip rendering, which matches Python's
-/// `repr()` for the common integral and fractional values (only the exponent
-/// spelling of extreme magnitudes can differ).
+/// Floats use shortest round-trip rendering with Python's signed exponent.
 fn python_scalar_repr(value: &Value) -> String {
     match value {
         Value::Null => "None".to_owned(),
@@ -222,7 +220,15 @@ fn python_scalar_repr(value: &Value) -> String {
                 unsigned.to_string()
             } else {
                 let float = number.as_f64().unwrap_or_default();
-                format!("{float:?}")
+                let rendered = format!("{float:?}");
+                if let Some((mantissa, exponent)) = rendered.split_once('e') {
+                    let exponent = exponent
+                        .parse::<i32>()
+                        .expect("Rust renders an integer exponent");
+                    format!("{mantissa}e{exponent:+03}")
+                } else {
+                    rendered
+                }
             }
         }
         Value::String(text) => text.clone(),
@@ -230,14 +236,45 @@ fn python_scalar_repr(value: &Value) -> String {
     }
 }
 
-/// Python's single-quoted string `repr()`: single quotes unless the text
-/// contains a single quote and no double quote.
+/// Python repr escapes Unicode separators and other non-printable
+/// characters, except the ordinary space. Keep strings outside containers raw.
 fn python_string_repr(text: &str) -> String {
-    if text.contains('\'') && !text.contains('"') {
-        format!("\"{text}\"")
+    use std::fmt::Write;
+    use std::sync::LazyLock;
+    static ESCAPE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"['"\\\p{C}\p{Z}--[ ]]"#).expect("Python repr escapes")
+    });
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
     } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    let mut start = 0;
+    for m in ESCAPE.find_iter(text) {
+        out.push_str(&text[start..m.start()]);
+        let ch = m.as_str().chars().next().expect("matched one character");
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\'' | '"' => {
+                if ch == quote {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+            '\0'..='\u{ff}' => write!(out, "\\x{:02x}", ch as u32).unwrap(),
+            '\u{100}'..='\u{ffff}' => write!(out, "\\u{:04x}", ch as u32).unwrap(),
+            _ => write!(out, "\\U{:08x}", ch as u32).unwrap(),
+        }
+        start = m.end();
     }
+    out.push_str(&text[start..]);
+    out.push(quote);
+    out
 }
 
 #[cfg(test)]
@@ -261,12 +298,27 @@ mod tests {
     }
 
     #[test]
+    fn repr_escapes_nested_strings_and_preserves_printable_unicode() {
+        let text = "it's a\\b\n\t\r\u{08}\u{a0}\u{3000}\u{200b}\u{e0001}中🙂";
+        assert_eq!(python_str(&json!(text)), text);
+        assert_eq!(
+            python_str(&json!([text])),
+            r#"["it's a\\b\n\t\r\x08\xa0\u3000\u200b\U000e0001中🙂"]"#
+        );
+        assert_eq!(python_repr(&json!({"key\n": "'\""})), r#"{'key\n': '\'"'}"#);
+    }
+
+    #[test]
     fn python_str_matches_the_source_coercions() {
         assert_eq!(python_str(&Value::Null), "None");
         assert_eq!(python_str(&json!(true)), "True");
         assert_eq!(python_str(&json!(false)), "False");
         assert_eq!(python_str(&json!(7)), "7");
         assert_eq!(python_str(&json!(-3)), "-3");
+        assert_eq!(python_str(&json!(1e-5)), "1e-05");
+        assert_eq!(python_str(&json!(1e-4)), "0.0001");
+        assert_eq!(python_str(&json!(1e16)), "1e+16");
+        assert_eq!(python_str(&json!(-0.0)), "-0.0");
         assert_eq!(python_str(&json!("ok")), "ok");
         assert_eq!(python_str(&json!(["a", 1])), "['a', 1]");
         assert_eq!(python_str(&json!({"k": "v"})), "{'k': 'v'}");

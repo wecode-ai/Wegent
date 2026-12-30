@@ -1,17 +1,11 @@
-import type {
-  TurnFileChangeItem,
-  TurnFileChangesSummary,
-} from '@wegent/chat-core/runtime'
+import type { TurnFileChangeItem, TurnFileChangesSummary } from '@wegent/chat-core/runtime'
 import { ArrowUpRight, FileDiff } from 'lucide-react'
-import {
-  HoverCard,
-  HoverCardTrigger,
-  HoverCardContent,
-} from '../controls/HoverCard'
+import { HoverCard, HoverCardTrigger, HoverCardContent } from '../controls/HoverCard'
 import { controlPopup } from '../controls/recipes'
 import { useCollaborationPortalTheme } from '../theme/CollaborationTheme'
 import { useConversationTranslation } from './ConversationTranslation'
 import { parseUnifiedDiff } from './parseUnifiedDiff'
+import { Tooltip } from '../controls/Tooltip'
 const DIFF_PREVIEW_CLOSE_DELAY_MS = 140
 const DIFF_PREVIEW_DELAY_MS = 500
 const DIFF_PREVIEW_MAX_LINES = 240
@@ -31,9 +25,7 @@ export function FileChangeRow({
 }) {
   const { t } = useConversationTranslation()
   const displayPath =
-    file.change_type === 'renamed' && file.old_path
-      ? `${file.old_path} → ${file.path}`
-      : file.path
+    file.change_type === 'renamed' && file.old_path ? `${file.old_path} → ${file.path}` : file.path
   const diffPreview = buildFileDiffPreview(file, summary)
 
   return (
@@ -113,9 +105,7 @@ export function FileChangeSummaryTrigger({
 }) {
   const { t } = useConversationTranslation()
   const displayPath =
-    file.change_type === 'renamed' && file.old_path
-      ? `${file.old_path} → ${file.path}`
-      : file.path
+    file.change_type === 'renamed' && file.old_path ? `${file.old_path} → ${file.path}` : file.path
   const filename = basename(file.path)
   const diffPreview = buildFileDiffPreview(file, summary)
 
@@ -252,9 +242,9 @@ function FileChangeDiffPreview({ preview }: { preview: DiffPreview }) {
       }
     >
       <div className="flex h-10 items-center gap-3 border-b border-border px-4 text-sm font-semibold">
-        <span className="min-w-0 flex-1 truncate" title={preview.displayPath}>
-          {preview.displayPath}
-        </span>
+        <Tooltip label={preview.displayPath ?? ''} onlyWhenTruncated="not-full">
+          <span className="min-w-0 flex-1 truncate">{preview.displayPath}</span>
+        </Tooltip>
         <span className="shrink-0 font-medium text-[rgb(var(--color-diff-added,74_222_128))] wework:text-green-400">
           +{preview.additions}
         </span>
@@ -263,7 +253,7 @@ function FileChangeDiffPreview({ preview }: { preview: DiffPreview }) {
         </span>
       </div>
       <div className="max-h-[min(24rem,calc(100vh-9rem))] overflow-auto py-1 font-mono text-xs leading-5">
-        {preview.lines.map((line) =>
+        {preview.lines.map(line =>
           line.type === 'separator' ? (
             <div key={line.key} className="my-1 h-px bg-border" />
           ) : (
@@ -292,11 +282,9 @@ function FileChangeDiffPreview({ preview }: { preview: DiffPreview }) {
               </span>
               <span className="pr-4 whitespace-pre">{line.content || ' '}</span>
             </div>
-          ),
+          )
         )}
-        {preview.truncated ? (
-          <div className="px-4 py-1 text-xs text-text-muted">...</div>
-        ) : null}
+        {preview.truncated ? <div className="px-4 py-1 text-xs text-text-muted">...</div> : null}
       </div>
     </HoverCardContent>
   )
@@ -304,7 +292,7 @@ function FileChangeDiffPreview({ preview }: { preview: DiffPreview }) {
 
 function buildFileDiffPreview(
   file: TurnFileChangeItem,
-  summary: TurnFileChangesSummary,
+  summary: TurnFileChangesSummary
 ): DiffPreview | null {
   if (file.binary || !summary.diff?.trim()) return null
 
@@ -335,10 +323,7 @@ function isAbsolutePath(path: string): boolean {
   return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path)
 }
 
-function fileDiffLines(
-  file: TurnFileChangeItem,
-  summary: TurnFileChangesSummary,
-): string[] {
+function fileDiffLines(file: TurnFileChangeItem, summary: TurnFileChangesSummary): string[] {
   const diff = summary.diff?.trimEnd()
   if (!diff) return []
 
@@ -348,21 +333,16 @@ function fileDiffLines(
   }
 
   const section = sections.find(
-    (item) =>
+    item =>
       pathsMatch(item.path, file.path) ||
-      (file.old_path ? pathsMatch(item.oldPath, file.old_path) : false),
+      (file.old_path ? pathsMatch(item.oldPath, file.old_path) : false)
   )
   return section?.lines ?? []
 }
 
-function pathsMatch(
-  left: string | undefined,
-  right: string | undefined,
-): boolean {
+function pathsMatch(left: string | undefined, right: string | undefined): boolean {
   if (!left || !right) return false
-  return (
-    left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`)
-  )
+  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`)
 }
 
 function parseDiffPreviewLines(lines: string[]): DiffPreviewLine[] {

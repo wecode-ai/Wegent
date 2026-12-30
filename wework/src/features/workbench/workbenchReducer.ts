@@ -21,7 +21,7 @@ import {
   runtimeProjectToProject,
   runtimeProjectUiId,
 } from '@/lib/runtime-project'
-import { workbenchDeviceMatchesId } from '@/lib/workbench-device'
+import { mapWorkbenchDeviceMetadata, workbenchDeviceMatchesId } from '@/lib/workbench-device'
 import {
   getDefaultProjectDeviceWorkspaceId,
   mergeRuntimeTaskAddresses,
@@ -31,6 +31,7 @@ import {
   updateRuntimeWorkTask,
   updateRuntimeWorkTaskPinned,
   updateRuntimeWorkTaskTitle,
+  ordinaryStandaloneDeviceId,
 } from './workbenchRuntimeHelpers'
 import { debugRuntimeSidebarState, summarizeRuntimeWorkTaskIds } from './runtimeSidebarDiagnostics'
 import { removeRuntimeProject, type RuntimeProjectRemoval } from './workbenchDataRefreshHelpers'
@@ -95,7 +96,6 @@ export const initialWorkbenchState: WorkbenchState = {
 export type WorkbenchAction =
   | { type: 'runtime_work_scope_reset' }
   | { type: 'runtime_work_load_started' }
-  | { type: 'runtime_work_load_succeeded' }
   | { type: 'runtime_work_load_failed'; error: string }
   | {
       type: 'bootstrapped'
@@ -109,6 +109,7 @@ export type WorkbenchAction =
     }
   | {
       type: 'lists_refreshed'
+      projectionOnly?: boolean
       projects: ProjectWithTasks[]
       devices: DeviceInfo[]
       runtimeWork?: RuntimeWorkListResponse | null
@@ -118,6 +119,7 @@ export type WorkbenchAction =
   | {
       type: 'devices_refreshed'
       authoritative?: boolean
+      registeredDeviceNames?: WorkbenchState['registeredDeviceNames']
       devices: DeviceInfo[]
       user?: User
       standaloneDeviceId?: string | null
@@ -125,7 +127,9 @@ export type WorkbenchAction =
     }
   | {
       type: 'runtime_work_refreshed'
+      projectionOnly?: boolean
       runtimeWork: RuntimeWorkListResponse
+      loadPhase?: 'ready' | 'refreshing'
     }
   | {
       type: 'runtime_task_pin_changed'
@@ -166,6 +170,7 @@ export type WorkbenchAction =
       deviceId: string
       workspacePath: string
       label?: string | null
+      startFreshChat: boolean
     }
   | {
       type: 'project_workspace_selected'
@@ -178,12 +183,13 @@ export type WorkbenchAction =
   | { type: 'user_updated'; user: User }
   | {
       type: 'project_cleared'
+      standaloneDevicePinned?: boolean
       standaloneDeviceId?: string | null
       standaloneWorkspacePath?: string | null
       startFreshChat?: boolean
     }
   | { type: 'user_preferences_updated'; preferences: UserPreferences }
-  | { type: 'blank_chat_committed'; standaloneChatKey: number }
+  | { type: 'blank_chat_committed'; standaloneChatKey: number; background?: boolean }
   | {
       type: 'runtime_task_opened'
       address: RuntimeTaskAddress
@@ -250,6 +256,27 @@ function userForNavigationRefresh(current: User | null, incoming?: User): User |
   return incoming && incoming.id !== current?.id ? incoming : current
 }
 
+// Device refreshes keep the ordinary chat target current while a draft overrides it.
+function refreshedDevice(state: WorkbenchState, deviceId: string | null | undefined) {
+  if (deviceId === undefined) return
+  return state.standaloneDevicePin
+    ? { standaloneDevicePin: { restoreDeviceId: deviceId } }
+    : { standaloneDeviceId: deviceId }
+}
+
+function releaseDraftDevice(state: WorkbenchState) {
+  if (!state.standaloneDevicePin) return
+  return {
+    standaloneDevicePin: undefined,
+    standaloneDeviceId: state.standaloneDevicePin.restoreDeviceId,
+  }
+}
+
+function reuseRefreshedState(state: WorkbenchState, next: WorkbenchState) {
+  // The inventory merge already compared runtime provenance as well as data.
+  return state.runtimeWork === next.runtimeWork ? reuseSnapshot(state, next) : next
+}
+
 function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   switch (action.type) {
     case 'runtime_work_scope_reset':
@@ -258,28 +285,29 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         user: null,
         projects: [],
         devices: [],
+        registeredDeviceNames: undefined,
         runtimeWork: null,
         runtimeWorkLoad: { phase: 'loading', error: null },
         currentProject: null,
         currentRuntimeTask: null,
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
+        standaloneDevicePin: undefined,
         standaloneDeviceId: null,
         standaloneWorkspacePath: null,
         isBootstrapping: true,
       }
-    case 'runtime_work_load_started':
+    case 'runtime_work_load_started': {
+      const phase = state.runtimeWork ? 'refreshing' : 'loading'
+      if (state.runtimeWorkLoad.phase === phase && state.runtimeWorkLoad.error === null)
+        return state
       return {
         ...state,
-        runtimeWorkLoad: {
-          phase: state.runtimeWork ? 'refreshing' : 'loading',
-          error: null,
-        },
+        runtimeWorkLoad: { phase, error: null },
       }
+    }
     case 'runtime_work_load_failed':
       return { ...state, runtimeWorkLoad: { phase: 'error', error: action.error } }
-    case 'runtime_work_load_succeeded':
-      return { ...state, runtimeWorkLoad: { phase: 'ready', error: null } }
     case 'bootstrapped': {
       const devices = keepDevicesOnTransientEmpty(state.devices, action.devices)
       const runtimeWork = action.runtimeWork === undefined ? state.runtimeWork : action.runtimeWork
@@ -305,10 +333,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
               currentRuntimeTask
             )
           : currentProject,
-        standaloneDeviceId:
-          action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
-            : action.standaloneDeviceId,
+        ...refreshedDevice(state, action.standaloneDeviceId),
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
             ? state.standaloneWorkspacePath
@@ -344,10 +369,10 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
             currentRuntimeTask
           )
         ),
-        standaloneDeviceId:
-          state.standaloneWorkspacePath || action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
-            : action.standaloneDeviceId,
+        ...refreshedDevice(
+          state,
+          state.standaloneWorkspacePath ? undefined : action.standaloneDeviceId
+        ),
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
             ? state.standaloneWorkspacePath
@@ -362,7 +387,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         previousTaskIds: summarizeRuntimeWorkTaskIds(state.runtimeWork ?? null),
         mergedTaskIds: summarizeRuntimeWorkTaskIds(runtimeWork),
       }))
-      return reuseSnapshot(state, refreshedState)
+      return reuseRefreshedState(state, refreshedState)
     }
     case 'devices_refreshed': {
       const devices = action.authoritative
@@ -373,15 +398,16 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         user: userForNavigationRefresh(state.user, action.user),
         isBootstrapping: action.user ? false : state.isBootstrapping,
         devices,
+        registeredDeviceNames: action.registeredDeviceNames ?? state.registeredDeviceNames,
         currentRuntimeTask: reconcileCurrentRuntimeTaskAddress(
           state.currentRuntimeTask,
           devices,
           state.runtimeWork
         ),
-        standaloneDeviceId:
-          state.standaloneWorkspacePath || action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
-            : action.standaloneDeviceId,
+        ...refreshedDevice(
+          state,
+          state.standaloneWorkspacePath ? undefined : action.standaloneDeviceId
+        ),
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
             ? state.standaloneWorkspacePath
@@ -400,9 +426,12 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         previousTaskIds: summarizeRuntimeWorkTaskIds(state.runtimeWork ?? null),
         mergedTaskIds: summarizeRuntimeWorkTaskIds(runtimeWork),
       }))
-      return reuseSnapshot(state, {
+      return reuseRefreshedState(state, {
         ...state,
         runtimeWork,
+        runtimeWorkLoad: action.loadPhase
+          ? { phase: action.loadPhase, error: null }
+          : state.runtimeWorkLoad,
         currentProject: reuseSnapshot(
           state.currentProject,
           resolveCurrentProjectAfterRefresh(
@@ -427,7 +456,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         state.devices.find(device => workbenchDeviceMatchesId(device, action.deviceId)) ?? undefined
       return {
         ...state,
-        devices: state.devices.map(device => {
+        devices: mapWorkbenchDeviceMetadata(state.devices, device => {
           if (!workbenchDeviceMatchesId(device, action.deviceId)) return device
           return {
             ...device,
@@ -447,13 +476,17 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       const { device_id: deviceId, ...slotState } = action.payload
       return {
         ...state,
-        devices: state.devices.map(device => {
-          if (!workbenchDeviceMatchesId(device, deviceId)) return device
-          return {
-            ...device,
-            ...slotState,
-          }
-        }),
+        devices: mapWorkbenchDeviceMetadata(
+          state.devices,
+          device => {
+            if (!workbenchDeviceMatchesId(device, deviceId)) return device
+            return {
+              ...device,
+              ...slotState,
+            }
+          },
+          'slots'
+        ),
       }
     }
     case 'bootstrap_failed':
@@ -473,6 +506,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
         standaloneWorkspacePath: null,
+        ...releaseDraftDevice(state),
         currentRuntimeTask: null,
       }
     case 'runtime_local_project_updated':
@@ -541,10 +575,13 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
           : state.currentProject,
         selectedDeviceWorkspaceId: selectedWorkspace?.id ?? null,
         pendingProjectWorkspaceProjectId: null,
+        standaloneDevicePin: undefined,
         standaloneDeviceId: action.deviceId,
         standaloneWorkspacePath: normalizeRuntimeWorkspacePath(action.workspacePath),
         currentRuntimeTask: null,
-        standaloneChatKey: state.standaloneChatKey + 1,
+        standaloneChatKey: action.startFreshChat
+          ? state.standaloneChatKey + 1
+          : state.standaloneChatKey,
       }
     }
     case 'project_workspace_selected': {
@@ -558,6 +595,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         selectedDeviceWorkspaceId: deviceWorkspaceId,
         pendingProjectWorkspaceProjectId: deviceWorkspaceId === null ? action.project.id : null,
         standaloneWorkspacePath: null,
+        ...releaseDraftDevice(state),
         currentRuntimeTask: null,
         standaloneChatKey: action.startFreshChat
           ? state.standaloneChatKey + 1
@@ -587,12 +625,18 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
     case 'project_cleared':
       return {
         ...state,
+        standaloneDevicePin:
+          action.standaloneDevicePinned && action.standaloneDeviceId
+            ? (state.standaloneDevicePin ?? {
+                restoreDeviceId: state.standaloneWorkspacePath ? null : state.standaloneDeviceId,
+              })
+            : undefined,
         currentProject: null,
         selectedDeviceWorkspaceId: null,
         pendingProjectWorkspaceProjectId: null,
         standaloneDeviceId:
           action.standaloneDeviceId === undefined
-            ? state.standaloneDeviceId
+            ? ordinaryStandaloneDeviceId(state)
             : action.standaloneDeviceId,
         standaloneWorkspacePath:
           action.standaloneWorkspacePath === undefined
@@ -617,8 +661,14 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       if (state.standaloneChatKey !== action.standaloneChatKey) {
         return state
       }
+      // Returning to a blank pane can reuse its key while creation is pending.
+      // Release the origin's device without discarding edits made after navigation.
+      if (action.background) {
+        return state.standaloneDevicePin ? { ...state, ...releaseDraftDevice(state) } : state
+      }
       return {
         ...state,
+        ...releaseDraftDevice(state),
         standaloneChatKey: state.standaloneChatKey + 1,
       }
     case 'runtime_task_opened':
@@ -649,16 +699,15 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         },
       }
     }
-    case 'runtime_task_optimistic_upserted':
-      return {
-        ...state,
-        runtimeWork: upsertOptimisticRuntimeTask(
-          state.runtimeWork,
-          action.project,
-          action.workspace,
-          action.task
-        ),
-      }
+    case 'runtime_task_optimistic_upserted': {
+      const runtimeWork = upsertOptimisticRuntimeTask(
+        state.runtimeWork,
+        action.project,
+        action.workspace,
+        action.task
+      )
+      return runtimeWork === state.runtimeWork ? state : { ...state, runtimeWork }
+    }
     case 'runtime_task_optimistic_removed':
       return {
         ...state,

@@ -4,20 +4,24 @@ import { isBundledMarketplacePlugin } from '../pluginSourcePresentation'
 import { createHttpClient } from '@/api/http'
 import { getToken } from '@/api/auth'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
-import {
-  peekLocalCodexPluginsReadState,
-  type LocalCodexMarketplace,
-} from '@/api/local/codexPlugins'
+import type {
+  RuntimeLocalMarketplace as LocalCodexMarketplace,
+  RuntimeLocalPluginsState,
+} from '@/providers'
 import { createPluginApi } from '@/api/plugins'
 import { getRuntimeConfig } from '@/config/runtime'
 import { navigateTo } from '@/lib/navigation'
+import { raceWithTimeout } from '@/lib/promise-timeout'
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import {
   isBuiltInMarketplaceId,
   isOpenAiOfficialMarketplaceId,
   isOpenAiOfficialRemoteMarketplaceId,
 } from '@/features/plugins/marketplaceIdentity'
-import { marketplaceNameForVisibility } from '@/features/plugins/pluginMarketplaceIdentity'
+import {
+  createdPluginSlugFromKey,
+  marketplaceNameForVisibility,
+} from '@/features/plugins/pluginMarketplaceIdentity'
 import { queuePluginPromptTrial, queuePluginTrial } from '@/features/plugins/pluginTrial'
 import type { PluginMarketplaceCacheSnapshot } from '@/features/plugins/pluginMarketplaceCache'
 import type { InstalledPlugin, PluginAccessResponse, PluginMarketplaceItem } from '@/types/api'
@@ -252,6 +256,41 @@ export function createDefaultPluginApi(apiBaseUrl?: string, token?: string | nul
     }),
     resolvedApiBaseUrl
   )
+}
+
+export async function readOwnedPersonalPluginRelease(
+  api: Pick<ReturnType<typeof createDefaultPluginApi>, 'listMarketplacePlugins'>,
+  slug: string
+) {
+  const { items } = await api.listMarketplacePlugins({ ownedSlug: slug })
+  const matches = items.filter(
+    item =>
+      item.visibility === 'personal' &&
+      item.accessRole === 'owner' &&
+      createdPluginSlugFromKey(item.name) === slug
+  )
+  if (matches.length > 1) throw new Error('Personal plugin cloud identity is ambiguous')
+  return matches[0]
+}
+
+export async function readOwnedPersonalPluginAccess(
+  api: Pick<
+    ReturnType<typeof createDefaultPluginApi>,
+    'listMarketplacePlugins' | 'getMarketplacePluginAccess'
+  >,
+  pluginKey: string,
+  isCurrent: () => boolean,
+  expectedPluginId?: number
+) {
+  const lookup = async () => {
+    const owned = await readOwnedPersonalPluginRelease(api, createdPluginSlugFromKey(pluginKey))
+    if (expectedPluginId != null && Number(owned?.id) !== expectedPluginId)
+      throw new Error('Personal plugin cloud identity changed')
+    if (!owned || !isCurrent()) return null
+    const access = await api.getMarketplacePluginAccess(owned.id)
+    return { ...access, sharedVersion: owned.sharedVersion ?? owned.version }
+  }
+  return raceWithTimeout(lookup(), 15_000, () => new Error('Access lookup timed out'))
 }
 
 export function marketplaceComponentCount(item: PluginMarketplaceItem): number {
@@ -571,7 +610,7 @@ export function nonCodexCatalogItems(items: PluginMarketplaceItem[]): PluginMark
 
 export function mergeWarmMarketplaceItems(
   cached: PluginMarketplaceCacheSnapshot | null,
-  durablePeek: Awaited<ReturnType<typeof peekLocalCodexPluginsReadState>>
+  durablePeek: RuntimeLocalPluginsState | null
 ): PluginMarketplaceItem[] {
   const cachedItems = cached?.marketplaceItems ?? []
   const cachedLocalItems = cachedItems.filter(isCodexCatalogItem)
@@ -588,7 +627,7 @@ export function mergeWarmMarketplaceItems(
 
 export function mergeWarmMarketplaceOptions(
   cached: PluginMarketplaceCacheSnapshot | null,
-  durablePeek: Awaited<ReturnType<typeof peekLocalCodexPluginsReadState>>,
+  durablePeek: RuntimeLocalPluginsState | null,
   cloudAvailable: boolean,
   cloudMarketplaceName: string
 ): MarketplaceOption[] {

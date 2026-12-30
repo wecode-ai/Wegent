@@ -1,6 +1,6 @@
 import type { SharedWorkspaceAttachmentsApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationAttachment } from '../types'
-import { classifyMarkdownLink, getMarkdownAttachmentId } from '../markdown/assistantMarkdownLinks'
+import { indexIssueAttachments, resolveIssueAttachment } from './resolveIssueAttachment'
 import { normalizeAttachmentBlob } from '../files/preview'
 
 export interface IssueResources {
@@ -15,26 +15,15 @@ export function createIssueResources(
   issueId: string,
   projectId?: string
 ): IssueResources {
-  let listing: Promise<CollaborationAttachment[]> | null = null
+  let listing: Promise<ReturnType<typeof indexIssueAttachments>> | null = null
   const list = () =>
-    (listing ??= api.list(issueId).finally(() => {
-      listing = null
-    }))
-  async function resolve(href: string, label?: string) {
-    const id = getMarkdownAttachmentId(href)
-    const target = classifyMarkdownLink(href)
-    if (!id && (target.kind !== 'file' || target.isDirectory))
-      throw new Error('Not an Issue file reference')
-    const basename =
-      target.kind === 'file' ? target.path.replace(/\\/g, '/').split('/').pop() : undefined
-    const matches = (await list()).filter(attachment =>
-      id
-        ? attachment.id === id
-        : attachment.display_name === label || attachment.display_name === basename
-    )
-    if (matches.length !== 1) throw new Error('Issue attachment is missing or ambiguous')
-    return matches[0]
-  }
+    (listing ??= api
+      .list(issueId)
+      .then(indexIssueAttachments)
+      .finally(() => {
+        listing = null
+      }))
+  const resolve = (href: string, label?: string) => resolveIssueAttachment(list, href, label)
   return {
     resolve,
     async read(href, label) {

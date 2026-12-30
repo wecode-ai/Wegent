@@ -8,10 +8,10 @@
 //! `GET /api/users/recent-teams` fallback reuses).
 //!
 //! Split from `teams_repository` to keep each file under the 1000-line
-//! source-review limit; the statements and their ordering contracts are
-//! unchanged. The `kinds` / `users` preload lookups live in
+//! source-review limit. The `kinds` / `users` preload lookups live in
 //! `team_union_lookups`.
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction, MysqlTransactionService};
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use super::teams_repository::{BindingArg, TeamRow, placeholders};
 
@@ -135,7 +135,8 @@ where
         query.skip,
         query.limit,
     );
-    mysql.fetch_all(sql.as_str(), body.args).await.map(Some)
+    let statement = inline_statement(&sql, &body.args);
+    mysql.fetch_all(statement.as_str(), ()).await.map(Some)
 }
 
 /// `accessible_query[0].count()`: the same ranked query wrapped in
@@ -157,7 +158,8 @@ where
     struct CountRow {
         count_1: i64,
     }
-    let row: CountRow = mysql.fetch_one(sql.as_str(), body.args).await?;
+    let statement = inline_statement(&sql, &body.args);
+    let row: CountRow = mysql.fetch_one(statement.as_str(), ()).await?;
     Ok(Some(row.count_1))
 }
 
@@ -171,25 +173,25 @@ where
 /// identity and keeps `identity_row_number = 1`; `excluded_identities` is the
 /// `NOT IN` tuple list of identities `_query_recent_team_kinds` already
 /// selected. Returns `None` when the union builds no branch.
-pub async fn latest_distinct_team_rows<M>(
-    mysql: &M,
+pub async fn latest_distinct_team_rows(
+    transaction: &mut MysqlTransactionService,
     query: AccessibleTeamsQuery<'_>,
     excluded_identities: &[(String, String)],
-) -> MysqlResult<Option<Vec<TeamRow>>>
-where
-    M: Mysql,
-{
-    let Some(body) = union_body(&query) else {
+) -> MysqlResult<Option<Vec<TeamRow>>> {
+    let Some(body) = union_body_with_json(&query, "NULL") else {
         return Ok(None);
     };
     let sql = latest_distinct_sql(&body, query.limit, excluded_identities);
-    let rows: Vec<TeamRow> = mysql.fetch_all(sql.as_str(), body.args).await?;
+    let statement = inline_statement(&sql, &body.args);
+    let mut rows: Vec<TeamRow> = transaction.fetch_all(statement.as_str(), ()).await?;
+    // The final join does not guarantee page order. Restore it for at most five
+    // rows here so MySQL never sorts a row containing a large JSON document.
+    rows.sort_unstable_by_key(|row| std::cmp::Reverse((row.team_updated_at, row.team_id)));
     Ok(Some(rows))
 }
 
-/// Render `_query_latest_distinct_team_rows` for an already-rendered union
-/// body: the base query re-projected under bare column names, re-ranked by
-/// identity, and filtered by `excluded_identities`.
+/// Keep team documents out of both windows and the top-N filesort. The
+/// derived table's LIMIT prevents MySQL merging the primary-key join into it.
 fn latest_distinct_sql(
     body: &UnionBody,
     limit: i64,
@@ -212,17 +214,16 @@ fn latest_distinct_sql(
         format!(" AND ((anon_1.team_name, anon_1.team_namespace) NOT IN ({tuples}))")
     };
     format!(
-        "SELECT {}, anon_1.identity_row_number AS anon_1_identity_row_number \n\
-         FROM (SELECT {}, row_number() OVER (PARTITION BY anon_2.team_name, \
+        "SELECT {} FROM (SELECT anon_1.* \
+         FROM (SELECT anon_2.*, row_number() OVER (PARTITION BY anon_2.team_name, \
          anon_2.team_namespace ORDER BY anon_2.team_updated_at DESC, \
-         anon_2.team_id DESC) AS identity_row_number \n\
-         FROM (SELECT {} \n{}) AS anon_2) AS anon_1 \n\
+         anon_2.team_id DESC) AS identity_row_number \
+         {}) AS anon_1 \
          WHERE anon_1.identity_row_number = 1{} \
-         ORDER BY anon_1.team_updated_at DESC, anon_1.team_id DESC \n LIMIT {}",
-        ranked_columns_sql("anon_1"),
-        bare_columns_sql("anon_2"),
-        bare_columns_sql("anon_3"),
-        ranked_from_sql(body, "anon_3", false),
+         ORDER BY anon_1.team_updated_at DESC, anon_1.team_id DESC LIMIT {}) AS page \
+         INNER JOIN kinds ON kinds.id = page.team_id",
+        ranked_columns_sql("page", "anon_1", "kinds.json"),
+        ranked_from_sql(body, "anon_2", false),
         exclusion,
         limit,
     )
@@ -240,6 +241,34 @@ fn restricted_label(column: &str, namespaces: &[String]) -> String {
     } else {
         format!("{column} IN ({})", placeholders(namespaces.len()))
     }
+}
+
+/// Render one bound union value the way the source's PyMySQL driver inlines it:
+/// integers as bare literals, strings single-quoted with driver escaping.
+fn inline_binding(arg: &BindingArg) -> String {
+    match arg {
+        BindingArg::Int(value) => value.to_string(),
+        BindingArg::Str(value) => quote_sql_literal(value),
+    }
+}
+
+/// Render a union statement as one text-protocol `COM_QUERY` by inlining the
+/// branch values into its `?` placeholders in order. The source driver never
+/// prepares these statements, so every placeholder becomes the recorded inline
+/// literal; the builders emit exactly one `?` per bound value.
+fn inline_statement(sql: &str, args: &[BindingArg]) -> String {
+    let mut rendered = String::with_capacity(sql.len() + args.len() * 8);
+    let mut pending = args.iter();
+    for character in sql.chars() {
+        if character == '?'
+            && let Some(arg) = pending.next()
+        {
+            rendered.push_str(&inline_binding(arg));
+            continue;
+        }
+        rendered.push(character);
+    }
+    rendered
 }
 
 /// A rendered union body: the `UNION ALL` branches and their bound values in
@@ -260,6 +289,10 @@ struct UnionBody {
 /// `access_rank`, `restricted_guest_access`, `team_updated_at` and `team_id`;
 /// and the outer query filters `anon_1.access_row_number = 1`.
 fn union_body(query: &AccessibleTeamsQuery<'_>) -> Option<UnionBody> {
+    union_body_with_json(query, "kinds.json")
+}
+
+fn union_body_with_json(query: &AccessibleTeamsQuery<'_>, team_json: &str) -> Option<UnionBody> {
     let has_default = query.scope == "personal" || query.scope == "all";
     let include_shared = query.scope == "personal" || query.scope == "all";
     let mut branches: Vec<(String, Vec<BindingArg>)> = Vec::new();
@@ -296,7 +329,7 @@ fn union_body(query: &AccessibleTeamsQuery<'_>) -> Option<UnionBody> {
             format!(
                 "SELECT kinds.id AS team_id, kinds.user_id AS team_user_id, \
                  kinds.name AS team_name, kinds.namespace AS team_namespace, \
-                 kinds.json AS team_json, kinds.created_at AS team_created_at, \
+                 {team_json} AS team_json, kinds.created_at AS team_created_at, \
                  kinds.updated_at AS team_updated_at, 0 AS share_status, \
                  ? AS context_user_id, 0 AS restricted_guest_access, \
                  'native' AS access_source, 0 AS access_rank \
@@ -314,7 +347,7 @@ fn union_body(query: &AccessibleTeamsQuery<'_>) -> Option<UnionBody> {
                 format!(
                     "SELECT kinds.id AS team_id, kinds.user_id AS team_user_id, \
                      kinds.name AS team_name, kinds.namespace AS team_namespace, \
-                     kinds.json AS team_json, kinds.created_at AS team_created_at, \
+                     {team_json} AS team_json, kinds.created_at AS team_created_at, \
                      kinds.updated_at AS team_updated_at, 2 AS share_status, \
                      kinds.user_id AS context_user_id, 0 AS restricted_guest_access, \
                      'user_share' AS access_source, \
@@ -333,7 +366,7 @@ fn union_body(query: &AccessibleTeamsQuery<'_>) -> Option<UnionBody> {
             format!(
                 "SELECT kinds.id AS team_id, kinds.user_id AS team_user_id, \
                  kinds.name AS team_name, kinds.namespace AS team_namespace, \
-                 kinds.json AS team_json, kinds.created_at AS team_created_at, \
+                 {team_json} AS team_json, kinds.created_at AS team_created_at, \
                  kinds.updated_at AS team_updated_at, 0 AS share_status, \
                  0 AS context_user_id, 0 AS restricted_guest_access, \
                  'native' AS access_source, 0 AS access_rank \
@@ -359,7 +392,7 @@ fn union_body(query: &AccessibleTeamsQuery<'_>) -> Option<UnionBody> {
             format!(
                 "SELECT kinds.id AS team_id, kinds.user_id AS team_user_id, \
                  kinds.name AS team_name, kinds.namespace AS team_namespace, \
-                 kinds.json AS team_json, kinds.created_at AS team_created_at, \
+                 {team_json} AS team_json, kinds.created_at AS team_created_at, \
                  kinds.updated_at AS team_updated_at, 0 AS share_status, \
                  kinds.user_id AS context_user_id, {} AS restricted_guest_access, \
                  'native' AS access_source, \
@@ -407,7 +440,7 @@ fn union_body(query: &AccessibleTeamsQuery<'_>) -> Option<UnionBody> {
             format!(
                 "SELECT kinds.id AS team_id, kinds.user_id AS team_user_id, \
                  kinds.name AS team_name, kinds.namespace AS team_namespace, \
-                 kinds.json AS team_json, kinds.created_at AS team_created_at, \
+                 {team_json} AS team_json, kinds.created_at AS team_created_at, \
                  kinds.updated_at AS team_updated_at, 2 AS share_status, \
                  kinds.user_id AS context_user_id, {} AS restricted_guest_access, \
                  'namespace_authorization' AS access_source, 2 AS access_rank \
@@ -446,34 +479,19 @@ fn union_body(query: &AccessibleTeamsQuery<'_>) -> Option<UnionBody> {
 /// The ranked subquery's projected columns, aliased `{alias}_<column>`
 /// exactly like the recorded SQLAlchemy rendering. Shared by the page, count,
 /// and default-resolve load queries.
-fn ranked_columns_sql(alias: &str) -> String {
+fn ranked_columns_sql(alias: &str, prefix: &str, json: &str) -> String {
     format!(
-        "{alias}.team_id AS {alias}_team_id, \
-         {alias}.team_user_id AS {alias}_team_user_id, \
-         {alias}.team_name AS {alias}_team_name, \
-         {alias}.team_namespace AS {alias}_team_namespace, \
-         {alias}.team_json AS {alias}_team_json, \
-         {alias}.team_created_at AS {alias}_team_created_at, \
-         {alias}.team_updated_at AS {alias}_team_updated_at, \
-         {alias}.share_status AS {alias}_share_status, \
-         {alias}.context_user_id AS {alias}_context_user_id, \
-         {alias}.restricted_guest_access AS {alias}_restricted_guest_access, \
-         {alias}.access_source AS {alias}_access_source"
-    )
-}
-
-/// The ranked subquery's columns re-projected under their own names, as
-/// SQLAlchemy re-labels them when an enclosing query selects the subquery
-/// directly (`_query_latest_distinct_team_rows`).
-fn bare_columns_sql(alias: &str) -> String {
-    format!(
-        "{alias}.team_id AS team_id, {alias}.team_user_id AS team_user_id, \
-         {alias}.team_name AS team_name, {alias}.team_namespace AS team_namespace, \
-         {alias}.team_json AS team_json, {alias}.team_created_at AS team_created_at, \
-         {alias}.team_updated_at AS team_updated_at, {alias}.share_status AS share_status, \
-         {alias}.context_user_id AS context_user_id, \
-         {alias}.restricted_guest_access AS restricted_guest_access, \
-         {alias}.access_source AS access_source"
+        "{alias}.team_id AS {prefix}_team_id, \
+         {alias}.team_user_id AS {prefix}_team_user_id, \
+         {alias}.team_name AS {prefix}_team_name, \
+         {alias}.team_namespace AS {prefix}_team_namespace, \
+         {json} AS {prefix}_team_json, \
+         {alias}.team_created_at AS {prefix}_team_created_at, \
+         {alias}.team_updated_at AS {prefix}_team_updated_at, \
+         {alias}.share_status AS {prefix}_share_status, \
+         {alias}.context_user_id AS {prefix}_context_user_id, \
+         {alias}.restricted_guest_access AS {prefix}_restricted_guest_access, \
+         {alias}.access_source AS {prefix}_access_source"
     )
 }
 
@@ -518,7 +536,7 @@ fn ranked_from_sql(body: &UnionBody, alias: &str, shared_only: bool) -> String {
 fn base_query_sql(body: &UnionBody, alias: &str, shared_only: bool) -> String {
     format!(
         "SELECT {} {}",
-        ranked_columns_sql(alias),
+        ranked_columns_sql(alias, alias, &format!("{alias}.team_json")),
         ranked_from_sql(body, alias, shared_only),
     )
 }
@@ -541,7 +559,7 @@ fn default_load_sql(body: &UnionBody) -> String {
     format!(
         "SELECT {} {} AND anon_1.team_id = ? \
          ORDER BY anon_1.team_updated_at DESC, anon_1.team_id DESC LIMIT 0, 1",
-        ranked_columns_sql("anon_1"),
+        ranked_columns_sql("anon_1", "anon_1", "anon_1.team_json"),
         ranked_from_sql(body, "anon_1", false),
     )
 }
@@ -567,8 +585,9 @@ where
         #[mysql(rename = "anon_1_team_id")]
         anon_1_team_id: i64,
     }
+    let candidate_statement = inline_statement(&default_candidate_sql(&body), &body.args);
     let candidate: Option<TeamIdRow> = mysql
-        .fetch_optional(default_candidate_sql(&body).as_str(), body.args.clone())
+        .fetch_optional(candidate_statement.as_str(), ())
         .await?;
     let Some(candidate) = candidate else {
         return Ok(None);
@@ -576,7 +595,8 @@ where
     let load_sql = default_load_sql(&body);
     let mut args = body.args;
     args.push(BindingArg::Int(candidate.anon_1_team_id));
-    let rows: Vec<TeamRow> = mysql.fetch_all(load_sql.as_str(), args).await?;
+    let load_statement = inline_statement(&load_sql, &args);
+    let rows: Vec<TeamRow> = mysql.fetch_all(load_statement.as_str(), ()).await?;
     Ok(Some(rows))
 }
 
@@ -722,28 +742,22 @@ mod tests {
         let groups = vec!["alpha".to_string()];
         let filters: Vec<TeamListFilter> = Vec::new();
         let query = query("all", &groups, &[3], &[], &filters);
-        let body = union_body(&query).unwrap();
+        let body = union_body_with_json(&query, "NULL").unwrap();
         let excluded = [("dev-team".to_string(), "default".to_string())];
         let sql = latest_distinct_sql(&body, 4, &excluded);
 
-        // The base query is re-projected under bare column names, then
-        // re-ranked by `(team_name, team_namespace)` and deduplicated to
-        // `identity_row_number = 1`.
-        assert!(
-            sql.starts_with("SELECT anon_1.team_id AS anon_1_team_id, "),
-            "{sql}"
-        );
-        assert!(sql.contains("anon_1.identity_row_number AS anon_1_identity_row_number"));
+        assert!(!body.sql.contains("kinds.json"));
+        assert_eq!(sql.matches("kinds.json").count(), 1);
+        assert!(sql.contains("kinds.json AS anon_1_team_json"));
+        assert!(sql.contains("WHERE anon_2.access_row_number = 1) AS anon_1"));
         assert!(sql.contains(
             "row_number() OVER (PARTITION BY anon_2.team_name, anon_2.team_namespace ORDER BY anon_2.team_updated_at DESC, anon_2.team_id DESC) AS identity_row_number"
         ));
-        assert!(sql.contains("SELECT anon_3.team_id AS team_id, "));
-        assert!(sql.contains("WHERE anon_3.access_row_number = 1) AS anon_2) AS anon_1"));
         assert!(sql.contains(
             "WHERE anon_1.identity_row_number = 1 AND ((anon_1.team_name, anon_1.team_namespace) NOT IN (('dev-team', 'default')))"
         ));
         assert!(
-            sql.ends_with("ORDER BY anon_1.team_updated_at DESC, anon_1.team_id DESC \n LIMIT 4")
+            sql.ends_with("ORDER BY anon_1.team_updated_at DESC, anon_1.team_id DESC LIMIT 4) AS page INNER JOIN kinds ON kinds.id = page.team_id")
         );
         // The reused union body keeps the `restricted_guest_access` label the
         // fallback previously dropped.
@@ -753,7 +767,7 @@ mod tests {
         // An empty exclusion set drops the `NOT IN` clause entirely.
         let unexcluded = latest_distinct_sql(&body, 3, &[]);
         assert!(!unexcluded.contains("(anon_1.team_name, anon_1.team_namespace) NOT IN"));
-        assert!(unexcluded.ends_with("DESC \n LIMIT 3"));
+        assert!(unexcluded.contains("DESC LIMIT 3) AS page"));
     }
 
     #[test]
@@ -893,5 +907,84 @@ mod tests {
             "WHERE anon_1.access_row_number = 1 AND anon_1.team_id = ? ORDER BY \
              anon_1.team_updated_at DESC, anon_1.team_id DESC LIMIT 0, 1"
         ));
+    }
+
+    /// The source driver sends these statements as one text `COM_QUERY` with
+    /// the branch values inlined: integers stay bare and strings are
+    /// single-quoted exactly like PyMySQL's escaping.
+    #[test]
+    fn inline_statement_renders_text_protocol_literals() {
+        let args = [
+            BindingArg::Int(3707),
+            BindingArg::Str("新浪移动".to_string()),
+            BindingArg::Str("it's".to_string()),
+        ];
+        let sql = inline_statement("kinds.user_id = ? AND kinds.namespace = ? AND x = ?", &args);
+        assert_eq!(
+            sql,
+            "kinds.user_id = 3707 AND kinds.namespace = '新浪移动' AND x = 'it\\'s'"
+        );
+        assert!(!sql.contains('?'), "text protocol statement has no binds");
+    }
+
+    /// The page and count statements inline their union values, so the issued
+    /// text carries the recorded `resource_members.entity_id = '<id>'` form.
+    #[test]
+    fn page_and_count_statements_inline_the_union_values() {
+        let groups = vec!["alpha".to_string()];
+        let filters = vec![TeamListFilter::OwnerUserId];
+        let query = query("all", &groups, &[3], &[], &filters);
+        let body = union_body(&query).unwrap();
+
+        let page_template = format!(
+            "{} ORDER BY anon_1.team_updated_at DESC, anon_1.team_id DESC LIMIT {}, {}",
+            base_query_sql(&body, "anon_1", query.shared_only),
+            query.skip,
+            query.limit,
+        );
+        let page = inline_statement(&page_template, &body.args);
+        assert!(!page.contains('?'), "{page}");
+        assert!(page.contains("kinds.user_id = 229"), "{page}");
+        assert!(
+            page.contains("resource_members.entity_id = '229'"),
+            "{page}"
+        );
+        assert!(page.contains("kinds.namespace IN ('alpha')"), "{page}");
+        assert!(
+            page.contains("resource_members.entity_id IN ('3')"),
+            "{page}"
+        );
+        assert!(
+            page.ends_with(
+                "ORDER BY anon_1.team_updated_at DESC, anon_1.team_id DESC LIMIT 0, 100"
+            ),
+            "{page}"
+        );
+
+        let count_template = format!(
+            "SELECT count(*) AS count_1 FROM ({}) AS anon_1",
+            base_query_sql(&body, "anon_2", query.shared_only),
+        );
+        let count = inline_statement(&count_template, &body.args);
+        assert!(!count.contains('?'), "{count}");
+        assert!(
+            count.contains("resource_members.entity_id = '229'"),
+            "{count}"
+        );
+    }
+
+    /// The recent-teams re-ranking statement inlines the union values while
+    /// keeping the already-inlined identity exclusion tuples.
+    #[test]
+    fn latest_distinct_statement_inlines_the_union_values() {
+        let groups = vec!["alpha".to_string()];
+        let query = query("all", &groups, &[3], &[], &[]);
+        let body = union_body_with_json(&query, "NULL").unwrap();
+        let excluded = [("dev-team".to_string(), "default".to_string())];
+        let sql = inline_statement(&latest_distinct_sql(&body, 4, &excluded), &body.args);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.contains("kinds.namespace IN ('alpha')"), "{sql}");
+        assert!(sql.contains("resource_members.entity_id = '229'"), "{sql}");
+        assert!(sql.contains("(('dev-team', 'default'))"), "{sql}");
     }
 }

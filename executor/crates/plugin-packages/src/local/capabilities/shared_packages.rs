@@ -126,6 +126,15 @@ pub(super) fn owns_retained_plugin_runtime(manifest: &Value, key: &str, path: &P
         .get("plugin_runtime_owners")
         .and_then(Value::as_object)
         .is_some_and(|owners| {
+            if path
+                .to_str()
+                .and_then(|path| owners.get(path))
+                .and_then(Value::as_str)
+                == Some(key)
+            {
+                return true;
+            }
+            // Older manifests can spell the same parent through a native link.
             owners.iter().any(|(owned_path, owner)| {
                 owner.as_str() == Some(key) && same_entry(Path::new(owned_path), path)
             })

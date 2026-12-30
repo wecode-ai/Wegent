@@ -1,5 +1,10 @@
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { WORKBENCH_MAIN_HEADER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import {
   defaultAppearance,
   getWorkbenchBackground,
@@ -19,7 +24,8 @@ import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
   type DesktopWorkbenchMainProps,
   type EnvironmentInfoVisibilityState,
-  sanitizeEmbeddedBrowserLabelSegment,
+  getWorkbenchPaneBrowserLabel,
+  browserLabelForTask,
 } from './desktopWorkbenchMainHelpers'
 import { DesktopWorkbenchPane } from './DesktopWorkbenchPane'
 import { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
@@ -36,6 +42,13 @@ import {
 import { SingleWorkbenchPane } from './workbenchPanePresentation'
 import { SplitWorkbenchPaneStack } from './workbenchPaneStack'
 import { getActiveWorkbenchLayout } from './workbenchSplitGroups'
+const assistantPane: WorkbenchPaneIdentity = {
+  surface: 'assistant',
+  currentRuntimeTask: null,
+  currentProject: null,
+}
+const assistantPaneKey = getWorkbenchPaneKey(assistantPane)
+
 export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   props: DesktopWorkbenchMainProps
 ) {
@@ -48,8 +61,17 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
   const hasMainBackground = Boolean(background.imagePath && background.inMain)
   const isDesktop = isDesktopRuntime()
+  const unified = useUnifiedWorkspace()
+  const mainHeaderPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID)
+  const mainHeaderPortalRef = usePortalTargetRef(mainHeaderPortalId)
   const splitGroups = props.splitGroups
-  const splitMode = splitGroups?.splitMode ?? false
+  const assistantSurface = props.assistantSurface
+  const assistantRetained = assistantSurface !== undefined
+  const assistantSelected = assistantSurface?.active === true
+  const assistantVisible = props.visible !== false && assistantSelected
+  const retainTaskPanes = props.retainTaskPanes !== false
+  const taskVisible = retainTaskPanes && props.visible !== false && !assistantVisible
+  const splitMode = !assistantVisible && (splitGroups?.splitMode ?? false)
   const [environmentInfoVisibilityByPane, setEnvironmentInfoVisibilityByPane] = useState<
     Record<string, EnvironmentInfoVisibilityState>
   >({})
@@ -121,10 +143,11 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     [state.runtimeWork]
   )
   const runtimePaneKeys = useMemo(() => [...runtimePanes.keys()], [runtimePanes])
-  const activePaneKey = getWorkbenchPaneKey(props.activePane)
+  const taskPaneKey = getWorkbenchPaneKey(props.activePane)
+  const activePaneKey = assistantVisible ? assistantPaneKey : taskPaneKey
   const resolvePane = useCallback(
     (paneKey: string) => {
-      if (paneKey === activePaneKey) return props.activePane
+      if (paneKey === taskPaneKey) return props.activePane
       const resolvedPane = resolveRuntimeWorkbenchPane(state.runtimeWork, paneKey)
       if (resolvedPane) return resolvedPane
 
@@ -139,42 +162,58 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       return canShowBlankStartupPane ? props.activePane : null
     },
     [
-      activePaneKey,
+      taskPaneKey,
       props.activePane,
       props.splitGroups?.activeLayout,
       runtimePanes,
       state.runtimeWork,
     ]
   )
+  const paneForBrowserLabel = useMemo(() => {
+    let byLabel: Map<string, string> | undefined
+    return (label: string) => {
+      if (!byLabel) {
+        byLabel = new Map()
+        for (const [key, { task }] of runtimePanes) {
+          const browserLabel = browserLabelForTask(task.taskId)
+          if (!byLabel.has(browserLabel)) byLabel.set(browserLabel, key)
+        }
+      }
+      return byLabel.get(label) ?? null
+    }
+  }, [runtimePanes])
+  const activeTaskBrowserLabel = getWorkbenchPaneBrowserLabel(props.activePane, taskPaneKey)
   const resolveBrowserOpenRequestPaneKey = useCallback(
     (request: EmbeddedBrowserOpenRequest) => {
       const requestBaseLabel = request.baseLabel || request.label || DEFAULT_EMBEDDED_BROWSER_LABEL
+      if (assistantRetained && requestBaseLabel === getWorkbenchPaneBrowserLabel(assistantPane)) {
+        return assistantPaneKey
+      }
       if (requestBaseLabel === DEFAULT_EMBEDDED_BROWSER_LABEL) {
         return props.visible === false ? null : activePaneKey
       }
-      return (
-        Array.from(new Set([activePaneKey, ...runtimePaneKeys])).find(paneKey => {
-          const pane = resolvePane(paneKey)
-          const labelSegment = pane?.currentRuntimeTask?.taskId ?? paneKey
-          return (
-            pane !== null &&
-            requestBaseLabel ===
-              `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(labelSegment)}`
-          )
-        }) ?? null
-      )
+      if (requestBaseLabel === activeTaskBrowserLabel) return taskPaneKey
+      return paneForBrowserLabel(requestBaseLabel)
     },
-    [activePaneKey, props.visible, resolvePane, runtimePaneKeys]
+    [
+      activePaneKey,
+      assistantRetained,
+      props.visible,
+      activeTaskBrowserLabel,
+      paneForBrowserLabel,
+      taskPaneKey,
+    ]
   )
   const refreshRuntimeWorkForBrowserOpen = useCallback(
     () => refreshWorkLists?.({ syncCloud: false, refreshDevices: false }) ?? Promise.resolve(),
     [refreshWorkLists]
   )
   const [workspaceSource] = useState(createDesktopWorkbenchWorkspaceSource)
-  const { setResourceOwnersByPane, setPendingBrowserOpenRequests } = workspaceSource
+  const runtimePaneKeysKey = useMemo(() => JSON.stringify(runtimePaneKeys), [runtimePaneKeys])
+  const { setResourceOwnersByPane, markBrowserOpenRequestHandled } = workspaceSource
   const workspaceObservation = workspaceSource.observe({
     activePaneKey,
-    runtimePaneKeysKey: JSON.stringify(runtimePaneKeys),
+    runtimePaneKeysKey,
     resolveBrowserOpenRequestPaneKey,
     refreshRuntimeWork: refreshRuntimeWorkForBrowserOpen,
   })
@@ -184,16 +223,14 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     workspaceSource.getSnapshot
   )
 
-  const retainedResourceKeys = useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...Object.keys(resourceOwnersByPane).filter(key => resourceOwnersByPane[key].length > 0),
-          ...Object.keys(pendingBrowserOpenRequests),
-        ])
-      ),
-    [pendingBrowserOpenRequests, resourceOwnersByPane]
-  )
+  const retainedResourceKeys = useMemo(() => {
+    const keys = new Set([
+      ...Object.keys(resourceOwnersByPane).filter(key => resourceOwnersByPane[key].length > 0),
+      ...Object.keys(pendingBrowserOpenRequests),
+    ])
+    keys.delete(assistantPaneKey)
+    return [...keys]
+  }, [pendingBrowserOpenRequests, resourceOwnersByPane])
   const setPaneResourceRetained = useCallback(
     (paneKey: string, owner: string, retained: boolean) => {
       setResourceOwnersByPane(current => {
@@ -234,17 +271,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     []
   )
 
-  const markBrowserOpenRequestHandled = useCallback(
-    (paneKey: string, requestId: string) => {
-      setPendingBrowserOpenRequests(current => {
-        if (current[paneKey]?.id !== requestId) return current
-        const next = { ...current }
-        delete next[paneKey]
-        return next
-      })
-    },
-    [setPendingBrowserOpenRequests]
-  )
   const focusPane = useCallback(
     (pane: WorkbenchPaneIdentity) => {
       if (pane.currentRuntimeTask) void openRuntimeTask(pane.currentRuntimeTask)
@@ -254,6 +280,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const focusLayoutPane = props.splitGroups?.focusPane
   const focusBrowserPane = useCallback(
     (paneId: string, pane: WorkbenchPaneIdentity) => {
+      if (pane.surface === 'assistant') return
       focusLayoutPane?.(paneId)
       focusPane(pane)
     },
@@ -275,7 +302,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       <DesktopWorkbenchPane
         workspaceSource={workspaceSource}
         pane={pane}
-        workbenchVisible={props.visible ?? true}
+        renderAssistantContent={pane.surface === 'assistant' ? assistantSurface?.render : undefined}
+        workbenchVisible={pane.surface === 'assistant' ? assistantVisible : taskVisible}
         sidebarCollapsed={props.sidebarCollapsed}
         sidebarResizing={props.sidebarResizing ?? false}
         presentation={props.presentation ?? 'workbench'}
@@ -294,7 +322,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         onLocalHarnessSessionStarted={registerLocalHarnessSession}
         localHarnessSessions={localHarnessSessions}
         activeLocalHarnessSession={
-          getWorkbenchPaneKey(pane) === activePaneKey ? activeLocalHarnessSession : null
+          getWorkbenchPaneKey(pane) === taskPaneKey ? activeLocalHarnessSession : null
         }
         onLocalHarnessSessionClose={closeHarnessSession}
         onLocalHarnessSessionExit={handleLocalHarnessSessionExit}
@@ -302,7 +330,9 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     ),
     [
       workspaceSource,
-      props.visible,
+      assistantSurface,
+      assistantVisible,
+      taskVisible,
       props.sidebarCollapsed,
       props.sidebarResizing,
       props.presentation,
@@ -320,7 +350,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       onParallelTasksReady,
       registerLocalHarnessSession,
       localHarnessSessions,
-      activePaneKey,
+      taskPaneKey,
       activeLocalHarnessSession,
       closeHarnessSession,
       handleLocalHarnessSessionExit,
@@ -335,8 +365,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       showWorkbenchBackground={hasMainBackground}
       validRuntimeKeys={runtimePaneKeys}
       retainedResourceKeys={retainedResourceKeys}
-      activeTestId={props.visible === false ? null : 'desktop-workbench-main'}
-      workbenchVisible={props.visible ?? true}
+      activeTestId={taskVisible ? 'desktop-workbench-main' : null}
+      workbenchVisible={taskVisible}
       resolvePane={resolvePane}
       runtimeWork={state.runtimeWork}
       onPaneFocus={focusPane}
@@ -351,7 +381,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     <SingleWorkbenchPane
       pane={props.activePane}
       devices={state.devices}
-      visible={props.visible ?? true}
+      visible={taskVisible}
       renderPane={renderWorkbenchPane}
     />
   )
@@ -361,17 +391,43 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       data-testid="desktop-workbench-pane-stack-container"
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
-      {paneStack}
+      {retainTaskPanes && (
+        <div
+          className={assistantSelected ? 'hidden' : 'contents'}
+          aria-hidden={assistantVisible}
+          inert={assistantVisible}
+        >
+          {paneStack}
+        </div>
+      )}
+      {assistantSurface && (
+        <div
+          className={assistantSelected ? 'contents' : 'hidden'}
+          aria-hidden={!assistantVisible}
+          inert={!assistantVisible}
+        >
+          <SingleWorkbenchPane
+            pane={assistantPane}
+            visible={assistantVisible}
+            renderPane={renderWorkbenchPane}
+          />
+        </div>
+      )}
     </div>
   )
 
   if (!isDesktop) return mainContent
 
+  const showWorkbenchChrome = (props.presentation ?? 'workbench') === 'workbench'
   return (
-    <DesktopWorkbenchFrame popout={props.presentation === 'popout'}>
-      {!splitMode && props.presentation !== 'popout' ? (
+    <DesktopWorkbenchFrame
+      elevated={showWorkbenchChrome}
+      testId={assistantVisible ? 'stand-in-workbench-frame' : undefined}
+    >
+      {!unified && retainTaskPanes && !assistantVisible && !splitMode && showWorkbenchChrome ? (
         <header
-          id={WORKBENCH_MAIN_HEADER_PORTAL_ID}
+          ref={mainHeaderPortalRef}
+          id={mainHeaderPortalId}
           data-testid="workbench-main-header"
           className={cn(
             'relative z-chrome flex h-[38px] shrink-0 items-center overflow-hidden border-b border-border/40',

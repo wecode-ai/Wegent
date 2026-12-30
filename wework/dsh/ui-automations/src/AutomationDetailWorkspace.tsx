@@ -2,6 +2,7 @@ import { ActionMenu } from '@/components/common/ActionMenu'
 import { MenuSelect, TimeMenu, WeekdayMenu, type MenuOption } from '@/components/common/MenuSelect'
 import { SectionTitle, SettingsGroup, SettingsRow } from '@/components/common/SettingsGroup'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isCurrentAppDevice } from '@/lib/app-device-registration'
 import {
@@ -26,14 +27,14 @@ import type {
   AutomationSource,
 } from '@/types/automation'
 import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
-import { getModelDisplayLabel } from '@wegent/collaboration/controls/model-ui'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { WorkdayOnlyField } from '@wegent/collaboration/project-manage'
 import { CirclePause, CirclePlay, Info, Loader2, Play, Settings, Trash2, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import {
   automationProjectTargetForPath,
   automationTaskKey,
@@ -45,6 +46,9 @@ import {
   type CronPreset,
   type CustomFrequency,
 } from './automationDraft'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
+
+const ProjectSelect = memo(MenuSelect)
 
 function RunningAutomationIcon({ className }: { className?: string }) {
   return <Loader2 className={[className, 'animate-spin'].filter(Boolean).join(' ')} />
@@ -54,8 +58,12 @@ interface AutomationDetailWorkspaceProps {
   draft: AutomationDraft
   inheritStandIn?: boolean
   calendarMode?: boolean
+  scheduleOwnerName?: string
+  scheduleExecutors?: MenuOption[]
+  scheduleError?: string | null
+  saveUnavailable?: boolean
   compact?: boolean
-  dialogMode?: boolean
+  inDirectory?: boolean
   automation: Automation | null
   runs: AutomationRun[]
   locale: string
@@ -85,8 +93,12 @@ export function AutomationDetailWorkspace({
   draft,
   inheritStandIn = false,
   calendarMode = false,
+  scheduleOwnerName,
+  scheduleExecutors,
+  scheduleError,
+  saveUnavailable = false,
   compact = false,
-  dialogMode = false,
+  inDirectory = false,
   automation,
   runs,
   locale,
@@ -112,6 +124,8 @@ export function AutomationDetailWorkspace({
   validationError,
 }: AutomationDetailWorkspaceProps) {
   const { t } = useTranslation('common')
+  const executors = !automation && scheduleExecutors?.length ? scheduleExecutors : undefined
+  const newSchedule = Boolean(executors || (calendarMode && !automation && scheduleOwnerName))
   const [frequencySettingsOpen, setFrequencySettingsOpen] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
   const promptRef = useRef<HTMLTextAreaElement>(null)
@@ -120,86 +134,71 @@ export function AutomationDetailWorkspace({
     JSON.stringify([validationError, draft.name, draft.prompt]),
     { enabled: Boolean(validationError && (!draft.name.trim() || !draft.prompt.trim())) }
   )
-  const localDeviceIdSet = new Set(localDeviceIds)
-  const taskOptions: AutomationTaskMenuOption[] = buildAutomationTaskOptions(runtimeWork).map(
-    option => {
-      const device = findWorkbenchDevice(devices, option.address.deviceId)
-      return {
-        ...option,
-        label: `${option.label} · ${
-          device
-            ? deviceOptionLabel(device, localDeviceIds, t)
-            : t('workbench.environment_device_unknown', '未知设备')
-        }`,
-        disabled: !device || !canUseForProjectCreation(device),
-      }
-    }
+  const tasks = useMemo(
+    () => (calendarMode ? [] : buildAutomationTaskOptions(runtimeWork)),
+    [calendarMode, runtimeWork]
   )
-  const sourceDevices = devices.filter(device =>
-    draft.source === 'cloud'
-      ? isCloudDevice(device) || isRemoteDevice(device)
-      : !isCloudDevice(device) && !isRemoteDevice(device)
+  const taskOptions = useMemo(
+    () =>
+      tasks.map(option => {
+        const device = findWorkbenchDevice(devices, option.address.deviceId)
+        return { ...option, device, disabled: !device || !canUseForProjectCreation(device) }
+      }),
+    [tasks, devices]
   )
+  const showProject = !calendarMode && !inheritStandIn && draft.conversationMode === 'independent'
+  const sourceDevices = useMemo(() => {
+    if (!showProject) return []
+    const cloud = draft.source === 'cloud'
+    return devices.filter(device => (isCloudDevice(device) || isRemoteDevice(device)) === cloud)
+  }, [devices, showProject, draft.source])
   const reasoning = draft.modelOptions.reasoningEffort ?? 'medium'
-  const catalogModel = models.find(
-    model =>
-      model.type === draft.modelType &&
-      (model.name === draft.modelId || (model.modelId ?? model.name) === draft.modelId)
+  const catalogModel = useMemo(
+    () =>
+      showProject
+        ? models.find(
+            model =>
+              model.type === draft.modelType &&
+              (model.name === draft.modelId || (model.modelId ?? model.name) === draft.modelId)
+          )
+        : null,
+    [showProject, models, draft.modelId, draft.modelType]
   )
-  // A saved automation keeps its model reference after the admin hides that
-  // model from new selections. Show the persisted identity instead of
-  // pretending the automation is on "automatic".
-  const selectedModel =
-    catalogModel ??
-    (draft.modelId
-      ? ({
-          name: draft.modelId,
-          modelId: draft.modelId,
-          displayName: draft.modelId,
-          type: draft.modelType as UnifiedModel['type'],
-        } as UnifiedModel)
-      : undefined)
-  const selectedModelValue = selectedModel
-    ? `${selectedModel.type}:${selectedModel.modelId ?? selectedModel.name}`
+  const selectedDeviceId = showProject
+    ? (resolveWorkbenchDeviceId(devices, draft.deviceId) ?? '')
     : ''
-  const modelSelectOptions = models.map(model => {
-    const modelId = model.modelId ?? model.name
-    return {
-      value: `${model.type}:${modelId}`,
-      label: getModelDisplayLabel(model),
+  const projectOptions = useMemo(
+    () => (showProject ? buildAutomationProjectOptions(projects, selectedDeviceId) : []),
+    [showProject, projects, selectedDeviceId]
+  )
+  const projectMenu = useMemo(() => {
+    if (!showProject) return
+    const target = draft.projectTarget
+    const selected = findAutomationProjectOption(projectOptions, target)
+    const options: MenuOption[] = [{ value: '', label: t('todo.none', '无') }]
+    if (target && !selected)
+      options.push({
+        value: 'saved-project',
+        label:
+          target.runtimeProjectName ??
+          target.workspacePath ??
+          t('todo.automation_saved_project', '已保存的项目'),
+        disabled: true,
+      })
+    const worktree = t('workbench.project_workspace_kind_worktree', 'Worktree')
+    for (const { key, name, workspaceKind, workspaceLabel } of projectOptions) {
+      const detail = workspaceLabel && workspaceLabel !== name ? ' · ' + workspaceLabel : ''
+      options.push({
+        value: key,
+        label: workspaceKind === 'worktree' ? name + ' · ' + worktree + detail : name,
+      })
     }
-  })
-  if (!catalogModel && selectedModel) {
-    modelSelectOptions.unshift({
-      value: selectedModelValue,
-      label: getModelDisplayLabel(selectedModel),
-    })
-  }
-  const selectedDeviceId = resolveWorkbenchDeviceId(devices, draft.deviceId) ?? ''
-  const projectOptions = buildAutomationProjectOptions(projects, selectedDeviceId)
-  const selectedProject = findAutomationProjectOption(projectOptions, draft.projectTarget)
-  const savedProjectOption =
-    draft.projectTarget && !selectedProject
-      ? {
-          value: 'saved-project',
-          label:
-            draft.projectTarget.runtimeProjectName ??
-            draft.projectTarget.workspacePath ??
-            t('todo.automation_saved_project', '已保存的项目'),
-          disabled: true,
-        }
-      : null
-  const projectOptionLabel = (option: (typeof projectOptions)[number]) => {
-    if (option.workspaceKind !== 'worktree') return option.name
-    const worktreeLabel = t('workbench.project_workspace_kind_worktree', 'Worktree')
-    return option.workspaceLabel && option.workspaceLabel !== option.name
-      ? `${option.name} · ${worktreeLabel} · ${option.workspaceLabel}`
-      : `${option.name} · ${worktreeLabel}`
-  }
+    return { options, value: selected?.key ?? (target ? 'saved-project' : '') }
+  }, [showProject, draft.projectTarget, projectOptions, t])
   const selectContinuation = (address: RuntimeTaskAddress | null) => {
     onChange('continuationAddress', address)
     if (!address) return
-    onChange('source', localDeviceIdSet.has(address.deviceId) ? 'local' : 'cloud')
+    onChange('source', localDeviceIds.includes(address.deviceId) ? 'local' : 'cloud')
     onChange('deviceId', address.deviceId)
     onChange(
       'projectTarget',
@@ -211,10 +210,19 @@ export function AutomationDetailWorkspace({
     )
   }
 
+  const chooseTask = useStableEvent((value: string) => {
+    const target = taskOptions.find(option => option.key === value && !option.disabled)
+    selectContinuation(target?.address ?? null)
+  })
+  const chooseProject = useStableEvent((value: string) => {
+    if (!value) return onChange('projectTarget', null)
+    const project = projectOptions.find(option => option.key === value)
+    if (project) onChange('projectTarget', project.target)
+  })
   return (
     <section
       data-testid="automation-detail-panel"
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+      className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background ${inDirectory && compact ? 'mx-auto w-full max-w-3xl px-5 py-4' : inDirectory ? 'mx-auto w-full max-w-4xl' : newSchedule && compact ? 'mx-auto max-w-2xl px-4 pt-5' : ''}`}
     >
       <header
         className={`flex shrink-0 items-start justify-between gap-3 ${compact ? 'pb-3' : 'min-h-16 px-6 pt-4'}`}
@@ -223,11 +231,53 @@ export function AutomationDetailWorkspace({
           <span
             className={`block text-sm font-medium ${compact ? 'text-text-secondary' : 'text-focus wework:text-blue-500'}`}
           >
-            {automation
-              ? automation.enabled
-                ? t('todo.automation_status_active', '活跃')
-                : t('todo.automation_status_paused', '已暂停')
-              : t('todo.automation_status_new', '新建')}
+            {newSchedule ? (
+              <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-text-secondary">
+                <span className="text-base text-text-primary">
+                  {t('standIn.workspace.calendar_create')}
+                </span>
+                {executors ? (
+                  <span className="flex min-w-0 items-center gap-1.5 font-normal">
+                    <span className="shrink-0">{t('standIn.workspace.schedule_executor')}</span>
+                    <MenuSelect
+                      testId="automation-schedule-executor"
+                      accessibleLabel={t('standIn.workspace.schedule_executor')}
+                      placeholder={t('standIn.workspace.schedule_choose_executor')}
+                      value={draft.scheduleExecutor ?? ''}
+                      options={executors}
+                      onChange={value => onChange('scheduleExecutor', value)}
+                      disabled={saving}
+                      pill
+                    />
+                  </span>
+                ) : (
+                  <span
+                    className="min-w-0 truncate font-normal"
+                    data-testid="automation-schedule-owner"
+                  >
+                    {t('standIn.workspace.schedule_run_by', { name: scheduleOwnerName })}
+                  </span>
+                )}
+              </span>
+            ) : automation ? (
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {scheduleOwnerName && (
+                  <span
+                    data-testid="automation-schedule-owner"
+                    className="min-w-0 break-words text-base text-text-primary"
+                  >
+                    {t('standIn.workspace.schedule_run_by', { name: scheduleOwnerName })}
+                  </span>
+                )}
+                {t(
+                  automation.enabled
+                    ? 'todo.automation_status_active'
+                    : 'todo.automation_status_paused'
+                )}
+              </span>
+            ) : (
+              t('todo.automation_status_new', '新建')
+            )}
           </span>
           <ControlInput
             appearance={compact ? 'outline' : 'plain'}
@@ -246,63 +296,61 @@ export function AutomationDetailWorkspace({
             autoFocus={!automation}
           />
         </div>
-        {!dialogMode && (
-          <div className="relative flex shrink-0 items-center gap-1">
-            {automation ? (
-              <>
-                <ActionMenu
-                  ariaLabel={t('todo.automation_actions', '自动化操作')}
-                  testId={`automation-detail-actions-${automation.id}`}
-                  placement="bottom-end"
-                  items={[
-                    {
-                      testId: 'automation-run-now-button',
-                      label: t('todo.automation_run_now', '立即运行'),
-                      icon: running ? RunningAutomationIcon : Play,
-                      disabled: running,
-                      onSelect: onRun,
-                    },
-                    {
-                      testId: 'automation-detail-delete',
-                      label: t('workbench.delete', '删除'),
-                      icon: Trash2,
-                      danger: true,
-                      onSelect: onDelete,
-                    },
-                  ]}
-                />
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={`automation-detail-toggle-${automation.id}`}
-                  onClick={onToggle}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
-                  aria-label={
-                    automation.enabled
-                      ? t('todo.automation_pause', '暂停')
-                      : t('todo.automation_resume', '恢复')
-                  }
-                >
-                  {automation.enabled ? (
-                    <CirclePause className="h-4 w-4" />
-                  ) : (
-                    <CirclePlay className="h-4 w-4" />
-                  )}
-                </ControlButton>
-              </>
-            ) : null}
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="automation-detail-close"
-              onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
-              aria-label={t('workbench.close', '关闭')}
-            >
-              <X className="h-4 w-4" />
-            </ControlButton>
-          </div>
-        )}
+        <div className="relative flex shrink-0 items-center gap-1">
+          {automation ? (
+            <>
+              <ActionMenu
+                ariaLabel={t('todo.automation_actions', '自动化操作')}
+                testId={`automation-detail-actions-${automation.id}`}
+                placement="bottom-end"
+                items={[
+                  {
+                    testId: 'automation-run-now-button',
+                    label: t('todo.automation_run_now', '立即运行'),
+                    icon: running ? RunningAutomationIcon : Play,
+                    disabled: running,
+                    onSelect: onRun,
+                  },
+                  {
+                    testId: 'automation-detail-delete',
+                    label: t('workbench.delete', '删除'),
+                    icon: Trash2,
+                    danger: true,
+                    onSelect: onDelete,
+                  },
+                ]}
+              />
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid={`automation-detail-toggle-${automation.id}`}
+                onClick={onToggle}
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-surface md:h-8 md:w-8"
+                aria-label={
+                  automation.enabled
+                    ? t('todo.automation_pause', '暂停')
+                    : t('todo.automation_resume', '恢复')
+                }
+              >
+                {automation.enabled ? (
+                  <CirclePause className="h-4 w-4" />
+                ) : (
+                  <CirclePlay className="h-4 w-4" />
+                )}
+              </ControlButton>
+            </>
+          ) : null}
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="automation-detail-close"
+            onClick={onClose}
+            className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-surface md:h-8 md:w-8"
+            aria-label={t('workbench.close', '关闭')}
+          >
+            <X className="h-4 w-4" />
+          </ControlButton>
+        </div>
       </header>
 
       <div className={`min-h-0 flex-1 overflow-y-auto ${compact ? 'pb-4' : 'px-6 pb-28 pt-3'}`}>
@@ -328,6 +376,11 @@ export function AutomationDetailWorkspace({
             {validationError}
           </p>
         )}
+        {scheduleError && (
+          <p role="alert" className="mt-2 text-sm text-error">
+            {scheduleError}
+          </p>
+        )}
 
         {!calendarMode && (
           <>
@@ -351,8 +404,8 @@ export function AutomationDetailWorkspace({
                 />
               </SettingsRow>
               <SettingsRow label={t('todo.automation_run_in', '运行于')}>
-                <InlineSelect
-                  dataTestId="automation-conversation-mode"
+                <MenuSelect
+                  testId="automation-conversation-mode"
                   accessibleLabel={t('todo.automation_run_in', '运行于')}
                   value={draft.conversationMode}
                   onChange={value => {
@@ -383,13 +436,9 @@ export function AutomationDetailWorkspace({
                 <SettingsRow label={t('workbench.task', '任务')}>
                   <AutomationTaskSelect
                     value={automationTaskKey(draft.continuationAddress)}
-                    onChange={value => {
-                      const target = taskOptions.find(
-                        option => option.key === value && !option.disabled
-                      )
-                      selectContinuation(target?.address ?? null)
-                    }}
+                    onChange={chooseTask}
                     options={taskOptions}
+                    localDeviceIds={localDeviceIds}
                   />
                 </SettingsRow>
               ) : inheritStandIn ? (
@@ -399,8 +448,8 @@ export function AutomationDetailWorkspace({
               ) : (
                 <>
                   <SettingsRow label={t('todo.automation_location', '运行位置')}>
-                    <InlineSelect
-                      dataTestId="automation-source-select"
+                    <MenuSelect
+                      testId="automation-source-select"
                       accessibleLabel={t('todo.automation_location', '运行位置')}
                       value={draft.source}
                       disabled={Boolean(automation)}
@@ -416,8 +465,8 @@ export function AutomationDetailWorkspace({
                     />
                   </SettingsRow>
                   <SettingsRow label={t('workbench.device', '设备')}>
-                    <InlineSelect
-                      dataTestId="automation-device-select"
+                    <MenuSelect
+                      testId="automation-device-select"
                       accessibleLabel={t('workbench.device', '设备')}
                       value={selectedDeviceId}
                       onChange={value => {
@@ -450,53 +499,34 @@ export function AutomationDetailWorkspace({
                     />
                   </SettingsRow>
                   <SettingsRow label={t('workbench.project', '项目')}>
-                    <InlineSelect
-                      dataTestId="automation-project-select"
+                    <ProjectSelect
+                      testId="automation-project-select"
                       accessibleLabel={t('workbench.project', '项目')}
-                      value={selectedProject?.key ?? savedProjectOption?.value ?? ''}
-                      onChange={value => {
-                        if (!value) {
-                          onChange('projectTarget', null)
-                          return
-                        }
-                        const project = projectOptions.find(option => option.key === value)
-                        if (project) onChange('projectTarget', project.target)
-                      }}
-                      options={[
-                        { value: '', label: t('todo.none', '无') },
-                        ...(savedProjectOption ? [savedProjectOption] : []),
-                        ...projectOptions.map(project => ({
-                          value: project.key,
-                          label: projectOptionLabel(project),
-                        })),
-                      ]}
+                      value={projectMenu?.value ?? ''}
+                      onChange={chooseProject}
+                      options={projectMenu?.options ?? []}
                     />
                   </SettingsRow>
                   <SettingsRow label={t('workbench.model', '模型')}>
-                    <InlineSelect
-                      dataTestId="automation-model-select"
-                      accessibleLabel={t('workbench.model', '模型')}
-                      value={selectedModelValue}
-                      onChange={value => {
-                        if (!catalogModel && selectedModel && value === selectedModelValue) return
-                        const [modelType, ...modelIdParts] = value.split(':')
-                        const modelId = modelIdParts.join(':')
-                        const nextModel =
-                          models.find(
-                            model =>
-                              model.type === modelType && (model.modelId ?? model.name) === modelId
-                          ) ?? (value === selectedModelValue ? selectedModel : undefined)
-                        onModelChange(nextModel ?? null)
+                    <ModelSelector
+                      models={models}
+                      selectedModel={catalogModel ?? null}
+                      selectedModelOptions={{}}
+                      disabled={false}
+                      buttonTestId="automation-model-select"
+                      buttonAriaLabel={t('workbench.model', '模型')}
+                      field={{
+                        value: draft.modelId ? draft.modelType + ':' + draft.modelId : '',
+                        getValue: model => model.type + ':' + (model.modelId ?? model.name),
+                        defaultOption: { value: '', label: t('todo.automatic', '自动') },
+                        placeholder: draft.modelId || undefined,
                       }}
-                      options={[
-                        { value: '', label: t('todo.automatic', '自动') },
-                        ...modelSelectOptions,
-                      ]}
+                      onSelectModel={onModelChange}
                     />
                   </SettingsRow>
                   <SettingsRow label={t('todo.reasoning', '推理')}>
-                    <InlineSelect
-                      dataTestId="automation-reasoning-select"
+                    <MenuSelect
+                      testId="automation-reasoning-select"
                       accessibleLabel={t('todo.reasoning', '推理')}
                       value={reasoning}
                       onChange={value =>
@@ -541,31 +571,18 @@ export function AutomationDetailWorkspace({
           </p>
         )}
 
-        {automation && !dialogMode ? (
-          <RunHistory runs={runs} locale={locale} onOpenRun={onOpenRun} />
-        ) : null}
+        {automation ? <RunHistory runs={runs} locale={locale} onOpenRun={onOpenRun} /> : null}
       </div>
 
-      {dialogMode || !automation || dirty ? (
+      {!automation || dirty ? (
         <footer
           className={`flex w-full min-w-0 justify-end gap-2 border-t border-border py-3 ${compact ? 'shrink-0 bg-background' : 'absolute bottom-0 right-0 bg-background/95 px-6 backdrop-blur'}`}
         >
-          {dialogMode && automation && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid={`automation-detail-toggle-${automation.id}`}
-              disabled={saving}
-              onClick={onToggle}
-              className="h-8 rounded-lg px-3 text-sm hover:bg-surface"
-            >
-              {t(automation.enabled ? 'todo.automation_pause' : 'todo.automation_resume')}
-            </ControlButton>
-          )}
           {!automation ? (
             <ControlButton
               variant="unstyled"
               type="button"
+              data-testid="automation-detail-cancel"
               onClick={onClose}
               className="h-8 rounded-lg px-3 text-sm hover:bg-surface"
             >
@@ -578,7 +595,7 @@ export function AutomationDetailWorkspace({
             type="button"
             data-testid="automation-save-button"
             onClick={onSave}
-            disabled={saving || (dialogMode && !dirty)}
+            disabled={saving || saveUnavailable}
             className="inline-flex h-8 items-center gap-2 rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background disabled:opacity-50"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
@@ -820,34 +837,8 @@ function FrequencySettings({
   )
 }
 
-function InlineSelect({
-  dataTestId,
-  accessibleLabel,
-  value,
-  disabled,
-  onChange,
-  options,
-}: {
-  dataTestId: string
-  accessibleLabel: string
-  value: string
-  disabled?: boolean
-  onChange: (value: string) => void
-  options: MenuOption[]
-}) {
-  return (
-    <MenuSelect
-      testId={dataTestId}
-      accessibleLabel={accessibleLabel}
-      value={value}
-      options={options}
-      onChange={onChange}
-      disabled={disabled}
-    />
-  )
-}
-
-function AutomationTaskSelect({
+function TaskSelect({
+  localDeviceIds,
   value,
   onChange,
   options,
@@ -855,20 +846,27 @@ function AutomationTaskSelect({
   value: string
   onChange: (value: string) => void
   options: AutomationTaskMenuOption[]
+  localDeviceIds: string[]
 }) {
   const { t } = useTranslation('common')
-  const selected = options.find(option => option.key === value)
+  const choices = options.map(({ key, label, device, disabled }) => {
+    const name = device
+      ? deviceOptionLabel(device, localDeviceIds, t)
+      : t('workbench.environment_device_unknown', '未知设备')
+    return {
+      value: key,
+      label: `${label} · ${name}`,
+      disabled,
+      testId: 'automation-target-task-select-option-' + key,
+    }
+  })
+  const selected = choices.find(option => option.value === value)
   return (
     <SearchableSelect
       testId="automation-target-task-select"
       value={value}
       onChange={onChange}
-      options={options.map(option => ({
-        value: option.key,
-        label: option.label,
-        disabled: option.disabled,
-        testId: 'automation-target-task-select-option-' + option.key,
-      }))}
+      options={choices}
       accessibleLabel={t('todo.automation_target_task', '目标任务')}
       searchPlaceholder={t('todo.search_tasks', '搜索任务')}
       emptyLabel={t(
@@ -893,7 +891,19 @@ function AutomationTaskSelect({
   )
 }
 
+// The parent supplies a fresh list of local aliases for each draft update.
+const AutomationTaskSelect = memo(
+  TaskSelect,
+  (prev, next) =>
+    prev.value === next.value &&
+    prev.onChange === next.onChange &&
+    prev.options === next.options &&
+    prev.localDeviceIds.length === next.localDeviceIds.length &&
+    prev.localDeviceIds.every((id, index) => id === next.localDeviceIds[index])
+)
+
 type AutomationTaskMenuOption = ReturnType<typeof buildAutomationTaskOptions>[number] & {
+  device: DeviceInfo | null
   disabled: boolean
 }
 
@@ -931,12 +941,11 @@ function RunHistory({
                 {formatDate(run.scheduledFor, locale)}
               </span>
               {run.error ? (
-                <span
-                  className="max-w-48 truncate text-destructive wework:text-red-600"
-                  title={run.error}
-                >
-                  {run.error}
-                </span>
+                <Tooltip label={run.error ?? ''} onlyWhenTruncated="not-full">
+                  <span className="max-w-48 truncate text-destructive wework:text-red-600">
+                    {run.error}
+                  </span>
+                </Tooltip>
               ) : null}
               {run.taskId && run.deviceId && onOpenRun && (
                 <ControlButton

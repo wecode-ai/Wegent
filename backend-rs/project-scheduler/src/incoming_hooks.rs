@@ -22,22 +22,21 @@
 //!    `x-github-delivery`, `x-gitlab-event-uuid`, `idempotency-key`,
 //!    `x-request-id`, else `sha256(raw_body)`.
 //! 5. An event with that public id already exists -> the duplicate receipt.
-//! 6. Otherwise one `incoming_event` row is inserted. The source's
-//!    `before_insert` adapter reflects `loop_items` once (`SHOW CREATE TABLE`)
-//!    to learn the NOT NULL sentinel columns, writes the row, commits, and
-//!    `db.refresh` re-selects it, so the receipt's `eventId` is the persisted
-//!    primary key.
+//! 6. Insert with the deployed schema defaults, commit, and re-read the
+//!    persisted event ID for the receipt.
 //!
 //! The route is unauthenticated: the source's public router declares no
 //! security dependency, so the token is the only credential.
 use brz_http_server::{Body, Response, StatusCode};
 use brz_json::OpaqueJson;
-use brz_mysql::{FromMysqlRow, Json, MysqlService};
+use brz_mysql::{FromMysqlRow, Json, Mysql, RequestMysql};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_http_compat::FastApiError;
 use wegent_project_coordination::cloud_projects::{LOOP_ITEMS_COLUMNS, entity_columns};
+use wegent_project_coordination::loop_node_storage::LoopNodeSchema;
 use wegent_project_coordination::project_store::id as numeric_id;
 use wegent_python_compat::json_compat::python_json_value;
 use wegent_storage::s3_signing::hex_sha256;
@@ -146,34 +145,6 @@ fn event_by_public_id_sql() -> String {
     )
 }
 
-/// The source `before_insert` adapter's one-shot table reflection
-/// (`loop_node_non_nullable_attributes` -> `inspect(connection).get_columns`),
-/// which MySQL serves as `SHOW CREATE TABLE`.
-const SHOW_CREATE_TABLE_SQL: &str = "SHOW CREATE TABLE `loop_items`";
-
-/// The source's single-row `INSERT` for an `incoming_event`. Every value the
-/// service does not pass is the model default or the MySQL NOT NULL sentinel
-/// (`1970-01-01 00:00:01`) written by the `before_insert` adapter.
-const INSERT_EVENT_SQL: &str = "INSERT INTO loop_items (id, resource_type, \
-     project_space, cloud_project_id, parent_id, loop_item_id, delivery_id, \
-     public_id, project_key, name, title, description, storage_prefix, \
-     sequence_number, next_item_number, created_by_user_id, updated_by_user_id, \
-     assignee_user_id, user_id, added_by_user_id, source, status, priority, \
-     start_at, due_at, sort_order, current_delivery_id, local_project_id, \
-     device_id, is_default, task_user_id, assignee_agent_id, assignee_team_id, \
-     task_id, task_title, backend_task_id, linked_by_user_id, linked_at, \
-     unlinked_at, path, kind, display_name, relative_path, object_key, \
-     content_type, size_bytes, sha256, source_task_binding_id, \
-     source_task_snapshot, markdown_object_key, chat_object_key, \
-     manifest_object_key, metadata, version, created_at, updated_at, \
-     completed_at, delivered_at, deleted_at) VALUES (?, 'incoming_event', \
-     'default', ?, ?, '', '', ?, '', '', ?, '', '', 0, 1, ?, 0, 0, 0, 0, ?, \
-     'received', '', '1970-01-01 00:00:01', '1970-01-01 00:00:01', 0, '', 0, \
-     '', 0, 0, '', 0, '', '', 0, 0, '1970-01-01 00:00:01', \
-     '1970-01-01 00:00:01', '', '', '', '', '', '', 0, '', '', '{}', '', '', \
-     '', ?, 1, now(), now(), '1970-01-01 00:00:01', '1970-01-01 00:00:01', \
-     '1970-01-01 00:00:01')";
-
 /// `db.refresh(event)`: the ORM re-selects the stored row by primary key with
 /// unaliased columns and the polymorphic filter.
 fn refresh_event_sql() -> String {
@@ -200,7 +171,7 @@ struct IncomingHeaders<'a> {
 #[brz_http_server::post("/api/v1/incoming-hooks/:token", access = public, group = project_scheduler_ingress)]
 #[allow(clippy::too_many_arguments)]
 async fn receive_project_incoming_hook(
-    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
     token: &str,
     #[header("content-type")] content_type: Option<&str>,
     #[header("x-github-event")] github_event: Option<&str>,
@@ -222,12 +193,12 @@ async fn receive_project_incoming_hook(
         request_id: request_id.unwrap_or(""),
         event_type: event_type.unwrap_or(""),
     };
-    receive(mysql, token, &headers, body.0).await
+    receive(&mysql, token, &headers, body.0).await
 }
 
 /// Handler body for `POST /api/v1/incoming-hooks/{token}`.
 async fn receive(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     token: &str,
     headers: &IncomingHeaders<'_>,
     raw_body: &[u8],
@@ -286,33 +257,34 @@ async fn receive(
     let cloud_project_id = hook.cloud_project_id.clone().unwrap_or_default();
     let created_by_user_id = hook.created_by_user_id.unwrap_or(0);
 
-    // SQLAlchemy flushes the pending insert: the `before_insert` adapter
-    // reflects the table once, then the row is written, then the commit.
-    mysql
-        .execute(SHOW_CREATE_TABLE_SQL, ())
-        .await
-        .map_err(dependency_error)?;
+    // Resolve nullable fields on the same connection as the write.
     let insert = mysql
-        .execute(
-            INSERT_EVENT_SQL,
-            (
-                event_id.as_str(),
-                cloud_project_id.as_str(),
-                hook.id.as_str(),
-                event_public_id.as_str(),
-                title.as_str(),
-                created_by_user_id,
-                source_type.as_str(),
-                event_metadata.as_str(),
-            ),
-        )
+        .with_transaction(async |tx| {
+            let schema = LoopNodeSchema::load(tx).await?;
+            schema
+                .insert(
+                    tx,
+                    std::collections::BTreeMap::from([
+                        ("id", quote_sql_literal(&event_id)),
+                        ("resource_type", quote_sql_literal(INCOMING_EVENT)),
+                        ("cloud_project_id", quote_sql_literal(&cloud_project_id)),
+                        ("parent_id", quote_sql_literal(&hook.id)),
+                        ("public_id", quote_sql_literal(&event_public_id)),
+                        ("title", quote_sql_literal(&title)),
+                        ("created_by_user_id", created_by_user_id.to_string()),
+                        ("source", quote_sql_literal(&source_type)),
+                        ("status", "'received'".into()),
+                        ("metadata", quote_sql_literal(&event_metadata)),
+                    ]),
+                )
+                .await
+        })
         .await;
     match insert {
         Ok(_) => {}
         // `except IntegrityError`: roll back and return the row the winning
         // writer committed.
         Err(error) if is_duplicate_key(&error) => {
-            let _ = mysql.execute("ROLLBACK", ()).await;
             let existing = mysql
                 .fetch_one::<_, _, ExistingEventRow>(
                     event_by_public_id_sql(),
@@ -324,10 +296,6 @@ async fn receive(
         }
         Err(error) => return Err(dependency_error(error)),
     }
-    mysql
-        .execute("COMMIT", ())
-        .await
-        .map_err(dependency_error)?;
 
     // `db.refresh(event)` re-selects the committed row; `event.id` from that
     // read is what the receipt reports.
@@ -510,6 +478,68 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn accepted_delivery_writes_then_refreshes_using_writer_schema() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let db = MysqlRows::start_results(|sql| {
+            let text = |s: &str| Cell::Text(s.to_owned());
+            let row = if sql == "SHOW CREATE TABLE `loop_items`" {
+                vec![
+                    ("Table", text("loop_items")),
+                    (
+                        "Create Table",
+                        text("CREATE TABLE loop_items (\n`due_at` datetime NOT NULL\n)"),
+                    ),
+                ]
+            } else if sql.contains("'incoming_hook'") {
+                vec![
+                    ("loop_items_id", text("7")),
+                    ("loop_items_cloud_project_id", text("8")),
+                    ("loop_items_status", text("active")),
+                    ("loop_items_source", text("gitlab")),
+                    ("loop_items_created_by_user_id", Cell::I32(9)),
+                    (
+                        "loop_items_metadata",
+                        text(r#"{"collection_mode":"webhook"}"#),
+                    ),
+                ]
+            } else if sql.contains("WHERE loop_items.public_id") {
+                return (
+                    vec![("loop_items_id", text("")), ("loop_items_source", text(""))],
+                    vec![],
+                );
+            } else if sql.starts_with("SELECT") {
+                vec![("id", text("10"))]
+            } else {
+                return (vec![], vec![]);
+            };
+            (row.clone(), vec![row])
+        })
+        .await;
+        let response = receive(&db.mysql, "example", &headers(), b"{}")
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let queries = db.requests();
+        let sql = &queries
+            .iter()
+            .find(|q| q.sql.starts_with("INSERT"))
+            .unwrap()
+            .sql;
+        assert!(sql.contains("'incoming_event'"));
+        assert!(sql.contains("'1970-01-01 00:00:01'"));
+        assert!(sql.contains("now(), now()"));
+        let operations: Vec<_> = queries
+            .iter()
+            .filter_map(|q| q.sql.split_whitespace().next())
+            .filter(|operation| !matches!(*operation, "SET" | "BEGIN"))
+            .collect();
+        assert_eq!(
+            operations,
+            ["SELECT", "SELECT", "SHOW", "INSERT", "COMMIT", "SELECT"]
+        );
+    }
+
     #[test]
     fn recorded_identity_matches_the_inserted_public_id() {
         // The recorded INSERT's public_id for the Note Hook delivery.
@@ -624,13 +654,6 @@ mod tests {
             let value: u64 = numeric_id().parse().unwrap();
             assert!((1..=9_000_000_000_000_000_000).contains(&value));
         }
-    }
-
-    #[test]
-    fn insert_template_has_the_source_slots() {
-        assert_eq!(INSERT_EVENT_SQL.matches('?').count(), 8);
-        assert!(INSERT_EVENT_SQL.contains("'incoming_event'"));
-        assert!(INSERT_EVENT_SQL.contains("now(), now()"));
     }
 
     #[test]

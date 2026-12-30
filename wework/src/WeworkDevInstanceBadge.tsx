@@ -10,6 +10,7 @@ import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { createDevInstanceClipboard } from './appDevInstanceClipboard'
 import { cn } from '@/lib/utils'
 import { getWeworkDevInstanceInfo, getWeworkDevInstanceRows } from '@/lib/wework-dev-instance'
+import { Tooltip } from '@/components/ui/tooltip'
 export function WeworkDevInstanceBadge() {
   const info = getWeworkDevInstanceInfo()
   const [clipboard] = useState(createDevInstanceClipboard)
@@ -115,7 +116,6 @@ export function WeworkDevInstanceBadge() {
                 type="button"
                 data-testid="collapse-wework-dev-instance-button"
                 className="flex h-7 w-7 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary wework:hover:bg-black/[0.04]"
-                title="Collapse to movable icon"
                 aria-label="Collapse development instance info"
                 onClick={() => setCollapsed(true)}
               >
@@ -130,18 +130,16 @@ export function WeworkDevInstanceBadge() {
                 className="grid grid-cols-[7.5rem_minmax(0,1fr)_2rem] items-center gap-2 rounded-md px-2 py-1 hover:bg-surface"
               >
                 <div className="text-text-muted">{row.label}</div>
-                <div
-                  className="min-w-0 truncate font-mono text-xs text-text-primary"
-                  title={row.value}
-                >
-                  {row.value}
-                </div>
+                <Tooltip label={row.value ?? ''} onlyWhenTruncated="not-full">
+                  <div className="min-w-0 truncate font-mono text-xs text-text-primary">
+                    {row.value}
+                  </div>
+                </Tooltip>
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid={`copy-wework-dev-${row.key}-button`}
                   className="flex h-7 w-7 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary wework:hover:bg-black/[0.04]"
-                  title={`Copy ${row.label}`}
                   aria-label={`Copy ${row.label}`}
                   onClick={() => void copyValue(row.key, row.value)}
                 >

@@ -8,6 +8,7 @@ use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -163,7 +164,7 @@ async fn codex_agent_home_preserves_spaces_in_environment_and_config_paths() {
     let _lock = env_lock().await;
     let root = tempfile::tempdir().unwrap();
     let workbench = root.path().join("workbench with spaces");
-    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", workbench.to_str().unwrap());
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", &workbench);
     let log = root.path().join("native.jsonl");
     let native = write_fake_codex_logging_start(&log, &["CODEX_HOME", "CODEX_SQLITE_HOME"]);
     let engine = CodexAppServerEngine::new(native.display().to_string());
@@ -1008,12 +1009,9 @@ async fn codex_app_server_engine_uses_isolated_wework_runtime_home() {
     let home = unique_dir("codex-user-home");
     let user_codex_home = unique_dir("codex-user-config-home");
     let wework_codex_home = unique_dir("codex-wework-home");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _codex_home = EnvGuard::set("CODEX_HOME", &user_codex_home.display().to_string());
-    let _wework_codex_home = EnvGuard::set(
-        "WEGENT_CODEX_HOME",
-        &wework_codex_home.display().to_string(),
-    );
+    let _home = EnvGuard::set("HOME", &home);
+    let _codex_home = EnvGuard::set("CODEX_HOME", &user_codex_home);
+    let _wework_codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &wework_codex_home);
     let log_path = std::env::temp_dir().join(format!(
         "wegent-executor-codex-user-home-rpc-{}.jsonl",
         std::process::id()
@@ -1057,7 +1055,7 @@ async fn codex_app_server_engine_injects_global_mcp_config_overrides() {
     let _lock = env_lock().await;
     let _stdio_environment = EnvGuard::remove("FOO");
     let executor_home = unique_dir("codex-mcp-home");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _capabilities = EnvGuard::set("WEGENT_CAPABILITIES_HOME", executor_home.join("capabilities").to_str().unwrap());
     let manifest_path = wegent_executor::local::capabilities::default_manifest_path();
     fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
@@ -1143,7 +1141,7 @@ async fn codex_app_server_engine_injects_request_mcp_config_overrides() {
     let _lock = env_lock().await;
     let _stdio_environment = EnvGuard::remove("BOT_ENV");
     let executor_home = unique_dir("codex-request-mcp-home");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let log_path = std::env::temp_dir().join(format!(
         "wegent-executor-codex-request-mcp-rpc-{}.jsonl",
         std::process::id()
@@ -1633,17 +1631,7 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1685,17 +1673,7 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1731,17 +1709,7 @@ done
         provider,
         provider
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1800,17 +1768,7 @@ done
         log_path.display(),
         process_count_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1935,17 +1893,7 @@ done
         process_count_path.display(),
         failing_method
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1987,17 +1935,7 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -2024,17 +1962,7 @@ while IFS= read -r line; do
 done
 "#
     .replace("__REQUEST_MARKER__", &shell_quote(request_marker));
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -2105,17 +2033,7 @@ done
         log_path.display(),
         env_log_commands
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -2227,17 +2145,7 @@ done
 "#
     .replace("__MARKER_PATH__", &marker_path.display().to_string())
     .replace("__LOG_PATH__", &log_path.display().to_string());
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -2534,26 +2442,14 @@ fn cloud_config_fallback_fixture(name: &str) -> CloudConfigFallbackFixture {
     )
     .unwrap();
     CloudConfigFallbackFixture {
-        _home: EnvGuard::set("HOME", &home.display().to_string()),
-        _codex_home: EnvGuard::set("CODEX_HOME", &user_codex_home.display().to_string()),
-        _native_codex_home: EnvGuard::set(
-            "WEGENT_NATIVE_CODEX_HOME",
-            &user_codex_home.display().to_string(),
-        ),
-        _wework_codex_home: EnvGuard::set(
-            "WEGENT_CODEX_HOME",
-            &wework_codex_home.display().to_string(),
-        ),
-        _executor_home: EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string()),
+        _home: EnvGuard::set("HOME", &home),
+        _codex_home: EnvGuard::set("CODEX_HOME", &user_codex_home),
+        _native_codex_home: EnvGuard::set("WEGENT_NATIVE_CODEX_HOME", &user_codex_home),
+        _wework_codex_home: EnvGuard::set("WEGENT_CODEX_HOME", &wework_codex_home),
+        _executor_home: EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home),
         _subscription: EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "true"),
-        _workbench: EnvGuard::set(
-            "WEGENT_WORKBENCH_HOME",
-            &home.join("workbench").display().to_string(),
-        ),
-        _capabilities: EnvGuard::set(
-            "WEGENT_CAPABILITIES_HOME",
-            &home.join("capabilities").display().to_string(),
-        ),
+        _workbench: EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join("workbench")),
+        _capabilities: EnvGuard::set("WEGENT_CAPABILITIES_HOME", home.join("capabilities")),
         log_path: std::env::temp_dir().join(format!(
             "wegent-executor-codex-cloud-config-{name}-{}.jsonl",
             std::process::id()
@@ -2598,33 +2494,4 @@ fn assert_cloud_config_fallback_auth_states(path: &Path) {
         second.get(2),
         "the launch environment must survive the auth restart"
     );
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }

@@ -1,17 +1,25 @@
-import { AppBridge, type McpUiDisplayMode } from '@modelcontextprotocol/ext-apps/app-bridge'
+import type { AppBridge, McpUiDisplayMode } from '@modelcontextprotocol/ext-apps/app-bridge'
 import { dequal } from 'dequal'
 import type { ToolBlock } from '@wegent/chat-core/runtime-conversation'
 import type { McpAppResult, McpAppResource } from '@/api/mcpApps'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { requestEmbeddedBrowserOpen } from '@/lib/embedded-browser'
+import { subscribeFrameMessages } from '@/lib/frameMessages'
 import { forwardVisualizationWheel } from '@/components/chat/inlineVisualizationScroll'
 import { appDocumentOrigin, appDocumentTransport } from './transport'
 import { appDisplayModes, appHostContext } from './hostContext'
 import { openAppNavigation } from './appNavigation'
-import { record, type AppDocument, type SessionAppDescriptor } from './mcpAppDocument'
+import {
+  isWorkbenchInteraction,
+  record,
+  type AppDocument,
+  type SessionAppDescriptor,
+} from './mcpAppDocument'
+
+export type FrameDocument = AppDocument & { AppBridge: typeof AppBridge }
 
 interface FrameInput {
-  document: AppDocument
+  document: FrameDocument
   descriptor: SessionAppDescriptor
   block: ToolBlock
   mode: McpUiDisplayMode
@@ -61,7 +69,7 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
     const assertCurrent = () => {
       if (!current()) throw new Error('MCP App has been closed')
     }
-    const app = new AppBridge(
+    const app = new initial.document.AppBridge(
       null,
       { name: 'Wework', version: '1.0.0' },
       {
@@ -149,9 +157,11 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
       assertCurrent()
       return {}
     }
+    // A completed interaction may shrink to a single line.
+    const minHeight = isWorkbenchInteraction(initial.descriptor) ? 0 : 120
     app.onsizechange = ({ height }) => {
-      if (current() && height && Number.isFinite(height))
-        host.resize(Math.max(120, Math.min(1200, height)))
+      if (current() && height && height > 0 && Number.isFinite(height))
+        host.resize(Math.max(minHeight, Math.min(1200, height)))
     }
     app.onrequestteardown = () => {
       if (current()) void host.close()
@@ -219,8 +229,13 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
       sync()
     }
     const origin = appDocumentOrigin(initial.document.url)
+    const source = frame.contentWindow!
+    const releaseWheel = subscribeFrameMessages(source, event => {
+      if (current() && input?.mode === 'inline' && event.origin === origin)
+        forwardVisualizationWheel(frame, event.data, wheelToken)
+    })
     void app
-      .connect(appDocumentTransport(frame.contentWindow!, origin))
+      .connect(appDocumentTransport(source, origin))
       .then(() => {
         // The exact-source transport is listening before the app document can initialize.
         if (current() && frame.src !== initial.document.url) frame.src = initial.document.url
@@ -259,17 +274,9 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
       sync,
       updateContext,
       teardown,
-      wheel(event: MessageEvent) {
-        if (
-          current() &&
-          input?.mode === 'inline' &&
-          event.source === frame.contentWindow &&
-          event.origin === origin
-        )
-          forwardVisualizationWheel(frame, event.data, wheelToken)
-      },
       dispose() {
         active = false
+        releaseWheel()
         initialized = false
         resize?.disconnect()
         mutation?.disconnect()
@@ -322,9 +329,6 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
           element = null
         })
       }
-    },
-    wheel(event: MessageEvent) {
-      protocol?.wheel(event)
     },
     teardown: async () => {
       await protocol?.teardown()

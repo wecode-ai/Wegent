@@ -384,7 +384,7 @@ export function createBuiltinPluginImageChecks({
           const environmentWorkspacePath = await control.command(
             'getAttribute',
             testId('environment-workspace-path-button'),
-            { value: 'title' }
+            { value: 'data-tooltip-label' }
           )
           return {
             workspaceMatches:

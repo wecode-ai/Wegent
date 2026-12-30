@@ -1,9 +1,12 @@
+import { recordBrowserStatesDelta } from '@/features/browser-tabs/browserMentions'
 import {
-  closeEmbeddedBrowser,
-  listenEmbeddedBrowserPanelToggleRequests,
+  closeEmbeddedBrowsers,
+  listenEmbeddedBrowserPanelShortcuts,
   listenEmbeddedBrowserPopupRequests,
+  listenEmbeddedBrowserShortcuts,
   migrateEmbeddedBrowserLabelSequence,
   type EmbeddedBrowserOpenRequest,
+  type EmbeddedBrowserShortcutAction,
 } from '@/lib/embedded-browser'
 import {
   findBrowserTabByPopupParent,
@@ -23,6 +26,35 @@ import type {
   RightWorkspaceBrowserTab,
 } from './workspace-panels/RightWorkspacePanel'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+
+export type DesktopPaneBrowserPanelShortcut =
+  | 'toggle'
+  | 'close'
+  | 'new-tab'
+  | 'reopen-tab'
+  | 'select-tab-1'
+  | 'select-tab-2'
+  | 'select-tab-3'
+  | 'select-tab-4'
+  | 'select-tab-5'
+  | 'select-tab-6'
+  | 'select-tab-7'
+  | 'select-tab-8'
+  | 'select-tab-last'
+
+const PANEL_LEVEL_BROWSER_SHORTCUTS = new Set<EmbeddedBrowserShortcutAction>([
+  'new-tab',
+  'reopen-tab',
+  'select-tab-1',
+  'select-tab-2',
+  'select-tab-3',
+  'select-tab-4',
+  'select-tab-5',
+  'select-tab-6',
+  'select-tab-7',
+  'select-tab-8',
+  'select-tab-last',
+])
 
 export interface DesktopPaneBrowserInput {
   paneKey: string
@@ -46,7 +78,10 @@ export interface DesktopPaneBrowserInput {
     reload: boolean,
     displayName?: string
   ): Promise<void>
-  toggleRightPanel(): void
+  onBrowserPanelShortcut(
+    action: DesktopPaneBrowserPanelShortcut,
+    tab: RightWorkspaceBrowserTab
+  ): void
   onBrowserOpenRequestHandled(paneKey: string, requestId: string): void
 }
 /** Native popup routing, transferred browser labels and development previews share pane ownership. */
@@ -57,8 +92,10 @@ export function createDesktopPaneBrowserService(
   let input: DesktopPaneBrowserInput | null = null
   let popup: ReturnType<typeof listenEmbeddedBrowserPopupRequests> = null
   let popupGeneration = 0
-  let panelToggleLabel: string | null = null
-  let releasePanelToggleListener: ReturnType<typeof listenEmbeddedBrowserPanelToggleRequests> = null
+  let panelShortcutLabel: string | null = null
+  let releasePanelShortcutListener: ReturnType<typeof listenEmbeddedBrowserPanelShortcuts> = null
+  let browserShortcutGeneration = 0
+  let releaseBrowserShortcutPromise: ReturnType<typeof listenEmbeddedBrowserShortcuts> = null
   let migration: AbortController | null = null
   let migrationKey: string | null = null
   let previousActive = false
@@ -72,40 +109,65 @@ export function createDesktopPaneBrowserService(
       .catch(error => console.error('[Wework] Failed to release browser popup routing', error))
   }
 
-  function releasePanelToggle() {
-    releasePanelToggleListener?.()
-    releasePanelToggleListener = null
-    panelToggleLabel = null
+  function releasePanelShortcut() {
+    browserShortcutGeneration += 1
+    releasePanelShortcutListener?.()
+    releasePanelShortcutListener = null
+    const previousShortcut = releaseBrowserShortcutPromise
+    releaseBrowserShortcutPromise = null
+    void previousShortcut
+      ?.then(unlisten => unlisten())
+      .catch(error => console.error('[Wework] Failed to release browser shortcut listener', error))
+    panelShortcutLabel = null
   }
 
-  function reconcilePanelToggle(visible: boolean) {
+  function reconcilePanelShortcut(visible: boolean) {
     const { rightPanelView, browserStates } = state.getSnapshot()
     const label =
       visible && isRightWorkspaceBrowserTab(rightPanelView)
         ? (browserStates[rightPanelView]?.label ?? null)
         : null
-    if (label === panelToggleLabel) return
-    releasePanelToggle()
+    if (label === panelShortcutLabel) return
+    releasePanelShortcut()
     if (!label) return
-    panelToggleLabel = label
-    releasePanelToggleListener = listenEmbeddedBrowserPanelToggleRequests(label, request => {
-      if (!running || !input?.visible) return
-      const snapshot = state.getSnapshot()
-      if (!isRightWorkspaceBrowserTab(snapshot.rightPanelView)) return
-      const browser = snapshot.browserStates[snapshot.rightPanelView]
-      if (
-        browser?.label === request.label &&
-        (!browser.nativeLabel || browser.nativeLabel === request.nativeLabel)
-      ) {
-        input.toggleRightPanel()
+    panelShortcutLabel = label
+    const shortcutGeneration = ++browserShortcutGeneration
+    releasePanelShortcutListener = listenEmbeddedBrowserPanelShortcuts(
+      label,
+      (request, shortcut) => {
+        if (!running || !input?.visible) return
+        const snapshot = state.getSnapshot()
+        if (!isRightWorkspaceBrowserTab(snapshot.rightPanelView)) return
+        const browser = snapshot.browserStates[snapshot.rightPanelView]
+        if (browser?.label !== request.label) return
+        if (browser.nativeLabel && browser.nativeLabel !== request.nativeLabel) return
+        if (shortcut === 'close-panel-tab-request') {
+          if (!snapshot.rightPanelOpen || !browser.nativeLabel) return
+          input.onBrowserPanelShortcut('close', snapshot.rightPanelView)
+        } else {
+          input.onBrowserPanelShortcut('toggle', snapshot.rightPanelView)
+        }
       }
-    })
+    )
+    releaseBrowserShortcutPromise = listenEmbeddedBrowserShortcuts(request => {
+      if (!running || shortcutGeneration !== browserShortcutGeneration || !input?.visible) return
+      if (!PANEL_LEVEL_BROWSER_SHORTCUTS.has(request.action)) return
+      const snapshot = state.getSnapshot()
+      if (!snapshot.rightPanelOpen || !isRightWorkspaceBrowserTab(snapshot.rightPanelView)) return
+      const browser = snapshot.browserStates[snapshot.rightPanelView]
+      if (browser?.label !== request.label) return
+      if (browser.nativeLabel && browser.nativeLabel !== request.nativeLabel) return
+      input.onBrowserPanelShortcut(
+        request.action as DesktopPaneBrowserPanelShortcut,
+        snapshot.rightPanelView
+      )
+    }, label)
   }
   return {
     reconcile(next: DesktopPaneBrowserInput) {
       input = next
       running = true
-      reconcilePanelToggle(next.visible)
+      reconcilePanelShortcut(next.visible)
       if (!popup) {
         const generation = ++popupGeneration
         popup = listenEmbeddedBrowserPopupRequests(request => {
@@ -131,6 +193,7 @@ export function createDesktopPaneBrowserService(
             source: 'popup',
             disposition: 'new-tab',
             parentLabel: request.parentLabel,
+            ...(request.agentAttributed ? { agentAttributed: true } : {}),
           })
         })
       }
@@ -153,6 +216,7 @@ export function createDesktopPaneBrowserService(
                   {
                     tab: tab as RightWorkspaceBrowserTab,
                     fromLabel: browser.label,
+                    ownerLabel: next.sourceBrowserLabel,
                     toLabel: browserLabelForRightWorkspaceTab(
                       next.sourceBrowserLabel,
                       tab as RightWorkspaceBrowserTab
@@ -170,7 +234,14 @@ export function createDesktopPaneBrowserService(
                 const browser = current[tab]
                 return !browser || browser.label === toLabel
                   ? current
-                  : { ...current, [tab]: { ...browser, label: toLabel } }
+                  : recordBrowserStatesDelta(
+                      current,
+                      {
+                        ...current,
+                        [tab]: { ...browser, label: toLabel, ownerLabel: next.sourceBrowserLabel },
+                      },
+                      [tab]
+                    )
               })
             },
           }).catch(error => console.error('Failed to migrate embedded browser label:', error))
@@ -179,21 +250,11 @@ export function createDesktopPaneBrowserService(
       const pending = next.pendingBrowserOpenRequest
       if (pending && resources.routedBrowserOpenRequestIdRef.current !== pending.id) {
         resources.routedBrowserOpenRequestIdRef.current = pending.id
-        console.debug('[Wework browser open]', 'openRequestReceived', {
-          requestId: pending.id,
-          url: pending.url,
-          label: pending.label ?? null,
-          source: pending.source ?? null,
-        })
-        next.routeBrowserOpenRequest(pending, true)
-      }
-      if (
-        pending &&
-        Object.values(state.getSnapshot().browserStates).some(
-          browser => browser?.openRequest?.id === pending.id
-        )
-      )
+        if (pending.expiresAt === undefined || pending.expiresAt > Date.now()) {
+          next.routeBrowserOpenRequest(pending, true)
+        }
         next.onBrowserOpenRequestHandled(next.paneKey, pending.id)
+      }
       if (next.active && !previousActive) {
         const preview = consumeSmartAppDevelopmentPreview()
         if (preview) {
@@ -232,11 +293,12 @@ export function createDesktopPaneBrowserService(
         )
         if (browser.developmentPreview) installations.add(browser.developmentPreview.installationId)
         delete next[tab]
-        void closeEmbeddedBrowser(browser.label, browser.nativeLabel ?? undefined).catch(error =>
-          console.error('Failed to close Smart app browser with its workspace tab:', error)
-        )
       }
+      void closeEmbeddedBrowsers(removed.map(([, browser]) => browser)).catch(error =>
+        console.error('Failed to close Smart app browsers with their workspace tabs:', error)
+      )
       const closedTabs = new Set(removed.map(([tab]) => tab))
+      recordBrowserStatesDelta(states, next, [...closedTabs])
       const snapshot = state.getSnapshot()
       const tabs = snapshot.rightPanelTabs.filter(
         tab => !closedTabs.has(tab as RightWorkspaceBrowserTab)
@@ -266,7 +328,7 @@ export function createDesktopPaneBrowserService(
       running = false
       previousActive = false
       releasePopup()
-      releasePanelToggle()
+      releasePanelShortcut()
       migration?.abort()
       migration = null
       migrationKey = null
@@ -274,6 +336,7 @@ export function createDesktopPaneBrowserService(
     disposePreviews() {
       if (!input) return
       const ids = new Set<string>()
+      const previews: RightWorkspaceBrowserState[] = []
       for (const [tab, browser] of Object.entries(state.getSnapshot().browserStates)) {
         if (!browser?.developmentPreview) continue
         ids.add(browser.developmentPreview.installationId)
@@ -282,10 +345,11 @@ export function createDesktopPaneBrowserService(
           key,
           (resources.smartAppDevelopmentPreviewRequestsRef.current.get(key) ?? 0) + 1
         )
-        void closeEmbeddedBrowser(browser.label, browser.nativeLabel ?? undefined).catch(error =>
-          console.error('Failed to close Smart app browser during workbench disposal:', error)
-        )
+        previews.push(browser)
       }
+      void closeEmbeddedBrowsers(previews).catch(error =>
+        console.error('Failed to close Smart app browsers during workbench disposal:', error)
+      )
       for (const id of ids)
         void stopHarnessAppDevelopmentRuntime(
           id,

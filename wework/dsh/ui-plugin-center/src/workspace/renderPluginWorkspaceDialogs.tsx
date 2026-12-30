@@ -18,8 +18,10 @@ import { requiresPluginInstallWarning } from '@/components/plugins/pluginSourceP
 import {
   localMarketplaceKey,
   marketplaceComponentCount,
+  readOwnedPersonalPluginAccess,
   rememberMarketplaceKey,
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
+import { waitForPersonalPluginPublication } from './personalPluginCloudInstall'
 import type { PluginsWorkspaceController } from './usePluginsWorkspaceController'
 
 export function renderPluginWorkspaceDialogs({
@@ -55,6 +57,7 @@ export function renderPluginWorkspaceDialogs({
   openPublishedEnterprisePlugin,
   pluginOperationNotice,
   catalog,
+  pluginApi,
   pendingInstall,
   appearanceMode,
   pendingPluginUpdate,
@@ -102,7 +105,14 @@ export function renderPluginWorkspaceDialogs({
       pluginVersion={pluginPublishTarget.version || '0.1.0'}
       publishing={isUploadingPlugin}
       error={pluginPublishError}
-      initialAccess={pluginPublishAccess}
+      initialAccess={pluginPublishAccess ?? undefined}
+      loadAccess={async isCurrent => {
+        const inScope = catalog.captureScope()
+        const key = pluginPublishTarget.raw.spec.source.pluginKey
+        const publishedId = await waitForPersonalPluginPublication(key)
+        if (!isCurrent() || !inScope()) throw new DOMException('Plugin scope changed', 'AbortError')
+        return readOwnedPersonalPluginAccess(pluginApi, key, isCurrent, publishedId)
+      }}
       activePublication={
         pluginPublishPublication
           ? {
@@ -282,7 +292,7 @@ export function renderPluginWorkspaceDialogs({
             const pending = pendingLocalConnectorAuth
             operations.dismissLocalAuth(pendingLocalConnectorAuth)
             pending.reject(
-              new Error(t('workbench.plugins_local_auth_cancelled', '已取消授权，安装已终止'))
+              new DOMException(t('workbench.plugins_local_auth_cancelled'), 'AbortError')
             )
           }}
         />

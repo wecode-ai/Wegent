@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   composerAppsFromRuntimeSnapshot,
+  installedPluginsFromRuntimeSnapshot,
   createRuntimeComposerPluginSource,
 } from './runtime-composer-plugin-source'
 import { decodeRuntimeComposerSnapshot } from './runtime-composer-snapshot'
 import { toInstalledPlugin } from './codex-installed-plugins'
 import { isComposerAppSelectable } from './composer-plugin-metadata'
+import {
+  indexPluginMatches,
+  mergeInstalledPlugins,
+  mergeLocalInstalledWithStorePackages,
+} from './installed-plugin-merge'
 
 const address = { deviceId: 'device-b', taskId: 'task-b' }
 const translate = (key: string) => key
@@ -36,6 +42,119 @@ const snapshot = () =>
   })
 
 describe('runtime composer plugin source', () => {
+  it('isolates missing managed packages and preserves the author runtime instead of the retained release', () => {
+    const broken = {
+      name: 'broken',
+      marketplace: 'wegent',
+      packageId: 'broken',
+      pluginPath: '',
+      runtimeRecoveryError: 'missing',
+    }
+    const authored = {
+      name: 'author',
+      marketplace: 'wegent',
+      packageId: 'author',
+      pluginPath: '/artifact',
+      version: '1',
+      materialization: 'author_source',
+      authorSource: {
+        source_path: '/source',
+        runtime_path: '/native',
+        installed: true,
+        enabled: false,
+        version: '2',
+      },
+    }
+    const decode = () =>
+      decodeRuntimeComposerSnapshot(address, {
+        ...wire,
+        store: { ...wire.store, plugins: [broken, authored] },
+      })
+    expect(installedPluginsFromRuntimeSnapshot(decode(), translate)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          status: expect.objectContaining({ state: 'recovery_required' }),
+        }),
+        expect.objectContaining({
+          spec: expect.objectContaining({ version: '2', enabled: false }),
+        }),
+      ])
+    )
+    broken.runtimeRecoveryError = ''
+    expect(decode).toThrow()
+  })
+
+  it('retains the binding of an uninstalled author source without treating it as a local copy', () => {
+    const row = () => toInstalledPlugin({ name: 'tools', plugins: [] }, plugin, null, translate)
+    const cloud = row()
+    cloud.spec.pluginId = 7
+    const source = row()
+    source.spec.sourcePayload = {
+      cloudPluginId: 7,
+      materialization: 'author_source',
+      authorSource: { installed: false },
+    }
+    const matches = indexPluginMatches([cloud], [source])
+    expect(matches.hasLocal(0)).toBe(true)
+    expect(matches.hasCloud(0)).toBe(true)
+    expect(matches.preferred(0)).toBeUndefined()
+  })
+
+  it('prefers the first compatible store directory and respects explicit cloud bindings', () => {
+    const row = (name: string, id: string, localVersion = '') =>
+      toInstalledPlugin(
+        { name: 'tools', plugins: [] },
+        { ...plugin, name, id, localVersion, installed: true },
+        null,
+        translate
+      )
+    const reader = row('pdf-reader', '42')
+    Object.assign(reader.spec, { pluginId: 7, releaseId: 1 })
+    const pdf = row('pdf', '43')
+    Object.assign(pdf.spec, { pluginId: 8, releaseId: 2 })
+    const bound = row('mirror', '7-wegent-pdf-reader-1', '1')
+    bound.spec.sourcePayload = { cloudPluginId: '8', cloudInstalledPluginId: '42' }
+    const first = row('mirror', '90-wegent-pdf-reader-2', '2')
+    const next = row('mirror', '90-wegent-pdf-reader-3', '3')
+    const native = row('pdf-reader', 'pdf-reader@tools', '4')
+    const independent = row('independent', 'extra')
+    const result = mergeInstalledPlugins([reader, pdf], [native, bound, first, next, independent])
+
+    expect(result.map(item => item.spec.sourcePayload?.localVersion)).toEqual(['2', '1', undefined])
+    expect(result[2]).toBe(independent)
+  })
+
+  it('uses the first compatible store package per installation and keeps independent sources', () => {
+    const row = (market = 'tools') =>
+      toInstalledPlugin({ name: market, plugins: [] }, plugin, null, translate)
+    const store = (market: string, cloudPluginId: number, cloudInstalledPluginId: number) => {
+      const item = row(market)
+      item.spec.sourcePayload = { managedByWegent: true, cloudPluginId, cloudInstalledPluginId }
+      return item
+    }
+    const bound = row()
+    bound.spec.sourcePayload = { cloudPluginId: '7', cloudInstalledPluginId: '42' }
+    const author = row()
+    author.spec.origin = 'created'
+    author.spec.sourcePayload = { cloudPluginId: 7, cloudReleaseId: 19 }
+    const other = store('other', 7, 42)
+    const nameOnly = store('tools', 7, 11)
+    nameOnly.metadata.labels = {}
+    const idOnly = store('', 7, 42)
+    const result = mergeLocalInstalledWithStorePackages(
+      [row(), bound, author],
+      [other, nameOnly, store('tools', 8, 42), idOnly, store('other', 7, 42)]
+    )
+
+    expect(result[0].spec.sourcePayload?.cloudInstalledPluginId).toBe(11)
+    expect(result[1].spec.sourcePayload).toMatchObject({
+      cloudPluginId: 7,
+      cloudInstalledPluginId: 42,
+    })
+    expect(result[2]).toBe(author)
+    expect(result.slice(3)).toEqual([other])
+  })
+
   it('merges a cloud installation with its device store package into one reference', () => {
     const value = snapshot()
     value.marketplaces = []
@@ -75,6 +194,34 @@ describe('runtime composer plugin source', () => {
       skillPath: 'plugin://pdf@local-tools',
       trialTemplates: [{ name: 'Read this document', description: 'Read this document' }],
     })
+  })
+
+  it('limits the Wework inventory to plugins registered in the selected runtime', () => {
+    const value = snapshot()
+    value.marketplaces = []
+    value.store.plugins = [
+      {
+        name: 'pdf',
+        packageId: 'pdf-1',
+        marketplace: 'wegent',
+        pluginPath: '/store/pdf',
+        enabled: true,
+      },
+      {
+        name: 'another',
+        packageId: 'another-1',
+        marketplace: 'wegent',
+        pluginPath: '/store/another',
+        enabled: true,
+      },
+    ]
+    value.runtime = 'claude_code'
+    value.runtimePluginIds = ['pdf@wegent']
+    expect(
+      composerAppsFromRuntimeSnapshot(value, address.deviceId, translate).map(app => app.id)
+    ).toEqual(['plugin:pdf'])
+    value.runtime = 'acp'
+    expect(composerAppsFromRuntimeSnapshot(value, address.deviceId, translate)).toEqual([])
   })
 
   it('coalesces menu readers, addresses the task and refreshes after settlement', async () => {
@@ -118,6 +265,26 @@ describe('runtime composer plugin source', () => {
     await expect(source.listApps()).rejects.toThrow('image offline')
     expect(await source.listApps()).toHaveLength(1)
     expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('offers retry for an unavailable installed inventory without hiding known plugins or skills', async () => {
+    const incomplete = decodeRuntimeComposerSnapshot(address, {
+      ...wire,
+      skills: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
+      partial: true,
+      unavailableSources: ['codex-marketplaces'],
+    })
+    const available = { ...snapshot(), unavailableSources: incomplete.unavailableSources }
+    const read = vi.fn().mockResolvedValueOnce(incomplete).mockResolvedValue(available)
+    const source = createRuntimeComposerPluginSource(read, address, translate, async path => path)
+
+    const failedApps = expect(source.listApps()).rejects.toThrow(
+      'Could not read the installed Codex plugins'
+    )
+    await expect(source.listSkills()).resolves.toEqual(incomplete.skills)
+    await failedApps
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(await source.listApps()).toHaveLength(1)
   })
 
   it('exposes the installed package for chat authorization without enabling the inaccessible app', () => {

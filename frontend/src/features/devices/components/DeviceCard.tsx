@@ -28,7 +28,7 @@ import { DeviceIdeMenuItem } from './DeviceIdeMenuItem'
 import { useDeviceIde } from '../hooks/useDeviceIde'
 import { getStatusColor, isOpenClawDevice } from '../utils/device-status'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -79,6 +79,7 @@ export function DeviceCard({
   highlighted = false,
 }: DeviceCardProps) {
   const { t } = useTranslation('devices')
+  const menuPress = useRef<{ pointerId: number; x: number; y: number } | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmRestart, setConfirmRestart] = useState(false)
   const [restarting, setRestarting] = useState(false)
@@ -247,11 +248,37 @@ export function DeviceCard({
                 className="h-8 w-8 p-0"
                 data-testid={`device-menu-${device.id}`}
                 aria-label={t('device_actions')}
+                onPointerDown={event => {
+                  menuPress.current = {
+                    pointerId: event.pointerId,
+                    x: event.clientX,
+                    y: event.clientY,
+                  }
+                }}
               >
                 <MoreVertical className="w-4 h-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent
+              align="end"
+              onPointerDownCapture={() => {
+                menuPress.current = null
+              }}
+              onPointerUpCapture={event => {
+                // Radix selects on drag release. A live task update can move the menu
+                // under the original press even when the pointer never moved.
+                const press = menuPress.current
+                menuPress.current = null
+                if (
+                  press &&
+                  press.pointerId === event.pointerId &&
+                  press.x === event.clientX &&
+                  press.y === event.clientY
+                ) {
+                  event.preventDefault()
+                }
+              }}
+            >
               <DeviceIdeMenuItem ide={ide} deviceId={device.device_id} />
               {onRestart && (
                 <DropdownMenuItem

@@ -4,6 +4,7 @@ import { join, relative, sep } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { selectE2EModel } from '../modules/shared.mjs'
 import {
   assistantMessage,
   createSse,
@@ -61,6 +62,7 @@ export function createDesktopScenario({
   let recipient
   let publisher
   let publisherToken
+  let selectedNativeModel
   const data = assistant(DATA, '共享数据助理', ORIGINAL_PROMPT)
   const review = assistant(REVIEW, '共享审阅助理', '逐项检查指标')
   const weekly = team(WEEKLY, '共享周报团队', { [DATA]: '核对周报指标' })
@@ -111,6 +113,11 @@ export function createDesktopScenario({
       const currentMessage = JSON.stringify(latest ?? '')
       const isFirst = currentMessage.includes(DIRECT_MESSAGE)
       if (!isFirst && !currentMessage.includes(FOLLOWUP_MESSAGE)) return false
+      assert.equal(
+        body.model,
+        selectedNativeModel,
+        'The shared conversation must run on the selected native Codex model'
+      )
       if (isFirst) {
         assert.ok(JSON.stringify(body).includes(ORIGINAL_PROMPT), 'Direct use must load the team')
       } else {
@@ -188,16 +195,21 @@ export function createDesktopScenario({
       const initial = await read()
       const catalog = await rpc('runtime.runner.catalog', {})
       const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
-      assert.ok(model, 'Direct usage requires a configured recipient model')
+      assert.ok(model, 'Direct usage requires an available Codex model in the recipient catalog')
+      selectedNativeModel = model.local_model_id || model.model_id
+      const nativeModelLabels = [
+        ...new Set([model.label, model.model_id, model.local_model_id].filter(Boolean)),
+      ]
+      const primaryWithoutModel = {
+        ...initial.primary,
+        enabled: true,
+        prompt: '',
+        preferences: PRIVATE_PREFERENCES,
+      }
+      delete primaryWithoutModel.model
       await save({
         ...initial,
-        primary: {
-          ...initial.primary,
-          enabled: true,
-          prompt: '',
-          preferences: PRIVATE_PREFERENCES,
-          model: { runtime: model.runtime, provider: model.provider, model_id: model.model_id },
-        },
+        primary: primaryWithoutModel,
       })
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('navigate', 'body', { value: '/stand-in' })
@@ -205,11 +217,52 @@ export function createDesktopScenario({
       assert.ok((await inbox()).items.some(item => item.kind === 'assistant_share'))
       await wait(`stand-in-share-copy-${WEEKLY}`, { enabled: true })
       await captureScreenshot(control, '01-direct-or-copy.png', DIALOG)
+      const modelButton = `${CHAT} ${testId('model-selector-button')}`
+      const editor = `${CHAT} ${testId('chat-message-input')}[contenteditable="true"]`
+      const sendButton = `${CHAT} ${testId('send-message-button')}`
+      const verifyAutoSelectedCanSend = async () => {
+        await until(
+          () => control.command('getText', modelButton),
+          text => text.trim().length > 0 && !text.includes('选择模型'),
+          'The shared conversation did not resolve an auto-selected model',
+          uiTimeoutMs
+        )
+        const autoSelectedProvider = await control.command('getAttribute', modelButton, {
+          value: 'data-model-provider-id',
+        })
+        assert.notEqual(
+          autoSelectedProvider,
+          model.provider,
+          'Expected auto-selection to resolve a model distinct from the native Codex model selected next'
+        )
+        await control.command('waitFor', editor, { visible: true, timeoutMs: uiTimeoutMs })
+        await control.command('fill', editor, { value: DIRECT_MESSAGE })
+        await control.command('waitFor', sendButton, { enabled: true, timeoutMs: uiTimeoutMs })
+      }
+      // Unconfigured recipient: direct use and reopen before sending must both allow sending with the auto-selected model.
       await click(`stand-in-share-use-${WEEKLY}`)
       await wait('stand-in-role-help', { text: weekly.definition.name })
+      await control.command('waitFor', modelButton, {
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await verifyAutoSelectedCanSend()
+      await click('stand-in-back-to-assistants')
+      await openShares()
+      await click(`stand-in-share-use-${WEEKLY}`)
+      await wait('stand-in-role-help', { text: weekly.definition.name })
+      await control.command('waitFor', modelButton, {
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await verifyAutoSelectedCanSend()
+      // Switch to the distinct native Codex model so the weekly conversation runs on the original model path
+      // and proves persisted-model restoration across a real close/reopen without extra turns or a full reload.
+      await selectE2EModel(control, model.model_id, nativeModelLabels, CHAT, model.provider)
       await send(DIRECT_MESSAGE, DIRECT_REPLY)
       assert.ok(!(await read()).roles.some(role => role.name === data.definition.name))
       await captureScreenshot(control, '02-direct-conversation.png', testId('stand-in-overview'))
+      await click('stand-in-back-to-assistants')
       await openShares()
       await click(`stand-in-share-copy-${WEEKLY}`)
       const firstCopy = await until(
@@ -299,6 +352,19 @@ export function createDesktopScenario({
         text: DIRECT_REPLY,
         timeoutMs: uiTimeoutMs,
       })
+      await until(
+        async () => ({
+          text: await control.command('getText', modelButton),
+          provider: await control.command('getAttribute', modelButton, {
+            value: 'data-model-provider-id',
+          }),
+        }),
+        state =>
+          state.provider === model.provider &&
+          nativeModelLabels.some(label => state.text.includes(label)),
+        'Reopening the shared conversation must restore its persisted native Codex model',
+        uiTimeoutMs
+      )
       await send(FOLLOWUP_MESSAGE, FOLLOWUP_REPLY)
       await captureScreenshot(
         control,

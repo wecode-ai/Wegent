@@ -13,7 +13,11 @@ import type {
 import { findModelForSelection } from './runtimeContextUsage'
 import { defaultNewChatModelSelection, resolveAutomaticModel } from './runtimeModelSelection'
 import type { BlankPaneModelSelectionControls } from './workbenchContextTypes'
-import { EMPTY_MODEL_OPTIONS, getSelectionKey } from './workbenchModelSelection'
+import {
+  EMPTY_MODEL_OPTIONS,
+  fixedProjectModelSelection,
+  getSelectionKey,
+} from './workbenchModelSelection'
 import { getNewChatModelSelection } from './workbenchProviderHelpers'
 
 const BLANK_SCOPE_PATTERN = /^blank:(\d+)$/
@@ -83,12 +87,16 @@ export function getBlankPaneModelScopeKey(
 
 function resolveConfiguredBlankSelection(
   models: UnifiedModel[],
-  configuredSelection: ModelSelectionConfig | null
+  projectSelection: ModelSelectionConfig | null,
+  newChatSelection: ModelSelectionConfig | null
 ): {
   effectiveSelectionConfig: ModelSelectionConfig | null
   model: UnifiedModel | null
   options: ModelOptions
 } {
+  const configuredSelection = projectSelection
+    ? fixedProjectModelSelection(projectSelection)
+    : newChatSelection
   const configuredModel = findModelForSelection(models, configuredSelection)
   const resolvedSelectionConfig = configuredModel
     ? configuredSelection
@@ -136,18 +144,21 @@ export function useBlankPaneModelSelection({
     setSelectionForScope,
   } = modelStore
 
-  const projectModelSelectionPairs: Array<[number, ModelSelectionConfig]> = []
-  let projectModelSelectionsSignature = ''
-  for (const item of runtimeWork?.projects ?? []) {
-    const project = item.project
-    const selection = isDeviceRuntimeProject(project)
-      ? (project.aiSettings?.modelSelection ?? null)
-      : null
-    if (!selection) continue
-    const projectUiId = runtimeProjectUiId(project)
-    projectModelSelectionPairs.push([projectUiId, selection])
-    projectModelSelectionsSignature += `${projectUiId}=${getSelectionKey(selection)};`
-  }
+  const { projectModelSelectionPairs, projectModelSelectionsSignature } = useMemo(() => {
+    const pairs: Array<[number, ModelSelectionConfig]> = []
+    let signature = ''
+    for (const item of runtimeWork?.projects ?? []) {
+      const project = item.project
+      const selection = isDeviceRuntimeProject(project)
+        ? (project.aiSettings?.modelSelection ?? null)
+        : null
+      if (!selection) continue
+      const projectUiId = runtimeProjectUiId(project)
+      pairs.push([projectUiId, selection])
+      signature += `${projectUiId}=${getSelectionKey(selection)};`
+    }
+    return { projectModelSelectionPairs: pairs, projectModelSelectionsSignature: signature }
+  }, [runtimeWork])
 
   const [projectModelSelectionCache, setProjectModelSelectionCache] = useState<{
     signature: string
@@ -180,13 +191,16 @@ export function useBlankPaneModelSelection({
         effectiveProjectId !== null
           ? (projectModelSelectionByProjectId.get(effectiveProjectId) ?? null)
           : null
-      const configuredSelection = projectModelSelection ?? newChatModelSelection
       const scopedModel = getSelectedModelForScope(modelScopeKey)
       const hasScopedModel = Boolean(scopedModel)
       const hasScopedSelection = hasSelectionForScope(modelScopeKey)
       const rawScopedOptions = getSelectedModelOptionsForScope(modelScopeKey)
       const hasScopedOptions = hasScopedSelection || Object.keys(rawScopedOptions).length > 0
-      const fallback = resolveConfiguredBlankSelection(models, configuredSelection)
+      const fallback = resolveConfiguredBlankSelection(
+        models,
+        projectModelSelection,
+        newChatModelSelection
+      )
       const effectiveModel = scopedModel ?? fallback.model
       const effectiveOptions = !hasScopedOptions
         ? fallback.options
@@ -241,8 +255,11 @@ export function useBlankPaneModelSelection({
         modelScopeKey === activeBlankModelSelectionScopeKey &&
         projectModelSelection === null
       if (!hasSelectionForScope(modelScopeKey) || !getSelectedModelForScope(modelScopeKey)) {
-        const configuredSelection = projectModelSelection ?? newChatModelSelection
-        const fallback = resolveConfiguredBlankSelection(models, configuredSelection)
+        const fallback = resolveConfiguredBlankSelection(
+          models,
+          projectModelSelection,
+          newChatModelSelection
+        )
         const existingOptions = getSelectedModelOptionsForScope(modelScopeKey)
         const seededOptions =
           Object.keys(existingOptions).length > 0

@@ -1,32 +1,45 @@
-import { expect, test, vi } from 'vitest'
+import { expect, test } from 'vitest'
 import { createNotificationCenterFeed } from './notificationCenterFeed'
+import { defaultNotificationPreferences as initial } from './notificationPreferences'
 
-test('refresh leaves the idle notification snapshot unchanged until the inbox changes', async () => {
-  let unreadCount = 0
-  const api = {
-    list: vi.fn(async () => ({ items: [], unread_count: unreadCount, next_offset: null })),
-    read: vi.fn(),
-    readAll: vi.fn(),
-    getPreferences: vi.fn(),
-    updatePreferences: vi.fn(),
+test('a settings read during a write cannot discard the acknowledgement or block the inbox', async () => {
+  const feed = createNotificationCenterFeed('concurrent-settings')
+  let acknowledge!: () => void
+  const pending = new Promise<void>(resolve => {
+    acknowledge = resolve
+  })
+  let im = false
+  const input = {
+    api: {
+      list: async () => null,
+      getPreferences: async () => initial,
+      updatePreferences: async () => {
+        await pending
+        return { ...initial, tasks: { ...initial.tasks, system: true } }
+      },
+    },
+    runtimeApi: { getImNotificationSettings: async () => ({ global: { enabled: im } }) },
+    paused: true,
   }
-  const feed = createNotificationCenterFeed('notification-refresh')
-  const listener = vi.fn()
-  const unsubscribe = feed.subscribe(listener, { api, runtimeApi: null, paused: false })
+  let stop = feed.subscribe(() => {}, input as unknown as Parameters<typeof feed.subscribe>[1])
   try {
-    await feed.refresh()
-    const previous = feed.getSnapshot()
-    listener.mockClear()
-
-    await feed.refresh()
-    expect(feed.getSnapshot()).toBe(previous)
-    expect(listener).not.toHaveBeenCalled()
-
-    unreadCount = 1
-    await feed.refresh()
-    expect(feed.getSnapshot().inboxes.general?.unread_count).toBe(1)
-    expect(listener).toHaveBeenCalled()
+    await feed.refreshPreferences()
+    const write = feed.updatePreference('tasks', 'system', true)
+    im = true
+    stop()
+    stop = feed.subscribe(() => {}, { ...input, api: { ...input.api } } as unknown as Parameters<
+      typeof feed.subscribe
+    >[1])
+    await feed.refreshPreferences()
+    expect(feed.getSnapshot()).toMatchObject({ busy: false, savingPreference: true })
+    await expect(feed.updatePreference('tasks', 'system', false)).rejects.toThrow('busy')
+    acknowledge()
+    await write
+    expect(feed.getSnapshot()).toMatchObject({
+      savingPreference: false,
+      preferences: { tasks: { system: true, im: true } },
+    })
   } finally {
-    unsubscribe()
+    stop()
   }
 })

@@ -16,6 +16,44 @@ const run = promisify(execFile)
 const VERSION = '2.1.15'
 const SMTP_STARTUP_TIMEOUT_MS = 15_000
 const SHA256 = '91d58798698cac357f015365240383b936ced2f2a1a9f7db37d9e3e1a31391b1'
+const GREENMAIL_URL = `https://repo.maven.apache.org/maven2/com/icegreen/greenmail-standalone/${VERSION}/greenmail-standalone-${VERSION}.jar`
+const DOWNLOAD_ATTEMPTS = 4
+const TRANSIENT_DOWNLOAD_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504])
+const DOWNLOAD_TIMEOUT_MS = 30_000
+const MAX_RETRY_DELAY_MS = 10_000
+
+function retryDelayMs(response, attempt) {
+  const retryAfter = response?.headers?.get('retry-after')
+  const seconds = retryAfter ? Number(retryAfter) : Number.NaN
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(seconds * 1000, MAX_RETRY_DELAY_MS)
+  }
+  return Math.min(1000 * 2 ** attempt, MAX_RETRY_DELAY_MS)
+}
+
+// Shared CI runners can briefly receive 429s from Maven Central. Retry only
+// transient responses, keeping the pinned artifact verification below intact.
+async function downloadGreenMailJar() {
+  for (let attempt = 1; ; attempt += 1) {
+    let response
+    try {
+      response = await fetch(GREENMAIL_URL, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
+      if (response.ok) {
+        return { response, bytes: Buffer.from(await response.arrayBuffer()) }
+      }
+    } catch (error) {
+      if (attempt === DOWNLOAD_ATTEMPTS) throw error
+      if (response?.body) await response.body.cancel().catch(() => undefined)
+      await new Promise(resolve => setTimeout(resolve, retryDelayMs(response, attempt - 1)))
+      continue
+    }
+    if (!TRANSIENT_DOWNLOAD_STATUSES.has(response.status) || attempt === DOWNLOAD_ATTEMPTS) {
+      return { response, bytes: null }
+    }
+    if (response.body) await response.body.cancel().catch(() => undefined)
+    await new Promise(resolve => setTimeout(resolve, retryDelayMs(response, attempt - 1)))
+  }
+}
 
 async function startImapProxy(port, targetPort) {
   let online = true
@@ -67,11 +105,8 @@ export async function startRealMailServer(directory, runtimeRoot) {
   )
   await mkdir(directory, { recursive: true })
   const jar = join(directory, 'greenmail.jar')
-  const response = await fetch(
-    `https://repo.maven.apache.org/maven2/com/icegreen/greenmail-standalone/${VERSION}/greenmail-standalone-${VERSION}.jar`
-  )
+  const { response, bytes } = await downloadGreenMailJar()
   assert.equal(response.ok, true, `GreenMail download failed: ${response.status}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
   assert.equal(createHash('sha256').update(bytes).digest('hex'), SHA256)
   await writeFile(jar, bytes)
   const certificate = join(directory, 'mail-ca.pem')

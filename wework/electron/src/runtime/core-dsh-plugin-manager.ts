@@ -161,6 +161,10 @@ export class CoreDshPluginManager {
     return this.serial(() => this.readInventory())
   }
 
+  settingsPage(target: string | undefined, offset: number, count: number) {
+    return this.serial(() => this.inventoryPage(target, offset, count))
+  }
+
   startupPluginEntries(name: string): Promise<StartupPluginEntry[]> {
     return this.serial(async () => {
       if (IMMUTABLE_CORE_DSH_PLUGINS.has(name) || this.options.managedPackages?.has(name)) return []
@@ -300,22 +304,31 @@ export class CoreDshPluginManager {
     )
   }
 
-  setEnabled(name: string, enabled: boolean): Promise<CoreDshPlugin[]> {
-    return this.mutate(async () => {
-      validateMutableName(name)
-      const manifest = await this.readManifest()
-      if (!manifest.dependencies?.[name]) throw new Error(`${name} is not installed`)
-      await this.requireBundle(name)
-      const state = await this.readState(manifest)
-      if (!state.order.includes(name)) state.order.push(name)
-      state.disabled = enabled
-        ? state.disabled.filter(item => item !== name)
-        : [...new Set([...state.disabled, name])]
-      await this.writeState(state)
-      await this.writeActiveBundles(manifest, state)
-      await this.preflight()
-      return name
-    })
+  setEnabled(
+    name: string,
+    enabled: boolean,
+    verify?: () => Promise<void>
+  ): Promise<CoreDshPlugin[]> {
+    return this.mutate(
+      async () => {
+        validateMutableName(name)
+        const manifest = await this.readManifest()
+        if (!manifest.dependencies?.[name]) throw new Error(`${name} is not installed`)
+        await this.requireBundle(name)
+        const state = await this.readState(manifest)
+        if (!state.order.includes(name)) state.order.push(name)
+        if (verify) await verify()
+        state.disabled = enabled
+          ? state.disabled.filter(item => item !== name)
+          : [...new Set([...state.disabled, name])]
+        await this.writeState(state)
+        await this.writeActiveBundles(manifest, state)
+        await this.preflight()
+        return name
+      },
+      verify,
+      verify ? name : undefined
+    )
   }
 
   uninstall(name: string): Promise<CoreDshPlugin[]> {
@@ -346,7 +359,8 @@ export class CoreDshPluginManager {
 
   private mutate(
     action: () => Promise<string | void>,
-    authorize?: () => Promise<void>
+    authorize?: () => Promise<void>,
+    resultTarget?: string
   ): Promise<CoreDshPlugin[]> {
     return this.serial(async () => {
       // Cancellation must happen before the snapshot/restore transaction can run pnpm.
@@ -358,7 +372,7 @@ export class CoreDshPluginManager {
         const mutatedPlugin = await action()
         if (mutatedPlugin) this.options.onPluginMutated?.(mutatedPlugin)
         logPluginCommand(this.options.environment, { stage: 'inventory-started' })
-        const inventory = await this.readInventory()
+        const inventory = await this.readInventory(resultTarget)
         logPluginCommand(this.options.environment, { stage: 'mutation-completed' })
         return inventory
       } catch (error) {
@@ -374,19 +388,22 @@ export class CoreDshPluginManager {
     })
   }
 
-  private async readInventory(): Promise<CoreDshPlugin[]> {
+  private async readInventory(target?: string): Promise<CoreDshPlugin[]> {
+    return (await this.inventoryPage(target, 0, Number.MAX_SAFE_INTEGER)).items
+  }
+
+  private async inventoryPage(target: string | undefined, offset: number, count: number) {
     const manifest = await this.readManifest()
-    const state = await this.readState(manifest)
     const active = new Set(manifest.dsh?.profile?.bundles ?? [])
-    const names = [
-      ...new Set([
-        ...(manifest.dsh?.profile?.bundles ?? []),
-        ...Object.keys(manifest.dependencies ?? {}),
-        ...state.order,
-      ]),
-    ]
+    // State order contains only dependencies and active bundles.
+    const names =
+      target !== undefined
+        ? active.has(target) || Object.hasOwn(manifest.dependencies ?? {}, target)
+          ? [target]
+          : []
+        : [...new Set([...active, ...Object.keys(manifest.dependencies ?? {})])]
     const plugins = await Promise.all(
-      names.map(async (name): Promise<CoreDshPlugin | null> => {
+      names.slice(offset, offset + count).map(async (name): Promise<CoreDshPlugin | null> => {
         const installed = await this.readPackage(name)
         const loadFailed = this.options.failedPlugins?.has(name)
         if (!installed && !loadFailed) return null
@@ -410,12 +427,13 @@ export class CoreDshPluginManager {
         }
       })
     )
-    return plugins
+    const items = plugins
       .filter((plugin): plugin is CoreDshPlugin => plugin !== null)
       .sort((left, right) => {
         if (left.immutable !== right.immutable) return left.immutable ? 1 : -1
         return left.displayName.localeCompare(right.displayName)
       })
+    return { items, nextOffset: offset + count < names.length ? offset + count : null }
   }
 
   private async readState(manifest: ProfileManifest): Promise<PluginState> {
@@ -424,16 +442,17 @@ export class CoreDshPluginManager {
     const activeOrder = (manifest.dsh?.profile?.bundles ?? []).filter(
       name => !IMMUTABLE_CORE_DSH_PLUGINS.has(name)
     )
-    const order = validStringArray(stored?.order)
-      ? [...stored.order.filter(name => dependencies.includes(name))]
-      : []
-    for (const name of [...activeOrder, ...dependencies]) {
-      if (!order.includes(name)) order.push(name)
-    }
+    const installed = new Set(dependencies)
+    const active = new Set(activeOrder)
+    const order = new Set(
+      validStringArray(stored?.order) ? stored.order.filter(name => installed.has(name)) : []
+    )
+    for (const name of active) order.add(name)
+    for (const name of installed) order.add(name)
     const disabled = validStringArray(stored?.disabled)
-      ? stored.disabled.filter(name => dependencies.includes(name))
-      : dependencies.filter(name => !activeOrder.includes(name))
-    return { version: 1, order, disabled }
+      ? stored.disabled.filter(name => installed.has(name))
+      : dependencies.filter(name => !active.has(name))
+    return { version: 1, order: [...order], disabled }
   }
 
   private async bundleDependencies(manifest: ProfileManifest): Promise<string[]> {

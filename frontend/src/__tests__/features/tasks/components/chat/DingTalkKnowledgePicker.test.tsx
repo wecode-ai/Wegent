@@ -10,7 +10,7 @@ import {
   DingTalkDocumentColumn,
   DingTalkWikispaceRows,
 } from '@/features/tasks/components/chat/DingTalkKnowledgePicker'
-import { buildDingTalkDocContext } from '@/features/tasks/components/chat/DingTalkDocContextSelector'
+import { buildDingTalkDocContext } from '@/features/tasks/components/chat/dingtalkDocContext'
 import type { DingtalkDocNode } from '@/types/dingtalk-doc'
 
 const mockT = (key: string, params?: Record<string, string>) =>
@@ -60,21 +60,28 @@ const nodes: DingtalkDocNode[] = [
 
 const docNode = nodes[0]
 
+function renderDingTalkDocsRootRow(
+  props: Partial<React.ComponentProps<typeof DingTalkDocsRootRow>> &
+    Pick<React.ComponentProps<typeof DingTalkDocsRootRow>, 'selectedIds'>
+) {
+  return render(
+    <DingTalkDocsRootRow
+      nodes={[]}
+      totalCount={0}
+      loading={false}
+      error={null}
+      configured
+      onRetry={jest.fn()}
+      onSync={jest.fn()}
+      onToggle={jest.fn()}
+      {...props}
+    />
+  )
+}
+
 describe('DingTalkDocsRootRow sync entry', () => {
   it('shows configuration navigation without sync when not configured', () => {
-    render(
-      <DingTalkDocsRootRow
-        nodes={[]}
-        totalCount={0}
-        loading={false}
-        error={null}
-        configured={false}
-        selectedIds={new Set()}
-        onRetry={jest.fn()}
-        onSync={jest.fn()}
-        onToggle={jest.fn()}
-      />
-    )
+    renderDingTalkDocsRootRow({ configured: false, selectedIds: new Set() })
 
     expect(screen.getByTestId('dingtalk-go-to-configure')).toBeInTheDocument()
     expect(screen.queryByTestId('dingtalk-empty-sync-button')).not.toBeInTheDocument()
@@ -82,19 +89,7 @@ describe('DingTalkDocsRootRow sync entry', () => {
 
   it('syncs from the configured empty state and disables the action while syncing', () => {
     const onSync = jest.fn()
-    const { rerender } = render(
-      <DingTalkDocsRootRow
-        nodes={[]}
-        totalCount={0}
-        loading={false}
-        error={null}
-        configured={true}
-        selectedIds={new Set()}
-        onRetry={jest.fn()}
-        onSync={onSync}
-        onToggle={jest.fn()}
-      />
-    )
+    const { rerender } = renderDingTalkDocsRootRow({ selectedIds: new Set(), onSync })
 
     fireEvent.click(screen.getByTestId('dingtalk-empty-sync-button'))
     expect(onSync).toHaveBeenCalledTimes(1)
@@ -118,19 +113,7 @@ describe('DingTalkDocsRootRow sync entry', () => {
 
   it('keeps retry as the only action after loading fails', () => {
     const onRetry = jest.fn()
-    render(
-      <DingTalkDocsRootRow
-        nodes={[]}
-        totalCount={0}
-        loading={false}
-        error="load failed"
-        configured={true}
-        selectedIds={new Set()}
-        onRetry={onRetry}
-        onSync={jest.fn()}
-        onToggle={jest.fn()}
-      />
-    )
+    renderDingTalkDocsRootRow({ error: 'load failed', selectedIds: new Set(), onRetry })
 
     expect(screen.queryByTestId('dingtalk-empty-sync-button')).not.toBeInTheDocument()
     expect(screen.queryByTestId('dingtalk-go-to-configure')).not.toBeInTheDocument()
@@ -454,6 +437,30 @@ describe('DingTalkDocumentColumn sync entry', () => {
     onToggleAll: jest.fn(),
   }
 
+  it('keeps the full directory selection independent of a filtered folder', () => {
+    const folder: DingtalkDocNode = {
+      ...docNode,
+      dingtalk_node_id: 'folder',
+      node_type: 'folder',
+      children: nodes,
+    }
+    const props = {
+      ...baseProps,
+      configured: true,
+      nodes: [folder],
+      selectedIds: new Set(['docs:folder', 'docs:doc-1']),
+    }
+    const { rerender } = render(<DingTalkDocumentColumn {...props} query="任务" />)
+    const checkbox = screen.getByTestId('knowledge-picker-dingtalk-node-select-docs-folder')
+    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('knowledge-picker-dingtalk-toggle-all')).toHaveTextContent(
+      'dingtalkDocs.selectAll'
+    )
+
+    rerender(<DingTalkDocumentColumn {...props} query="" />)
+    expect(checkbox).toHaveAttribute('aria-checked', 'mixed')
+  })
+
   it('offers sync for an empty catalog but not an empty search result', () => {
     const onSync = jest.fn()
     const { rerender } = render(
@@ -485,20 +492,13 @@ describe('DingTalkDocumentColumn sync entry', () => {
 describe('DingTalkSyncToolbar', () => {
   it('shows the last sync time and triggers sync when documents exist', () => {
     const onSync = jest.fn()
-    render(
-      <DingTalkDocsRootRow
-        nodes={[docNode]}
-        totalCount={1}
-        loading={false}
-        error={null}
-        configured={true}
-        selectedIds={new Set()}
-        lastSyncedAt="2026-08-10T07:05:00Z"
-        onRetry={jest.fn()}
-        onSync={onSync}
-        onToggle={jest.fn()}
-      />
-    )
+    renderDingTalkDocsRootRow({
+      nodes: [docNode],
+      totalCount: 1,
+      selectedIds: new Set(),
+      lastSyncedAt: '2026-08-10T07:05:00Z',
+      onSync,
+    })
 
     const expectedFullTime = new Date('2026-08-10T07:05:00Z').toLocaleString()
     const timeText = screen.getByLabelText(`dingtalkDocs.lastSynced ${expectedFullTime}`)
@@ -509,19 +509,11 @@ describe('DingTalkSyncToolbar', () => {
   })
 
   it('shows never-synced text and does not duplicate the toolbar in empty state', () => {
-    const { rerender } = render(
-      <DingTalkDocsRootRow
-        nodes={[docNode]}
-        totalCount={1}
-        loading={false}
-        error={null}
-        configured={true}
-        selectedIds={new Set()}
-        onRetry={jest.fn()}
-        onSync={jest.fn()}
-        onToggle={jest.fn()}
-      />
-    )
+    const { rerender } = renderDingTalkDocsRootRow({
+      nodes: [docNode],
+      totalCount: 1,
+      selectedIds: new Set(),
+    })
     expect(screen.getByText('dingtalkDocs.neverSynced')).toBeInTheDocument()
 
     rerender(

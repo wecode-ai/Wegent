@@ -1,3 +1,4 @@
+import { issueGroupLabel } from '../issueGroupLabel'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { TextField as ControlInput } from '../controls/TextField'
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react'
 import { type PlatformMessages } from './platformMessages'
 import { ProjectCreationAction } from './ProjectCreationAction'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import { type CollaborationLocale } from '../i18n'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue, CollaborationProject, CollaborationWorkspace } from '../types'
@@ -44,9 +46,12 @@ export function PageHeader({
 }) {
   return (
     <header className="collaboration-platform-page-header">
-      <div>
-        <h1>{title}</h1>
-        <p>{subtitle}</p>
+      <div className="flex items-start gap-2">
+        <CollaborationCollapsedSidebarControl />
+        <div>
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
+        </div>
       </div>
       {action}
     </header>
@@ -358,7 +363,7 @@ function formatOperationTime(locale: CollaborationLocale, value: string): string
 function workItemOwner(item: WorkspaceMyWorkItem, messages: PlatformMessages) {
   if (item.assignee_group_id) {
     return {
-      name: item.assignee_group_name || messages.group,
+      name: issueGroupLabel(item, { group: messages.group }) ?? messages.group,
       kind: messages.group,
       icon: UsersRound,
     }
@@ -466,13 +471,11 @@ function WorkItemRow({
 
 export function FirstWorkStarter({
   messages,
-  supportsLocalImport,
   onCreate,
   onCreateIssue,
 }: {
   messages: PlatformMessages
-  supportsLocalImport: boolean
-  onCreate(mode: 'blank' | 'folder' | 'existing'): void
+  onCreate(opener: HTMLButtonElement): void
   onCreateIssue?(): void
 }) {
   const title = onCreateIssue ? messages.firstIssueHomeTitle : messages.firstProjectHomeTitle
@@ -522,7 +525,6 @@ export function FirstWorkStarter({
           className="collaboration-primary-button collaboration-first-project-create"
           messages={messages}
           onSelect={onCreate}
-          supportsLocalImport={supportsLocalImport}
           testId="collaboration-first-project-create"
         />
       )}
@@ -554,7 +556,7 @@ export function WorkItemsPage({
         <div className="collaboration-home-work-groups">
           <section data-testid="collaboration-work-group-assigned">
             <h2 className="collaboration-home-work-group-title">
-              {locale === 'zh-CN' ? '待我处理' : 'Assigned to me'}
+              {messages.assignedIssues}
             </h2>
             <div className="collaboration-home-work-list">
               {items.map(item => (
@@ -591,8 +593,7 @@ export function WorkspaceSettings({
   const [description, setDescription] = useState(workspace.description)
   const [saving, setSaving] = useState(false)
   return (
-    <section className="collaboration-platform-panel collaboration-workspace-settings">
-      <h2>{messages.settings}</h2>
+    <section aria-label={messages.basicInformation} className="collaboration-workspace-settings">
       <p>{messages.workspaceSettingsHint}</p>
       <label>
         {messages.name}
@@ -698,7 +699,7 @@ export function WorkspaceProjectPicker({
                   ? 'collaboration-project-workspace-cloud-login'
                   : 'collaboration-project-workspace-cloud-create'
               }
-              onClick={cloudLoginRequired ? cloudAccess.requestLogin : onCreateCloudWorkspace}
+              onClick={cloudLoginRequired ? () => cloudAccess.requestLogin() : onCreateCloudWorkspace}
             >
               <span className="collaboration-project-card-mark">
                 <Cloud aria-hidden="true" />

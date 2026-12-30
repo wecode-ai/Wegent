@@ -18,20 +18,30 @@ import { KeyboardGestureArea, KeyboardStickyView } from 'react-native-keyboard-c
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { reduceModelControlLayer } from '@/domain/modelControlPresentation'
-import { mobileCreatableDevices, selectedOnlineDeviceId } from '@/domain/deviceOrdering'
+import { mobileConfigurationDevice, mobileCreatableDevices } from '@/domain/deviceOrdering'
 import {
+  mobileCommandApproval,
   modelLabel,
-  modelSupportsSpeed,
+  modelSupportsPersistentMode,
   reasoningEfforts,
   reasoningLabel,
   resolvedReasoningEffort,
+  withPersistentMode,
+  withoutPersistentMode,
 } from '@/domain/modelSelection'
 import {
   conversationSelectorVisible,
   type ConversationSelector,
 } from '@/domain/conversationSelector'
-import type { NewConversationOptions } from '@/hooks/useMobileRuntime'
-import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
+import { mobileTokens } from '@/mobileTokens'
+import type { MobileRuntimeState, NewConversationOptions } from '@/hooks/useMobileRuntime'
+import {
+  DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  type RuntimeCommandApprovalMode,
+  type RuntimePermissionMode,
+} from '@/services/runtimePermissionPreference'
+import { isPhoneLocalDeviceId } from '@/services/localRuntime'
+import type { ReplyPredictionTarget } from '@/services/replyPredictions'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type {
   ChatMessage,
@@ -48,18 +58,29 @@ import type {
 } from '@/types/runtime'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChoiceSheet, type Choice } from './ChoiceSheet'
+import { ConfirmActionSheet } from './ConfirmActionSheet'
 import { WorktreeBranchSheet } from './WorktreeBranchSheet'
 import { ErrorNotice } from './errors/ErrorNotice'
+import { useProjectWorkPreference } from '@/hooks/useProjectWorkPreference'
 import { useWorkspaceWorktree } from '@/hooks/useWorkspaceWorktree'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
+import { useConversationDrafts } from '@/hooks/useComposerDraft'
 import pcMessages from '../../../wework/src/i18n/locales/zh-CN/common.json'
 import { ConversationEdgeMask } from './ConversationEdgeMask'
+import { messageEdgeInset } from './conversationLayout'
 import { ConversationChangesPill } from './ConversationChangesPill'
 import { ConversationAgentsPill } from './ConversationAgentsPill'
 import { ConversationHeader, CONVERSATION_HEADER_HEIGHT } from './ConversationHeader'
 import { ConversationMenu, type ConversationMenuActions } from './ConversationMenu'
 import { MessageList } from './MessageList'
 import { QuickModelDismissLayer, QuickModelSelector } from './QuickModelSelector'
+import {
+  COMMAND_APPROVAL_OPTIONS,
+  commandApprovalLabel,
+  permissionChoices,
+  permissionModeIcon,
+  permissionModeLabel,
+} from './conversationPermissionControls'
 import { groupModelsByFamily } from '../../../packages/collaboration/src/controls/model-ui'
 
 export interface ConversationWorkspaceChoice {
@@ -68,6 +89,7 @@ export interface ConversationWorkspaceChoice {
 }
 
 interface ConversationScreenProps {
+  replyPrediction?: ReplyPredictionTarget | null
   api: Pick<
     RuntimeApi,
     | 'getSubagentTranscript'
@@ -82,7 +104,9 @@ interface ConversationScreenProps {
   devices: DeviceInfo[]
   entryRevision: number
   beforeCursor: string | null
+  historyPrunedThrough?: number | null
   historyLoaded: boolean
+  historyFailure?: MobileRuntimeState['historyFailure']
   isNew: boolean
   loading: boolean
   loadingMoreMessagesBefore: boolean
@@ -90,8 +114,11 @@ interface ConversationScreenProps {
   model: UnifiedModel | null
   modelOptions: ModelOptions
   permissionMode: RuntimePermissionMode
+  commandApproval?: RuntimeCommandApprovalMode
   selectedDeviceId: string | null
   selectedProjectName: string | null
+  selectedProjectId: number | null
+  backendSession: string | null
   selectedWorkspace: RuntimeDeviceWorkspace | null
   running: boolean
   sending: boolean
@@ -100,13 +127,20 @@ interface ConversationScreenProps {
   onBack: () => void
   onLoadApps: () => Promise<RuntimeComposerApp[]>
   onLoadMoreMessagesBefore: () => Promise<void>
+  onRefreshConversation: () => Promise<void>
+  refreshingConversation: boolean
   conversationActions: ConversationMenuActions
   onNewConversation: () => void
   onOpenAdvancedModel: () => void
   onSelectDevice: (deviceId: string) => void
   onSelectModel: (model: UnifiedModel, options?: ModelOptions) => void
-  onSelectPermissionMode: (mode: RuntimePermissionMode) => void
+  onSelectPermissionMode: (
+    mode: RuntimePermissionMode,
+    commandApproval?: RuntimeCommandApprovalMode
+  ) => void
+  onSelectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void
   onSelectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
+  followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   onSend: (message: string, options?: NewConversationOptions) => Promise<boolean>
   onStop: () => Promise<boolean>
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => Promise<boolean>
@@ -118,6 +152,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const isFocused = useIsFocused()
   const navigation = useNavigation<NativeStackNavigationProp<{ conversation: undefined }>>()
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const listRef = useRef<LegendListRef>(null)
   const composerRef = useRef<View>(null)
@@ -127,30 +162,43 @@ export function ConversationScreen(props: ConversationScreenProps) {
   )
   const [modelControlLayer, dispatchModelControl] = useReducer(reduceModelControlLayer, 'composer')
   const [selector, setSelector] = useState<ConversationSelector>(null)
-  const [worktreeDraft, setWorktreeDraft] = useState<{
-    key: string
-    enabled: boolean
-    branch: string | null
+  const [pendingPermissionConfirm, setPendingPermissionConfirm] = useState<{
+    kind: 'full-access' | 'automatic'
+    conversationKey: string
+    deviceId: string | null
+    approval: RuntimeCommandApprovalMode
   } | null>(null)
-  const draftKey = JSON.stringify([
-    props.entryRevision,
-    props.selectedDeviceId,
-    props.selectedWorkspace?.projectId,
-    props.selectedWorkspace?.deviceId,
-    props.selectedWorkspace?.workspacePath,
-    props.selectedWorkspace?.remoteHostId,
-  ])
-  const useWorktree = worktreeDraft?.key === draftKey && worktreeDraft.enabled
-  const selectedBranch = worktreeDraft?.key === draftKey ? worktreeDraft.branch : null
+  const { supported, mode } = mobileCommandApproval(
+    props.model,
+    props.commandApproval ?? DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE
+  )
+  const effectiveCommandApproval = mode ?? 'manual'
+  const approvals = supported
+    ? COMMAND_APPROVAL_OPTIONS.filter(option => supported.includes(option.id))
+    : COMMAND_APPROVAL_OPTIONS
+  const approvalKey = supported?.join(',')
+  const preference = useProjectWorkPreference(
+    props.isNew ? props.selectedWorkspace : null,
+    props.selectedProjectId,
+    props.backendSession
+  )
+  const useWorktree = preference.value.executionMode === 'git_worktree'
+  const selectedBranch = useWorktree ? preference.value.worktreeBranch : null
   const setUseWorktree = (enabled: boolean) =>
-    setWorktreeDraft({ key: draftKey, enabled, branch: selectedBranch })
+    preference.select({
+      ...preference.value,
+      executionMode: enabled ? 'git_worktree' : 'current_workspace',
+    })
   const worktree = useWorkspaceWorktree(
     props.api,
-    props.isNew && isFocused,
+    props.isNew && isFocused && !preference.loading,
     props.selectedWorkspace,
     props.devices,
-    useWorktree ? selectedBranch : null
+    selectedBranch
   )
+  const needsChoice = preference.failure?.operation === 'load'
+  const workModePending =
+    preference.loading || needsChoice || (useWorktree && !worktree.availability.available)
   const worktreeReason = worktree.availability.reason
   const worktreeDetail =
     worktreeReason === 'available'
@@ -167,22 +215,24 @@ export function ConversationScreen(props: ConversationScreenProps) {
 
   const onlineDevices = mobileCreatableDevices(props.devices)
   const configurationDevice =
-    onlineDevices.find(
-      device =>
-        device.device_id ===
-        (worktreeWorkspaceDeviceId(props.selectedWorkspace) ??
-          selectedOnlineDeviceId(onlineDevices, props.selectedDeviceId))
-    ) ?? null
-  const availableWorkspaces = props.workspaces.filter(
-    item =>
-      item.workspace.available &&
-      worktreeWorkspaceDeviceId(item.workspace) === configurationDevice?.device_id
-  )
-  const selectedDeviceName =
-    props.devices.find(
-      device =>
-        device.device_id === (props.currentAddress?.deviceId ?? configurationDevice?.device_id)
-    )?.name ?? null
+    mobileConfigurationDevice(onlineDevices, branchDeviceId, props.selectedDeviceId) ?? null
+  const permissionDevice = props.currentAddress
+    ? props.devices.find(device => device.device_id === props.currentAddress?.deviceId)
+    : configurationDevice
+  const canEditPermissions = Boolean(permissionDevice && permissionDevice.status !== 'offline')
+  const permissionDeviceId =
+    permissionDevice?.device_id ??
+    props.currentAddress?.deviceId ??
+    configurationDevice?.device_id ??
+    null
+  const isPhoneLocalPermission =
+    permissionDevice?.device_type === 'local' ||
+    isPhoneLocalDeviceId(permissionDeviceId ?? undefined)
+  const isRemoteCommandApprovalAllowed =
+    canEditPermissions && !isPhoneLocalPermission && approvals.length > 0
+  const showConfirmCommandApproval =
+    isRemoteCommandApprovalAllowed && Boolean(props.onSelectCommandApproval)
+  const selectedDeviceName = permissionDevice?.name ?? null
   const conversationProjectName =
     props.selectedProjectName ?? props.selectedWorkspace?.label ?? null
   const branch = cleanBranch(worktree.currentBranch)
@@ -194,12 +244,32 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const quickModelVisible = modelControlLayer === 'quick'
   const composerBottom = 8
   const headerTop = Math.max(insets.top, 8)
-  const messageTopInset = headerTop + headerHeight + 16
-  const topMaskHeight = messageTopInset + 24
-  const bottomMaskHeight = bottomControlHeight + 24
+  const messageTopInset = headerTop + headerHeight + (props.isNew ? 16 : messageEdgeInset)
   const conversationKey = props.currentAddress
     ? `${props.currentAddress.deviceId}:${props.currentAddress.taskId}`
     : `new:${props.selectedWorkspace?.deviceId ?? props.selectedDeviceId ?? ''}:${props.selectedWorkspace?.workspacePath ?? ''}`
+  const { composerDraft, changeDeviceChoice } = useConversationDrafts(
+    props.entryRevision,
+    conversationKey,
+    props.backendSession,
+    permissionDeviceId,
+    isPhoneLocalPermission
+  )
+  const latestPermissionContextRef = useRef({
+    conversationKey,
+    deviceId: permissionDeviceId,
+    isFocused,
+  })
+  latestPermissionContextRef.current = {
+    conversationKey,
+    deviceId: canEditPermissions ? permissionDeviceId : null,
+    isFocused,
+  }
+
+  useEffect(() => {
+    setSelector(null)
+    setPendingPermissionConfirm(null)
+  }, [conversationKey, isFocused, permissionDeviceId, canEditPermissions, approvalKey])
 
   const choices: Choice[] =
     selector === 'device'
@@ -208,6 +278,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           label: device.name,
           selected: device.device_id === configurationDevice?.device_id,
           onPress: () => {
+            if (device.device_id !== configurationDevice?.device_id) changeDeviceChoice()
             props.onSelectDevice(device.device_id)
             props.onSelectWorkspace(null)
           },
@@ -222,30 +293,40 @@ export function ConversationScreen(props: ConversationScreenProps) {
               selected: !props.selectedWorkspace,
               onPress: () => props.onSelectWorkspace(null),
             },
-            ...availableWorkspaces.map(item => ({
-              id: `${item.workspace.deviceId}:${item.workspace.workspacePath}`,
-              label: item.projectName,
-              detail: item.workspace.workspacePath,
-              icon: 'folder-outline' as const,
-              selected:
-                item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
-                item.workspace.deviceId === props.selectedWorkspace.deviceId,
-              onPress: () => props.onSelectWorkspace(item.workspace),
-            })),
+            ...props.workspaces
+              .filter(
+                item =>
+                  item.workspace.available &&
+                  worktreeWorkspaceDeviceId(item.workspace) === configurationDevice?.device_id
+              )
+              .map(item => ({
+                id: `${item.workspace.deviceId}:${item.workspace.workspacePath}`,
+                label: item.projectName,
+                detail: item.workspace.workspacePath,
+                icon: 'folder-outline' as const,
+                selected:
+                  item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
+                  item.workspace.deviceId === props.selectedWorkspace.deviceId,
+                onPress: () => props.onSelectWorkspace(item.workspace),
+              })),
           ]
         : selector === 'workMode'
           ? [
               {
                 id: 'local',
                 label: '在本地工作',
-                selected: !useWorktree,
+                icon: 'folder-open-outline' as const,
+                detail: '直接在当前工作区修改文件',
+                wrapDetail: true,
+                selected: !useWorktree && !needsChoice,
                 onPress: () => setUseWorktree(false),
               },
               {
                 id: 'worktree',
                 label: '新建工作树',
-                icon: 'git-branch-outline' as const,
-                detail: worktreeDetail,
+                icon: 'git-network-outline' as const,
+                detail: worktreeDetail ?? '从启动分支创建独立工作区',
+                wrapDetail: true,
                 disabled: !worktree.availability.available,
                 selected: useWorktree,
                 onPress: () => setUseWorktree(true),
@@ -261,11 +342,44 @@ export function ConversationScreen(props: ConversationScreenProps) {
                   ]
                 : []),
             ]
-          : selector === 'permission'
+          : selector === 'permission' && canEditPermissions
             ? permissionChoices(
                 props.permissionMode,
                 props.onSelectPermissionMode,
-                configurationDevice?.device_type === 'local'
+                isPhoneLocalPermission,
+                () => {
+                  const current = latestPermissionContextRef.current
+                  if (
+                    !current.isFocused ||
+                    current.conversationKey !== conversationKey ||
+                    current.deviceId !== permissionDeviceId
+                  )
+                    return
+                  setPendingPermissionConfirm({
+                    kind: 'full-access',
+                    conversationKey,
+                    deviceId: permissionDeviceId,
+                    approval: effectiveCommandApproval,
+                  })
+                },
+                effectiveCommandApproval,
+                props.onSelectCommandApproval,
+                () => {
+                  const current = latestPermissionContextRef.current
+                  if (
+                    !current.isFocused ||
+                    current.conversationKey !== conversationKey ||
+                    current.deviceId !== permissionDeviceId
+                  )
+                    return
+                  setPendingPermissionConfirm({
+                    kind: 'automatic',
+                    conversationKey,
+                    deviceId: permissionDeviceId,
+                    approval: 'automatic',
+                  })
+                },
+                isRemoteCommandApprovalAllowed ? approvals : []
               )
             : []
 
@@ -325,8 +439,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
     if (props.model) props.onSelectModel(props.model, options)
   }
   const sendMessage = (message: string, composerOptions: ComposerSendOptions) => {
-    if (props.isNew && useWorktree && !worktree.availability.available)
-      return Promise.resolve(false)
+    if (props.isNew && workModePending) return Promise.resolve(false)
     return props.onSend(
       message,
       props.isNew
@@ -346,20 +459,24 @@ export function ConversationScreen(props: ConversationScreenProps) {
         { backgroundColor: theme.colors.background, paddingBottom: insets.bottom },
       ]}
     >
+      {/* On iOS the list dismisses interactively. Binding the input here creates an
+          accessory whose height can be subtracted from the keyboard as text wraps. */}
       <KeyboardGestureArea
         interpolator="ios"
-        offset={bottomControlHeight}
+        offset={Platform.OS === 'android' ? bottomControlHeight : undefined}
         style={styles.screen}
-        textInputNativeID="chat-input"
       >
         <MessageList
+          followUp={props.followUp}
           dataKey={`${conversationKey}:${props.entryRevision}`}
           contentInsetEndAdjustment={contentInsetEndAdjustment}
           keyboardOffset={insets.bottom}
           listRef={listRef}
           beforeCursor={props.beforeCursor}
+          historyPrunedThrough={props.historyPrunedThrough}
           loading={props.loading}
           historyLoaded={props.historyLoaded}
+          historyFailure={props.historyFailure}
           loadingMoreBefore={props.loadingMoreMessagesBefore}
           messages={props.messages}
           onRequestUserInputSubmit={props.onRequestUserInputSubmit}
@@ -367,14 +484,25 @@ export function ConversationScreen(props: ConversationScreenProps) {
           running={props.sending || props.running}
           configuration={
             props.isNew ? (
-              <View style={styles.configuration} testID="new-chat-configuration">
+              <View
+                style={[
+                  styles.configuration,
+                  {
+                    borderColor: theme.colors.outlineVariant,
+                    backgroundColor: theme.colors.surface,
+                  },
+                ]}
+                testID="new-chat-configuration"
+              >
                 <ConfigurationRow
+                  caption="设备"
                   icon="laptop-outline"
                   label={configurationDevice?.name ?? '暂无在线 Executor'}
                   onPress={() => openSelector('device')}
                   testID="new-chat-device"
                 />
                 <ConfigurationRow
+                  caption="项目"
                   disabled={!configurationDevice}
                   icon={props.selectedWorkspace ? 'folder-outline' : 'chatbubbles-outline'}
                   label={props.selectedProjectName ?? '选择项目'}
@@ -384,19 +512,53 @@ export function ConversationScreen(props: ConversationScreenProps) {
                 {props.selectedWorkspace ? (
                   <>
                     <ConfigurationRow
-                      icon={useWorktree ? 'git-branch-outline' : 'laptop-outline'}
-                      label={useWorktree ? '新建工作树' : '在本地工作'}
+                      caption="工作方式"
+                      disabled={preference.loading}
+                      icon={useWorktree ? 'git-network-outline' : 'folder-open-outline'}
+                      label={
+                        preference.loading
+                          ? '读取中…'
+                          : needsChoice
+                            ? '请选择'
+                            : useWorktree
+                              ? '新建工作树'
+                              : '在本地工作'
+                      }
                       onPress={() => openSelector('workMode')}
                       testID="new-chat-work-mode"
                     />
                     {branch || useWorktree ? (
                       <ConfigurationRow
+                        caption={useWorktree ? '启动分支' : '当前分支'}
                         disabled={!useWorktree || !configurationDevice}
                         icon="git-branch-outline"
                         label={selectedBranch ?? branch ?? '选择分支'}
                         onPress={() => openSelector('branch')}
                         testID="new-chat-branch"
                       />
+                    ) : null}
+                    {preference.failure ? (
+                      <ErrorNotice
+                        error={preference.failure.error}
+                        title={
+                          preference.failure.operation === 'load'
+                            ? '无法读取工作方式'
+                            : '未能记住工作方式'
+                        }
+                        onRetry={preference.retry}
+                        testID="new-chat-preference-error"
+                      />
+                    ) : null}
+                    {useWorktree &&
+                    !worktree.error &&
+                    worktreeDetail &&
+                    worktreeReason !== 'preflight_pending' ? (
+                      <Text
+                        style={[styles.worktreeDetail, { color: theme.colors.tertiary }]}
+                        variant="bodySmall"
+                      >
+                        {worktreeDetail}
+                      </Text>
                     ) : null}
                     {useWorktree && worktree.error ? (
                       <ErrorNotice
@@ -412,22 +574,13 @@ export function ConversationScreen(props: ConversationScreenProps) {
             ) : undefined
           }
           onLoadMoreBefore={props.onLoadMoreMessagesBefore}
+          onRefresh={props.currentAddress ? props.onRefreshConversation : undefined}
+          refreshing={props.refreshingConversation}
           topInset={messageTopInset}
         />
       </KeyboardGestureArea>
 
-      {props.isNew ? null : (
-        <>
-          <ConversationEdgeMask edge="top" height={topMaskHeight} />
-          <KeyboardStickyView
-            pointerEvents="none"
-            offset={{ opened: insets.bottom }}
-            style={[styles.bottomControlDock, { bottom: insets.bottom }]}
-          >
-            <ConversationEdgeMask edge="bottom" height={bottomMaskHeight} />
-          </KeyboardStickyView>
-        </>
-      )}
+      {props.isNew ? null : <ConversationEdgeMask edge="top" height={messageTopInset} />}
       {quickModelVisible ? <QuickModelDismissLayer onDismiss={closeModelControls} /> : null}
 
       <ConversationHeader
@@ -464,6 +617,9 @@ export function ConversationScreen(props: ConversationScreenProps) {
         style={[styles.bottomControlDock, { bottom: insets.bottom }]}
         testID="conversation-composer-dock"
       >
+        {props.isNew ? null : (
+          <ConversationEdgeMask edge="bottom" height={bottomControlHeight + messageEdgeInset} />
+        )}
         <View
           accessibilityElementsHidden={quickModelVisible}
           importantForAccessibility={quickModelVisible ? 'no-hide-descendants' : 'auto'}
@@ -483,24 +639,36 @@ export function ConversationScreen(props: ConversationScreenProps) {
                 messages={props.messages}
                 address={props.currentAddress}
                 api={props.api}
+                running={props.sending || props.running}
               />
             </View>
           ) : null}
           <ChatComposer
-            active={isFocused && !quickModelVisible && selector === null}
+            key={
+              isPhoneLocalDeviceId(composerDraft?.scope)
+                ? composerDraft?.scope
+                : props.backendSession
+            }
+            composerDraft={composerDraft}
+            replyPrediction={props.replyPrediction}
+            active={
+              isFocused && !quickModelVisible && selector === null && !pendingPermissionConfirm
+            }
             focusRequest={props.composerFocusRequest}
             onFocusRequestHandled={props.onComposerFocusHandled}
             disabled={props.sending}
             emptyContextPlaceholder={props.isNew ? '向 Wework 提问' : '跟进'}
             modelLabel={selectedModelLabel}
-            reasoningEffort={selectedEffort}
-            reasoningEfforts={efforts}
             onClearPlanMode={() =>
               selectModelOptions({ ...props.modelOptions, collaborationMode: 'default' })
             }
             onLoadApps={props.onLoadApps}
             onSelectModel={openQuickModel}
             onSend={sendMessage}
+            followUp={props.followUp}
+            conversationKey={conversationKey}
+            draftEntry={props.entryRevision}
+            attachmentScopeKey={JSON.stringify([props.entryRevision, permissionDeviceId])}
             onStop={props.onStop}
             onSetPlanMode={() =>
               selectModelOptions({ ...props.modelOptions, collaborationMode: 'plan' })
@@ -510,26 +678,47 @@ export function ConversationScreen(props: ConversationScreenProps) {
             running={props.running}
             secondaryLeadingAction={
               <Pressable
-                accessibilityLabel={`权限模式：${permissionModeLabel(props.permissionMode)}`}
+                accessibilityLabel={
+                  props.permissionMode === 'full-access' &&
+                  isRemoteCommandApprovalAllowed &&
+                  props.onSelectCommandApproval
+                    ? `权限模式：${permissionModeLabel(props.permissionMode)} · ${commandApprovalLabel(effectiveCommandApproval)}`
+                    : `权限模式：${permissionModeLabel(props.permissionMode)}`
+                }
                 accessibilityRole="button"
-                hitSlop={{ left: 6, right: 6 }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                disabled={!canEditPermissions}
+                accessibilityState={{ disabled: !canEditPermissions }}
                 onPress={() => openSelector('permission')}
                 style={({ pressed }) => [styles.permissionAction, pressed && styles.pressed]}
                 testID={props.isNew ? 'new-chat-permission' : 'conversation-permission'}
               >
                 <Ionicons
-                  color="#ff8a5b"
+                  color={
+                    props.permissionMode === 'full-access'
+                      ? tokens.danger
+                      : theme.colors.onSurfaceVariant
+                  }
                   name={permissionModeIcon(props.permissionMode)}
-                  size={21}
+                  size={16}
                 />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.permissionLabel,
+                    {
+                      color:
+                        props.permissionMode === 'full-access'
+                          ? tokens.danger
+                          : theme.colors.onSurfaceVariant,
+                    },
+                  ]}
+                >
+                  {permissionModeLabel(props.permissionMode)}
+                </Text>
               </Pressable>
             }
-            sendDisabled={
-              props.isNew &&
-              (!configurationDevice ||
-                !props.model ||
-                (useWorktree && !worktree.availability.available))
-            }
+            sendDisabled={props.isNew && (workModePending || !configurationDevice || !props.model)}
             testIDs={
               props.isNew
                 ? {
@@ -555,24 +744,57 @@ export function ConversationScreen(props: ConversationScreenProps) {
                 ? (groupModelsByFamily([props.model])[0]?.config.label ?? '设备模型')
                 : '云端模型'
             }
+            supportsPersistent={modelSupportsPersistentMode(props.model)}
             onOpenAdvanced={openAdvancedModel}
-            onSelectEffort={reasoning => selectModelOptions({ ...props.modelOptions, reasoning })}
+            onSelectEffort={reasoning =>
+              selectModelOptions({ ...withoutPersistentMode(props.modelOptions), reasoning })
+            }
+            onTogglePersistent={() => {
+              if (selectedEffort === 'persistent') {
+                selectModelOptions(withoutPersistentMode(props.modelOptions))
+              } else {
+                selectModelOptions(withPersistentMode(props.modelOptions, selectedEffort))
+              }
+            }}
           />
         ) : null}
       </KeyboardStickyView>
 
       <WorktreeBranchSheet
-        key={draftKey}
+        key={conversationKey}
         currentBranch={branch}
         selectedBranch={selectedBranch}
         onListBranches={loadBranches}
         onDismiss={() => setSelector(null)}
-        onSelectBranch={value => setWorktreeDraft({ key: draftKey, enabled: true, branch: value })}
+        onSelectBranch={worktreeBranch =>
+          preference.select({ executionMode: 'git_worktree', worktreeBranch })
+        }
         visible={props.isNew && useWorktree && selector === 'branch'}
       />
       <ChoiceSheet
         choices={choices}
+        icon={
+          selector === 'permission'
+            ? props.permissionMode === 'full-access'
+              ? 'warning-outline'
+              : 'shield-checkmark-outline'
+            : selector === 'workMode'
+              ? 'git-branch-outline'
+              : undefined
+        }
+        iconTone={
+          selector === 'permission' && props.permissionMode === 'full-access'
+            ? 'warning'
+            : 'neutral'
+        }
         onDismiss={() => setSelector(null)}
+        subtitle={
+          selector === 'permission'
+            ? '控制 Wework 对本机文件与命令的访问范围'
+            : selector === 'workMode'
+              ? '选择任务是在当前目录直接修改还是隔离在独立工作树中'
+              : undefined
+        }
         testIDPrefix={props.isNew ? 'new-chat-choice' : 'conversation-choice'}
         title={selectorTitle(selector)}
         visible={conversationSelectorVisible(selector, props.isNew)}
@@ -586,17 +808,94 @@ export function ConversationScreen(props: ConversationScreenProps) {
           />
         ) : null}
       </ChoiceSheet>
+      <ConfirmActionSheet
+        visible={isFocused && Boolean(pendingPermissionConfirm)}
+        icon="shield-outline"
+        tone="warning"
+        title={
+          pendingPermissionConfirm?.kind === 'automatic' ? '高危命令处理方式' : '启用完整访问？'
+        }
+        description={
+          pendingPermissionConfirm?.kind === 'automatic'
+            ? '选择在完整访问模式下执行高危命令前的审核方式。'
+            : '执行工具可以运行命令、访问网络，并读写或删除工作区外的文件。'
+        }
+        scopeTitle={
+          pendingPermissionConfirm?.kind === 'automatic'
+            ? undefined
+            : '允许工作区外文件读写与命令执行'
+        }
+        scopeDetailIcon="laptop-outline"
+        scopeDetailValue={
+          pendingPermissionConfirm?.kind === 'automatic'
+            ? undefined
+            : (selectedDeviceName ?? '当前执行设备')
+        }
+        scopeDetailLabel={
+          pendingPermissionConfirm?.kind === 'automatic' ? undefined : '执行设备 · 完整访问权限'
+        }
+        optionsTitle={
+          pendingPermissionConfirm?.kind === 'automatic' ? undefined : '高危命令处理方式'
+        }
+        options={showConfirmCommandApproval ? approvals : undefined}
+        selectedOptionId={pendingPermissionConfirm?.approval}
+        onSelectOption={optionId => {
+          if (optionId !== 'manual' && optionId !== 'ai' && optionId !== 'automatic') return
+          setPendingPermissionConfirm(current =>
+            current ? { ...current, approval: optionId } : null
+          )
+        }}
+        footnote={
+          showConfirmCommandApproval && pendingPermissionConfirm?.approval === 'automatic'
+            ? '符合自动执行条件的高危命令（例如强制删除文件）可以直接运行，可能造成不可恢复的数据丢失。'
+            : '完整访问可能造成数据丢失或敏感信息泄露。'
+        }
+        confirmLabel={
+          pendingPermissionConfirm?.kind === 'automatic'
+            ? pendingPermissionConfirm.approval === 'automatic'
+              ? '确认启用'
+              : '确认'
+            : '确认启用完整访问'
+        }
+        destructiveConfirm={
+          showConfirmCommandApproval && pendingPermissionConfirm?.approval === 'automatic'
+        }
+        cancelLabel="取消"
+        onConfirm={() => {
+          const current = latestPermissionContextRef.current
+          if (
+            !pendingPermissionConfirm ||
+            !current.isFocused ||
+            current.conversationKey !== pendingPermissionConfirm.conversationKey ||
+            current.deviceId !== pendingPermissionConfirm.deviceId
+          )
+            return
+          if (pendingPermissionConfirm.kind === 'automatic') {
+            if (showConfirmCommandApproval) {
+              props.onSelectCommandApproval?.(pendingPermissionConfirm.approval)
+            }
+          } else if (showConfirmCommandApproval) {
+            props.onSelectPermissionMode('full-access', pendingPermissionConfirm.approval)
+          } else {
+            props.onSelectPermissionMode('full-access')
+          }
+        }}
+        onDismiss={() => setPendingPermissionConfirm(null)}
+        testIDPrefix="full-access-confirm"
+      />
     </View>
   )
 }
 
 function ConfigurationRow({
+  caption,
   disabled,
   icon,
   label,
   onPress,
   testID,
 }: {
+  caption: string
   disabled?: boolean
   icon: keyof typeof Ionicons.glyphMap
   label: string
@@ -607,75 +906,35 @@ function ConfigurationRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={caption + '，' + label}
       accessibilityState={{ disabled: Boolean(disabled) }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.configRow,
-        pressed && styles.pressed,
-        disabled && styles.disabled,
-      ]}
+      style={({ pressed }) => [styles.configRow, pressed && styles.pressed]}
       testID={testID}
     >
-      <Ionicons color={theme.colors.onSurfaceVariant} name={icon} size={23} />
+      <Ionicons color={theme.colors.tertiary} name={icon} size={19} />
+      <Text style={{ color: theme.colors.tertiary }} variant="bodyMedium">
+        {caption}
+      </Text>
       <Text
         numberOfLines={1}
-        style={[styles.configLabel, { color: theme.colors.onSurfaceVariant }]}
-        variant="titleMedium"
+        ellipsizeMode="middle"
+        style={[
+          styles.configLabel,
+          { color: disabled ? theme.colors.tertiary : theme.colors.onSurface },
+        ]}
+        variant="titleSmall"
       >
         {label}
       </Text>
-      <View style={styles.chevrons}>
-        <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-up" size={15} />
-        <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={15} />
+      <View style={styles.chevron}>
+        {!disabled && (
+          <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={15} />
+        )}
       </View>
     </Pressable>
   )
-}
-
-function permissionChoices(
-  selected: RuntimePermissionMode,
-  onSelect: (value: RuntimePermissionMode) => void,
-  phoneLocal = false
-): Choice[] {
-  return [
-    {
-      id: 'read-only',
-      label: '只读',
-      disabled: phoneLocal,
-      detail: phoneLocal ? '本机执行环境不支持' : undefined,
-      selected: selected === 'read-only',
-      onPress: () => onSelect('read-only'),
-    },
-    {
-      id: 'workspace-write',
-      label: '工作区',
-      disabled: phoneLocal,
-      detail: phoneLocal ? '本机执行环境不支持' : undefined,
-      selected: selected === 'workspace-write',
-      onPress: () => onSelect('workspace-write'),
-    },
-    {
-      id: 'full-access',
-      label: '完整访问',
-      detail: phoneLocal ? '限 App 沙盒内的文件和运行环境' : undefined,
-      selected: selected === 'full-access',
-      onPress: () => onSelect('full-access'),
-    },
-  ]
-}
-
-function permissionModeLabel(mode: RuntimePermissionMode): string {
-  if (mode === 'read-only') return '只读'
-  if (mode === 'workspace-write') return '工作区'
-  return '完整访问'
-}
-
-function permissionModeIcon(mode: RuntimePermissionMode) {
-  if (mode === 'read-only') return 'eye-outline' as const
-  if (mode === 'workspace-write') return 'folder-outline' as const
-  return 'warning-outline' as const
 }
 
 function cleanBranch(value: string | null): string | null {
@@ -696,16 +955,39 @@ const styles = StyleSheet.create({
   headerOverlay: { position: 'absolute', left: 0, right: 0 },
   bottomControlDock: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   composerLayer: { width: '100%' },
-  contextPills: { flexDirection: 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 },
+  contextPills: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    columnGap: 12,
+  },
   collapsedComposer: { position: 'absolute', left: 0, right: 0, opacity: 0 },
   configuration: {
-    paddingHorizontal: 24,
-    gap: 2,
+    marginHorizontal: 18,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 4,
   },
-  configRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
-  configLabel: { marginLeft: 16, maxWidth: '77%', fontWeight: '400' },
-  chevrons: { marginLeft: 6, width: 18, height: 26, justifyContent: 'center' },
-  permissionAction: { width: 32, height: 44, alignItems: 'center', justifyContent: 'center' },
+  configRow: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    gap: 9,
+  },
+  configLabel: { flex: 1, textAlign: 'right' },
+  chevron: { width: 15 },
+  worktreeDetail: { paddingHorizontal: 14, paddingBottom: 8 },
+  permissionAction: {
+    minHeight: 36,
+    flexShrink: 0,
+    paddingHorizontal: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  permissionLabel: { fontSize: 13.5, fontWeight: '500' },
   pressed: { opacity: 0.55 },
-  disabled: { opacity: 0.34 },
 })

@@ -11,10 +11,10 @@ pub(super) async fn owned_devices<M: Mysql>(
     device: &str,
 ) -> Result<Vec<String>, FastApiError> {
     use wegent_device_identity::{
-        DeviceKindRow, KINDS_DEVICE_QUERY, resolve_device_alias, unambiguous_device_identity_ids,
+        DeviceKindRow, kinds_device_query, resolve_device_alias, unambiguous_device_identity_ids,
     };
     let devices: Vec<DeviceKindRow> = mysql
-        .fetch_all(KINDS_DEVICE_QUERY, (user,))
+        .fetch_all(&kinds_device_query(user), ())
         .await
         .map_err(internal)?;
     // General alias expansion retains unknown addresses and cannot prove ownership.

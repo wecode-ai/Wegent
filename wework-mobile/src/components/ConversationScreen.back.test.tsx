@@ -2,6 +2,7 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { useRuntimePermissionPreference } from '@/hooks/useRuntimePermissionPreference'
 import { ConversationScreen } from './ConversationScreen'
 import {
   worktreeCapability,
@@ -18,7 +19,20 @@ const environment = vi.hoisted(() => ({
   backHandlers: new Set<() => boolean>(),
   composerInset: { value: 0 },
   gestureEnabled: true,
+  alert: vi.fn(),
 }))
+
+const store = vi.hoisted(() => {
+  const values = new Map<string, string>()
+  return {
+    values,
+    getItemAsync: vi.fn(async (key: string) => values.get(key) ?? null),
+    setItemAsync: vi.fn(async (key: string, value: string) => {
+      values.set(key, value)
+    }),
+  }
+})
+vi.mock('expo-secure-store', () => ({ ...store, WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device' }))
 
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('@react-navigation/native', async () => {
@@ -38,6 +52,9 @@ vi.mock('react-native', () => ({
   AccessibilityInfo: {
     addEventListener: () => ({ remove: vi.fn() }),
     isReduceMotionEnabled: async () => false,
+  },
+  Alert: {
+    alert: (...args: unknown[]) => environment.alert(...args),
   },
   Animated: {
     Value: class {
@@ -128,6 +145,8 @@ describe('conversation keyboard layout and model navigation', () => {
   let renderer: ReactTestRenderer
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
+    store.values.clear()
+    vi.clearAllMocks()
     environment.focused = true
     environment.platform = 'android'
     environment.backHandlers.clear()
@@ -162,6 +181,8 @@ describe('conversation keyboard layout and model navigation', () => {
     permissionMode: 'workspace-write',
     selectedDeviceId: null,
     selectedProjectName: null,
+    selectedProjectId: null,
+    backendSession: 'backend-a',
     selectedWorkspace: null,
     running: false,
     sending: false,
@@ -170,6 +191,8 @@ describe('conversation keyboard layout and model navigation', () => {
     onBack: vi.fn(),
     onLoadApps: vi.fn(),
     onLoadMoreMessagesBefore: vi.fn(),
+    onRefreshConversation: vi.fn(),
+    refreshingConversation: false,
     conversationActions: {
       threadId: null,
       canPin: false,
@@ -196,7 +219,8 @@ describe('conversation keyboard layout and model navigation', () => {
     ...props(),
     devices: [worktreeDevice],
     selectedDeviceId: 'cloud',
-    selectedWorkspace: worktreeWorkspace,
+    selectedWorkspace: { ...worktreeWorkspace, id: 22 },
+    selectedProjectId: 7,
     selectedProjectName: 'Repository',
   })
 
@@ -270,6 +294,135 @@ describe('conversation keyboard layout and model navigation', () => {
     })
   })
 
+  it('restores a saved branch only for its account, project and workspace after remount', async () => {
+    const handlers = projectProps()
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    await press('new-chat-branch')
+    await press('new-chat-branch-choice-feature/mobile')
+    await act(() => renderer.unmount())
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} backendSession="backend-b" />)
+    })
+    const mode = () => renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label
+    const branch = () => renderer.root.findByProps({ testID: 'new-chat-branch' }).props.label
+    expect(mode()).toBe('在本地工作')
+    await act(() => renderer.update(<ConversationScreen {...handlers} selectedProjectId={8} />))
+    expect(mode()).toBe('在本地工作')
+    await act(() =>
+      renderer.update(
+        <ConversationScreen
+          {...handlers}
+          selectedWorkspace={{ ...handlers.selectedWorkspace, id: 23 }}
+        />
+      )
+    )
+    expect(mode()).toBe('在本地工作')
+    vi.mocked(handlers.api.preflightWorkspace).mockClear()
+    await act(() => renderer.update(<ConversationScreen {...handlers} />))
+    expect(mode()).toBe('新建工作树')
+    expect(branch()).toBe('feature/mobile')
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'cloud',
+      sourcePath: '/workspace/repo',
+      ref: 'feature/mobile',
+    })
+    expect(handlers.api.listWorkspaceGitBranches).toHaveBeenCalledTimes(1)
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-local')
+    expect(branch()).toBe('main')
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    expect(branch()).toBe('feature/mobile')
+  })
+
+  it('ignores a late restore from a different project and cannot send with an unresolved mode', async () => {
+    const handlers = projectProps()
+    let resolve!: (value: string) => void
+    store.getItemAsync.mockImplementationOnce(
+      () =>
+        new Promise(done => {
+          resolve = done
+        })
+    )
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    expect(handlers.api.preflightWorkspace).not.toHaveBeenCalled()
+    await act(() => composer().props.onSend('Wait for the choice', {}))
+    expect(handlers.onSend).not.toHaveBeenCalled()
+    await act(() => renderer.update(<ConversationScreen {...handlers} selectedProjectId={8} />))
+    await act(() =>
+      resolve(JSON.stringify({ executionMode: 'git_worktree', worktreeBranch: 'other' }))
+    )
+    expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
+      '在本地工作'
+    )
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an explicit choice after a save failure and permits retrying the current selection', async () => {
+    const handlers = projectProps()
+    store.getItemAsync.mockResolvedValueOnce('invalid')
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    await act(() => composer().props.onSend('No implicit fallback', {}))
+    expect(handlers.onSend).not.toHaveBeenCalled()
+    const failure = new Error('Storage unavailable')
+    store.setItemAsync.mockRejectedValueOnce(failure)
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    const notice = renderer.root.findByProps({ testID: 'new-chat-preference-error' })
+    expect(notice.props.error).toBe(failure)
+    expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
+      '新建工作树'
+    )
+    await act(() => notice.props.onRetry())
+    expect(renderer.root.findAllByProps({ testID: 'new-chat-preference-error' })).toHaveLength(0)
+    expect(JSON.parse([...store.values.values()][0])).toEqual({
+      executionMode: 'git_worktree',
+      worktreeBranch: null,
+    })
+  })
+
+  it('restores the latest choice while the first write is pending and skips superseded writes', async () => {
+    const handlers = projectProps()
+    let finish!: () => void
+    store.setItemAsync.mockImplementationOnce(
+      () =>
+        new Promise(done => {
+          finish = done
+        })
+    )
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    await press('new-chat-branch')
+    await press('new-chat-branch-choice-feature/mobile')
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-local')
+    await act(() => renderer.unmount())
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    expect(store.getItemAsync).toHaveBeenCalledTimes(1)
+    expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
+      '在本地工作'
+    )
+    await act(() => finish())
+    expect(store.setItemAsync).toHaveBeenCalledTimes(2)
+    expect(JSON.parse([...store.values.values()][0])).toEqual({
+      executionMode: 'current_workspace',
+      worktreeBranch: 'feature/mobile',
+    })
+  })
+
   it('keeps worktree mode separate from an optional current-branch override', async () => {
     const handlers = projectProps()
     await act(() => {
@@ -287,8 +440,9 @@ describe('conversation keyboard layout and model navigation', () => {
     })
     await act(() => renderer.update(<ConversationScreen {...handlers} entryRevision={1} />))
     expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
-      '在本地工作'
+      '新建工作树'
     )
+    expect(renderer.root.findByProps({ testID: 'new-chat-branch' }).props.label).toBe('main')
   })
 
   it('allows selecting another branch after a previously listed starting ref becomes invalid', async () => {
@@ -496,6 +650,21 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(environment.backHandlers.size).toBe(0)
   })
 
+  async function measureComposer(height: number) {
+    const dock = renderer.root.findByProps({ testID: 'conversation-composer-dock' })
+    const list = renderer.root.findByType('MessageList' as never)
+    const gesture = renderer.root.findByType('KeyboardGestureArea' as never)
+    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height } } }))
+    expect(list.props.contentInsetEndAdjustment.value).toBe(height)
+    expect(dock.props.offset.opened).toBe(list.props.keyboardOffset)
+    if (environment.platform === 'ios') {
+      expect(gesture.props.textInputNativeID).toBeUndefined()
+      expect(gesture.props.offset).toBeUndefined()
+    } else {
+      expect(gesture.props.offset).toBe(height)
+    }
+  }
+
   it.each(['ios', 'android'])('reserves the measured composer once on %s', async platform => {
     environment.platform = platform
     await act(() => {
@@ -503,13 +672,23 @@ describe('conversation keyboard layout and model navigation', () => {
     })
     const dock = renderer.root.findByProps({ testID: 'conversation-composer-dock' })
     const list = renderer.root.findByType('MessageList' as never)
+    const header = renderer.root.findByType('Header' as never)
+    const topMask = renderer.root.findByProps({ edge: 'top' })
+    const previousInset = list.props.topInset
+    await act(() => header.props.onLayout({ nativeEvent: { layout: { height: 68 } } }))
+    expect(list.props.topInset - previousInset).toBe(24)
+    expect(topMask.props.height).toBe(list.props.topInset)
     expect(list.props.keyboardOffset).toBe(16)
     expect(dock.props.offset).toEqual({ opened: 16 })
     expect(list.props.contentInsetEndAdjustment).toBe(environment.composerInset)
-    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 124 } } }))
-    expect(list.props.contentInsetEndAdjustment.value).toBe(124)
-    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 188 } } }))
-    expect(list.props.contentInsetEndAdjustment.value).toBe(188)
+    await measureComposer(124)
+    const mask = () => dock.findByType('EdgeMask' as never).props
+    const initialFadeHeight = mask().height
+    expect(mask().edge).toBe('bottom')
+    await measureComposer(188)
+    expect(mask().height - initialFadeHeight).toBe(64)
+    await measureComposer(124)
+    expect(mask().height).toBe(initialFadeHeight)
     expect(list.props.bottomInset).toBeUndefined()
   })
 
@@ -573,7 +752,8 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(composer().props.draft).toBe('Keep this draft')
   })
 
-  it('provides every new conversation configuration row as one measured list item', async () => {
+  it.each(['ios', 'android'])('keeps new chat settings in one list item on %s', async platform => {
+    environment.platform = platform
     const screenProps = props()
     screenProps.devices = [
       {
@@ -603,6 +783,7 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(configuration.props.style.position).toBeUndefined()
     expect(configuration.findAllByType('ScrollView' as never)).toHaveLength(0)
     expect(configuration.findAllByType('KeyboardStickyView' as never)).toHaveLength(0)
+    expect(renderer.root.findAllByType('EdgeMask' as never)).toHaveLength(0)
     for (const testID of [
       'new-chat-device',
       'new-chat-project',
@@ -611,10 +792,10 @@ describe('conversation keyboard layout and model navigation', () => {
     ]) {
       expect(configuration.findByProps({ testID })).toBeDefined()
     }
-    const dock = renderer.root.findByProps({ testID: 'conversation-composer-dock' })
-    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 240 } } }))
-    expect(list.props.contentInsetEndAdjustment.value).toBe(240)
-    expect(list.findByProps({ testID: 'new-chat-configuration' })).toBe(configuration)
+    for (const height of [108, 122, 240, 108]) {
+      await measureComposer(height)
+      expect(list.findByProps({ testID: 'new-chat-configuration' })).toBe(configuration)
+    }
   })
   it('mounts the native menu in the header and scopes its dialogs to the current conversation', async () => {
     const screenProps = props()
@@ -637,5 +818,288 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(header().props.menu.props.address).toBe(address)
     expect(header().props.menu.props.compact).toBe(false)
     expect(header().props.menu.key).not.toBe(initialMenu.key)
+  })
+
+  it('requires post-dismiss floating confirmation sheet before enabling full-access on remote devices including existing standalone chats', async () => {
+    environment.platform = 'ios'
+    const onSelectPermissionMode = vi.fn()
+    const screenProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'remote-pc', taskId: 'task-1' },
+      selectedDeviceId: null,
+      selectedWorkspace: null,
+      permissionMode: 'workspace-write' as const,
+      onSelectPermissionMode,
+      devices: [
+        {
+          id: 1,
+          device_id: 'mobile-local:phone',
+          name: '这台手机',
+          status: 'online' as const,
+          device_type: 'local' as const,
+          bind_shell: 'claudecode' as const,
+        },
+        {
+          id: 2,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...screenProps} />)
+    })
+
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    const choiceModal = () => renderer.root.findAllByType('Modal' as never).at(-2)!
+    expect(confirmModal().props.visible).toBe(false)
+
+    const openPermission = () => composer().props.secondaryLeadingAction.props.onPress()
+    await act(() => openPermission())
+    const fullAccessOption = renderer.root.findByProps({
+      testID: 'conversation-choice-full-access',
+    })
+    await act(() => {
+      fullAccessOption.props.onPress()
+      renderer.root.findByProps({ testID: 'conversation-choice-dismiss' }).props.onPress()
+    })
+
+    // Must not switch immediately or open the confirmation sheet while ChoiceSheet is still dismissing.
+    expect(onSelectPermissionMode).not.toHaveBeenCalled()
+    expect(confirmModal().props.visible).toBe(false)
+    expect(environment.alert).not.toHaveBeenCalled()
+
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    const confirmTexts = renderer.root
+      .findByProps({ testID: 'full-access-confirm' })
+      .findAllByType('Text' as never)
+      .map(node => node.props.children)
+    expect(confirmTexts).toContain('MacBook Pro')
+
+    // Cancel closes the sheet without enabling full-access.
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-cancel' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).not.toHaveBeenCalled()
+
+    // Re-open and confirm enables full-access.
+    await act(() => openPermission())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).toHaveBeenCalledExactlyOnceWith('full-access')
+  })
+
+  it('skips full-access confirmation sheet on phone-local devices or when already full-access', async () => {
+    const onSelectPermissionMode = vi.fn()
+    const localProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'mobile-local:phone', taskId: 'local-1' },
+      selectedDeviceId: 'remote-pc',
+      selectedWorkspace: null,
+      permissionMode: 'workspace-write' as const,
+      onSelectPermissionMode,
+      devices: [
+        {
+          id: 1,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+        {
+          id: 2,
+          device_id: 'mobile-local:phone',
+          name: '这台手机',
+          status: 'online' as const,
+          device_type: 'local' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...localProps} />)
+    })
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).toHaveBeenCalledExactlyOnceWith('full-access')
+
+    onSelectPermissionMode.mockClear()
+    await act(() =>
+      renderer.update(
+        <ConversationScreen
+          {...localProps}
+          currentAddress={{ deviceId: 'remote-pc', taskId: 'remote-1' }}
+          permissionMode="full-access"
+        />
+      )
+    )
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).toHaveBeenCalledExactlyOnceWith('full-access')
+  })
+
+  it('drops pending full-access confirmation when conversation switches before modal dismiss completes', async () => {
+    environment.platform = 'ios'
+    const onSelectPermissionMode = vi.fn()
+    const baseProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'remote-pc', taskId: 'task-1' },
+      selectedDeviceId: 'remote-pc',
+      selectedWorkspace: null,
+      permissionMode: 'workspace-write' as const,
+      onSelectPermissionMode,
+      devices: [
+        {
+          id: 1,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...baseProps} />)
+    })
+
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    const choiceModal = () => renderer.root.findAllByType('Modal' as never).at(-2)!
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+
+    // Switch conversation before ChoiceSheet's native Modal.onDismiss fires.
+    await act(() =>
+      renderer.update(
+        <ConversationScreen
+          {...baseProps}
+          currentAddress={{ deviceId: 'remote-pc', taskId: 'task-2' }}
+        />
+      )
+    )
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).not.toHaveBeenCalled()
+  })
+
+  it('shows command approval radio choices in full-access confirmation and in the full-access permission menu', async () => {
+    environment.platform = 'ios'
+    let preference!: ReturnType<typeof useRuntimePermissionPreference>
+    function Harness() {
+      preference = useRuntimePermissionPreference('account/device')
+      return (
+        <ConversationScreen
+          {...baseProps}
+          permissionMode={preference.permissionMode}
+          commandApproval={preference.commandApproval}
+          onSelectPermissionMode={preference.selectPermissionMode}
+          onSelectCommandApproval={preference.selectCommandApproval}
+        />
+      )
+    }
+    const baseProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'remote-pc', taskId: 'task-1' },
+      selectedDeviceId: 'remote-pc',
+      selectedWorkspace: null,
+      devices: [
+        {
+          id: 1,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<Harness />)
+    })
+    await act(() => preference.selectCommandApproval('automatic'))
+    await act(() => preference.selectPermissionMode('workspace-write'))
+
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    const choiceModal = () => renderer.root.findAllByType('Modal' as never).at(-2)!
+
+    // Selecting full-access opens confirmation sheet with all 3 command approval options.
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    expect(renderer.root.findByProps({ testID: 'full-access-confirm-option-manual' })).toBeTruthy()
+    expect(renderer.root.findByProps({ testID: 'full-access-confirm-option-ai' })).toBeTruthy()
+    expect(
+      renderer.root.findByProps({ testID: 'full-access-confirm-option-automatic' })
+    ).toBeTruthy()
+
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-option-manual' }).props.onPress()
+    )
+    let writes = 0
+    await store.setItemAsync.withImplementation(
+      async (key, value) => {
+        if (++writes > 1) throw new Error('second write interrupted')
+        store.values.set(key, value)
+      },
+      async () => {
+        await act(() =>
+          renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+        )
+      }
+    )
+    await act(() => renderer.update(<Harness key="restart" />))
+    expect(preference.permissionMode).toBe('full-access')
+    expect(preference.commandApproval).toBe('manual')
+    expect(writes).toBe(1)
+    store.setItemAsync.mockClear()
+
+    // Once full-access is active, the permission sheet lists all 3 command approval options,
+    // and switching to automatic requires confirmation.
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() => {
+      renderer.root
+        .findByProps({ testID: 'conversation-choice-command-approval-automatic' })
+        .props.onPress()
+      renderer.root.findByProps({ testID: 'conversation-choice-close' }).props.onPress()
+    })
+    await act(() => choiceModal().props.onRequestClose())
+    expect(preference.commandApproval).toBe('manual')
+    expect(store.setItemAsync).not.toHaveBeenCalled()
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+    )
+    expect(preference.commandApproval).toBe('automatic')
+    expect(store.setItemAsync).toHaveBeenCalledOnce()
   })
 })

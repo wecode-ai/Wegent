@@ -1,3 +1,7 @@
+import {
+  useWorkspaceTabPortalTargetId,
+  usePortalTargetRef,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import { useId, type PointerEventHandler, type ReactNode } from 'react'
 import {
   defaultAppearance,
@@ -37,6 +41,9 @@ export function DesktopSidebarFrame({
   onPointerLeave,
 }: DesktopSidebarFrameProps) {
   const sidebarId = useId()
+  const collapsedFrame = usePortalTargetRef(
+    useWorkspaceTabPortalTargetId('collapsed-workspace-sidebar')
+  )
   const appearance = useOptionalAppearance()
   const background = getWorkbenchBackground(
     appearance?.appearance ?? defaultAppearance,
@@ -48,6 +55,7 @@ export function DesktopSidebarFrame({
 
   return (
     <Container
+      ref={hidden ? collapsedFrame : undefined}
       id={sidebarId}
       data-testid={containerTestId}
       data-sidebar-translucent={
@@ -75,6 +83,7 @@ export function DesktopSidebarFrame({
           testId={resizeTestId}
           sidebarId={sidebarId}
           width={width}
+          className="after:-translate-x-full"
           onResizeStart={onResizeStart}
         />
       )}

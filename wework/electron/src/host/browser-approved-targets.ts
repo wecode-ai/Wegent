@@ -9,6 +9,7 @@ export interface BrowserTargetPage {
 }
 
 export interface BrowserUploadTargetSnapshot extends BrowserTargetPage {
+  multiple?: boolean
   selector: string
   backendNodeId: number
 }
@@ -96,16 +97,25 @@ export async function resolveNativeClickTarget(
 
 export async function resolveFileInputTarget(
   target: Target,
-  selector: string | null
-): Promise<{ selector: string; nodeId: number; backendNodeId: number }> {
+  selector: string | null,
+  chooserBackendId?: number
+): Promise<{ selector: string; nodeId: number; backendNodeId: number; multiple: boolean }> {
   const effectiveSelector = selector?.trim() || 'input[type="file"]'
   const { root } = (await target.sendCommand('DOM.getDocument', { depth: 1 })) as {
     root: { nodeId: number }
   }
-  const { nodeId } = (await target.sendCommand('DOM.querySelector', {
-    nodeId: root.nodeId,
-    selector: effectiveSelector,
-  })) as { nodeId: number }
+  const nodeId = chooserBackendId
+    ? (
+        (await target.sendCommand('DOM.pushNodesByBackendIdsToFrontend', {
+          backendNodeIds: [chooserBackendId],
+        })) as { nodeIds: number[] }
+      ).nodeIds[0]
+    : (
+        (await target.sendCommand('DOM.querySelector', {
+          nodeId: root.nodeId,
+          selector: effectiveSelector,
+        })) as { nodeId: number }
+      ).nodeId
   if (!nodeId) {
     throw new Error(
       `No file input element matches selector "${effectiveSelector}" in the embedded browser.`
@@ -123,7 +133,10 @@ export async function resolveFileInputTarget(
       `Matched element for selector "${effectiveSelector}" is not a file input in the embedded browser.`
     )
   }
-  return { selector: effectiveSelector, nodeId, backendNodeId: node.backendNodeId }
+  const multiple =
+    node.attributes?.some((item, index) => index % 2 === 0 && item.toLowerCase() === 'multiple') ??
+    false
+  return { selector: effectiveSelector, nodeId, backendNodeId: node.backendNodeId, multiple }
 }
 
 function hasFileInputAttribute(attributes: string[]): boolean {

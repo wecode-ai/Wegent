@@ -42,3 +42,11 @@ fn empty_receipt_expiry_does_not_compete_with_an_unrelated_writer() {
         assert_eq!(store.expire_assignment_receipts(&now()).unwrap(), 0);
     });
 }
+
+#[test]
+fn idle_coordination_does_not_compete_with_conversation_binding() {
+    with_other_writer(|store| {
+        assert_eq!(store.retry_failed_stand_in_routing(7).unwrap(), 0);
+        store.split_stand_in_connection_intake(7).unwrap();
+    });
+}

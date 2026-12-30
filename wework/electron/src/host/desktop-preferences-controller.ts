@@ -49,7 +49,8 @@ export class DesktopPreferencesController {
 
   update(
     patch: Record<string, unknown>,
-    expectedTelemetryConsentRevision?: number
+    expectedTelemetryConsentRevision?: number,
+    verify?: () => Promise<void>
   ): Promise<Record<string, unknown>> {
     if (
       Object.keys(patch).every(key =>
@@ -63,7 +64,10 @@ export class DesktopPreferencesController {
     ) {
       return this.store.update(patch, expectedTelemetryConsentRevision)
     }
-    const result = this.operation.then(() => this.apply(patch, expectedTelemetryConsentRevision))
+    const result = this.operation.then(async () => {
+      if (verify) await verify()
+      return this.apply(patch, expectedTelemetryConsentRevision)
+    })
     this.operation = result.then(
       () => undefined,
       () => undefined

@@ -14,7 +14,10 @@ export class RuntimeTaskMachine {
   private readonly settledTurnIds = new Set<string>()
   private readonly retiredExecutorEpochs = new Set<string>()
 
-  constructor(address: RuntimeTaskAddress, unread = false) {
+  private readonly onChange?: () => void
+
+  constructor(address: RuntimeTaskAddress, unread = false, onChange?: () => void) {
+    this.onChange = onChange
     this.state = {
       address,
       task: null,
@@ -60,6 +63,7 @@ export class RuntimeTaskMachine {
     if (changed) {
       this.revision += 1
       this.snapshot = undefined
+      this.onChange?.()
     }
     return changed
   }

@@ -17,9 +17,8 @@ import { TextField as ControlInput } from '@wegent/collaboration/controls/TextFi
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Laptop, Loader2, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { SettingsPage, SettingsPageHeader } from '@/components/settings/settings-ui'
-
-const RESTART_CODEX_APP_SERVER_METHOD = 'runtime.codex.app_server.restart'
 
 interface CloudProxySettingsConnection {
   isConnected: boolean
@@ -100,7 +99,6 @@ export function ProxySettingsPage() {
               disabled={loading || refreshing}
               className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-background text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
               aria-label={t('workbench.proxy_config_refresh')}
-              title={t('workbench.proxy_config_refresh')}
             >
               {refreshing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -343,7 +341,9 @@ function LocalProxySettingsSection() {
     try {
       const proxyUrl = await resolveLocalCodexProxyUrl()
       if (!resource.hasSubscribers()) return
-      await requestLocalExecutor(RESTART_CODEX_APP_SERVER_METHOD, { proxyUrl })
+      await resolveRuntimeProviderExtension('lifecycle').restartRuntime(requestLocalExecutor, {
+        proxyUrl,
+      })
       if (!resource.hasSubscribers()) return
       if (revision.current === appliedRevision) {
         setLocalRestartRequired(false)

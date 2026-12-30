@@ -159,6 +159,37 @@ fn prepared_payload_keeps_override_and_unready_release_semantics() {
         actual, expected,
         "A ready release without an override keeps stored package metadata"
     );
+
+    // A release override renders the scanned components with the manifest as
+    // the accountAuth source of truth (source `_plugin_payload`).
+    release.manifest_json = brz_mysql::Json(brz_json::OpaqueJson::from_serializable(json!({
+        "connectors": [
+            {"slug": "kept", "accountAuth": {"protocolVersion": 1, "credentialType": "bearer",
+                                             "adapter": "scripts/account-auth.py"}},
+            {"slug": "dropped"}
+        ]
+    })));
+    release.scan_report_json = brz_mysql::Json(brz_json::OpaqueJson::from_serializable(json!({
+        "components": {"connectors": [
+            {"slug": "kept"},
+            {"slug": "dropped", "accountAuth": {"adapter": "scanned.py"}}
+        ]}
+    })));
+    let actual = plugin_payload::prepare(&installed, &document, Some(77), true)
+        .render(Some(&release))
+        .unwrap();
+    assert_eq!(
+        actual["components"]["connectors"][0]["accountAuth"],
+        json!({"protocolVersion": 1, "credentialType": "bearer",
+               "adapter": "scripts/account-auth.py"}),
+        "the manifest declares the connector auth"
+    );
+    assert!(
+        actual["components"]["connectors"][1]
+            .get("accountAuth")
+            .is_none(),
+        "a manifest without the declaration must not keep the scanned one"
+    );
 }
 
 #[tokio::test]
@@ -185,4 +216,91 @@ async fn source_preservation_capability_comes_from_catalog_ownership() {
     assert_eq!(payloads[1]["personal_source_owner"], true);
     assert!(payloads[2].get("personal_source_owner").is_none());
     assert_eq!(fixture.queries().len(), 1);
+}
+
+#[tokio::test]
+async fn snapshot_retry_reuses_only_its_own_signing_clock() {
+    let mut release = super::super::auto_update::tests::release_row(1, 2);
+    release.status = "ready".into();
+    release.scan_status = "passed".into();
+    let clock = DispatchClock::new();
+    assert!(dispatch_time(None, Some(&clock)).await.unwrap().is_none());
+    assert!(clock.get().is_none());
+    let first = dispatch_time(Some(&release), Some(&clock)).await.unwrap();
+    assert!(first.is_some());
+    assert_eq!(
+        dispatch_time(Some(&release), Some(&clock)).await.unwrap(),
+        first
+    );
+    assert!(dispatch_time(Some(&release), None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn persisted_replacement_reads_installs_in_source_order_and_rechecks_single_owner() {
+    let fixture = MysqlRows::start_results(|sql| {
+        assert!(sql.contains("kinds.user_id = 7"));
+        assert!(!sql.contains('?'));
+        (installed_row(0, json!({})), vec![])
+    })
+    .await;
+    let mut keys = PackageKeys::default();
+    let mut query = &fixture.mysql;
+    let payload = build_persisted(&mut query, 7, "target", None, &mut keys)
+        .await
+        .unwrap();
+    assert_eq!(
+        payload,
+        json!({"mode":"replace","skills":[],"mcps":[],"plugins":[]})
+    );
+    load_delta_plugins(&mut query, 7, "target", &[42], None, None)
+        .await
+        .unwrap();
+    let reads = fixture.queries();
+    assert_eq!(reads.len(), 4);
+    for (sql, kind) in reads.iter().zip([
+        "InstalledSkill",
+        "InstalledPlugin",
+        "InstalledMCP",
+        "InstalledPlugin",
+    ]) {
+        assert!(sql.contains(&format!("kinds.kind = '{kind}'")));
+    }
+    assert!(reads[3].contains("kinds.id IN (42)"));
+}
+
+#[test]
+fn remote_package_free_snapshot_matches_executor_ack_without_accepting_drift() {
+    use crate::plugins_installed::plugin_sync_protocol::validate_plugin_ack;
+
+    let document = json!({"spec":{"version":null}});
+    let row = InstalledKindRow {
+        id: 7,
+        user_id: 1,
+        name: "demo".into(),
+        kind: "InstalledPlugin".into(),
+        namespace: "default".into(),
+        is_active: true,
+        json: brz_mysql::Json(brz_json::OpaqueJson::from_serializable(&document)),
+        created_at: Default::default(),
+        updated_at: Default::default(),
+    };
+    let plugin = plugin_payload::prepare(&row, &document, None, false)
+        .render(None)
+        .unwrap();
+    let payload = json!({"scope":"plugins","plugins":[plugin],
+        "plugin_sync":{"version":2,"generation":3,"complete":true}});
+    // PluginSyncSpec defaults the version and the executor serializes Option::None as null.
+    let mut ack = json!({"scope":"plugins","success":true,"plugin_sync":payload["plugin_sync"],
+        "plugins":[{"id":7,"generation":3,"operation":"upsert","status":"synced",
+            "version":"latest","checksum":null}]});
+    assert_eq!(validate_plugin_ack(&payload, &ack), None);
+    for (field, value) in [("version", "other"), ("checksum", "sha256:unexpected")] {
+        let old = ack["plugins"][0][field].take();
+        ack["plugins"][0][field] = json!(value);
+        assert_eq!(
+            validate_plugin_ack(&payload, &ack),
+            Some("Device returned a mismatched plugin package acknowledgement")
+        );
+        ack["plugins"][0][field] = old;
+    }
 }

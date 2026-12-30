@@ -5,7 +5,10 @@ import { join } from 'node:path'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { verifyRestoredQueuedTask } from '../modules/interrupted-task-recovery.mjs'
+import {
+  openRecoveryTask,
+  verifyRestoredQueuedTask,
+} from '../modules/interrupted-task-recovery.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { queueTeamRestart } from '../modules/queue-team-restart.mjs'
 import { queueControlRestart } from '../modules/queued-control-restart.mjs'
@@ -39,23 +42,26 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         held.requests += 1
         await held.wait
       }
+      const at = Date.now()
+      const seconds = Math.floor(at / 1000)
       if (holdQuota) {
-        resetAt = Math.max(resetAt, Math.floor(Date.now() / 1000) + 5)
+        resetAt = Math.max(resetAt, seconds + 5)
       }
       if (episode) {
         const returnedResetAt = resetAt * 1000
         response.once('finish', () => episode.add(returnedResetAt))
       }
-      console.info('[desktop-e2e] quota usage snapshot', { at: Date.now(), resetAt, holdQuota })
+      const limited = seconds < resetAt
+      console.info('[desktop-e2e] quota usage snapshot', { at, resetAt, holdQuota })
       return {
         plan_type: 'enterprise',
         rate_limit: {
-          allowed: Date.now() >= resetAt * 1000,
-          limit_reached: Date.now() < resetAt * 1000,
+          allowed: !limited,
+          limit_reached: limited,
           primary_window: {
-            used_percent: Date.now() < resetAt * 1000 ? 100 : 0,
+            used_percent: limited ? 100 : 0,
             reset_at: resetAt,
-            reset_after_seconds: Math.max(0, resetAt - Math.floor(Date.now() / 1000)),
+            reset_after_seconds: Math.max(0, resetAt - seconds),
             limit_window_seconds: 18_000,
           },
           secondary_window: null,
@@ -94,7 +100,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       const owner = await fetchJson(cloud.backendUrl + '/api/users/me', {
         headers: { Authorization: 'Bearer ' + cloud.authToken },
       })
-      await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
+      const projectId = await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
       const cloudRpc = (method, params) =>
@@ -343,8 +349,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         usageHold = undefined
         releaseUsage()
       }
-      await control.command('waitFor', `[data-testid="runtime-local-task-row-${taskId}"]`)
-      await control.command('click', `[data-testid="runtime-local-task-row-${taskId}"]`)
+      await openRecoveryTask(control, projectId, taskId)
       await control.command('waitFor', '[data-testid="runtime-quota-wait-status"]')
       const cloudGoals = await queueCloudQuotaGoals({
         cloud,
@@ -369,7 +374,8 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       ).processIds.at(-1)
       const ownerExecutorPid = cloud.remoteExecutor.pid
       const localApp = (await cloud.devices()).find(
-        device => device.device_type === 'app' && device.execution_target_id === teamRestart.deviceId
+        device =>
+          device.device_type === 'app' && device.execution_target_id === teamRestart.deviceId
       )
       assert.ok(localApp?.device_id, 'The local Team target must have a registered App record')
       assert.equal(localApp.status, 'online')
@@ -570,8 +576,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       assert.equal((await task(stoppedPreparation.taskId)).threadId, preparation.threadId)
 
       const cancelled = await create('quota-cancel', 10, true)
-      await control.command('waitFor', '[data-testid="runtime-local-task-row-quota-cancel"]')
-      await control.command('click', '[data-testid="runtime-local-task-row-quota-cancel"]')
+      await openRecoveryTask(control, projectId, cancelled.taskId)
       await control.command('waitFor', '[data-testid="cancel-quota-recovery"]')
       await control.command('click', '[data-testid="cancel-quota-recovery"]')
       await waitForValue(

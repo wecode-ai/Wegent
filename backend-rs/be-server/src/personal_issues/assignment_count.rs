@@ -1,21 +1,31 @@
 //! Lightweight badge for outstanding human Issue assignments.
 use super::*;
+use brz_mysql::MysqlService;
 use brz_redis::Redis;
+use brz_redis::RedisService;
 
-#[derive(FromMysqlRow, Serialize)]
-struct AssignmentCount {
-    count: i64,
+#[derive(Deserialize, Default)]
+pub(super) struct CountQuery {
+    #[serde(default)]
+    pub(super) unlinked: bool,
 }
 
 #[brz_http_server::get("/api/v1/me/issue-assignment-count")]
-async fn assignment_count(
-    #[inject(state)] state: &AppState,
+pub(super) async fn assignment_count(
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
-) -> Result<AssignmentCount, FastApiError> {
+    query: Query<CountQuery>,
+) -> Result<Value, FastApiError> {
     let user_id = user.0.id;
-    let visible = crate::cloud_projects::project_access_statement(user_id, None, None);
+    // The desktop already projects project assignments from live My Work pages.
+    let projects = if query.unlinked {
+        String::new()
+    } else {
+        let visible = crate::cloud_projects::project_access_statement(user_id, None, None);
+        format!("OR issue.cloud_project_id IN (SELECT loop_items_id FROM ({visible}) AS visible)")
+    };
     let invited = collaborator_exists("issue.id", "?");
-    state.mysql.fetch_one(
+    let (count,): (i64,) = mysql.fetch_one(
         format!(
             "SELECT COUNT(*) AS count FROM loop_items AS issue
              WHERE issue.assignee_user_id=? AND issue.resource_type='task'
@@ -25,14 +35,20 @@ async fn assignment_count(
                  ((issue.cloud_project_id IS NULL OR issue.cloud_project_id='') AND
                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(issue.metadata,'$.archived')),'false')='false' AND
                   (issue.created_by_user_id=? OR {invited}))
-                 OR issue.cloud_project_id IN (SELECT loop_items_id FROM ({visible}) AS visible)
+                 {projects}
              )"
         ),
         (user_id, user_id, user_id),
-    ).await.map_err(internal)
+    ).await.map_err(internal)?;
+    // Distinct fields prevent older servers' totals being added to project counts.
+    Ok(if query.unlinked {
+        json!({"unlinked_count": count})
+    } else {
+        json!({"count": count})
+    })
 }
 
-pub(super) async fn invalidate(state: &AppState, user_id: i32) {
+pub(super) async fn invalidate(optional_redis: Option<&RedisService>, user_id: i32) {
     use crate::socketio_emit::SOCKETIO_CHANNEL;
 
     let room = format!("wework-runtime:user:{user_id}");
@@ -45,7 +61,7 @@ pub(super) async fn invalidate(state: &AppState, user_id: i32) {
         &frame,
     )
     .await;
-    if let Some(redis) = &state.redis {
+    if let Some(redis) = optional_redis {
         let message = crate::socketio_emit::emit_message(
             "runtime:event",
             &serde_json::to_string(&json!([frame])).expect("JSON value"),

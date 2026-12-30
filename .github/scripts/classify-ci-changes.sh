@@ -28,7 +28,12 @@ classify_path() {
   local path="$1"
 
   case "$path" in
-    .github/scripts/verify-native-event-goal.sh)
+    .github/scripts/run-rust-ignored-test.sh)
+      changed[backend_rs]=true
+      changed[executor]=true
+      return
+      ;;
+    .github/scripts/verify-native-event-goal.sh | .github/scripts/run-executor-platform-tests.sh)
       changed[executor]=true
       return
       ;;
@@ -122,6 +127,7 @@ classify_path() {
       changed[wework_e2e]=true
       ;;
     .github/workflows/e2e-tests.yml | \
+      .github/scripts/prepare-e2e-images.sh | \
       .github/scripts/run-attachment-replica-e2e.sh | \
       .github/scripts/run-knowledge-provider-e2e.sh | \
       .github/scripts/test-e2e-resource-reuse.mjs | \
@@ -167,10 +173,13 @@ classify_path() {
       changed[wegent_cli]=true
       changed[platform_e2e]=true
       ;;
+    piece-runtime/* | piece-browser/* | examples/activepieces/*)
+      changed[platform_e2e]=true
+      ;;
     docs/*/wegent/developer-guide/collaboration-permissions.md)
       changed[backend]=true
       ;;
-    backend-rs/be-server/src/cloud_projects* | backend-rs/project-coordination/* | backend-rs/config/routes.toml)
+    backend-rs/be-server/src/cloud_projects* | backend-rs/project-coordination/* | packages/smart-app-sdk/wegent.js | backend-rs/be-server/src/startup/routes.rs)
       changed[backend]=true
       changed[backend_rs]=true
       changed[platform_e2e]=true
@@ -196,7 +205,18 @@ classify_path() {
       changed[platform_e2e]=true
       changed[wework_e2e]=true
       ;;
+    shared/data/collaboration-templates.en.json)
+      changed[executor]=true
+      changed[frontend]=true
+      changed[wework]=true
+      changed[platform_e2e]=true
+      changed[wework_e2e]=true
+      ;;
     shared/*)
+      if [[ "$path" == shared/data/collaboration-templates.json ]]; then
+        changed[executor]=true
+        changed[wework_e2e]=true
+      fi
       if [[ "$path" == shared/assets/codex-models/* ]]; then
         changed[backend_rs]=true
         changed[wework_e2e]=true
@@ -239,6 +259,11 @@ classify_path() {
       changed[wework]=true
       changed[wework_e2e]=true
       ;;
+    # Mobile continuation uses the real stand-in cloud checkpoint.
+    wework-mobile/src/services/remoteMessages.ts | \
+      wework-mobile/src/services/devicePinSession.ts | wework-mobile/src/hooks/mobileFollowUp.ts)
+      changed[wework_e2e]=true
+      ;;
     # Phone-local payloads reuse the existing real native lifecycle checkpoint.
     wework-mobile/src/services/localRuntimeApi*)
       changed[wework_e2e]=true
@@ -248,6 +273,11 @@ classify_path() {
       wework-mobile/src/domain/mobileSubagents* | \
       wework-mobile/src/domain/mobileProcessingBlocks* | \
       wework-mobile/src/services/mobileTranscriptTransfer*)
+      changed[wework_e2e]=true
+      ;;
+    # Remote files, child transcripts and interactive replies share the remote task checkpoint.
+    wework-mobile/src/services/mobileRemoteFiles.ts | wework-mobile/src/services/mobileSubagentTranscript.ts | \
+      wework-mobile/src/components/AssistantMarkdown* | wework-mobile/src/services/mobileVisualization*)
       changed[wework_e2e]=true
       ;;
     # Mobile file browsing reuses the real cloud-device file protocol checkpoint.

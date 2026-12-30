@@ -19,6 +19,7 @@ const OPERATIONS: &[&str] = &[
     "plugin.auth.oauth.revocations",
     "plugin.auth.prepare",
     "plugin.auth.read",
+    "plugin.auth.recovery",
     "plugin.auth.transfer.abort",
     "plugin.auth.transfer.finish",
     "plugin.auth.transfer.prepare",
@@ -48,6 +49,7 @@ pub(super) struct ExchangeTiming {
     pub policy_initialize_mixed_ms: Option<u64>,
     pub auth_read_mysql_ms: Option<u64>,
     pub auth_transaction_mixed_ms: Option<u64>,
+    pub auth_recovery_maintenance_mixed_ms: Option<u64>,
     pub transaction: WriteTransactionTiming,
     pub auth_verify_redis_ms: Option<u64>,
     pub auth_verify_redis_calls: Option<u64>,
@@ -104,6 +106,7 @@ impl ExchangeTiming {
             policy_initialize_mixed_ms: None,
             auth_read_mysql_ms: None,
             auth_transaction_mixed_ms: None,
+            auth_recovery_maintenance_mixed_ms: None,
             transaction: WriteTransactionTiming::default(),
             auth_verify_redis_ms: None,
             auth_verify_redis_calls: None,
@@ -166,7 +169,17 @@ impl ExchangeTiming {
         } else {
             "success"
         };
-        tracing::info!(
+        // Keep one timing event per request, including negotiated HTTP 200 retries.
+        macro_rules! log_exchange {
+            ($($fields:tt)*) => {
+                if status == StatusCode::SERVICE_UNAVAILABLE.as_u16() {
+                    tracing::warn!($($fields)*);
+                } else {
+                    tracing::info!($($fields)*);
+                }
+            };
+        }
+        log_exchange!(
             request_id = self.request_id.as_deref(),
             operation = self.operation,
             short_lease_admission = self.opted_in,
@@ -190,6 +203,7 @@ impl ExchangeTiming {
             policy_initialize_mixed_ms = self.policy_initialize_mixed_ms,
             auth_read_mysql_ms = self.auth_read_mysql_ms,
             auth_transaction_mixed_ms = self.auth_transaction_mixed_ms,
+            auth_recovery_maintenance_mixed_ms = self.auth_recovery_maintenance_mixed_ms,
             auth_begin_mysql_ms = self.transaction.begin_mysql_ms,
             auth_owner_mysql_ms = self.transaction.owner_mysql_ms,
             auth_read_revisions_mixed_ms = self.transaction.read_revisions_mixed_ms,

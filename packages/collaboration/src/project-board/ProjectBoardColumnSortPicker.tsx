@@ -3,6 +3,7 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { controlPopupSurface } from '../controls/recipes'
 import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
 import { ArrowDown, ArrowDownWideNarrow, ArrowUp, Check, ChevronDown, Plus, X } from 'lucide-react'
 import { useId, useState, type ComponentType } from 'react'
@@ -40,12 +41,15 @@ function RulePicker({
           <button
             type="button"
             data-testid={testId}
-            className={`flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-border px-2 text-left text-sm hover:bg-muted md:min-h-8 ${focusStyle}`}
+            className={`group/sort flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-border px-2 text-left text-sm hover:bg-muted data-[open]:bg-muted md:min-h-8 ${focusStyle}`}
           />
         }
       >
         <span className="truncate">{labels[rule]}</span>
-        <ChevronDown className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+        <ChevronDown
+          className="h-4 w-4 shrink-0 text-text-secondary transition-transform group-data-[open]/sort:rotate-180 motion-reduce:transition-none"
+          aria-hidden="true"
+        />
       </PopoverTrigger>
       <PopoverContent
         align="start"
@@ -53,7 +57,7 @@ function RulePicker({
         collisionPadding={12}
         aria-label={labels.label}
         data-testid={`${testId}-options`}
-        className="z-system-popover w-56 rounded-xl border border-border bg-popover p-1 text-text-primary shadow-xl outline-none"
+        className={`${controlPopupSurface} max-h-[var(--available-height)] w-56 overflow-y-auto p-1`}
         initialFocus="auto"
       >
         {available.map(mode => (
@@ -63,7 +67,7 @@ function RulePicker({
             type="button"
             data-testid={`${testId}-${mode}`}
             aria-pressed={mode === rule}
-            className={`flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted md:min-h-8 ${focusStyle}`}
+            className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-muted md:min-h-8 ${mode === rule ? 'bg-muted/60 font-medium' : ''} ${focusStyle}`}
             onClick={() => {
               onChange(mode)
               setOpen(false)
@@ -174,7 +178,7 @@ export function ProjectBoardColumnSortPicker({
           aria-describedby={descriptionId}
           data-testid={`${testId}-popover`}
           data-embedded-browser-occlusion
-          className={`${portalTheme.className} z-system-popover w-[400px] max-w-[calc(100vw-24px)] rounded-xl border border-border bg-popover p-3 text-text-primary shadow-xl outline-none`}
+          className={`${portalTheme.className} ${controlPopupSurface} w-[400px] max-w-[calc(100vw-24px)] p-3`}
         >
           <div className="mb-3">
             <h3 id={titleId} className="text-sm font-medium">

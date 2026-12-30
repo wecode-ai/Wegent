@@ -13,10 +13,10 @@ impl RuntimeWorkRpcHandler {
             .filter(|command| marker["commandId"] == *command)
             .ok_or_else(|| denied("Inquiry feedback has no exact command receipt"))?;
         let record = self.read_inquiry(id)?;
-        let origin = &link.runtime_handle["origin"];
+        let (user, role) = project::principal(link)?;
         if record["task_id"] != link.local_task_id
-            || record["user_id"] != origin["userId"]
-            || record["role_id"] != origin["standInId"].as_str().unwrap_or("@primary")
+            || record["user_id"] != user
+            || record["role_id"] != role
             || record["device_id"] != self.device_id
         {
             return Err(denied("Inquiry feedback belongs to another conversation"));
@@ -56,16 +56,17 @@ impl RuntimeWorkRpcHandler {
         let origin = &link.runtime_handle["origin"];
         let role = self
             .inquiry_role(
-                origin["userId"]
+                record["user_id"]
                     .as_i64()
                     .ok_or_else(|| denied("Missing inquiry owner"))?,
-                origin["standInId"].as_str().unwrap_or("@primary"),
+                field(&record, "role_id")?,
                 link,
             )
             .await;
         let role = match role {
             Err(error)
-                if origin["type"] == "issue_dispatch" && Self::inquiry_role_ends_wait(&error) =>
+                if (origin["type"] == "issue_dispatch" || project::project_record(&record))
+                    && Self::inquiry_role_ends_wait(&error) =>
             {
                 self.close_invalid_issue_inquiry(field(marker, "inquiryId")?, &error.code)?;
                 return Err(AppIpcError::new("subscription_cancelled", &error.message));
@@ -195,7 +196,10 @@ impl RuntimeWorkRpcHandler {
         }) {
             let Some(link) = self
                 .local_task_link(field(record, "task_id")?)
-                .filter(|link| link.runtime_handle["origin"]["type"] == "issue_dispatch")
+                .filter(|link| {
+                    link.runtime_handle["origin"]["type"] == "issue_dispatch"
+                        || project::project_record(record)
+                })
             else {
                 continue;
             };

@@ -54,14 +54,49 @@ impl TurnSettlement {
         })
     }
 
+    pub(super) fn plan_assistant_message(
+        &self,
+        link: &mut RuntimeTaskLink,
+        request: &ExecutionRequest,
+        blocks: Vec<Value>,
+    ) -> (Option<Value>, Option<(String, Vec<Value>)>) {
+        let timestamp = now_ms();
+        let message = self.assistant_message(&link.local_task_id, request, blocks, timestamp);
+        link.updated_at = timestamp;
+        if link.runtime == "codex" && !link.has_platform_history() {
+            (
+                None,
+                link.thread_id.clone().map(|thread| (thread, vec![message])),
+            )
+        } else {
+            (Some(message), None)
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn project_assistant_message(
         &self,
         link: &mut RuntimeTaskLink,
         request: &ExecutionRequest,
         blocks: Vec<Value>,
-    ) {
-        let local_task_id = &link.local_task_id;
-        let timestamp = now_ms();
+    ) -> Option<(String, Vec<Value>)> {
+        let (appended, completed) = self.plan_assistant_message(link, request, blocks);
+        if let Some(message) = appended {
+            super::super::runtime_handle_messages::append_runtime_handle_message(
+                &mut link.runtime_handle,
+                message,
+            );
+        }
+        completed
+    }
+
+    pub(super) fn assistant_message(
+        &self,
+        local_task_id: &str,
+        request: &ExecutionRequest,
+        blocks: Vec<Value>,
+        timestamp: i64,
+    ) -> Value {
         let mut message = json!({
             "id": format!("{local_task_id}:assistant:{}", request.subtask_id),
             "taskId": local_task_id,
@@ -80,18 +115,7 @@ impl TurnSettlement {
         if let Some(error) = self.reason.as_ref().filter(|_| self.content.is_none()) {
             message["error"] = Value::String(error.to_owned());
         }
-        if link.runtime == "codex" && !link.has_platform_history() {
-            if let Some(thread) = &link.thread_id {
-                append_completed_transcript_messages(
-                    &mut link.runtime_handle,
-                    thread,
-                    vec![message],
-                );
-            }
-        } else {
-            append_runtime_handle_message(&mut link.runtime_handle, message);
-        }
-        link.updated_at = timestamp;
+        message
     }
 
     pub(super) fn deliver(

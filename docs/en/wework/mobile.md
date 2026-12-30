@@ -19,36 +19,42 @@ Remote computer operations require the same account and current consent on the t
 ## Run on this phone
 
 The app opens directly into the task list without Backend login. Builds with the runtime prepare
-local execution automatically; view status or retry in **Settings → Local execution (本机执行)**.
+local execution automatically; view status or retry in **Settings → This phone → Local execution (本机执行)**.
 Before login, **All / This phone** filters are hidden and new conversations use the phone by default.
 Projects, Git, conversations, attachments and processes belong to a persistent phone environment.
 Wegent login, logout and account changes preserve local work and its filesystem.
 
-Open **Settings → Models and accounts (模型与账号) → OpenAI account (OpenAI 账号)** and tap
+Open **Settings → This phone → AI providers → OpenAI account (OpenAI 账号)** and tap
 **Sign in with OpenAI (使用 OpenAI 账号登录)** for official browser authorization. The explicit
 **Use device code (使用设备码登录)** option is also available; some accounts must enable it in ChatGPT
 settings. The account and model catalog refresh only after Codex confirms success.
 
-Use **Settings → Models and accounts → Add model (添加模型)** to configure API Base URL, model ID,
-API Key (optional for unauthenticated services), and an optional display name. Only **Responses API**
-is supported. **Test connection (测试连接)** sends a real tool-call probe; **Save model (保存模型)** makes
+Tap **＋** in **AI providers (AI 服务商)** to share a service address and key across multiple models.
+
+Use **Settings → This phone → AI providers → Add standalone model (单独添加模型)** to configure API Base URL, model ID,
+API Key (optional for unauthenticated services), and an optional display name. Standalone models use **Responses API**. **Test connection (测试连接)** sends a real tool-call probe; **Save (保存)** makes
 the model selectable in chat. Keys remain in device secure storage.
 
 Saving a model or starting OpenAI login first asks for explicit task-data sharing confirmation.
 Only **Agree and continue (同意并继续)** starts the operation; cancellation preserves the input.
-Read the [privacy policy](./mobile-privacy.md) through the model-page link or **Settings → Privacy
+Read the [privacy policy](./mobile-privacy.md) through the model-page link or **Settings → General → Privacy
 (隐私) → Privacy policy (隐私政策)**. The complete notice is bundled for offline reading in Chinese
 and English; only **View public version** opens an external website. Messages, attachments, required file contents and tool output
 may be sent to the selected model provider. Local tool execution does not mean local model inference.
 
-For Backend models and cloud devices, use **Settings → Sign in to Wegent (登录 Wegent)** to configure
-the Backend address and authorize. Device filters appear after login. Settings is a full-screen page
-with a top-right **×** close button; the existing new-chat layout remains unchanged.
+**Settings → This phone → Tools** includes the following options.
 
-The first launch separately asks whether to share anonymous usage data. If allowed, the app sends bounded installation, foreground-duration, startup, jank and task-outcome data for installation, usage and stability reporting. Chats, code, file paths and credentials are excluded. Sharing is off by default and can be changed in **Settings → Privacy → Help improve WeWork**.
+- **Environment variables** stay in secure device storage by default. Granting shell access writes the selected variable to the local Codex configuration. Avoid printing secrets in commands because tool output may be sent to the model.
+- **Skills** can be imported from a link, pasted text, a file or ClawHub. Review the source and full instructions first. Imports include only `SKILL.md` and omit supporting scripts and assets.
+- **MCP integration** lets you add a server manually or import a JSON configuration.
+
+For Backend models and cloud devices, use **Settings → Remote connections → Sign in to Wegent (登录 Wegent)** to configure
+the Backend address and authorize. Device filters appear after login.
+
+The first launch separately asks whether to share anonymous usage data. If allowed, the app sends bounded installation, foreground-duration, startup, jank and task-outcome data for installation, usage and stability reporting. Chats, code, file paths and credentials are excluded. Sharing is off by default and can be changed in **Settings → General → Privacy → Help improve WeWork**.
 
 Upgrades adopt existing local data. If multiple legacy environments exist, select one in
-**Settings → Local execution**. An explicit switch stops current execution first, without merging or
+**Settings → This phone → Local execution**. An explicit switch stops current execution first, without merging or
 deleting either environment's files or conversations.
 
 Local execution currently requires an iPhone device build with the runtime resources. Android continues to support remote devices. The embedded Linux environment does not implement read-only or workspace sandboxes. Select **Full access (完整访问)** explicitly; access remains inside the iOS app sandbox. An existing restricted permission selection is never silently elevated.
@@ -73,15 +79,27 @@ The device strip shows online devices by default and scrolls horizontally on its
 
 Projects with the same name remain separate for each device and workspace. Gray text beside a project comes from its actual workspace label or directory name. Tap the project name to expand its conversations, or the compose icon on the right to start a conversation in that workspace.
 
+<a id="mobile-conversation-refresh"></a>
+
 ## Start or continue a conversation
+
+Scroll toward the top of an existing conversation to load older messages. Once at the top, pull down and release to refresh the latest messages in that conversation. You can keep reading while it refreshes.
 
 Tap **Ask Wework (向 Wework 提问)** at the bottom of the home screen to open a new conversation. Once the page transition finishes and the composer is available, it receives focus and opens the keyboard so you can type immediately. Choose a device and project above the composer. After selecting a workspace, you can use the existing workspace or create a Git worktree. Starting a conversation requires an online device in the current scope that supports task creation.
 
-After selecting a project, tap **Work locally → New worktree (在本地工作 → 新建工作树)**, then tap the branch row to open **Starting branch (启动分支)** and search existing branches. The current branch is the default. Sending the first message creates an independent worktree without checking out another branch in the original directory. Follow-up messages continue in that worktree. Selecting another project or device, or starting a new conversation, resets the launch mode and branch selection.
+After selecting a project, tap **Work locally → New worktree (在本地工作 → 新建工作树)**, then tap the branch row to open **Starting branch (启动分支)** and search existing branches. The current branch is the default. Sending the first message creates an independent worktree without checking out another branch in the original directory. Follow-up messages continue in that worktree. The phone remembers the work mode and starting branch for each device, project and workspace, with separate preferences for each remote account. Choosing the current branch follows the repository’s current branch on subsequent launches. Working locally preserves the previous worktree choice. Existing conversations are unaffected.
 
 The workspace-owning device checks worktree capabilities, the repository, and write access using the same rules as PC Wework. An unavailable **New worktree** option displays the reason. Failed reads can be explicitly retried, and current-workspace execution remains available. Phone-local execution and authorized remote devices use the same worktree protocol.
 
 Tap the composer to expand its toolbar, enter a message, and tap the up arrow to send. Use **Follow up (跟进)** to continue an existing conversation. While it runs, the square stop button cancels the current response. The top-left back button returns to the list; the compose icon at the top right of a conversation starts another conversation.
+
+<a id="mobile-reply-suggestions"></a>
+
+## Reply suggestions
+
+After Codex finishes a reply, a gray suggestion may appear in the empty composer. Press Space or tap **Accept (采纳)** to insert it as a draft. Edit it and tap the up arrow to send. Typing something else hides the suggestion.
+
+Suggestions are on by default and use the current conversation’s model and allowance. Turn them off on the home screen under **Wework ▾ → Settings → General → Input → Predict the next reply (预测下一条回复)**. A connected computer must support predictions and have [remote task access](./devices.md) enabled.
 
 ## Voice input
 

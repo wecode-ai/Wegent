@@ -108,7 +108,10 @@ fn task_project_update_statement_clears_the_project_and_rewrites_json() {
 #[test]
 fn task_by_id_refresh_statement_reads_by_primary_key_without_a_limit() {
     let sql = task_by_id_refresh_statement("tasks");
-    assert!(sql.starts_with("SELECT id, user_id, kind, name"), "{sql}");
+    assert!(
+        sql.starts_with("SELECT tasks.id, tasks.user_id, tasks.kind, tasks.name"),
+        "{sql}"
+    );
     assert!(sql.contains("FROM tasks"), "{sql}");
     assert!(sql.ends_with("WHERE tasks.id = ?"), "{sql}");
     assert!(!sql.to_uppercase().contains("LIMIT"), "{sql}");

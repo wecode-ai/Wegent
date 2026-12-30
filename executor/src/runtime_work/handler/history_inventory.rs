@@ -121,6 +121,34 @@ pub(super) fn history_batch(
     Ok(batch)
 }
 
+/// A turn only observes the size of its own local native rollout.
+pub(super) fn thread_rollout_bytes(
+    home: &Path,
+    database: &Path,
+    id: &str,
+) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+    use rusqlite::OptionalExtension;
+
+    if !database.try_exists()? {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let recorded = db
+        .query_row(
+            "SELECT rollout_path FROM threads WHERE id=?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let Some(recorded) = recorded else {
+        return Ok(None);
+    };
+    owned_metadata(home, Path::new(&recorded), id)?
+        .map(|(file, _)| fs::metadata(file).map(|metadata| metadata.len()))
+        .transpose()
+        .map_err(Into::into)
+}
+
 fn owned_metadata(
     home: &Path,
     path: &Path,
@@ -238,5 +266,28 @@ mod tests {
                 expected.join(format!("archived_sessions/rollout-{id}.jsonl"))
             );
         }
+        assert_eq!(
+            thread_rollout_bytes(&home, &database, "match").unwrap(),
+            Some(
+                fs::metadata(home.join("archived_sessions/rollout-match.jsonl"))
+                    .unwrap()
+                    .len()
+            )
+        );
+        assert_eq!(
+            thread_rollout_bytes(&home, &database, "missing").unwrap(),
+            None
+        );
+        db.execute(
+            "UPDATE threads SET rollout_path=?1 WHERE id='mismatch'",
+            [home
+                .join("archived_sessions/rollout-mismatch.jsonl")
+                .to_str()],
+        )
+        .unwrap();
+        assert_eq!(
+            thread_rollout_bytes(&home, &database, "mismatch").unwrap(),
+            None
+        );
     }
 }

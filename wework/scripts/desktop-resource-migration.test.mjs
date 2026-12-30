@@ -1,9 +1,14 @@
 // @vitest-environment node
 
-import { access, readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'vitest'
+
+import { prepareCodexComponent } from '../electron/scripts/prepare-codex-component.mjs'
+import { hashComponentPath } from './lib/component-content-hash.mjs'
 
 const weworkRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const legacyRustDesktopDirectory = ['src', ['t', 'a', 'u', 'r', 'i'].join('')].join('-')
@@ -12,6 +17,7 @@ const scripts = [
   'electron/scripts/copy-static.mjs',
   'electron/scripts/package-app.mjs',
   'electron/scripts/prepare-package-assets.mjs',
+  'electron/scripts/prepare-codex-component.mjs',
   'scripts/dev-mac-app.sh',
   'scripts/dev-windows-app.ps1',
   'scripts/build-ai-verify-electron.mjs',
@@ -43,6 +49,7 @@ describe('desktop resource migration', () => {
       join(weworkRoot, 'scripts/dev-wework-app-watch.mjs'),
       'utf8'
     )
+    const devAppBuild = await readFile(join(weworkRoot, 'scripts/dev-wework-app-build.mjs'), 'utf8')
     const aiVerifyBuildScript = await readFile(
       join(weworkRoot, 'scripts/build-ai-verify-electron.mjs'),
       'utf8'
@@ -96,11 +103,12 @@ describe('desktop resource migration', () => {
     expect(packageJson.scripts['build:dsh-app']).toBe(
       'vite build --base /wework/app/ --outDir dsh/app-wework/web --emptyOutDir'
     )
-    expect(devAppWatcher).toContain('outDir: appWebRoot')
+    expect(devAppBuild).toContain('outDir: appWebRoot')
     expect(devAppWatcher).toContain('await rm(appWebRoot, { recursive: true, force: true })')
-    expect(devAppWatcher).toContain('emptyOutDir: false')
+    expect(devAppBuild).toContain('emptyOutDir: false')
     expect(devAppWatcher).toContain("path.join(appWebRoot, '.wework-build-id')")
     expect(devAppWatcher).not.toContain('WEWORK_DSH_APP_OUT_DIR')
+    expect(devAppBuild).not.toContain('WEWORK_DSH_APP_OUT_DIR')
     expect(viteConfig).not.toContain('WEWORK_DSH_APP_OUT_DIR')
     expect(devMacScript).not.toContain('node electron/node_modules/electron/install.js')
     expect(devMacScript).not.toContain('pnpm --dir electron prepare:package')
@@ -162,7 +170,6 @@ describe('desktop resource migration', () => {
       asarPatch,
       cuaLicense,
       codexPreparation,
-      packagePreparation,
       ratatuiLicense,
     ] = await Promise.all([
       readFile(join(weworkRoot, 'electron/scripts/package-app.mjs'), 'utf8'),
@@ -171,7 +178,6 @@ describe('desktop resource migration', () => {
       readFile(join(weworkRoot, 'electron/patches/@trycua__cua-driver@0.52.13.patch'), 'utf8'),
       readFile(join(weworkRoot, 'resources/licenses/cua-driver-LICENSE.md'), 'utf8'),
       readFile(join(weworkRoot, 'scripts/prepare-codex-binary.mjs'), 'utf8'),
-      readFile(join(weworkRoot, 'electron/scripts/prepare-package-assets.mjs'), 'utf8'),
       readFile(join(weworkRoot, 'third_party/codex/RATATUI-LICENSE.txt'), 'utf8'),
     ])
 
@@ -188,8 +194,6 @@ describe('desktop resource migration', () => {
     expect(codexPreparation).toContain("'RATATUI-LICENSE.txt'")
     expect(codexPreparation).toContain('await rm(legalDir, { recursive: true, force: true })')
     expect(codexPreparation).toContain('resolveCodexLegalSources(')
-    expect(packagePreparation).toContain("join(sharedResourcesRoot, 'binaries', 'codex', 'legal')")
-    expect(packagePreparation).toContain("join(codexResources, 'legal')")
     expect(ratatuiLicense).toContain('Copyright (c) 2023-2025 The Ratatui Developers')
   })
 
@@ -240,12 +244,6 @@ describe('desktop resource migration', () => {
     expect(source).toContain('version: weworkRuntimeVersion')
     expect(source).toContain('sourceSha,')
     expect(source).toContain('path: `bin/${dwsName}`')
-    expect(source).toContain("path: 'codex'")
-    expect(source).toContain(
-      'cp(codexSource, codexResources, { recursive: true, dereference: true })'
-    )
-    expect(source).toContain('sha256: await hashComponentPath(codexResources)')
-    expect(source).not.toContain('path: `codex/${codexRuntime.binaryPath}`')
     expect(source).toContain("version: weworkPackage.devDependencies['dingtalk-workspace-cli']")
     expect(source).not.toContain('prepare:execution-runtime')
     expect(source).not.toContain('execution-runtime-node-dev')
@@ -254,6 +252,52 @@ describe('desktop resource migration', () => {
     expect(harnessRuntimeSource).toContain('await extract({')
     expect(harnessRuntimeSource).toContain('await create(')
     expect(harnessRuntimeSource).not.toContain("run('tar'")
+  })
+
+  test('packages only the selected Codex target and its licenses outside ASAR', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-codex-package-'))
+    try {
+      const sharedResourcesRoot = join(directory, 'shared')
+      const resourcesRoot = join(directory, 'resources')
+      const source = join(sharedResourcesRoot, 'binaries', 'codex')
+      const target = 'x86_64-unknown-linux-gnu'
+      const selected = join(source, target)
+      const destination = join(resourcesRoot, 'codex')
+      await mkdir(join(source, 'legal'), { recursive: true })
+      await mkdir(selected)
+      await mkdir(join(source, 'aarch64-apple-darwin'))
+      await writeFile(join(selected, 'codex'), 'selected executable', { mode: 0o755 })
+      await writeFile(
+        join(selected, 'WEGENT_CODEX_BINARY.json'),
+        JSON.stringify({
+          codexVersion: '1.2.3',
+        })
+      )
+      await writeFile(join(source, 'legal', 'RATATUI-LICENSE.txt'), 'legal notice')
+      const paths = { sharedResourcesRoot, resourcesRoot, target }
+
+      expect(await prepareCodexComponent({ ...paths, enabled: false })).toBeUndefined()
+      await expect(access(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      const component = await prepareCodexComponent({ ...paths, enabled: true })
+      expect((await readdir(destination)).sort()).toEqual([
+        'WEGENT_CODEX_BINARY.json',
+        'codex',
+        'legal',
+      ])
+      await access(join(destination, 'codex'), constants.X_OK)
+      expect(await readFile(join(destination, 'codex'), 'utf8')).toBe('selected executable')
+      expect(await readFile(join(destination, 'legal', 'RATATUI-LICENSE.txt'), 'utf8')).toBe(
+        'legal notice'
+      )
+      expect(component).toEqual({
+        version: '1.2.3',
+        path: 'codex',
+        sha256: await hashComponentPath(destination),
+      })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test('does not include a separate Node runtime in desktop packages', async () => {

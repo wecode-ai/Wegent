@@ -770,6 +770,9 @@ fn extract_completed_result(response: &Value) -> Map<String, Value> {
     }
     let mut result = Map::new();
     result.insert("value".into(), Value::String(value));
+    if let Some(report) = response.get("final_report").and_then(Value::as_str) {
+        result.insert("final_report".into(), Value::String(report.to_owned()));
+    }
     for key in [
         "usage",
         "sources",

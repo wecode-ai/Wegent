@@ -13,7 +13,11 @@ import {
   X,
 } from 'lucide-react'
 import type { CloudLoopItem } from '@/api/deliveries'
-import { mergeIssueReadConfirmation, type CollaborationIssue } from '@wegent/collaboration'
+import {
+  mergeIssueReadConfirmation,
+  mergeIssueRelations,
+  type CollaborationIssue,
+} from '@wegent/collaboration'
 import { humanTaskDispatchInput, resolveHumanTaskDispatch } from './humanTaskDispatch'
 import { cn } from '@/lib/utils'
 import { track } from '@/telemetry/client'
@@ -24,16 +28,18 @@ import {
   sameProjectSpace,
 } from './projectSpaceSelection'
 import { issueExecutionAddress } from './weworkCollaborationRuntime'
-import { TodoEditor } from './TodoEditor'
+import { TodoEditor } from './IssueEditorViews'
 import { columnDotClasses } from './todoShared'
 import { AiChatModal } from './AiChatModal'
 import { workItemComposerReference } from './workItemTaskInput'
+import { useIssueTaskExecutionStates } from './issueTaskExecutionStates'
 import type { CloudTodoWorkspaceViewModel } from './CloudTodoWorkspaceView'
 export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewModel }) {
   const {
     user,
     localProjects,
     runtimeWork,
+    runtimeTaskLifecycle,
     services,
     onOpenRuntimeTask,
     workspaceSource,
@@ -50,7 +56,6 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
     setProjectView,
     openTaskBinding,
     activeItemTaskBindings,
-    taskExecutionStatesByBindingId,
     selectedProjectAgentApi,
     selectedProjectChatClient,
     selectedProjectSelfManagedExecution,
@@ -89,6 +94,7 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
     prepareSelectedItemTask,
     handleSelectedItemTaskCreated,
   } = model
+  const issueTaskExecutionStates = useIssueTaskExecutionStates(runtimeTaskLifecycle)
   const showIssueDetail =
     selectedItem &&
     backgroundTaskItemId !== selectedItem.id &&
@@ -303,7 +309,6 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                 ? { sharedApi: cloudWorkspaceApi! }
                 : { api: selectedItemApi! })}
               projectChatAgentApi={selectedProjectAgentApi}
-              teamApi={services.teamApi}
               projectChatClient={selectedProjectChatClient}
               selfManagedExecution={selectedProjectSelfManagedExecution}
               currentUserId={selectedItemProject?.current_user_id ?? user.id}
@@ -328,7 +333,13 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                 setSelectedItem({ ...related, project_store: selectedItem.project_store })
               }}
               initialTaskBindings={activeItemTaskBindings[selectedItem.id]}
-              taskExecutionStates={taskExecutionStatesByBindingId}
+              taskExecutionStates={issueTaskExecutionStates(
+                (activeItemTaskBindings[selectedItem.id] ?? []).map(binding => ({
+                  id: binding.id,
+                  deviceId: binding.device_id,
+                  taskId: binding.task_id,
+                }))
+              )}
               deviceNamesById={deviceNamesById}
               taskRefreshKey={boardRefreshNonce}
               onOpenChildTask={child => {
@@ -453,7 +464,11 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                     current.map(item => (item.id === updated.id ? locatedUpdated : item))
                   )
                 }
-                setSelectedItem(locatedUpdated)
+                setSelectedItem(current =>
+                  current?.id === updated.id
+                    ? mergeIssueRelations(current, locatedUpdated)
+                    : current
+                )
                 track('feature_action_completed', { domain: 'board_item', action: 'update' })
               }}
             />
@@ -524,6 +539,29 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                   setSelectedItem(null)
                   setSelectedTaskBinding(null)
                 } else {
+                  const resolvedRuntime =
+                    address.runtime ??
+                    (typeof address.runtimeHandle?.runtime === 'string'
+                      ? address.runtimeHandle.runtime
+                      : undefined)
+                  const executionContext =
+                    resolvedRuntime ||
+                    address.threadId ||
+                    address.workspacePath ||
+                    address.workspaceKind ||
+                    address.worktreeId
+                      ? {
+                          ...(resolvedRuntime ? { runtime: resolvedRuntime } : {}),
+                          ...(address.threadId ? { threadId: address.threadId } : {}),
+                          ...(address.workspacePath
+                            ? { workspacePath: address.workspacePath }
+                            : {}),
+                          ...(address.workspaceKind
+                            ? { workspaceKind: address.workspaceKind }
+                            : {}),
+                          ...(address.worktreeId ? { worktreeId: address.worktreeId } : {}),
+                        }
+                      : undefined
                   setSelectedTaskBinding({
                     id: -Date.now(),
                     task_user_id: selectedItemProject?.current_user_id ?? user.id,
@@ -531,6 +569,7 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                     task_id: address.taskId,
                     task_title: null,
                     modelSelection: modelSelectionFromRuntimeHandle(address.runtimeHandle),
+                    ...(executionContext ? { executionContext } : {}),
                     work_item_id: selectedItem.id,
                   })
                 }

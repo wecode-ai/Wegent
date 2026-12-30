@@ -64,6 +64,7 @@ async fn lifecycle_and_inventory_events_run_before_the_long_audit() {
             cloud: false,
             cancel: cancelled,
             requested,
+            recovery_requested: None,
             pending_logins: logins.clone(),
             interval: Duration::from_secs(3600),
         },
@@ -82,9 +83,12 @@ async fn lifecycle_and_inventory_events_run_before_the_long_audit() {
         next(&mut received).await["installed_plugin_ids"],
         json!([43])
     );
-    plugins["c"] = json!({"installed_plugin_id":44,"managed":true,"enabled":true});
-    std::fs::write(&manifest, json!({"plugins":plugins}).to_string()).unwrap();
-    crate::services::capability_activation::notify_changed();
+    {
+        let _activation = crate::services::capability_activation::activate().await;
+        plugins["c"] = json!({"installed_plugin_id":44,"managed":true,"enabled":true});
+        std::fs::write(&manifest, json!({"plugins":plugins}).to_string()).unwrap();
+        crate::services::capability_activation::notify_changed();
+    }
     assert_eq!(
         next(&mut received).await["installed_plugin_ids"],
         json!([44])
@@ -152,6 +156,7 @@ async fn login_dispatch_does_not_wait_for_the_active_audit_batch() {
             cloud: false,
             cancel: cancelled,
             requested,
+            recovery_requested: None,
             pending_logins: logins.clone(),
             interval: Duration::from_secs(3600),
         },
@@ -323,6 +328,9 @@ impl super::super::super::PluginAuthTransport for FailedDiscovery {
 
 #[tokio::test(start_paused = true)]
 async fn successful_partial_events_preserve_a_failed_full_cycle_retry() {
+    // This scenario requires a stable inventory. A concurrent manifest change
+    // invalidates the full discovery read and schedules a different retry.
+    let _inventory = crate::services::capability_activation::begin_execution().await;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("capabilities")).unwrap();
     std::fs::write(
@@ -348,6 +356,7 @@ async fn successful_partial_events_preserve_a_failed_full_cycle_retry() {
             cloud: false,
             cancel: cancelled,
             requested,
+            recovery_requested: None,
             pending_logins: Arc::default(),
             interval: Duration::from_secs(3600),
         },

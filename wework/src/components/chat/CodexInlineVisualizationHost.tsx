@@ -1,13 +1,29 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { useMarkdownWindowingScope } from '@wegent/collaboration/markdown'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { subscribeFrameMessages } from '@/lib/frameMessages'
 import { localHtmlBrowserUrl } from './assistantMarkdownLinks'
 import { forwardVisualizationWheel, withVisualizationWheel } from './inlineVisualizationScroll'
-import { joinDevicePath } from '@/lib/device-workspace-path'
+import {
+  CODEX_VISUALIZATION_HOST_STYLES,
+  INITIAL_VISUALIZATION_HEIGHT,
+  VISUALIZATION_RESIZE_TYPE,
+  escapeHtmlAttribute,
+  resolveVisualizationPath,
+  visualizationFrameHeight,
+  visualizationResizeObserver,
+} from '@wegent/chat-core/inline-visualization'
 import { readInlineVisualizationHtml } from '@/desktop/inlineVisualization'
 import { useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -19,58 +35,33 @@ import {
   VISUALIZATION_THEME_PROPERTIES,
 } from '@/lib/visualization-theme'
 
-const MIN_FRAME_HEIGHT = 120
-const MAX_FRAME_HEIGHT = 1200
-const DEFAULT_FRAME_HEIGHT = 480
-const RESIZE_MESSAGE_TYPE = 'wework-inline-visualization-resize'
 const THEME_MESSAGE_TYPE = 'wework-inline-visualization-theme'
 
-// Codex visualization files are fragments that consume this host contract.
-const CODEX_VISUALIZATION_HOST_STYLES = `
-:root {
-  color-scheme: light dark;
-  --background: light-dark(rgb(255 255 255), rgb(24 24 24));
-  --foreground: light-dark(rgb(26 28 31), rgb(255 255 255));
-  --card: color-mix(in oklab, var(--foreground) 5%, transparent);
-  --card-foreground: var(--foreground);
-  --primary: light-dark(rgb(51 156 255), rgb(131 195 255));
-  --primary-foreground: light-dark(rgb(255 255 255), rgb(13 13 13));
-  --secondary: light-dark(rgb(255 255 255 / 96%), rgb(54 54 54 / 96%));
-  --secondary-foreground: var(--foreground);
-  --muted: color-mix(in srgb, var(--foreground) 10%, transparent);
-  --muted-foreground: light-dark(rgb(26 28 31 / 49.4%), rgb(255 255 255 / 49.8%));
-  --accent: light-dark(rgb(229 242 255), rgb(13 39 63));
-  --accent-foreground: var(--primary);
-  --destructive: light-dark(rgb(226 85 7), rgb(255 133 73));
-  --border: light-dark(rgb(26 28 31 / 8%), rgb(255 255 255 / 8.2%));
-  --input: light-dark(rgb(26 28 31 / 11.8%), rgb(0 0 0 / 10%));
-  --ring: light-dark(rgb(51 156 255), rgb(131 195 255 / 76%));
-  --viz-series-1: var(--primary);
-  --viz-series-2: light-dark(rgb(243 136 59), rgb(245 154 86));
-  --viz-series-3: light-dark(rgb(93 201 119), rgb(116 213 139));
-  --viz-series-4: light-dark(rgb(235 119 177), rgb(240 143 192));
-  --viz-series-5: light-dark(rgb(155 121 236), rgb(170 145 239));
-  --viz-series-6: light-dark(rgb(58 185 177), rgb(90 203 194));
-  --font-size-base: 14px;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+// Publish files that finish in separate IPC tasks together. Deferring measurement
+// instead would leave the virtualizer one frame behind the visible cards.
+const readyDocuments = new Set<() => void>()
+let documentFrame: number | undefined
+
+function waitForDocumentFrame(signal: AbortSignal) {
+  signal.throwIfAborted()
+  return new Promise<void>(resolve => {
+    const finish = () => {
+      signal.removeEventListener('abort', finish)
+      readyDocuments.delete(finish)
+      if (readyDocuments.size === 0 && documentFrame !== undefined) {
+        cancelAnimationFrame(documentFrame)
+        documentFrame = undefined
+      }
+      resolve()
+    }
+    signal.addEventListener('abort', finish, { once: true })
+    readyDocuments.add(finish)
+    documentFrame ??= requestAnimationFrame(() => {
+      documentFrame = undefined
+      readyDocuments.forEach(ready => ready())
+    })
+  })
 }
-* { box-sizing: border-box; }
-html > body {
-  margin: 0;
-  padding: 5px;
-  color: var(--foreground);
-  background: transparent;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-base);
-  line-height: 1.5;
-}
-h1, h2, h3, h4, h5, h6, p { margin-block: 0; }
-h1 { font-size: calc(var(--font-size-base) * 1.7142857143); font-weight: 500; line-height: 1.25; }
-h2 { font-size: calc(var(--font-size-base) * 1.4285714286); font-weight: 500; line-height: 1.25; }
-h3, h4, h5, h6 { font-size: calc(var(--font-size-base) * 1.2857142857); font-weight: 500; line-height: 1.3; }
-.text-small { font-size: calc(var(--font-size-base) * 0.8571428571); line-height: 1.3333333333; }
-.text-muted { color: var(--muted-foreground); }
-`
 
 export function CodexInlineVisualizationHost({
   file,
@@ -88,11 +79,9 @@ export function CodexInlineVisualizationHost({
   const sourcePath = resolveVisualizationPath(file, fileChanges)
   const sourceUrl = sourcePath ? localHtmlBrowserUrl(sourcePath) : null
   const [attempt, setAttempt] = useState(0)
-  const [frameHeight, setFrameHeight] = useState(DEFAULT_FRAME_HEIGHT)
+  const [frameHeight, setFrameHeight] = useState(INITIAL_VISUALIZATION_HEIGHT)
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [resizeToken] = useState(() => crypto.randomUUID())
-
-  useFrameMessages(frameRef, resizeToken, setFrameHeight)
 
   const [themeObservation] = useState(() => createVisualizationThemeObservation(theme))
   const subscribeTheme = useCallback(
@@ -111,6 +100,7 @@ export function CodexInlineVisualizationHost({
         async signal => {
           if (!sourcePath || !sourceUrl) throw new Error('A visualization source is required')
           const fragment = await readInlineVisualizationHtml(sourcePath)
+          await waitForDocumentFrame(signal)
           signal.throwIfAborted()
           return URL.createObjectURL(
             new Blob(
@@ -154,11 +144,32 @@ export function CodexInlineVisualizationHost({
   const attachFrame = useCallback(
     (frame: HTMLIFrameElement | null) => {
       frameRef.current = frame
-      if (frame) updateFrameTheme()
+      const source = frame?.contentWindow
+      if (!frame || !source) return
+      updateFrameTheme()
+      let resizeFrame: number | undefined
+      let pendingHeight: number
+      const unsubscribe = subscribeFrameMessages(source, event => {
+        if (isResizeMessage(event.data, resizeToken)) {
+          // Let React commit sibling card resizes together before measuring their row.
+          pendingHeight = visualizationFrameHeight(event.data.height)
+          if (resizeFrame !== undefined) return
+          resizeFrame = requestAnimationFrame(() => {
+            resizeFrame = undefined
+            setFrameHeight(pendingHeight)
+          })
+        } else {
+          forwardVisualizationWheel(frame, event.data, resizeToken)
+        }
+      })
+      return () => {
+        unsubscribe()
+        if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
+        frameRef.current = null
+      }
     },
-    [updateFrameTheme]
+    [resizeToken, updateFrameTheme]
   )
-  if (!sourceUrl) return null
   const currentDocument =
     document.status === 'error'
       ? { status: 'error' as const }
@@ -166,9 +177,17 @@ export function CodexInlineVisualizationHost({
         ? { status: 'loaded' as const, url: document.data }
         : undefined
   const frameUrl = currentDocument?.status === 'loaded' ? currentDocument.url : 'about:blank'
+  const scope = useMarkdownWindowingScope()
+  const containerRef = useRef<HTMLDivElement>(null)
+  // Commit the row size before reader compensation can move the frame out of the virtual range.
+  useLayoutEffect(() => {
+    if (containerRef.current) scope?.onChunkLayout(containerRef.current)
+  }, [scope, currentDocument?.status, frameHeight, sourceUrl])
+  if (!sourceUrl) return null
 
   return (
     <div
+      ref={containerRef}
       data-scroll-anchor
       data-testid="codex-inline-visualization"
       data-visualization-mode={mode ?? 'inline'}
@@ -216,24 +235,6 @@ export function CodexInlineVisualizationHost({
   )
 }
 
-function useFrameMessages(
-  frameRef: React.RefObject<HTMLIFrameElement | null>,
-  token: string,
-  setHeight: (height: number) => void
-) {
-  useWindowEvent('message', event => {
-    const frame = frameRef.current
-    if (!frame || event.source !== frame.contentWindow) return
-    if (isResizeMessage(event.data, token)) {
-      setHeight(
-        Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, Math.ceil(event.data.height)))
-      )
-    } else {
-      forwardVisualizationWheel(frame, event.data, token)
-    }
-  })
-}
-
 function isResizeMessage(
   value: unknown,
   token: string
@@ -241,7 +242,7 @@ function isResizeMessage(
   if (typeof value !== 'object' || value === null) return false
   const message = value as Record<string, unknown>
   return (
-    message.type === RESIZE_MESSAGE_TYPE &&
+    message.type === VISUALIZATION_RESIZE_TYPE &&
     message.token === token &&
     typeof message.height === 'number' &&
     Number.isFinite(message.height)
@@ -266,11 +267,7 @@ function buildVisualizationDocument(
     const properties=${JSON.stringify(VISUALIZATION_THEME_PROPERTIES)};
     const originalProperties=new Map();
     const themeStyle=document.getElementById(${JSON.stringify(themeStyleId)});
-    const height=()=>{
-      const body=document.body,top=body.getBoundingClientRect().top;
-      return Math.max(body.getBoundingClientRect().height,...Array.from(body.children,child=>child.getBoundingClientRect().bottom-top));
-    };
-    const send=()=>parent.postMessage({type:${JSON.stringify(RESIZE_MESSAGE_TYPE)},token:token,height:height()},'*');
+    const send=${visualizationResizeObserver(token)};
     addEventListener('message',event=>{
       const data=event.data;
       if(event.source!==parent||!data||data.type!==${JSON.stringify(THEME_MESSAGE_TYPE)}||data.token!==token) return;
@@ -294,46 +291,9 @@ function buildVisualizationDocument(
       }
       send();
     });
-    new ResizeObserver(send).observe(document.body);
-    addEventListener('load',send);
-    send();
   })()</script>`
   return withVisualizationWheel(
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${base}${styles}</head><body>${fragment}${resizeScript}</body></html>`,
     token
   )
-}
-
-function escapeHtmlAttribute(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
-}
-
-function resolveVisualizationPath(
-  file: string,
-  fileChanges?: TurnFileChangesSummary
-): string | null {
-  if (isAbsoluteVisualizationPath(file)) return file
-  if (!fileChanges || fileChanges.status !== 'active') return null
-  const normalizedFile = file.replace(/\\/g, '/')
-  const exactMatch = fileChanges.files.find(
-    change => change.path.replace(/\\/g, '/') === normalizedFile
-  )
-  const basenameMatches = normalizedFile.includes('/')
-    ? []
-    : fileChanges.files.filter(
-        change => change.path.replace(/\\/g, '/').split('/').at(-1) === normalizedFile
-      )
-  const matchingFile = exactMatch ?? (basenameMatches.length === 1 ? basenameMatches[0] : undefined)
-  if (!matchingFile || matchingFile.change_type === 'deleted') return null
-
-  try {
-    return joinDevicePath(fileChanges.workspace_path, matchingFile.path)
-  } catch {
-    return null
-  }
-}
-
-function isAbsoluteVisualizationPath(file: string): boolean {
-  const normalized = file.trim().replace(/\\/g, '/')
-  return normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)
 }

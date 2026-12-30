@@ -36,6 +36,12 @@ does not perform these operations.
 Local projects use their local execution environment without calling cloud space-sharing
 or project device-grant APIs.
 
+## Enable template automation in Wework
+
+Open **Collaboration → Projects → Templates**. If the template defers runner selection, check the project's devices under **Project settings → Run settings**. Enable the new Issue rule under **Automatic processing** and choose its device and model. A local project does not need a prepared directory to select the current device. Project pools use cloud models. A fixed device can use models it provides.
+
+When the coordinator delegates work, members inherit only the choices their policies leave open. Fixed policies and project permissions still apply. Teams reusing the template should check device authorization and model sources in the destination project. If you cancel runner selection after creating an Issue, resume the assignment in the same form.
+
 ## Storage and access
 
 Templates are `kinds` rows with `kind: Template` and `spec.category: collaboration`.
@@ -92,7 +98,7 @@ templates without definitions still allow manual assignment. Saving YAML into th
 template library alone does not create project Agents; applying it does.
 
 Models, devices, workspaces and tools follow the recipient's execution environment.
-Before creating agents, all required runtimes are checked against the selected device's unique default models. Missing defaults or revoked project authorization preserve the confirmation dialog so users can configure the device and continue before any agent is created; import never grants device access.
+In flows that preflight default models, all required runtimes are checked against the selected device's unique default models. Missing defaults or revoked project authorization preserve the confirmation dialog so users can configure the device and continue before any agent is created; import never grants device access.
 When creating a project from a template, device and default-model readiness is checked before project creation. A failed preflight preserves the form without creating an empty project, allowing users to switch templates or complete configuration and retry. Project-specific device authorization is still checked after creation. Later persistence failures retain the created project and direct users to inspect its configuration, preventing duplicate creation.
 Source account model, plugin and device IDs and credentials are excluded. Project
 and group exports load real Agent definitions, preserving prompts with portable

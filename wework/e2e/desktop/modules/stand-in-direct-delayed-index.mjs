@@ -178,16 +178,12 @@ export function createDirectDelayedIndexInquiry({ root, executorHome, modelRespo
           'visible_after_calls=1',
         ].join('\n')
       )
-      const beforeTask = await rpc('runtime.tasks.get', { taskId })
-      initialThreadId = beforeTask.task?.runtimeHandle?.threadId
-      assert.ok(initialThreadId, 'Primary stand-in conversation must have an active threadId')
-
       active = true
       await sendInConversation(
         control,
         `${START_MARKER}: Ask ${PEER_NAME} to confirm the delayed index rule.`
       )
-      await storyUntil(
+      const asked = await storyUntil(
         async () => ({
           task: (await rpc('runtime.tasks.get', { taskId })).task,
           transcript: await rpc('runtime.tasks.transcript', { taskId, limit: 100 }),
@@ -202,6 +198,8 @@ export function createDirectDelayedIndexInquiry({ root, executorHome, modelRespo
         'Primary conversation must send the ask_dingtalk inquiry and return to waiting state'
       )
 
+      initialThreadId = asked.task.runtimeHandle.threadId
+      assert.ok(initialThreadId, 'The owner inquiry must establish a primary conversation thread')
       const initial = await storyUntil(
         async () => ({ calls: await readCalls(), state: readInquiryState() }),
         value =>

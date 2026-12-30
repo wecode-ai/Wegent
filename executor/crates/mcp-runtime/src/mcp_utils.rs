@@ -17,6 +17,26 @@ pub fn is_stdio_mcp_server(server: &Value) -> bool {
     }
 }
 
+/// ACP and native Claude clients cannot represent a server's individual tool ACL.
+pub fn has_native_mcp_tool_policy(server: &Value) -> bool {
+    ["enabled_tools", "enabledTools"]
+        .iter()
+        .any(|key| server.get(key).is_some())
+        || ["disabled_tools", "disabledTools", "tools"]
+            .iter()
+            .any(|key| {
+                server.get(key).is_some_and(|value| match value {
+                    Value::Null => false,
+                    Value::Array(values) => !values.is_empty(),
+                    Value::Object(values) => !values.is_empty(),
+                    _ => true,
+                })
+            })
+        || ["default_tools_approval_mode", "defaultToolsApprovalMode"]
+            .iter()
+            .any(|key| server.get(key).is_some_and(|mode| mode != "approve"))
+}
+
 pub fn validate_mcp_server_definition(server: &Value) -> Result<(), String> {
     let object = server.as_object().ok_or("Invalid MCP definition")?;
     if object

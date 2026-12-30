@@ -78,15 +78,15 @@ export async function handleConnectionRpc(req, res, token, request) {
     clearTimeout(bodyTimer)
     if (controller.signal.aborted || res.writableEnded || res.destroyed) return
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    responseTimer = setTimeout(
-      () => deadline(504, 'connection_timeout'),
+    const rpcTimeoutMs =
       body.method === 'stageTemporary' ? APPROVAL_TIMEOUT_MS : RESPONSE_TIMEOUT_MS
-    )
+    const deadlineAt = performance.now() + rpcTimeoutMs
+    responseTimer = setTimeout(() => deadline(504, 'connection_timeout'), rpcTimeoutMs)
     responseTimer.unref()
     collection = body.method === 'collectObservation'
     response = {
       ok: true,
-      result: await request(body, controller.signal),
+      result: await request(body, controller.signal, { deadlineAt }),
     }
   } catch (error) {
     if (status === 200) status = error.code === 'request_too_large' ? 413 : 400

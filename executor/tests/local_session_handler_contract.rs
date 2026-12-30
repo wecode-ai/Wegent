@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use axum::{
     extract::ws::{Message as AxumMessage, WebSocketUpgrade},
@@ -30,32 +31,10 @@ use wegent_executor::local::session_gateway::start_session_gateway;
 
 const TERMINAL_CONSUMER_ID: &str = "consumer-1";
 
+// Session-start readers share this lock with process-global environment fixtures.
 fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 #[test]
@@ -1209,6 +1188,7 @@ async fn terminal_acknowledgement_resumes_pty_drain_below_low_watermark() {
 
 #[test]
 fn start_code_server_session_returns_gateway_url() {
+    let _lock = env_lock();
     let root = temp_root("code-server");
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
         RecordingTerminal::default(),
@@ -1248,6 +1228,7 @@ fn start_code_server_session_returns_gateway_url() {
 
 #[test]
 fn empty_session_path_uses_and_creates_configured_workspace_root() {
+    let _lock = env_lock();
     let root = temp_root("default-session-workspace").join("workspace");
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
         RecordingTerminal::default(),
@@ -1279,6 +1260,7 @@ fn empty_session_path_uses_and_creates_configured_workspace_root() {
 
 #[test]
 fn disabled_session_gateway_rejects_code_server_session() {
+    let _lock = env_lock();
     let root = temp_root("disabled-code-server");
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
         RecordingTerminal::default(),
@@ -1314,6 +1296,7 @@ fn disabled_session_gateway_rejects_code_server_session() {
 
 #[test]
 fn disabled_code_server_capability_rejects_session_before_creating_path() {
+    let _lock = env_lock();
     let root = temp_root("code-server-capability-disabled");
     let missing = root.join("missing");
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
@@ -1346,6 +1329,7 @@ fn disabled_code_server_capability_rejects_session_before_creating_path() {
 
 #[test]
 fn disabled_terminal_capability_rejects_session_before_spawning_pty() {
+    let _lock = env_lock();
     let root = temp_root("terminal-capability-disabled");
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
         RecordingTerminal::default(),
@@ -1382,6 +1366,7 @@ fn disabled_terminal_capability_rejects_session_before_spawning_pty() {
 
 #[test]
 fn start_session_rejects_missing_project_path() {
+    let _lock = env_lock();
     let root = temp_root("missing-project-root");
     let missing = root.join("missing");
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
@@ -1412,6 +1397,7 @@ fn start_session_rejects_missing_project_path() {
 
 #[test]
 fn start_session_rejects_project_path_outside_allowed_workspace_roots() {
+    let _lock = env_lock();
     let root = temp_root("allowed-project-root");
     let outside = temp_root("outside-project-root");
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
@@ -1475,6 +1461,7 @@ fn start_session_allows_explicit_workspace_environment_root() {
 #[test]
 fn start_session_allows_saved_codex_project_roots() {
     let _lock = env_lock();
+    let executor_home = temp_root("saved-project-executor-home");
     let root = temp_root("configured-project-root");
     let saved_project = temp_root("saved-codex-project");
     let codex_home = temp_root("saved-codex-home");
@@ -1487,7 +1474,9 @@ fn start_session_allows_saved_codex_project_roots() {
         .to_string(),
     )
     .unwrap();
-    let _codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    // Publish the fresh executor home only after concurrent readers can import the fixture.
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
         RecordingTerminal::default(),
     ))));

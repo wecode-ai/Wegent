@@ -21,7 +21,7 @@ export function createSettingsDeviceCollection(connection: CloudSettingsConnecti
       await Promise.resolve()
       signal.throwIfAborted()
       if (!connection.isConnected) return []
-      return createSettingsDeviceApi(connection).getAllDevices()
+      return createSettingsDeviceApi(connection).getAllDevices({ signal })
     },
     {
       refreshOnSubscribe: true,
@@ -53,6 +53,12 @@ export function createSettingsDeviceCollection(connection: CloudSettingsConnecti
     getSnapshot: resource.getSnapshot,
     getServerSnapshot: getIdleResourceSnapshot,
     reload: resource.reload,
+    removeRegistration(recordId: number) {
+      const { status } = resource.getSnapshot()
+      resource.update(devices => devices?.filter(device => device.id !== recordId))
+      // Rerun an interrupted or failed refresh so other device changes are visible.
+      if (status === 'loading' || status === 'error') return resource.reload()
+    },
     update(devices: DeviceInfo[]) {
       initialRead = false
       clearVersionTimer()

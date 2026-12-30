@@ -1,9 +1,11 @@
+import { homeAction, homeTabs, standInTab } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { until } from './plugin-regression-fixture.mjs'
 import { verifyComposerLayout } from './issue-comment-workflow.mjs'
 import { setGoalDraftForTabTransfer } from './goal-draft-flows.mjs'
 import { waitForElementInsideScroller } from './conversation-layout.mjs'
 import { confirmProjectDraftDiscard } from './project-create-dialog-navigation.mjs'
+import { openPersonalHomeComposer } from './collaboration-personal-home.mjs'
 
 async function resizeHome(control, home, width, height, timeoutMs) {
   await control.command('setMainWindowSize', 'body', {
@@ -271,7 +273,7 @@ async function verifyOwnerKeyboardFocus(control, home) {
 }
 
 async function verifyAssistantSetupTouchTarget(control, home) {
-  await control.command('click', `${home} [data-testid="personal-home-tab-stand-in"]`)
+  await control.command('click', standInTab)
   const toggle = `${home} [data-testid="personal-home-assistant-view-toggle"]`
   await control.command('scrollIntoViewAsUser', toggle)
   await control.command('click', toggle)
@@ -303,6 +305,7 @@ async function verifyRecordDraftNavigation(control, home) {
   await control.command('click', '[data-testid="settings-menu-button"]')
   await control.command('click', '[data-testid="settings-back-button"]')
   await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+  await openPersonalHomeComposer(control, home)
   await control.command('waitFor', record, { visible: true })
   if (participating === 'true') {
     await control.command('click', `${home} [data-testid="personal-home-scope-participating"]`)
@@ -335,7 +338,7 @@ async function verifyProjectDialogKeyboard(control, home, timeoutMs) {
     `${home} [data-testid="personal-home-scope-participating"]`,
     { value: 'aria-pressed' }
   )
-  await control.command('click', `${home} [data-testid="personal-home-tab-stand-in"]`)
+  await control.command('click', standInTab)
   const assistant = `${home} [data-testid="right-workspace-chat-composer-shell"]`
   await control.command('waitFor', assistant, { visible: true })
   const before = JSON.parse(await control.command('getElementMetrics', assistant))
@@ -368,7 +371,6 @@ async function verifyProjectDialogKeyboard(control, home, timeoutMs) {
     '[data-testid="collaboration-workspace-home-wework-local-workspace"]'
   )
   await control.command('click', trigger)
-  await control.command('click', '[data-testid="collaboration-workspace-project-create-blank"]')
   await control.command('waitFor', dialog, { visible: true })
   await resizeHome(control, dialog, 390, 900, timeoutMs)
   for (const testId of [
@@ -445,6 +447,7 @@ async function verifyProjectDialogKeyboard(control, home, timeoutMs) {
   await resizeHome(control, 'body', 1440, 900, timeoutMs)
   await control.command('click', '[data-testid="collaboration-primary-home"]')
   await control.command('waitFor', home, { visible: true })
+  await openPersonalHomeComposer(control, home)
   if (participating === 'true') {
     await control.command('click', `${home} [data-testid="personal-home-scope-participating"]`)
   }
@@ -484,6 +487,7 @@ async function verifyCompactNavigation(control, home, timeoutMs) {
   await control.command('click', toggle)
   await control.command('click', '[data-testid="collaboration-primary-home"]')
   await control.command('waitFor', home, { visible: true })
+  await openPersonalHomeComposer(control, home)
   assert.equal(await control.command('getValue', record), draft)
   assert.equal(
     await control.command(
@@ -550,7 +554,7 @@ export async function verifyCollaborationHomeUsability(
 ) {
   const [initial] = JSON.parse(await control.command('getElementMetrics', home))
   const draft = await control.command('getValue', input)
-  const sidebarToggle = `${home} [data-testid="personal-home-toggle-sidebar"]`
+  const sidebarToggle = homeAction('toggle-sidebar')
   try {
     await resizeHome(control, home, 1440, 900, timeoutMs)
     await control.command('click', sidebarToggle)
@@ -570,6 +574,7 @@ export async function verifyCollaborationHomeUsability(
       draft,
       'Sidebar restoration must retain the draft'
     )
+    await openPersonalHomeComposer(control, home)
     await verifyRecordDraftNavigation(control, home)
     await verifyOwnerKeyboardFocus(control, home)
     await verifyTaskLabels(control, home)
@@ -600,11 +605,11 @@ export async function verifyCollaborationHomeUsability(
       `${form} [data-testid="send-message-button"]`,
       `${form} [data-testid="task-comment-form-send-actions"]`
     )
-    await control.command('click', `${home} [data-testid="personal-home-tab-stand-in"]`)
+    await control.command('click', standInTab)
     await resizeHome(control, home, 768, 900, timeoutMs)
     await control.command('click', `${home} [data-testid="personal-home-issue-${issueId}"]`)
     await waitForNarrowIssue(control, home, timeoutMs)
-    const selectedTab = `${home} [data-testid="personal-home-tabs"] [role="tab"][aria-selected="true"]`
+    const selectedTab = `${homeTabs} [role="tab"][aria-selected="true"]`
     const detailTab = await control.command('getAttribute', selectedTab, { value: 'data-testid' })
     await control.command('nativePress', selectedTab, { key: 'ArrowLeft' })
     assert.equal(

@@ -21,7 +21,7 @@ import {
 import type { PluginsWorkspaceViewContext } from './pluginWorkspaceViewContext'
 import { pluginConfigurationKey } from './usePluginWorkspaceConfiguration'
 import {
-  isLocalPersonalPlugin,
+  personalPluginRepairSource,
   syncPersonalPluginToCurrentAccount,
 } from './personalPluginCloudInstall'
 
@@ -45,6 +45,7 @@ export function renderInstalledPluginWorkspace({
   openPackablePublish,
   t,
   pluginDetailActionError,
+  retryConnectorHealth,
   withdrawingPublicationId,
   openPublishedEnterprisePlugin,
   openPublicationProgress,
@@ -92,6 +93,11 @@ export function renderInstalledPluginWorkspace({
             ownedMarketplace?.name,
             ownedMarketplace?.displayName,
           ]) ?? (isPackableCreatedPlugin(selectedPlugin) ? selectedPlugin : null))
+    const syncSource = personalPluginRepairSource(
+      associatedListing,
+      packableCreated?.raw,
+      selectedPlugin.raw
+    )
     const ownerActions = resolvePluginOwnerActions({
       isLocalCreated: Boolean(packableCreated),
       ownedListing: associatedListing,
@@ -141,15 +147,18 @@ export function renderInstalledPluginWorkspace({
     return (
       <>
         <PluginDetailView
+          listing={associatedListing ?? undefined}
           plugin={selectedPlugin}
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
           actionError={pluginDetailActionErrorMessage(pluginDetailActionError, selectedPlugin.id)}
           onRetryAction={
-            pluginDetailActionError?.source === 'detail-read' ||
-            selectedPlugin.raw.spec.components.configuration?.errorCode ===
-              'plugin_configuration_read_failed'
-              ? () => setMarketplaceDetailRevision(revision => revision + 1)
-              : undefined
+            pluginDetailActionError?.source === 'auth-health'
+              ? retryConnectorHealth
+              : pluginDetailActionError?.source === 'detail-read' ||
+                  selectedPlugin.raw.spec.components.configuration?.errorCode ===
+                    'plugin_configuration_read_failed'
+                ? () => setMarketplaceDetailRevision(revision => revision + 1)
+                : undefined
           }
           usableOnThisDevice={pluginDetailReadyToTry(selectedPlugin, ownedMarketplace)}
           primaryActionLabel={
@@ -204,14 +213,10 @@ export function renderInstalledPluginWorkspace({
               : undefined
           }
           onSyncToAccount={
-            packableCreated &&
-            isLocalPersonalPlugin(packableCreated.raw) &&
-            associatedListing?.accessRole === 'owner' &&
-            associatedListing.visibility === 'personal' &&
-            syncPersonalPluginInBackground
+            syncSource && associatedListing && syncPersonalPluginInBackground
               ? () =>
                   void syncPersonalPluginToCurrentAccount({
-                    source: packableCreated.raw,
+                    source: syncSource,
                     listing: associatedListing,
                     sync: syncPersonalPluginInBackground,
                     catalog,
@@ -272,7 +277,9 @@ export function renderInstalledPluginWorkspace({
               : undefined
           }
           onUninstall={() => requestUninstallPlugin(selectedPlugin.id, selectedPlugin.name)}
-          onManageConnector={slug => void managePluginConnector(slug, selectedPlugin)}
+          onManageConnector={(slug, action) =>
+            void managePluginConnector(slug, selectedPlugin, action)
+          }
           onOpenConfiguration={() => void openConfiguration(selectedPlugin)}
           configurationBusy={isConfigurationBusy(pluginConfigurationKey(selectedPlugin))}
           connectorAuthBySlug={localConnectorAuthBySlug}

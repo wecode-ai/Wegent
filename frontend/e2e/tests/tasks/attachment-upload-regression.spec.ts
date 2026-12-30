@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { test as base, expect, type APIResponse } from '@playwright/test'
 
 import { ADMIN_USER } from '../../config/test-users'
@@ -39,14 +37,6 @@ interface AttachmentSession {
 
 const test = base.extend<{ attachments: AttachmentSession; uploadChat: void }>({
   attachments: async ({ request }, use) => {
-    // Both local runs and CI use the real hybrid gateway with this active route.
-    const routes = readFileSync(
-      resolve(__dirname, '../../../../backend-rs/config/routes.toml'),
-      'utf8'
-    )
-    expect(routes).toMatch(
-      /^\[\[routes\]\]\s*\nmethods = \["POST"\]\s*\npath = "\/api\/attachments\/upload"/m
-    )
     const api = createApiClient(request)
     const login = await api.login(ADMIN_USER.username, ADMIN_USER.password, 1)
     expect(login.status).toBe(200)

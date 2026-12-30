@@ -1,19 +1,24 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import type { TFunction } from 'i18next'
+import { createLocalConnectorAuthRecoverySource } from '@/features/plugins/localConnectorAuthRecoverySource'
 import { GITHUB_CLI_TARGET, githubVerificationUrl } from './githubCli'
 import {
   clearLocalConnectorAuthHealthCache,
+  deviceAuthTarget,
   isLocalBrowserConnector,
   isLocalConnector,
   isLocalConnectorAuthBusy,
   isLocalQrConnector,
   localConnectorAuthHealth,
+  localConnectorAuthDisplayState,
   localConnectorAuthPoll,
   localConnectorAuthStart,
   localConnectorAuthLogout,
   LocalConnectorAuthLogoutError,
   localQrManageActionFromHealth,
+  pluginDetailAuthState,
   pluginLocalConnectorAuthTarget,
 } from './localConnectorAuth'
 import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from './localConnectorAuthEvents'
@@ -43,6 +48,8 @@ describe('pluginLocalConnectorAuthTarget', () => {
       pluginKey: 'wiki',
       connectorSlug: 'wiki',
       localAuth: local.localAuth,
+      purpose: 'local',
+      actionScope: 'local',
     })
   })
 
@@ -74,10 +81,112 @@ describe('localQrManageActionFromHealth', () => {
   test('returns login when session needs authorization', () => {
     expect(localQrManageActionFromHealth({ status: 'need_login' })).toBe('login')
     expect(localQrManageActionFromHealth({ status: 'need_scan' })).toBe('login')
-    expect(localQrManageActionFromHealth({ status: 'waiting_scan' })).toBe('login')
-    expect(localQrManageActionFromHealth({ status: 'error' })).toBe('login')
-    expect(localQrManageActionFromHealth(null)).toBe('login')
-    expect(localQrManageActionFromHealth(undefined)).toBe('login')
+    expect(localQrManageActionFromHealth({ status: 'waiting_scan' })).toBe('wait')
+    expect(localQrManageActionFromHealth({ status: 'error' })).toBe('retry')
+    expect(localQrManageActionFromHealth(null)).toBe('retry')
+    expect(localQrManageActionFromHealth(undefined)).toBe('retry')
+  })
+
+  test('does not interpret recovery or an uncertain probe as a missing local login', () => {
+    expect(
+      localQrManageActionFromHealth({ status: 'need_login', managedState: 'recovering' })
+    ).toBe('wait')
+    expect(
+      localQrManageActionFromHealth({ status: 'need_login', probeOutcome: 'retryable_failure' })
+    ).toBe('retry')
+    expect(localQrManageActionFromHealth({ status: 'need_login', managedState: 'disabled' })).toBe(
+      'disabled'
+    )
+    const disabled = {
+      status: 'need_login',
+      managedState: 'disabled',
+      reasonCode: 'plugin_auth_sync_disabled',
+      localAvailable: true,
+    } as const
+    expect(localConnectorAuthDisplayState(disabled)).toBe('local_only')
+    expect(localConnectorAuthDisplayState({ ...disabled, localAvailable: false })).toBe('disabled')
+    expect(
+      localConnectorAuthDisplayState({ ...disabled, reasonCode: 'plugin_auth_disconnected' })
+    ).toBe('disabled')
+    expect(
+      localConnectorAuthDisplayState({
+        status: 'need_login',
+        localAvailable: true,
+        managedState: 'needs_auth',
+        probeOutcome: 'reauth_required',
+      })
+    ).toBe('local_only')
+  })
+})
+
+describe('pluginDetailAuthState', () => {
+  const target = {
+    pluginKey: 'gitlab',
+    connectorSlug: 'gitlab',
+    purpose: 'managed_recovery' as const,
+    localAuth: {
+      health: ['health'],
+      start: ['login'],
+      poll: [],
+      managedRecovery: { sourceDirectoryEnvironment: 'GLAB_CONFIG_DIR' },
+    },
+  }
+
+  test('uses device login only when the action has no managed account target', () => {
+    expect(deviceAuthTarget(target)).toMatchObject({
+      purpose: 'local_with_sync',
+      preferLocalLogin: true,
+    })
+    for (const binding of [{ accountId: 'alice' }, { connectionId: 'site' }]) {
+      const recovery = { ...target, ...binding }
+      expect(deviceAuthTarget(recovery)).toEqual(recovery)
+    }
+  })
+
+  test('keeps logout available across failed enrollment, recovery and a failed cloud probe', () => {
+    const health = {
+      status: 'need_login',
+      managedState: 'needs_auth',
+      localAvailable: true,
+      probeOutcome: 'reauth_required',
+    } as const
+    expect(localConnectorAuthDisplayState(health)).toBe('local_only')
+    expect(pluginDetailAuthState(health, target)).toBe('connected')
+    expect(pluginDetailAuthState({ ...health, localAvailable: false }, target)).toBe('disconnected')
+    const recovery = { status: 'recovering', managedState: 'recovering' } as const
+    expect(pluginDetailAuthState(recovery, target)).toBe('pending')
+    expect(pluginDetailAuthState({ ...recovery, localAvailable: true }, target)).toBe('connected')
+    const unavailable = {
+      status: 'error',
+      managedState: 'unavailable',
+      probeOutcome: 'retryable_failure',
+      localAvailable: true,
+    } as const
+    expect(pluginDetailAuthState(unavailable, target)).toBe('connected')
+    expect(pluginDetailAuthState(unavailable, target, 'disabled')).toBeNull()
+    expect(
+      pluginDetailAuthState(
+        { ...unavailable, reasonCode: 'plugin_auth_account_selection_required' },
+        target
+      )
+    ).toBeNull()
+  })
+
+  test('keeps an independent CLI profile from undoing explicit logout until a new login', () => {
+    const disabled = {
+      status: 'need_login',
+      managedState: 'disabled',
+      reasonCode: 'plugin_auth_sync_disabled',
+      localAvailable: true,
+    } as const
+    expect(pluginDetailAuthState(disabled, target)).toBe('disabled')
+    expect(pluginDetailAuthState({ ...disabled, localSyncPending: true }, target)).toBe('connected')
+    expect(
+      pluginDetailAuthState({ ...disabled, reasonCode: 'plugin_auth_disconnected' }, target)
+    ).toBe('connected')
+    expect(
+      pluginDetailAuthState({ ...disabled, reasonCode: 'plugin_auth_device_not_granted' }, target)
+    ).toBe('disabled')
   })
 })
 
@@ -90,11 +199,231 @@ describe('localConnectorAuthHealth cache', () => {
     mocks.requestLocalExecutor.mockResolvedValue({ status: 'ok' })
   })
 
+  test('a committed ordinary reply invalidates a login before the old subscription cleanup', async () => {
+    const recovery = createLocalConnectorAuthRecoverySource()
+    const onResumeSend = vi.fn()
+    const observe = (content: string) =>
+      recovery.observe({
+        messages: [{ id: 'reply', role: 'assistant', status: 'done', content, createdAt: '' }],
+        onResumeSend,
+        t: vi.fn() as unknown as TFunction,
+      })
+    const login = observe('need_login\nconnectorSlug=account')
+    const unsubscribe = login.subscribe(vi.fn())
+    await Promise.resolve()
+    const card = login.getSnapshot()
+    expect(card?.cloud?.slug).toBe('account')
+
+    const ordinary = observe('Read complete')
+    expect(login.getSnapshot()).toBe(card)
+    unsubscribe()
+    const stop = ordinary.subscribe(vi.fn())
+    expect(login.getSnapshot()).toBeNull()
+    await recovery.completePending(card)
+    expect(onResumeSend).not.toHaveBeenCalled()
+    expect(ordinary.getSnapshot()).toBeNull()
+    stop()
+  })
+
+  test('checks an unknown rejection against current policy once and honors cancellation', async () => {
+    const target = {
+      pluginKey: 'gitlab-intra',
+      connectorSlug: 'gitlab-intra',
+      marketplaceId: 'wegent',
+      purpose: 'managed_recovery' as const,
+    }
+    await localConnectorAuthHealth(target)
+    mocks.requestLocalExecutor.mockResolvedValueOnce({
+      status: 'need_login',
+      managedState: 'needs_auth',
+      actionScope: 'managed',
+      probeOutcome: 'reauth_required',
+      reasonCode: 'a_future_reason',
+    })
+    const recovery = createLocalConnectorAuthRecoverySource()
+    const onResumeSend = vi.fn()
+    const view = recovery.observe({
+      messages: [
+        {
+          id: 'reply',
+          role: 'assistant',
+          status: 'done',
+          createdAt: '2026-12-25T00:00:00.000Z',
+          content: 'Tool failed.',
+          connectorAuth: {
+            code: 'connector_auth_required',
+            pluginKey: target.pluginKey,
+            connectorSlug: target.connectorSlug,
+            marketplaceId: target.marketplaceId,
+          },
+        },
+      ],
+      t: vi.fn() as unknown as TFunction,
+      onResumeSend,
+    })
+    const unsubscribe = view.subscribe(vi.fn())
+    await vi.waitFor(() =>
+      expect(view.getSnapshot()?.target).toEqual({ ...target, actionScope: 'managed' })
+    )
+    const stale = view.getSnapshot()
+    recovery.clearPending()
+    await recovery.completePending(stale)
+    const unsubscribeAgain = view.subscribe(vi.fn())
+    expect(view.getSnapshot()).toBeNull()
+    expect(onResumeSend).not.toHaveBeenCalled()
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+    unsubscribeAgain()
+    unsubscribe()
+  })
+
+  test.each(['disabled', 'syncing', 'deferred'])(
+    'finds one actionable account when the first is %s',
+    async scenario => {
+      const syncing = {
+        status: 'need_login',
+        managedState: 'needs_auth',
+        probeOutcome: 'reauth_required',
+        localSyncPending: true,
+      }
+      const disabled = { status: 'need_login', managedState: 'disabled', probeOutcome: 'confirmed' }
+      mocks.requestLocalExecutor.mockImplementationOnce(async (_method, body) => {
+        if (scenario === 'disabled') return disabled
+        if (body.chatSyncWaitMs !== 0) return new Promise(() => {})
+        return syncing
+      })
+      if (scenario === 'deferred') mocks.requestLocalExecutor.mockResolvedValueOnce(disabled)
+      mocks.requestLocalExecutor.mockResolvedValueOnce({
+        status: 'need_login',
+        managedState: 'needs_auth',
+        actionScope: 'managed',
+        probeOutcome: 'reauth_required',
+        accountId: 'A',
+        connectionId: 'connection-A',
+      })
+      const target = (connectorSlug: string) => ({
+        code: 'connector_auth_required' as const,
+        marketplaceId: 'wegent',
+        pluginKey: 'example',
+        connectorSlug,
+      })
+      const recovery = createLocalConnectorAuthRecoverySource()
+      const onResumeSend = vi.fn()
+      const view = recovery.observe({
+        messages: [
+          {
+            id: 'multiple',
+            role: 'assistant',
+            status: 'done',
+            content: '',
+            createdAt: '',
+            connectorAuth: {
+              ...target('first'),
+              alternatives: [
+                { ...target('second'), sdkRejection: 'b'.repeat(43) },
+                ...(scenario === 'deferred' ? [] : [target('third')]),
+              ],
+            },
+          },
+        ],
+        t: vi.fn() as unknown as TFunction,
+        onResumeSend,
+      })
+      const unsubscribe = view.subscribe(() => {})
+      await vi.waitFor(() =>
+        expect(view.getSnapshot()?.target).toMatchObject({
+          connectorSlug: scenario === 'deferred' ? 'first' : 'second',
+          accountId: 'A',
+          connectionId: 'connection-A',
+        })
+      )
+      expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(scenario === 'deferred' ? 3 : 2)
+      if (scenario === 'deferred')
+        expect(mocks.requestLocalExecutor.mock.calls[2][1].chatSyncWaitMs).toBeGreaterThan(0)
+      const pending = view.getSnapshot()
+      await recovery.completePending(pending)
+      await recovery.completePending(pending)
+      expect(onResumeSend).toHaveBeenCalledTimes(1)
+      unsubscribe()
+    }
+  )
+
   test('reuses a recent ok health probe without calling the executor again', async () => {
     const target = { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' }
     await expect(localConnectorAuthHealth(target)).resolves.toEqual({ status: 'ok' })
     await expect(localConnectorAuthHealth(target)).resolves.toEqual({ status: 'ok' })
     expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(1)
+  })
+
+  test('coalesces a pending target check and retains its full authoritative projection', async () => {
+    const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
+    const result = {
+      status: 'ok' as const,
+      localAvailable: false,
+      managedState: 'ready' as const,
+      actionScope: 'managed' as const,
+      accountId: 'fixture:1',
+      credentialExpiresAt: Math.floor(Date.now() / 1000) + 3600,
+    }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(result)
+    const first = localConnectorAuthHealth(target)
+    const second = localConnectorAuthHealth(target)
+    await expect(first).resolves.toEqual(result)
+    await expect(second).resolves.toEqual(result)
+    await expect(localConnectorAuthHealth(target)).resolves.toEqual(result)
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(1)
+  })
+
+  test('keeps local and managed checks for the same connector separate', async () => {
+    const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
+    await localConnectorAuthHealth(target)
+    const managed = { ...target, purpose: 'managed_recovery', actionScope: 'managed' } as const
+    const local = { status: 'ok', actionScope: 'local', localAvailable: true }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(local)
+    await expect(localConnectorAuthHealth({ ...managed, preferLocalLogin: true })).resolves.toEqual(
+      local
+    )
+    const pending = { ...local, localSyncPending: true }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(pending)
+    await expect(localConnectorAuthHealth(managed)).resolves.toEqual(pending)
+    mocks.requestLocalExecutor.mockResolvedValueOnce({
+      status: 'need_login',
+      managedState: 'needs_auth',
+    })
+    await expect(localConnectorAuthHealth(managed)).resolves.toMatchObject({ status: 'need_login' })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(4)
+    const device = deviceAuthTarget(managed)
+    mocks.requestLocalExecutor.mockResolvedValueOnce(local)
+    const first = localConnectorAuthHealth(device)
+    expect(localConnectorAuthHealth(device)).toBe(first)
+    await expect(first).resolves.toEqual(local)
+    const transferred = { status: 'ok', actionScope: 'managed', connectionId: 'mail' }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(transferred)
+    await expect(localConnectorAuthHealth(device)).resolves.toEqual(transferred)
+  })
+
+  test('expires a managed success before the provider refresh window', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
+    try {
+      mocks.requestLocalExecutor.mockResolvedValueOnce({
+        status: 'ok',
+        managedState: 'ready',
+        credentialExpiresAt: (now + 31_000) / 1000,
+      })
+      await localConnectorAuthHealth(target)
+      clock.mockReturnValue(now + 1001)
+      mocks.requestLocalExecutor.mockResolvedValueOnce({
+        status: 'refresh_required',
+        managedState: 'refresh_required',
+      })
+      await expect(localConnectorAuthHealth(target)).resolves.toMatchObject({
+        status: 'refresh_required',
+      })
+      expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   test('bypasses a cached result while waiting for a fresh local installation', async () => {
@@ -274,7 +603,10 @@ describe('localConnectorAuthHealth cache', () => {
     mocks.requestLocalExecutor.mockResolvedValueOnce({ status: 'ok' })
     await localConnectorAuthLogout(target)
     resolveHealth({ status: 'ok' })
-    await expect(staleHealth).resolves.toEqual({ status: 'ok' })
+    await expect(staleHealth).resolves.toMatchObject({
+      status: 'error',
+      reasonCode: 'plugin_auth_owner_changed',
+    })
 
     mocks.requestLocalExecutor.mockResolvedValueOnce({ status: 'need_login' })
     await expect(localConnectorAuthHealth(target)).resolves.toEqual({ status: 'need_login' })

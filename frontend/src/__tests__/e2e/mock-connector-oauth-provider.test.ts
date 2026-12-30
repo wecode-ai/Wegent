@@ -39,17 +39,17 @@ describe('Connector OAuth HTTP protocol fixture', () => {
     })
   })
 
-  async function grant(): Promise<string> {
+  async function grant(redirectUri = 'http://127.0.0.1/callback') {
     const registered = await fetch(`${url}/register`, {
       method: 'POST',
-      body: JSON.stringify({ redirect_uris: ['http://127.0.0.1/callback'] }),
+      body: JSON.stringify({ redirect_uris: [redirectUri] }),
     })
     expect(registered.status).toBe(201)
     const client = await registered.json()
     const verifier = 'protocol-fixture-verifier'
     const parameters = new URLSearchParams({
       client_id: client.client_id,
-      redirect_uri: 'http://127.0.0.1/callback',
+      redirect_uri: redirectUri,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       state: 'fixture-state',
     })
@@ -67,13 +67,39 @@ describe('Connector OAuth HTTP protocol fixture', () => {
       }),
     })
     expect(exchange.status).toBe(200)
-    return (await exchange.json()).access_token
+    const tokens = (await exchange.json()) as { access_token: string; refresh_token: string }
+    return {
+      clientId: client.client_id as string,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+    }
   }
+
+  it('accepts a refresh and its replacement only from the issuing client', async () => {
+    const original = await grant()
+    const other = await grant('http://127.0.0.1/other-callback')
+    const refresh = (clientId: string, token: string) =>
+      fetch(`${url}/token`, {
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: clientId,
+          refresh_token: token,
+        }),
+      })
+    expect((await refresh(other.clientId, original.refreshToken)).status).toBe(400)
+    const accepted = await refresh(original.clientId, original.refreshToken)
+    expect(accepted.status).toBe(200)
+    const replacement = (await accepted.json()).refresh_token
+    expect((await refresh(original.clientId, original.refreshToken)).status).toBe(400)
+    expect((await refresh(other.clientId, replacement)).status).toBe(400)
+    expect((await refresh(original.clientId, replacement)).status).toBe(200)
+  })
 
   it('records the actual encoded path and query only for authenticated HTTP operations', async () => {
     const path = `${url}/mcp/records/a%2Fb?detail=full`
     expect((await fetch(path)).status).toBe(401)
-    const token = await grant()
+    const { accessToken: token } = await grant()
     const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` } })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({
@@ -88,7 +114,7 @@ describe('Connector OAuth HTTP protocol fixture', () => {
   })
 
   it('injects HTTP grant rejection without rejecting MCP traffic or recording a tool call', async () => {
-    const token = await grant()
+    const { accessToken: token } = await grant()
     const headers = { Authorization: `Bearer ${token}` }
     const control = await fetch(`${url}/_control`, {
       method: 'POST',
@@ -156,7 +182,7 @@ describe('Connector OAuth HTTP protocol fixture', () => {
   })
 
   it('can return a successful empty MCP directory and restore the original surface', async () => {
-    const token = await grant()
+    const { accessToken: token } = await grant()
     const listing = async () => {
       const response = await fetch(`${url}/mcp`, {
         method: 'POST',

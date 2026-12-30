@@ -66,6 +66,14 @@ export function getRuntimeProjectSidebarStateKey(project: RuntimeProjectRef): st
   return project.sidebarStateKey?.trim() || project.key
 }
 
+// Resolve the saved sidebar entry independently of device discovery and native project keys.
+export function getRuntimeProjectSidebarIdentity(work: RuntimeProjectWork): string {
+  const { project } = work
+  const deviceId =
+    project.stateDeviceId ?? (project.sidebarStateKey ? '' : getRuntimeProjectOwner(work).deviceId)
+  return `${deviceId}\0${getRuntimeProjectSidebarStateKey(project)}`
+}
+
 export function getRuntimeRemoteProjectRegistrations(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   localStateDeviceId: string | null | undefined,
@@ -73,6 +81,8 @@ export function getRuntimeRemoteProjectRegistrations(
     devices?: DeviceInfo[]
     excludedTargets?: RuntimeProjectSyncTarget[]
     localSidebarIdentity?: LocalRuntimeSidebarIdentity
+    accountScope?: string
+    authorizedRemoteHostIds?: ReadonlySet<string>
   } = {}
 ): RuntimeRemoteProjectRegistration[] {
   if (!runtimeWork || !localStateDeviceId) return []
@@ -82,6 +92,7 @@ export function getRuntimeRemoteProjectRegistrations(
     return runtimeProjectSyncTargetKey(target, devices, options.localSidebarIdentity)
   }
   const excluded = new Set((options.excludedTargets ?? []).map(targetKey))
+  const currentAccountScope = options.accountScope?.trim() || undefined
   const registrations = new Map<string, RuntimeRemoteProjectRegistration>()
   runtimeWork.projects.forEach(projectWork => {
     if (
@@ -101,11 +112,27 @@ export function getRuntimeRemoteProjectRegistrations(
       options.localSidebarIdentity
     )
     if (!workspace) return
+    const existingScope = workspace.remoteAccountScope?.trim() || undefined
+    if (currentAccountScope && existingScope && existingScope !== currentAccountScope) {
+      return
+    }
     const target = getRuntimeProjectSyncTarget(projectWork)
     if (excluded.has(targetKey(target))) return
     const owner = getRuntimeProjectOwner(projectWork)
     devices.resolve(owner.deviceId)
     const hostId = owner.deviceId
+    const remoteHostId = workspace.remoteHostId?.trim()
+    const authorizedForCurrentScope = Boolean(
+      currentAccountScope &&
+      options.authorizedRemoteHostIds &&
+      (options.authorizedRemoteHostIds.has(hostId) ||
+        (remoteHostId && options.authorizedRemoteHostIds.has(remoteHostId)))
+    )
+    if (currentAccountScope && !existingScope && !authorizedForCurrentScope) {
+      return
+    }
+    const resolvedScope =
+      existingScope ?? (authorizedForCurrentScope ? currentAccountScope : undefined)
     const stateKey = projectWork.project.sidebarStateKey?.trim()
     const id = stateKey || buildRuntimeRemoteProjectStateId(hostId, owner.projectKey)
     registrations.set(id, {
@@ -117,6 +144,7 @@ export function getRuntimeRemoteProjectRegistrations(
       roots: projectWork.project.roots?.map(root => root.path) ?? [workspace.workspacePath],
       defaultProjectSpace: projectWork.project.defaultProjectSpace ?? null,
       aiSettings: projectWork.project.aiSettings ?? null,
+      ...(resolvedScope ? { accountScope: resolvedScope } : {}),
     })
   })
   return [...registrations.values()]

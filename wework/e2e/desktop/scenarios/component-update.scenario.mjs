@@ -8,7 +8,11 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { hashComponentPath } from '../../../scripts/lib/component-content-hash.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
-import { unavailableUpdatePolicy, verifyAppUpdateRetry } from '../modules/app-update-retry.mjs'
+import {
+  corruptUpdatePolicy,
+  unavailableUpdatePolicy,
+  verifyAppUpdateRetry,
+} from '../modules/app-update-retry.mjs'
 import { packagedComponentRoots } from '../modules/packaged-component-resources.mjs'
 
 const MARKER_NAME = join('e2e-component-update', 'nested', 'marker.txt')
@@ -45,6 +49,8 @@ export async function createDesktopScenario({
   await createTarArchive(source, archive)
   const archiveBytes = await readFile(archive)
   const archiveSha256 = sha256(archiveBytes)
+  const corruptArchiveBytes = Buffer.from('not-a-valid-release-archive\n'.repeat(128))
+  const corruptArchiveSha256 = sha256(corruptArchiveBytes)
   const contentSha256 = await hashComponentPath(source)
   const target = componentTarget(process.platform, process.arch)
   const assetName = `WeworkComponent_weworkCorePlugins_${archiveSha256}_${target.platform}_${target.arch}.tar.gz`
@@ -119,6 +125,12 @@ export async function createDesktopScenario({
     if (path === '/unavailable-release.tar.gz') {
       response.writeHead(503)
       response.end('The advertised release is unavailable')
+      return
+    }
+    if (path === '/corrupt-release.tar.gz') {
+      response.setHeader('content-type', 'application/gzip')
+      response.setHeader('content-length', String(corruptArchiveBytes.length))
+      response.end(corruptArchiveBytes)
       return
     }
     if (path === `/${assetName}`) {
@@ -227,11 +239,16 @@ export async function createDesktopScenario({
       )
       if (process.platform !== 'linux') {
         const policy = unavailableUpdatePolicy(packaged, target, origin)
+        const corruptPolicy = corruptUpdatePolicy(packaged, target, origin, {
+          bytes: corruptArchiveBytes.length,
+          sha256: corruptArchiveSha256,
+        })
         const retry = await verifyAppUpdateRetry(control, {
           policy,
           requests,
-          advertise: available => {
-            advertisedPolicy = available ? policy : null
+          resultDir,
+          advertise: mode => {
+            advertisedPolicy = mode === 'corrupt' ? corruptPolicy : mode ? policy : null
           },
         })
         await writeFile(

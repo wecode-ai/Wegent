@@ -188,50 +188,45 @@ async fn serve_socket(mut socket: WebSocket, slow_device: bool) {
 #[test]
 fn runtime_reader_preserves_desktop_authorization_and_rejects_mutations() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let _backend =
-                crate::runtime_work::handler::tests::ScalarEnv::set("WEGENT_BACKEND_URL", "");
-            let _domain =
-                crate::runtime_work::handler::tests::ScalarEnv::set("TASK_API_DOMAIN", "");
-            let (connection, server) = start_server().await;
-            let request = ExecutionRequest {
-                backend_url: Some(connection.backend_url.clone()),
-                auth_token: Some("synthetic-token".into()),
-                ..ExecutionRequest::default()
-            };
-            let reader = RuntimeReader::connect(&request, &connection, ReadBudget::default())
-                .await
-                .unwrap();
-            let denied = reader
-                .request("denied-device", "runtime.tasks.list", json!({}))
-                .await
-                .unwrap_err();
-            assert_eq!(denied.code, "remote_control_disabled");
-            let mutation = reader
-                .request("other-device", "runtime.tasks.send", json!({}))
-                .await
-                .unwrap_err();
-            assert_eq!(mutation.code, "permission_denied");
-            let legacy = reader
-                .request("other-device", "runtime.tasks.list", json!({}))
-                .await
-                .unwrap();
-            assert_eq!(legacy["workspaces"][0]["tasks"][0]["taskId"], "remote-task");
-            let history = reader
-                .transcript("other-device", json!({"taskId":"remote-task"}))
-                .await
-                .unwrap();
-            assert!(history["messages"][0]["content"]
-                .as_str()
-                .unwrap()
-                .ends_with("FULL_HISTORY_SUFFIX"));
-            reader.close().await;
-            server.abort();
-        });
+    crate::test_env::runtime().block_on(async {
+        let _backend =
+            crate::runtime_work::handler::tests::ScalarEnv::set("WEGENT_BACKEND_URL", "");
+        let _domain = crate::runtime_work::handler::tests::ScalarEnv::set("TASK_API_DOMAIN", "");
+        let (connection, server) = start_server().await;
+        let request = ExecutionRequest {
+            backend_url: Some(connection.backend_url.clone()),
+            auth_token: Some("synthetic-token".into()),
+            ..ExecutionRequest::default()
+        };
+        let reader = RuntimeReader::connect(&request, &connection, ReadBudget::default())
+            .await
+            .unwrap();
+        let denied = reader
+            .request("denied-device", "runtime.tasks.list", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "remote_control_disabled");
+        let mutation = reader
+            .request("other-device", "runtime.tasks.send", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(mutation.code, "permission_denied");
+        let legacy = reader
+            .request("other-device", "runtime.tasks.list", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(legacy["workspaces"][0]["tasks"][0]["taskId"], "remote-task");
+        let history = reader
+            .transcript("other-device", json!({"taskId":"remote-task"}))
+            .await
+            .unwrap();
+        assert!(history["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("FULL_HISTORY_SUFFIX"));
+        reader.close().await;
+        server.abort();
+    });
 }
 
 #[test]
@@ -258,4 +253,33 @@ fn runtime_reader_uses_the_desktop_socket_route_only_for_the_same_backend() {
             .code,
         "backend_connection_unavailable"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnected_role_target_leaves_time_for_the_next_result() {
+    use std::sync::Arc;
+
+    let relay: Arc<DeviceRoleRelay> = Arc::new(|request, timeout| {
+        Box::pin(async move {
+            if request["device_id"] == "disconnected" {
+                tokio::time::sleep(timeout).await;
+                return Err("device timed out".into());
+            }
+            Ok(json!({"id": request["id"], "ok": true, "result": {"status": "done"}}))
+        })
+    });
+    let reader = RuntimeReader::on_device(
+        DeviceRoleConnection {
+            backend: "https://example.com".into(),
+            relay: Arc::downgrade(&relay),
+        },
+        ReadBudget::new(Duration::from_secs(45)),
+    );
+    let error = reader
+        .role_task_status("disconnected", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "device_timeout");
+    let next = reader.role_task_status("online", json!({})).await.unwrap();
+    assert_eq!(next["status"], "done");
 }

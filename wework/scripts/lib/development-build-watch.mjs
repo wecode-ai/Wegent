@@ -1,8 +1,22 @@
+import { fork } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { once } from 'node:events'
 import path from 'node:path'
 import chokidar from 'chokidar'
 import { developmentBuildInputs } from './development-build-inputs.mjs'
+
+// Vite and its native plugins retain build state even after bundle.close().
+// Wait for process exit so no generation overlaps the next or outlives publication.
+export async function buildDevelopmentApp(root, output) {
+  const child = fork(new URL('../dev-wework-app-build.mjs', import.meta.url), [output], {
+    cwd: root,
+    env: { ...process.env, VITE_APP_BASE_PATH: '/wework/app/' },
+    execArgv: [],
+    windowsHide: true,
+  })
+  const [code, signal] = await once(child, 'exit')
+  if (code !== 0) throw new Error(`Wework Vite build failed (${signal ?? 'exit ' + code})`)
+}
 
 export function watchDevelopmentDirectory(
   directory,
@@ -81,18 +95,40 @@ export async function watchDevelopmentBuild({
       }
     } while (pending && !closed)
   }
+  // The parent rename can arrive before the new directory is populated and
+  // before its recursive subscription exists. Snapshot once the burst settles.
+  const notified = new Map()
+  let forceBuild = false
+  let deadline
+  const flush = () => {
+    deadline = undefined
+    let changed = forceBuild || pending
+    forceBuild = false
+    for (const [filename, directory] of notified) {
+      try {
+        if (inputChanged(filename, directory)) changed = true
+      } catch (error) {
+        onError(error)
+      }
+    }
+    notified.clear()
+    if (!changed) return
+    if (running) {
+      pending = true
+      return
+    }
+    running = drain().finally(() => {
+      running = undefined
+    })
+  }
   const schedule = () => {
     if (closed) return
     clearTimeout(timer)
-    timer = setTimeout(() => {
-      if (running) {
-        pending = true
-        return
-      }
-      running = drain().finally(() => {
-        running = undefined
-      })
-    }, debounceMs)
+    // Bound both path storage and latency during sustained edits.
+    const now = performance.now()
+    deadline ??= now + debounceMs * 4
+    if (notified.size >= 256) return flush()
+    timer = setTimeout(flush, Math.max(0, Math.min(debounceMs, deadline - now)))
   }
   const observe = (directory, recursive, accept) => {
     if (!existsSync(directory)) return
@@ -104,17 +140,17 @@ export async function watchDevelopmentBuild({
       },
       (_event, filename) => {
         // The initial build reads all inputs after subscriptions become ready.
-        if (!inputChanged) return
-        if (!filename) return schedule()
+        if (closed || !inputChanged) return
+        if (!filename) {
+          forceBuild = true
+          return schedule()
+        }
         const name = String(filename)
         const resolved =
           recursive && name === path.basename(directory) ? directory : path.resolve(directory, name)
         if (excluded(resolved, directory) || !accept(resolved)) return
-        try {
-          if (inputChanged(resolved, directory)) schedule()
-        } catch (error) {
-          onError(error)
-        }
+        notified.set(resolved, directory)
+        schedule()
       }
     )
     watcher.on('error', onError)
@@ -144,6 +180,7 @@ export async function watchDevelopmentBuild({
   return {
     async close() {
       closed = true
+      notified.clear()
       clearTimeout(timer)
       await Promise.all(watchers.map(watcher => watcher.close()))
       await running

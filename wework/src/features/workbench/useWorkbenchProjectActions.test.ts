@@ -227,7 +227,7 @@ describe('device project settings save', () => {
   test('saves full metadata on owner before projecting and synchronizing the stable mirror', async () => {
     const { result, upsert, sync, events } = setup()
     await result.current.updateLocalRuntimeProject(update as never)
-    expect(upsert).toHaveBeenCalledWith({ ...update, runtime: 'codex' })
+    expect(upsert).toHaveBeenCalledWith(update)
     expect(events).toEqual(['projection', 'sync', 'refresh'])
     expect(sync).toHaveBeenCalledWith(
       {

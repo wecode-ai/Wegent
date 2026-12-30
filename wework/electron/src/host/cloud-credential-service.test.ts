@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -296,6 +296,16 @@ describe('CloudCredentialService', () => {
       pollToken: 'poll-1',
     })
     await service.commitAuthorization(prepared.authorizationId, 7)
+    await expect(
+      service.verifyCredentialOwner('https://cloud.example.com/api/', 7)
+    ).resolves.toBeUndefined()
+    await expect(
+      service.verifyCredentialOwner('https://cloud.example.com/api', 8)
+    ).rejects.toMatchObject({ code: 'cloud_auth_expired' })
+    await expect(
+      service.verifyCredentialOwner('https://another.example.com/api', 7)
+    ).rejects.toMatchObject({ code: 'credentials_unavailable' })
+    expect(request).toHaveBeenCalledTimes(1)
     const refreshed = await service.refreshAccessToken('https://cloud.example.com/api', 7)
 
     expect(publicKey).toMatchObject({ kty: 'EC', crv: 'P-256' })
@@ -384,6 +394,9 @@ describe('CloudCredentialService', () => {
       username: 'alice',
       credentialMode: 'legacy_access_token',
     })
+    await expect(
+      readdir(join(protectedCredentialDirectory(root), 'device-identities'))
+    ).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(readFile(join(root, 'cloud-credentials.json'), 'utf8')).rejects.toMatchObject({
       code: 'ENOENT',
     })
@@ -492,8 +505,167 @@ describe('Native plugin session proof', () => {
       pollToken: 'poll',
     })
     await service.commitAuthorization(prepared.authorizationId, 7)
-    return { service, request }
+    return { service, request, root, prepared }
   }
+
+  test.each([true, false])(
+    'preserves the old key across a locked sign-out (read first: %s)',
+    async readFirst => {
+      const { root, request, prepared } = await fixture()
+      const api = 'https://cloud.example.com/api'
+      const directory = protectedCredentialDirectory(root)
+      await rm(join(directory, 'device-identities'), { recursive: true })
+      let locked = false
+      const retry = vi.fn(async () => {
+        expect(
+          JSON.parse(await readFile(join(directory, 'cloud-credentials.json'), 'utf8')).ciphertext
+        ).toBeNull()
+        locked = false
+        return true
+      })
+      const upgraded = new CloudCredentialService(
+        root,
+        request,
+        {
+          ...protection,
+          async decrypt(value) {
+            if (locked) throw new Error('Locked')
+            return protection.decrypt(value)
+          },
+        },
+        false,
+        retry
+      )
+      if (readFirst) await upgraded.verifyCredentialOwner(api, 7)
+      locked = true
+      await upgraded.disconnect()
+      expect(retry).toHaveBeenCalledTimes(readFirst ? 0 : 1)
+      const next = new CloudCredentialService(root, request, protection)
+      await expect(next.refreshAccessToken(api, 7)).rejects.toMatchObject({
+        code: 'credentials_unavailable',
+      })
+      expect((await next.prepareAuthorization(api)).publicKey).toEqual(prepared.publicKey)
+    }
+  )
+
+  test('replaces only a confirmed unreadable identity on successful sign-in', async () => {
+    const { root, request, service } = await fixture()
+    const api = 'https://cloud.example.com/api'
+    await service.disconnect()
+    const directory = join(protectedCredentialDirectory(root), 'device-identities')
+    const path = join(directory, (await readdir(directory))[0])
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    const unavailable = Object.assign(new Error('Locked'), { code: 'secure_storage_unavailable' })
+    const locked = new CloudCredentialService(
+      root,
+      request,
+      {
+        ...protection,
+        decrypt: async () => {
+          throw unavailable
+        },
+      },
+      false,
+      confirm
+    )
+    await expect(locked.prepareAuthorization(api)).rejects.toBe(unavailable)
+    expect(confirm).not.toHaveBeenCalled()
+    await writeFile(path, 'damaged')
+    const recovery = new CloudCredentialService(root, request, protection, false, confirm)
+    await expect(recovery.prepareAuthorization(api)).rejects.toMatchObject({
+      code: 'authorization_cancelled',
+    })
+    expect(confirm).toHaveBeenCalledWith('reset', api)
+    for (const failure of ['write', 'cancel']) {
+      const interrupted = new CloudCredentialService(
+        root,
+        request,
+        {
+          ...protection,
+          async encrypt(value) {
+            if (JSON.parse(value).refreshToken) {
+              if (failure === 'write') throw new Error('Session write failed')
+              await interrupted.discardAuthorization(authorizationId)
+            }
+            return protection.encrypt(value)
+          },
+        },
+        false,
+        confirm
+      )
+      const { authorizationId } = await interrupted.prepareAuthorization(api)
+      request.mockResolvedValueOnce(
+        Response.json({ status: 'success', access_token: 'access', refresh_token: 'refresh' })
+      )
+      await interrupted.claimAuthorization({ authorizationId, sessionId: 'new', pollToken: 'new' })
+      await expect(interrupted.commitAuthorization(authorizationId, 7)).rejects.toThrow(
+        failure === 'write' ? 'Session write failed' : 'cancelled'
+      )
+      expect((await readFile(path, 'utf8')) === 'damaged').toBe(true)
+    }
+    const { authorizationId, publicKey } = await recovery.prepareAuthorization(api)
+    expect(await readFile(path, 'utf8')).toBe('damaged')
+    request.mockResolvedValueOnce(
+      Response.json({ status: 'success', access_token: 'access', refresh_token: 'refresh' })
+    )
+    await recovery.claimAuthorization({ authorizationId, sessionId: 'new', pollToken: 'new' })
+    await recovery.commitAuthorization(authorizationId, 7)
+    await recovery.disconnect()
+    expect((await service.prepareAuthorization(api)).publicKey).toEqual(publicKey)
+  })
+
+  test('sign-out keeps only the protected device key for this cloud, reset forgets it', async () => {
+    const { root, request, prepared } = await fixture()
+    const api = 'https://cloud.example.com/api'
+    // Simulate an existing installation whose only key is in its active credential.
+    await rm(join(protectedCredentialDirectory(root), 'device-identities'), { recursive: true })
+    const disconnectProtection = {
+      ...protection,
+      async decrypt(ciphertext: string) {
+        const session = await readFile(
+          join(protectedCredentialDirectory(root), 'cloud-credentials.json'),
+          'utf8'
+        )
+        expect(JSON.parse(session).ciphertext).toBeNull()
+        return protection.decrypt(ciphertext)
+      },
+    }
+    await new CloudCredentialService(root, request, disconnectProtection).disconnect()
+    const signedOut = new CloudCredentialService(root, request, protection)
+    await expect(signedOut.refreshAccessToken(api, 7)).rejects.toMatchObject({
+      code: 'credentials_unavailable',
+    })
+    await expect(signedOut.pluginNativeSession(api, 'old')).rejects.toMatchObject({
+      code: 'credentials_unavailable',
+    })
+    const folder = join(protectedCredentialDirectory(root), 'device-identities')
+    const [name] = await readdir(folder)
+    const envelope = JSON.parse(await readFile(join(folder, name), 'utf8'))
+    expect(
+      Object.keys(JSON.parse((await protection.decrypt(envelope.ciphertext)).result)).sort()
+    ).toEqual(['apiBaseUrl', 'privateKey'])
+    const other = await signedOut.prepareAuthorization('https://other.example.com/api')
+    expect(other.publicKey).not.toEqual(prepared.publicKey)
+    const same = await signedOut.prepareAuthorization(api + '/')
+    expect(same.publicKey).toEqual(prepared.publicKey)
+    request.mockResolvedValueOnce(
+      Response.json({ status: 'success', access_token: 'second', refresh_token: 'second-refresh' })
+    )
+    await signedOut.claimAuthorization({
+      authorizationId: same.authorizationId,
+      sessionId: 'new',
+      pollToken: 'new',
+    })
+    await signedOut.commitAuthorization(same.authorizationId, 8)
+    expect(JSON.parse(await readFile(join(folder, name), 'utf8'))).toEqual(envelope)
+    await expect(signedOut.verifyCredentialOwner(api, 7)).rejects.toMatchObject({
+      code: 'cloud_auth_expired',
+    })
+    await signedOut.verifyCredentialOwner(api, 8)
+    await signedOut.clear()
+    expect((await signedOut.prepareAuthorization(api)).publicKey).not.toEqual(prepared.publicKey)
+  })
+
   test('proves possession for the exact plugin path after checking the current owner', async () => {
     const { service, request } = await fixture()
     const expiresAt = Math.floor(Date.now() / 1000) + 600

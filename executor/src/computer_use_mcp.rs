@@ -13,9 +13,21 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
+pub(crate) mod http;
 mod script_state;
 
 use script_state::ScriptState;
+
+pub(crate) const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str = "wework_computer";
+pub(crate) const WEWORK_COMPUTER_USE_RUNTIME_FILE: &str = "runtime/computer-use-bridge.json";
+
+pub(crate) fn default_runtime_path() -> PathBuf {
+    wegent_runtime_config::paths::executor_home().join(WEWORK_COMPUTER_USE_RUNTIME_FILE)
+}
+
+pub(crate) fn bridge_is_available() -> bool {
+    read_bridge_record(&default_runtime_path()).is_ok()
+}
 
 #[derive(Deserialize, PartialEq, Eq)]
 pub(crate) struct BridgeRecord {
@@ -26,7 +38,18 @@ pub(crate) struct BridgeRecord {
 pub(crate) fn read_bridge_record(path: &Path) -> Result<BridgeRecord, String> {
     let contents =
         fs::read(path).map_err(|_| "Computer use bridge record is unavailable".to_owned())?;
-    let record: BridgeRecord = serde_json::from_slice(&contents)
+    parse_bridge_record(&contents)
+}
+
+async fn read_bridge_record_async(path: &Path) -> Result<BridgeRecord, String> {
+    let contents = tokio::fs::read(path)
+        .await
+        .map_err(|_| "Computer use bridge record is unavailable".to_owned())?;
+    parse_bridge_record(&contents)
+}
+
+fn parse_bridge_record(contents: &[u8]) -> Result<BridgeRecord, String> {
+    let record: BridgeRecord = serde_json::from_slice(contents)
         .map_err(|_| "Computer use bridge record is invalid".to_owned())?;
     if record.address.trim().is_empty() || record.token.trim().is_empty() {
         return Err("Computer use bridge record is incomplete".to_owned());
@@ -252,7 +275,7 @@ async fn handle_request(
 /// Forward one operation through the token-protected loopback bridge.
 async fn bridge_request(bridge: &BridgeClient, payload: Value) -> Result<Value, String> {
     // Each operation observes enable/disable and token rotation without restarting Codex.
-    let record = read_bridge_record(&bridge.runtime_path)?;
+    let record = read_bridge_record_async(&bridge.runtime_path).await?;
     bridge_request_with_record(bridge, &record, payload).await
 }
 

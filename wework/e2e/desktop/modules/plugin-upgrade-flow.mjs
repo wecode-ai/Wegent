@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from './shared.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 import { cleanupPluginUpgradeFixtures } from './plugin-upgrade-fixture-cleanup.mjs'
+import { until } from './plugin-regression-fixture.mjs'
+import { waitForRetainedPluginUnchanged } from './plugin-sync-observer.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 const pluginKey = 'desktop-e2e-upgrade'
@@ -36,7 +38,13 @@ async function waitForManagedPlugin(manifestPath, managedKey, timeoutMs = PLUGIN
   throw new Error(`Timed out waiting for plugin sync: ${managedKey} in ${manifestPath}`)
 }
 
-export async function verifyPluginUpgrade({ cloudEnvironment: env, control, codexHome, setPhase }) {
+export async function verifyPluginUpgrade({
+  cloudEnvironment: env,
+  control,
+  codexHome,
+  pluginSyncObservation,
+  setPhase,
+}) {
   const device = await env.waitForConnectedAppDevice()
   const deviceId = device.execution_target_id
   assert.ok(deviceId, 'Plugin fixture needs a registered Runtime route')
@@ -45,6 +53,7 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     device.socket_device_id,
     'Plugin fixture must use its registered Runtime route'
   )
+  assert.ok(pluginSyncObservation, 'Plugin upgrade requires startup Socket sync observation')
   const headers = { Authorization: `Bearer ${env.authToken}`, 'Content-Type': 'application/json' }
   const request = (path, method = 'GET', body) =>
     fetchJson(`${env.backendUrl}/api${path}`, {
@@ -131,10 +140,11 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
       'Each concurrent install must synchronize only its affected plugin'
     )
   }
-  assert.deepEqual(
-    (await readCapabilities()).plugins[managedKey],
+  await waitForRetainedPluginUnchanged(
+    async () => (await readCapabilities()).plugins[managedKey],
     managed,
-    'Installing other plugins must preserve the existing plugin and its sync generation'
+    pluginSyncObservation,
+    deviceId
   )
   setPhase('plugin-upgrade-from-management')
   const managementPluginId = parallelInstalls[0].plugin.metadata.labels.id

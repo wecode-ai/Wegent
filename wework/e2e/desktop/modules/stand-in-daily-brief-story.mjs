@@ -26,6 +26,7 @@ import {
 const PROVIDER = '@wegent/dsh-connection-runtime/email'
 const MARKER = 'DAILY_BRIEF_SOURCE_STORY'
 const REQUEST = '综合我的邮件、日历和项目动态，列出今天最重要的三件事，并附上来源。'
+const DELEGATED = '正在核对近期仍需处理的事项，完成后会把具体结果告诉你。'
 const DAY = 86400000
 const output = (body, id) => JSON.parse(readMcpToolOutput(body, id))
 const has = requestContainsToolOutput
@@ -62,7 +63,7 @@ export function createDailyBriefStory(options) {
       })
     state.taskId = output(body, `${MARKER}-create`).taskId
     assert.equal(typeof state.taskId, 'string')
-    return [assistantMessage('正在核对近期仍需处理的事项，完成后会把具体结果告诉你。')]
+    return [assistantMessage(DELEGATED)]
   }
   function worker(body) {
     const id = `${MARKER}-page-${page}`
@@ -208,10 +209,15 @@ export function createDailyBriefStory(options) {
           'clickWhenEnabled',
           `${STORY_CHAT} [data-testid="send-message-button"]`
         )
-        await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
-          text: '今天优先处理：完成此前转来的预算审批',
-          timeoutMs: options.modelResponseTimeoutMs,
-        })
+        // Delegating the brief and reporting the child's result are separate assistant turns.
+        const expectReply = text =>
+          control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
+            text,
+            timeoutMs: options.modelResponseTimeoutMs,
+          })
+        await expectReply(DELEGATED)
+        assert.ok(state.taskId, 'The assistant must delegate the brief before reporting it')
+        await expectReply('今天优先处理：完成此前转来的预算审批')
         assert.ok(state.report)
         assert.deepEqual(
           state.source,

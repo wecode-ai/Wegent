@@ -20,7 +20,12 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let mut response = self.get_task(payload)?;
-        if let Some(task_id) = response["task"]["taskId"].as_str().map(str::to_owned) {
+        // This is a display projection. Task access was checked by get_task above.
+        if let Some(task_id) = response["task"]["taskId"]
+            .as_str()
+            .filter(|_| payload["includeTaskPermissions"] != false)
+            .map(str::to_owned)
+        {
             if let Some(role) = self.bound_issue_account_role(&task_id) {
                 match self.read_issue_account_grant(role).await {
                     Ok(grant) => {

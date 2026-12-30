@@ -8,6 +8,7 @@ const EMBEDDED_BROWSER_OVERLAY_SELECTOR = [
   '.z-modal',
   '.z-system-modal',
   '.z-system-popover',
+  '.control-popup-default',
 ].join(',')
 
 function containsOverlayCandidate(node: Node): boolean {

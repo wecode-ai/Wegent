@@ -13,6 +13,7 @@ import {
 } from '@/features/workbench/changeRequestStatus'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
 import type {
   ModelSelectionConfig,
   RuntimeGoal,
@@ -25,7 +26,6 @@ import {
   createCollaborationTranslator,
   createIssueBoardCardLabels,
   IssueBoardCard,
-  IssueBoardCardContent,
   IssueCardTaskSummary,
   runtimeTaskProgress,
   runtimeToolActivityText,
@@ -60,58 +60,13 @@ function useBoardTranslate() {
   return createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en')
 }
 
-interface CloudTodoCardContentProps {
-  statusNames?: Record<string, string>
-  item: CloudLoopItem
-  goalBinding?: CloudTodoBoardTaskBinding
-  display: BoardCardDisplaySettings
-  /** Active robot names for the current project, used when the item only
-   * carries `assignee_agent_id` (local projects do not resolve the name). */
-  agentNames?: Record<string, string>
-}
-
-export function CloudTodoCardContent({
-  statusNames,
-  item,
-  goalBinding,
-  display,
-  agentNames,
-}: CloudTodoCardContentProps) {
-  const t = useBoardTranslate()
-  return (
-    <IssueBoardCardContent
-      item={{
-        ...item,
-        execution_state: goalBinding?.running ? 'running' : item.execution_state,
-        processing_actor:
-          standInProcessingActor(
-            goalBinding?.runtimeTask?.runtimeHandle,
-            goalBinding?.running === true
-          ) ?? item.processing_actor,
-      }}
-      reference={item.id}
-      display={display}
-      labels={{
-        ...createIssueBoardCardLabels(t),
-        ...(statusNames ? { statuses: statusNames } : {}),
-      }}
-      agentNames={agentNames}
-      translate={t}
-      goal={
-        goalBinding?.runtimeGoal
-          ? { bindingId: goalBinding.id, objective: goalBinding.runtimeGoal.objective }
-          : null
-      }
-    />
-  )
-}
-
 export interface CloudTodoBoardTaskBinding {
   id: string | number
   device_id: string
   task_id: string
   task_title: string | null
   running: boolean
+  canReadNativeHistory?: boolean
   changeRequestTarget?: TaskChangeRequestTarget | null
   modelSelection?: ModelSelectionConfig | null
   executionContext?: {
@@ -128,6 +83,7 @@ export interface CloudTodoBoardTaskBinding {
 }
 
 interface CloudTodoBoardCardProps {
+  className?: string
   metadata?: ReactNode
   childrenAction?: ReactNode
   statusNames?: Record<string, string>
@@ -142,6 +98,7 @@ interface CloudTodoBoardCardProps {
   onMarkRead?: (item: CloudLoopItem) => void
   onLoadRuntimeGoal?: BoardRuntimeGoalLoader
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
+  projectChatClient?: UseBoardRuntimeConversationsOptions['projectChatClient']
   getRuntimeTranscript?: UseBoardRuntimeConversationsOptions['getRuntimeTranscript']
   display: BoardCardDisplaySettings
   agentNames?: Record<string, string>
@@ -167,6 +124,7 @@ interface CloudTodoBoardCardProps {
 }
 
 export function CloudTodoBoardCard({
+  className,
   metadata,
   childrenAction,
   statusNames,
@@ -181,6 +139,7 @@ export function CloudTodoBoardCard({
   onMarkRead,
   onLoadRuntimeGoal,
   onOpenRuntimeTask,
+  projectChatClient,
   getRuntimeTranscript,
   display,
   agentNames,
@@ -200,6 +159,8 @@ export function CloudTodoBoardCard({
   const hasActiveTask = isLoopItemExecutionActive(item)
   const taskBindingsByConversation = new Map<string, CloudTodoBoardTaskBinding>()
   for (const binding of taskBindings) {
+    if (item.can_view_detail === false) break
+    if (projectStore === 'backend' && binding.canReadNativeHistory !== true) continue
     const key = runtimeConversationKey({
       deviceId: binding.device_id,
       taskId: binding.task_id,
@@ -221,6 +182,7 @@ export function CloudTodoBoardCard({
       task: binding.runtimeTask,
     })),
     enabled: hasActiveTask || item.status === 'in_review',
+    projectChatClient,
     getRuntimeTranscript,
   }
   const runningTaskBindings = conversationTaskBindings.filter(binding => binding.running)
@@ -252,6 +214,7 @@ export function CloudTodoBoardCard({
       : showCurrentTask && currentTaskBinding
         ? [currentTaskBinding]
         : []
+  const markRead = useCallback(() => onMarkRead?.(item), [onMarkRead, item])
   return (
     <IssueBoardCard
       metadata={metadata}
@@ -279,7 +242,7 @@ export function CloudTodoBoardCard({
       onPreviewPinnedChange={onPreviewPinnedChange}
       previewDisabled={previewDisabled || issueDetailOnly}
       showOpenTaskAction={!issueDetailOnly}
-      onMarkRead={onMarkRead ? () => onMarkRead(item) : undefined}
+      onMarkRead={onMarkRead ? markRead : undefined}
       progressTaskBindings={progressTaskBindings}
       goal={
         currentTaskBinding && currentGoal.goal
@@ -290,7 +253,7 @@ export function CloudTodoBoardCard({
           : null
       }
       dragEnabled={editable && !dragDisabled}
-      cardClassName="group/cloud-todo-card"
+      cardClassName={cn('group/cloud-todo-card', className)}
       onOpen={onClick}
       summary={
         item.can_view_detail !== false && item.badges?.length ? (
@@ -441,6 +404,7 @@ function RuntimeTaskProgressSummary({
   )
   const turns = useBoardRuntimeConversations({
     ...conversationOptions,
+    observeProgress: active,
     observedAddress: compact ? taskAddress : null,
     onTurns: recordTurns,
   })

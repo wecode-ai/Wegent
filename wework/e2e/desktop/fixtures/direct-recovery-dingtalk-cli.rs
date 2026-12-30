@@ -243,23 +243,60 @@ fn main() {
             _ => {}
         }
     }
+    if is_active
+        && words.starts_with(&["chat", "message", "search-advanced"])
+        && argument("--conversation-ids").is_none()
+        && argument("--sender-ids").is_none()
+    {
+        if let Ok(rows) = fs::read_to_string(root.join("all-direct-index.tsv")) {
+            let start = argument("--start").and_then(parse_rfc3339_ms).expect("search start");
+            let end = argument("--end").and_then(parse_rfc3339_ms).expect("search end");
+            let messages = rows.lines().filter_map(|row| {
+                let (sent_at, message) = row.split_once('\t').expect("indexed message row");
+                let sent_at = parse_rfc3339_ms(sent_at).expect("message timestamp");
+                (start <= sent_at && sent_at <= end).then_some(message)
+            }).collect::<Vec<_>>();
+            println!(
+                r#"{{"success":true,"result":{{"hasMore":false,"nextCursor":"0","conversationMessagesList":[{{"singleChat":true,"openConversationId":"all-direct-index-chat","messages":[{}]}}]}}}}"#,
+                messages.join(",")
+            );
+            return;
+        }
+    }
     if argument("--conversation-ids") == Some("group-catch-up") {
-        if let Some(old_start) = fs::read_to_string(root.join("group-catch-up-start"))
-            .ok()
-            .filter(|start| argument("--start") == Some(start.as_str()))
-        {
+        let start = argument("--start").and_then(parse_rfc3339_ms).expect("group start");
+        let end = argument("--end").and_then(parse_rfc3339_ms).expect("group end");
+        let old_start = fs::read_to_string(root.join("group-catch-up-start")).unwrap_or_default();
+        if argument("--start") == Some(old_start.as_str()) {
             fs::write(root.join("group-catch-up-requested"), &old_start)
                 .expect("record attempted stale group query");
             // Simulate an upstream request that outlives the host collection deadline.
             thread::park_timeout(Duration::from_secs(20));
         } else {
+            let rows = fs::read_to_string(root.join("group-catch-up-messages.tsv"))
+                .expect("group catch-up messages");
+            let messages = rows.lines().filter_map(|row| {
+                let (sent_at, message) = row.split_once('\t').expect("offline message row");
+                let sent_at = parse_rfc3339_ms(sent_at).expect("message timestamp");
+                (start <= sent_at && sent_at <= end).then_some(message)
+            }).collect::<Vec<_>>();
             println!(
-                "{}",
-                fs::read_to_string(root.join("group-catch-up-message.json"))
-                    .expect("group catch-up response")
+                r#"{{"success":true,"result":{{"hasMore":false,"nextCursor":"0","conversationMessagesList":[{{"singleChat":false,"openConversationId":"group-catch-up","messages":[{}]}}]}}}}"#,
+                messages.join(",")
             );
             return;
         }
+    }
+    if is_active && words.starts_with(&["chat", "+messages-list-direct"])
+        && argument("--open-dingtalk-id") == Some("all-direct-index-peer")
+    {
+        assert_eq!(argument("--profile"), Some("connection-test-account"));
+        assert_eq!(argument("--limit"), Some("10"));
+        println!(
+            r#"{{"contractVersion":"im.message-list.v1","messages":[{{"messageId":"history-only","conversationId":"all-direct-index-chat","senderId":"all-direct-index-peer","sender":"Direct Index Peer","text":"fresh-direct-history","createTime":"{}"}}],"paginationKnown":true,"hasMore":false,"complete":true,"failedCount":0,"failures":[]}}"#,
+            format_utc_rfc3339(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 - 60_000)
+        );
+        return;
     }
     let file = match words.as_slice() {
         ["chat", "message", "search-advanced", ..] | ["chat", "message", "list-mentions", ..] => {

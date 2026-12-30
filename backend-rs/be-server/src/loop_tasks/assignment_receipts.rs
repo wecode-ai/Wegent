@@ -1,18 +1,23 @@
-use crate::state::AppState;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::{Value, json};
 
 #[cfg(test)]
 pub(super) use wegent_project_participation::assignment_receipts::persist_dispatch_receipt;
 pub(super) use wegent_project_participation::assignment_receipts::project_delivery;
 
-pub(super) async fn project_device_wait(state: &AppState, receipt: &mut Value) {
+pub(super) async fn project_device_wait(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    receipt: &mut Value,
+) {
     if receipt["state"] != "queued" || !receipt["runtimeTaskId"].is_null() {
         return;
     }
     let Some(owner) = receipt["ownerUserId"].as_i64() else {
         return;
     };
-    let devices:Result<Vec<crate::device_identity::DeviceKindRow>,_> = state.mysql.fetch_all(
+    let devices:Result<Vec<crate::device_identity::DeviceKindRow>,_> = mysql.fetch_all(
         "SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE kind='Device' AND namespace='default' AND user_id=? AND is_active=1",(owner,),
     ).await;
     let Ok(devices) = devices else {
@@ -21,13 +26,7 @@ pub(super) async fn project_device_wait(state: &AppState, receipt: &mut Value) {
     };
     for device in devices {
         let route = crate::device_identity::device_connection_route_id(&device);
-        match crate::device_online_state::read_online_state::<Value>(
-            state.redis.as_ref(),
-            owner,
-            &route,
-        )
-        .await
-        {
+        match crate::device_online_state::read_online_state::<Value>(redis, owner, &route).await {
             Ok(Some(_)) => return,
             Ok(None) => {}
             Err(_) => {

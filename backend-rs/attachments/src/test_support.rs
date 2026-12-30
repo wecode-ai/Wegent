@@ -33,6 +33,7 @@ pub(crate) fn state(mysql: MysqlService) -> Arc<AttachmentState> {
         },
         frontend_url: String::new(),
         attachment_http: minio_client::build_client().unwrap(),
+        generated_video_http: generated_video_client().unwrap(),
         attachment_upload: Arc::new(upload::MySqlStorageBackend),
         media_policy: Arc::new(media_policy::DefaultMediaPolicy),
         external_media: Arc::new(external_media::NoExternalMediaRelay),

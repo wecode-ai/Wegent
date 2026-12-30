@@ -231,11 +231,14 @@ async function stageApplication(store: ReleaseStore, release: DesktopRelease): P
   }
 }
 
+const ABANDONED_STAGE_PRUNE_BUDGET_MS = 15_000
+
 async function pruneAbandonedStages(store: ReleaseStore, executable: string): Promise<void> {
   const application = macosApplication(executable)
   const parent = dirname(application)
   const prefix = `.${basename(application)}.wework-`
   const root = await realpath(store.root)
+  const deadline = Date.now() + ABANDONED_STAGE_PRUNE_BUDGET_MS
   for (const entry of await readdir(parent, { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue
     const directory = join(parent, entry.name)
@@ -254,8 +257,24 @@ async function pruneAbandonedStages(store: ReleaseStore, executable: string): Pr
       entry.name !== `${prefix}${owner.releaseId}`
     )
       continue
-    if (!(await optionalText(join(store.slot(owner.releaseId), 'release.json'))))
-      await removePhysicalRelease(directory)
+    if (!(await optionalText(join(store.slot(owner.releaseId), 'release.json')))) {
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) {
+        console.warn('[release] Abandoned macOS stage cleanup budget exhausted', {
+          directory,
+          budgetMs: ABANDONED_STAGE_PRUNE_BUDGET_MS,
+        })
+        break
+      }
+      try {
+        await removePhysicalRelease(directory, { timeoutMs: remainingMs })
+      } catch (error) {
+        console.warn('[release] Failed to prune abandoned macOS installation stage', {
+          directory,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
   }
 }
 

@@ -40,6 +40,51 @@ pub struct KindRow {
     pub updated_at: NaiveDateTime,
 }
 
+/// The execution catalog's `db.query(Kind)` projection
+/// (`wegent_resource_store::kind_rows::KIND_COLUMNS`): every `kinds` column
+/// labeled `kinds_<column>` like SQLAlchemy's ORM rendering. The unified list
+/// endpoint keeps [`KindRow`]'s bare projection; the execution consumers
+/// (`list_available_models` callers) pin this one to the recorded statements.
+#[derive(Debug, FromMysqlRow)]
+#[allow(dead_code)]
+pub struct SourceKindRow {
+    #[mysql(rename = "kinds_id")]
+    pub id: i32,
+    #[mysql(rename = "kinds_user_id")]
+    pub user_id: i32,
+    #[mysql(rename = "kinds_kind")]
+    pub kind: String,
+    #[mysql(rename = "kinds_name")]
+    pub name: String,
+    #[mysql(rename = "kinds_namespace")]
+    pub namespace: String,
+    #[mysql(rename = "kinds_json")]
+    pub json: brz_mysql::Json<serde_json::Value>,
+    #[mysql(rename = "kinds_is_active")]
+    pub is_active: bool,
+    #[mysql(rename = "kinds_created_at")]
+    pub created_at: NaiveDateTime,
+    #[mysql(rename = "kinds_updated_at")]
+    pub updated_at: NaiveDateTime,
+}
+
+impl SourceKindRow {
+    /// The same CRD row under the unified endpoint's bare projection type.
+    pub fn into_kind_row(self) -> KindRow {
+        KindRow {
+            id: self.id,
+            user_id: self.user_id,
+            kind: self.kind,
+            name: self.name,
+            namespace: self.namespace,
+            json: self.json,
+            is_active: self.is_active,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
 /// Only the CRD payload of a `kinds` row, mirroring the source's
 /// `db.query(Kind.json).first()` projection used by `find_shell_json`.
 #[derive(Debug, FromMysqlRow)]
@@ -83,7 +128,9 @@ pub struct EntityIdRow {
 #[derive(Debug, FromMysqlRow)]
 #[allow(dead_code)]
 pub struct NamespaceRefRow {
+    #[mysql(rename = "namespace_id")]
     pub id: i32,
+    #[mysql(rename = "namespace_name")]
     pub name: String,
 }
 
@@ -139,5 +186,6 @@ impl ReferencedKindRow {
 #[derive(Debug, FromMysqlRow)]
 #[allow(dead_code)]
 pub struct NameRow {
+    #[mysql(rename = "namespace_name")]
     pub name: String,
 }

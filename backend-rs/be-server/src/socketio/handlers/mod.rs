@@ -19,6 +19,7 @@ mod admission;
 mod chat;
 mod device;
 mod runtime;
+pub(crate) use runtime::WorkbenchEvents;
 mod terminal;
 
 use admission::AuthenticatedUser;
@@ -26,27 +27,47 @@ use admission::AuthenticatedUser;
 #[cfg(test)]
 pub(crate) async fn build_test_server() -> Result<brz_socket_io::Server, BoxError> {
     let server = Server::builder().build().await?;
-    brz_socket_io::handlers!(
-        server.io(),
-        app = crate::app_test_support::app(
-            brz_mysql::MysqlService::connect_lazy("mysql://root@127.0.0.1:1/test").unwrap(),
-        ),
-        runtime = crate::socketio::runtime::SocketRuntime::new().0
-    )
-    .await?;
+    let state = crate::app_test_support::app(
+        brz_mysql::MysqlService::connect_lazy("mysql://root@127.0.0.1:1/test").unwrap(),
+    );
+    register(&server, &state, SocketRuntime::new().0).await?;
     Ok(server)
 }
 
-/// Register every public namespace on the shared HTTP service.
-pub async fn build(state: Arc<AppState>) -> Result<Server, BoxError> {
-    let server = Server::builder().build().await?;
-    let (socket_runtime, workers) = SocketRuntime::new();
+async fn register(
+    server: &Server,
+    state: &AppState,
+    socket_runtime: Arc<SocketRuntime>,
+) -> Result<(), BoxError> {
+    let mutations = state.completion_hooks().mutations.clone();
     brz_socket_io::handlers!(
         server.io(),
-        app = state.clone(),
-        runtime = socket_runtime.clone()
+        mysql = state.mysql.clone(),
+        redis = state.redis.clone(),
+        resolvers = state.entity_resolvers.clone(),
+        auth_config = state.auth.clone(),
+        task_store = state.task_store.clone(),
+        attachment_http = state.attachment_http.clone(),
+        shutdown = state.shutdown.clone(),
+        socketio_rpc = state.socketio_rpc.clone(),
+        socketio_redis = state.socketio_redis.clone(),
+        issue_im_recipient = state.issue_im_recipient.clone(),
+        task_views = mutations.views.clone(),
+        task_mutations = mutations,
+        erp = state.erp.clone(),
+        dispatch = state.dispatch_resources().clone(),
+        execution_queue = state.execution_queue().clone(),
+        runtime = socket_runtime
     )
     .await?;
+    Ok(())
+}
+
+/// Register every public namespace on the shared HTTP service.
+pub async fn build(state: &AppState) -> Result<Server, BoxError> {
+    let server = Server::builder().build().await?;
+    let (socket_runtime, workers) = SocketRuntime::new();
+    register(&server, state, socket_runtime.clone()).await?;
     // Namespaces now exist, so the outgoing event handles can be built and the
     // registration follow-up workers started; no handler runs before this.
     socket_runtime.install(state, &server, workers)?;
@@ -55,6 +76,30 @@ pub async fn build(state: Arc<AppState>) -> Result<Server, BoxError> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn duplicate_history_registration_releases_namespace_dependencies()
+    -> Result<(), crate::BoxError> {
+        let state = crate::app_test_support::app(brz_mysql::MysqlService::connect_lazy(
+            "mysql://root@127.0.0.1:1/test",
+        )?);
+        let dispatch = std::sync::Arc::downgrade(state.dispatch_resources());
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        state.builtin_history.install(sender)?;
+        let Err(error) = super::build(&state).await else {
+            panic!("duplicate history queue registration was accepted");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<brz_mysql::MysqlError>(),
+                Some(brz_mysql::MysqlError::InvalidQuery { reason }) if reason == "plugin_write_unavailable"
+            ),
+            "{error}"
+        );
+        drop(state);
+        assert!(dispatch.upgrade().is_none());
+        Ok(())
+    }
+
     #[test]
     fn namespace_inventory_covers_the_source_mounts() {
         let mut namespaces = brz_socket_io::__private::inventory::iter::<
@@ -94,9 +139,9 @@ mod tests {
             explicit,
             std::collections::BTreeMap::from([
                 ("/chat", 10),
-                ("/local-executor", 29),
+                ("/local-executor", 30),
                 ("/terminal", 5),
-                ("/wework-runtime", 8),
+                ("/wework-runtime", 10),
                 ("/wework-runtime-read", 1),
                 ("/wework-worker", 3),
             ])

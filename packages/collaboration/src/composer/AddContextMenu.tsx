@@ -1,5 +1,5 @@
 import { ClipboardList, Eye, Paperclip, PencilLine, Plus, Target } from 'lucide-react'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
 import type { CollaborationTranslate } from '../i18n'
 
@@ -8,6 +8,7 @@ export interface AddContextMenuProps {
   disabled: boolean
   onFileSelect: (files: File | File[]) => void
   showAttachmentActions?: boolean
+  showCommandHints?: boolean
   onDraw?: () => void
   onSetPlanMode?: () => void
   onSetGoal?: () => void
@@ -22,6 +23,7 @@ export function AddContextMenu({
   onFileSelect,
   onDraw,
   showAttachmentActions = true,
+  showCommandHints = false,
   onSetPlanMode,
   onSetGoal,
   onConfigureSupervisor,
@@ -29,9 +31,20 @@ export function AddContextMenu({
   supervisorPending = false,
 }: AddContextMenuProps) {
   const fileInput = useRef<HTMLInputElement>(null)
-  const describe = (label: string, description: string, testId?: string) => (
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [composer, setComposer] = useState<HTMLFormElement | null>(null)
+  const describe = (
+    label: string,
+    description: string,
+    { testId, command }: { testId?: string; command?: string } = {}
+  ) => (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <span>{label}</span>
+      <span className="flex items-center justify-between gap-2">
+        <span>{label}</span>
+        {showCommandHints && command && (
+          <span className="shrink-0 font-mono text-xs text-text-secondary">{command}</span>
+        )}
+      </span>
       <span data-testid={testId} className="whitespace-normal text-xs text-text-secondary">
         {description}
       </span>
@@ -54,7 +67,8 @@ export function AddContextMenu({
             testId: 'set-plan-mode-button',
             label: describe(
               t('workbench.plan_mode', '计划模式'),
-              t('workbench.enable_plan_mode', '开启计划模式')
+              t('workbench.enable_plan_mode', '开启计划模式'),
+              { command: '/plan' }
             ),
             icon: ClipboardList,
             onSelect: onSetPlanMode,
@@ -66,9 +80,11 @@ export function AddContextMenu({
           {
             testId: 'set-goal-button',
             label: describe(
-              t('workbench.goal_chip', '目标'),
+              showCommandHints
+                ? t('workbench.composer_set_goal', '设置目标')
+                : t('workbench.goal_chip', '目标'),
               t('workbench.pursue_goal_description', '设置 WeWork 将持续努力实现的目标'),
-              'goal-mode-description'
+              { testId: 'goal-mode-description', command: '/goal' }
             ),
             icon: Target,
             onSelect: onSetGoal,
@@ -80,7 +96,11 @@ export function AddContextMenu({
           {
             testId: 'task-supervisor-toggle-button',
             label: describe(
-              t('workbench.supervisor_title'),
+              t(
+                showCommandHints
+                  ? 'workbench.composer_set_supervisor'
+                  : 'workbench.supervisor_title'
+              ),
               t(
                 supervisorPending
                   ? 'workbench.supervisor_pending_menu'
@@ -131,7 +151,12 @@ export function AddContextMenu({
         disabled={disabled}
         items={items}
         placement="top-start"
-        width={352}
+        triggerRef={triggerRef}
+        onOpenChange={open => {
+          if (open && showCommandHints) setComposer(triggerRef.current?.form ?? null)
+        }}
+        anchor={composer}
+        width={composer ? 'var(--anchor-width)' : 352}
         triggerClassName="flex shrink-0 items-center justify-center rounded-full text-text-primary hover:bg-muted disabled:opacity-40"
       />
     </div>

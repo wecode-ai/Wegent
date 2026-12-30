@@ -111,8 +111,8 @@ fn configured_model_name(bot_spec: &Value) -> Option<String> {
 /// runtime-only Codex model.
 ///
 /// Returns the Model `spec` document, matching the source caller that only
-/// inspects `spec`. Group membership is resolved only after the private and
-/// referenced reads miss, exactly like the source.
+/// inspects `spec`. Single-agent checks only authorize namespaces with matching
+/// candidates. Catalog reads reuse the existing group cache.
 async fn find_model(
     state: &ResourceReadinessState,
     lookup: &mut CapabilityLookup<'_>,
@@ -129,18 +129,34 @@ async fn find_model(
     {
         return Ok(Some(spec));
     }
-    let groups = lookup.groups().await?;
-    if !groups.is_empty() {
-        if let Some(kind) = lookup.group("Model", name, &groups).await?
-            && let Some(spec) = spec_of(&kind)
-        {
+    if lookup.is_single() {
+        let row = wegent_execution_preparation::resolution::group_model(
+            &state.mysql,
+            &state.entity_resolvers,
+            state.redis.as_ref(),
+            lookup.user_id,
+            name,
+            &[name.to_owned()],
+        )
+        .await
+        .map_err(super::capability_lookup::internal)?;
+        if let Some(spec) = row.as_ref().and_then(spec_of) {
             return Ok(Some(spec));
         }
-        for group in &groups {
-            if let Some(kind) = lookup.referenced("Model", name, group).await?
+    } else {
+        let groups = lookup.groups().await?;
+        if !groups.is_empty() {
+            if let Some(kind) = lookup.group("Model", name, &groups).await?
                 && let Some(spec) = spec_of(&kind)
             {
                 return Ok(Some(spec));
+            }
+            for group in &groups {
+                if let Some(kind) = lookup.referenced("Model", name, group).await?
+                    && let Some(spec) = spec_of(&kind)
+                {
+                    return Ok(Some(spec));
+                }
             }
         }
     }

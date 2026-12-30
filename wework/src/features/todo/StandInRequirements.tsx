@@ -37,6 +37,7 @@ export function StandInRequirements({
       deviceId: role.executionDeviceId,
       scope: 'workspace',
       workspacePath: workspace?.workspacePath ?? null,
+      runtime: role.model?.runtime,
     },
     services,
     t

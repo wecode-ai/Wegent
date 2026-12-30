@@ -1,3 +1,4 @@
+import { modelRunnerRuntime, providerModelIdentityOptions, providerModelSelectionName } from "@wegent/chat-core/runtime-model-selection";
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type { RuntimeSendRequest } from "@wegent/chat-core/runtime-task-api-types";
 import {
@@ -20,6 +21,7 @@ import {
   CLOUD_MODEL_CONTEXT_WINDOW_OPTION,
   CLOUD_MODEL_MAX_OUTPUT_TOKENS_OPTION,
   CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION,
+  CLOUD_MODEL_INTERFACES_OPTION,
   CLOUD_MODEL_CODEX_CATALOG_MODEL_ID_OPTION,
   CLOUD_MODEL_VISION_SIDECAR_OPTION,
   CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION,
@@ -122,26 +124,47 @@ function isCloudModel(model: UnifiedModel): boolean {
 }
 
 function selectionForModel(model: UnifiedModel): ModelSelectionConfig {
+  const defaults = getDefaultModelOptions(model);
   return {
     modelName: model.name,
     modelType: model.type,
     options: {
-      ...getDefaultModelOptions(model),
-      ...modelSelectionIdentityOptions(model),
+      ...defaults,
+      ...modelSelectionIdentityOptions(model, defaults),
     },
   };
 }
 
+export { providerModelSelectionName };
+
 export function modelSelectionIdentityOptions(
   model: UnifiedModel,
+  selectedOptions?: ModelOptions,
 ): ModelOptions {
   const options: ModelOptions = {};
+  const runtime = modelRunnerRuntime(model);
+  if (runtime === "claude_code" || runtime === "codex") {
+    options.runnerModelRuntime = runtime;
+  }
+  if (runtime === "claude_code" && model.runtime?.provider && modelKind(model) !== "model-interface") {
+    options.runnerModelProvider = model.runtime.provider;
+  }
+  Object.assign(options, providerModelIdentityOptions(model, selectedOptions));
+  const antigravityModel = getRawStringConfigValue(model.config, "weworkAntigravityModel");
+  if (antigravityModel) options.weworkAntigravityModel = antigravityModel;
   const codexProviderId = getRawStringConfigValue(
     model.config,
     "codexProviderId",
   );
   if (codexProviderId) {
     options.codexProviderId = codexProviderId;
+  }
+  const runnerModelProvider = getRawStringConfigValue(
+    model.config,
+    "runnerModelProvider",
+  );
+  if (runnerModelProvider) {
+    options.runnerModelProvider = runnerModelProvider;
   }
   if (model.namespace) {
     options[CLOUD_MODEL_NAMESPACE_OPTION] = model.namespace;
@@ -190,6 +213,11 @@ export function defaultNewChatModel(
       (model) => isCloudModel(model) && isModelPickerDefault(model),
     ) ??
     candidates.find(isCloudModel) ??
+    candidates.find(
+      (model) =>
+        isLocalModel(model) &&
+        (model.runtime?.family === "claude_code" || model.runtime?.family === "acp"),
+    ) ??
     null
   );
 }
@@ -203,9 +231,28 @@ export function defaultNewChatModelSelection(
 
 export function inferRuntimeName(
   model: UnifiedModel | null,
-): "codex" | "claude_code" {
+): "codex" | "claude_code" | "acp" {
+  if (model?.runtime?.family === "acp") return "acp";
+  if (model?.runtime?.family === "codex") return "codex";
+  if (model?.runtime?.family === "claude_code") return "claude_code";
   if (model && isCodexCompatibleModel(model)) return "codex";
   return "claude_code";
+}
+
+/** Reset only the old model's routing identity, leaving mode and permissions intact. */
+export function clearModelRoutingOptions(options: ModelOptions): void {
+  delete options.runnerModelRuntime;
+  delete options.runnerModelProvider;
+  delete options.codexProviderId;
+  delete options.codexProviderName;
+  delete options.codexProviderType;
+  delete options.codex_model_provider;
+  delete options.codex_provider_name;
+  delete options.codex_provider_type;
+  delete options.providerInstanceId;
+  delete options.nativeModelId;
+  delete options[CLOUD_MODEL_NAMESPACE_OPTION];
+  delete options[CLOUD_MODEL_RESOURCE_USER_ID_OPTION];
 }
 
 export function selectedModelExecutionFields(
@@ -222,10 +269,34 @@ export function selectedModelExecutionFields(
   if (!selectedModel) {
     return { modelOptions };
   }
+  const identityOptions = modelSelectionIdentityOptions(selectedModel, modelOptions);
+  if (
+    (modelOptions.runnerModelRuntime && modelOptions.runnerModelRuntime !== identityOptions.runnerModelRuntime) ||
+    (identityOptions.runnerModelRuntime === "claude_code" && (modelOptions.codexProviderId || modelOptions.codex_model_provider))
+  ) {
+    clearModelRoutingOptions(modelOptions);
+  }
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderId",
   );
+  const providerInstanceId = getRawStringConfigValue(
+    selectedModel.config,
+    "providerInstanceId",
+  );
+  if (
+    selectedModel.type !== "runtime" ||
+    (codexProviderId &&
+      modelOptions.runnerModelProvider &&
+      modelOptions.runnerModelProvider !== codexProviderId) ||
+    (selectedModel.runtime?.family === "acp" &&
+      providerInstanceId &&
+      modelOptions.runnerModelProvider &&
+      modelOptions.runnerModelProvider !== providerInstanceId)
+  ) {
+    delete modelOptions.runnerModelProvider;
+  }
+  Object.assign(modelOptions, identityOptions);
   const codexProviderName = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderName",
@@ -266,6 +337,10 @@ export function selectedModelExecutionFields(
       modelOptions[CLOUD_MODEL_RESOURCE_USER_ID_OPTION] = String(
         executionModel.resourceUserId,
       );
+    }
+    const interfaceProtocols = selectedModel.config?.interfaceProtocols;
+    if (Array.isArray(interfaceProtocols)) {
+      modelOptions[CLOUD_MODEL_INTERFACES_OPTION] = interfaceProtocols.join(",");
     }
     const upstreamApiFormat = getCloudModelUpstreamApiFormat(selectedModel);
     if (upstreamApiFormat) {
@@ -318,7 +393,7 @@ export function selectedModelExecutionFields(
     }
   }
   return {
-    modelId: executionModel.modelName,
+    modelId: providerModelSelectionName(selectedModel, modelOptions),
     modelType: executionModel.modelType,
     modelOptions,
   };

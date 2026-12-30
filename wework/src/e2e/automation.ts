@@ -16,8 +16,9 @@ import { createElementFrameSampler } from './element-frame-metrics'
 import { readElementVisibility, readSelectionVisibility } from './element-visibility'
 import { startScrollStabilitySampler, type ScrollStabilitySample } from './scroll-stability-sampler'
 import { removeToken, setToken } from '@/api/auth'
+import { createHttpClient } from '@/api/http'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
-import type { LocalPluginImportPreview } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension, type LocalPluginImportPreview } from '@/providers'
 import {
   testLocalModelConnection,
   type TestLocalModelConnectionInput,
@@ -151,6 +152,7 @@ import {
   installLocalHarnessDiagnostics,
 } from './local-harness-diagnostics'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
+import { notifyConnectorAuthorizationChanged } from '@/api/cloud/connectorApps'
 import { nextConnectorSyncRevision } from '@/features/cloud-connection/connectorSyncRevision'
 import { flushDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
 import type { LocalPluginInventoryRead } from '@/features/plugins/pluginInventorySources'
@@ -331,11 +333,21 @@ interface ElementMetricsSamplePoint {
 interface ElementMetricsSample {
   done: boolean
   frames: ElementMetricsSamplePoint[]
+  startedAt?: number
   stop: () => void
+}
+
+interface TestIdPresenceObserver {
+  stop: () => {
+    matchedTestIds: string[]
+    mutationsObserved: number
+    connected: boolean
+  }
 }
 
 let activeScrollStabilitySample: ScrollStabilitySample | null = null
 let activeElementMetricsSample: ElementMetricsSample | null = null
+let activeTestIdPresenceObserver: TestIdPresenceObserver | null = null
 
 export interface WeworkAutomationBridge {
   version: 1
@@ -796,8 +808,19 @@ export async function seedDesktopE2ERuntime(
 ): Promise<void> {
   const runtimeConfig = beforeSeed.catch(() => undefined).then(() => getDesktopE2ERuntimeConfig())
   desktopE2ELocalModelSeed = runtimeConfig.then(seedDesktopE2ELocalModelRuntime)
-  await desktopE2ELocalModelSeed
-  await seedDesktopE2ECloudConnection(await runtimeConfig, true)
+  // Each fixture has its own readiness. Let both settle before mounting the app.
+  const [localModels, cloud] = await Promise.allSettled([
+    desktopE2ELocalModelSeed,
+    runtimeConfig.then(config => seedDesktopE2ECloudConnection(config, true)),
+  ])
+  if (localModels.status === 'rejected' && cloud.status === 'rejected') {
+    throw new AggregateError(
+      [localModels.reason, cloud.reason],
+      'E2E model setup and cloud connection both failed'
+    )
+  }
+  if (localModels.status === 'rejected') throw localModels.reason
+  if (cloud.status === 'rejected') throw cloud.reason
 }
 
 export async function installWeworkAutomationBridge(
@@ -1304,6 +1327,21 @@ async function waitForDesktopControlTick(): Promise<void> {
   await new Promise<void>(resolve => window.setTimeout(resolve, 16))
 }
 
+async function sampleDesktopControlPresence(selector: string, durationMs: number): Promise<string> {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new Error('Presence sampling requires a finite positive durationMs')
+  }
+  const startedAt = performance.now()
+  let maxCount = 0
+  let samples = 0
+  while (performance.now() - startedAt < durationMs) {
+    maxCount = Math.max(maxCount, findDesktopControlElements(selector).length)
+    samples += 1
+    await waitForDesktopControlTick()
+  }
+  return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+}
+
 function desktopControlEventOptions(element: HTMLElement) {
   const rect = element.getBoundingClientRect()
   const clientX = Math.max(0, Math.floor(rect.left + rect.width / 2))
@@ -1399,8 +1437,16 @@ function pressDesktopControlPointer(selector: string, click = false): string {
 }
 
 async function pressDesktopControlKey(selector: string, key: string): Promise<string> {
-  const element = findDesktopControlElements(selector)[0]
-  if (!element) throw new Error(`Unable to find selector "${selector}"`)
+  const target = findDesktopControlElements(selector)[0]
+  if (!target) throw new Error(`Unable to find selector "${selector}"`)
+  // Modal triggers become inert. Keyboard events belong to the active popup.
+  const popup =
+    target.closest('[inert]') && target.getAttribute('aria-expanded') === 'true'
+      ? target.ownerDocument.getElementById(target.getAttribute('aria-controls') ?? '')
+      : null
+  const active = target.ownerDocument.activeElement
+  const element =
+    popup && active instanceof HTMLElement && popup.contains(active) ? active : (popup ?? target)
   element.focus()
   const keyboardEvent = parseDesktopControlKey(key)
   recordComposerSubmitModel(element, keyboardEvent)
@@ -1489,6 +1535,48 @@ async function pressNativeDesktopControlKey(
         )
       : readNativeTerminalViewport(viewportTarget)
   return JSON.stringify({ viewportBefore, viewportAfter })
+}
+
+async function measureNativeKeyReveal(command: DesktopControlCommand): Promise<string> {
+  const viewport = findDesktopControlElements(command.target ?? '')[0]
+  const attribute = 'data-show-task-numbers'
+  if (!viewport || viewport.hasAttribute(attribute)) {
+    throw new Error('Task shortcut numbers must be hidden before the native keydown')
+  }
+  const key = command.key ?? ''
+  const expectedKey = parseDesktopControlKey(key).key
+  let keydownAt: number | undefined
+  const observeKeydown = (event: KeyboardEvent) => {
+    if (event.isTrusted && event.key === expectedKey) keydownAt ??= performance.now()
+  }
+  let resolveReveal!: (elapsedMs: number) => void
+  let rejectReveal!: (error: Error) => void
+  const reveal = new Promise<number>((resolve, reject) => {
+    resolveReveal = resolve
+    rejectReveal = reject
+  })
+  const observer = new MutationObserver(() => {
+    if (viewport.hasAttribute(attribute)) {
+      resolveReveal(keydownAt === undefined ? -1 : performance.now() - keydownAt)
+    }
+  })
+  window.addEventListener('keydown', observeKeydown, true)
+  observer.observe(viewport, { attributes: true, attributeFilter: [attribute] })
+  const timeout = window.setTimeout(
+    () => rejectReveal(new Error('Task shortcut numbers did not appear after native keydown')),
+    command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+  )
+  try {
+    const [, elapsedMs] = await Promise.all([
+      pressNativeDesktopControlKey(command.selector, key, 'down'),
+      reveal,
+    ])
+    return String(Math.round(elapsedMs))
+  } finally {
+    window.clearTimeout(timeout)
+    observer.disconnect()
+    window.removeEventListener('keydown', observeKeydown, true)
+  }
 }
 
 let activeDesktopControlPointer: {
@@ -1837,7 +1925,8 @@ async function desktopControlElementValue(element: HTMLElement): Promise<string>
 async function waitForDesktopControlElement(
   command: DesktopControlCommand,
   onMatch?: (element: HTMLElement) => string | Promise<string>,
-  isEnabled = desktopControlElementEnabled
+  isEnabled = desktopControlElementEnabled,
+  matchesVisibility = desktopControlElementVisible
 ): Promise<string> {
   const timeoutMs = command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
   const startedAt = Date.now()
@@ -1857,9 +1946,7 @@ async function waitForDesktopControlElement(
       continue
     }
 
-    const matchingElements = command.visible
-      ? elements.filter(desktopControlElementVisible)
-      : elements
+    const matchingElements = command.visible ? elements.filter(matchesVisibility) : elements
     const text = matchingElements.map(element => element.textContent?.trim() ?? '').join('\n')
     const hasExpectedText = !command.text || text.includes(command.text)
     const matchedElement = matchingElements.find(element => !command.enabled || isEnabled(element))
@@ -2455,6 +2542,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       }
       throw new Error('DSH accepted the oversized archive probe')
     }
+    case 'emitFeedbackDiagnosticFixture': {
+      const probeClient = createHttpClient({
+        baseUrl: '/wework/api',
+        redirectOnUnauthorized: false,
+      })
+      await probeClient
+        .get('/e2e-feedback-diagnostics-probe?access_token=e2e-query-secret-999')
+        .catch(() => null)
+      console.error('E2E_CONTROLLED_RUNTIME_ERROR_MARKER token=e2e-console-secret-888')
+      return 'ok'
+    }
     case 'runDshHttpFailureProbe': {
       const probe = command.value
       const requestId = `e2e-http-${probe}`
@@ -2560,7 +2658,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         apiBaseUrl: window.location.origin,
         socketBaseUrl: window.location.origin,
         socketPath: '/socket.io',
-        token: '',
+        getToken: () => '',
         user: LOCAL_USER,
       })
       const reader = services.standInApi
@@ -2607,8 +2705,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     }
     case 'restartLocalCodexAppServerIfIdle':
       return JSON.stringify(
-        await requestLocalExecutor('runtime.codex.app_server.restart', { ifIdle: true })
+        await resolveRuntimeProviderExtension('lifecycle').restartRuntime(requestLocalExecutor, {
+          ifIdle: true,
+        })
       )
+    case 'startConnectorCatalogSync': {
+      // The caller may hold the executor request while switching accounts.
+      if (!notifyConnectorAuthorizationChanged()) throw new Error('Connector sync is inactive')
+      return 'started'
+    }
     case 'configureLocalExecutorConnectors': {
       const input = JSON.parse(command.value ?? '{}') as {
         apiBaseUrl: string
@@ -2652,16 +2757,25 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return JSON.stringify(root[E2E_DROPPED_RUNTIME_EVENT_COUNTS_KEY] ?? {})
     }
     case 'holdLocalExecutorRequests': {
-      const { method, phase, maxHeldCount } = JSON.parse(command.value ?? '{}') as {
+      const { method, phase, maxHeldCount, connectorSlug } = JSON.parse(command.value ?? '{}') as {
         method?: string
         phase?: 'before-dispatch' | 'after-response'
+        connectorSlug?: string
         maxHeldCount?: number
       }
       if (!method) throw new Error('holdLocalExecutorRequests requires a method')
       if (maxHeldCount !== undefined && (!Number.isSafeInteger(maxHeldCount) || maxHeldCount < 1)) {
         throw new Error('maxHeldCount must be a positive integer')
       }
-      holdLocalExecutorRequestsForE2E(method, phase, maxHeldCount)
+      holdLocalExecutorRequestsForE2E(
+        method,
+        phase,
+        maxHeldCount,
+        connectorSlug
+          ? params =>
+              Array.isArray(params.apps) && params.apps.some(app => app.slug === connectorSlug)
+          : undefined
+      )
       return ''
     }
     case 'awaitLocalExecutorRequestHold':
@@ -2720,8 +2834,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       await waitForDesktopControlTick()
       return ''
     case 'failNextLocalCodexModelList': {
-      const failedRequest = failNextLocalExecutorRequestForE2E(
-        'runtime.codex.models.list',
+      const failedRequest = resolveRuntimeProviderExtension('lifecycle').failNextModelListForE2E(
+        failNextLocalExecutorRequestForE2E,
         'Desktop E2E intentional local Codex catalog failure'
       )
       window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
@@ -2775,6 +2889,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'activateSystemNotification':
       await invokeDesktopHost('e2e.activateNotification', { url: command.value ?? '' })
       return ''
+    case 'isWeworkSchemePending': {
+      const pending = await invokeDesktopHost<Array<{ url: string }>>('navigation.pendingSchemes')
+      return String(pending.some(request => request.url === command.value))
+    }
     case 'openWeworkScheme':
       await invokeDesktopHost('shell.openExternal', { url: command.value ?? '' })
       return ''
@@ -2990,7 +3108,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'setLocalProxyUrl': {
       const proxyUrl = command.value?.trim() ?? ''
       const config = saveLocalProxyUrl(proxyUrl)
-      await requestLocalExecutor('runtime.codex.runtime_config.update', {
+      await resolveRuntimeProviderExtension('lifecycle').updateRuntimeConfig(requestLocalExecutor, {
         proxyUrl: proxyUrl || null,
       })
       return JSON.stringify(config)
@@ -3246,18 +3364,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       )
     case 'sampleElementPresence': {
       const durationMs = Number(command.value)
-      if (!Number.isFinite(durationMs) || durationMs <= 0) {
-        throw new Error('sampleElementPresence requires a finite positive durationMs')
-      }
-      const startedAt = performance.now()
-      let maxCount = 0
-      let samples = 0
-      while (performance.now() - startedAt < durationMs) {
-        maxCount = Math.max(maxCount, findDesktopControlElements(command.selector).length)
-        samples += 1
-        await waitForDesktopControlTick()
-      }
-      return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+      return sampleDesktopControlPresence(command.selector, durationMs)
     }
     case 'getElementMetrics': {
       if (!command.value?.startsWith('{'))
@@ -3337,6 +3444,72 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         })
       return JSON.stringify({ query, ranges })
     }
+    case 'startTestIdPresenceObserver': {
+      const testIds = JSON.parse(command.value ?? '[]') as unknown
+      if (
+        !Array.isArray(testIds) ||
+        testIds.length === 0 ||
+        testIds.some(id => typeof id !== 'string' || !id.trim())
+      ) {
+        throw new Error('startTestIdPresenceObserver requires a non-empty JSON array of testIds')
+      }
+      const root = findDesktopControlElements(command.selector)[0]
+      if (!root) throw new Error(`Unable to find selector "${command.selector}"`)
+      activeTestIdPresenceObserver?.stop()
+      const watched = new Set(testIds)
+      const watchedSelector = testIds.map(id => `[data-testid=${JSON.stringify(id)}]`).join(',')
+      const matched = new Set<string>()
+      let mutationsObserved = 0
+      const inspectNode = (node: Node) => {
+        if (!(node instanceof HTMLElement)) return
+        const id = node.dataset.testid
+        if (id && watched.has(id)) matched.add(id)
+        if (node.childElementCount === 0) return
+        for (const candidate of node.querySelectorAll<HTMLElement>(watchedSelector)) {
+          const candidateId = candidate.dataset.testid
+          if (candidateId) matched.add(candidateId)
+        }
+      }
+      const processMutations = (records: MutationRecord[]) => {
+        for (const record of records) {
+          mutationsObserved += 1
+          if (record.type === 'attributes') {
+            if (record.target instanceof HTMLElement) {
+              const id = record.target.dataset.testid
+              if (id && watched.has(id)) matched.add(id)
+            }
+            continue
+          }
+          for (const added of record.addedNodes) inspectNode(added)
+        }
+      }
+      inspectNode(root)
+      const observer = new MutationObserver(processMutations)
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-testid'],
+      })
+      activeTestIdPresenceObserver = {
+        stop: () => {
+          processMutations(observer.takeRecords())
+          observer.disconnect()
+          return {
+            matchedTestIds: [...matched],
+            mutationsObserved,
+            connected: root.isConnected,
+          }
+        },
+      }
+      return ''
+    }
+    case 'stopTestIdPresenceObserver': {
+      const active = activeTestIdPresenceObserver
+      if (!active) throw new Error('TestId presence observer has not started')
+      activeTestIdPresenceObserver = null
+      return JSON.stringify(active.stop())
+    }
     case 'startElementMetricsSampling': {
       const durationMs = Number(command.value)
       if (!Number.isFinite(durationMs) || durationMs <= 0) {
@@ -3348,7 +3521,6 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         : initialElements[0]
       if (!initialElement) throw new Error(`Unable to find selector "${command.selector}"`)
       activeElementMetricsSample?.stop()
-      let startedAt: number | undefined
       let animationFrame = 0
       const sampleElements = command.target
         ? createElementFrameSampler(initialElement, command.target)
@@ -3364,7 +3536,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         if (animationFrame) window.cancelAnimationFrame(animationFrame)
       }
       const captureFrame = (time: number) => {
-        startedAt ??= time
+        sample.startedAt ??= time
         const element = initialElement
         const rect = element?.getBoundingClientRect()
         const testIds = element
@@ -3383,12 +3555,12 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           label: element?.dataset.weworkBrowserWebview ?? null,
           left: rect?.left ?? 0,
           testIds,
-          time: time - startedAt,
+          time: time - sample.startedAt,
           top: rect?.top ?? 0,
           visibility: element ? window.getComputedStyle(element).visibility : '',
           width: rect?.width ?? 0,
         })
-        if (time - startedAt >= durationMs) {
+        if (time - sample.startedAt >= durationMs) {
           finish()
           return
         }
@@ -3410,11 +3582,21 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getElementMetricsSample': {
       const sample = activeElementMetricsSample
       if (!sample) throw new Error('Element metrics sampling has not started')
+      if (command.action === 'getElementMetricsSample' && command.value === 'recentFrames') {
+        return JSON.stringify({ done: sample.done, frames: sample.frames.slice(-3) })
+      }
       if (command.action === 'getElementMetricsSample' && command.value === 'recentWidths') {
         return JSON.stringify({
           done: sample.done,
           initialWidth: sample.frames[0]?.clientWidth ?? 0,
           recentWidths: sample.frames.slice(-2).map(frame => frame.clientWidth),
+        })
+      }
+      if (command.action === 'getElementMetricsSample' && command.value === 'motionProgress') {
+        return JSON.stringify({
+          done: sample.done,
+          first: sample.frames[0]?.elements,
+          last: sample.frames.at(-1)?.elements,
         })
       }
       const stopping = command.action === 'stopElementMetricsSampling'
@@ -3423,6 +3605,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return JSON.stringify({
         done: sample.done,
         frames: sample.frames,
+        startedAt: sample.startedAt,
         ...(stopping ? { expired } : {}),
       })
     }
@@ -3533,12 +3716,22 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       await downloadPendingWeworkUpdate()
       return 'downloaded'
     case 'scrollIntoView': {
-      const elements = findDesktopControlElements(command.selector)
-      const element = command.visible ? elements.find(desktopControlElementRendered) : elements[0]
+      const scroll = (element: HTMLElement) => {
+        element.scrollIntoView({ block: 'center', inline: 'nearest' })
+        element.dispatchEvent(new Event('scroll', { bubbles: true }))
+        return element.textContent?.trim() ?? ''
+      }
+      if (command.visible) {
+        return waitForDesktopControlElement(
+          command,
+          scroll,
+          desktopControlElementEnabled,
+          desktopControlElementRendered
+        )
+      }
+      const element = findDesktopControlElements(command.selector)[0]
       if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
-      element.scrollIntoView({ block: 'center', inline: 'nearest' })
-      element.dispatchEvent(new Event('scroll', { bubbles: true }))
-      return element.textContent?.trim() ?? ''
+      return scroll(element)
     }
     case 'wheel': {
       const element = findDesktopControlElements(command.selector)[0]
@@ -3549,25 +3742,40 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return expandDesktopProcessingSummaries()
     case 'scrollIntoViewAsUser': {
       startConversationDiagnosticCapture()
-      const elements = findDesktopControlElements(command.selector)
-      const element = command.text
-        ? elements.find(candidate => candidate.textContent?.includes(command.text ?? ''))
-        : elements[0]
-      if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
-      const text = element.textContent?.trim() ?? ''
-      element.dispatchEvent(
-        new WheelEvent('wheel', {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          deltaY: -120,
+      const options: { beforeScrollMetrics?: string } = command.value?.startsWith('{')
+        ? JSON.parse(command.value)
+        : {}
+      const matchesText = (element: HTMLElement) =>
+        !command.text || element.textContent?.includes(command.text) === true
+      const scroll = (element: HTMLElement) => {
+        const result = options.beforeScrollMetrics
+          ? desktopControlElementMetrics(options.beforeScrollMetrics)
+          : (element.textContent?.trim() ?? '')
+        element.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            deltaY: -120,
+          })
+        )
+        element.scrollIntoView({
+          block: command.value === 'start' || command.value === 'end' ? command.value : 'center',
+          inline: 'nearest',
         })
-      )
-      element.scrollIntoView({
-        block: command.value === 'start' ? 'start' : 'center',
-        inline: 'nearest',
-      })
-      return text
+        return result
+      }
+      if (command.visible) {
+        return waitForDesktopControlElement(
+          command,
+          scroll,
+          desktopControlElementEnabled,
+          element => matchesText(element) && desktopControlElementRendered(element)
+        )
+      }
+      const element = findDesktopControlElements(command.selector).find(matchesText)
+      if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
+      return scroll(element)
     }
     case 'scrollToBottomAsUser': {
       const element = findDesktopControlElements(command.selector)[0]
@@ -3719,7 +3927,12 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       const targetSelector = command.target?.trim()
       if (!targetSelector) throw new Error('clickThenMacrotask requires target')
 
+      const previous = document.activeViewTransition
       element.click()
+      // A View Transition defers the DOM update until after the old frame is captured.
+      // Probe the next task after that update, without waiting for animation or data.
+      const transition = document.activeViewTransition
+      if (transition && transition !== previous) await transition.updateCallbackDone
       await new Promise(resolve => window.setTimeout(resolve, 0))
 
       const target = findDesktopControlElements(targetSelector)[0]
@@ -3758,15 +3971,20 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       const target = command.target
       const result = await waitForDesktopControlElement(
         { ...command, target: undefined, enabled: true, visible: true },
-        element =>
-          chooseDesktopControlChoice(
+        element => {
+          // A selected view can replace its switcher with a static current-page label.
+          if (target && element.matches('span[aria-current="page"]') && element.matches(target)) {
+            return element.textContent?.trim() ?? ''
+          }
+          return chooseDesktopControlChoice(
             element,
             command.value ?? '',
             command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
             target
               ? () => findDesktopControlElements(target).some(desktopControlElementVisible)
               : undefined
-          ),
+          )
+        },
         desktopControlChoiceEnabled
       )
       if (target) {
@@ -4042,7 +4260,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         await import('@/features/plugins/pluginMarketplaceCache')
       const { getPluginCatalogRevalidationDiagnostics } =
         await import('@/features/plugins/pluginRefreshDiagnostics')
-      const { peekLocalInstalledPluginInventory } = await import('@/api/local/codexPlugins')
+      const pluginService = resolveRuntimeProviderExtension('plugins')
+      const peekLocalInstalledPluginInventory = () => pluginService.peekInstalledInventory()
       const installed = peekLocalInstalledPluginInventory()
       return JSON.stringify({
         sharedInventory: getPluginInventoryDiagnostics(),
@@ -4067,16 +4286,18 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       })
     }
     case 'reconcileLocalPluginCatalog': {
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
-      const state = await createLocalCodexPluginApi().readState({
-        mergeAllMarketplaces: true,
-        marketplaceKinds: ['local'],
-        refresh: true,
-      })
+      const state = await resolveRuntimeProviderExtension('plugins')
+        .createLocalPluginApi()
+        .readState({
+          mergeAllMarketplaces: true,
+          marketplaceKinds: ['local'],
+          refresh: true,
+        })
       return JSON.stringify(state.marketplaceItems.map(item => String(item.id)))
     }
     case 'readLocalPluginDiskInventory': {
-      const { readLocalInstalledInventoryFromDisk } = await import('@/api/local/codexPlugins')
+      const readLocalInstalledInventoryFromDisk = () =>
+        resolveRuntimeProviderExtension('plugins').readLocalInstalledInventoryFromDisk()
       const read = await readLocalInstalledInventoryFromDisk()
       return JSON.stringify({
         deviceId: read.deviceId,
@@ -4139,6 +4360,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return document.activeElement?.getAttribute('data-testid') ?? ''
     case 'getLocalExecutorStatus':
       return JSON.stringify(await getLocalExecutorStatus())
+    case 'runPluginAutoUpdatePass': {
+      const { runRealPluginAutoUpdatePass } = await import('./plugin-auto-update')
+      return JSON.stringify(
+        await runRealPluginAutoUpdatePass(
+          command.value?.trim() ?? '',
+          getDesktopE2ERuntimeConfig().cloudToken ??
+            import.meta.env.VITE_WEWORK_E2E_CLOUD_TOKEN?.trim() ??
+            null
+        )
+      )
+    }
     case 'getPluginRuntimeIdentityDiagnostics': {
       const apiBaseUrl = command.value?.trim()
       if (!apiBaseUrl) {
@@ -4188,8 +4420,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'uninstallInstalledPlugin': {
       const pluginId = command.value ?? ''
       if (!pluginId) throw new Error('uninstallInstalledPlugin requires a plugin id')
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
-      await createLocalCodexPluginApi().uninstallInstalledPlugin(pluginId)
+      await resolveRuntimeProviderExtension('plugins')
+        .createLocalPluginApi()
+        .uninstallInstalledPlugin(pluginId)
       return ''
     }
     case 'getLocalExecutorLog':
@@ -4217,12 +4450,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       if (!input.preview?.valid) {
         throw new Error('importPluginPackage requires a valid import preview')
       }
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
       return JSON.stringify(
-        await createLocalCodexPluginApi().importPluginPackage(
-          input.preview,
-          input.overwrite === true
-        )
+        await resolveRuntimeProviderExtension('plugins')
+          .createLocalPluginApi()
+          .importPluginPackage(input.preview, input.overwrite === true)
       )
     }
     case 'deleteLocalPluginPackage': {
@@ -4233,8 +4464,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       if (!input.pluginId || !input.pluginName) {
         throw new Error('deleteLocalPluginPackage requires pluginId and pluginName')
       }
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
-      const api = createLocalCodexPluginApi()
+      const api = resolveRuntimeProviderExtension('plugins').createLocalPluginApi()
       await api.uninstallInstalledPlugin(input.pluginId)
       await api.deletePersonalPlugin(input.pluginName)
       return ''
@@ -4272,6 +4502,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'press': {
       return pressDesktopControlKey(command.selector, command.key ?? '')
     }
+    case 'projectWorkbenchControl': {
+      const result = await invokeDesktopHost('e2e.projectWorkbenchFrame', {
+        windowLabel: getDesktopWindowLabel(),
+        action: command.target ?? 'inspect',
+        testId: command.selector,
+        value: command.value,
+      })
+      return JSON.stringify(result)
+    }
     case 'nativePress': {
       return pressNativeDesktopControlKey(
         command.selector,
@@ -4283,6 +4522,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'nativeKeyDownOnly': {
       return pressNativeDesktopControlKey(command.selector, command.key ?? '', 'down')
     }
+    case 'measureTaskShortcutReveal':
+      return measureNativeKeyReveal(command)
     case 'nativeKeyUp': {
       return pressNativeDesktopControlKey(command.selector, command.key ?? '', 'up')
     }

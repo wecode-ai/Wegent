@@ -87,3 +87,63 @@ it('accepts the twentieth tag, keeps an overflowing draft and recovers after rem
   )
   expect(onChange).toHaveBeenCalledExactlyOnceWith([...tags, 'twenty-first'])
 })
+
+it('toggles multiple checkbox suggestions while keeping the menu open and supports inline creation', async () => {
+  let currentTags = ['alpha']
+  const render = () =>
+    root.render(
+      <TagEditor
+        tags={currentTags}
+        onChange={next => {
+          currentTags = next
+          onChange(next)
+        }}
+        testIdPrefix="tags"
+        lengthErrorLabel="Too long"
+        tagLimit={{ max: 20, errorLabel: 'Too many tags' }}
+        suggestions={['alpha', 'beta']}
+      />
+    )
+  await act(async () => render())
+  const input = container.querySelector('input')!
+  await act(async () => {
+    input.focus()
+  })
+  const alphaOption = document.querySelector('[data-testid="tags-suggestion-alpha"]') as HTMLElement
+  const betaOption = document.querySelector('[data-testid="tags-suggestion-beta"]') as HTMLElement
+  expect(alphaOption).not.toBeNull()
+  expect(alphaOption.getAttribute('aria-selected')).toBe('true')
+  expect(betaOption.getAttribute('aria-selected')).toBe('false')
+
+  await act(async () => {
+    betaOption.click()
+  })
+  expect(onChange).toHaveBeenLastCalledWith(['alpha', 'beta'])
+  await act(async () => render())
+  expect(document.querySelector('[data-testid="tags-suggestions"]')).not.toBeNull()
+
+  await type('gamma')
+  const createButton = document.querySelector('[data-testid="tags-create"]') as HTMLElement
+  expect(createButton).not.toBeNull()
+  await act(async () => {
+    createButton.click()
+  })
+  expect(onChange).toHaveBeenLastCalledWith(['alpha', 'beta', 'gamma'])
+  await act(async () => render())
+  onChange.mockClear()
+
+  // Re-typing an already-selected tag (exact or case variant) and pressing Enter deduplicates instead of removing it.
+  await type('alpha')
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(onChange).not.toHaveBeenCalled()
+  expect(input.value).toBe('')
+
+  await type('Alpha')
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(onChange).not.toHaveBeenCalled()
+  expect(input.value).toBe('')
+})

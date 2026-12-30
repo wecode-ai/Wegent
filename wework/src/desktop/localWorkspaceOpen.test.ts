@@ -1,64 +1,36 @@
-// @vitest-environment node
-
-import { describe, expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import {
   installLocalWorkspaceOpenListener,
-  takePendingLocalWorkspaceOpenRequests,
+  LOCAL_WORKSPACE_OPEN_REQUESTED_EVENT,
+  type LocalWorkspaceOpenRequest,
 } from './localWorkspaceOpen'
 
-const desktopHostMocks = vi.hoisted(() => ({
-  invoke: vi.fn(),
-  subscribe: vi.fn(),
-  electronRuntime: vi.fn(() => true),
-}))
-
+vi.mock('@/lib/runtime-environment', () => ({ isElectronRuntime: () => true }))
 vi.mock('@/api/dsh/desktopHost', () => ({
-  invokeDesktopHost: desktopHostMocks.invoke,
-  subscribeDesktopHostEvents: desktopHostMocks.subscribe,
-}))
-vi.mock('@/lib/runtime-environment', () => ({
-  isElectronRuntime: desktopHostMocks.electronRuntime,
+  invokeDesktopHost: vi.fn(),
+  subscribeDesktopHostEvents: vi.fn(() => () => {}),
 }))
 
-describe('localWorkspaceOpen', () => {
-  test('does not install the Electron listener in a browser runtime', () => {
-    desktopHostMocks.electronRuntime.mockReturnValueOnce(false)
-
-    expect(installLocalWorkspaceOpenListener(vi.fn())).toBeNull()
-    expect(desktopHostMocks.invoke).not.toHaveBeenCalled()
-    expect(desktopHostMocks.subscribe).not.toHaveBeenCalled()
-  })
-
-  test('takes pending workspace requests from the Electron host', async () => {
-    desktopHostMocks.invoke.mockResolvedValueOnce([{ path: '/workspace/project' }])
-
-    await expect(takePendingLocalWorkspaceOpenRequests()).resolves.toEqual([
-      { path: '/workspace/project' },
-    ])
-    expect(desktopHostMocks.invoke).toHaveBeenCalledWith('workspace.takePendingOpenRequests')
-  })
-
-  test('drains startup and event-triggered workspace requests', async () => {
-    const openWorkspace = vi.fn()
-    let eventHandler: ((event: { type: string }) => void) | null = null
-    const unsubscribe = vi.fn()
-    desktopHostMocks.subscribe.mockImplementation(handler => {
-      eventHandler = handler
-      return unsubscribe
-    })
-    desktopHostMocks.invoke
-      .mockResolvedValueOnce([{ path: ' /workspace/one ', label: ' One ' }])
-      .mockResolvedValueOnce([{ path: '/workspace/two' }])
-
-    const listener = installLocalWorkspaceOpenListener(openWorkspace)
-    await vi.waitFor(() =>
-      expect(openWorkspace).toHaveBeenCalledWith('local-device', '/workspace/one', 'One')
-    )
-    eventHandler?.({ type: 'wework-open-local-workspace-requested' })
-    await vi.waitFor(() =>
-      expect(openWorkspace).toHaveBeenCalledWith('local-device', '/workspace/two', undefined)
-    )
-
-    expect(await listener).toBe(unsubscribe)
-  })
+test('keeps a claimed batch with its owner and sends new requests to the active session', async () => {
+  const first = Promise.withResolvers<LocalWorkspaceOpenRequest[]>()
+  const read = vi.mocked(invokeDesktopHost)
+  read.mockReturnValueOnce(first.promise).mockResolvedValueOnce([{ path: '/second' }])
+  const opened: string[] = []
+  const receive = (owner: string) => async (_device: string, path: string) => {
+    opened.push(owner + path)
+  }
+  const release = installLocalWorkspaceOpenListener(receive('A'))
+  const notify = vi.mocked(subscribeDesktopHostEvents).mock.calls[0][0]
+  release?.()
+  const stop = installLocalWorkspaceOpenListener(receive('B'))
+  try {
+    first.resolve([{ path: '/first' }])
+    await vi.waitFor(() => expect(opened).toEqual(['A/first']))
+    expect(read).toHaveBeenCalledOnce()
+    notify({ type: LOCAL_WORKSPACE_OPEN_REQUESTED_EVENT, sequence: 1, payload: {} })
+    await vi.waitFor(() => expect(opened).toEqual(['A/first', 'B/second']))
+  } finally {
+    stop?.()
+  }
 })

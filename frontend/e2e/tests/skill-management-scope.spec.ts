@@ -5,6 +5,7 @@
 import { expect, test } from '@playwright/test'
 import type { APIRequestContext, Browser, BrowserContext, Locator, Page } from '@playwright/test'
 import JSZip from 'jszip'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { ADMIN_USER, REGULAR_USER } from '../config/test-users'
 import { buildStorageState, getJwtExpiryMs } from '../utils/auth-state'
@@ -871,9 +872,13 @@ test.describe('Agent skill management scope', () => {
     browser,
     request,
   }) => {
+    test.setTimeout(90_000)
     const prefix = `e2e-skill-scope-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const fixture = await createSkillScopeFixture(request, prefix)
     const { context, page } = await openUserContext(browser, fixture.userToken)
+    let importedSkillId: number | undefined
+    let colleagueId: number | undefined
+    let colleagueContext: BrowserContext | undefined
 
     try {
       const dialog = await openGroupAgentEditor(page, fixture.groupName, fixture.teamId)
@@ -912,10 +917,168 @@ test.describe('Agent skill management scope', () => {
         name: 'demo-skill',
       })
       fixture.createdSkillIds.push(imported.id)
+      importedSkillId = imported.id
       expect(imported.namespace).toBe(fixture.groupName)
+
+      const listParams = new URLSearchParams({
+        group_names: fixture.groupName,
+        resource_type: 'skill',
+        keyword: 'emo-skill',
+      })
+      const substring = await fixture.userApi.get<{ items: unknown[]; total: number }>(
+        `/api/resource-library/groups/installs?${listParams}`
+      )
+      expect(substring.status, 'the team skill search accepts the keyword').toBe(200)
+      expect(
+        substring.data,
+        'a non-prefix substring does not match the canonical skill name'
+      ).toMatchObject({ items: [], total: 0 })
+
+      await page.goto('/resource-library?tab=mine&type=skill&source=group&keyword=DEMO-')
+      const visibleRepoUrl = SKILL_GIT_FIXTURE_REPO.replace(/^(https?:\/\/)?[^/?#]*@/i, '$1').split(
+        /[?#]/,
+        1
+      )[0]
+      const checkSharedSkillActions = async () => {
+        const card = page.getByTestId(`skill-library-item-${imported.id}`)
+        await expect(
+          card,
+          'the imported skill should appear in the current team scope'
+        ).toBeVisible({
+          timeout: 10_000,
+        })
+        await card.getByTestId(`edit-shared-skill-${imported.id}-button`).click()
+        const editor = page.getByTestId('skill-upload-dialog')
+        await expect(editor.getByTestId('skill-git-source-url')).toHaveValue(visibleRepoUrl, {
+          timeout: 5_000,
+        })
+        await expect(editor.getByTestId('skill-git-source-path')).not.toHaveValue('')
+        await page.keyboard.press('Escape')
+        await expect(editor).toBeHidden({ timeout: 3_000 })
+
+        await card.getByTestId(`skill-card-more-button-${imported.id}`).click()
+        const gitUpdate = page.getByTestId(`update-skill-from-git-button-${imported.id}`)
+        await expect(gitUpdate).toBeEnabled({ timeout: 3_000 })
+        // The importing Developer owns the skill but cannot change its sharing scope.
+        await expect(page.getByTestId(`edit-skill-share-scope-button-${imported.id}`)).toHaveCount(
+          0,
+          { timeout: 3_000 }
+        )
+        const menuItems = page.getByRole('menu').getByRole('menuitem')
+        const actionIds = await menuItems.evaluateAll(items =>
+          items
+            .map(item => item.getAttribute('data-testid'))
+            .filter(id => !id?.startsWith('configure-personal-skill-'))
+        )
+        expect(actionIds).toEqual([
+          `update-skill-from-git-button-${imported.id}`,
+          `download-skill-button-${imported.id}`,
+          `view-skill-references-button-${imported.id}`,
+          `delete-skill-button-${imported.id}`,
+        ])
+        const labels = await menuItems.allTextContents()
+        await page.keyboard.press('Escape')
+        return labels
+      }
+      const allTeamActions = await checkSharedSkillActions()
+      await page.getByTestId('resource-library-team-select').click()
+      await page.getByTestId(`resource-library-team-${fixture.groupName}-option`).click()
+      await expect(page).toHaveURL(url => url.searchParams.get('group') === fixture.groupName)
+      expect(await checkSharedSkillActions()).toEqual(allTeamActions)
+
+      const username = `e2e-skill-${randomUUID()}`
+      const password = `E2e!${randomUUID()}`
+      const created = await fixture.adminApi.post<{ id: number }>('/api/admin/users', {
+        user_name: username,
+        password,
+        role: 'user',
+        auth_source: 'password',
+      })
+      expect(created.status, 'create a non-owner account for the role checks').toBe(201)
+      colleagueId = created.data!.id
+      expect(imported.user_id).not.toBe(colleagueId)
+      const membership = await fixture.adminApi.addGroupMember(fixture.groupName, {
+        user_id: colleagueId,
+        role: 'Developer',
+      })
+      expect([200, 201], 'add the non-owner as an ordinary team member').toContain(
+        membership.status
+      )
+      const colleagueApi = createApiClient(request)
+      const login = await colleagueApi.login(username, password, 1)
+      expect(login.status, 'sign in as the non-owner member').toBe(200)
+      const colleague = await openUserContext(browser, login.data!.access_token)
+      colleagueContext = colleague.context
+      const teamSkillsUrl = `/resource-library?tab=mine&type=skill&source=group&group=${encodeURIComponent(fixture.groupName)}`
+      const updatePath = `/api/v1/kinds/skills/${imported.id}/update-from-git`
+      const colleagueCard = colleague.page.getByTestId(`skill-library-item-${imported.id}`)
+      const colleagueUpdate = colleague.page.getByTestId(
+        `update-skill-from-git-button-${imported.id}`
+      )
+      const openColleagueMenu = async () => {
+        await expect(colleagueCard, 'the non-owner can see the shared skill').toBeVisible({
+          timeout: 10_000,
+        })
+        await colleagueCard.getByTestId(`skill-card-more-button-${imported.id}`).click()
+      }
+
+      await colleague.page.goto(teamSkillsUrl)
+      await openColleagueMenu()
+      await expect(colleagueUpdate).toHaveCount(0, { timeout: 3_000 })
+      const editorPath = `/api/v1/kinds/skills/${imported.id}?for_edit=true`
+      const deniedEditor = await colleagueApi.get(editorPath)
+      expect(deniedEditor.status, 'the real editor endpoint rejects a non-owner Developer').toBe(
+        403
+      )
+      const denied = await colleagueApi.post(updatePath)
+      expect(denied.status, 'the real update endpoint rejects a non-owner Developer').toBe(403)
+
+      const promoted = await fixture.adminApi.updateGroupMember(fixture.groupName, colleagueId, {
+        role: 'Maintainer',
+      })
+      expect(promoted.status, 'promote the same non-owner to Maintainer').toBe(200)
+      await colleague.page.reload()
+      await colleagueCard.getByTestId(`edit-shared-skill-${imported.id}-button`).click({
+        timeout: 10_000,
+      })
+      const colleagueEditor = colleague.page.getByTestId('skill-upload-dialog')
+      await expect(colleagueEditor.getByTestId('skill-git-source-url')).toHaveValue(
+        visibleRepoUrl,
+        {
+          timeout: 5_000,
+        }
+      )
+      await colleague.page.keyboard.press('Escape')
+      await expect(colleagueEditor).toBeHidden({ timeout: 3_000 })
+      await openColleagueMenu()
+      const updateResponsePromise = colleague.page.waitForResponse(
+        response =>
+          response.request().method() === 'POST' && new URL(response.url()).pathname === updatePath,
+        { timeout: 25_000 }
+      )
+      await colleagueUpdate.click({ timeout: 3_000 })
+      const updateResponse = await updateResponsePromise
+      expect(updateResponse.status(), 'the real Git update succeeds for the Maintainer').toBe(200)
+      expect(await updateResponse.json()).toMatchObject({ id: imported.id, name: imported.name })
+      const updated = await expectSkill(fixture.userApi, {
+        scope: 'group',
+        groupName: fixture.groupName,
+        name: imported.name,
+      })
+      expect(updated).toMatchObject({ id: imported.id, user_id: imported.user_id })
     } finally {
+      await colleagueContext?.close()
       await context.close()
+      if (importedSkillId !== undefined) {
+        const params = new URLSearchParams({ group_name: fixture.groupName })
+        await fixture.adminApi.delete(
+          `/api/v1/kinds/skills/${importedSkillId}/bindings/groups?${params}`
+        )
+      }
       await fixture.cleanup()
+      if (colleagueId !== undefined) {
+        expect((await fixture.adminApi.adminDeleteUser(colleagueId)).status).toBe(204)
+      }
     }
   })
 

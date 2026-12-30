@@ -10,6 +10,8 @@
 //!
 //! - `GET /api/connector-runtime/tools`: [`handler`] — the tool listing, backed
 //!   by `app/services/connector_runtime.py::ConnectorRuntimeService.list_tools`.
+//! - `POST /api/connector-runtime/call`: [`handler`] — invoke one connector
+//!   tool, backed by `ConnectorRuntimeService.call_tool`.
 //! - `POST /api/connector-runtime/token`: [`token`] — mint a connector-scoped
 //!   access token for an authenticated user session.
 //!
@@ -24,8 +26,8 @@
 mod auth;
 mod handler;
 pub(crate) mod loading;
-mod models;
-mod service;
+pub(crate) mod models;
+pub(crate) mod service;
 mod token;
 
 pub(crate) use service::list_connected_tools;

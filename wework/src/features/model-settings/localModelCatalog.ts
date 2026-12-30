@@ -1,5 +1,6 @@
-import type { LocalModelToolProfile } from './localModelSettings'
 import type { ProviderModel } from '../../../electron/src/host/model-configuration-contract'
+
+type LocalModelToolProfile = NonNullable<ProviderModel['tool_profile']>
 
 /** Resolve the same catalog metadata for desktop and phone provider models. */
 export function providerModelCatalogEntry(
@@ -73,35 +74,5 @@ export function createDefaultLocalModelCatalogEntry(input: {
     auto_review_model_override: null,
     tool_mode: 'code_mode_only',
     multi_agent_version: null,
-  }
-}
-
-export function normalizeLocalModelCatalogEntry(
-  value: unknown,
-  input: {
-    id: string
-    displayName: string
-    toolProfile: LocalModelToolProfile
-    contextWindow?: number
-  }
-): LocalModelCatalogEntry {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Catalog entry must be a JSON object')
-  }
-  const entry = value as LocalModelCatalogEntry
-  const defaults = createDefaultLocalModelCatalogEntry(input)
-  const supportsReasoningSummaries =
-    typeof entry.supports_reasoning_summary_parameter === 'boolean'
-      ? entry.supports_reasoning_summary_parameter
-      : typeof entry.supports_reasoning_summaries === 'boolean'
-        ? entry.supports_reasoning_summaries
-        : true
-  return {
-    ...defaults,
-    ...entry,
-    slug: defaults.slug,
-    display_name: input.displayName || defaults.display_name,
-    supports_reasoning_summaries: supportsReasoningSummaries,
-    supports_reasoning_summary_parameter: supportsReasoningSummaries,
   }
 }

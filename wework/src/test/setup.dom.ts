@@ -70,6 +70,7 @@ const testApps = [
     descriptionKey: 'workbench.app_wegent_description',
     description: '构建并交付可嵌入业务的云端智能体',
     mode: 'iframe',
+    embeddedWorkbench: true,
     requiresAuth: true,
     requiresCloud: true,
     urlSource: 'cloud-web',
@@ -83,7 +84,9 @@ const testSidebarNavigation = [
   {
     id: 'automations.navigation',
     activeItem: 'automation',
-    icon: 'alarm-clock',
+    view: 'assistant',
+    placement: 'shortcut',
+    icon: 'clock',
     labelKey: 'workbench.automation',
     label: '已安排',
     order: 10,
@@ -256,9 +259,10 @@ const testSettings = [
   ...(id === 'connections' ? { module: 'plugins/wework-ui-connections-settings.js' } : {}),
   ...settingsGroups[group as keyof typeof settingsGroups],
   ...(id === 'model-settings' ? { aliases: ['/settings/personal'] } : {}),
-  ...(id === 'browser' ? { aliases: ['/settings/browser/history'] } : {}),
+  ...(id === 'browser'
+    ? { aliases: ['/settings/browser/history', '/settings/browser/passwords'] }
+    : {}),
   ...(id === 'keyboard-shortcuts' || id === 'appshots' ? { desktopOnly: true } : {}),
-  ...(id === 'harnesses' ? { experimental: true } : {}),
 }))
 
 function installDefaultDshUiTestRuntime() {
@@ -287,13 +291,6 @@ function installDefaultDshUiTestRuntime() {
       WEWORK_DSH_SLOTS.route,
       [
         {
-          id: 'collaboration-experience.root',
-          preference: 'collaborationExperienceEnabled',
-          path: '/collaboration-exp',
-          module: 'plugins/wework-ui-collaboration-exp.js',
-          telemetryFeature: 'collaboration_exp',
-        },
-        {
           id: 'automations.root',
           path: '/automations',
           module: 'plugins/wework-ui-automations.js',
@@ -321,8 +318,6 @@ function installDefaultDshUiTestRuntime() {
 
 function installDefaultDshUiTestModules() {
   window.__WEWORK_DSH_UI_MODULES__ = {
-    'plugins/wework-ui-collaboration-exp.js': () =>
-      import('../../dsh/ui-collaboration-exp/src/route'),
     'plugins/wework-ui-automations.js': () => import('../../dsh/ui-automations/src/route'),
     'plugins/wework-ui-cloud-work-sidebar.js': () =>
       import('../../dsh/ui-cloud-work/src/sidebar-navigation'),

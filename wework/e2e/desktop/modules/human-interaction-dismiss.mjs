@@ -1,3 +1,5 @@
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { waitForElementWidth } from './layout-metrics.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import {
@@ -19,6 +21,7 @@ const CASES = [
 const PREFIX = 'HUMAN_INTERACTIONS_ARCHIVE_'
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 const PAGE = `${ACTIVE} [data-testid="runtime-interactions-page"]`
+const POPOVER = `${PAGE} [data-testid="interaction-popover"]`
 const ORIGINAL = `${ACTIVE} [data-testid="desktop-workbench-surface"][aria-hidden="false"]`
 const COMPOSER = `${ACTIVE} [data-active-workbench-pane="true"] [data-testid="chat-message-input"][contenteditable="true"]`
 
@@ -59,8 +62,11 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       text: item.question,
       timeoutMs,
     })
-    await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-    await control.command('click', `${PAGE} [data-testid="interactions-history"]`)
+    const tab = await control.command('getAttribute', ACTIVE, {
+      value: 'data-workspace-tab-content',
+    })
+    const backdrop = `[data-workspace-tab-content=${JSON.stringify(tab)}][data-workspace-backdrop="true"][inert] [data-testid="desktop-workbench-surface"]`
+    await openInteractionInbox(control, { showPending: true })
     await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
       text: '1',
     })
@@ -72,6 +78,21 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
     })
     await control.command('click', `${PAGE} [data-testid="interaction-list-item"]`)
     if (item.mode === 'external') {
+      // Reviewing the evidence keeps the original task in place until the
+      // user chooses to open it, even when that task also owns the question.
+      await control.command('waitFor', `${POPOVER} [data-testid="interaction-reply"]`, {
+        visible: true,
+      })
+      await control.command(
+        'clickWhenEnabled',
+        `${POPOVER} [data-testid="interaction-show-context"]`,
+        { visible: true }
+      )
+      await control.command('waitFor', `${POPOVER} [data-testid="interaction-entity-container"]`, {
+        text: item.question,
+        visible: true,
+      })
+      await waitForElementWidth(control, backdrop, width => width > 0, 'Task behind the question')
       await control.command('click', `${PAGE} [data-testid="interaction-open-original"]`)
       await control.command(
         'fill',
@@ -83,7 +104,7 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       const submit = `${ORIGINAL} [data-testid="request-user-input-submit-button"]:not(:disabled)`
       await control.command('waitFor', submit)
       await control.command('click', submit)
-      await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
+      await openInteractionInbox(control)
     } else {
       const readUserMessages = async () => {
         const transcript = await requestExecutor(
@@ -125,6 +146,19 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
     await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
       text: item.question,
     })
+    const status = item.mode === 'dismiss' ? 'dismissed' : 'handled'
+    const marker = `[data-testid="interaction-history-status"][data-status="${status}"]`
+    const historyItem = `${PAGE} [data-testid="interaction-list-item"]:has(${marker})`
+    await control.command('waitFor', historyItem, { text: item.question })
+    await control.command('click', historyItem, { text: item.question })
+    await control.command(
+      'waitFor',
+      `${PAGE} [data-testid="interaction-history-summary"]:has(${marker})`,
+      {
+        text: item.question,
+        visible: true,
+      }
+    )
     assert.equal(
       Number(
         await control.command('getElementCount', `${PAGE} [data-testid="interaction-dismiss"]`)
@@ -133,6 +167,11 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       'Handled history must not expose dismissal again'
     )
     if (item.mode === 'external') {
+      await control.command('waitFor', `${POPOVER} [data-testid="interaction-history-summary"]`, {
+        text: item.question,
+        visible: true,
+      })
+      await waitForElementWidth(control, backdrop, width => width > 0, 'Task behind history')
       await control.command('click', `${PAGE} [data-testid="interaction-open-original"]`)
     }
   }

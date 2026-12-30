@@ -6,8 +6,10 @@ import { verifyCloudRoleArchive } from '../modules/stand-in-cloud-archive.mjs'
 import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
 import { createRecallStory } from './stand-in-context.scenario.mjs'
 import { readProfile, readConversationIssueState } from '../modules/stand-in-cloud-storage.mjs'
+import { verifyProposalDeviceSwitchRecovery } from '../modules/stand-in-proposal-device-recovery.mjs'
 import { verifyCloudTeamConversation } from '../modules/cloud-team-conversation.mjs'
 import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
+import { createCloudEmailLifecycle } from '../modules/stand-in-cloud-email.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import {
@@ -16,7 +18,7 @@ import {
   openStandInExamples,
   openStandInSettings,
 } from '../modules/stand-in-profile-navigation.mjs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -29,7 +31,10 @@ import {
   stopBoundStandIn,
   verifyStandInDeviceTurn,
 } from '../modules/stand-in-instance-flows.mjs'
-import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+} from '../modules/runtime-task-evidence.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import {
@@ -50,11 +55,14 @@ import {
 import {
   assistantMessage,
   createSse,
+  mcpToolRequestEvents,
   modelMessageText,
   readRequestBody,
+  requestContainsToolOutput,
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
   prepareCloudConnectionExecutor,
   verifyCloudDingTalkConnection,
@@ -64,6 +72,13 @@ import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 
 const USER = 1
 const CLOUD_NAME = 'Cloud stand-in bound device'
+const CHAT_MOVE_NAME = 'Chat device switch assistant'
+const CHAT_MOVE_PROMPT = 'CHAT_MOVE_ROLE_TO_CLOUD_DEVICE'
+const CHAT_MOVE_FOLLOWUP = 'CHAT_MOVE_ROLE_CLOUD_FOLLOWUP'
+const CHAT_MOVE_FOLLOWUP_COMPLETE = 'CHAT_MOVE_ROLE_CLOUD_FOLLOWUP_COMPLETE'
+const CHAT_RECOVER_NAME = 'Chat compensation retry assistant'
+const CHAT_RECOVER_PROMPT = 'CHAT_RECOVER_COMPENSATED_ROLE_TO_CLOUD_DEVICE'
+const CHAT_PARTIAL_DISMISS_PROMPT = 'CHAT_PARTIAL_COMMIT_EXPLICIT_DISMISS'
 const PROMPT = 'CLOUD_STAND_IN_DEVICE_EXECUTION'
 const COMPLETE = 'CLOUD_STAND_IN_DEVICE_EXECUTION_COMPLETE'
 const REOPEN_PROMPT = 'CLOUD_STAND_IN_VERIFY_REOPENED_RELAY'
@@ -82,6 +97,8 @@ const LOCAL_COMPLETE = 'LOCAL_STAND_IN_HISTORY_PRESERVED'
 const LOCAL_REOPEN_PROMPT = 'LOCAL_STAND_IN_VERIFY_REOPENED_RELAY'
 const LOCAL_REOPEN_COMPLETE = 'LOCAL_STAND_IN_REOPENED_RELAY_CONFIRMED'
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
+
+const assistantComposer = `${testId('stand-in-conversation')} ${testId('chat-message-input')}`
 
 // The existing cloud checkpoint owns binding, actual cancellation and offline recovery.
 export function createDesktopScenario({
@@ -107,11 +124,21 @@ export function createDesktopScenario({
     remoteRpc,
     USER
   )
+  const cloudEmail = createCloudEmailLifecycle({
+    resultDir,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+    modelResponseTimeoutMs,
+    userId: USER,
+  })
   let modelRequests = 0
   let roleQueueReachedModel = false
   let activeModelStory
   const coldStartModel = createCloudColdStartModelHandler()
   const heldTurns = new Map()
+  let chatMoveRoleId = ''
+  let chatRecoverRoleId = ''
+  let chatMoveDevices = null
   const peerClient = createStandInCloudPeerClient({
     resultDir,
     workspacePath,
@@ -158,8 +185,32 @@ export function createDesktopScenario({
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
   }
+  async function restorePrimaryComposerDevice(control, deviceId) {
+    const taskId = `stand-in-chat-${USER}-primary`
+    const readLogs = async () =>
+      JSON.parse(
+        await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+      ).logs
+    const previousLogId = (await readLogs()).at(-1)?.id ?? 0
+    await bind(control, USER, deviceId)
+    await until(
+      async () =>
+        (await readLogs())
+          .filter(
+            ({ id, args }) => id > previousLogId && args[0] === '[Wework] Composer catalog bound'
+          )
+          .map(({ args }) => JSON.parse(args[1]))
+          .findLast(binding => binding.taskId === taskId)?.deviceId,
+      boundDevice => boundDevice === deviceId,
+      `The primary assistant composer did not attach to restored device ${deviceId}`,
+      uiTimeoutMs
+    )
+  }
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
+    await saveNewRole(control, name, deviceId)
+  }
+  async function saveNewRole(control, name, deviceId) {
     assert.equal(
       await control.command('getElementCount', testId('stand-in-device')),
       '0',
@@ -397,13 +448,34 @@ export function createDesktopScenario({
     )
   }
 
-  async function observeDevice(control, device, status) {
+  async function observeDevice(control, device, status, client = 'primary') {
     await control.command('navigate', 'body', { value: '/cloud-work' })
-    await control.command(
-      'waitFor',
-      `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`,
-      { text: status, timeoutMs: workbenchReadyTimeoutMs }
-    )
+    if (status === '离线') {
+      await control.command('clickWhenEnabled', testId('cloud-work-filter-offline'))
+    }
+    const selector = `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`
+    try {
+      await control.command('waitFor', selector, {
+        text: status,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+    } catch (error) {
+      const [rendered, backend] = await Promise.allSettled([
+        control.command('getText', selector, { timeoutMs: uiTimeoutMs }),
+        fetchJson(`${cloud.backendUrl}/api/devices`, {
+          headers: { Authorization: `Bearer ${cloud.authToken}` },
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        }).then(({ items }) => items.find(item => item.device_id === device)?.status ?? 'missing'),
+      ])
+      console.warn('[stand-in-cloud-device] Device status did not converge', {
+        client,
+        device,
+        expected: status,
+        rendered: rendered.status === 'fulfilled' ? rendered.value : 'unavailable',
+        backend: backend.status === 'fulfilled' ? backend.value : 'unavailable',
+      })
+      throw error
+    }
     await control.command('navigate', 'body', { value: '/stand-in' })
   }
   async function verifyDefinitionBackupSettingsEntry(control) {
@@ -448,14 +520,11 @@ export function createDesktopScenario({
       CLOUD_DEVICE_ID
     )
     await verifyDefinitionBackupSettingsEntry(control)
-    await control.command('setAppPreferences', 'body', {
-      value: JSON.stringify({ collaborationExperienceEnabled: true }),
-    })
     await control.command('navigate', 'body', { value: '/stand-in' })
-    await control.command('clickWhenEnabled', testId('stand-in-dashboard-open'), {
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('waitFor', testId('collaboration-exp-assistant-input'), {
+    await control.command('waitFor', assistantComposer, {
       timeoutMs: uiTimeoutMs,
     })
     await stop(control)
@@ -463,9 +532,6 @@ export function createDesktopScenario({
       (await remoteRpc('runtime.stand_in.personal.get', { userId: USER })).lifecycle.status,
       'stopped'
     )
-    await control.command('setAppPreferences', 'body', {
-      value: JSON.stringify({ collaborationExperienceEnabled: false }),
-    })
   }
 
   async function verifyRegularBinding(control, localDevice, previousTeamId) {
@@ -540,7 +606,7 @@ export function createDesktopScenario({
         text: '云端助理已就绪',
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await captureScreenshot(control, 'personal-assistant-03-migration-complete.png')
       const shared = (await readCloudAssistant(session.access_token)).assistant
       const primary = shared.definitions.find(definition => definition.roleId === '@primary')
@@ -566,7 +632,26 @@ export function createDesktopScenario({
         '0'
       )
       await control.command('clickWhenEnabled', testId('stand-in-teams-dialog-close'))
-      await createRole(control, 'Ordinary account stand-in')
+      // A stopped default assistant leaves manual creation and other assistants available.
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', testId('stand-in-role-stop'))
+      await control.command('clickWhenEnabled', testId('stand-in-role-stop-confirm'))
+      const start = testId('stand-in-role-start')
+      await control.command('waitFor', start + ':not(:disabled)')
+      await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
+      const conversation = testId('stand-in-conversation')
+      await control.command('waitFor', testId('stand-in-stopped-actions') + ' ' + start)
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          conversation + ' [data-testid="chat-message-input"]'
+        ),
+        '0'
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-create-role'))
+      await control.command('waitFor', testId('stand-in-role-name'), { visible: true })
+      await saveNewRole(control, 'Ordinary account stand-in')
       const profile = await rpc(control, 'runtime.stand_in.personal.get', { userId: member.id })
       const role = profile.roles.find(row => row.name === 'Ordinary account stand-in')
       assert.ok(role)
@@ -578,6 +663,21 @@ export function createDesktopScenario({
         role.name,
         'New roles are saved to the cloud'
       )
+      await control.command('clickWhenEnabled', testId('stand-in-overview-role-' + role.id))
+      const composer = conversation + ' [data-testid="chat-message-input"]'
+      await control.command('waitFor', composer, { visible: true })
+      const readPrimary = async () =>
+        (await readCloudAssistant(session.access_token)).assistant.definitions.find(
+          row => row.roleId === '@primary'
+        )
+      assert.equal((await readPrimary()).stopped, true)
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await control.command('clickWhenEnabled', testId('stand-in-stopped-actions') + ' ' + start)
+      await control.command('waitFor', composer, { visible: true })
+      const resumed = await readPrimary()
+      assert.equal(resumed.stopped, undefined)
+      assert.equal(resumed.startPending, undefined)
+      assert.equal(resumed.ghost.spec.systemPrompt, legacyPrompt)
       const renamedUsername = `${username}-renamed`
       const renamed = await authRequest(
         `/admin/users/${member.id}`,
@@ -627,7 +727,10 @@ export function createDesktopScenario({
     setCloudEnvironment(value) {
       cloud = value
     },
-    prepareRemoteEnvironment: support.prepareEnvironment,
+    async prepareRemoteEnvironment(environment) {
+      await support.prepareEnvironment(environment)
+      await cloudEmail.prepareEnvironment(environment)
+    },
     async prepareApp(context) {
       electronUserDataDir = context.appEnvironment.WEWORK_USER_DATA_DIR
       return peerClient.prepareApp(context)
@@ -635,6 +738,7 @@ export function createDesktopScenario({
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()
       remoteClient.disconnect()
+      await cloudEmail.cleanup()
       await peerClient.cleanup()
       await faultProxy?.stop()
     },
@@ -658,11 +762,19 @@ export function createDesktopScenario({
       const offlineSwitch = input.includes(OFFLINE_SWITCH_PROMPT)
       const sibling = input.includes(ROLE_SIBLING)
       const holdPrompt = HELD_PROMPTS.find(prompt => input.includes(prompt))
+      const chatMoveFollowup = input.includes(CHAT_MOVE_FOLLOWUP)
+      const chatMove = !chatMoveFollowup && input.includes(CHAT_MOVE_PROMPT)
+      const chatRecover = input.includes(CHAT_RECOVER_PROMPT)
+      const chatPartialDismiss = input.includes(CHAT_PARTIAL_DISMISS_PROMPT)
       if (
         !reopened &&
         !peerFallback &&
         !peerCloud &&
         !offlineSwitch &&
+        !chatMove &&
+        !chatMoveFollowup &&
+        !chatRecover &&
+        !chatPartialDismiss &&
         !sibling &&
         !input.includes(PROMPT) &&
         !input.includes(LOCAL_PROMPT) &&
@@ -672,6 +784,123 @@ export function createDesktopScenario({
       modelRequests++
       const id = `cloud-stand-in-${modelRequests}`
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      if (chatMove) {
+        const listDevicesCallId = 'chat-move-list-devices'
+        const getProfileCallId = 'chat-move-get-profile'
+        const proposeCallId = 'chat-move-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, listDevicesCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'list_devices',
+            directToolName: 'mcp__wework_stand_in__list_devices',
+            argumentsValue: {},
+            searchCallId: 'chat-move-list-devices-search',
+            toolCallId: listDevicesCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, getProfileCallId)) {
+          chatMoveDevices = JSON.parse(readMcpToolOutput(body, listDevicesCallId))
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-move-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          const nextSettings = {
+            ...profile,
+            roles: profile.roles.map(row =>
+              row.id === chatMoveRoleId
+                ? { ...row, enabled: true, executionDeviceId: CLOUD_DEVICE_ID }
+                : row
+            ),
+          }
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '切换助理到云设备并启用',
+              settings: nextSettings,
+            },
+            searchCallId: 'chat-move-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交切换云设备草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
+      if (chatRecover) {
+        const getProfileCallId = 'chat-recover-get-profile'
+        const proposeCallId = 'chat-recover-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, getProfileCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-recover-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          const nextSettings = {
+            ...profile,
+            roles: profile.roles.map(row =>
+              row.id === chatRecoverRoleId
+                ? { ...row, enabled: true, executionDeviceId: CLOUD_DEVICE_ID }
+                : row
+            ),
+          }
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '补偿重试迁移助理到云设备',
+              settings: nextSettings,
+            },
+            searchCallId: 'chat-recover-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交补偿重试草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
+      if (chatPartialDismiss) {
+        const getProfileCallId = 'chat-partial-get-profile'
+        const proposeCallId = 'chat-partial-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, getProfileCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-partial-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '切换默认助理到云设备',
+              settings: profile,
+              primaryExecutionDeviceId: CLOUD_DEVICE_ID,
+            },
+            searchCallId: 'chat-partial-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交主设备切换草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
       if (!reopened && !peerFallback && !peerCloud && !offlineSwitch && holdPrompt) {
         const turn = { response: res, closed: false }
         heldTurns.set(holdPrompt, turn)
@@ -684,21 +913,23 @@ export function createDesktopScenario({
           createSse([
             responseCreated(id),
             assistantMessage(
-              sibling
-                ? ROLE_SIBLING_DONE
-                : peerFallback
-                  ? PEER_FALLBACK_COMPLETE
-                  : peerCloud
-                    ? PEER_CLOUD_COMPLETE
-                    : offlineSwitch
-                      ? OFFLINE_SWITCH_COMPLETE
-                      : reopened
-                        ? localReopened
-                          ? LOCAL_REOPEN_COMPLETE
-                          : REOPEN_COMPLETE
-                        : input.includes(LOCAL_PROMPT)
-                          ? LOCAL_COMPLETE
-                          : COMPLETE
+              chatMoveFollowup
+                ? CHAT_MOVE_FOLLOWUP_COMPLETE
+                : sibling
+                  ? ROLE_SIBLING_DONE
+                  : peerFallback
+                    ? PEER_FALLBACK_COMPLETE
+                    : peerCloud
+                      ? PEER_CLOUD_COMPLETE
+                      : offlineSwitch
+                        ? OFFLINE_SWITCH_COMPLETE
+                        : reopened
+                          ? localReopened
+                            ? LOCAL_REOPEN_COMPLETE
+                            : REOPEN_COMPLETE
+                          : input.includes(LOCAL_PROMPT)
+                            ? LOCAL_COMPLETE
+                            : COMPLETE
             ),
             responseCompleted(id),
           ])
@@ -719,16 +950,9 @@ export function createDesktopScenario({
       const localDevice = localIdentity.deviceId
       const remoteHome = dirname(cloud.remoteCodexHome)
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('setAppPreferences', 'body', {
-        value: JSON.stringify({ collaborationExperienceEnabled: false }),
-      })
       assert.equal((await readCloudAssistant()).assistant, null)
       await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
-      await control.command(
-        'waitFor',
-        `${testId('stand-in-conversation')} [data-testid="chat-message-input"]`,
-        { visible: true, timeoutMs: uiTimeoutMs }
-      )
+      await control.command('waitFor', assistantComposer, { visible: true, timeoutMs: uiTimeoutMs })
       const beforeSetup = await readStandInBinding(control, uiTimeoutMs)
       assert.equal(beforeSetup.status, 'unbound')
       assert.equal(beforeSetup.target, null)
@@ -748,6 +972,8 @@ export function createDesktopScenario({
       const initialAssistant = (await readInitialAssistant()).assistant
       assert.equal(initialAssistant.definitions[0].roleId, '@primary')
       assert.equal(initialAssistant.definitions[0].team.spec.collaborationModel, 'solo')
+      // The nested DingTalk story finishes in a conversation unless rebinding remounts the overview.
+      await control.command('clickIfPresent', testId('stand-in-back-to-assistants'))
       await control.command('waitFor', testId('stand-in-overview'), { visible: true })
       const executionDevice = testId('personal-assistant-execution-device')
       async function openExecutionSettings() {
@@ -772,7 +998,11 @@ export function createDesktopScenario({
       }
       assert.equal(await control.command('getElementCount', executionDevice), '0')
       await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
-      await verifyCloudDingTalkConnection(control, uiTimeoutMs)
+      const managedPackagesEvidence = await verifyCloudDingTalkConnection(control, uiTimeoutMs, {
+        cloud,
+        remoteRpc,
+        resultDir,
+      })
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
       await control.command('waitFor', '[role="listbox"] [role="option"]', {
@@ -813,6 +1043,44 @@ export function createDesktopScenario({
         localDevice,
         'Execution selection updates the cloud primary device directly without stopping'
       )
+
+      // Conversational execution device switch with real durable recovery:
+      // 1) Source-commit interrupted + target bumped -> reload -> resume -> cloud follow-up
+      // 2) Real Rust writer compensation (version + role.version bump) -> UI retry succeeds
+      // 3) Partial commit rejects plain dismiss and completes via explicit keep-changes dismiss
+      await verifyProposalDeviceSwitchRecovery({
+        control,
+        rpc,
+        remoteRpc,
+        readCloudAssistant,
+        readPrimaryDevice,
+        createRole,
+        chat,
+        sendChat,
+        captureScreenshot,
+        remoteHome,
+        userId: USER,
+        localDevice,
+        cloudDeviceId: CLOUD_DEVICE_ID,
+        uiTimeoutMs,
+        workbenchReadyTimeoutMs,
+        modelResponseTimeoutMs,
+        chatMoveName: CHAT_MOVE_NAME,
+        chatMovePrompt: CHAT_MOVE_PROMPT,
+        chatMoveFollowup: CHAT_MOVE_FOLLOWUP,
+        chatMoveFollowupComplete: CHAT_MOVE_FOLLOWUP_COMPLETE,
+        chatRecoverName: CHAT_RECOVER_NAME,
+        chatRecoverPrompt: CHAT_RECOVER_PROMPT,
+        chatPartialDismissPrompt: CHAT_PARTIAL_DISMISS_PROMPT,
+        setChatMoveRoleId: id => {
+          chatMoveRoleId = id
+        },
+        setChatRecoverRoleId: id => {
+          chatRecoverRoleId = id
+        },
+        getChatMoveDevices: () => chatMoveDevices,
+      })
+
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
       await control.command(
@@ -827,7 +1095,7 @@ export function createDesktopScenario({
         await finishStandInOnboarding(control)
         await stop(control)
       }
-      await bind(control, USER, localDevice)
+      await restorePrimaryComposerDevice(control, localDevice)
       await createRole(control, 'Account-local history', localDevice)
       const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
       const historyRole = initial.roles.find(row => row.name === 'Account-local history')
@@ -887,7 +1155,7 @@ export function createDesktopScenario({
       await control.command('waitFor', testId('personal-assistant-connect-cloud'))
       await control.command('setCloudSessionToken', 'body', { value: cloud.authToken })
       await observeDevice(control, CLOUD_DEVICE_ID, '在线')
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await chat(control, historyRole.id, LOCAL_HOLD)
       const localCancelled = await verifyStoppedTurn(control, localRpc, {
         taskId: localTaskId,
@@ -912,7 +1180,12 @@ export function createDesktopScenario({
         ),
         'Stopping work with a cloud definition must preserve the source memory'
       )
-      await bind(control, USER, CLOUD_DEVICE_ID)
+      await restorePrimaryComposerDevice(control, CLOUD_DEVICE_ID)
+      const cloudEmailEvidence = await cloudEmail.verify(control, {
+        cloud,
+        remoteClient,
+        localRpc,
+      })
       await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
       const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')
@@ -949,8 +1222,7 @@ export function createDesktopScenario({
           modelResponseTimeoutMs
         )
       const cloudFirstTurn = await verifyCloudTurn(PROMPT, COMPLETE)
-      const indexPath = join(remoteHome, 'runtime-work/index.json')
-      const threadId = JSON.parse(await readFile(indexPath, 'utf8')).tasks[taskId]?.thread_id
+      const threadId = readPersistedRuntimeWorkTask(remoteHome, taskId)?.thread_id
       assert.equal(threadId, cloudFirstTurn.threadId)
       const localTasks = await rpc(control, 'runtime.tasks.list', {})
       assert.equal(localTasks.coverage.authorized_index_complete, true)
@@ -1013,7 +1285,7 @@ export function createDesktopScenario({
       })
       await remoteRpc('runtime.stand_in.personal.lifecycle', { userId: USER, operation: 'start' })
       await reloadMainWindow(control)
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${role.id}`))
       await control.command('waitFor', remoteChat, { text: COMPLETE })
       await sendChat(control, remoteChat, REOPEN_PROMPT)
@@ -1025,7 +1297,12 @@ export function createDesktopScenario({
       await verifyReopenedHistory(control, remoteChat, COMPLETE, REOPEN_COMPLETE, LOCAL_COMPLETE)
       const send = message => sendChat(control, remoteChat, message)
       try {
-        const native = createNativeChatStory({ uiTimeoutMs, modelResponseTimeoutMs })
+        const native = createNativeChatStory({
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          captureScreenshot,
+          cloud,
+        })
         activeModelStory = native
         await native.verifyConcurrentReply(control, remoteChat, send, verifyCloudTurn)
         const recall = createRecallStory({ workspacePath, modelResponseTimeoutMs })
@@ -1052,7 +1329,7 @@ export function createDesktopScenario({
         completion: REOPEN_COMPLETE,
         reopenAndSend: async message => {
           await reloadMainWindow(control)
-          await control.command('waitFor', testId('stand-in-overview'))
+          await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
           await chat(control, role.id, message)
         },
         modelResponseTimeoutMs,
@@ -1095,7 +1372,7 @@ export function createDesktopScenario({
       // The proposal regression restores workspace settings through the owning Runtime.
       // Refresh that new revision before the next explicit lifecycle action.
       await reloadMainWindow(control)
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await stop(control)
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
@@ -1166,7 +1443,7 @@ export function createDesktopScenario({
         await setPrimaryDevice(localDevice)
         await control.command('navigate', 'body', { value: '/stand-in' })
         await reloadMainWindow(control)
-        await control.command('waitFor', testId('stand-in-overview'))
+        await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       }
       await cloud.stopRemoteDockerExecutorAndWaitOffline()
       await observeDevice(control, REMOTE_DOCKER_DEVICE_ID, '离线')
@@ -1309,6 +1586,9 @@ export function createDesktopScenario({
           foreignDesktopFallbackVerified: true,
           renamedOwnerRetained: true,
           notificationUserMismatchGuarded: true,
+          conversationalDeviceSwitchVerified: true,
+          cloudEmailEvidence,
+          managedPackagesEvidence,
           retirementRecoveryEvidence,
         })
       )

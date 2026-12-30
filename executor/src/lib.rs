@@ -22,6 +22,7 @@ pub(crate) use wegent_filesystem::file_lease;
 pub mod heartbeat;
 pub use wegent_hooks as hooks;
 pub use wegent_multimodal::image_preprocessor;
+mod json_size;
 pub mod local;
 pub(crate) use wegent_filesystem::path_compat;
 pub use wegent_mcp_runtime::mcp_utils;

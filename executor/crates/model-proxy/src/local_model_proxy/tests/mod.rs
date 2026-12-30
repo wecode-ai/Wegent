@@ -12,6 +12,25 @@ use axum::{body::to_bytes, routing::post, Json, Router};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
+fn test_upstream() -> LocalModelProxyUpstream {
+    LocalModelProxyUpstream {
+        base_url: String::new(),
+        api_format: "openai-responses".to_owned(),
+        api_key: String::new(),
+        convert_custom_tools: false,
+        native_tool_search: false,
+        native_namespace_tools: false,
+        request_url: None,
+        default_headers: Vec::new(),
+        proxy_url: None,
+        model_id: None,
+        routing_model_id: None,
+        codex_request_mode: Default::default(),
+        max_output_tokens: None,
+        model_context_window: None,
+    }
+}
+
 fn cross_protocol_history_with_invalid_ids() -> Vec<u8> {
     serde_json::to_vec(&json!({
         "model": "gpt-5.6-sol",

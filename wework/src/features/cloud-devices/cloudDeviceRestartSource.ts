@@ -1,5 +1,5 @@
 import type { DeviceInfo } from '@/types/api'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
 import { isVersionAtLeast } from '@/lib/device-capabilities'
 import { claimDailyCloudUpgradeReminder, cloudUpgradeReminder } from './cloudDeviceUpgradeReminder'
 import { createDeviceOfflineLifecycleSource } from './deviceOfflineLifecycleSource'
@@ -38,6 +38,11 @@ export function createCloudDeviceRestartSource() {
     progress: {},
   }
   let input: Input | undefined
+  let deviceAliasIndex: ReturnType<typeof getWorkbenchDeviceAliasIndex> | undefined
+  const deviceByAlias = (alias: string) => {
+    const position = deviceAliasIndex?.get(alias.trim())
+    return position == null ? undefined : input?.devices[position]
+  }
   const requests = new Map<string, Request>()
   const listeners = new Set<() => void>()
   let observation = 0
@@ -97,6 +102,9 @@ export function createCloudDeviceRestartSource() {
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: Input) {
+      if (!next.reminderScope) deviceAliasIndex = undefined
+      else if (!deviceAliasIndex || input?.devices !== next.devices)
+        deviceAliasIndex = getWorkbenchDeviceAliasIndex(next.devices)
       input = next
       const revision = ++observation
       listeners.add(listener)
@@ -114,8 +122,8 @@ export function createCloudDeviceRestartSource() {
     },
     remindOnUse(deviceId: string | null | undefined) {
       const scope = input?.reminderScope
-      if (!input || !scope || !listeners.size) return
-      const device = findWorkbenchDevice(input.devices, deviceId)
+      if (!scope || !listeners.size || !deviceId) return
+      const device = deviceByAlias(deviceId)
       if (!device || !cloudUpgradeReminder(device)) return
       const key = cloudDeviceRestartKey(device)
       const storageKey = `wework:cloud-upgrade-reminder:${JSON.stringify([scope, key])}`
@@ -130,8 +138,13 @@ export function createCloudDeviceRestartSource() {
             locked(key)
           )
             return
-          const current = findWorkbenchDevice(input.devices, device.device_id)
-          if (!current || cloudDeviceRestartKey(current) !== key || !cloudUpgradeReminder(current))
+          const current = deviceByAlias(deviceId)
+          if (
+            !current ||
+            current.device_id !== device.device_id ||
+            cloudDeviceRestartKey(current) !== key ||
+            !cloudUpgradeReminder(current)
+          )
             return
           if (!claimDailyCloudUpgradeReminder(localStorage, storageKey)) return
           snapshot = { ...snapshot, confirmation: [current], upgrade: true }

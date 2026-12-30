@@ -5,7 +5,14 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
-import { requestPluginExecutor, testId, until } from './plugin-regression-fixture.mjs'
+import { selectDesktopView } from './workbench-navigation.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
+import {
+  requestPluginExecutor,
+  returnToPluginCatalog,
+  testId,
+  until,
+} from './plugin-regression-fixture.mjs'
 import {
   configureFirstProjectExecutionEnvironment,
   createLocalCollaborationProject,
@@ -229,13 +236,15 @@ export async function verifyPluginDetailResilience({
     report.localCatalogRefreshes.push({ label, acknowledged: true })
   }
 
+  async function selectWorkspace(kind) {
+    await returnToPluginCatalog(control)
+    await selectDesktopView(control, kind, DEFAULT_STEP_TIMEOUT_MS)
+  }
+
   async function backToList() {
-    await control.command('click', testId('workspace-tab-select-fixed-task'))
-    if (Number(await control.command('getElementCount', testId('plugin-detail-back-button')))) {
-      await control.command('click', testId('plugin-detail-back-button'))
-    }
-    await control.command('click', testId('plugins-button'))
-    await control.command('waitFor', testId('plugins-search-input'))
+    await selectWorkspace('task')
+    await control.command('clickWhenEnabled', scoped(testId('plugins-button')), { visible: true })
+    await control.command('waitFor', testId('plugins-search-input'), { visible: true })
     await control.command('click', testId('plugins-distribution-tab-personal'))
     await control.command('fill', testId('plugins-search-input'), { value: 'detail-resilience-' })
   }
@@ -419,9 +428,9 @@ export async function verifyPluginDetailResilience({
 
   async function configureHealthyAgent(item, entry) {
     const name = `Detail isolation ${entry.name} ${process.pid}`
-    await control.command('click', testId('workspace-tab-select-fixed-board'))
+    await selectWorkspace('board')
     await selectCollaborationProjectView(control, CONTENT, 'manage')
-    await control.command('click', scoped(testId('collaboration-project-settings-agents')))
+    await control.command('click', scoped(testId('collaboration-project-settings-members')))
     await openProjectAgentCreator(control, scoped(testId('project-agent-add')), 10_000)
     await control.command('fill', testId(`${PREFIX}-display-name`), { value: name })
     await selectProjectRunnerModel(control, 10_000)
@@ -588,7 +597,7 @@ export async function verifyPluginDetailResilience({
     await detail(healthy)
     await detail(broken)
     await ensureExperimentalFeaturesEnabled(control)
-    await control.command('click', testId('workspace-tab-select-fixed-board'))
+    await selectWorkspace('board')
     const projectName = `Plugin detail isolation ${process.pid}`
     await createLocalCollaborationProject(control, CONTENT, projectName)
     const projects = await requestExecutor('projects.list')

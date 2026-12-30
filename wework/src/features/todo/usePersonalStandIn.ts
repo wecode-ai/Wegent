@@ -66,10 +66,12 @@ export function usePersonalStandIn(
     ...state,
     error: personalStandInSettingsError(state.error),
     setDraft: resource.setDraft,
+    acceptVisibilityRevision: resource.acceptVisibilityRevision,
     updateRole: resource.updateRole,
     setError: resource.setError,
     setMoving: resource.setMoving,
     save: resource.save,
+    refreshIfBehind: resource.refreshIfBehind,
     reload: resource.reload,
     setDeviceId,
   }

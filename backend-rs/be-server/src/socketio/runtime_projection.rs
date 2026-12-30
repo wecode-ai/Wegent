@@ -4,25 +4,27 @@
 
 //! Bind committed Runtime projections to Issue automation and Socket.IO effects.
 
+use brz_mysql::MysqlService;
 use brz_mysql::{MysqlResult, MysqlTransaction as _, MysqlTransactionService};
+use brz_redis::RedisService;
 use wegent_project_coordination::project_chat_message::Message;
+use wegent_project_notifications::IssueImRecipientResolver;
 use wegent_runtime_execution::ProjectionActivities;
 use wegent_runtime_execution::runtime_projection as projection;
 
 use super::{project_chat_snapshot, runtime::SocketRuntime};
 use crate::background_jobs::project::{notifications, store};
 use crate::background_jobs::robot;
-use crate::state::AppState;
 
 use projection::lifecycle::Effects;
 #[cfg(test)]
 pub(super) use projection::verify_restored_activity_timestamp;
 pub(super) use projection::{
-    Projected, RuntimeIdentity, execution_for_runtime, lifecycle, open_accepted_activity,
-    owned_identity_ids, reload_execution,
+    Projected, RuntimeIdentity, execution_for_runtime, is_collaboration_member, lifecycle,
+    open_accepted_activity, owned_identity_ids, reload_execution,
 };
 
-pub(super) struct ProjectActivities;
+pub(crate) struct ProjectActivities;
 
 #[async_trait::async_trait]
 impl ProjectionActivities<MysqlTransactionService> for ProjectActivities {
@@ -47,34 +49,56 @@ impl ProjectionActivities<MysqlTransactionService> for ProjectActivities {
 }
 
 pub(super) async fn project(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     runtime: &SocketRuntime,
     user_id: i64,
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<Option<Projected>> {
-    let (projected, effects) = projection::project(
-        &state.mysql,
-        &ProjectActivities,
-        user_id,
-        device_id,
-        identity,
-    )
-    .await?;
+    let (projected, effects) =
+        projection::project(mysql, &ProjectActivities, user_id, device_id, identity).await?;
     super::runtime_projection_metrics::record(effects.matched.as_ref(), identity);
-    deliver(effects, state, runtime).await;
+    if is_public_process_message(identity)
+        && let Some(execution) = effects.matched.as_ref()
+        && execution.executor_owner_user_id == Some(user_id)
+        && execution.runtime_device_id.as_deref() == Some(device_id)
+        && execution.runtime_task_id.as_deref() == Some(identity.runtime_task_id.as_str())
+        && let Some(project_id) = execution.cloud_project_id.as_deref()
+        && let Some(issue_id) = execution.loop_item_id.as_deref()
+    {
+        project_chat_snapshot::publish_transcript_change(
+            redis, runtime, project_id, issue_id, user_id,
+        )
+        .await;
+    }
+    deliver(effects, mysql, redis, issue_im_recipient, runtime).await;
     Ok(projected)
 }
 
+fn is_public_process_message(identity: &RuntimeIdentity<'_>) -> bool {
+    let block = &identity.payload["data"]["block"];
+    identity.event_name == "response.block.created"
+        && identity.payload["conversationContext"].is_null()
+        && block["type"] == "text"
+        && block["process_kind"] == "assistant_message"
+        && block["content"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
 pub(super) async fn write_back_execution_event(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     runtime: &SocketRuntime,
     user_id: i64,
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<()> {
     if let Some(effects) = projection::write_back_execution_event(
-        &state.mysql,
+        mysql,
         &ProjectActivities,
         user_id,
         device_id,
@@ -82,7 +106,7 @@ pub(super) async fn write_back_execution_event(
     )
     .await?
     {
-        deliver(effects, state, runtime).await;
+        deliver(effects, mysql, redis, issue_im_recipient, runtime).await;
     }
     Ok(())
 }
@@ -94,10 +118,17 @@ pub(crate) async fn verify_late_human_reply_projection(
     projection::verify_late_human_reply_projection(mysql, &ProjectActivities).await
 }
 
-pub(super) async fn deliver(effects: Effects, state: &AppState, runtime: &SocketRuntime) {
+pub(super) async fn deliver(
+    effects: Effects,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    runtime: &SocketRuntime,
+) {
     if let Some((issue_id, owner)) = effects.settled_reply {
         project_chat_snapshot::publish_item_change_with_reason(
-            state,
+            mysql,
+            redis,
             runtime,
             &issue_id,
             owner,
@@ -111,7 +142,7 @@ pub(super) async fn deliver(effects: Effects, state: &AppState, runtime: &Socket
             delta: false,
             terminal_activity: None,
         };
-        crate::socketio::device_runtime_event::emit_project_chat(state, runtime, &projected).await;
+        crate::socketio::device_runtime_event::emit_project_chat(redis, runtime, &projected).await;
     }
     let Some(execution) = effects.matched else {
         return;
@@ -126,7 +157,8 @@ pub(super) async fn deliver(effects: Effects, state: &AppState, runtime: &Socket
     let owner = execution.executor_owner_user_id.unwrap_or(0);
     if effects.changed {
         project_chat_snapshot::publish_item_change_with_reason(
-            state,
+            mysql,
+            redis,
             runtime,
             issue_id,
             owner,
@@ -137,8 +169,7 @@ pub(super) async fn deliver(effects: Effects, state: &AppState, runtime: &Socket
     if !execution.is_terminal() {
         return;
     }
-    let result = state
-        .mysql
+    let result = mysql
         .with_transaction(async |tx| {
             let issue: Option<store::Node> = tx
                 .fetch_optional(
@@ -164,22 +195,66 @@ pub(super) async fn deliver(effects: Effects, state: &AppState, runtime: &Socket
             };
             notifications::execution_on(
                 tx,
-                &state.mysql,
+                mysql,
                 &project,
                 &issue,
                 execution.id,
                 owner,
                 execution.status_or_empty(),
-                &effects.detail,
+                wegent_project_notifications::notification_detail(
+                    execution.status_or_empty(),
+                    execution.execution_note.as_deref().unwrap_or_default(),
+                    &effects.detail,
+                ),
             )
             .await
         })
         .await;
     match result {
-        Ok(Some(pending)) => notifications::deliver(state, pending).await,
+        Ok(Some(pending)) => {
+            notifications::deliver(mysql, redis, issue_im_recipient, pending).await
+        }
         Ok(None) => {}
         Err(error) => {
             tracing::warn!(%error, execution_id = execution.id, "Runtime execution lifecycle notification failed")
+        }
+    }
+}
+
+#[cfg(test)]
+mod transcript_change_tests {
+    use super::{RuntimeIdentity, is_public_process_message};
+    use serde_json::json;
+
+    #[test]
+    fn only_public_assistant_process_messages_trigger_a_transcript_read() {
+        let progress = json!({
+            "event": "response.block.created",
+            "payload": {
+                "taskId": "task-1",
+                "conversationContext": null,
+                "data": {"block": {
+                    "type": "text",
+                    "process_kind": "assistant_message",
+                    "content": "Checking the implementation"
+                }}
+            }
+        });
+        assert!(is_public_process_message(
+            &RuntimeIdentity::parse(&progress).unwrap()
+        ));
+        for (pointer, replacement) in [
+            ("/event", json!("response.block.updated")),
+            ("/payload/conversationContext", json!("private_discussion")),
+            ("/payload/data/block/type", json!("tool")),
+            ("/payload/data/block/process_kind", json!("reasoning")),
+            ("/payload/data/block/content", json!(" ")),
+        ] {
+            let mut event = progress.clone();
+            *event.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!is_public_process_message(
+                &RuntimeIdentity::parse(&event).unwrap()
+            ));
         }
     }
 }

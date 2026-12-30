@@ -129,7 +129,6 @@ export function ErrorCard({
 }: ErrorCardProps) {
   const { t } = useTranslation('chat')
   const { user } = useUser()
-  const { getRecommendedModels, isLoading: areRecommendationsLoading } = useErrorRecommendations()
 
   const parsedError = useMemo(
     () => parseError(error, errorType, errorInfo),
@@ -173,15 +172,25 @@ export function ErrorCard({
   const recommendationErrorType = errorType?.trim() || parsedError.type
   const isAgentHomeBusy = parsedError.type === 'agent_home_busy'
 
+  const needsTeamConfiguration = parsedError.type === 'team_tool_permissions_conflict'
+  const recommendModels = !isAgentHomeBusy && !needsTeamConfiguration
+  const { getRecommendedModels, isLoading: areRecommendationsLoading } =
+    useErrorRecommendations(recommendModels)
   const recommendedModels = useMemo(
-    () => (isAgentHomeBusy ? [] : getRecommendedModels(recommendationErrorType)),
-    [isAgentHomeBusy, recommendationErrorType, getRecommendedModels]
+    () => (recommendModels ? getRecommendedModels(recommendationErrorType) : []),
+    [recommendModels, recommendationErrorType, getRecommendedModels]
   )
 
   const showNewConversation = NEW_CONVERSATION_ERROR_TYPES.has(parsedError.type)
-  const showRetry = !!onRetry && (isAgentHomeBusy || !areRecommendationsLoading)
+  const showRetry =
+    !!onRetry && !needsTeamConfiguration && (isAgentHomeBusy || !areRecommendationsLoading)
 
   const hintKey = useMemo(() => {
+    if (needsTeamConfiguration) {
+      return /ClaudeCode Coordinate MCP roles require ClaudeCode/i.test(error)
+        ? t('errors.team_claude_version_hint')
+        : t('errors.team_tool_permissions_conflict_hint')
+    }
     const key = ERROR_HINT_KEYS[parsedError.type]
     if (key) {
       return t(key)
@@ -193,7 +202,7 @@ export function ErrorCard({
       return t('errors.retry_after_backoff_hint')
     }
     return null
-  }, [parsedError.type, parsedError.retryPolicy, t])
+  }, [needsTeamConfiguration, error, parsedError.type, parsedError.retryPolicy, t])
 
   const collapseCard = useCallback(
     (action: string, persist: boolean = false) => {

@@ -1,3 +1,8 @@
+import {
+  compareNativePositions,
+  nativePositionSession,
+  nativePositionValue,
+} from './runtime-conversation'
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 import {
   processingBlocks,
@@ -22,21 +27,45 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 
+// Claude and ACP persist the user row as done before queue admission.
+// Its delivery status alone cannot settle the assistant's turn.
+export function isRuntimeReplySettled(turn: RuntimeConversationTurn): boolean {
+  if (turn.orderOnly || !isTerminalTurnStatus(turn.status)) return false;
+  return (
+    turn.status !== "done" ||
+    turn.completedAt != null ||
+    turn.items.some((item) => item.type !== "user_message")
+  );
+}
+
+export function isUserDeliveryOnly(turn: RuntimeConversationTurn): boolean {
+  // A turn-level acknowledgement may carry just the client ID, without rows.
+  return turn.status === "done" && turn.items.length > 0 && !isRuntimeReplySettled(turn);
+}
+
 export function mergeRuntimeConversationTurn(
   local: RuntimeConversationTurn,
   snapshot: RuntimeConversationTurn,
 ): RuntimeConversationTurn {
+  if (snapshot.orderOnly) return local;
+  if (local.orderOnly) return snapshot;
+
   // A user-only read can finish after turn/start. It cannot retract the native
   // identity or lifecycle already observed by the live stream.
-  if (snapshot.id === null && local.id !== null) {
+  const deliveryOnly = isUserDeliveryOnly(snapshot);
+  if (
+    local.id !== null &&
+    (snapshot.id === null ||
+      (deliveryOnly && snapshot.id === local.id && local.status === "streaming"))
+  ) {
     return {
       ...local,
       items: mergeRuntimeConversationItems(snapshot.items, local.items),
     };
   }
+  const localIsTerminal = isTerminalTurnStatus(local.status) && !isUserDeliveryOnly(local);
   const preserveLocalTerminal =
-    isTerminalTurnStatus(local.status) &&
-    isUnsettledTurnStatus(snapshot.status);
+    localIsTerminal && (isUnsettledTurnStatus(snapshot.status) || deliveryOnly);
   let items =
     snapshot.itemMerge === "prepend"
       ? prependRuntimeConversationItems(
@@ -60,8 +89,7 @@ export function mergeRuntimeConversationTurn(
   const preserveStreamingThinking =
     snapshot.status === "streaming" &&
     assistantTextContent(local.items) === assistantTextContent(snapshot.items);
-  const snapshotIsTerminal = isTerminalTurnStatus(snapshot.status);
-  const localIsTerminal = isTerminalTurnStatus(local.status);
+  const snapshotIsTerminal = isTerminalTurnStatus(snapshot.status) && !deliveryOnly;
   const hasLongerRecordedDuration =
     snapshotIsTerminal && (snapshot.durationMs ?? 0) > (local.durationMs ?? 0);
   const preserveLocalTiming = localIsTerminal && !hasLongerRecordedDuration;
@@ -82,11 +110,12 @@ export function mergeRuntimeConversationTurn(
   return {
     ...local,
     ...snapshot,
+    source: snapshot.source ?? local.source,
     clientUserMessageId:
       snapshot.clientUserMessageId ?? local.clientUserMessageId,
     runtimeMessageIndex: earliestRuntimeMessageIndex(local, snapshot),
     itemMerge: undefined,
-    items: orderRuntimeConversationItems(items),
+    items,
     position:
       Math.min(local.position ?? Infinity, snapshot.position ?? Infinity) ===
       Infinity
@@ -131,8 +160,23 @@ export function mergeRuntimeConversationTurn(
   };
 }
 
+/** An explicit replacement or removal takes precedence even when its value is null. */
+export function isThinImagePayload(
+  payload: unknown,
+): payload is { kind: "image_generation" } | undefined {
+  return (
+    payload === undefined ||
+    (payload !== null &&
+      typeof payload === "object" &&
+      !Array.isArray(payload) &&
+      Reflect.get(payload, "kind") === "image_generation" &&
+      !Object.hasOwn(payload, "source") &&
+      !Object.hasOwn(payload, "imageBase64"))
+  );
+}
+
 /** Optional artifact references omitted by a snapshot cannot retract a completed image. */
-function preserveCompletedImageArtifact(
+export function preserveCompletedImageArtifact(
   previous: RuntimeConversationItem | undefined,
   incoming: RuntimeConversationItem,
 ): RuntimeConversationItem {
@@ -157,16 +201,7 @@ function preserveCompletedImageArtifact(
     Reflect.get(artifact, "kind") !== "image_generation"
   )
     return incoming;
-  if (
-    payload !== undefined &&
-    (!payload ||
-      typeof payload !== "object" ||
-      Array.isArray(payload) ||
-      Reflect.get(payload, "kind") !== "image_generation" ||
-      Object.hasOwn(payload, "source") ||
-      Object.hasOwn(payload, "imageBase64"))
-  )
-    return incoming;
+  if (!isThinImagePayload(payload)) return incoming;
   if (!hasGeneratedImageArtifact(artifact)) return incoming;
   return {
     ...incoming,
@@ -192,18 +227,47 @@ function hasGeneratedImageArtifact(payload: object): boolean {
   );
 }
 
-export function prependRuntimeConversationItems(
+function prependRuntimeConversationItems(
   localItems: RuntimeConversationItem[],
   snapshotItems: RuntimeConversationItem[],
   preserveLocalTerminal: boolean,
 ): RuntimeConversationItem[] {
+  // A legacy history page can assign its own item ID to a live user row.
+  // Keep repeated item IDs in occurrence order and prefer the native ID.
+  const byItem = new Map<string, number[]>();
+  const byUser = new Map<string, number>();
+  for (let i = localItems.length - 1; i >= 0; i--) {
+    const item = localItems[i];
+    const indexes = byItem.get(item.id);
+    if (indexes) indexes.push(i);
+    else byItem.set(item.id, [i]);
+    if (item.type === "user_message") byUser.set(item.message.id, i);
+  }
   const matchedLocalIndexes = new Set<number>();
+  // A matched item separates replies that can legitimately have identical text.
+  const repliesAfter = new Map<number, Map<string, number>>()
+  let anchor = -1
   const mergedSnapshotItems = snapshotItems.map((snapshotItem) => {
-    const localIndex = localItems.findIndex(
-      (localItem, index) =>
-        !matchedLocalIndexes.has(index) && localItem.id === snapshotItem.id,
-    );
-    if (localIndex < 0) return snapshotItem;
+    const indexes = byItem.get(snapshotItem.id);
+    let localIndex = indexes?.pop();
+    while (localIndex !== undefined && matchedLocalIndexes.has(localIndex))
+      localIndex = indexes?.pop();
+    if (localIndex === undefined && snapshotItem.type === "user_message")
+      localIndex = byUser.get(snapshotItem.message.id);
+    if (localIndex === undefined || matchedLocalIndexes.has(localIndex)) {
+      // Legacy pages assign new IDs to live replies. Reserve exact matches first.
+      if (snapshotItem.type === 'assistant_text' && snapshotItem.position !== undefined) {
+        const { content } = snapshotItem
+        let counts = repliesAfter.get(anchor)
+        if (!counts) {
+          counts = new Map()
+          repliesAfter.set(anchor, counts)
+        }
+        counts.set(content, (counts.get(content) ?? 0) + 1)
+      }
+      return snapshotItem
+    }
+    anchor = localIndex
     matchedLocalIndexes.add(localIndex);
     return mergeRuntimeConversationItem(
       localItems[localIndex],
@@ -211,19 +275,29 @@ export function prependRuntimeConversationItems(
       preserveLocalTerminal,
     );
   });
-  const remainingLocalItems = localItems.filter(
-    (_, index) => !matchedLocalIndexes.has(index),
-  );
+  anchor = -1
+  const remainingLocalItems = localItems.filter((item, index) => {
+    if (matchedLocalIndexes.has(index)) {
+      anchor = index
+      return false
+    }
+    if (item.type !== 'assistant_text' || item.position !== undefined) return true
+    const counts = repliesAfter.get(anchor)
+    const count = counts?.get(item.content)
+    if (!counts || !count) return true
+    counts.set(item.content, count - 1)
+    return false
+  })
   const leadingUserCount = remainingLocalItems.findIndex(
     (item) => item.type !== "user_message",
   );
   const insertionIndex =
     leadingUserCount < 0 ? remainingLocalItems.length : leadingUserCount;
-  return [
+  return orderRuntimeConversationItems([
     ...remainingLocalItems.slice(0, insertionIndex),
     ...mergedSnapshotItems,
     ...remainingLocalItems.slice(insertionIndex),
-  ];
+  ]);
 }
 
 export function isTerminalTurnStatus(
@@ -253,23 +327,41 @@ export function orderRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
   sources: RuntimeConversationTurn[][] = [turns],
 ): RuntimeConversationTurn[] {
-  const pendingOptimisticTurns = turns.filter((turn) => turn.id === null);
-  const indexedTurns = turns
-    .filter((turn) => turn.id !== null)
-    .map((turn, index) => ({
-      turn,
-      index,
-      timestamp: runtimeConversationTurnTimestamp(turn),
-    }));
+  // Native pages already in position order need no timestamp or gap reconstruction.
+  let previous: RuntimeConversationTurn | undefined
+  const ordered = turns.every(turn => {
+    if (turn.id === null || !Number.isSafeInteger(turn.position)) return false
+    if (previous && compareNativePositions(previous, turn) >= 0) return false
+    previous = turn
+    return true
+  })
+  if (ordered) return turns.slice()
+  const pendingOptimisticTurns: RuntimeConversationTurn[] = []
+  const bound: RuntimeConversationTurn[] = []
+  let unindexedSession: number | undefined
+  for (const turn of turns) {
+    if (turn.id === null) {
+      pendingOptimisticTurns.push(turn)
+      continue
+    }
+    bound.push(turn)
+    if (turn.position === undefined) continue
+    // In a cached-only timeline provisional rows share the indexed rows'
+    // gaps. Native positions introduce a second, independent set of gaps.
+    if (turn.runtimeMessageIndex === undefined) unindexedSession = 0
+    else unindexedSession ??= -1
+  }
+  if (unindexedSession !== undefined) {
+    const anchors = observedNativePositionAnchors(turns, sources, unindexedSession)
+    return [...orderNativePositionEntries(bound, anchors, unindexedSession), ...pendingOptimisticTurns]
+  }
+  const indexedTurns = bound.map((turn, index) => ({
+    turn,
+    index,
+    timestamp: runtimeConversationTurnTimestamp(turn),
+  }))
   let orderedTurns: RuntimeConversationTurn[];
-  if (indexedTurns.some(({ turn }) => turn.position !== undefined)) {
-    orderedTurns = orderNativePositionEntries(
-      indexedTurns.map(({ turn }) => turn),
-      observedNativePositionAnchors(turns, sources),
-    );
-  } else if (
-    indexedTurns.every(({ turn }) => turn.runtimeMessageIndex !== undefined)
-  ) {
+  if (indexedTurns.every(({ turn }) => turn.runtimeMessageIndex !== undefined)) {
     orderedTurns = indexedTurns
       .sort(
         (left, right) =>
@@ -359,52 +451,65 @@ export function mergeRuntimeConversationItems(
     mergedLocalItems,
     mergedSnapshotItems,
   );
-  const anchors = observedNativePositionAnchors(items, [
+  return orderRuntimeConversationItems(items, [
     canonicalLocalItems,
     snapshotItems,
   ]);
-  return orderRuntimeConversationItems(items, anchors);
 }
 
-function observedNativePositionAnchors<
-  T extends { id: string | null; position?: number },
->(entries: T[], sources: T[][]): Map<string, number> {
-  const positions = new Map(
-    entries.flatMap((entry) =>
-      entry.id === null || entry.position === undefined
-        ? []
-        : [[entry.id, entry.position] as const],
-    ),
-  );
+type PositionedEntry = Pick<
+  RuntimeConversationTurn,
+  'id' | 'position' | 'sessionOffset' | 'runtimeMessageIndex'
+>
+
+function observedNativePositionAnchors<T extends PositionedEntry>(
+  entries: T[],
+  sources: T[][],
+  unindexedSession = 0,
+): Map<string, number> {
+  const positions = new Map<string, number>()
+  for (const entry of entries) {
+    const position = nativePositionValue(entry)
+    if (entry.id !== null && position !== undefined) positions.set(entry.id, position)
+  }
   const anchors = new Map<string, number>();
   // Only original source sequences witness adjacency, never the merged union.
   for (const source of sources) {
-    const hasNativeBoundary = source.some(
-      (entry) => entry.id !== null && positions.has(entry.id),
-    );
-    let nextPosition = Infinity;
+    // A native position only describes a gap in its own session.
+    const nextBySession = new Map<number, number>()
+    for (const entry of source) {
+      if (entry.id !== null && positions.has(entry.id))
+        nextBySession.set(nativePositionSession(entry, unindexedSession), Infinity)
+    }
     for (let index = source.length - 1; index >= 0; index--) {
-      const id = source[index].id;
+      const { id } = source[index];
       if (id === null) continue;
+      const sessionOffset = nativePositionSession(source[index], unindexedSession)
       const position = positions.get(id);
-      if (position !== undefined) nextPosition = position;
+      if (position !== undefined) nextBySession.set(sessionOffset, position);
       // A later source can explicitly observe output after its last native
       // boundary. Preserve that trailing placement instead of an older gap.
-      else if (hasNativeBoundary || !anchors.has(id))
-        anchors.set(id, nextPosition);
+      else if (nextBySession.has(sessionOffset) || !anchors.has(id))
+        anchors.set(id, nextBySession.get(sessionOffset) ?? Infinity);
     }
   }
   return anchors;
 }
 
 /** Persisted positions are authoritative; items still in flight remain provisional. */
-export function orderRuntimeConversationItems(
+function orderRuntimeConversationItems(
   items: RuntimeConversationItem[],
-  observedAnchors?: ReadonlyMap<string, number>,
+  sources?: RuntimeConversationItem[][],
 ): RuntimeConversationItem[] {
-  const anchors = new Map(
-    observedAnchors ?? observedNativePositionAnchors(items, [items]),
-  );
+  // Native items already in order need neither provisional anchors nor sorting.
+  let previous = -Infinity
+  if (items.every(item => {
+    if (item.position === undefined || item.position < previous) return false
+    previous = item.position
+    return true
+  })) return items
+
+  const anchors = observedNativePositionAnchors(items, sources ?? [items])
   for (const item of items) {
     if (
       item.type === "user_message" &&
@@ -416,29 +521,24 @@ export function orderRuntimeConversationItems(
   return orderNativePositionEntries(items, anchors);
 }
 
-function orderNativePositionEntries<
-  T extends { id: string | null; position?: number },
->(entries: T[], anchors: ReadonlyMap<string, number>): T[] {
-  let nextPosition = Infinity;
-  const ordered = entries.map((entry, index) => ({
-    entry,
-    index,
-    anchor: Infinity,
-  }));
-  for (let index = ordered.length - 1; index >= 0; index -= 1) {
-    const item = ordered[index];
-    if (item.entry.position !== undefined) nextPosition = item.entry.position;
-    item.anchor =
-      item.entry.position ??
-      (item.entry.id === null ? undefined : anchors.get(item.entry.id)) ??
-      nextPosition;
-  }
-  return ordered
+function orderNativePositionEntries<T extends PositionedEntry>(
+  entries: T[],
+  anchors: ReadonlyMap<string, number>,
+  unindexedSession = 0,
+): T[] {
+  return entries
+    .map((entry, index) => ({
+      entry,
+      index,
+      sessionOffset: nativePositionSession(entry, unindexedSession),
+      position: nativePositionValue(entry) ??
+        (entry.id === null ? undefined : anchors.get(entry.id)) ?? Infinity,
+    }))
     .sort(
       (left, right) =>
-        left.anchor - right.anchor ||
-        Number(left.entry.position !== undefined) -
-          Number(right.entry.position !== undefined) ||
+        compareNativePositions(left, right) ||
+        Number(nativePositionValue(left.entry) !== undefined) -
+          Number(nativePositionValue(right.entry) !== undefined) ||
         left.index - right.index,
     )
     .map(({ entry }) => entry);

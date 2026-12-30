@@ -3,10 +3,42 @@ import { expect, it, vi } from 'vitest'
 import { createMarkdownWindowingScope } from '../markdown/MarkdownWindowingScope'
 import { createMessageListViewportPort } from './messageListViewportPort'
 import {
+  cacheConversationVirtualMeasurements,
   evictConversationViewport,
   getConversationVirtualMeasurements,
 } from './conversationViewportCache'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
+
+it('restores a live height only while its signature matches the saved row', () => {
+  const key = 'viewport-live-measurement'
+  const messages = new Map([['history', 'original']])
+  const layout = (text: string) => ({ key: 'wide', messages, tail: new Map([['live', text]]) })
+  const items = ['history', 'live'].map((key, index) => ({
+    key,
+    index,
+    start: index * 40,
+    end: (index + 1) * 40,
+    size: 40,
+    lane: 0,
+  }))
+  try {
+    cacheConversationVirtualMeasurements(key, items, layout('one'))
+    expect(getConversationVirtualMeasurements(key, layout('one'))).toEqual(items)
+    expect(getConversationVirtualMeasurements(key, layout('two'))).toEqual([items[0]])
+    expect(getConversationVirtualMeasurements(key, layout('six'))).toEqual([items[0]])
+    expect(getConversationVirtualMeasurements(key, layout('one'))).toEqual(items)
+    const sealed = new Map(messages).set('live', 'two')
+    const next = {
+      key: 'wide',
+      messages: sealed,
+      append: { base: messages, rows: [{ id: 'live' }] },
+      tail: new Map([['new', 'three']]),
+    }
+    expect(getConversationVirtualMeasurements(key, next)).toEqual([items[0]])
+  } finally {
+    evictConversationViewport(key)
+  }
+})
 
 it('restores the bottom as soon as Markdown restores the native range', () => {
   const viewport = document.createElement('div')
@@ -152,7 +184,6 @@ it('retains live geometry on resize but persists only heights measured for the c
   const virtualizer = {
     options: { enabled: true },
     measure,
-    takeSnapshot: () => snapshot,
   } as unknown as ConversationVirtualizer
   const port = createMessageListViewportPort()
   const scrollElementRef = { current: viewport }
@@ -198,9 +229,12 @@ it('retains live geometry on resize but persists only heights measured for the c
   try {
     rows.forEach(row => port.recordMeasurement(row, 640, 100, 640, wide))
     port.update(input)
+    // Leaving the virtual range must not discard a certified size. The
+    // next width can keep that size live, but cannot persist it as its own.
+    rows[1].remove()
+    port.update({ ...input, rows: snapshot.filter(item => item.key !== 'offscreen') })
     onLayoutChange.mockClear()
     materializedAt.length = 0
-    rows[1].remove()
 
     const resized = {
       ...input,
@@ -297,7 +331,6 @@ it('revalidates provisional Markdown rows on detach even when the measured size 
       measurementLayout: layout,
       virtualizer: {
         options: { enabled: true },
-        takeSnapshot: () => snapshot,
       } as unknown as ConversationVirtualizer,
       rows: snapshot,
       totalSize: 300,

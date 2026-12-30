@@ -78,11 +78,13 @@ fn parse_int(
     let Some(value) = raw else {
         return Ok(default);
     };
-    let parsed = value.parse::<i64>().map_err(|_| {
+    let parsed = wegent_http_compat::validation::lax_i64(value).map_err(|_| {
         validation_error(
             field,
             "int_parsing",
             "Input should be a valid integer, unable to parse string as an integer",
+            value,
+            None,
         )
     })?;
     if let Some(min) = min
@@ -92,6 +94,8 @@ fn parse_int(
             field,
             "greater_than_equal",
             &format!("Input should be greater than or equal to {min}"),
+            value,
+            Some(serde_json::json!({"ge": min})),
         ));
     }
     if let Some(max) = max
@@ -101,29 +105,32 @@ fn parse_int(
             field,
             "less_than_equal",
             &format!("Input should be less than or equal to {max}"),
+            value,
+            Some(serde_json::json!({"le": max})),
         ));
     }
     Ok(parsed)
 }
 
-/// One FastAPI validation-error entry for a query parameter.
-#[derive(Debug, Serialize)]
-struct ValidationEntry<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-    loc: [&'a str; 2],
-    msg: &'a str,
-    input: &'a str,
-}
-
-/// FastAPI-style 422 validation error body.
-fn validation_error(field: &str, kind: &str, message: &str) -> FastApiError {
-    FastApiError::validation([ValidationEntry {
-        kind,
-        loc: ["query", field],
-        msg: message,
-        input: "",
-    }])
+/// The application's `validation_exception_handler` 422 body for one invalid
+/// query parameter.
+fn validation_error(
+    field: &str,
+    kind: &str,
+    message: &str,
+    input: &str,
+    ctx: Option<serde_json::Value>,
+) -> FastApiError {
+    let mut entry = serde_json::json!({
+        "type": kind,
+        "loc": ["query", field],
+        "msg": message,
+        "input": input,
+    });
+    if let Some(ctx) = ctx {
+        entry["ctx"] = ctx;
+    }
+    FastApiError::request_validation(serde_json::json!([entry]))
 }
 
 /// A `kinds` row selected with the full labeled source column list; only the
@@ -308,6 +315,26 @@ fn pydantic_datetime(value: NaiveDateTime) -> String {
     } else {
         format!("{base}.{:06}", value.and_utc().timestamp_subsec_micros())
     }
+}
+
+pub(super) async fn refresh(
+    state: &ResourceLibraryState,
+    id: i64,
+) -> Result<serde_json::Value, FastApiError> {
+    let raw = crate::admin_public_writes::refresh_row(state, id).await?;
+    let row = (|| -> brz_mysql::MysqlResult<GhostRow> {
+        Ok(GhostRow {
+            id: raw.get_required("id")?,
+            name: raw.get_required("name")?,
+            namespace: raw.get_required("namespace")?,
+            json: raw.get_required("json")?,
+            is_active: raw.get_required("is_active")?,
+            created_at: raw.get_required("created_at")?,
+            updated_at: raw.get_required("updated_at")?,
+        })
+    })()
+    .map_err(|_| FastApiError::internal())?;
+    serde_json::to_value(build_item(row)).map_err(|_| FastApiError::internal())
 }
 
 #[cfg(test)]

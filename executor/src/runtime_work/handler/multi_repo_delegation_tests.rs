@@ -58,8 +58,10 @@ fn add_branch_commit(path: &Path, branch: &str, files: &[(&str, &str)]) {
     run_git(path, &["commit", "-m", &format!("commit on {branch}")]);
 }
 
-fn write_codex_local_project(codex_home: &Path, key: &str, name: &str, roots: &[&Path]) {
-    fs::create_dir_all(codex_home).unwrap();
+fn write_local_project(runtime_home: &Path, key: &str, name: &str, roots: &[&Path]) {
+    // Prepare the canonical project state before exposing this home to the process.
+    let state_dir = runtime_home.join("runtime-work");
+    fs::create_dir_all(&state_dir).unwrap();
     let root_entries: Vec<Value> = roots
         .iter()
         .map(|root| json!({"kind": "local", "path": root.display().to_string()}))
@@ -74,7 +76,7 @@ fn write_codex_local_project(codex_home: &Path, key: &str, name: &str, roots: &[
         "project-order": [key]
     });
     fs::write(
-        codex_home.join(".codex-global-state.json"),
+        state_dir.join("project-state.json"),
         serde_json::to_vec(&state).unwrap(),
     )
     .unwrap();
@@ -109,6 +111,7 @@ fn worktree_turn(
         fork_thread_path: None,
         resume_thread_id: None,
         initial_thread_goal: None,
+        claude_edit: None,
     }
 }
 
@@ -116,7 +119,7 @@ fn worktree_turn(
 fn stand_in_workspace_multi_repo_resolution_and_security_boundaries() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
-    let codex_home = temp.path().join("codex");
+    let runtime_home = temp.path().join("executor");
     let repo_primary = temp.path().join("repo-primary");
     let repo_secondary = temp.path().join("repo-secondary");
     let docs_dir = temp.path().join("docs-folder");
@@ -125,13 +128,13 @@ fn stand_in_workspace_multi_repo_resolution_and_security_boundaries() {
     init_repo(&repo_secondary, "main", &[("secondary.txt", "main\n")]);
     init_repo(&outside_repo, "main", &[("outside.txt", "outside\n")]);
     fs::create_dir_all(&docs_dir).unwrap();
-    write_codex_local_project(
-        &codex_home,
+    write_local_project(
+        &runtime_home,
         "example-project",
         "Example Project",
         &[&repo_primary, &repo_secondary, &docs_dir],
     );
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     // Omitting repositories in git_worktree mode defaults to the primary folder only
     // (avoiding eager unused worktrees for sibling repos).
@@ -322,10 +325,7 @@ fn multi_worktree_dual_repo_branches_and_subdirectory_scope() {
     init_repo(&repo_b, "main", &[("secondary-main.txt", "from-main\n")]);
     add_branch_commit(&repo_b, "feature", &[("feature.txt", "feature\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("multi-wt-subpath");
         handler
@@ -446,10 +446,7 @@ fn same_repo_multiple_subdirectories_commit_conflict_and_sharing() {
     .unwrap();
     assert_eq!(shared.managed_worktree_paths.len(), 1);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let mut turn = worktree_turn(
             "task-shared",
@@ -500,10 +497,7 @@ fn rollback_and_cancel_preserve_reused_worktree_and_clean_newly_created() {
     run_git(&repo_c, &["commit", "-m", "remove packages on no-sub"]);
     run_git(&repo_c, &["checkout", "main"]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("rollback-reuse");
         handler
@@ -617,10 +611,7 @@ fn multi_worktree_restart_persistence_and_lifecycle_consumers() {
     init_repo(&repo_a, "develop", &[("packages/app/a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (mut handler, root) = isolated_runtime_work_handler("restart-lifecycle");
         let worktree_root = temp.path().join("worktrees");
@@ -716,7 +707,7 @@ fn multi_worktree_restart_persistence_and_lifecycle_consumers() {
         });
         let archived_link = handler.local_task_link("task-persist").unwrap();
         handler
-            .delete_archived_link_background(archived_link, false)
+            .delete_archived_link_background(&archived_link.archived_delete_key(), false)
             .await;
         assert!(handler.local_task_link("task-persist").is_none());
         assert!(!Path::new(&wt_a).exists());
@@ -737,18 +728,18 @@ fn multi_worktree_restart_persistence_and_lifecycle_consumers() {
 fn role_workspace_summary_and_remote_intent_validation_contract() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
-    let codex_home = temp.path().join("codex");
+    let runtime_home = temp.path().join("executor");
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
     init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
-    write_codex_local_project(
-        &codex_home,
+    write_local_project(
+        &runtime_home,
         "dual-proj",
         "Dual Project",
         &[&repo_a, &repo_b],
     );
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     let index = CodexGlobalProjectIndex::load();
     let role = json!({
@@ -848,25 +839,20 @@ fn role_workspace_summary_and_remote_intent_validation_contract() {
 fn role_delegation_operation_lists_local_roots_and_rejects_repositories_on_continuation() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
-    let codex_home = temp.path().join("codex");
     let runtime_home = temp.path().join("executor");
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
     init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
-    write_codex_local_project(
-        &codex_home,
+    write_local_project(
+        &runtime_home,
         "dual-proj",
         "Dual Project",
         &[&repo_a, &repo_b],
     );
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let handler = RuntimeWorkRpcHandler::new("mac", "unused");
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -975,19 +961,24 @@ fn stand_in_workspace_summary_filters_non_git_roots_and_allows_secondary_when_pr
     init_repo(&repo_b, "main", &[("README.md", "b\n")]);
     fs::create_dir_all(&docs_dir).unwrap();
 
-    let codex_home = temp.path().join("codex-home");
+    let runtime_home = temp.path().join("executor");
     let project_key = "proj-partial";
-    write_codex_local_project(
-        &codex_home,
+    write_local_project(
+        &runtime_home,
         project_key,
         "Partial Project",
         &[&missing_primary, &repo_b, &docs_dir],
     );
-    let executor_home = temp.path().join("executor-home");
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
-    let _exec = ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     let index = CodexGlobalProjectIndex::load();
+    let project = index
+        .project_for_key(project_key)
+        .expect("persisted project must be indexed");
+    assert_eq!(
+        project.roots,
+        [&missing_primary, &repo_b, &docs_dir].map(|root| root.display().to_string())
+    );
     let git_role = json!({
         "id": "dev",
         "workspace": {"projectKey": project_key, "executionMode": "git_worktree"}
@@ -1106,10 +1097,7 @@ fn archived_cleanup_preserves_secondary_worktree_referenced_by_active_task() {
     init_repo(&repo_a, "main", &[("README.md", "a\n")]);
     init_repo(&repo_b, "main", &[("README.md", "b\n")]);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("shared-archive-cleanup");
         let worktree_root = temp.path().join("worktrees");
@@ -1224,10 +1212,7 @@ fn enclosing_context_root_of_isolated_repo_is_rebased_into_worktree() {
         .unwrap()
         .success());
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("enclosing-context-rebase");
         handler

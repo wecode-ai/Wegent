@@ -150,7 +150,6 @@ export function ProjectSpacePickerMenu({
                 data-group-key={group.key ?? 'all'}
                 aria-pressed={groupKey === group.key}
                 aria-label={group.label}
-                title={group.label}
                 onClick={() => selectGroup(group.key)}
                 className={`flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/70 max-md:h-11  wework:keyboard:focus-visible:ring-blue-500/70 ${groupKey === group.key ? 'bg-muted font-medium' : ''}`}
               >

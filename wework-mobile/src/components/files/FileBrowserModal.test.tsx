@@ -4,15 +4,26 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import * as Clipboard from 'expo-clipboard'
 import * as Sharing from 'expo-sharing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MobileFileStore } from '@/services/mobileFileStore'
+import { MobileFileStore } from '@/services/mobileFileStore'
+import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
+import {
+  createVisualizationResources,
+  readMobileVisualization,
+} from '@/services/mobileVisualization'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
 import { mobileFileKey } from '@/domain/mobileFiles'
 import { FileBrowserModal } from './FileBrowserModal'
+import { FilePreviewProvider } from './FilePreviewProvider'
+import { useMobileFilePreview } from './FilePreviewContext'
 import { canSwitchPreviewMode } from '../../../preview/protocol'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  ZoomIn: { duration: () => ({ withInitialValues: () => ({}) }) },
+}))
 vi.mock('../LiquidGlass', () => ({
   LiquidGlassButton: 'GlassButton',
   LiquidGlassSurface: 'GlassSurface',
@@ -23,6 +34,7 @@ vi.mock('@/services/errorAlerts', () => ({
 }))
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  Keyboard: { dismiss: vi.fn() },
   Alert: { alert: vi.fn() },
   Modal: 'Modal',
   Pressable: 'Pressable',
@@ -42,7 +54,9 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('react-native-paper', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Text: 'Text',
-  Portal: { Host: 'PortalHost' },
+  Portal: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
+    Host: 'PortalHost',
+  }),
   Menu: Object.assign(
     ({
       visible,
@@ -86,6 +100,7 @@ vi.mock('expo-sharing', () => ({
 }))
 vi.mock('./FileDirectoryBrowser', () => ({ FileDirectoryBrowser: 'FileDirectoryBrowser' }))
 vi.mock('./MobileDocumentPreview', () => ({ MobileDocumentPreview: 'MobileDocumentPreview' }))
+vi.mock('react-native-webview', () => ({ WebView: 'WebView' }))
 
 const target = { deviceId: 'device-a', path: '/repo', taskId: 'task-a' }
 const request: Extract<MobileFileRequest, { kind: 'workspace' }> = {
@@ -152,6 +167,64 @@ describe('FileBrowserModal', () => {
   })
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
+  })
+
+  it('retries a failed visualization in isolation and runs only complete HTML in a sandbox', async () => {
+    const path = '/repo/outputs/原型.html'
+    const title = '预览"><script>unexpected()</script>'
+    const fragment = '<button onclick="this.textContent=1">示例</button>'
+    const bytes = Buffer.from(fragment)
+    const split = bytes.indexOf('示') + 1
+    const readWorkspaceFileChunk = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Device offline'))
+      .mockImplementation(async (_device, _file, offset) => ({
+        offset,
+        size: bytes.length,
+        eof: offset === split,
+        contentBase64: bytes.subarray(offset, offset ? undefined : split).toString('base64'),
+      }))
+    const resource = createVisualizationResources((file, signal) =>
+      readMobileVisualization({ readWorkspaceFileChunk }, target, file, signal)
+    )(path)
+    await render({
+      location: { kind: 'visualization', target, path, file: path, title, mode: 'wide', resource },
+    })
+    expect(element('visualization-preview')).toBeUndefined()
+    expect(element('visualization-error')).toBeDefined()
+    await act(async () => element('visualization-error-retry').props.onPress())
+    const view = element('visualization-preview').props
+    expect(readWorkspaceFileChunk).toHaveBeenLastCalledWith(
+      target.deviceId,
+      path,
+      split,
+      target.path,
+      target.taskId,
+      expect.anything(),
+      'visualization'
+    )
+    expect(view.source.html).toContain('示例')
+    expect(view.source.html).toContain('width=1024')
+    expect(view.source.html).toContain('sandbox="allow-scripts"')
+    expect(view.source.html).toContain("default-src 'none'")
+    expect(view.source.html).not.toContain(title)
+    expect(view.source.html).not.toContain(path)
+    expect(view.onMessage).toBeUndefined()
+    expect(view.allowFileAccess).toBe(false)
+    expect(view.domStorageEnabled).toBe(false)
+    for (const url of [
+      'https://example.test',
+      'file:///etc/hosts',
+      'wework://settings',
+      'javascript:alert(1)',
+    ])
+      expect(view.onShouldStartLoadWithRequest({ url })).toBe(false)
+    expect(view.onShouldStartLoadWithRequest({ url: 'about:srcdoc' })).toBe(true)
+    await act(() => view.onLoad())
+    expect(element('visualization-loading')).toBeUndefined()
+    await act(() => view.onRenderProcessGone())
+    expect(element('visualization-error')).toBeDefined()
+    expect(props.onLoaded).not.toHaveBeenCalled()
   })
 
   it('aborts old loads and prevents stale file results from replacing a newer file', async () => {
@@ -558,6 +631,45 @@ describe('FileBrowserModal', () => {
     await act(() => renderer.root.findByType('Modal' as never).props.onRequestClose())
     expect(props.onBack).toHaveBeenCalledTimes(1)
     expect(props.onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the displayed file leased until its own device is revoked', async () => {
+    const cache = new RuntimeSessionCache(null, null)
+    const owner = { ...target, deviceId: 'storage' }
+    const acquire = vi.spyOn(MobileFileStore.prototype, 'acquire')
+    acquire.mockResolvedValue({ document, release: releasePreview, invalidate: vi.fn() })
+    let open!: () => void
+    function Chat() {
+      const actions = useMobileFilePreview()!
+      open = () => actions.openFile({ ...request, target: owner })
+      return null
+    }
+    try {
+      await act(() => {
+        renderer = create(
+          <FilePreviewProvider
+            api={props.api}
+            apiBaseUrl={props.apiBaseUrl}
+            target={target}
+            subscribeRevocations={cache.subscribeRevocations}
+          >
+            <Chat />
+          </FilePreviewProvider>
+        )
+      })
+      for (const cycle of [1, 2]) {
+        await act(() => open())
+        const displayed = preview()
+        await act(() => cache.revokeDevices(new Set([target.deviceId])))
+        expect(preview()).toBe(displayed)
+        expect(releasePreview).toHaveBeenCalledTimes(cycle - 1)
+        await act(() => cache.revokeDevices(new Set([owner.deviceId])))
+        expect(element('file-preview-share')).toBeUndefined()
+        expect(releasePreview).toHaveBeenCalledTimes(cycle)
+      }
+    } finally {
+      acquire.mockRestore()
+    }
   })
 
   it('keeps the displayed file leased until navigation or close', async () => {

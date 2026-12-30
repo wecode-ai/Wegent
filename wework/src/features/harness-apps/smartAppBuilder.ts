@@ -1,36 +1,21 @@
-import type { HarnessAppInstallation } from '@/api/local/harnessApps'
-import { ensureBundledPluginInstalled } from '@/desktop/localExecutor'
-import { queuePluginReferenceTrial } from '@/features/plugins/pluginTrial'
-import type { ProjectWithTasks } from '@/types/api'
+import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { localSkillReference } from '@/lib/local-skill-reference'
+import { navigateTo } from '@/lib/navigation'
+import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
 
-interface QueueSmartAppBuilderInput {
-  displayName: string
-  prompt: string
-  targetProject?: ProjectWithTasks
+export const smartAppBuilder = {
+  pluginName: 'smart-app-builder',
+  marketplaceName: 'wework-personal',
 }
 
-export async function queueSmartAppBuilder({
-  displayName,
-  prompt,
-  targetProject,
-}: QueueSmartAppBuilderInput): Promise<void> {
-  await ensureBundledPluginInstalled('smart-app-builder')
-  const queued = queuePluginReferenceTrial({
-    pluginName: 'smart-app-builder',
-    marketplaceName: 'wework-personal',
-    displayName,
-    prompt,
-    openInNewChat: true,
-    targetProject,
+export function openProjectWorkbenchTask(name: string, prompt: string) {
+  const { pluginName, marketplaceName } = smartAppBuilder
+  const reference = localSkillReference({ name, path: `plugin://${pluginName}@${marketplaceName}` })
+  // Activate the task tab before handing the draft to its composer.
+  navigateTo('/')
+  requestWorkbenchNewChat({
+    standalone: true,
+    initialInput: `${reference} ${prompt}`,
+    localDeviceId: getKnownLocalExecutorDeviceId() ?? undefined,
   })
-  if (!queued) throw new Error('Smart App Builder reference could not be queued')
-}
-
-export function smartAppBuilderPrompt(
-  installation: HarnessAppInstallation,
-  directoryPrefix: string,
-  intent: string,
-  completion: string
-): string {
-  return `${directoryPrefix}${installation.packagePath}\n${intent}\n${completion}`
 }

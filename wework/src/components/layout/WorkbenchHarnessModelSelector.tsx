@@ -1,59 +1,112 @@
-import { Cpu } from 'lucide-react'
-import { ActionMenu } from '@/components/common/ActionMenu'
+import { modelFieldCatalog } from '@wegent/collaboration/controls/model-selector-utils'
+import { composerContextAction } from '@wegent/collaboration/controls/recipes'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import type { LocalHarnessId } from '@/lib/local-harness'
 
-interface WorkbenchHarnessModelSelectorProps {
+type Option = LocalHarnessModelOption
+
+export interface HarnessModelSelection {
   harnessId: LocalHarnessId
-  models: LocalHarnessModelOption[]
-  selectedModel: LocalHarnessModelOption | null
-  onModelChange: (model: LocalHarnessModelOption | null) => void
-  testId?: string
-  optionTestIdPrefix?: string
+  models: Option[]
+  selectedModel: Option | null
+  onModelChange: (model: Option | null) => void
+}
+
+function indexOptions(options: Option[]) {
+  return modelFieldCatalog(
+    options,
+    option => option.model,
+    option => option.key
+  )
+}
+
+// Installed apps share a single catalog snapshot.
+const catalogs = new WeakMap<Option[], ReturnType<typeof indexOptions>>()
+
+export function HarnessModelField({
+  options,
+  value,
+  onChange,
+  disabled = false,
+  testId,
+  label,
+  defaultLabel,
+  optionPrefix,
+  className,
+  compact,
+}: {
+  options: Option[]
+  value: string
+  onChange: (option: Option | null) => void
+  disabled?: boolean
+  testId: string
+  label: string
+  defaultLabel?: string
+  optionPrefix?: string
+  className?: string
+  compact?: boolean
+}) {
+  const { t } = useTranslation('common')
+  let catalog = catalogs.get(options)
+  if (!catalog) {
+    catalog = indexOptions(options)
+    catalogs.set(options, catalog)
+  }
+  const { models, byKey, byModel, getValue } = catalog
+  return (
+    <ModelSelector
+      models={models}
+      selectedModel={byKey.get(value) ?? null}
+      selectedModelOptions={{}}
+      disabled={disabled}
+      buttonTestId={testId}
+      buttonAriaLabel={label}
+      buttonClassName={className}
+      showModelNameOnly={compact}
+      menuPlacement={compact ? 'above' : 'below'}
+      field={{
+        value,
+        getValue,
+        optionTestId: optionPrefix ? model => optionPrefix + byModel.get(model)!.index : undefined,
+        defaultOption: defaultLabel
+          ? { value: '', label: defaultLabel, testId: optionPrefix && optionPrefix + 'native' }
+          : undefined,
+        placeholder: value
+          ? t('workbench.harness_apps_model_unavailable', '模型不可用')
+          : t('workbench.harness_apps_model_choose', '请选择模型'),
+      }}
+      onSelectModel={model => onChange(model ? byModel.get(model)!.item : null)}
+    />
+  )
 }
 
 export function WorkbenchHarnessModelSelector({
+  compact,
   harnessId,
   models,
   selectedModel,
   onModelChange,
   testId = 'workbench-harness-model-selector',
   optionTestIdPrefix = 'workbench-harness-model-option',
-}: WorkbenchHarnessModelSelectorProps) {
+}: HarnessModelSelection & {
+  compact?: boolean
+  testId?: string
+  optionTestIdPrefix?: string
+}) {
   const { t } = useTranslation('common')
-  const defaultLabel = t('workbench.harness_model_unspecified', '不指定模型')
-  const optionLabel = (model: LocalHarnessModelOption) =>
-    `${model.label} · ${t(`workbench.harness_model_source_${model.source}`)}`
-
   return (
-    <ActionMenu
-      ariaLabel={t('workbench.harness_model_selector', '选择编码工具模型')}
+    <HarnessModelField
+      options={models}
+      value={selectedModel?.key ?? ''}
+      onChange={onModelChange}
       testId={testId}
-      icon={Cpu}
-      triggerLabel={
-        <span
-          className="max-w-48 truncate"
-          title={selectedModel ? optionLabel(selectedModel) : defaultLabel}
-        >
-          {selectedModel ? optionLabel(selectedModel) : defaultLabel}
-        </span>
-      }
-      placement="bottom-end"
-      density="compact"
-      triggerClassName="flex max-w-56 items-center gap-1.5 rounded-lg px-2 text-sm text-text-secondary opacity-90 hover:bg-muted hover:text-text-primary hover:opacity-100 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
-      items={[
-        {
-          label: defaultLabel,
-          testId: `${optionTestIdPrefix}-${harnessId}-native`,
-          onSelect: () => onModelChange(null),
-        },
-        ...models.map((model, index) => ({
-          label: optionLabel(model),
-          testId: `${optionTestIdPrefix}-${harnessId}-${index}`,
-          onSelect: () => onModelChange(model),
-        })),
-      ]}
+      label={t('workbench.harness_model_selector', '选择编码工具模型')}
+      defaultLabel={t('workbench.harness_model_unspecified', '不指定模型')}
+      optionPrefix={optionTestIdPrefix + '-' + harnessId + '-'}
+      compact={compact}
+      className={compact ? `${composerContextAction} max-w-full` : 'max-w-56'}
     />
   )
 }

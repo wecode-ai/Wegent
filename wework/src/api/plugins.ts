@@ -122,8 +122,12 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
   }
 
   return {
-    listInstalledPlugins(deviceId?: string): Promise<InstalledPluginListResponse> {
-      return client.get(`/plugins/installed${deviceQuery(deviceId)}`)
+    listInstalledPlugins(
+      deviceId?: string,
+      signal?: AbortSignal
+    ): Promise<InstalledPluginListResponse> {
+      // An older in-flight read may have captured membership before a mutation.
+      return client.get(`/plugins/installed${deviceQuery(deviceId)}`, { cache: 'no-store', signal })
     },
     readInstalledPluginsForUninstall(): Promise<InstalledPluginListResponse> {
       return readInstalledPluginsForUninstall(client)
@@ -177,10 +181,11 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
       return uninstallCloudPlugin(client, id, `?${query}`)
     },
     listMarketplacePlugins(
-      params: { q?: string; source?: string; deviceId?: string } = {}
+      params: { q?: string; source?: string; deviceId?: string; ownedSlug?: string } = {}
     ): Promise<PluginMarketplaceListResponse> {
       const query = new URLSearchParams()
       if (params.q?.trim()) query.set('q', params.q.trim())
+      if (params.ownedSlug) query.set('owned_slug', params.ownedSlug)
       if (params.source) query.set('source', params.source)
       if (params.deviceId?.trim()) query.set('device_id', params.deviceId.trim())
       const suffix = query.toString() ? `?${query.toString()}` : ''
@@ -382,6 +387,7 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
         | 'allowCopy'
         | 'releaseNotes'
         | 'privateFirstInstall'
+        | 'reuseExistingListingType'
         | 'restoreDeleted'
       >,
       requireCurrent?: () => void

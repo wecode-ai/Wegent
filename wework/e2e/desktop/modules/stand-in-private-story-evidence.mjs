@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readPersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
 
 /** Inspect only fixture-owned durable evidence; the public task API excludes execution profiles. */
 export async function readStoryTaskEvidence(executorHome, taskId) {
-  const index = JSON.parse(await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8'))
-  const task = index.tasks[taskId]
+  const task = readPersistedRuntimeWorkTask(executorHome, taskId)
   if (!task) return null
   assert.equal(task.local_task_id, taskId)
   const handle = task.runtime_handle
@@ -18,6 +16,8 @@ export async function readStoryTaskEvidence(executorHome, taskId) {
     lastTurnId: handle.lastTurnId,
     completion: completion && {
       status: completion.status,
+      reportOnly: completion.reportOnly,
+      latestRun: handle.standInRuns?.at(-1),
       turnId: completion.turnId,
       generation: {
         reportTo: reportTo ? { userId: reportTo.userId, taskId: reportTo.taskId } : reportTo,

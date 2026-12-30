@@ -27,7 +27,9 @@ describe('flattenConversations', () => {
     const task = updated.chats[0].tasks[0]
     task.threadId = 'native-thread'
     task.runtimeHandle = { modelProviderRouting: 'thread', modelSelection: { modelName: 'stale' } }
-    expect(flattenConversations(updated)[0].address).toMatchObject({
+    const [conversation] = flattenConversations(updated)
+    expect(conversation.pinThreadId).toBe('native-thread')
+    expect(conversation.address).toMatchObject({
       threadId: 'native-thread',
       runtimeHandle: { modelProviderRouting: 'thread', modelSelection },
     })

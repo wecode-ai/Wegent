@@ -21,16 +21,13 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { SearchTrigger } from './SearchTrigger'
 import { FavoritesSection as _FavoritesSection } from './FavoritesSection'
 import { RecentSection } from './RecentSection'
-import { NavigationSection, type KnowledgeGroup } from './NavigationSection'
+import { NavigationSection } from './NavigationSection'
 import { CommandPalette } from '../CommandPalette'
 import type { KnowledgeBase } from '@/types/knowledge'
 import type { KnowledgeSourceView } from '@/features/knowledge/knowledgeSourceViewRegistry'
-import type { ViewMode } from '../../hooks/useKnowledgeSidebar'
+import type { KnowledgeGroup, ViewMode } from '../../hooks/useKnowledgeSidebar'
 
 const KNOWLEDGE_SIDEBAR_SECTIONS_STORAGE_KEY = 'knowledge-sidebar-sections-v2'
-
-// Re-export KnowledgeGroup type
-export type { KnowledgeGroup }
 
 export interface KnowledgeSidebarProps {
   /** Favorite knowledge bases */
@@ -135,10 +132,6 @@ export function KnowledgeSidebar({
 
   const handleOpenSearch = useCallback(() => {
     setIsSearchOpen(true)
-  }, [])
-
-  const _handleCloseSearch = useCallback(() => {
-    setIsSearchOpen(false)
   }, [])
 
   const handleSearchSelectKb = useCallback(

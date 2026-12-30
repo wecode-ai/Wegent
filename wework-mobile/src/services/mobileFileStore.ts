@@ -1,4 +1,7 @@
-import type { WorkspaceFileChunkResponse } from '../../../packages/chat-core/src/workspace-files'
+import { gitRelativePath, selectedGitPatch } from '@/domain/mobileWorkspaceGit'
+import { takeGitPreview } from './mobileWorkspaceGit'
+import { copyWorkspaceFileChunks } from './mobileRemoteFiles'
+export { copyWorkspaceFileChunks } from './mobileRemoteFiles'
 import {
   isLikelyTextContent,
   mimeTypeForFileName,
@@ -6,20 +9,33 @@ import {
 } from '../../../packages/chat-core/src/workspace-file-types'
 import { resolveWorkspaceFilePath } from '../../../packages/chat-core/src/workspace-file-paths'
 import { parseUnifiedDiff } from '../../../packages/collaboration/src/conversation/parseUnifiedDiff'
-import { mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
+import {
+  localAttachmentPath,
+  mobileFileKey,
+  mobileFileName,
+  workspaceAttachmentRequest,
+} from '@/domain/mobileFiles'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
 import type { RuntimeApi } from './runtimeApi'
-import { throwIfAborted } from './mobileAbort'
+import { mobileAbortError, throwIfAborted } from './mobileAbort'
 
 export interface FileLoadOptions {
   signal: AbortSignal
   complete?: boolean
+  image?: boolean
   onProgress?: (loaded: number, total: number) => void
 }
 
 const TEXT_PREVIEW_BYTES = 256 * 1024
 const CACHE_FILE_COUNT = 30
 const CACHE_TARGET_BYTES = 256 * 1024 * 1024
+
+interface ImageReader {
+  resolve: (file: NativeFileRead) => void
+  reject: (error: unknown) => void
+  options: FileLoadOptions
+  cancel: () => void
+}
 
 interface CachedMobileFile {
   preview?: NativeFileRead
@@ -38,6 +54,7 @@ interface NativeFileRead {
 export interface MobileFileLease {
   document: LoadedMobileFile
   release: () => void
+  invalidate: () => void
 }
 
 type FileReadResult = Pick<NativeFileRead, 'document' | 'complete'>
@@ -47,8 +64,11 @@ function selectFileDiff(
   request: Extract<MobileFileRequest, { kind: 'diff' | 'git-diff' }>
 ): string {
   if (request.path === undefined) return text
-  const target =
-    request.kind === 'git-diff' ? request.target : { path: request.summary.workspace_path }
+  if (request.kind === 'git-diff') {
+    const patch = selectedGitPatch(text, gitRelativePath(request.target.path, request.path))
+    return patch.endsWith('\n') ? patch : patch + '\n'
+  }
+  const target = { path: request.summary.workspace_path }
   const path = resolveWorkspaceFilePath(target, request.path)
   if (!path) throw new Error('文件差异路径无效')
   const sections = parseUnifiedDiff(text)
@@ -60,47 +80,15 @@ function selectFileDiff(
   return patch.endsWith('\n') ? patch : `${patch}\n`
 }
 
-/** Streams verified chunks to the native file handle without buffering a whole file in JS. */
-export async function copyWorkspaceFileChunks(
-  read: (offset: number) => Promise<WorkspaceFileChunkResponse>,
-  write: (bytes: Uint8Array) => void,
-  options: FileLoadOptions
-): Promise<number> {
-  let offset = 0
-  let total: number | undefined
-  while (true) {
-    throwIfAborted(options.signal)
-    const chunk = await read(offset)
-    throwIfAborted(options.signal)
-    if (
-      !Number.isSafeInteger(chunk.size) ||
-      chunk.size < 0 ||
-      chunk.offset !== offset ||
-      typeof chunk.eof !== 'boolean' ||
-      typeof chunk.contentBase64 !== 'string' ||
-      (total !== undefined && total !== chunk.size)
-    )
-      throw new Error('设备返回了无效的文件分片')
-    total = chunk.size
-    const decoded = atob(chunk.contentBase64)
-    const bytes = Uint8Array.from(decoded, value => value.charCodeAt(0))
-    if (offset + bytes.length > total || (!bytes.length && !chunk.eof))
-      throw new Error('设备返回了无效的文件分片长度')
-    write(bytes)
-    offset += bytes.length
-    options.onProgress?.(offset, total)
-    if (chunk.eof) {
-      if (offset !== total) throw new Error('文件下载未完成')
-      return total
-    }
-    if (offset >= total) throw new Error('文件分片缺少结束标记')
-  }
-}
-
 export class MobileFileStore {
   private readonly cache = new Map<string, CachedMobileFile>()
+  private readonly cacheListeners = new Map<string, Set<() => void>>()
   private readonly files = new Set<NativeFileRead>()
   private readonly pending = new Map<string, Set<AbortController>>()
+  private readonly imageReads = new Map<
+    string,
+    { controller: AbortController; readers: Set<ImageReader> }
+  >()
   private readonly requests = new Map<string, MobileFileRequest>()
   private directory: import('expo-file-system').Directory | null = null
   private disposed = false
@@ -118,6 +106,7 @@ export class MobileFileStore {
     let released = false
     return {
       document: this.withLineTarget(file.document, request, options.complete),
+      invalidate: () => this.invalidate(request, file.document.uri),
       release: () => {
         if (released) return
         released = true
@@ -141,16 +130,89 @@ export class MobileFileStore {
       this.cache.set(key, entry!)
       return cached
     }
+    const name = mobileFileName(request)
+    const mime = request.kind === 'attachment' ? request.attachment.mime_type : undefined
+    // Markdown links know only the attachment ID until download headers arrive.
+    if (
+      request.kind === 'attachment' &&
+      !request.attachment.workspace_file &&
+      (options.image || !options.complete)
+    ) {
+      return this.acquireImage(key, request, options)
+    }
+    if (
+      (request.kind === 'attachment' || request.kind === 'workspace') &&
+      (mime?.startsWith('image/') || mimeTypeForFileName(name).startsWith('image/')) &&
+      workspaceFilePreviewKind(name, mime) === 'binary'
+    ) {
+      return this.acquireImage(key, request, options)
+    }
     const controller = new AbortController()
     const cancel = () => controller.abort()
     options.signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await this.startRead(key, request, controller, options)
+    } finally {
+      options.signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  // Share the native download. The response filename and MIME determine its preview.
+  private acquireImage(key: string, request: MobileFileRequest, options: FileLoadOptions) {
+    let shared = this.imageReads.get(key)
+    if (!shared || shared.controller.signal.aborted) {
+      const controller = new AbortController()
+      const readers = new Set<ImageReader>()
+      shared = { controller, readers }
+      this.imageReads.set(key, shared)
+      const finish = (file: NativeFileRead | null, error?: unknown) => {
+        if (this.imageReads.get(key)?.controller === controller) this.imageReads.delete(key)
+        // Transfer the original lease plus one independent lease per additional reader.
+        if (file) file.leases += readers.size - 1
+        for (const reader of readers) {
+          reader.options.signal.removeEventListener('abort', reader.cancel)
+          if (file) reader.resolve(file)
+          else reader.reject(error)
+        }
+        readers.clear()
+      }
+      void this.startRead(key, request, controller, {
+        signal: controller.signal,
+        onProgress: (loaded, total) => {
+          for (const reader of readers) reader.options.onProgress?.(loaded, total)
+        },
+      }).then(
+        file => finish(file),
+        error => finish(null, error)
+      )
+    }
+    const { readers, controller } = shared
+    return new Promise<NativeFileRead>((resolve, reject) => {
+      const cancel = () => {
+        if (readers.size === 1) controller.abort()
+        else {
+          readers.delete(reader)
+          reject(mobileAbortError())
+        }
+      }
+      const reader = { options, resolve, reject, cancel }
+      readers.add(reader)
+      options.signal.addEventListener('abort', cancel, { once: true })
+    })
+  }
+
+  private async startRead(
+    key: string,
+    request: MobileFileRequest,
+    controller: AbortController,
+    options: FileLoadOptions
+  ) {
     const pending = this.pending.get(key) ?? new Set<AbortController>()
     pending.add(controller)
     this.pending.set(key, pending)
     try {
       return await this.readNativeFile(key, request, { ...options, signal: controller.signal })
     } finally {
-      options.signal.removeEventListener('abort', cancel)
       pending.delete(controller)
       if (pending.size === 0) {
         this.pending.delete(key)
@@ -203,9 +265,65 @@ export class MobileFileStore {
     }
   }
 
-  invalidate(request: MobileFileRequest) {
+  cachedUri(request: MobileFileRequest): string | null {
+    const entry = this.cache.get(mobileFileKey(request))
+    return entry?.complete?.document.uri ?? null
+  }
+
+  acquireCached(request: MobileFileRequest): MobileFileLease | null {
+    if (this.disposed) return null
     const key = mobileFileKey(request)
-    for (const controller of this.pending.get(key) ?? []) controller.abort()
+    const entry = this.cache.get(key)
+    const cached = entry?.complete
+    if (!entry || !cached) return null
+    cached.leases += 1
+    this.cache.delete(key)
+    this.cache.set(key, entry)
+    let released = false
+    return {
+      document: this.withLineTarget(cached.document, request, true),
+      invalidate: () => this.invalidate(request, cached.document.uri),
+      release: () => {
+        if (released) return
+        released = true
+        this.releaseFile(cached)
+      },
+    }
+  }
+
+  subscribeCached(request: MobileFileRequest, listener: () => void): () => void {
+    const key = mobileFileKey(request)
+    const listeners = this.cacheListeners.get(key) ?? new Set<() => void>()
+    listeners.add(listener)
+    this.cacheListeners.set(key, listeners)
+    return () => {
+      const current = this.cacheListeners.get(key)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.cacheListeners.delete(key)
+    }
+  }
+
+  private notifyKey(key: string) {
+    const listeners = this.cacheListeners.get(key)
+    if (!listeners) return
+    for (const listener of [...listeners]) listener()
+  }
+
+  private notifyAllKeys() {
+    for (const listeners of [...this.cacheListeners.values()]) {
+      for (const listener of [...listeners]) listener()
+    }
+  }
+
+  invalidate(request: MobileFileRequest, completedUri?: string) {
+    const key = mobileFileKey(request)
+    if (completedUri !== undefined) {
+      // A rejected image must not evict a newer download or abort a different reader.
+      if (this.cache.get(key)?.complete?.document.uri !== completedUri) return
+    } else {
+      for (const controller of this.pending.get(key) ?? []) controller.abort()
+    }
     this.removeCached(key)
   }
 
@@ -228,6 +346,7 @@ export class MobileFileStore {
       this.deleteUnused(file)
     }
     this.deleteDisposedDirectory()
+    this.notifyAllKeys()
   }
 
   private assertActive(signal: AbortSignal) {
@@ -244,8 +363,14 @@ export class MobileFileStore {
   private cacheFile(key: string, loaded: NativeFileRead, complete: boolean) {
     const previous = this.cache.get(key)
     const current = { ...previous }
-    if (complete) current.complete = loaded
-    else {
+    if (complete) {
+      current.complete = loaded
+      if (
+        loaded.document.mimeType.startsWith('image/') &&
+        workspaceFilePreviewKind(loaded.document.name, loaded.document.mimeType) === 'binary'
+      )
+        current.preview = loaded
+    } else {
       current.preview = loaded
       if (loaded.complete) current.complete = loaded
     }
@@ -258,6 +383,7 @@ export class MobileFileStore {
       }
     }
     this.prune()
+    this.notifyKey(key)
   }
 
   private prune() {
@@ -281,6 +407,7 @@ export class MobileFileStore {
       file.cached = false
       this.deleteUnused(file)
     }
+    if (entry) this.notifyKey(key)
   }
 
   private deleteUnused(file: NativeFileRead) {
@@ -314,18 +441,28 @@ export class MobileFileStore {
   ): Promise<FileReadResult> {
     let name = mobileFileName(request)
     if (request.kind === 'diff' || request.kind === 'git-diff') {
+      const preview =
+        request.kind === 'git-diff' ? await takeGitPreview(request, options.signal) : undefined
       const patch =
         request.kind === 'diff'
           ? await this.api.readFileChangesDiff(request.summary, request.taskId)
-          : await this.api.getWorkspaceGitDiff(
+          : (preview ??
+            (await this.api.getWorkspaceGitDiff(
               request.target.deviceId,
               request.target.path,
               request.selection,
               options.signal,
-              request.target.taskId
-            )
+              request.target.taskId,
+              request.path,
+              request.oldPath
+            )))
       throwIfAborted(options.signal)
-      const text = selectFileDiff(patch, request)
+      const text =
+        preview === undefined
+          ? selectFileDiff(patch, request)
+          : preview.endsWith('\n')
+            ? preview
+            : preview + '\n'
       file.write(text)
       return {
         complete: true,
@@ -342,10 +479,8 @@ export class MobileFileStore {
     }
     if (request.kind === 'attachment' && request.attachment.workspace_file) {
       const ref = request.attachment.workspace_file
-      const target = { deviceId: ref.device_id, path: ref.workspace_path }
-      const path = resolveWorkspaceFilePath(target, ref.path)
-      if (!path) throw new Error('附件的设备文件路径无效')
-      return this.read({ kind: 'workspace', target, path }, file, options)
+      const owner = { deviceId: ref.device_id, path: ref.workspace_path, taskId: request.taskId }
+      return this.read(workspaceAttachmentRequest(ref, ref.device_id, owner), file, options)
     }
     if (request.kind === 'workspace') return this.readWorkspace(request, file, options)
     if (request.kind === 'image') {
@@ -375,7 +510,54 @@ export class MobileFileStore {
       throwIfAborted(options.signal)
       await new File(request.uri).copy(file)
     } else {
-      const downloaded = await this.api.downloadAttachment(request.attachment.id, file.uri, {
+      if (
+        request.kind === 'attachment' &&
+        (!Number.isSafeInteger(request.attachment.id) || request.attachment.id <= 0)
+      ) {
+        const localPath = localAttachmentPath(request.attachment)
+        if (
+          localPath &&
+          request.deviceId &&
+          request.taskId &&
+          typeof this.api.readTaskAttachmentFileChunk === 'function'
+        ) {
+          file.create()
+          const handle = file.open()
+          try {
+            await copyWorkspaceFileChunks(
+              offset =>
+                this.api.readTaskAttachmentFileChunk(
+                  request.deviceId!,
+                  request.taskId!,
+                  request.attachment.id,
+                  offset,
+                  localPath,
+                  options.signal
+                ),
+              bytes => handle.writeBytes(bytes),
+              options
+            )
+          } finally {
+            handle.close()
+          }
+          throwIfAborted(options.signal)
+          if (!mimeType || mimeType === 'application/octet-stream') {
+            mimeType = mimeTypeForFileName(name)
+          }
+          return {
+            complete: true,
+            document: await this.describe(file, name, name, mimeType, options.complete),
+          }
+        }
+        if (request.attachment.local_path?.trim() || localPath) {
+          throw new Error('该附件仅保存在桌面端本地目录，暂不支持在手机端直接预览')
+        }
+      }
+      const id =
+        request.kind === 'issue-attachment'
+          ? { issueAttachmentId: request.id }
+          : request.attachment.id
+      const downloaded = await this.api.downloadAttachment(id, file.uri, {
         signal: options.signal,
       })
       name = downloaded.filename ?? name
@@ -421,7 +603,15 @@ export class MobileFileStore {
     const handle = file.open()
     try {
       await copyWorkspaceFileChunks(
-        offset => this.api.readWorkspaceFileChunk(deviceId, request.path, offset, root, taskId),
+        offset =>
+          this.api.readWorkspaceFileChunk(
+            deviceId,
+            request.path,
+            offset,
+            root,
+            taskId,
+            options.signal
+          ),
         bytes => handle.writeBytes(bytes),
         options
       )

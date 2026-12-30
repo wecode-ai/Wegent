@@ -65,7 +65,6 @@ async fn a_rejected_guard_prevents_the_pending_insert() {
         user_id: 2,
         device_id: "device".into(),
         release_id: 3,
-        now: chrono::Local::now().naive_local(),
     });
     let error = flush
         .flush_with_guard(&mut session, &[], Some(&guard))

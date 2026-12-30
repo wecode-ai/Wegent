@@ -1,19 +1,19 @@
 {
   "name": "smart-app-builder",
-  "version": "0.1.1",
-  "description": "Build, test, package, and install DeepSeek Harness Smart apps for Wework.",
+  "version": "0.1.2",
+  "description": "Build and verify desktop DSH Smart apps and cross-client project workbenches.",
   "author": {
     "name": "Wework"
   },
   "skills": "./skills/",
   "interface": {
     "displayName": "智能工作台开发助手",
-    "shortDescription": "创建并验证 DeepSeek Harness 智能工作台。",
-    "longDescription": "持续开发 Wework 关联的 DSH Web 工作台目录，检索并增量添加 DSH 插件、在 Wework 内置浏览器中验证，并按需导出 ZIP。",
+    "shortDescription": "开发并验证桌面智能工作台与项目工作台。",
+    "longDescription": "创建和维护 DeepSeek Harness 桌面应用，或面向 Wework 与 Wegent Web 构建共享的项目工作台。",
     "developerName": "Wework",
     "category": "Built-in Plugins",
     "capabilities": ["Read", "Write"],
-    "defaultPrompt": "帮我创建或继续开发一个智能工作台：先读取现有目录和配置，再准备 DSH 环境、增量添加所需插件或开发工作台代码，在 Wework 内置浏览器验证，并按需导出 ZIP。",
+    "defaultPrompt": "帮我创建或继续开发智能工作台。先查看已有目录和目标使用场景，按需构建桌面 DSH 包或项目 Web 发布目录，验证后说明安装方式。",
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png",
     "brandColor": "#5658EC"

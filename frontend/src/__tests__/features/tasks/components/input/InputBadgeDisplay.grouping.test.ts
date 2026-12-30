@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { groupInputContexts } from '@/features/tasks/components/input/InputBadgeDisplay'
-import { buildDingTalkDocContext } from '@/features/tasks/components/chat/DingTalkDocContextSelector'
+import { buildDingTalkDocContext } from '@/features/tasks/components/chat/dingtalkDocContext'
 import type { ContextItem } from '@/types/context'
 import type { DingtalkDocNode } from '@/types/dingtalk-doc'
 

@@ -205,6 +205,17 @@ function getUserPromptPreview(message: NavigationMessage) {
   return preview
 }
 
+// A bounded unchanged prefix is enough once the preview is truncated. A partial
+// visualization directive can still replace a whole line, so leave those to the parser.
+export function hasStableAssistantPreview(before: string, after: string) {
+  const prefix = before.slice(0, RESPONSE_PREVIEW_LENGTH * 2)
+  return (
+    after.startsWith(prefix) &&
+    !/(?:^|\n)\s*[:]/.test(prefix) &&
+    normalizePreview(prefix).length > RESPONSE_PREVIEW_LENGTH
+  )
+}
+
 function getAssistantPreview(message: NavigationMessage) {
   const existing = assistantPreviews.get(message)
   if (existing !== undefined) return existing
@@ -231,8 +242,12 @@ function getFirstTextBlockContent(message: NavigationMessage) {
   return ''
 }
 
+function normalizePreview(text: string) {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
 function truncatePreview(text: string, maxLength: number) {
-  const normalizedText = text.replace(/\s+/g, ' ').trim()
+  const normalizedText = normalizePreview(text)
   if (normalizedText.length <= maxLength) return normalizedText
 
   return `${normalizedText.slice(0, maxLength)}...`
@@ -471,12 +486,12 @@ function buildMessageTimelinePositions(messages: NavigationMessage[]): Map<strin
     segmentStart = segmentEnd
   }
 
-  return new Map(
-    messages.flatMap((message, index) => {
-      const position = positions[index]
-      return position === null ? [] : [[message.id, position] as const]
-    })
-  )
+  const byId = new Map<string, number>()
+  messages.forEach((message, index) => {
+    const position = positions[index]
+    if (position !== null) byId.set(message.id, position)
+  })
+  return byId
 }
 
 function findTurnForMessagePosition(turns: UserTurn[], messagePosition: number): UserTurn | null {

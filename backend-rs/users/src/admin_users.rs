@@ -24,12 +24,12 @@
 //! Sub-dependencies resolve before the endpoint's own query validation, so the
 //! sequence is authentication, then the admin check, then query validation.
 
+use brz_mysql::MysqlService;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 /// FastAPI `Query(1, ge=1)` default for `page`.
 const DEFAULT_PAGE: i64 = 1;
@@ -95,7 +95,7 @@ impl UserListQuery {
             &mut errors,
         );
         if !errors.is_empty() {
-            return Err(FastApiError::validation(errors));
+            return Err(FastApiError::request_validation(errors));
         }
         Ok(UserListParams {
             page,
@@ -135,7 +135,7 @@ fn parse_int<'a>(
     let Some(value) = raw else {
         return default;
     };
-    match value.parse::<i64>() {
+    match wegent_http_compat::validation::lax_i64(value) {
         Ok(parsed) if parsed < min => {
             errors.push(validation_error(
                 "greater_than_equal",
@@ -212,10 +212,12 @@ fn where_clause(params: &UserListParams) -> (String, Vec<String>) {
     }
     if let Some(search) = &params.search {
         let pattern = format!("%{search}%");
-        conditions.push(
-            "(lower(users.user_name) LIKE lower(?) OR lower(users.email) LIKE lower(?))"
-                .to_string(),
-        );
+        let predicate = "lower(users.user_name) LIKE lower(?) OR lower(users.email) LIKE lower(?)";
+        conditions.push(if conditions.is_empty() {
+            predicate.to_owned()
+        } else {
+            format!("({predicate})")
+        });
         args.push(pattern.clone());
         args.push(pattern);
     }
@@ -303,27 +305,26 @@ fn user_response(row: &UserRow) -> AdminUserResponse {
 }
 
 /// `get_admin_user`: reject a non-admin session with the source 403.
-fn require_admin(role: &str) -> Result<(), FastApiError> {
+pub(crate) fn require_admin(role: &str) -> Result<(), FastApiError> {
     if role != "admin" {
         return Err(FastApiError::forbidden(ADMIN_REQUIRED_DETAIL));
     }
     Ok(())
 }
 
-/// GET /api/admin/users: the admin user listing, injecting the process-lifetime
-/// application state.
+/// GET /api/admin/users.
 #[brz_http_server::get("/api/admin/users")]
 async fn list_all_users(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: brz_http_server::Query<UserListQuery>,
 ) -> Result<AdminUserListResponse, FastApiError> {
-    admin_users(state, &user, &query).await
+    admin_users(mysql, &user, &query).await
 }
 
 /// Handler body for `GET /api/admin/users`.
 async fn admin_users(
-    state: &AppState,
+    mysql: &MysqlService,
     user: &SessionUser,
     query: &UserListQuery,
 ) -> Result<AdminUserListResponse, FastApiError> {
@@ -332,8 +333,7 @@ async fn admin_users(
 
     // `query.count()`.
     let (count_statement, count_args) = count_sql(&params);
-    let count_row: Option<CountRow> = state
-        .mysql
+    let count_row: Option<CountRow> = mysql
         .fetch_optional(count_statement.as_str(), count_args)
         .await
         .map_err(|error| {
@@ -344,8 +344,7 @@ async fn admin_users(
 
     // `query.offset(...).limit(...).all()`.
     let (list_statement, list_args) = list_sql(&params);
-    let rows: Vec<UserRow> = state
-        .mysql
+    let rows: Vec<UserRow> = mysql
         .fetch_all(list_statement.as_str(), list_args)
         .await
         .map_err(|error| {
@@ -457,6 +456,19 @@ mod tests {
     }
 
     #[test]
+    fn search_including_inactive_uses_a_standalone_disjunction() {
+        let mut p = params(1, 20);
+        p.include_inactive = true;
+        p.search = Some("ji".to_owned());
+        for (sql, args) in [count_sql(&p), list_sql(&p)] {
+            assert!(sql.contains(
+                "WHERE lower(users.user_name) LIKE lower(?) OR lower(users.email) LIKE lower(?)"
+            ));
+            assert_eq!(args, ["%ji%", "%ji%"]);
+        }
+    }
+
+    #[test]
     fn query_defaults_when_absent() {
         let query = UserListQuery::default();
         assert_eq!(
@@ -510,7 +522,7 @@ mod tests {
                 error.status(),
                 brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
             );
-            assert!(error.validation_detail().contains(field));
+            assert_eq!(error.body_json()["errors"][0]["loc"][1], field);
         }
         for value in ["0", "101", "abc"] {
             let query = UserListQuery {
@@ -567,3 +579,4 @@ mod tests {
         assert!(require_admin("admin").is_ok());
     }
 }
+mod mutations;

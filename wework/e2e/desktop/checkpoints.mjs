@@ -4,6 +4,7 @@ const catalog = loadDesktopCheckpointCatalog()
 
 export const {
   DESKTOP_CHECKPOINTS,
+  MACOS_ONLY_CHECKPOINTS,
   PLUGIN_SEGMENTS,
   DESKTOP_CHECKPOINT_GROUPS,
   DESKTOP_CHECKPOINT_CI_HOSTS,
@@ -12,6 +13,7 @@ export const {
   CHECKPOINT_SCENARIO_MODULES,
   SCENARIO_ONLY_CHECKPOINTS,
   CLOUD_ONLY_CHECKPOINTS,
+  CODEX_FREE_ONLY_CHECKPOINTS,
 } = catalog
 
 export function desktopCheckpointArgs(

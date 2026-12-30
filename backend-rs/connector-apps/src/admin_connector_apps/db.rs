@@ -2,57 +2,48 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Database access for the administrator connector-app catalog listing.
-//!
-//! `admin_response` counts the app's active `ConnectorConnection` kinds with
-//! the source `db.query(Kind).filter(...).count()`, which SQLAlchemy renders
-//! as a `count(*)` over the full `kinds` projection wrapped in an `anon_1`
-//! subquery with the slug as a bound parameter. The column list and aliases
-//! mirror `shared/models/db/kind.py`.
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
+//! Administrator catalog with connection counts for the selected apps.
 
-/// `ConnectorAppService.admin_response`'s connection-count statement
-/// (`db.query(Kind).filter(...).count()`); the app slug is the single bound
-/// parameter.
-const CONNECTION_COUNT_SQL: &str = "SELECT count(*) AS count_1 \n\
-     FROM (SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at \n\
-     FROM kinds \n\
-     WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
-     AND kinds.name = ? AND kinds.is_active = 1) AS anon_1";
+use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlRow};
 
-/// The `SELECT count(*) AS count_1` row produced by a SQLAlchemy `.count()`.
-#[derive(Debug, FromMysqlRow)]
-struct CountRow {
-    count_1: i64,
+use crate::apps_installed::db::{KIND_COLUMNS, KindRow};
+
+pub(super) struct CatalogRow {
+    pub app: KindRow,
+    pub connection_count: i64,
 }
 
-/// The number of active `ConnectorConnection` kinds for one app slug.
-pub async fn count_connector_connections<M>(mysql: &M, slug: &str) -> MysqlResult<i64>
-where
-    M: Mysql,
-{
-    let row: CountRow = mysql.fetch_one(CONNECTION_COUNT_SQL, (slug,)).await?;
-    Ok(row.count_1)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The statement must keep SQLAlchemy's `count(*)`-over-subquery shape and
-    /// bind exactly one parameter, so the recorded exchange matches.
-    #[test]
-    fn connection_count_statement_matches_the_source_render() {
-        let sql = CONNECTION_COUNT_SQL;
-        assert!(sql.starts_with("SELECT count(*) AS count_1 \nFROM (SELECT kinds.id AS kinds_id"));
-        assert!(sql.ends_with("AS anon_1"));
-        assert!(sql.contains("FROM kinds \nWHERE kinds.kind = 'ConnectorConnection'"));
-        assert!(sql.contains("kinds.namespace = 'system'"));
-        assert!(sql.contains("kinds.name = ?"));
-        assert!(sql.contains("kinds.is_active = 1"));
+impl FromMysqlRow for CatalogRow {
+    fn from_mysql_row(row: MysqlRow) -> MysqlResult<Self> {
+        Ok(Self {
+            connection_count: row.get_required("connection_count")?,
+            app: KindRow::from_mysql_row(row)?,
+        })
     }
+}
+
+/// Keep the database's slug collation for the join. Group by the application
+/// identity so equivalent names do not merge separate catalog entries. Counting
+/// only matched grant IDs preserves zero for an app with no active connection.
+pub(super) async fn catalog(mysql: &impl Mysql, editable: bool) -> MysqlResult<Vec<CatalogRow>> {
+    // The editor already loads managed profiles from their dedicated API.
+    // Exclude them before counting grants or transferring tool definitions.
+    let filter = if editable {
+        "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.oauthClientEpoch')), '') NOT LIKE BINARY 'piece-v1:%'"
+    } else {
+        ""
+    };
+    mysql
+        .fetch_all(
+            format!(
+                "SELECT {KIND_COLUMNS}, COUNT(c.id) AS connection_count FROM kinds \
+                 LEFT JOIN kinds AS c ON c.name = kinds.name \
+                 AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' AND c.is_active = 1 \
+                 WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+                 AND kinds.user_id = 0 AND kinds.is_active = 1 {filter} \
+                 GROUP BY kinds.name, kinds.id ORDER BY kinds.name, kinds.id"
+            ),
+            (),
+        )
+        .await
 }

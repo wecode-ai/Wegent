@@ -220,6 +220,79 @@ it.each(['retry', 'read'] as const)(
   }
 )
 
+it('loads the target profile before retrying an offline stop immediately after reconnect', async () => {
+  const remoteProfile: PersonalStandInSettings = {
+    userId: 1,
+    executionDeviceId: 'cloud-1',
+    version: 4,
+    roles: [],
+  }
+  const stoppedProfile: PersonalStandInSettings = {
+    ...remoteProfile,
+    version: 5,
+    lifecycle: { status: 'stopped' },
+  }
+  const offlineIntent = { deviceId: 'cloud-1', requestId: 'offline-stop' }
+  let latest: PersonalAssistantAccount = {
+    ...makeAccount('cloud-1'),
+    stopIntents: [offlineIntent],
+    stopIntentGenerations: { 'cloud-1': offlineIntent.requestId },
+  }
+  const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(remoteProfile)
+  const lifecycle = vi.fn<StandInExecutorApi['lifecycle']>().mockResolvedValue(stoppedProfile)
+  const updateStopIntent = vi.fn(
+    async (deviceId, operation, requestId, _expected, expectedVersion) => {
+      if (operation === 'mark') {
+        latest = {
+          ...latest,
+          stopIntents: [{ deviceId, requestId, expectedVersion }],
+          stopIntentGenerations: { [deviceId]: requestId },
+        }
+      } else if (operation === 'clear') {
+        latest = { ...latest, stopIntents: [] }
+      }
+      return latest
+    }
+  )
+  const services = {
+    standInApi: { personalGet, lifecycle, binding: makeBindingStore() },
+    personalAssistantAccountApi: { get: async () => latest, updateStopIntent },
+    getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+  } as unknown as WorkbenchServices
+  const source = createStandInInstanceSource({
+    services,
+    api: services.standInApi,
+    userId: 1,
+    backendUrl: account.backendUrl,
+    accountMode: true,
+    accountNavigationOnly: true,
+  })
+  const offlineDevice = { ...cloudDevice('cloud-1'), status: 'offline' as const }
+  const unsubscribeOffline = source.subscribe(
+    { account: latest, active: true, connected: true, devices: [offlineDevice] },
+    () => {}
+  )
+  let unsubscribeOnline: (() => void) | undefined
+  try {
+    await waitFor(() => expect(source.getSnapshot().binding?.status).toBe('stopping'))
+    expect(personalGet).not.toHaveBeenCalled()
+
+    const binding = source.getSnapshot().binding!
+    unsubscribeOnline = source.subscribe(
+      { account: latest, active: true, connected: true, devices: [cloudDevice('cloud-1')] },
+      () => {}
+    )
+    // Retry immediately upon reconnect, before the background read resolves personalGet.
+    expect(await source.stop(binding.target!, binding.version)).toBe(true)
+    expect(source.getSnapshot().binding?.status).toBe('stopped')
+    expect(lifecycle).toHaveBeenCalledExactlyOnceWith(1, 'cloud-1', 'stop', remoteProfile.version)
+    expect(latest.stopIntents).toEqual([])
+  } finally {
+    unsubscribeOnline?.()
+    unsubscribeOffline()
+  }
+})
+
 it('invalidates a denied destination and reconciles a newer device choice received during bind', async () => {
   let latest = makeAccount('cloud-1')
   const available = [cloudDevice('cloud-1'), cloudDevice('cloud-2')]

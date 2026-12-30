@@ -1,7 +1,10 @@
 import { isLocalConnectorPluginUnavailableError } from './waitForLocalConnectorAuthAvailability'
 import type { TFunction } from 'i18next'
 import type { LocalConnectorAuthTarget } from '@/api/local/localConnectorAuth'
-import { localConnectorAuthHealth } from '@/api/local/localConnectorAuth'
+import {
+  localConnectorAuthHealth,
+  localQrManageActionFromHealth,
+} from '@/api/local/localConnectorAuth'
 import { GITHUB_CLI_TARGET, isGithubCliTarget } from '@/api/local/githubCli'
 import { latestConnectorAuthMessage } from './localConnectorAuthGate'
 import type { WorkbenchMessage } from '@/types/workbench'
@@ -49,23 +52,30 @@ export function createLocalConnectorAuthRecoverySource() {
   }
   const clearPending = () => invalidate(true)
 
+  const reset = () => {
+    input = null
+    scope = null
+    if (request || pending) invalidate(false)
+  }
+
+  // Ordinary streaming updates have no authorization state to subscribe to.
+  // Clear the previous probe on commit, never during a speculative render.
+  const idleView = {
+    getSnapshot: () => null,
+    subscribe() {
+      reset()
+      return () => undefined
+    },
+  }
+
   function reconcile(
     next: ConnectorAuthRecoveryInput,
-    candidate: ReturnType<typeof latestConnectorAuthMessage>
+    candidate: NonNullable<ReturnType<typeof latestConnectorAuthMessage>>
   ) {
     input = next
-    const messageId = candidate?.message.id
-    const status = candidate?.message.status
-    const hint = candidate?.hint
-    const nextScope = JSON.stringify([
-      next.active !== false,
-      messageId,
-      status,
-      hint?.pluginKey,
-      hint?.connectorSlug,
-      hint?.instance,
-      hint?.displayName,
-    ])
+    const { message, hint, alternatives } = candidate
+    const { id: messageId, status } = message
+    const nextScope = JSON.stringify([next.active !== false, messageId, status, hint, alternatives])
     if (scope !== nextScope) {
       scope = nextScope
       version++
@@ -81,7 +91,7 @@ export function createLocalConnectorAuthRecoverySource() {
       pending ||
       request ||
       !messageId ||
-      !hint?.connectorSlug ||
+      !hint.connectorSlug ||
       (status !== 'done' && status !== 'failed') ||
       handled.has(messageId)
     )
@@ -110,13 +120,6 @@ export function createLocalConnectorAuthRecoverySource() {
       })
       return
     }
-    const identifiedTarget = {
-      pluginKey: hint.pluginKey,
-      connectorSlug: hint.connectorSlug,
-      ...(hint.instance ? { instance: hint.instance } : {}),
-    }
-    const githubCli = isGithubCliTarget(identifiedTarget)
-    const target = githubCli ? GITHUB_CLI_TARGET : identifiedTarget
     const probe = { messageId, version }
     request = probe
     const isCurrent = () =>
@@ -127,39 +130,77 @@ export function createLocalConnectorAuthRecoverySource() {
       !pending &&
       !handled.has(messageId)
     void (async () => {
+      let failure: string | undefined
       try {
-        // Native health resolves the installed manifest and validates the exact instance.
-        const health = await localConnectorAuthHealth(target, {
-          bypassCache: true,
-          prepareRuntime: true,
-        })
-        if (!isCurrent()) return
-        handled.add(messageId)
-        if (health.status === 'ok') return
-        if (health.status !== 'need_login' && health.status !== 'need_scan') {
-          input?.onError?.(
-            input.t('workbench.plugins_local_auth_health_failed_for', { plugin: hint.displayName })
-          )
-          return
-        }
-        pendingMessageId = messageId
-        pending = {
-          target,
-          ...(githubCli ? { title: input!.t('workbench.github_cli_login_title') } : {}),
-        }
-        publish()
-      } catch (error) {
-        if (!isCurrent()) return
-        handled.add(messageId)
-        input?.onError?.(
-          isLocalConnectorPluginUnavailableError(error)
-            ? input.t('workbench.plugins_local_auth_plugin_missing', {
-                plugin: hint.displayName ?? hint.pluginKey,
+        // Probe other accounts before waiting for a local login to sync.
+        // Only deferred targets get a second check, sharing one sync budget.
+        const targets = [hint, ...(alternatives ?? [])]
+        const initialCount = targets.length
+        let deadline: number | undefined
+        for (const [index, item] of targets.entries()) {
+          if (!item.pluginKey || !isCurrent()) return
+          const identifiedTarget = {
+            pluginKey: item.pluginKey,
+            ...(item.marketplaceId ? { marketplaceId: item.marketplaceId } : {}),
+            connectorSlug: item.connectorSlug,
+            purpose: 'managed_recovery' as const,
+            ...(item.instance ? { instance: item.instance } : {}),
+          }
+          const githubCli = isGithubCliTarget(identifiedTarget)
+          const target = githubCli ? GITHUB_CLI_TARGET : identifiedTarget
+          try {
+            const defer = initialCount > 1 && index < initialCount
+            let chatSyncWaitMs: number | undefined
+            if (defer) chatSyncWaitMs = 0
+            else if (index >= initialCount) {
+              deadline ??= performance.now() + 45_000
+              chatSyncWaitMs = Math.max(0, Math.ceil(deadline - performance.now()))
+            }
+            const health = await localConnectorAuthHealth(target, {
+              chatSyncWaitMs,
+              bypassCache: true,
+              chatRecovery: true,
+              sdkRejection: item.sdkRejection,
+              prepareRuntime: true,
+            })
+            if (!isCurrent()) return
+            if (health.localSyncPending) {
+              if (defer && health.probeOutcome === 'reauth_required') targets.push(item)
+              continue
+            }
+            const action = localQrManageActionFromHealth(health)
+            if (action === 'logout' || action === 'wait' || action === 'disabled') continue
+            if (action !== 'login') {
+              failure ??= input?.t('workbench.plugins_local_auth_health_failed_for', {
+                plugin: item.displayName,
               })
-            : input.t('workbench.plugins_local_auth_health_failed_for', {
-                plugin: hint.displayName,
-              })
-        )
+              continue
+            }
+            handled.add(messageId)
+            pendingMessageId = messageId
+            pending = {
+              target: {
+                ...target,
+                ...(health.actionScope ? { actionScope: health.actionScope } : {}),
+                ...(health.accountId ? { accountId: health.accountId } : {}),
+                ...(health.connectionId ? { connectionId: health.connectionId } : {}),
+              },
+              ...(githubCli ? { title: input!.t('workbench.github_cli_login_title') } : {}),
+            }
+            publish()
+            return
+          } catch (error) {
+            if (!isCurrent()) return
+            failure ??= input?.t(
+              isLocalConnectorPluginUnavailableError(error)
+                ? 'workbench.plugins_local_auth_plugin_missing'
+                : 'workbench.plugins_local_auth_health_failed_for',
+              { plugin: item.displayName }
+            )
+          }
+        }
+        handled.add(messageId)
+        if (failure) input?.onError?.(failure)
       } finally {
         if (request === probe) request = null
       }
@@ -179,19 +220,17 @@ export function createLocalConnectorAuthRecoverySource() {
     },
     observe(next: ConnectorAuthRecoveryInput) {
       const candidate = latestConnectorAuthMessage(next.messages)
+      if (!candidate) return idleView
       return {
         getSnapshot: () =>
-          next.active !== false && pendingMessageId === candidate?.message.id ? pending : null,
+          next.active !== false && pendingMessageId === candidate.message.id ? pending : null,
         subscribe(listener: () => void) {
           listeners.add(listener)
           reconcile(next, candidate)
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
-              if (listeners.size) return
-              invalidate(false)
-              input = null
-              scope = null
+              if (!listeners.size) reset()
             })
           }
         },

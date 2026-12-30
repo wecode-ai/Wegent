@@ -20,6 +20,7 @@ pub mod delivery;
 pub mod lease_receipt;
 pub mod metrics;
 pub mod persist;
+pub mod pipeline_recovery;
 pub mod sql;
 mod text_value;
 
@@ -32,7 +33,20 @@ pub struct CompletionStore<'a, M: Mysql, R: Redis> {
     pub mysql: &'a M,
     pub redis: &'a R,
     pub tables: Tables,
+    /// A dispatch rejection can settle a pending turn before any executor binds.
+    pub dispatch_rejected: bool,
+    /// The scheduler completes an SSE turn through the subscription ORM path.
+    pub subscription_stream: bool,
     pub task_store: Option<&'a dyn TaskStore>,
+}
+
+impl<M: Mysql, R: Redis> CompletionStore<'_, M, R> {
+    /// A directly routed subtask can be read before resolving its parent.
+    fn direct_subtask(&self, task_id: i64, subtask_id: i64) -> bool {
+        self.task_store.is_some_and(|store| {
+            store.task_lookup(task_id).is_some() && store.task_lookup(subtask_id).is_none()
+        })
+    }
 }
 
 pub async fn resolve_tables(

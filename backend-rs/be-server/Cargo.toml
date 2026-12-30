@@ -7,6 +7,7 @@ description = "Incremental Rust migration gateway for the Wegent backend"
 license.workspace = true
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 wegent-workspaces = { workspace = true }
 wegent-wework-transcripts = { workspace = true }
 wegent-tasks = { workspace = true }
@@ -25,12 +26,10 @@ wegent-execution-completion = { workspace = true }
 wegent-execution-emission = { workspace = true }
 wegent-execution-runtime = { workspace = true }
 wegent-executor-manager = { workspace = true }
+wegent-mcp-apis.workspace = true
 wegent-mcp-transport = { workspace = true }
 wegent-mcp-providers = { workspace = true }
 wegent-knowledge = { workspace = true }
-wegent-knowledge-access = { workspace = true }
-wegent-knowledge-jobs = { workspace = true }
-wegent-knowledge-mcp = { workspace = true }
 wegent-legacy-projects = { workspace = true }
 wegent-llm-proxy = { workspace = true }
 wegent-teams = { workspace = true }
@@ -42,8 +41,8 @@ wegent-connector-apps = { workspace = true }
 wegent-plugin-catalog = { workspace = true }
 wegent-plugin-package = { workspace = true }
 wegent-plugin-runtime = { workspace = true }
-wegent-plugin-store = { workspace = true }
 wegent-project-coordination = { workspace = true }
+wegent-project-execution = { workspace = true }
 wegent-project-notifications = { workspace = true }
 wegent-project-participation = { workspace = true }
 wegent-project-polling = { workspace = true }
@@ -85,22 +84,22 @@ wegent-access = { workspace = true }
 wegent-admin-api = { workspace = true }
 wegent-directory = { workspace = true }
 wegent-identity = { workspace = true }
+wegent-device-identity = { workspace = true }
 wegent-backend-config = { workspace = true }
 wegent-backend-persistence = { workspace = true }
 wegent-celery = { workspace = true }
 wegent-channel-streaming = { workspace = true }
 wegent-python-compat = { workspace = true }
+wegent-groups.workspace = true
 wegent-http-compat = { workspace = true }
 wegent-storage = { workspace = true }
 wegent-protocol = { workspace = true }
-wegent-crypto = { workspace = true }
-aes = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 aes-gcm = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }
-cbc = { workspace = true, features = ["alloc", "block-padding"] }
+brz-collections.workspace = true
 brz-http = { workspace = true, features = ["json", "gzip", "metrics", "slow-log"] }
 brz-http-gateway = { workspace = true, features = ["fallback-log"] }
 brz-http-server = { workspace = true, features = ["macros", "metrics", "api-log", "slow-log", "hyper"] }
@@ -110,15 +109,12 @@ brz-metrics = { workspace = true, features = ["tokio"] }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 brz-schedule = { workspace = true }
-brz-schedule-redis = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true, features = ["clock", "serde"] }
 chrono-tz = { workspace = true, features = ["std"] }
-erased-serde = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
 getrandom = { workspace = true }
 hmac = { workspace = true }
-htmd = { workspace = true }
 lettre = { workspace = true, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 pep440_rs = { workspace = true }
 pulldown-cmark = { workspace = true }
@@ -126,8 +122,7 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 jsonwebtoken = { workspace = true }
-# `md5` for the repository-token digest and the URL-metadata cache key
-# (`hashlib.md5`).
+jsonschema = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 brz-json = { workspace = true }
@@ -139,11 +134,12 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "
 toml = { workspace = true }
 tokio-util = { workspace = true, features = ["io"] }
 tracing = { workspace = true }
+unicase = { workspace = true }
 url = { workspace = true }
-yaml-rust2 = { workspace = true }
-zip = { workspace = true, features = ["deflate"] }
+zip.workspace = true
 
 [dev-dependencies]
+wegent-channel-streaming = { workspace = true, features = ["test-support"] }
 wegent-connector-apps = { workspace = true, features = ["test-support"] }
 wegent-plugin-runtime = { workspace = true, features = ["test-support"] }
 wegent-runtime-observations = { workspace = true, features = ["test-support"] }

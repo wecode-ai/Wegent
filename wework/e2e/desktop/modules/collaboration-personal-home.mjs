@@ -1,3 +1,4 @@
+import { homeAction, homeTabs, standInTab } from './collaboration-sidebar-navigation.mjs'
 import { inCollaborationSidebar } from './workspace-flows.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -15,6 +16,119 @@ import {
 const HOME_TASK_PROMPT = 'Personal home start work'
 const HOME_TASK_RESULT = 'Personal home task complete'
 const HOME_ISSUE_TITLE = '首页任务执行验证'
+
+export async function selectHomeStatus(control, region, status) {
+  const filter = '[data-testid="personal-home-filter"]'
+  const visible = { visible: true, timeoutMs: 3000 }
+  await control.command('clickWhenEnabled', `${region} ${filter}`, visible)
+  const option = `[role="menuitemradio"][data-testid="personal-home-filter-${status}"]`
+  await control.command('clickWhenEnabled', option, visible)
+  await control.command(
+    'waitFor',
+    `${region}[aria-busy="false"] ${filter}[data-value="${status}"]`,
+    { visible: true, timeoutMs: 5000 }
+  )
+}
+
+/** Reuse the paged My work list after its narrow-window checks. */
+export async function verifyPersonalHomeStickyToolbar(control, region) {
+  await control.command('setMainWindowSize', 'body', {
+    value: JSON.stringify({ width: 1440, height: 760 }),
+  })
+  const scopes = ['assigned', 'participating', 'created'].map(
+    scope => `personal-home-scope-${scope}`
+  )
+  const filterIds = [...scopes, 'personal-home-filter', 'personal-home-sort']
+  const selectors = [
+    region,
+    ...['search', 'toggle-create', 'toggle-sidebar'].map(homeAction),
+    ...filterIds.map(id => `${region} [data-testid="${id}"]`),
+  ].join(', ')
+  const firstResult = `${region} :is([data-personal-home-group-key]:first-child > section > h3, [data-testid="personal-home-empty"], [data-testid="personal-home-no-matches-yet"])`
+  // Portal actions precede the scroll region in DOM order. Identify controls by ID.
+  const measure = async (checkResult = false) => {
+    const metrics = JSON.parse(
+      await control.command(
+        'getElementMetrics',
+        checkResult ? selectors + ', ' + firstResult : selectors,
+        {
+          value: JSON.stringify({ attributeNames: ['data-testid', 'aria-pressed'] }),
+        }
+      )
+    ).filter(item => item.width > 0)
+    const id = item => item.attributes['data-testid']
+    // Results follow both toolbars in document order, including an empty state.
+    const result = checkResult ? metrics.pop() : undefined
+    const list = metrics.find(item => id(item) === 'personal-home-items-region')
+    const filters = metrics.filter(item => filterIds.includes(id(item)))
+    const actions = metrics.filter(item => item !== list && !filters.includes(item))
+    return { list, actions, filters, result }
+  }
+  const row = (items, count) =>
+    items.length === count &&
+    items.every(
+      (item, i) =>
+        item.hitTestVisible &&
+        (!i || items[i - 1].right <= item.left) &&
+        Math.abs(item.top + item.bottom - items[0].top - items[0].bottom) <= 2
+    )
+  const filterRow = filters =>
+    row(filters, filterIds.length) &&
+    filters.every((item, i) => item.attributes['data-testid'] === filterIds[i]) &&
+    scopes.every((_, i) => filters[i].attributes['aria-pressed'] === String(i === 0))
+  const expanded = ({ list, actions, filters }) =>
+    list?.viewportWidth === 1440 &&
+    list.scrollHeight > list.clientHeight + 200 &&
+    list.scrollTop === 0 &&
+    row(actions, 3) &&
+    filterRow(filters) &&
+    filters[0].top >= actions[0].bottom
+  const initial = await waitForValue(
+    measure,
+    expanded,
+    'My work must open with two interactive toolbar rows on desktop',
+    5000
+  )
+  const docked = initial.actions[0].bottom <= initial.list.top
+  const pinned = ({ list, actions, filters }) =>
+    list &&
+    row(actions, 3) &&
+    filterRow(filters) &&
+    filters.every(item => item.top >= list.top) &&
+    filters[0].top < list.top + actions[0].height &&
+    (docked
+      ? actions.every(
+          (item, i) => item.bottom <= list.top && Math.abs(item.top - initial.actions[i].top) <= 1
+        )
+      : actions.every(item => item.top >= list.top) &&
+        row([...filters, ...actions], filterIds.length + 3))
+  await control.command('scrollToRatioAsUser', region, { value: '0.5' })
+  const scrolled = await waitForValue(
+    measure,
+    metrics => pinned(metrics) && metrics.list.scrollTop > 0,
+    'Filters and home actions must remain pinned and unobstructed while scrolling',
+    5000
+  )
+  // With a docked title and closed composer the list starts at offset zero.
+  const pinnedOffset = initial.filters[0].top - scrolled.filters[0].top
+  for (const status of ['completed', 'open']) {
+    await selectHomeStatus(control, region, status)
+    await waitForValue(
+      () => measure(true),
+      metrics =>
+        pinned(metrics) &&
+        metrics.result?.visible &&
+        metrics.result.top >= metrics.filters[0].bottom &&
+        metrics.result.bottom <= metrics.list.bottom &&
+        Math.abs(metrics.list.scrollTop - pinnedOffset) <= 1 &&
+        Math.abs(metrics.filters[0].top - scrolled.filters[0].top) <= 1,
+      `Switching to ${status} must keep the toolbar pinned above the first result`,
+      5000
+    )
+  }
+  await control.command('scrollToRatioAsUser', region, { value: '0' })
+  await waitForValue(measure, expanded, 'Returning to the top must restore both toolbar rows', 5000)
+}
 
 /** Only the model boundary is simulated; Issue, binding and execution remain real. */
 export async function handlePersonalHomeModel(request, response, url) {
@@ -49,7 +163,12 @@ export async function verifyCollaborationPersonalHome(
     inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
   )
   await control.command('waitFor', scoped('[data-testid="personal-home"]'))
-  await control.command('click', scoped('[data-testid="personal-home-scope-participating"]'))
+  // Assistance keeps the in-progress Issue assigned to the viewer, outside Following.
+  await control.command('click', scoped('[data-testid="personal-home-scope-assigned"]'))
+  await control.command(
+    'waitFor',
+    scoped('[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
+  )
   await control.command('waitFor', scoped(`[data-testid="personal-home-project-${project.id}"]`))
   await control.command('waitFor', scoped(`[data-testid="personal-home-issue-${issue.id}"]`), {
     text: issue.title,
@@ -85,6 +204,13 @@ export async function verifyCollaborationPersonalHome(
       'The local Issue remains available after every ordering request'
     )
   }
+  const home = scoped('[data-testid="personal-home"]')
+  await openPersonalHomeComposer(control, home)
+  await control.command(
+    'waitFor',
+    `${home} [data-testid="personal-home-create"] [data-testid="personal-home-record-mode"][aria-selected="true"]`,
+    { visible: true }
+  )
   assert.equal(
     Number(
       await control.command(
@@ -93,14 +219,14 @@ export async function verifyCollaborationPersonalHome(
       )
     ),
     1,
-    'My work keeps its recording composer inline by default'
+    'Opening creation on My work must show exactly one inline recording composer'
   )
   await control.command('click', scoped(`[data-testid="personal-home-issue-${issue.id}"]`))
   await control.command('waitFor', scoped('[data-testid="work-item-context-panel"]'))
   await control.command('waitFor', scoped('[data-testid="personal-home"]'))
   await control.command(
     'waitFor',
-    scoped(`[data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`)
+    `${homeTabs} [data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`
   )
   const start = scoped(
     '[data-testid="issue-persistent-task-action"] [data-testid="cloud-todo-personal-task-start"]'
@@ -118,14 +244,46 @@ export async function verifyCollaborationPersonalHome(
   )
   await control.command(
     'waitFor',
-    scoped(`[data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`)
+    `${homeTabs} [data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`
   )
-  await control.command('click', scoped('[data-testid="personal-home-tab-stand-in"]'))
+  await control.command('click', standInTab)
   await control.command('waitFor', scoped('[data-testid="personal-home-work-list"]'))
   await control.command(
     'click',
-    scoped(`[data-testid="personal-home-tab-${issue.id}-close-button"]`)
+    `${homeTabs} [data-testid="personal-home-tab-${issue.id}-close-button"]`
   )
+}
+
+/** Reopening the workbench can restore an expanded draft or mount a new, collapsed home. */
+export async function openPersonalHomeComposer(control, home) {
+  const toggle = homeAction('toggle-create')
+  await control.command('waitFor', toggle)
+  if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) === 'false') {
+    await control.command('scrollIntoView', toggle)
+    await control.command('clickWhenEnabled', toggle, { visible: true })
+  }
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`)
+  await control.command('waitFor', `${home} [data-testid="personal-home-create"]:not([hidden])`, {
+    visible: true,
+  })
+}
+
+export async function verifyPersonalHomeComposerToggle(control, home) {
+  const toggle = homeAction('toggle-create')
+  const panel = `${home} [data-testid="personal-home-create"]`
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`, { visible: true })
+  await control.command('waitFor', `${panel}[hidden]`)
+  await control.command('waitFor', panel, { visible: false })
+  const target = await control.command('getAttribute', toggle, { value: 'aria-controls' })
+  assert.ok(target, 'The create control must identify its composer')
+  assert.equal(await control.command('getAttribute', panel, { value: 'id' }), target)
+  await openPersonalHomeComposer(control, home)
+  await control.command('waitFor', `${panel} [data-testid="personal-home-record-mode"]`, {
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  await control.command('waitFor', panel, { visible: false })
 }
 
 /** Recording stays inline on the personal collaboration home. */
@@ -134,12 +292,16 @@ export async function openCollaborationIssueCreation(control, scoped) {
     'click',
     inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
   )
-  await control.command('waitFor', scoped('[data-testid="personal-home"]'))
-  const recordingMode = scoped('[data-testid="personal-home-record-mode"]')
+  const home = scoped('[data-testid="personal-home"]')
+  await openPersonalHomeComposer(control, home)
+  const recordingMode = `${home} [data-testid="personal-home-record-mode"]`
+  const firstIssue = `${home} [data-testid="collaboration-first-issue-starter"]`
+  await control.command('waitFor', `${recordingMode}, ${firstIssue}`, { visible: true })
   if (Number(await control.command('getElementCount', recordingMode)) > 0) {
-    await control.command('click', recordingMode)
+    await control.command('clickWhenEnabled', recordingMode)
+    await control.command('waitFor', `${recordingMode}[aria-selected="true"]`, { visible: true })
   } else {
-    await control.command('waitFor', scoped('[data-testid="collaboration-first-issue-starter"]'))
+    await control.command('waitFor', firstIssue, { visible: true })
   }
 }
 
@@ -217,12 +379,7 @@ async function verifyPersonalHomeStartWorkWithAssistants(control, { scoped, proj
   await control.command('waitFor', scoped('[data-testid="personal-home"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'))
   assert.equal(
-    Number(
-      await control.command(
-        'getElementCount',
-        scoped('[data-testid="personal-home-tabs"] [role="tab"]')
-      )
-    ),
+    Number(await control.command('getElementCount', `${homeTabs} [role="tab"]`)),
     2,
     'The assistant stays fixed beside a single Issue detail'
   )
@@ -304,7 +461,7 @@ async function verifyPersonalHomeStartWorkWithAssistants(control, { scoped, proj
   await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'))
   const selectedTab = await control.command(
     'getAttribute',
-    scoped('[data-testid^="personal-home-tab-"][aria-selected="true"]'),
+    `${homeTabs} [data-testid^="personal-home-tab-"][aria-selected="true"]`,
     { value: 'data-testid' }
   )
   assert.ok(selectedTab.startsWith('personal-home-tab-'))

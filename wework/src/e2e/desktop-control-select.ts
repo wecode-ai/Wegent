@@ -122,7 +122,11 @@ export async function selectDesktopControlChoice(
   replacementSelected?: () => boolean
 ): Promise<string> {
   if (!element.isConnected) throw new Error('Selection target is no longer mounted')
-  if (!desktopControlElementEnabled(element)) throw new Error('Selection target is disabled')
+  // An open modal makes its trigger inert. Only the option needs to be actionable then.
+  const modelField = element.hasAttribute('data-model-field')
+  const popupOpen = modelField && element.getAttribute('aria-expanded') === 'true'
+  if (!popupOpen && !desktopControlElementEnabled(element))
+    throw new Error('Selection target is disabled')
   if (element instanceof HTMLSelectElement) {
     const expected =
       Array.from(element.options).find(option =>
@@ -131,6 +135,31 @@ export async function selectDesktopControlChoice(
     const label = selectDesktopControlOption(element, selection, mode, includeOptionsOnError)
     await waitForSelection(element, '', expected, timeoutMs, replacementSelected)
     return label
+  }
+  if (modelField) {
+    const root = element.ownerDocument
+    const deadline = performance.now() + timeoutMs
+    if (!popupOpen) element.click()
+    while (element.isConnected) {
+      const popup = root.getElementById(element.getAttribute('aria-controls') ?? '')
+      const option = Array.from(popup?.querySelectorAll<HTMLElement>('[data-value]') ?? []).find(
+        item =>
+          mode === 'label'
+            ? item.textContent?.trim() === selection.trim()
+            : item.dataset.value === selection
+      )
+      if (option) {
+        if (!desktopControlElementEnabled(option)) throw new Error('Model option is disabled')
+        const expected = option.dataset.value!
+        const label = option.textContent?.trim() ?? ''
+        option.click()
+        await waitForSelection(element, '', expected, timeoutMs, replacementSelected)
+        return label
+      }
+      if (performance.now() >= deadline) break
+      await waitForDomChange(root.documentElement)
+    }
+    throw new Error(`Unable to find model option by ${mode} "${selection}"`)
   }
   const target = await registeredSelection(element)
   if (!target) throw new Error('Selection target is not a registered SDK select or combobox')
@@ -229,7 +258,11 @@ export async function chooseDesktopControlChoice(
   timeoutMs = 1000,
   replacementSelected?: () => boolean
 ): Promise<string> {
-  if (element instanceof HTMLSelectElement || (await registeredSelection(element)))
+  if (
+    element instanceof HTMLSelectElement ||
+    element.hasAttribute('data-model-field') ||
+    (await registeredSelection(element))
+  )
     return selectDesktopControlChoice(
       element,
       selection,

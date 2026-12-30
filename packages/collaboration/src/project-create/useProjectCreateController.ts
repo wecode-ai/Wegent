@@ -2,8 +2,19 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useMemo, useRef, useState, type SetStateAction } from "react";
+import {
+  useSyncExternalStore,
+  useMemo,
+  useRef,
+  useState,
+  type SetStateAction,
+} from "react";
 
+import {
+  templateModelTargets,
+  templateRoutingResolver,
+} from "../templates/agents";
+import { createTemplateModelScope } from "../templates/TemplateModelSelection";
 import type { CollaborationExecutionEnvironment } from "../types";
 
 import {
@@ -58,9 +69,7 @@ export function projectCreateErrorMessage(
       gitlab_repository_invalid: labels.gitlabRepositoryInvalid,
     }[cause.code];
   }
-  return (
-    host?.formatError?.(cause, labels.createFailed) ?? labels.createFailed
-  );
+  return host?.formatError?.(cause, labels.createFailed) ?? labels.createFailed;
 }
 
 export function projectCreateNameErrorMessage(
@@ -101,6 +110,9 @@ export function projectCreateNameErrorMessage(
 }
 
 /** Keep template submission and its default device selection on the same readiness boundary. */
+const emptySubscribe = () => () => {};
+const ready = () => false;
+
 export function useProjectCreateController({
   targets,
   defaultLocation,
@@ -156,6 +168,61 @@ export function useProjectCreateController({
   );
   const [templateDocument, setTemplateDocument] = useState(
     initialTemplate ?? null,
+  );
+  const environmentId =
+    location === "cloud" && executionEnvironmentDeviceIds.length === 1
+      ? String(executionEnvironmentDeviceIds[0])
+      : undefined;
+  const modelHost = resourceSetup?.modelHost;
+  const templateModels = useMemo(() => {
+    if (
+      !environmentId ||
+      !modelHost?.listTemplateAgentModels ||
+      !templateDocument?.spec.resources.collaboration.project.taskAssignment
+        ?.enabled
+    )
+      return;
+    const environment = resourceSetup?.executionEnvironments?.find(
+      (item) =>
+        item.device_id === Number(environmentId) && item.can_use !== false,
+    );
+    if (!environment) return;
+    const configuration = {
+      host: modelHost,
+      location: "cloud" as const,
+      environmentId,
+      workspaceEnvironment: { ...environment, id: environmentId },
+    };
+    const scope = createTemplateModelScope(configuration);
+    const targets = Array.from(
+      templateModelTargets(templateDocument, templateGroupDrafts),
+    );
+    const catalogs = new Set(
+      targets.map(([, agent]) => scope.sources.get(agent.runtime)!),
+    );
+    return {
+      ...scope,
+      targets,
+      subscribe(notify: () => void) {
+        const stops = Array.from(catalogs, (source) =>
+          source.native.subscribe(notify),
+        );
+        return () => stops.forEach((stop) => stop());
+      },
+      loading: () =>
+        Array.from(catalogs).some((source) => source.read().loading),
+    };
+  }, [
+    environmentId,
+    modelHost,
+    templateDocument,
+    templateGroupDrafts,
+    resourceSetup?.executionEnvironments,
+  ]);
+  const modelsLoading = useSyncExternalStore(
+    templateModels?.subscribe ?? emptySubscribe,
+    templateModels?.loading ?? ready,
+    ready,
   );
   const [createdProject, setCreatedProject] = useState<
     import("../types").CollaborationProject | null
@@ -235,6 +302,7 @@ export function useProjectCreateController({
         !nameError &&
         !repositoryError &&
         !templatePending &&
+        !modelsLoading &&
         (!repositoryProvider || repositoryAddress.trim()) &&
         (!isAITableProvider || aitableLink) &&
         !saving),
@@ -295,13 +363,25 @@ export function useProjectCreateController({
         ],
         executionEnvironmentDeviceIds,
         collaborationGroupDrafts,
+        ...(templateModels
+          ? {
+              templateRouting: templateRoutingResolver(
+                environmentId,
+                Object.fromEntries(templateModels.models),
+              ),
+            }
+          : {}),
         ...(templateDocument ? { template: templateDocument } : {}),
       };
       try {
         await resourceSetup?.validate?.(selection);
       } catch (cause) {
+        resourceSetup?.onCreationStep?.(location, "project_validation_failed");
         host?.track?.("failed");
-        setError(host?.formatError?.(cause, labels.preflightFailed) ?? labels.preflightFailed);
+        setError(
+          host?.formatError?.(cause, labels.preflightFailed) ??
+            labels.preflightFailed,
+        );
         return;
       }
       let project = await target.create({
@@ -347,10 +427,13 @@ export function useProjectCreateController({
           });
           createdProjectLocation.current = location;
           setCreatedProject(project);
+          resourceSetup.onCreationStep?.(location, "project_setup_failed");
           host?.track?.("failed");
           setError(labels.partialConfiguration);
           return;
         }
+        if (!selection.template)
+          resourceSetup.onCreationStep?.(location, "project_configured");
       }
       host?.track?.("created");
       onCreated(project, location);
@@ -361,6 +444,8 @@ export function useProjectCreateController({
         labels,
         nameLength,
       );
+      if (cause instanceof RepositoryProviderError || fieldError)
+        resourceSetup?.onCreationStep?.(location, "project_validation_failed");
       if (cause instanceof RepositoryProviderError) {
         setRepositoryError(projectCreateErrorMessage(cause, labels, host));
         setError(null);
@@ -406,6 +491,7 @@ export function useProjectCreateController({
       memberUserIds,
       agentResourceIds,
       executionEnvironmentDeviceIds,
+      templateModels,
       collaborationGroupDraft,
       collaborationGroupDrafts,
     },

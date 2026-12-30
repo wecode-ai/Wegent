@@ -28,7 +28,6 @@ export function projectMutationTargets(work: RuntimeProjectWork) {
     deviceId: workspace.deviceId,
     projectKey: project.ownerProjectKey || project.key,
     workspacePath: workspace.workspacePath,
-    runtime: 'codex' as const,
   }
   const mirror =
     project.sidebarStateKey &&

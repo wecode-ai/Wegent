@@ -7,9 +7,11 @@ test('coalesces an in-flight pressure probe and defers tasks after user input', 
   const probe = vi.fn().mockResolvedValue(pressure).mockReturnValueOnce(firstProbe.promise)
   const firstTask = vi.fn()
   const secondTask = vi.fn()
+  let rendererBudgetMs = 0
   const scheduler = new IdleTaskScheduler({
     now: Date.now,
-    requestIdle: callback => window.setTimeout(() => callback({ timeRemaining: () => 50 }), 1),
+    requestIdle: callback =>
+      window.setTimeout(() => callback({ timeRemaining: () => rendererBudgetMs }), 1),
     cancelIdle: window.clearTimeout,
     setTimer: window.setTimeout,
     clearTimer: window.clearTimeout,
@@ -19,6 +21,9 @@ test('coalesces an in-flight pressure probe and defers tasks after user input', 
     scheduler.start()
     scheduler.schedule('first', firstTask)
     await vi.advanceTimersByTimeAsync(1_501)
+    expect(probe).not.toHaveBeenCalled()
+    rendererBudgetMs = 1
+    await vi.advanceTimersByTimeAsync(251)
     expect(probe).toHaveBeenCalledOnce()
 
     scheduler.schedule('second', secondTask)

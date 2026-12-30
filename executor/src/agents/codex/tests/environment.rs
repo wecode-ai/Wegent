@@ -44,10 +44,7 @@ impl LaunchEnvironment {
         // Start the shared endpoint before capturing launch configuration expectations.
         // A dedicated thread also supports callers already inside a Tokio runtime.
         std::thread::spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
+            crate::test_env::runtime()
                 .block_on(crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint())
                 .unwrap();
         })
@@ -84,10 +81,7 @@ fn managed_connection_gateway_credential_is_absent_from_the_real_codex_child_env
         .unwrap();
     assert!(node.status.success());
     let binary = String::from_utf8(node.stdout).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let mut injected = CodexLaunchConfig::default();
     injected.env.insert(
         "WEGENT_CONNECTION_SERVICE_TOKEN".into(),

@@ -1,22 +1,24 @@
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
-import { storyUntil } from './stand-in-source-story-evidence.mjs'
+import { readStoryTaskEvidence } from './stand-in-private-story-evidence.mjs'
+import { openStoryPrimary, STORY_CHAT, storyUntil } from './stand-in-source-story-evidence.mjs'
 import {
   assistantMessage,
   createSse,
   delegatedTaskResultEvents,
   isReplyPredictionRequest,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
 } from './response-protocol.mjs'
 
 const MESSAGE = 'STAND_IN_EVENT_FAILURE_ISOLATION'
-const RESULT = 'The independent source event completed.'
+const INSTRUCTION = '仅核对发布权限，不执行发布。'
+const RESULT = '缺少发布权限，已排查但无法恢复，请联系发布负责人。'
 // One coordinator pass starts cloud authorization and the next collects its result.
 const EVENT_RETIREMENT_TIMEOUT_MS = 15_000
 
@@ -37,25 +39,39 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
         )
         return true
       }
-      if (isReplyPredictionRequest(body) || !JSON.stringify(body.input ?? []).includes(MESSAGE)) {
+      const followUp = modelMessageText(
+        Array.isArray(body.input) ? body.input.findLast(item => item.role === 'user') : undefined
+      ).includes(INSTRUCTION)
+      if (
+        isReplyPredictionRequest(body) ||
+        (!followUp && !JSON.stringify(body.input ?? []).includes(MESSAGE))
+      ) {
         return false
       }
       modelCalls += 1
+      const responseId = MESSAGE + '-' + modelCalls
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.end(
-        createSse([responseCreated(MESSAGE), assistantMessage(RESULT), responseCompleted(MESSAGE)])
+        createSse([
+          responseCreated(responseId),
+          assistantMessage(
+            followUp
+              ? '【已处理】【无需接手】已核对权限，未执行发布。'
+              : '【已处理】【需要接手】' + RESULT + '\n【建议操作】核对权限 | ' + INSTRUCTION
+          ),
+          responseCompleted(responseId),
+        ])
       )
       return true
     },
     async verify(control, cloud, { taskId }) {
       assert.ok(taskId, 'The suite must establish an existing cloud Issue conversation')
-      const index = JSON.parse(
-        await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8')
-      )
-      const origin = index.tasks[taskId]?.runtime_handle?.origin
+      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      const { task } = await rpc('runtime.tasks.get', { taskId })
+      assert.equal(task?.taskId, taskId)
+      const origin = task.runtimeHandle?.origin
       assert.equal(origin?.projectStore, 'cloud')
       const { userId, standInId: roleId, cloudProjectId, loopItemId } = origin
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       const issue = method =>
         fetch(`${cloud.backendUrl}/api/v1/loop-items/${loopItemId}`, {
           method,
@@ -163,20 +179,64 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           'The independent source must complete its real native turn'
         )
         assert.ok(modelCalls > 0, 'The independent event must reach the native model')
-        // Keep the temporary source authorized until the role reports the child result.
-        await storyUntil(
+        const alert = await storyUntil(
           () =>
             rpc('runtime.tasks.transcript', {
-              taskId: `stand-in-chat-${userId}-role-${roleId}`,
+              taskId: 'stand-in-chat-' + userId + '-role-' + roleId,
               limit: 100,
             }),
           transcript =>
             transcript.messages?.some(
-              message => message.role === 'assistant' && message.content?.includes(RESULT)
+              row => row.role === 'assistant' && row.content?.includes(RESULT)
             ),
           modelResponseTimeoutMs,
-          'The role must report the independent source result before its settings are restored'
+          'A finished DingTalk turn with an unresolved request must notify the handling assistant'
         )
+        assert.equal(
+          alert.messages.filter(row => row.role === 'assistant' && row.content?.includes(RESULT))
+            .length,
+          1
+        )
+        const evidence = await readStoryTaskEvidence(executorHome, work.taskId)
+        assert.equal(evidence.completion.status, 'done')
+        assert.equal(evidence.completion.latestRun[3], 'needs_owner')
+        assert.equal(evidence.completion.reportOnly, false)
+        assert.ok(evidence.receipt)
+        const activity = alert.messages.find(row => row.source?.taskId === work.taskId)
+        assert.equal(activity?.source?.handoffAt, evidence.completion.latestRun[1])
+        await openStoryPrimary(control, uiTimeoutMs)
+        const timing = { timeoutMs: uiTimeoutMs }
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-overview-role-${roleId}"]`,
+          timing
+        )
+        const action = id => `${STORY_CHAT} [data-testid="stand-in-handoff-${id}"]`
+        await control.command('clickWhenEnabled', action('later'), timing)
+        await control.command('clickWhenEnabled', action('resume'), timing)
+        await control.command('clickWhenEnabled', action('choice-0'), timing)
+        await control.command('clickWhenEnabled', action('cancel'), timing)
+        assert.equal(
+          (await readStoryTaskEvidence(executorHome, work.taskId)).completion.latestRun[1],
+          activity.source.handoffAt
+        )
+        await control.command('clickWhenEnabled', action('choice-0'), timing)
+        await control.command('clickWhenEnabled', action('submit'), timing)
+        await storyUntil(
+          () => readStoryTaskEvidence(executorHome, work.taskId),
+          next =>
+            next.completion?.latestRun?.[3] === 'done' &&
+            next.completion.latestRun[1] > activity.source.handoffAt &&
+            next.completion.reportOnly,
+          modelResponseTimeoutMs,
+          'The confirmed handoff must resolve on the original task and update its report'
+        )
+        await control.command(
+          'waitFor',
+          `${STORY_CHAT} [data-testid="stand-in-handoff"][data-status="completed"]`,
+          timing
+        )
+        await control.command('waitFor', action('submit'), { ...timing, visible: false })
       } finally {
         database.close()
         await rpc('runtime.stand_in.personal.save', {

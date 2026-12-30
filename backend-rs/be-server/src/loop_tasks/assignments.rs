@@ -8,30 +8,27 @@
 //! Resolve the current Issue scope and access before projecting active
 //! assignment events and their receipts. External Issues keep the provider's
 //! detail permission check.
+use crate::config::AuthConfig;
 use brz_http_server::StatusCode;
-use brz_mysql::{MysqlService, MysqlTransaction};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde::Serialize;
 
-use crate::board_snapshot::repository::{ProjectAccess, ProjectRow};
-use crate::http_compat::FastApiError;
-use crate::loop_item_pages::PageIssue;
-use crate::loop_item_pages::projection::{LoopItemResponse, issue_response};
-use crate::state::AppState;
-
-use super::assignment_repository::{self, LoopItemGetRow};
+use super::assignment_repository;
 use super::auth::FlexibleUser;
-use super::http_error::HttpError;
-use super::item_access::IssueReadScope;
-use super::loop_repository::{LoopItemRepository, has_permission};
+use super::loop_repository::LoopItemRepository;
+use crate::http_compat::FastApiError;
 use wegent_project_coordination::loop_tasks::assignment_events::ActiveEvent;
 #[cfg(test)]
 use wegent_project_coordination::loop_tasks::assignment_events::member_type_key;
 pub(crate) use wegent_project_coordination::loop_tasks::assignment_events::{
     active_events, uncancelled_events,
 };
-pub(crate) use wegent_project_coordination::loop_tasks::item_access::{
-    assignment_error as internal, item_number, require_cloud_project_role, todo_not_found,
-};
+use wegent_project_coordination::loop_tasks::item_access::assignment_error as internal;
+#[cfg(test)]
+use wegent_project_coordination::loop_tasks::item_access::item_number;
+use wegent_project_coordination::project_issues::IssueStore;
+use wegent_project_participation::issue_access::require_issue_read_for_user;
 
 /// One `IssueAssignmentResponse` row.
 #[derive(Debug, Serialize)]
@@ -67,24 +64,23 @@ pub(super) struct IssueAssignmentListResponse {
 /// GET /api/v1/loop-items/{item_id}/assignments.
 #[brz_http_server::get("/api/v1/loop-items/:item_id/assignments")]
 async fn list_issue_assignments(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] http: &brz_http::Client,
+    #[inject(auth_config)] auth: &AuthConfig,
+    #[inject(redis)] redis: &Option<RedisService>,
     item_id: &str,
     #[auth] current_user: FlexibleUser,
 ) -> Result<IssueAssignmentListResponse, FastApiError> {
-    list_assignments(state, item_id, &current_user).await
-}
-
-pub(super) async fn list_assignments(
-    state: &AppState,
-    item_id: &str,
-    current_user: &FlexibleUser,
-) -> Result<IssueAssignmentListResponse, FastApiError> {
-    require_issue_read_for_user(state, item_id, current_user.id).await?;
-    let mut result = list_assignment_items(&state.mysql, item_id, current_user).await?;
+    let issues = IssueStore {
+        mysql,
+        credential_key: &auth.jwt_key,
+    };
+    require_issue_read_for_user(issues, http, item_id, current_user.id).await?;
+    let mut result = list_assignment_items(mysql, item_id, &current_user).await?;
     for item in &mut result.items {
         if let Some(receipt) = item.dispatch_receipt.as_mut() {
-            super::assignment_receipts::project_delivery(&state.mysql, receipt).await?;
-            super::assignment_receipts::project_device_wait(state, receipt).await;
+            super::assignment_receipts::project_delivery(mysql, receipt).await?;
+            super::assignment_receipts::project_device_wait(mysql, redis.as_ref(), receipt).await;
         }
     }
     Ok(result)
@@ -105,212 +101,6 @@ pub(super) async fn list_assignment_items(
         items.push(assignment_response(mysql, &event, current_user).await?);
     }
     Ok(IssueAssignmentListResponse { items })
-}
-
-pub(crate) async fn require_issue_read_for_user(
-    state: &AppState,
-    item_id: &str,
-    user_id: i32,
-) -> Result<IssueReadScope, FastApiError> {
-    let item = load_issue_scope(state, item_id, user_id)
-        .await?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found"))?;
-    let Some(project_id) = item.project_id.as_deref() else {
-        item.require(&state.mysql, item_id, user_id).await?;
-        return Ok(item);
-    };
-    let project = assignment_repository::project(&state.mysql, project_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
-    // `issue_assignment_service.list`.
-    let access = match require_cloud_project_role(&state.mysql, &project.id, user_id).await {
-        Ok(access) => access,
-        Err(error) => {
-            if error.status() == StatusCode::NOT_FOUND
-                && super::issue_invitation::permits_read(&state.mysql, item_id, user_id)
-                    .await
-                    .map_err(internal)?
-            {
-                return Ok(item);
-            }
-            return Err(error);
-        }
-    };
-    // `_require_issue_project` re-reads the item through the session's identity
-    // map, so it issues no statement.
-    if is_external_provider(&access.project) {
-        provider_get(state, item_id, user_id).await?;
-    } else if !can_view_item_with_level(state, &access, item_id, item.security_level(), user_id)
-        .await?
-    {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Issue not found",
-        ));
-    }
-
-    Ok(item)
-}
-
-/// `can_view_item(db, access, item, user_id)`.
-pub(crate) async fn can_view_item(
-    state: &AppState,
-    access: &ProjectAccess,
-    item: &LoopItemGetRow,
-    user_id: i32,
-) -> Result<bool, FastApiError> {
-    let level = item
-        .metadata
-        .as_ref()
-        .and_then(|json| json.0.value.as_ref())
-        .and_then(|metadata| metadata.security_level.as_ref())
-        .and_then(|value| value.as_str());
-    can_view_item_with_level(state, access, &item.id, level, user_id).await
-}
-
-async fn can_view_item_with_level(
-    state: &AppState,
-    access: &ProjectAccess,
-    item_id: &str,
-    level: Option<&str>,
-    user_id: i32,
-) -> Result<bool, FastApiError> {
-    let security = match level {
-        Some("open") => "open",
-        Some("related") => "related",
-        _ => access.project.default_issue_security(),
-    };
-    if has_permission(&access.role, "Maintainer") || security == "open" {
-        return Ok(true);
-    }
-    LoopItemRepository::new(&state.mysql)
-        .is_related_item(item_id, user_id)
-        .await
-        .map_err(internal)
-}
-
-pub(super) async fn load_issue_scope(
-    state: &AppState,
-    item_id: &str,
-    user_id: i32,
-) -> Result<Option<IssueReadScope>, FastApiError> {
-    let scope = IssueReadScope::load(&state.mysql, item_id)
-        .await
-        .map_err(HttpError::internal)?;
-    if scope.is_some() || !ensure_known_issue(state, item_id, user_id).await? {
-        return Ok(scope);
-    }
-    IssueReadScope::load(&state.mysql, item_id)
-        .await
-        .map_err(|error| HttpError::internal(error).into_fastapi())
-}
-
-pub(crate) async fn ensure_shadow(
-    state: &AppState,
-    item_id: &str,
-    user_id: i32,
-) -> Result<(), FastApiError> {
-    if ensure_known_issue(state, item_id, user_id).await? {
-        Ok(())
-    } else {
-        Err(todo_not_found())
-    }
-}
-
-async fn ensure_known_issue(
-    state: &AppState,
-    item_id: &str,
-    user_id: i32,
-) -> Result<bool, FastApiError> {
-    // Any stored task, including a deleted shadow, owns its identifier.
-    if state
-        .mysql
-        .with_transaction(async |tx| {
-            tx.fetch_optional::<_, _, (String,)>(
-                "SELECT id FROM loop_items WHERE id=? AND resource_type='task'",
-                (item_id,),
-            )
-            .await
-        })
-        .await
-        .map_err(internal)?
-        .is_some()
-    {
-        return Ok(true);
-    }
-    let Some(project) = LoopItemRepository::new(&state.mysql)
-        .find_external_project(item_id)
-        .await
-        .map_err(internal)?
-    else {
-        return Ok(false);
-    };
-    super::external_shadow::create(state, &project.id, item_id, user_id).await?;
-    Ok(true)
-}
-
-/// `is_external_provider(project)`: `task_provider in {"github", "gitlab"}`.
-fn is_external_provider(project: &ProjectRow) -> bool {
-    matches!(project.task_provider().as_str(), "github" | "gitlab")
-}
-
-/// `external_loop_item_provider.get(db, item_id, user_id)`. The source discards
-/// the returned mapping, so only its dependencies and error mapping are
-/// observable.
-async fn provider_get(state: &AppState, item_id: &str, user_id: i32) -> Result<(), FastApiError> {
-    let repository = LoopItemRepository::new(&state.mysql);
-    // `_resolve_project` -> `_find_project`; `None` maps to 404 "TODO not found".
-    let project = repository
-        .find_external_project(item_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(todo_not_found)?;
-    let access = require_cloud_project_role(&state.mysql, &project.id, user_id).await?;
-    require_provider_issue_view(state, &access, item_id, user_id)
-        .await
-        .map(|_| ())
-}
-
-/// Read an external issue through the provider's normal detail permission check.
-pub(crate) async fn require_provider_issue_view(
-    state: &AppState,
-    access: &ProjectAccess,
-    item_id: &str,
-    user_id: i32,
-) -> Result<PageIssue, FastApiError> {
-    visible_provider_issue(state, access, item_id, user_id)
-        .await
-        .map(|(issue, _)| issue)
-}
-
-/// Share the authorized provider response with local shadow creation.
-pub(super) async fn visible_provider_issue(
-    state: &AppState,
-    access: &ProjectAccess,
-    item_id: &str,
-    user_id: i32,
-) -> Result<(PageIssue, LoopItemResponse), FastApiError> {
-    let project = &access.project;
-    let number = item_number(item_id).ok_or_else(todo_not_found)?;
-    let issue = get_issue(state, project, number).await?;
-    let response = issue_response(&state.mysql, project, &access.role, user_id, &issue)
-        .await
-        .map_err(internal)?;
-    if !response.can_view_detail() {
-        return Err(todo_not_found());
-    }
-    Ok((issue, response))
-}
-
-/// `_get_issue` -> `_request`: one provider issue by number.
-pub(crate) async fn get_issue(
-    state: &AppState,
-    project: &ProjectRow,
-    number: i64,
-) -> Result<PageIssue, FastApiError> {
-    crate::loop_item_pages::get_issue(&state.attachment_http, &state.auth.jwt_key, project, number)
-        .await
 }
 
 /// `issue_assignment_service.response_values(db, row)`.

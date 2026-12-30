@@ -1,3 +1,5 @@
+import { assertSidebarNavigation } from '../modules/workbench-navigation.mjs'
+import { verifySplitFrame } from '../modules/layout-metrics.mjs'
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import {
   clickControlWithMouse,
@@ -5,7 +7,8 @@ import {
 } from '../modules/collaboration-board-issue.mjs'
 import {
   inCollaborationSidebar,
-  revealCollaborationSidebarElement,
+  openCollaborationCatalog,
+  revealCollaborationCatalogLink,
 } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import { verifyIssueDescriptionMultiLinkEditing } from '../modules/issue-description-links.mjs'
@@ -27,6 +30,11 @@ import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
+import {
+  loadProjectWorkbenches,
+  verifyDeviceFeedWorkbench,
+  verifyProjectWorkbench,
+} from '../modules/project-workbench.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
 import { verifyCollaborationSettingsUx } from '../modules/collaboration-settings-ux.mjs'
 import {
@@ -63,6 +71,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import {
+  workspaceTabIds,
   openDirectProjectCreation,
   reloadMainWindow,
   configureFirstProjectExecutionEnvironment,
@@ -82,7 +91,7 @@ const AGENT_WORKFLOW_STEP = '实现'
 const AGENT_NAME = '协作核心 Codex'
 const TERMINAL_STATUS_ISSUE_TITLE = '验证终态任务不再显示执行中'
 const FIXED_TASK_TAB_CONTENT = '[data-testid="workspace-tab-content-fixed-task"]'
-const FIXED_TASK_TAB_SELECT = '[data-testid="workspace-tab-select-fixed-task"]'
+const FIXED_TASK_TAB_SELECT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-tab-select-fixed-task"]`
 const BOARD_SIDEBAR_ICON = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-platform-sidebar"] svg`
 
 async function readIssueCreateOwnership(send) {
@@ -131,7 +140,7 @@ async function assertIssueCreateClosed(label) {
 }
 
 async function verifySharedDesktopLayout(control) {
-  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
+  const boardTab = scoped('[data-testid="workspace-tab-select-fixed-board"]')
   const boardSidebar = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-sidebar-frame"]`
   const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
   const frame = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-frame"]`
@@ -147,19 +156,60 @@ async function verifySharedDesktopLayout(control) {
     )
   const resize = async (sidebar, handle, width) => {
     const bounds = await metrics(handle)
-    const startX = Math.floor(bounds.left + bounds.width / 2)
-    await control.command('dragBy', handle, { value: JSON.stringify({ x: width - startX, y: 0 }) })
+    const x = Math.floor(bounds.left + bounds.width / 2)
+    const y = Math.floor(bounds.top + bounds.height / 2)
+    // A synthetic pointerdown does not hold the real mouse button. Chromium can
+    // deliver an idle mouse move between synthetic events and end the drag.
+    await withProjectRenderer(async (client, target) => {
+      const send = params =>
+        client({ action: 'command', target, method: 'Input.dispatchMouseEvent', params })
+      await send({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+      try {
+        await send({ type: 'mouseMoved', x: width, y, button: 'none', buttons: 1 })
+      } finally {
+        await send({ type: 'mouseReleased', x: width, y, button: 'left', clickCount: 1 })
+      }
+    })
     await waitForWidth(sidebar, width)
   }
   const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`
   const taskHandle = `${taskSidebar} [data-testid="sidebar-resize-handle"]`
-  const boardSearch = `${boardSidebar} [data-testid="collaboration-issue-search-open"]`
+  const header = '[data-testid="chrome-titlebar"]'
+  const boardCollapse = `${header} [data-testid="collapse-sidebar-button"]`
+  const navigation = `${boardSidebar} [data-testid="desktop-view-navigation"]`
+  const rowIds = [
+    'workspace-rail-brand',
+    'workbench-launcher',
+    'collaboration-issue-search-open',
+    'sidebar-more-tools',
+    'desktop-views',
+    'collaboration-primary-create-issue',
+  ]
+  const rowSelectors = rowIds.map(id => `${navigation} [data-testid="${id}"]`)
+  rowSelectors.push(`${rowSelectors.at(-1)} > span`)
+  const [, , boardSearch] = rowSelectors
   const verifyBoardAlignment = async () => {
+    await control.command('waitFor', boardCollapse, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
     const sidebarBounds = await metrics(boardSidebar)
     const mainBounds = await metrics(frame)
-    const searchBounds = await metrics(boardSearch)
+    const collapseBounds = await metrics(boardCollapse)
+    const controls = JSON.parse(
+      await control.command('getElementMetrics', rowSelectors.join(', '), {
+        value: 'includeText',
+      })
+    )
+    assert.deepEqual(
+      controls.slice(0, -1).map(item => item.testId),
+      rowIds,
+      'Expected one ordered Collaboration sidebar header, view strip and create action'
+    )
+    const [brand, launcher, search, more, views, create, label] = controls
+    assertSidebarNavigation(brand, launcher, search, more, views, create, label)
     const homeBounds = await metrics(`${boardSidebar} [data-testid="collaboration-primary-home"]`)
+    assert.equal(create.left, homeBounds.left, 'Align New issue with My work')
+    assert.equal(homeBounds.top, create.bottom, 'Place My work directly below New issue')
+    assert.equal(homeBounds.height, 32, 'Keep My work on a single sidebar row')
     assert.equal(
       await style(`${ACTIVE_WORKBENCH_SELECTOR} .collaboration-platform-app`, 'display'),
       'flex'
@@ -169,8 +219,18 @@ async function verifySharedDesktopLayout(control) {
       'The main frame must start at the sidebar edge'
     )
     assert.ok(
-      searchBounds.left >= sidebarBounds.left && searchBounds.right < sidebarBounds.right,
-      'The search button must be inside the sidebar'
+      collapseBounds.left >= sidebarBounds.left && collapseBounds.right < sidebarBounds.right,
+      'The collapse button must be inside the sidebar header'
+    )
+    assert.ok(
+      collapseBounds.right <= search.left &&
+        collapseBounds.bottom <= Math.min(brand.top, search.top),
+      'Keep the sidebar title and search below the window controls'
+    )
+    assert.equal(sidebarBounds.right - more.right, 10, 'Keep the sidebar toolbar inset')
+    assert.ok(
+      create.left >= sidebarBounds.left && more.right < sidebarBounds.right,
+      'The action row must fit inside the Collaboration sidebar'
     )
     assert.ok(
       homeBounds.right < sidebarBounds.right,
@@ -180,11 +240,11 @@ async function verifySharedDesktopLayout(control) {
       Number(
         await control.command(
           'getElementCount',
-          `${boardSidebar} .collaboration-platform-brand button`
+          `${boardCollapse}, :is(${header}, ${ACTIVE_WORKBENCH_SELECTOR}) [data-testid="collaboration-issue-search-open"]`
         )
       ),
-      1,
-      'The Collaboration header should contain only the search action'
+      2,
+      'Collaboration must expose exactly one collapse button and one issue search button'
     )
   }
   const initial = await metrics(boardSidebar)
@@ -198,7 +258,7 @@ async function verifySharedDesktopLayout(control) {
   await control.command('nativePress', boardHandle, { key: 'ArrowLeft' })
   await waitForWidth(boardSidebar, boardWidth)
   await verifyBoardAlignment()
-  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  await verifySplitFrame(control, frame)
   assert.equal(
     await style(
       `${boardSidebar} [data-testid="collaboration-platform-sidebar"]`,
@@ -212,7 +272,7 @@ async function verifySharedDesktopLayout(control) {
   await control.command('waitFor', taskSidebar, { visible: true, timeoutMs: 3000 })
   await waitForWidth(taskSidebar, boardWidth)
   await control.command('waitFor', frame, { visible: true, timeoutMs: 3000 })
-  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  await verifySplitFrame(control, frame)
   assert.equal(await style(frame, 'box-shadow'), boardShadow)
   const maximum = Number(
     await control.command('getAttribute', taskHandle, { value: 'aria-valuemax' })
@@ -231,8 +291,17 @@ async function verifySharedDesktopLayout(control) {
   await control.command('waitFor', boardSidebar, { visible: true, timeoutMs: 3000 })
   await waitForWidth(boardSidebar, 420)
   await verifyBoardAlignment()
+  const expand = `${header} [data-testid="expand-sidebar-button"]`
+  await control.command('clickWhenEnabled', boardCollapse, { timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 0)
+  assert.equal(
+    Number(await control.command('getElementCount', expand)),
+    1,
+    'The expand sidebar control must sit inside the unified header row'
+  )
+  await control.command('clickWhenEnabled', expand, { timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 420)
   await resize(boardSidebar, boardHandle, 0)
-  const expand = `${frame} [data-testid="collaboration-expand-sidebar"]`
   await control.command('clickWhenEnabled', expand, { timeoutMs: 3000 })
   await waitForWidth(boardSidebar, 420)
   const toggleKey = process.platform === 'win32' ? 'Control+B' : 'Meta+B'
@@ -283,9 +352,26 @@ async function verifySharedDesktopLayout(control) {
   await resize(boardSidebar, boardHandle, initialWidth)
 }
 
-async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
-  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
-  const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
+// The project modal covers the entire sidebar, including the view switcher.
+// Use a second workspace so both tab controls stay outside the modal.
+const mainWorkspace = '[data-testid="workspace-tab-select-main-workspace"]'
+
+async function prepareDraftSwitch(control, timeoutMs) {
+  const options = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-add"]', options)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-add-task"]', options)
+  const selected = '[data-testid^="workspace-tab-select-task-"][aria-selected="true"]'
+  await control.command('waitFor', selected, options)
+  const id = await control.command('getAttribute', selected, { value: 'data-tab-id' })
+  assert.match(id, /^task-/)
+  await control.command('clickWhenEnabled', mainWorkspace, options)
+  await control.command('waitFor', mainWorkspace + '[aria-selected="true"]', options)
+  return id
+}
+
+async function verifyIssueDraftTabSwitch(control, panel, timeoutMs, taskId) {
+  const taskTab = `[data-testid="workspace-tab-select-${taskId}"]`
+  const taskSidebar = `[data-workspace-tab-content="${taskId}"] [data-testid="desktop-sidebar"]`
   const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
   const opened = await readIssueCreateOwnership()
@@ -308,8 +394,8 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
   await withProjectRenderer(async (client, target) => {
     const send = (method, params) => client({ action: 'command', target, method, params })
     await send('Page.bringToFront')
-    await clickControlWithMouse(control, send, FIXED_TASK_TAB_SELECT)
-    await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, {
+    await clickControlWithMouse(control, send, taskTab)
+    await control.command('waitFor', `${taskTab}[aria-selected="true"]`, {
       timeoutMs,
     })
     await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
@@ -342,7 +428,7 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
     )
     assert.equal(newTask.hitTestVisible, true, 'Inactive Issue dialog blocked the Tasks sidebar')
 
-    await clickControlWithMouse(control, send, boardTab)
+    await clickControlWithMouse(control, send, mainWorkspace)
   })
   await control.command('waitFor', panel, { visible: true, timeoutMs })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
@@ -381,6 +467,9 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
     'Board sidebar create group button is outside the viewport'
   )
   assert.equal(createGroup.hitTestVisible, false, 'Issue dialog stopped blocking the Board sidebar')
+  const close = `[data-testid="workspace-tab-close-${taskId}"]`
+  await control.command('click', close)
+  await control.command('waitFor', taskTab, { visible: false, timeoutMs })
 }
 
 async function verifyCurrentTableAssignment(control, scoped, issueId, assigneeName, timeoutMs) {
@@ -446,12 +535,6 @@ function terminalExecution(execution) {
   return ['completed', 'failed', 'cancelled'].includes(execution.status)
 }
 
-function taskTabIds(snapshot) {
-  return snapshot.testIds.filter(
-    testId => testId === 'workspace-tab-fixed-task' || testId.startsWith('workspace-tab-task-')
-  )
-}
-
 async function waitForFixedTaskTabSnapshot(control, predicate, message, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   let latest = null
@@ -480,11 +563,9 @@ async function verifyTaskTabLoadedCollaborationTask(control, taskId, taskTabIdsB
     `The already-open Tasks tab did not load the runtime task created in Collaboration (${taskId})`,
     timeoutMs
   )
-  const tabSnapshot = JSON.parse(
-    await control.command('snapshot', '[data-testid="workspace-tab-strip"]')
-  )
+  const tabSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.deepEqual(
-    taskTabIds(tabSnapshot),
+    workspaceTabIds(tabSnapshot, 'task'),
     taskTabIdsBefore,
     'The Tasks tab list only refreshed because the test opened another Tasks tab'
   )
@@ -520,7 +601,7 @@ async function verifyTaskTabLoadedCollaborationTask(control, taskId, taskTabIdsB
 
 async function verifyTaskTabRetention(control, resultDir) {
   const composer = `${FIXED_TASK_TAB_CONTENT} ${ACTIVE_COMPOSER_SELECTOR}`
-  const board = '[data-testid="workspace-tab-select-fixed-board"]'
+  const board = scoped('[data-testid="workspace-tab-select-fixed-board"]')
   const draft = 'Keep this unsent draft when switching tabs'
   const taskListReads = async () =>
     (await readFile(join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'), 'utf8'))
@@ -664,10 +745,14 @@ export function createDesktopScenario({
 
       try {
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]', {
-          timeoutMs: workbenchReadyTimeoutMs,
-        })
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command(
+          'waitFor',
+          scoped('[data-testid="workspace-tab-select-fixed-board"]'),
+          {
+            timeoutMs: workbenchReadyTimeoutMs,
+          }
+        )
+        await control.command('click', scoped('[data-testid="workspace-tab-select-fixed-board"]'))
         await control.command('waitFor', scoped('[data-testid="wework-collaboration-platform"]'), {
           timeoutMs: uiTimeoutMs,
         })
@@ -675,7 +760,7 @@ export function createDesktopScenario({
         assert.equal(
           await control.command(
             'getAttribute',
-            '[data-testid="workspace-tab-select-fixed-board"]',
+            scoped('[data-testid="workspace-tab-select-fixed-board"]'),
             { value: 'aria-selected' }
           ),
           'true',
@@ -683,8 +768,9 @@ export function createDesktopScenario({
         )
 
         const platformSnapshot = await snapshot(control)
-        const taskTabIdsBefore = taskTabIds(
-          JSON.parse(await control.command('snapshot', '[data-testid="workspace-tab-strip"]'))
+        const taskTabIdsBefore = workspaceTabIds(
+          JSON.parse(await control.command('snapshot', 'body')),
+          'task'
         )
         assert.ok(
           taskTabIdsBefore.includes('workspace-tab-fixed-task'),
@@ -703,11 +789,7 @@ export function createDesktopScenario({
         await projectOnlyNavigation.verify(control, scoped)
         await capture(control, 'collaboration-shared-core-project-only-navigation.png')
 
-        await revealCollaborationSidebarElement(
-          control,
-          scoped('[data-testid="collaboration-primary-devices"]')
-        )
-        await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+        await openCollaborationCatalog(control, 'devices')
         const deviceRow = scoped(`[data-testid="collaboration-devices-row-${remoteDevice.id}"]`)
         await control.command('waitFor', deviceRow, { visible: true, timeoutMs: uiTimeoutMs })
         const currentDeviceRows = scoped(
@@ -723,13 +805,10 @@ export function createDesktopScenario({
           'Only the active local runtime may be labelled as the current device'
         )
         await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-        await control.command(
-          'clickThenMacrotask',
-          scoped('[data-testid="collaboration-primary-devices"]'),
-          {
-            target: scoped('[data-testid="collaboration-devices-scope-all"]'),
-          }
-        )
+        const devicesLink = await revealCollaborationCatalogLink(control, 'devices')
+        await control.command('clickThenMacrotask', devicesLink, {
+          target: scoped('[data-testid="collaboration-devices-scope-all"]'),
+        })
         assert.equal(
           Number(await control.command('getElementCount', deviceRow)),
           1,
@@ -895,6 +974,9 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await capture(control, 'collaboration-shared-core-03-project-created.png')
+        const fixtures = await loadProjectWorkbenches()
+        await verifyProjectWorkbench(control, { scoped, request, project, fixtures, capture })
+        await verifyDeviceFeedWorkbench(control, { scoped, request, project, fixtures })
         await verifyPrivateProjectCreation({ control, scoped, request, workspace, project })
         await verifyCollaborationMemberSettings(control, { scoped, owner, request, project })
         await verifyCollaborationSettingsUx(control, { scoped, request, project })
@@ -1042,6 +1124,7 @@ export function createDesktopScenario({
         await verifyMultiTagBoardDrag(control, { scoped, request, project, uiTimeoutMs })
         await verifyCollaborationBoardIssueModal(control, workspace.id)
         await assertIssueCreateClosed('Cancelling Issue creation')
+        const draftSwitchTab = await prepareDraftSwitch(control, DEFAULT_STEP_TIMEOUT_MS)
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-create"]'), {
           visible: true,
           timeoutMs: uiTimeoutMs,
@@ -1080,7 +1163,12 @@ export function createDesktopScenario({
         await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
           value: ISSUE_DESCRIPTION,
         })
-        await verifyIssueDraftTabSwitch(control, createIssuePanel, DEFAULT_STEP_TIMEOUT_MS)
+        await verifyIssueDraftTabSwitch(
+          control,
+          createIssuePanel,
+          DEFAULT_STEP_TIMEOUT_MS,
+          draftSwitchTab
+        )
         await control.command('click', scoped('[data-testid="cloud-todo-create-confirm"]'))
         issue = await waitForApiValue(
           async () => {
@@ -1422,7 +1510,7 @@ export function createDesktopScenario({
         )
         await capture(control, 'collaboration-shared-core-09-task-tab-refreshed.png')
         await verifyTaskTabRetention(control, resultDir)
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('click', scoped('[data-testid="workspace-tab-select-fixed-board"]'))
         await control.command('waitFor', scoped('[data-testid="wework-collaboration-platform"]'), {
           timeoutMs: uiTimeoutMs,
         })

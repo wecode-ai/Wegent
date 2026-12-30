@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>投诉处理台</title>
+    <link rel="stylesheet" href="./service.css" />
+  </head>
+  <body>
+    <header>
+      <h1>投诉处理台</h1>
+      <button data-testid="support-refresh" id="refresh" disabled>刷新</button>
+      <button data-testid="support-import" id="import" disabled>导入投诉</button>
+      <button data-testid="support-analyze" id="analyze" class="primary" disabled>
+        AI 批量分析
+      </button>
+    </header>
+    <p role="alert" id="error" hidden></p>
+    <div id="pagination" hidden>
+      <span id="range" title="搜索、分类计数和批量分析的范围"></span>
+      <button id="previous" data-testid="support-prev">上页</button>
+      <button id="next" data-testid="support-next">下页</button>
+      <button id="full" data-testid="support-full">载入全队列搜索与统计</button>
+    </div>
+    <nav id="filters" aria-label="筛选投诉"></nav>
+    <main>
+      <aside>
+        <div class="eyebrow"><strong id="queueTitle">反馈队列</strong><span>↑ ↓ 切换</span></div>
+        <input
+          type="search"
+          id="search"
+          data-testid="support-search"
+          placeholder="搜索编号、标题或正文    /"
+          aria-label="搜索编号、标题或正文"
+        />
+        <div id="queue" data-testid="support-queue" aria-label="投诉列表"></div>
+      </aside>
+      <article data-testid="support-detail" tabindex="-1">
+        <div id="empty" role="status">正在连接项目…</div>
+        <div id="detail" hidden>
+          <div id="conversation">
+            <div class="eyebrow"><b id="identifier"></b><span id="status"></span></div>
+            <h2 id="title"></h2>
+            <h3>反馈原文</h3>
+            <p id="message"></p>
+            <section>
+              <div class="eyebrow"><strong id="verdict"></strong><span id="source"></span></div>
+              <p id="reason"></p>
+            </section>
+            <section id="suggestion">
+              <h3>建议答复</h3>
+              <p id="reply"></p>
+            </section>
+            <section id="record" hidden>
+              <div class="eyebrow"><strong>审核记录</strong><span id="reviewer"></span></div>
+              <p id="reviewed"></p>
+            </section>
+
+            <div class="case-actions">
+              <button id="review" data-testid="support-review" class="primary" hidden>
+                人工审核 <kbd>R</kbd>
+              </button>
+              <button
+                id="history"
+                data-testid="support-history"
+                aria-controls="context"
+                aria-expanded="false"
+              >
+                处理记录
+              </button>
+            </div>
+          </div>
+          <div id="context" data-testid="support-context">
+            <h3>处理记录</h3>
+            <ol id="timeline"></ol>
+          </div>
+        </div>
+      </article>
+    </main>
+    <footer>
+      <span id="progress" role="status"></span
+      ><span>仅记录项目内拟答复，不对外发送或执行业务操作</span>
+    </footer>
+    <dialog id="importDialog" aria-labelledby="importTitle">
+      <h2 id="importTitle">导入投诉</h2>
+      <p>请选择 JSON 文件或粘贴投诉数组，每条需包含 id、title 和 message。请勿导入真实个人信息。</p>
+      <input type="file" data-testid="support-file" id="file" accept=".json" />
+      <textarea
+        autofocus
+        rows="7"
+        id="payload"
+        data-testid="support-payload"
+        aria-label="投诉 JSON"
+        placeholder="粘贴 JSON，按 ⌘ / Ctrl + Enter 导入"
+      ></textarea>
+      <p id="invalid" role="alert" hidden></p>
+      <div class="buttons">
+        <button data-testid="support-cancel-import" id="cancelImport">取消</button>
+        <button data-testid="support-confirm-import" id="confirmImport" class="primary">
+          确认导入
+        </button>
+      </div>
+    </dialog>
+    <dialog id="reviewDialog" aria-labelledby="reviewTitle">
+      <h2 id="reviewTitle"></h2>
+      <h3>反馈原文</h3>
+      <p id="reviewMessage"></p>
+      <h3>转交依据</h3>
+      <p id="reviewReason"></p>
+      <label for="draft">审核拟答复 · 可修改</label>
+      <textarea
+        id="draft"
+        data-testid="support-draft"
+        autofocus
+        rows="6"
+        maxlength="1000"
+      ></textarea>
+      <p id="reviewNotice" role="status">
+        通过后保留 AI 初判、审核人及时间。仍需核实请保留待审核。
+      </p>
+      <div class="buttons">
+        <button data-testid="support-cancel-review" id="cancelReview">保留待审核</button>
+        <button data-testid="support-approve" id="approve" class="primary">审核通过</button>
+      </div>
+    </dialog>
+    <script type="module" src="./service.js"></script>
+  </body>
+</html>

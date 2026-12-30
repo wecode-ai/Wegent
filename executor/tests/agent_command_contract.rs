@@ -6,6 +6,7 @@ use std::{
     fs,
     sync::{Mutex, MutexGuard, OnceLock},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::{json, Value};
 use wegent_executor::{
@@ -23,35 +24,6 @@ fn env_lock() -> MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 fn assert_stream_json_prompt(input: &str, prompt: &str) {
@@ -147,7 +119,7 @@ fn claude_command_maps_nested_model_env_to_process_environment() {
     let _managed_home = EnvGuard::remove("WEGENT_CLAUDE_HOME");
     let home = unique_dir("claude-nested-model-home");
     let project_dir = unique_dir("claude-nested-model-project");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let request = ExecutionRequest {
         prompt: json!("run locally"),
         model_config: json!({
@@ -734,7 +706,7 @@ fn claude_command_falls_back_to_bot_agent_config_env_for_credentials() {
 fn claude_command_resumes_saved_task_session() {
     let _lock = env_lock();
     let executor_home = unique_dir("claude-session-home");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let session_dir = executor_home.join("sessions/77");
     fs::create_dir_all(&session_dir).unwrap();
     fs::write(
@@ -764,7 +736,7 @@ fn claude_command_resumes_saved_task_session() {
 fn claude_command_sends_interactive_form_answer_as_tool_result_query() {
     let _lock = env_lock();
     let executor_home = unique_dir("claude-interactive-answer-home");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let session_dir = executor_home.join("sessions/77");
     fs::create_dir_all(&session_dir).unwrap();
     fs::write(
@@ -821,8 +793,8 @@ fn claude_command_prefers_executor_home_session_over_legacy_workspace() {
     let _lock = env_lock();
     let executor_home = unique_dir("claude-session-home-fallback");
     let workspace_root = unique_dir("claude-session-workspace-root");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _mode = EnvGuard::set("EXECUTOR_MODE", "docker");
     let session_dir = workspace_root.join("77");
     fs::create_dir_all(&session_dir).unwrap();
@@ -855,7 +827,7 @@ fn claude_command_prefers_executor_home_session_over_legacy_workspace() {
 fn claude_command_ignores_legacy_workspace_task_session_file() {
     let _lock = env_lock();
     let workspace_root = unique_dir("claude-session-legacy-workspace-root");
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _mode = EnvGuard::set("EXECUTOR_MODE", "docker");
     let session_dir = workspace_root.join("77");
     fs::create_dir_all(&session_dir).unwrap();
@@ -878,7 +850,7 @@ fn claude_command_ignores_legacy_workspace_task_session_file() {
 fn claude_command_seeds_inherited_session_when_no_saved_session_exists() {
     let _lock = env_lock();
     let executor_home = unique_dir("claude-session-inherited-home");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let request = ExecutionRequest {
         task_id: "77".to_owned(),
         prompt: json!("fork follow up"),
@@ -910,8 +882,8 @@ fn claude_command_new_session_deletes_saved_and_legacy_sessions_and_skips_resume
     let _lock = env_lock();
     let executor_home = unique_dir("claude-session-new-session-home");
     let workspace_root = unique_dir("claude-session-new-session-workspace-root");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _mode = EnvGuard::set("EXECUTOR_MODE", "docker");
     let session_dir = executor_home.join("sessions/77");
     let legacy_session_dir = workspace_root.join("77");
@@ -955,7 +927,7 @@ fn claude_command_new_session_deletes_saved_and_legacy_sessions_and_skips_resume
 fn claude_command_does_not_resume_nonpositive_task_sessions() {
     let _lock = env_lock();
     let executor_home = unique_dir("claude-session-zero-home");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let session_dir = executor_home.join("sessions/0");
     fs::create_dir_all(&session_dir).unwrap();
     fs::write(session_dir.join(".claude_session_id_987"), "stale-zero\n").unwrap();
@@ -977,7 +949,7 @@ fn claude_command_does_not_resume_nonpositive_task_sessions() {
 fn claude_command_rejects_unsafe_string_bot_id_for_session_filename() {
     let _lock = env_lock();
     let workspace_root = unique_dir("claude-session-unsafe-bot");
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let task_dir = workspace_root.join("77");
     fs::create_dir_all(task_dir.join(".claude_session_id_x")).unwrap();
     fs::write(workspace_root.join("escape"), "escaped-session\n").unwrap();
@@ -999,13 +971,10 @@ fn claude_command_rejects_unsafe_string_bot_id_for_session_filename() {
 fn claude_command_uses_workspace_task_dir_for_chat_turn_state() {
     let _lock = env_lock();
     let home = unique_dir("claude-chat-home");
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
     let workspace_root = unique_dir("claude-chat-workspace-root");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let request = ExecutionRequest {
         task_id: "42".to_owned(),
         prompt: json!("remember this"),
@@ -1035,7 +1004,7 @@ fn claude_project_task_uses_global_capability_dirs() {
     let _managed_home = EnvGuard::remove("WEGENT_CLAUDE_HOME");
     let home = unique_dir("claude-project-home");
     let project_dir = unique_dir("claude-project-workspace");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let request = ExecutionRequest {
         prompt: json!("work inside the project"),
         project_workspace_path: Some(project_dir.display().to_string()),
@@ -1063,12 +1032,9 @@ fn claude_project_task_uses_global_capability_dirs() {
 fn claude_project_task_with_agent_skills_uses_named_home_skill_dir() {
     let _lock = env_lock();
     let home = unique_dir("claude-project-skill-home");
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
     let project_dir = unique_dir("claude-project-skill-workspace");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let request = ExecutionRequest {
         prompt: json!("work inside the project"),
         project_workspace_path: Some(project_dir.display().to_string()),
@@ -1101,8 +1067,9 @@ fn claude_project_task_with_agent_skills_uses_named_home_skill_dir() {
 #[test]
 fn claude_project_headers_merge_custom_headers_and_default_headers() {
     let _lock = env_lock();
+    let _desktop_version = EnvGuard::remove("WEWORK_APP_VERSION");
     let home = unique_dir("claude-project-headers-home");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let _process_headers = EnvGuard::remove("ANTHROPIC_CUSTOM_HEADERS");
     let request = ExecutionRequest {
         prompt: json!("work inside the project"),
@@ -1142,8 +1109,9 @@ fn claude_project_headers_merge_custom_headers_and_default_headers() {
 #[test]
 fn claude_non_project_request_includes_local_tracking_headers() {
     let _lock = env_lock();
+    let _desktop_version = EnvGuard::remove("WEWORK_APP_VERSION");
     let home = unique_dir("claude-non-project-headers-home");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let _process_headers = EnvGuard::remove("ANTHROPIC_CUSTOM_HEADERS");
     let request = ExecutionRequest {
         prompt: json!("answer without a project"),
@@ -1170,8 +1138,8 @@ fn claude_standalone_project_zero_keeps_global_capabilities_and_project_header()
     let _managed_home = EnvGuard::remove("WEGENT_CLAUDE_HOME");
     let home = unique_dir("claude-standalone-zero-home");
     let workspace_root = unique_dir("claude-standalone-zero-workspace");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _process_headers = EnvGuard::remove("ANTHROPIC_CUSTOM_HEADERS");
     let request = ExecutionRequest {
         task_id: "1904".to_owned(),
@@ -1204,13 +1172,10 @@ fn claude_standalone_project_zero_keeps_global_capabilities_and_project_header()
 fn claude_standalone_project_zero_with_task_skills_uses_named_home() {
     let _lock = env_lock();
     let home = unique_dir("claude-standalone-skill-home");
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
     let workspace_root = unique_dir("claude-standalone-skill-workspace");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let request = ExecutionRequest {
         task_id: "1905".to_owned(),
         prompt: json!("standalone chat with skills"),

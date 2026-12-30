@@ -1,8 +1,9 @@
 import JSZip from 'jszip'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import type { RuntimeLocalPluginApi as LocalCodexPluginApi } from '@/providers'
 import { ApiError, type HttpClient } from '@/api/http'
+import * as connectorApps from '@/api/cloud/connectorApps'
 import { createPluginApi } from '@/api/plugins'
 import type { PluginMarketplaceItem } from '@/types/api'
 import {
@@ -16,9 +17,12 @@ import {
   requiresPluginInstallWarning,
 } from '@/components/plugins/pluginSourcePresentation'
 import { mergeInstalledPlugins } from '@/components/plugins/installedPluginMerge'
+import { sameMarketplaceItems } from '@/features/plugins/pluginMarketplaceCache'
 import {
   cancelPersonalPluginCloudInstall,
   capturePersonalPluginCloudInstall,
+  personalPluginRepairSource,
+  waitForPersonalPluginPublication,
 } from './personalPluginCloudInstall'
 import { createPluginCatalogState, type PluginCatalogInput } from './pluginCatalogState'
 import { createPluginWorkspaceOperations } from '@/components/plugins/workspace/pluginWorkspaceOperations'
@@ -66,6 +70,27 @@ test('retains a trusted bundled card beside a same-name personal cloud listing',
   expect(isBundledMarketplacePlugin(merged[1])).toBe(true)
 })
 
+test('shows the desktop bundle once while retaining unrelated same-name cloud plugins', () => {
+  const local = item({
+    id: 'bundled@wework-personal',
+    name: 'bundled',
+    manifest: { marketplaceId: 'wework-personal', marketplacePath: '/bundled' },
+  })
+  const official = item({
+    id: 42,
+    name: 'bundled',
+    ownerUserId: 0,
+    visibility: 'public',
+    latestReleaseId: 7,
+    manifest: { weworkBuiltin: true },
+  })
+  const personal = item({ ...official, id: 43, ownerUserId: 8, visibility: 'personal' })
+  expect(
+    mergeMarketplaceCatalog([official, personal], [local], []).map(plugin => plugin.id)
+  ).toEqual([43, local.id])
+  expect(mergeMarketplaceCatalog([official], [], []).map(plugin => plugin.id)).toEqual([42])
+})
+
 vi.mock('@/components/plugins/workspace/marketplaceWorkspaceHelpers', async importOriginal => ({
   ...(await importOriginal<
     typeof import('@/components/plugins/workspace/marketplaceWorkspaceHelpers')
@@ -83,6 +108,53 @@ const first = installedItem('local-first', 'wework-personal', 'first').raw
 const second = installedItem('local-second', 'wework-personal', 'second').raw
 const cloudRelease = (name: string, id: number) =>
   item({ id, name, visibility: 'personal', accessRole: 'owner', latestReleaseId: id + 100 })
+
+test('reopens a cancelled install while its previous detail read is still pending', async () => {
+  const listing = item({
+    id: 'personal-disk:first',
+    name: 'first',
+    manifest: { marketplaceId: 'wework-personal', marketplacePath: '/personal' },
+  })
+  const detail = Promise.withResolvers<typeof first>()
+  const readMarketplacePluginDetail = vi
+    .fn()
+    .mockReturnValueOnce(detail.promise)
+    .mockResolvedValue(first)
+  const stale = installedItem('old-first', 'wework-personal', 'first').raw
+  stale.spec.components.connectors = [{ slug: 'old-connection', authPolicy: 'on_install' }]
+  const readApps = vi.spyOn(connectorApps, 'listWegentConnectorApps').mockResolvedValue([])
+  const operations = createPluginWorkspaceOperations('personal-install/reopen')
+  const { result } = renderHook(() =>
+    usePluginWorkspaceInstallation({
+      remote: false,
+      catalog: {
+        captureScope: () => () => true,
+        getSnapshot: () => ({
+          marketplaces: [{ id: 'wework-personal', kind: 'local', path: '/personal' }],
+        }),
+      },
+      operations,
+      cloudApiBaseUrl: session.apiBaseUrl,
+      cloudToken: 'test-token',
+      localPluginApi: { readMarketplacePluginDetail },
+      isMarketplacePluginUninstalling: () => false,
+      reconciliationBlocksActions: false,
+    } as unknown as Parameters<typeof usePluginWorkspaceInstallation>[0])
+  )
+  await act(() => result.current.installMarketplacePlugin(listing))
+  expect(result.current.pendingInstall?.item).toEqual(listing)
+  act(() => result.current.setPendingInstall(null))
+  expect(result.current.pendingInstall).toBeNull()
+
+  const refreshed = { ...listing, displayName: 'Updated listing' }
+  await act(() => result.current.installMarketplacePlugin(refreshed))
+  expect(result.current.pendingInstall?.item).toEqual(refreshed)
+  await act(async () => detail.resolve(stale))
+  expect(result.current.pendingInstall?.item.displayName).toBe(refreshed.displayName)
+  expect(result.current.pendingInstall?.requiredConnectionNames).toEqual([])
+  expect(readApps).not.toHaveBeenCalled()
+  expect(operations.getSnapshot().installingMarketplacePluginIds.size).toBe(0)
+})
 
 test('blocks built-in deletion before confirmation while allowing a same-name cloud record and other source', async () => {
   const deleteSource = vi.fn()
@@ -374,12 +446,38 @@ test.each([false, true])(
     } else {
       expect(mocks.publish).toHaveBeenCalledWith(
         expect.any(File),
-        expect.objectContaining({ privateFirstInstall: true, restoreDeleted: true }),
+        expect.objectContaining({
+          privateFirstInstall: true,
+          restoreDeleted: true,
+          reuseExistingListingType: true,
+        }),
         expect.any(Function)
       )
     }
   }
 )
+
+test('a timed out share stops waiting without cancelling or duplicating the background import', async () => {
+  const { schedule } = fixture()
+  const listing = Promise.withResolvers<{ items: PluginMarketplaceItem[] }>()
+  mocks.list.mockReturnValue(listing.promise)
+  const installed = schedule(first)
+  vi.useFakeTimers()
+  try {
+    const wait = waitForPersonalPluginPublication(first.spec.source.pluginKey)
+    const expired = expect(wait).rejects.toMatchObject({ errorCode: 'PLUGIN_PUBLICATION_TIMEOUT' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expired
+  } finally {
+    vi.useRealTimers()
+  }
+  const reopened = waitForPersonalPluginPublication(first.spec.source.pluginKey)
+  listing.resolve({ items: [cloudRelease('first', 17)] })
+  expect(await reopened).toBe(17)
+  expect(await installed).toBe(true)
+  expect(mocks.list).toHaveBeenCalledTimes(1)
+  expect(mocks.publish).not.toHaveBeenCalled()
+})
 
 test('a pending or failed account install cannot delay another personal plugin', async () => {
   const { schedule, local, onInstalled } = fixture()
@@ -390,6 +488,7 @@ test('a pending or failed account install cannot delay another personal plugin',
   )
 
   const firstAttempt = schedule(first)
+  const shareReady = waitForPersonalPluginPublication(first.spec.source.pluginKey)
   const repeatedAttempt = schedule(first)
   const independentAttempt = schedule(second)
   await vi.waitFor(() => expect(onInstalled).toHaveBeenCalledExactlyOnceWith())
@@ -399,6 +498,8 @@ test('a pending or failed account install cannot delay another personal plugin',
   ])
   expect(local.packageCreatedPlugin).not.toHaveBeenCalled()
 
+  // Sharing can read the cloud release before the account installation finishes.
+  expect(await shareReady).toBe(17)
   failing.reject(new ApiError('Account install failed', 503))
   await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
   expect(await firstAttempt).toBe(false)
@@ -494,6 +595,37 @@ test.each([
     expect(mocks.install).not.toHaveBeenCalled()
     expect(onInstalled).not.toHaveBeenCalled()
   }
+})
+
+test('account repair updates an otherwise unchanged author install and preserves legacy recovery', () => {
+  const local = installedItem('local-first', 'wework-personal', 'first')
+  local.raw.spec.sourcePayload = { cloudPluginId: 17 }
+  const listing = cloudRelease('first', 17)
+  listing.localPersonalSource = { marketplacePath: '/personal', pluginName: 'first' }
+  const account = installedItem('80', 'default', 'first').raw
+  account.spec.pluginId = 17
+  account.spec.releaseId = 117
+  account.spec.source.type = 'marketplace'
+  const [missing] = mergeMarketplaceCatalog([listing], [], [local.raw])
+  expect(missing.installed).toBe(true)
+  expect(personalPluginRepairSource(missing, local.raw, local.raw)).toBe(local.raw)
+  // The source device has no materialized release, even with an active account install.
+  for (const installed of [false, true]) {
+    const [healthy] = mergeMarketplaceCatalog(
+      [{ ...listing, installed, installedPluginId: 80 }],
+      [],
+      [local.raw]
+    )
+    expect(personalPluginRepairSource(healthy, local.raw, local.raw)).toBeUndefined()
+    expect(sameMarketplaceItems([missing], [healthy])).toBe(false)
+  }
+
+  account.spec.installState = 'not_installed'
+  expect(personalPluginRepairSource(listing, undefined, account)).toBeUndefined()
+  account.spec.sourcePayload = { localPresent: true }
+  expect(personalPluginRepairSource(listing, undefined, account)).toBe(listing.localPersonalSource)
+  listing.accessRole = 'recipient'
+  expect(personalPluginRepairSource(listing, undefined, account)).toBeUndefined()
 })
 
 test.each(['author_source', 'package'])(
@@ -621,6 +753,7 @@ test.each([
     })
     const view = renderHook(() =>
       usePluginWorkspaceInstallation({
+        remote: false,
         catalog,
         operations: createPluginWorkspaceOperations('personal-install/navigation'),
         installedPlugins: [],
@@ -645,7 +778,7 @@ test.each([
           if (duringAuthorization) await authorization.promise
           if (authFails) throw new Error('Authorization cancelled')
         },
-        ensureLocalConnectorsAfterInstall: async () => {},
+        ensureLocalConnectorsAfterInstall: async () => true,
         rollbackInstalledPluginAfterAuthFailure: rollbackAfterAuthFailure,
         reconciliationBlocksActions: false,
         syncPersonalPluginInBackground: schedule,

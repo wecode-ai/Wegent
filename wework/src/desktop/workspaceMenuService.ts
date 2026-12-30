@@ -1,6 +1,10 @@
+import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
+import { openPrimaryWorkspaceView } from '@/features/workspace-tabs/workspaceDisplayTabs'
+import { subscribeWorkbenchService } from './workbenchService'
 import { subscribeDesktopHostEvents, type DesktopHostEvent } from '@/api/dsh/desktopHost'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { requestWorkspaceClose } from '@/lib/keybindings'
 import { isSettingsRoute, navigateTo } from '@/lib/navigation'
 import { APPLICATION_MENU_WORK_ROUTES, reportApplicationMenuCapabilities } from './applicationMenu'
 import {
@@ -11,6 +15,12 @@ import {
 
 // Retain consumption across bridge remounts, including StrictMode's effect replay.
 let lastWorkspaceMenuSequence = 0
+
+function isCloseAction(action: unknown): boolean {
+  return (
+    action === APPLICATION_MENU_ACTIONS.closeTab || action === APPLICATION_MENU_ACTIONS.closeCurrent
+  )
+}
 
 function isPendingWorkspaceMenuEvent(event: DesktopHostEvent): boolean {
   return (
@@ -29,11 +39,19 @@ export interface WorkspaceMenuInput {
 export function createWorkspaceMenuService() {
   let input: WorkspaceMenuInput | null = null
   let unsubscribe: (() => void) | undefined
+  let stopTabs: (() => void) | undefined
   let capabilitiesKey = ''
   return {
     observe(next: WorkspaceMenuInput) {
       input = next
-      if (!unsubscribe)
+      if (!unsubscribe) {
+        stopTabs = subscribeWorkbenchService('workspace_tabs', async args => {
+          const { workspaceTabSettings } = await import('./workspaceTabSettings')
+          return workspaceTabSettings(args, () => {
+            if (!input) throw new Error('Workspace closed')
+            return input.tabs
+          })
+        })
         unsubscribe = subscribeDesktopHostEvents(
           event => {
             if (!isPendingWorkspaceMenuEvent(event)) return
@@ -50,30 +68,35 @@ export function createWorkspaceMenuService() {
               current.openTab('task')
             } else if (action === APPLICATION_MENU_ACTIONS.newProjectSpaceTab) {
               current.openTab('board')
-            } else if (action === APPLICATION_MENU_ACTIONS.closeTab) {
+            } else if (isCloseAction(action)) {
+              if (
+                action === APPLICATION_MENU_ACTIONS.closeCurrent &&
+                requestWorkspaceClose(
+                  current.activeTab,
+                  (current.display?.tabs ?? current.tabs).length
+                )
+              )
+                return
               if (!current.activeTab.fixed) current.closeTab(current.activeTabId)
             } else if (
               action === APPLICATION_MENU_ACTIONS.openTasks ||
               action === APPLICATION_MENU_ACTIONS.openProjectSpaces
             ) {
               const kind = action === APPLICATION_MENU_ACTIONS.openTasks ? 'task' : 'board'
-              const existing = current.tabs.find(tab => tab.kind === kind)
-              // Settings replaces the surface without changing the active tab, so
-              // re-select it to restore its workspace route when leaving settings.
-              if (existing) {
-                if (existing.id !== current.activeTabId || isSettingsRoute(currentPathname)) {
-                  current.selectTab(existing.id)
-                }
-              } else {
-                current.openTab(kind)
-              }
+              openPrimaryWorkspaceView(current, kind, isSettingsRoute(currentPathname))
             } else if (typeof action === 'string' && action in APPLICATION_MENU_WORK_ROUTES) {
               const route = APPLICATION_MENU_WORK_ROUTES[action]
-              navigateTo(route)
+              if (current.display) openWorkspaceTool(current, route)
+              else navigateTo(route)
             }
           },
-          { replay: isPendingWorkspaceMenuEvent }
+          {
+            // A close targets the foreground at key-down, never a later workspace mount.
+            replay: event =>
+              isPendingWorkspaceMenuEvent(event) && !isCloseAction(event.payload.action),
+          }
         )
+      }
       const { tabs, pathname } = next
       const capabilities: ApplicationMenuCapabilityState = {
         [APPLICATION_MENU_CAPABILITIES.taskSurface]:
@@ -90,6 +113,8 @@ export function createWorkspaceMenuService() {
     },
     disconnect() {
       input = null
+      stopTabs?.()
+      stopTabs = undefined
       unsubscribe?.()
       unsubscribe = undefined
       capabilitiesKey = ''

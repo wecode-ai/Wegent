@@ -1,10 +1,24 @@
+import { resolveRuntimeProviderExtension, type ConversationToolInstance } from '@/providers'
 import { getProviderModelConfigs, markProviderModelCatalogReady } from './providerModelState'
 import {
   createDefaultLocalModelCatalogEntry,
   type LocalModelCatalogEntry,
 } from './localModelCatalog'
-import { builtinCodexCatalogModel, codexCatalogModelIdForUpstream } from './codexCatalog'
 import { modelInterfaceToolProfile } from '../../../electron/src/host/model-interface-runtime'
+import { isLocalWorkbenchDeviceAlias } from '@/lib/workbench-device'
+import type { StandInExecutorApi } from '@/api/standIn'
+
+function builtinCatalogModel(catalogModelId?: string) {
+  return resolveRuntimeProviderExtension('officialModels').resolveBuiltinCatalogModel(
+    catalogModelId
+  )
+}
+
+function catalogModelIdForUpstream(modelIds: Array<string | null | undefined>) {
+  return resolveRuntimeProviderExtension('officialModels').resolveCatalogModelIdForUpstream(
+    modelIds
+  )
+}
 
 export {
   KIMI_CODING_CONTEXT_WINDOW,
@@ -30,6 +44,7 @@ export interface LocalModelConfig {
   modelId: string
   baseUrl: string
   apiFormat: LocalModelApiFormat
+  interfaceProtocols?: LocalModelApiFormat[]
   codexToolCompatibility?: LocalModelCodexToolCompatibility
   toolProfile: LocalModelToolProfile
   requestPath?: string
@@ -91,6 +106,67 @@ export type LocalModelCatalogSnapshot = Pick<LocalModelConfig, 'id' | 'updatedAt
 
 export const LOCAL_MODEL_SETTINGS_STORAGE_KEY = 'wework.localModelSettings.v1'
 export const LOCAL_MODEL_SETTINGS_CHANGED_EVENT = 'wework:local-model-settings-changed'
+export const conversationProviderEvents = new EventTarget()
+export type ConversationProviderChange = CustomEvent<{
+  deviceId: string
+  sourceId?: string
+  billingOnly?: boolean
+  useAppKey?: boolean
+  inventory?: Promise<ConversationToolInstance[] | undefined>
+}>
+
+type ReadCatalog = StandInExecutorApi['catalog']
+// Each notification shares only its own inventory read across visible panes.
+const refreshes = new WeakMap<
+  ConversationProviderChange,
+  WeakMap<ReadCatalog, ReturnType<ReadCatalog>>
+>()
+
+export function readProviderInventory(
+  event: ConversationProviderChange | undefined,
+  read: ReadCatalog,
+  deviceId: string
+) {
+  if (!event) return read(deviceId, { inventoryOnly: true })
+  let reads = refreshes.get(event)
+  if (!reads) refreshes.set(event, (reads = new WeakMap()))
+  const request =
+    reads.get(read) ??
+    read(
+      deviceId,
+      event.detail.billingOnly
+        ? { inventoryOnly: true, billingOnly: true }
+        : { inventoryOnly: true }
+    )
+  reads.set(read, request)
+  return request
+}
+export function matchesProviderDevice(deviceId: string | null | undefined, local: string) {
+  return Boolean(local && deviceId && (deviceId === local || isLocalWorkbenchDeviceAlias(deviceId)))
+}
+
+export function notifyProviderModelsChanged(deviceId: string | undefined) {
+  window.dispatchEvent(
+    new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, { detail: { providerDeviceId: deviceId } })
+  )
+}
+// Other windows must re-read their own executor, never accept a billing
+// decision or executable configuration from another renderer.
+export const providerInvalidations =
+  typeof window !== 'undefined' && window.BroadcastChannel
+    ? new window.BroadcastChannel('wework:conversation-provider-invalidation')
+    : null
+if (providerInvalidations) {
+  providerInvalidations.onmessage = ({ data }) => {
+    if (typeof data?.deviceId !== 'string' || !data.deviceId) return
+    conversationProviderEvents.dispatchEvent(
+      new CustomEvent('change', {
+        detail: { deviceId: data.deviceId, billingOnly: data.modelsChanged === false },
+      })
+    )
+    if (data.modelsChanged === true) notifyProviderModelsChanged(data.deviceId)
+  }
+}
 export const LOCAL_MODEL_NAME_PREFIX = 'local-model:'
 export const DEFAULT_LOCAL_MODEL_REQUEST_PATH = '/responses'
 export const DEFAULT_LOCAL_MODEL_CHAT_COMPLETIONS_REQUEST_PATH = '/chat/completions'
@@ -217,7 +293,7 @@ function normalizeStoredLocalModelConfig(config: LocalModelConfig): LocalModelCo
       ? 'minimax-global'
       : legacyConfig.providerProfileId
   const storedApiFormat = normalizeLocalModelApiFormat(legacyConfig.apiFormat)
-  const deepSeekResponsesCatalogModelId = codexCatalogModelIdForUpstream([legacyConfig.modelId])
+  const deepSeekResponsesCatalogModelId = catalogModelIdForUpstream([legacyConfig.modelId])
   const migrateDeepSeekResponses =
     legacyConfig.providerProfileId === 'deepseek' &&
     deepSeekResponsesCatalogModelId !== null &&
@@ -251,9 +327,9 @@ function normalizeStoredLocalModelConfig(config: LocalModelConfig): LocalModelCo
   const isKimiOpenPlatformK3 = providerProfileId === 'kimi' && legacyConfig.modelId === 'kimi-k3'
   const providerCatalogModelId = isCustomProvider
     ? undefined
-    : (codexCatalogModelIdForUpstream([legacyConfig.modelId]) ?? undefined)
+    : (catalogModelIdForUpstream([legacyConfig.modelId]) ?? undefined)
   const providerCatalogContextWindow = providerCatalogModelId
-    ? builtinCodexCatalogModel(providerCatalogModelId)?.context_window
+    ? builtinCatalogModel(providerCatalogModelId)?.context_window
     : undefined
   const providerContextWindow = isKimiOpenPlatformK3
     ? KIMI_K3_CONTEXT_WINDOW
@@ -578,7 +654,7 @@ export function saveLocalModelConfig(input: SaveLocalModelConfigInput): LocalMod
       ? previous?.visionModelConfigId
       : input.visionModelConfigId?.trim() || undefined
   const enabled = input.enabled ?? previous?.enabled ?? true
-  const inferredCatalogModelId = isCustomProvider ? null : codexCatalogModelIdForUpstream([modelId])
+  const inferredCatalogModelId = isCustomProvider ? null : catalogModelIdForUpstream([modelId])
   const codexCatalogModelId =
     input.codexCatalogModelId?.trim() ||
     inferredCatalogModelId ||
@@ -662,24 +738,6 @@ export function reconcileLocalModelCatalogRuntime(runtimeInstanceId?: string): v
     return { ...rest, catalogReady: true }
   })
   if (changed) writeStoredConfigs(next)
-}
-
-export function deleteLocalModelConfig(id: string): boolean {
-  const configs = readStoredConfigs()
-  const next = configs
-    .filter(config => config.id !== id)
-    .map(config => {
-      if (config.visionModelConfigId !== id) return config
-      const nextConfig = { ...config }
-      delete nextConfig.visionModelConfigId
-      return {
-        ...nextConfig,
-        updatedAt: nextLocalModelUpdatedAt(config),
-      }
-    })
-  if (next.length === configs.length) return false
-  writeStoredConfigs(next)
-  return true
 }
 
 export function clearLocalModelConfigs(): void {

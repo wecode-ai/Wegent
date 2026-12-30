@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { writeCodexConfig } from './desktop-build-flows.mjs'
 import { declineInitialTelemetryConsent } from './preferences-automation-flows.mjs'
 import {
+  assertComposerPluginPickerEntry,
   completedApiResourceTimings,
   inventory,
   materializedPlugin,
@@ -54,7 +55,6 @@ function summarize(state) {
   return {
     deviceId: state.sharedInventory.deviceId,
     shared: state.sharedInventory.installedPlugins,
-    composer: state.composerApps.map(item => ({ pluginKey: item.pluginKey, source: item.source })),
     local: state.installedPlugins,
   }
 }
@@ -184,17 +184,11 @@ export async function verifyPluginScopeBoundaries({
       },
       value =>
         value.sharedInventory.deviceId === currentDeviceId &&
-        hasPlugin(value.sharedInventory.installedPlugins, slug) === present &&
-        hasPlugin(value.composerApps, slug) === present,
-      `Current shared inventory and composer have unexpected membership for ${slug}`,
+        hasPlugin(value.sharedInventory.installedPlugins, slug) === present,
+      `Current shared inventory has unexpected membership for ${slug}`,
       timeoutMs
     )
-    await control.command('fill', testId('composer-plugin-picker-search'), { value: slug })
-    await control.command('waitFor', testId(`composer-plugin-picker-item-plugin:${slug}`), {
-      visible: present,
-      stableMs: 250,
-      timeoutMs,
-    })
+    await assertComposerPluginPickerEntry(control, slug, present, timeoutMs)
     const picker = JSON.parse(await control.command('snapshot', testId('composer-plugin-picker')))
     observation.picker = picker
     assert.equal(
@@ -632,6 +626,7 @@ export async function verifyPluginScopeBoundaries({
       const beforeRelease = await assertViews(slugB, true, deviceId)
       result.beforeRelease = beforeRelease
       await assertViews(slugA, false, deviceId)
+      await openComposerPluginPicker(control)
       const releasedAt = Date.now()
       assert.equal(
         await pending.release(),
@@ -667,14 +662,15 @@ export async function verifyPluginScopeBoundaries({
           assert.equal(current.sharedInventory.deviceId, deviceId)
           assert.ok(hasPlugin(current.sharedInventory.installedPlugins, slugB))
           assert.ok(!hasPlugin(current.sharedInventory.installedPlugins, slugA))
-          assert.ok(hasPlugin(current.composerApps, slugB))
-          assert.ok(!hasPlugin(current.composerApps, slugA))
           stability.push({ elapsedMs: Date.now() - stabilityStartedAt, ...summarize(current) })
           return stability.at(-1)
         },
         sample => sample.elapsedMs >= 500,
         'Current account inventory did not remain stable after the old response completed'
       )
+      await assertComposerPluginPickerEntry(control, slugB, true, timeoutMs)
+      await assertComposerPluginPickerEntry(control, slugA, false, timeoutMs)
+      await closeComposerPicker()
       const afterRelease = await assertViews(slugB, true, deviceId)
       await assertViews(slugA, false, deviceId)
       const actualB = await request('/plugins/installed', { token: login.access_token })

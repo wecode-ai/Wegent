@@ -14,6 +14,7 @@ use wegent_identity::{auth, user_reader::UserByIdReader};
 use wegent_resource_store::crd;
 use wegent_task_store::task_store::{self, TaskStore};
 
+mod tasks_archived;
 mod tasks_db_projection;
 mod tasks_list;
 mod tasks_lite_group;
@@ -38,14 +39,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state; group = tasks)
 }
 
-/// Registered paths and method bits used by the gateway ownership tests.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_tasks::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_tasks);

@@ -48,7 +48,8 @@ export class BrowserMutationLeaseManager {
         const lease = new Promise<void>(resolve => {
           resolveLease = resolve
         })
-        let attached = false
+        let attached = 0
+        let finished = false
         this.inFlight.set(label, lease)
         const release = () => {
           if (this.inFlight.get(label) === lease) {
@@ -59,16 +60,19 @@ export class BrowserMutationLeaseManager {
         return {
           ok: true,
           attach: <T>(operation: Promise<T>): Promise<T> => {
-            attached = true
+            attached++
             void operation
               .then(
                 () => undefined,
                 () => undefined
               )
-              .finally(release)
+              .finally(() => {
+                if (--attached === 0 && finished) release()
+              })
             return operation
           },
           release: () => {
+            finished = true
             if (!attached) release()
           },
         }

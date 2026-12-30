@@ -41,6 +41,76 @@ const INLINE_FRAME_SELECTOR =
   'iframe[data-testid="codex-inline-visualization-frame"], iframe[data-testid="mcp-app-frame"]'
 const FRAME_READY_TIMEOUT_MS = 10_000
 
+// Project apps use opaque data documents. Keep this isolated test surface limited to
+// visible controls by test ID. Never return the document source or handshake URL.
+export async function controlProjectWorkbenchFrame(
+  contents: VisualizationContents | null,
+  params: Record<string, unknown>,
+  environment: NodeJS.ProcessEnv = process.env
+) {
+  if (!environment.WEWORK_E2E_CONTROL_URL || environment.VITE_WEWORK_E2E !== 'true') {
+    throw new HostCapabilityError('e2e_control_required', 'An isolated E2E controller is required')
+  }
+  const { action, testId, value } = params
+  if (
+    typeof testId !== 'string' ||
+    !/^[a-zA-Z0-9_.-]{1,160}$/.test(testId) ||
+    (action !== 'inspect' && action !== 'click' && action !== 'fill') ||
+    (action === 'fill' && (typeof value !== 'string' || value.length > 8192))
+  )
+    throw new HostCapabilityError('e2e_invalid_target', 'Invalid workbench action or control')
+  if (!contents || contents.isDestroyed())
+    throw new HostCapabilityError('e2e_view_unavailable', 'Verification view is unavailable')
+  const url = await contents.mainFrame.executeJavaScript(`(() => {
+    const frames = Array.from(document.querySelectorAll(
+      'iframe[data-testid="project-workbench-frame"][data-status="active"][sandbox="allow-scripts"]'
+    )).filter(frame => {
+      const rect = frame.getBoundingClientRect();
+      return frame.checkVisibility() && !frame.closest('[inert]') &&
+        document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2) === frame;
+    });
+    return frames.length === 1 ? frames[0].src : null;
+  })()`)
+  if (
+    typeof url !== 'string' ||
+    !url.startsWith('data:text/html;charset=utf-8,') ||
+    !/#wegentNonce=[a-f0-9]{48}$/.test(url)
+  )
+    throw new HostCapabilityError('e2e_frame_unavailable', 'Expected one visible project workbench')
+  const frame = await waitForVisualizationFrame(contents, url, Date.now() + FRAME_READY_TIMEOUT_MS)
+  const request = JSON.stringify({ action, testId, value: action === 'fill' ? value : '' })
+  return frame.executeJavaScript(`(() => {
+    const {action, testId, value} = ${request};
+    const el = document.querySelector('[data-testid="' + testId + '"]');
+    const visible = el instanceof HTMLElement && el.checkVisibility({visibilityProperty:true}) &&
+      !el.closest('[inert]') && el.getClientRects().length > 0;
+    if (!visible && action === 'inspect') return {visible:false};
+    if (!visible) throw new Error('Workbench control is not visible');
+    const field = el.matches('textarea, select, input[type="text"], input[type="search"]');
+    const enabled = !el.matches(':disabled, [aria-disabled="true"]') && !(field && el.readOnly);
+    if (action !== 'inspect') {
+      if (!enabled) throw new Error('Workbench control is disabled');
+      el.scrollIntoView({block:'nearest'});
+      const {x,y,width,height} = el.getBoundingClientRect();
+      if (!el.contains(document.elementFromPoint(x+width/2, y+height/2)))
+        throw new Error('Workbench control is obscured');
+      if (action === 'click') el.click();
+      if (action === 'fill') {
+        if (!field || (el.maxLength >= 0 && value.length > el.maxLength))
+          throw new Error('Invalid workbench field or value');
+        el.focus();
+        el.value = value;
+        if (el.value !== value) throw new Error('Value not accepted by workbench control');
+        el.dispatchEvent(new Event('input', {bubbles:true}));
+        el.dispatchEvent(new Event('change', {bubbles:true}));
+      }
+      return {action, testId};
+    }
+    return {visible:true, enabled, text:el.innerText.slice(0,4096),
+      pressed:el.getAttribute('aria-pressed'), value:field ? el.value.slice(0,8192) : undefined};
+  })()`)
+}
+
 export async function controlInlineVisualizationFrame(
   contents: VisualizationContents | null,
   params: Record<string, unknown>,

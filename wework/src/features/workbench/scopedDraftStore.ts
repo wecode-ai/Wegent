@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 
 interface DraftSnapshot {
   value: string
+  spacing?: { compact: boolean; endsWithBreak: boolean }
   revision: number
   replacement: number
 }
@@ -9,6 +10,15 @@ interface DraftSnapshot {
 const emptyDraft: DraftSnapshot = { value: '', revision: 0, replacement: 0 }
 const DRAFT_STORAGE_PREFIX = 'wework.composerDrafts.v1'
 const DRAFT_PERSIST_DELAY_MS = 250
+
+// Give long drafts their own paragraph boundary. This also bounds the work
+// needed to recognize short, ordinary prose after a manual edit or restore.
+const MAX_COMPACT_PROSE_LENGTH = 4096
+const COMPACT_PROSE =
+  /^(?:[\p{L}\p{M}\p{N} ,!?;:，。！？、；：\n]|(?<=[\p{L}\p{M}])\.|(?<=[\p{L}\p{N}])_(?=[\p{L}\p{N}]))+$/u
+function isCompactProse(text: string) {
+  return !text.startsWith(' ') && !text.includes('\n ') && COMPACT_PROSE.test(text)
+}
 
 type Listener = () => void
 
@@ -51,7 +61,7 @@ function persistDrafts(key: string | undefined, drafts: Map<string, string>): vo
 export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
   const storageKey = draftStorageKey(options.storageScope)
   const persistedDrafts = readPersistedDrafts(storageKey)
-  const drafts = new Map(
+  const drafts = new Map<string, DraftSnapshot>(
     Array.from(persistedDrafts, ([scope, value]) => [scope, { value, revision: 0, replacement: 0 }])
   )
   const listenersByScope = new Map<string, Set<Listener>>()
@@ -78,12 +88,18 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     else persistedDrafts.delete(scope)
   }
   const publish = (scope: string) => listenersByScope.get(scope)?.forEach(listener => listener())
-  const recordDraft = (scope: string, value: string, replace: boolean) => {
+  const recordDraft = (
+    scope: string,
+    value: string,
+    replace: boolean,
+    spacing?: DraftSnapshot['spacing']
+  ) => {
     const previous = read(scope)
     if (value === previous.value && !replace) return false
     const alreadyScheduled = (persistedDrafts.get(scope) ?? '') === value
     drafts.set(scope, {
       value,
+      spacing,
       revision: previous.revision + 1,
       replacement: previous.replacement + Number(replace),
     })
@@ -91,8 +107,13 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     if (!alreadyScheduled) schedulePersist(value === '')
     return true
   }
-  const update = (scope: string, value: string, replace: boolean) => {
-    const changed = recordDraft(scope, value, replace)
+  const update = (
+    scope: string,
+    value: string,
+    replace: boolean,
+    spacing?: DraftSnapshot['spacing']
+  ) => {
+    const changed = recordDraft(scope, value, replace, spacing)
     if (changed) publish(scope)
     return changed
   }
@@ -100,6 +121,27 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     read,
     write(scope: string, value: string) {
       update(scope, value, false)
+    },
+    append(scope: string, text: string) {
+      if (!text) return
+      // Read even unpublished edits and invalidate any older pending editor flush.
+      const draft = read(scope)
+      // Reading the end of a concatenated string can copy the entire draft.
+      // Keep both spacing facts until an edit replaces the text.
+      const compact =
+        draft.value.length + (draft.value ? 1 : 0) + text.length <= MAX_COMPACT_PROSE_LENGTH &&
+        isCompactProse(text) &&
+        (!draft.value || (draft.spacing?.compact ?? isCompactProse(draft.value)))
+      const separator =
+        compact ||
+        (draft.spacing?.endsWithBreak ?? draft.value.endsWith('\n')) ||
+        text.startsWith('\n')
+          ? '\n'
+          : '\n\n'
+      update(scope, draft.value ? draft.value + separator + text : text, true, {
+        compact,
+        endsWithBreak: text.endsWith('\n'),
+      })
     },
     replace(scope: string, value: string) {
       update(scope, value, true)

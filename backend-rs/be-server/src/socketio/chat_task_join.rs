@@ -14,6 +14,9 @@
 //! branch rebuilds the source's narrower dict from the same subtask/context
 //! primitives. Streaming uses the shared chat storage keys.
 
+use crate::task_store::TaskStore;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -25,13 +28,13 @@ use serde_json::{Map, Value, json};
 use crate::internal_callback::session as chat_streaming;
 use crate::request_sql::{RouteKey, fetch_optional_as};
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
+use wegent_task_views::TaskViewsState;
 use wegent_task_views::task_detail_api::assembly::{
     build_task_detail, extract_display_prompt, sanitize_client_payload,
 };
 use wegent_task_views::task_detail_api::repository::{
-    ContextRow, accessible_task_ids, get_task_owner_for_caller, is_approved_member, list_contexts,
-    list_subtasks_by_task,
+    ContextRow, accessible_task_ids, is_approved_member, list_contexts, list_subtasks_after,
+    sender_names,
 };
 use wegent_task_views::task_detail_api::views::{context_brief, conversation_task_id};
 
@@ -125,7 +128,7 @@ struct ActiveStreaming {
 
 /// `on_task_join`.
 pub async fn join_task(
-    state: &AppState,
+    state: &TaskViewsState,
     runtime: &Arc<SocketRuntime>,
     session: &ChatSession,
     socket_id: &str,
@@ -140,13 +143,20 @@ pub async fn join_task(
         }
     };
     if session.token_expired(chrono::Utc::now().timestamp()) {
-        emit_auth_error(state, runtime, socket_id).await;
+        emit_auth_error(state.redis.as_ref(), runtime, socket_id).await;
         return Ok(Reply::payload(error_ack("Token expired")));
     }
     let user_id = session.user_id();
-    match can_access_task(state, user_id, payload.task_id).await {
-        Ok(true) => {}
-        Ok(false) => {
+    let route = match accessible_task_route(
+        &state.mysql,
+        &state.task_store,
+        user_id,
+        payload.task_id,
+    )
+    .await
+    {
+        Ok(Some(route)) => route,
+        Ok(None) => {
             tracing::warn!(
                 user_id,
                 task_id = payload.task_id,
@@ -158,15 +168,28 @@ pub async fn join_task(
             tracing::error!(%error, user_id, task_id = payload.task_id, "task:join access read failed");
             return Err(ClientError::new("INTERNAL", "Internal server error"));
         }
-    }
+    };
 
     let room = if session.is_wework() {
         format!("{WEWORK_TASK_ROOM_PREFIX}{}", payload.task_id)
     } else {
         format!("{TASK_ROOM_PREFIX}{}", payload.task_id)
     };
-    let subtasks = fetch_subtasks(state, user_id, payload.task_id, payload.after_message_id).await;
-    let streaming = match get_active_streaming(state, payload.task_id).await {
+    let subtasks = fetch_subtasks(
+        state,
+        user_id,
+        route,
+        payload.task_id,
+        payload.after_message_id,
+    )
+    .await;
+    let streaming = match get_active_streaming(
+        state.redis.as_ref(),
+        &state.task_store,
+        payload.task_id,
+    )
+    .await
+    {
         Ok(streaming) => streaming,
         Err(error) => {
             tracing::error!(%error, user_id, task_id = payload.task_id, "task:join streaming read failed");
@@ -192,7 +215,7 @@ pub async fn join_task(
                 None => None,
             };
             if let Some(metrics) = context_metrics.as_ref().filter(|m| is_truthy(m)) {
-                emit_status_updated(state, runtime, socket_id, metrics).await;
+                emit_status_updated(state.redis.as_ref(), runtime, socket_id, metrics).await;
             }
             let offset = cached_content.chars().count();
             serde_json::to_value(StreamingAck {
@@ -249,33 +272,51 @@ fn owner_grants_access(owner_user_id: i64, user_id: i64) -> bool {
 /// deployment's template, which the routing layer expands to the task id's
 /// shard; both recorded joins use this same shape.
 pub(crate) async fn can_access_task(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     user_id: i64,
     task_id: i64,
 ) -> Result<bool, brz_mysql::MysqlError> {
-    let mut handle = &state.mysql;
+    Ok(accessible_task_route(mysql, task_store, user_id, task_id)
+        .await?
+        .is_some())
+}
+
+pub(crate) async fn accessible_task_route(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    user_id: i64,
+    task_id: i64,
+) -> Result<Option<RouteKey>, brz_mysql::MysqlError> {
+    let mut handle = mysql;
+    let route = task_store.task_write_route_on(&mut handle, task_id).await?;
     let task = fetch_optional_as(
         &mut handle,
-        RouteKey::Task(task_id as u64),
+        route,
         &crate::task_store_statements::active_task_projection_statement(
-            state.task_store.table_templates().tasks,
+            task_store.table_templates().tasks,
         ),
         vec![StatementArg::Int(task_id)],
     )
     .await?;
     let Some(task) = task else {
-        return Ok(false);
+        return Ok(None);
     };
-    let owner_user_id =
-        wegent_task_store::projection::task_column::<i64>(&task, "user_id").unwrap_or_default();
-    if owner_grants_access(owner_user_id, user_id) {
-        return Ok(true);
-    }
-    is_approved_member(&state.mysql, task_id, user_id).await
+    let Some(owner_user_id) = wegent_task_store::projection::task_column::<i64>(&task, "user_id")
+    else {
+        return Ok(None);
+    };
+    let allowed = owner_grants_access(owner_user_id, user_id)
+        || is_approved_member(mysql, task_id, user_id).await?;
+    Ok(allowed.then_some(route))
 }
 
 /// `_handle_token_expired`: emit `auth_error` to the socket.
-async fn emit_auth_error(state: &AppState, runtime: &Arc<SocketRuntime>, socket_id: &str) {
+async fn emit_auth_error(
+    redis: Option<&RedisService>,
+    runtime: &Arc<SocketRuntime>,
+    socket_id: &str,
+) {
     let payload = serde_json::to_value(AuthError {
         error: "Token expired",
         code: "TOKEN_EXPIRED",
@@ -288,12 +329,12 @@ async fn emit_auth_error(state: &AppState, runtime: &Arc<SocketRuntime>, socket_
     {
         tracing::warn!(%error, "auth_error local delivery failed");
     }
-    publish_room_event(state, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
+    publish_room_event(redis, "auth_error", &payload, CHAT_NAMESPACE, socket_id).await;
 }
 
 /// `self.emit(CHAT_STATUS_UPDATED, cached_context_metrics, to=sid)`.
 async fn emit_status_updated(
-    state: &AppState,
+    redis: Option<&RedisService>,
     runtime: &Arc<SocketRuntime>,
     socket_id: &str,
     metrics: &Value,
@@ -306,7 +347,7 @@ async fn emit_status_updated(
         tracing::warn!(%error, "chat:status_updated local delivery failed");
     }
     publish_room_event(
-        state,
+        redis,
         "chat:status_updated",
         metrics,
         CHAT_NAMESPACE,
@@ -329,14 +370,25 @@ fn is_truthy(value: &Value) -> bool {
 /// `_fetch_subtasks_for_task_join`: `None` on a failed load, which the source
 /// logs and still acknowledges.
 async fn fetch_subtasks(
-    state: &AppState,
+    state: &TaskViewsState,
     user_id: i64,
+    route: RouteKey,
     task_id: i64,
     after_message_id: Option<i64>,
 ) -> Value {
     let result = match after_message_id {
         None => full_sync_subtasks(state, user_id, task_id).await,
-        Some(cursor) => incremental_subtasks(state, user_id, task_id, cursor).await,
+        Some(cursor) => {
+            incremental_subtasks(
+                &state.mysql,
+                &state.task_store,
+                route,
+                user_id,
+                task_id,
+                cursor,
+            )
+            .await
+        }
     };
     subtask_value_on_failure(result, user_id, task_id)
 }
@@ -355,16 +407,14 @@ fn subtask_value_on_failure(result: Result<Value, String>, user_id: i64, task_id
 }
 
 /// Full sync: `task_kinds_service.get_task_detail(...).get("subtasks")`.
-async fn full_sync_subtasks(state: &AppState, user_id: i64, task_id: i64) -> Result<Value, String> {
-    let outcome = build_task_detail(
-        &crate::task_view_state::build(state),
-        task_id,
-        user_id,
-        None,
-        true,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+async fn full_sync_subtasks(
+    state: &TaskViewsState,
+    user_id: i64,
+    task_id: i64,
+) -> Result<Value, String> {
+    let outcome = build_task_detail(state, task_id, user_id, None, true)
+        .await
+        .map_err(|error| error.to_string())?;
     let body = serde_json::to_value(outcome.body).map_err(|error| error.to_string())?;
     Ok(body.get("subtasks").cloned().unwrap_or(Value::Null))
 }
@@ -372,38 +422,29 @@ async fn full_sync_subtasks(state: &AppState, user_id: i64, task_id: i64) -> Res
 /// Incremental sync: `resolve_for_task(after_message_id=cursor)` over the
 /// current task's ordered subtasks, then the source's narrower dict shape.
 async fn incremental_subtasks(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    route: RouteKey,
     user_id: i64,
     task_id: i64,
     cursor: i64,
 ) -> Result<Value, String> {
-    // `task_fork_history_resolver._lineage_task` (depth 0) reads the task with
-    // the caller as the owner filter; a missing row raises the source's
-    // fork-history error, which `task:join` catches and acknowledges with
-    // `subtasks: null`.
-    let owner_id =
-        get_task_owner_for_caller(&state.mysql, state.task_store.as_ref(), task_id, user_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("Task {task_id} not found while resolving fork history"))?;
-    let listing = list_subtasks_by_task(&*state.task_store, task_id, owner_id, true)
+    let rows = list_subtasks_after(mysql, route, task_store.as_ref(), task_id, cursor)
         .await
         .map_err(|error| error.to_string())?;
-    let rows: Vec<_> = listing
-        .subtasks
-        .into_iter()
-        .filter(|subtask| subtask.message_id > cursor)
-        .collect();
-    let contexts = match listing.contexts {
-        Some(contexts) => contexts,
-        None => {
-            let ids = rows.iter().map(|subtask| subtask.id).collect::<Vec<_>>();
-            list_contexts(&state.mysql, &ids)
-                .await
-                .map_err(|error| error.to_string())?
-        }
-    };
-    let accessible = accessible_conversation_tasks(state, user_id, &contexts).await?;
+    let ids = rows.iter().map(|subtask| subtask.id).collect::<Vec<_>>();
+    let contexts = list_contexts(mysql, &ids)
+        .await
+        .map_err(|error| error.to_string())?;
+    let names = sender_names(
+        mysql,
+        rows.iter()
+            .filter(|row| row.role == "USER")
+            .filter_map(|row| row.sender_user_id),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let accessible = accessible_conversation_tasks(mysql, user_id, &contexts).await?;
     let mut contexts_by_subtask = HashMap::<_, Vec<_>>::new();
     for context in contexts {
         if conversation_task_id(&context).is_none_or(|id| accessible.contains(&id)) {
@@ -452,7 +493,7 @@ async fn incremental_subtasks(
         document.insert("contexts".into(), Value::Array(briefs));
         document.insert(
             "sender".into(),
-            sender_document(state, &subtask.role, subtask.sender_user_id).await?,
+            sender_document(&names, &subtask.role, subtask.sender_user_id),
         );
         output.push(Value::Object(document));
     }
@@ -462,7 +503,7 @@ async fn incremental_subtasks(
 /// `filter_conversation_contexts_for_viewer`: the referenced conversation
 /// tasks the viewer may open.
 async fn accessible_conversation_tasks(
-    state: &AppState,
+    mysql: &MysqlService,
     user_id: i64,
     contexts: &[ContextRow],
 ) -> Result<HashSet<i64>, String> {
@@ -470,47 +511,27 @@ async fn accessible_conversation_tasks(
     if referenced.is_empty() {
         return Ok(HashSet::new());
     }
-    Ok(accessible_task_ids(&state.mysql, &referenced, user_id)
+    Ok(accessible_task_ids(mysql, &referenced, user_id)
         .await
         .map_err(|error| error.to_string())?
         .into_iter()
         .collect())
 }
 
-/// `db.query(User).filter(User.id == st.user_id).first()`: the sender fields
-/// the incremental dict consumes.
-const USER_SENDER_QUERY: &str = "SELECT users.id AS users_id, users.user_name AS users_user_name FROM users WHERE users.id = ? LIMIT 1";
-
 /// `sender` for a USER subtask: `{user_id, user_name, avatar}`.
-async fn sender_document(
-    state: &AppState,
-    role: &str,
-    sender_user_id: Option<i64>,
-) -> Result<Value, String> {
+fn sender_document(names: &HashMap<i64, String>, role: &str, sender_user_id: Option<i64>) -> Value {
     if role != "USER" {
-        return Ok(Value::Null);
+        return Value::Null;
     }
-    let Some(user_id) = sender_user_id else {
-        return Ok(Value::Null);
-    };
-    let row = state
-        .mysql
-        .fetch_optional::<_, _, brz_mysql::MysqlRow>(USER_SENDER_QUERY, (user_id,))
-        .await
-        .map_err(|error| error.to_string())?;
-    let Some(row) = row else {
-        return Ok(Value::Null);
-    };
-    let name: String = row
-        .get_required("users_user_name")
-        .map_err(|error| error.to_string())?;
-    Ok(json!({
-        "user_id": user_id,
-        "user_name": name,
-        // The User model has no avatar column; the source would raise on
-        // `user.avatar` here, which its caller logs as a failed subtask load.
-        "avatar": Value::Null,
-    }))
+    sender_user_id
+        .and_then(|id| {
+            names.get(&id).map(|name| {
+                json!({
+                    "user_id": id, "user_name": name, "avatar": Value::Null,
+                })
+            })
+        })
+        .unwrap_or(Value::Null)
 }
 
 fn optional_isoformat(value: Option<chrono::NaiveDateTime>) -> Value {
@@ -524,11 +545,12 @@ fn optional_isoformat(value: Option<chrono::NaiveDateTime>) -> Value {
 
 /// `get_active_streaming`.
 async fn get_active_streaming(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
 ) -> Result<Option<ActiveStreaming>, brz_mysql::MysqlError> {
-    let Some(redis) = state.redis.as_ref() else {
-        return latest_running_streaming(state, task_id).await;
+    let Some(redis) = optional_redis else {
+        return latest_running_streaming(task_store, task_id).await;
     };
     let status_key = format!("chat:task_streaming:{task_id}");
     let status: Option<Value> = match redis
@@ -543,19 +565,19 @@ async fn get_active_streaming(
         }
     };
     let Some(status) = status.filter(Value::is_object) else {
-        return latest_running_streaming(state, task_id).await;
+        return latest_running_streaming(task_store, task_id).await;
     };
     let Some(subtask_id) = status.get("subtask_id").and_then(integer_value) else {
         clear_task_streaming_status(redis, task_id).await;
-        return latest_running_streaming(state, task_id).await;
+        return latest_running_streaming(task_store, task_id).await;
     };
-    if !streaming_subtask_active(state, task_id, subtask_id).await? {
+    if !streaming_subtask_active(task_store, task_id, subtask_id).await? {
         if let Err(error) =
             chat_streaming::cleanup_streaming_state(redis, subtask_id, Some(task_id)).await
         {
             tracing::warn!(%error, subtask_id, "stale streaming state cleanup failed");
         }
-        return latest_running_streaming(state, task_id).await;
+        return latest_running_streaming(task_store, task_id).await;
     }
     // The source also reads the cached streaming content on this valid-cache
     // path, only to log its length. The value is unused, but the read itself
@@ -580,14 +602,14 @@ fn integer_value(value: &Value) -> Option<i64> {
 /// `_is_streaming_subtask_active`: the cached subtask must still belong to the
 /// task and be PENDING or RUNNING.
 async fn streaming_subtask_active(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     subtask_id: i64,
 ) -> Result<bool, brz_mysql::MysqlError> {
     // The deployment's store owns table routing: a sharded deployment reads
     // the subtask's own shard instead of the base table
     // (`subtask_model_for_subtask_id`).
-    let row = state.task_store.streaming_subtask_by_id(subtask_id).await?;
+    let row = task_store.streaming_subtask_by_id(subtask_id).await?;
     let Some(row) = row else {
         return Ok(false);
     };
@@ -608,15 +630,12 @@ async fn clear_task_streaming_status<R: brz_redis::Redis>(redis: &R, task_id: i6
 
 /// `_get_active_streaming_from_db`: latest running assistant subtask.
 async fn latest_running_streaming(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
 ) -> Result<Option<ActiveStreaming>, brz_mysql::MysqlError> {
     // `get_latest_running_assistant_by_task` through the deployment's store, so
     // a sharded deployment routes the task id to its own subtask shard.
-    let row = state
-        .task_store
-        .latest_running_assistant_subtask(task_id)
-        .await?;
+    let row = task_store.latest_running_assistant_subtask(task_id).await?;
     let Some(row) = row else {
         return Ok(None);
     };

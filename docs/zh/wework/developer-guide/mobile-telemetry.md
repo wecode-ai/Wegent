@@ -4,7 +4,7 @@ sidebar_position: 18
 
 # Wework Mobile 遥测
 
-Wework Mobile 使用 PostHog React Native SDK 采集匿名产品与稳定性指标。采集默认关闭，首次启动必须由用户明确选择是否共享。用户可在 **设置 → 隐私 → 帮助改进 WeWork** 中随时开启或关闭。
+Wework Mobile 使用 PostHog React Native SDK 采集匿名产品与稳定性指标。采集默认关闭，首次启动必须由用户明确选择是否共享。用户可在 **设置 → 通用 → 隐私 → 帮助改进 WeWork** 中随时开启或关闭。
 
 ## 架构
 

@@ -4,6 +4,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
@@ -37,6 +38,7 @@ import {
   delegatedTaskResultEvents,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
+  modelMessageText,
   readRequestBody,
   requestContainsToolOutput,
   responseCompleted,
@@ -47,7 +49,7 @@ import {
 
 const USER = 9001
 const ROOT = '[data-testid="stand-in-overview"]'
-const PRIMARY = `${ROOT} [data-testid="stand-in-primary-open"]`
+const PRIMARY = '[data-testid="stand-in-role-selector"] [data-testid="stand-in-primary-open"]'
 const CHAT = `${ROOT} [data-testid="stand-in-conversation"]`
 const EDITOR = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
 const CARD = `${CHAT} [data-testid="stand-in-delegated-work"]`
@@ -146,7 +148,7 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
   })
   const ownerFollowup = createOwnerFollowupStory({ reply, tool })
-  const multiRepo = createMultiRepoDelegationStory({ reply, tool })
+  const multiRepo = createMultiRepoDelegationStory({ reply, tool, modelResponseTimeoutMs })
 
   function delegate(body, index) {
     const role = roles[index]
@@ -222,9 +224,8 @@ export function createDesktopScenario({
       ) {
         return false
       }
-      const latest = JSON.stringify(
-        (body.input ?? []).filter(item => item.role === 'user').at(-1) ?? ''
-      )
+      const latestUser = (body.input ?? []).findLast(item => item.role === 'user')
+      const latest = JSON.stringify(latestUser ?? '')
       if (browserChecks.handleModel(body, latest, response)) return true
       if (latest.includes(READ_ONLY_FOLLOW_UP)) {
         const result = accountCommandResult(body.input, READ_ONLY_WRITE_CALL)
@@ -321,7 +322,7 @@ export function createDesktopScenario({
       }
       if (rework.handleRequest(body, response, latest)) return true
       if (ownerFollowup.handleRequest(body, response, latest, url.origin)) return true
-      if (multiRepo.handleRequest(body, response, latest)) return true
+      if (multiRepo.handleRequest(body, response, modelMessageText(latestUser))) return true
       for (const [index, item] of RETRY_WORK.entries()) {
         if (!latest.includes(item.message)) continue
         retryRuns[index] += 1
@@ -454,8 +455,8 @@ export function createDesktopScenario({
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       browserChecks.prepare(control)
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       const before = await rpc('runtime.stand_in.personal.get', { userId: USER })
       const catalog = await rpc('runtime.runner.catalog', {})
       const selected = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
@@ -775,8 +776,20 @@ export function createDesktopScenario({
         await captureScreenshot(control, '05a-completed-delegation-out-of-details.png')
         await control.command('press', POPOVER, { key: 'Escape' })
         await control.command('waitFor', POPOVER, { visible: false })
+        const [chatBeforeDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
         await control.command('clickWhenEnabled', PANEL_TOGGLE)
-        await control.command('waitFor', PANEL, { text: '已完成 3/3', visible: true })
+        await control.command('waitFor', `${PANEL}[role="dialog"]`, {
+          text: '已完成 3/3',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        const [chatWithDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
+        assert.ok(chatBeforeDelegation?.width > 0, 'The assistant conversation is visible')
+        assert.equal(
+          chatWithDelegation?.width,
+          chatBeforeDelegation.width,
+          'The delegation popover must not resize the assistant conversation'
+        )
         await control.command('waitFor', `${PANEL} [data-testid="stand-in-sidebar-task"]`, {
           text: ORDINARY_TASK,
           visible: true,
@@ -797,8 +810,8 @@ export function createDesktopScenario({
             visible: true,
           }
         )
-        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png', ROOT)
-        await control.command('clickWhenEnabled', PANEL_TOGGLE)
+        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png')
+        await control.command('press', PANEL, { key: 'Escape' })
         await control.command('waitFor', PANEL, { visible: false })
         assert.equal(reported.size, 2)
         for (const [index, role] of roles.entries()) {
@@ -953,7 +966,7 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           }
         )
-        await captureScreenshot(control, '15-open-earlier-delegation.png', ROOT)
+        await captureScreenshot(control, '15-open-earlier-delegation.png')
         await control.command(
           'clickElementWithText',
           `${PANEL} [data-testid="stand-in-sidebar-task"]`,
@@ -1018,8 +1031,12 @@ export function createDesktopScenario({
         )
         await openStandInSettings(control)
         await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
-        const manualReview = '[data-testid="stand-in-manual-tool-review"]'
-        await control.command('clickWhenEnabled', `${manualReview}[aria-checked="false"]`)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
+        )
+        await control.command('waitFor', '[data-testid="command-approval-ai"][aria-current="true"]')
+        await control.command('clickWhenEnabled', '[data-testid="command-approval-manual"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
         await control.command('waitFor', '[data-testid="stand-in-saved"]')
         assert.deepEqual(
@@ -1031,7 +1048,15 @@ export function createDesktopScenario({
         await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
           visible: false,
         })
-        await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
+        await ownerFollowup.verify({
+          control,
+          rpc,
+          send,
+          waitForReply,
+          userId: USER,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
         await grantMultiRepoRoleWritePermission(
           cloud,
           assistantOwnerToken,

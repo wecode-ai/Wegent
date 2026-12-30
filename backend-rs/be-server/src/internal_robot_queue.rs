@@ -31,6 +31,9 @@
 //! response model renders `emitted`, then `accepted`/`response` or
 //! `reason`/`outcome_unknown`/`error` in insertion order.
 
+use crate::socketio_rpc::SocketIoRpc;
+use brz_redis::RedisService;
+use std::sync::Arc;
 use std::time::Duration;
 
 use brz_http_server::StatusCode;
@@ -43,7 +46,6 @@ use crate::internal_callback::py_json::python_dumps;
 use crate::json_compat::{python_str, python_truthy};
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message, emit_message_with_callback};
 use crate::socketio_rpc::RpcError;
-use crate::state::AppState;
 
 /// `DeviceNamespace("/local-executor")`.
 const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
@@ -59,12 +61,13 @@ const REQUIRED_FIELDS_DETAIL: &str = "user_id/device_id/payload required";
 /// `POST /api/internal/robot-queue/emit-runtime-rpc`.
 #[brz_http_server::post("/api/internal/robot-queue/emit-runtime-rpc")]
 async fn emit_runtime_rpc(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[auth] _service: crate::internal_auth::InternalService,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let request = RpcRequest::parse(&body)?;
-    emit_runtime_rpc_value(state, &request).await
+    emit_runtime_rpc_value(redis.as_ref(), socketio_rpc, &request).await
 }
 
 /// One validated dispatch request.
@@ -158,13 +161,12 @@ impl RpcRequest {
 
 /// The endpoint body after validation.
 async fn emit_runtime_rpc_value(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     request: &RpcRequest,
 ) -> Result<Value, FastApiError> {
     // `device_service.get_device_online_info`.
-    let online =
-        read_online_state::<Value>(state.redis.as_ref(), request.user_id, &request.device_id)
-            .await?;
+    let online = read_online_state::<Value>(redis, request.user_id, &request.device_id).await?;
     let Some(socket_id) = socket_id(online)? else {
         return Ok(offline_response());
     };
@@ -180,13 +182,13 @@ async fn emit_runtime_rpc_value(
     );
 
     if !request.wait_ack {
-        publish_runtime_rpc(state, &socket_id, request, None).await?;
+        publish_runtime_rpc(redis, &socket_id, request, None).await?;
         let mut response = Map::new();
         response.insert("emitted".to_string(), Value::Bool(true));
         return Ok(Value::Object(response));
     }
 
-    match call_runtime_rpc(state, &socket_id, request).await {
+    match call_runtime_rpc(redis, socketio_rpc, &socket_id, request).await {
         Ok(acknowledgement) => Ok(acknowledged_response(ack_value(acknowledgement))),
         Err(error) => {
             // `except Exception`: every round-trip failure answers the same
@@ -240,12 +242,12 @@ fn ack_value(arguments: Value) -> Value {
 /// when the caller waits for an acknowledgement; the plain `sio.emit` path
 /// passes none.
 async fn publish_runtime_rpc(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     socket_id: &str,
     request: &RpcRequest,
     callback_id: Option<u64>,
 ) -> Result<(), FastApiError> {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         tracing::error!("runtime RPC: no Redis service");
         return Err(FastApiError::unhandled());
     };
@@ -280,17 +282,18 @@ async fn publish_runtime_rpc(
 /// acknowledgement wait. Failures stay distinguishable for the log only; the
 /// endpoint maps every one of them to the same response.
 async fn call_runtime_rpc(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    socketio_rpc: &Option<Arc<SocketIoRpc>>,
     socket_id: &str,
     request: &RpcRequest,
 ) -> Result<Value, RpcError> {
-    let Some(rpc) = state.socketio_rpc.as_ref() else {
+    let Some(rpc) = socketio_rpc.as_ref() else {
         return Err(RpcError::Unavailable(
             "no Socket.IO RPC subscriber".to_string(),
         ));
     };
     let call = rpc.begin(socket_id, LOCAL_EXECUTOR_NAMESPACE)?;
-    publish_runtime_rpc(state, socket_id, request, Some(call.id()))
+    publish_runtime_rpc(redis, socket_id, request, Some(call.id()))
         .await
         .map_err(|_| RpcError::Unavailable("runtime RPC publish failed".to_string()))?;
     call.wait(Duration::from_secs(request.ack_timeout.max(0) as u64))
@@ -728,18 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn registered_route_is_selected_for_rust() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table = crate::RouteTable::compile(crate::load_routes_config(&path).unwrap()).unwrap();
-        assert!(table.matches(
-            &http::Method::POST,
-            "/api/internal/robot-queue/emit-runtime-rpc"
-        ));
-        assert!(!table.matches(
-            &http::Method::GET,
-            "/api/internal/robot-queue/emit-runtime-rpc"
-        ));
-
+    fn route_is_registered() {
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
         let registered =

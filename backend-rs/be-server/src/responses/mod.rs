@@ -14,6 +14,8 @@ pub use wegent_responses_api::{auth, error, output_builder, rate_limit, response
 pub mod dispatch;
 
 #[cfg(test)]
+mod test_log;
+#[cfg(test)]
 mod test_mysql;
 #[cfg(test)]
 mod test_redis;

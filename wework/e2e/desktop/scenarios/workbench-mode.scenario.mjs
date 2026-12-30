@@ -132,7 +132,7 @@ export async function createDesktopScenario(options) {
     async verify(control) {
       await workbenchHome.verify(control)
       await nativeContentImport.verify(control)
-      await verifyCustomModelOutputBudget(control)
+      await verifyCustomModelOutputBudget(control, options.restartDesktopApp)
       await openGeneralSettings(control)
       await assertMode(control, 'developer')
       assert.equal(

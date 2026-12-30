@@ -1,6 +1,154 @@
 use super::*;
 
 #[test]
+fn history_owner_batches_follow_id_and_recency_cursors_across_updates_and_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy = directory.path().join("index.json");
+    let sqlite = directory.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &sqlite, true);
+    for (id, user, updated_at) in [("d", 7, 2), ("c", 8, 3), ("b", 7, 2), ("a", 7, 1)] {
+        let mut task = RuntimeTaskLink::new_pending(id.into(), "/tmp".into(), id.into());
+        task.runtime_handle["executionRequest"] = serde_json::json!({"user_id": user});
+        task.updated_at = updated_at;
+        store.try_upsert_task(task).unwrap();
+    }
+    let reader = RuntimeWorkStore::open_device(legacy.clone(), &sqlite, false);
+    let ids = |store: &RuntimeWorkStore, cursor: &str, limit| {
+        store
+            .history_task_batch(7, cursor, limit)
+            .into_iter()
+            .map(|task| task.local_task_id)
+            .collect::<Vec<_>>()
+    };
+    let recent_ids = |store: &RuntimeWorkStore, cursor: Option<(i64, &str)>, limit| {
+        store
+            .history_search_batch(7, cursor, limit)
+            .into_iter()
+            .map(|task| task.local_task_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&store, "", 2), ["a", "b"]);
+    assert_eq!(ids(&store, "b", 2), ["d"]);
+    assert_eq!(recent_ids(&reader, None, 1), ["b"]);
+    assert_eq!(recent_ids(&reader, Some((2, "b")), 2), ["d", "a"]);
+    store
+        .update_task("a", |task| {
+            task.updated_at = 4;
+            task.title = "Renamed".into();
+        })
+        .unwrap();
+    assert_eq!(recent_ids(&store, None, 3), ["a", "b", "d"]);
+    assert_eq!(recent_ids(&reader, None, 3), ["a", "b", "d"]);
+    store
+        .update_task("b", |task| {
+            task.runtime_handle["executionRequest"]["user_id"] = serde_json::json!(8);
+        })
+        .unwrap();
+    assert_eq!(ids(&reader, "", 2), ["a", "d"]);
+    assert_eq!(recent_ids(&reader, None, 3), ["a", "d"]);
+    store.delete_task("d").unwrap();
+    assert!(recent_ids(&reader, Some((4, "a")), 2).is_empty());
+    drop(store);
+    let reopened = RuntimeWorkStore::open_device(legacy, &sqlite, false);
+    assert_eq!(recent_ids(&reopened, None, 3), ["a"]);
+}
+
+#[test]
+fn pending_archive_deletions_survive_alias_eviction_restart_and_restore_races() {
+    for sqlite in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let open = || {
+            let index = directory.path().join("index.json");
+            if sqlite {
+                RuntimeWorkStore::open_device(index, &directory.path().join("tasks.sqlite"), true)
+            } else {
+                RuntimeWorkStore::new(index)
+            }
+        };
+        let owner = open();
+        let task = owner
+            .try_upsert_task(RuntimeTaskLink {
+                local_task_id: "pending".into(),
+                thread_id: Some("active-thread".into()),
+                status: "archived".into(),
+                runtime: "codex".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let peer = open();
+        let mut restore = peer.unarchive_source(&task).unwrap().unwrap();
+        restore.status = "active".into();
+        for round in 0..2 {
+            owner.mark_deleted_archived_link(&task).unwrap();
+            owner
+                .mark_deleted_archived_task_ids(
+                    (0..=DELETED_ARCHIVED_TASK_ID_MAX_COUNT)
+                        .map(|id| format!("historical-{round}-{id}")),
+                )
+                .unwrap();
+            let reopened = open();
+            for store in [&peer, &reopened] {
+                assert!(store.is_deleted_archived_task_id("pending"));
+                assert!(store.is_deleted_archived_task_id("active-thread"));
+                assert!(store.unarchive_source(&task).is_err());
+                assert!(store.commit_unarchive(restore.clone()).is_err());
+                let index = store.index.lock().unwrap();
+                assert_eq!(
+                    index.deleted_archived_task_ids.len(),
+                    DELETED_ARCHIVED_TASK_ID_MAX_COUNT
+                );
+                let marked_at = index.tasks["pending"].pending_archive_deletion_at.unwrap();
+                let after_expiry = marked_at + DELETED_ARCHIVED_TASK_ID_TTL_MS + 1;
+                for id in ["pending", "active-thread"] {
+                    assert!(index.has_current_tombstone(id, after_expiry), "{id}");
+                }
+                assert!(!index.deleted_archived_task_ids.contains_key("pending"));
+            }
+            if round == 0 {
+                reopened.unmark_deleted_archived_link(&task).unwrap();
+                assert!(peer.unarchive_source(&task).unwrap().is_some());
+                assert!(!open().is_deleted_archived_task_id("pending"));
+            } else {
+                assert!(!reopened.finish_archived_task_deletion(&task, &[]).unwrap());
+                let marked = reopened.get_task_summary("pending").unwrap();
+                assert!(reopened
+                    .finish_archived_task_deletion(&marked, &[])
+                    .unwrap());
+                assert!(peer.unmark_deleted_archived_link(&marked).is_err());
+                assert!(peer.get_task("pending").is_none());
+                assert!(peer.is_deleted_archived_task_id("pending"));
+                assert!(peer.is_deleted_archived_task_id("active-thread"));
+                assert!(peer.commit_unarchive(restore.clone()).is_err());
+                let after_expiry = current_time_ms() + DELETED_ARCHIVED_TASK_ID_TTL_MS + 1;
+                let index = peer.index.lock().unwrap();
+                for id in ["pending", "active-thread"] {
+                    assert!(!index.has_current_tombstone(id, after_expiry), "{id}");
+                }
+            }
+        }
+        // The completed deletion must return to the normal history budget.
+        // These IDs also sort first if the clock returned matching timestamps.
+        owner
+            .mark_deleted_archived_task_ids(
+                (0..DELETED_ARCHIVED_TASK_ID_MAX_COUNT).map(|id| format!("a-{id}")),
+            )
+            .unwrap();
+        let compacted = open();
+        assert!(!compacted.is_deleted_archived_task_id("pending"));
+        assert!(!compacted.is_deleted_archived_task_id("active-thread"));
+        assert_eq!(
+            compacted
+                .index
+                .lock()
+                .unwrap()
+                .deleted_archived_task_ids
+                .len(),
+            DELETED_ARCHIVED_TASK_ID_MAX_COUNT
+        );
+    }
+}
+
+#[test]
 fn archived_cleanup_counts_blockers_across_task_updates_and_reload() {
     let directory = tempfile::tempdir().unwrap();
     let index_path = directory.path().join("index.json");
@@ -66,7 +214,13 @@ fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
     let reopened = RuntimeWorkStore::new(index);
     assert_eq!(task_ids(&reopened, &new), ["task"]);
     let renamed = "renamed-\"task";
-    reopened.rekey_task("task", renamed, |_| {}).unwrap();
+    assert!(reopened
+        .rekey_task_when("task", renamed, |_| false, |_| panic!("stale generation"))
+        .is_none());
+    assert_eq!(task_ids(&reopened, &new), ["task"]);
+    reopened
+        .rekey_task_when("task", renamed, |_| true, |_| {})
+        .unwrap();
     assert_eq!(task_ids(&store, &new), [renamed]);
     reopened.delete_task(renamed).unwrap();
     assert!(task_ids(&store, &new).is_empty());
@@ -497,6 +651,44 @@ fn transactional_metadata_updates_advance_the_same_durable_snapshot_revision() {
         changed.runtime_handle["changeRequests"]
     );
     assert!(restarted.execution_state.is_none());
+}
+
+#[test]
+fn conditional_durable_update_skips_an_already_recorded_segment_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task".into(),
+        thread_id: Some("first".into()),
+        ..Default::default()
+    });
+    let needs_boundary = |task: &RuntimeTaskLink| {
+        !crate::runtime_work::conversation_sessions::has_rollout_boundary(task)
+    };
+    let first = store
+        .try_update_task_when("task", needs_boundary, |task| {
+            task.runtime_handle[ROLLOUT_OBSERVATION] =
+                serde_json::json!({"threadId":"first","bytes":400});
+        })
+        .unwrap();
+    assert!(first.is_some());
+
+    let writes = store.write_attempts.load(Ordering::Relaxed);
+    let duplicate = store
+        .try_update_task_when("task", needs_boundary, |_| {
+            panic!("the conditional updater must only run on the first measurement")
+        })
+        .unwrap();
+    assert!(duplicate.is_none());
+    assert_eq!(store.write_attempts.load(Ordering::Relaxed), writes);
+    assert_eq!(
+        RuntimeWorkStore::new(path)
+            .get_task("task")
+            .unwrap()
+            .runtime_handle[ROLLOUT_OBSERVATION]["bytes"],
+        400
+    );
 }
 
 #[test]
@@ -1006,6 +1198,53 @@ fn task_list_does_not_wait_for_telemetry_database_writes() {
 }
 
 #[test]
+fn pending_sqlite_turn_write_leaves_other_conversations_readable() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::open_device(
+        root.path().join("index.json"),
+        &root.path().join("tasks.sqlite"),
+        true,
+    );
+    for id in ["writing", "reading"] {
+        store
+            .try_upsert_task(RuntimeTaskLink::new_pending(
+                id.into(),
+                String::new(),
+                id.into(),
+            ))
+            .unwrap();
+    }
+    let bulk = store.sqlite_writer().unwrap().unwrap();
+    let (start, started) = mpsc::channel();
+    let writer = store.clone();
+    let pending = std::thread::spawn(move || {
+        start.send(()).unwrap();
+        writer.update_task_metadata("writing", |task| task.title = "updated".into())
+    });
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (send, read) = mpsc::channel();
+    let reader = store.clone();
+    let reading = std::thread::spawn(move || {
+        send.send(reader.task_overview("reading").unwrap().title)
+            .unwrap();
+    });
+    let title = read.recv_timeout(Duration::from_secs(2));
+    let waiting = !pending.is_finished();
+    drop(bulk);
+    reading.join().unwrap();
+    pending.join().unwrap().unwrap();
+    assert_eq!(
+        title.expect("reader waited for a different task's writer"),
+        "reading"
+    );
+    assert!(waiting);
+    assert_eq!(store.task_overview("writing").unwrap().title, "updated");
+}
+
+#[test]
 fn unchanged_task_list_does_not_wait_for_the_persistence_lock() {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -1031,4 +1270,1731 @@ fn unchanged_task_list_does_not_wait_for_the_persistence_lock() {
             .len(),
         1
     );
+}
+
+#[test]
+fn native_task_lookup_tracks_alias_changes_and_rekeys() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    let mut task =
+        RuntimeTaskLink::new_pending("task".into(), "/tmp/workspace".into(), "Task".into());
+    task.runtime = "acp".into();
+    task.thread_id = Some("thread".into());
+    task.runtime_handle["executorSession"] = serde_json::json!({"sessionId":"session"});
+    store.upsert_task(task);
+
+    assert_eq!(store.canonical_local_task_id("thread"), "task");
+    assert_eq!(store.canonical_local_task_id("session"), "task");
+    store
+        .try_update_task("task", |task| {
+            task.thread_id = Some("renamed-thread".into());
+        })
+        .unwrap()
+        .unwrap();
+    assert!(store.find_summary_by_thread_id("thread").is_none());
+
+    let restarted = RuntimeWorkStore::new(path);
+    assert_eq!(restarted.canonical_local_task_id("session"), "task");
+    restarted
+        .rekey_task_when(
+            "task",
+            "rekeyed-task",
+            |_| true,
+            |task| {
+                task.runtime_handle["executorSession"]["sessionId"] =
+                    serde_json::json!("new-session");
+            },
+        )
+        .unwrap();
+    assert_eq!(store.canonical_local_task_id("new-session"), "rekeyed-task");
+    assert_eq!(
+        store.canonical_local_task_id("renamed-thread"),
+        "rekeyed-task"
+    );
+    assert!(store.find_summary_by_thread_id("session").is_none());
+
+    restarted.delete_task("rekeyed-task").unwrap();
+    assert!(store.find_summary_by_thread_id("new-session").is_none());
+}
+
+#[test]
+fn supervision_candidates_follow_enable_archive_and_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let index = root.path().join("index.json");
+    let store = RuntimeWorkStore::new(index.clone());
+    for id in ["ordinary", "supervised"] {
+        store.upsert_task(RuntimeTaskLink::new_pending(
+            id.into(),
+            "/tmp/workspace".into(),
+            id.into(),
+        ));
+    }
+    let supervisor = serde_json::from_value(serde_json::json!({
+        "mode":"auto", "status":"active", "instructions":"", "suggestions":[]
+    }))
+    .unwrap();
+
+    assert!(store.supervised_task_summaries().is_empty());
+    store.update_task_without_snapshot("supervised", |task| {
+        task.supervisor = Some(supervisor);
+    });
+    assert_eq!(
+        store.supervised_task_summaries()[0].local_task_id,
+        "supervised"
+    );
+    let reopened = RuntimeWorkStore::new(index);
+    assert_eq!(reopened.supervised_task_summaries().len(), 1);
+    reopened
+        .try_update_task("supervised", |task| task.status = "archived".into())
+        .unwrap()
+        .unwrap();
+    assert!(reopened.supervised_task_summaries().is_empty());
+}
+
+#[test]
+fn manual_review_stays_out_of_the_pre_trigger_scheduler() {
+    let root = tempfile::tempdir().unwrap();
+    let index = root.path().join("index.json");
+    let database = root.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+    let mut task = RuntimeTaskLink::new_pending(
+        "task".into(),
+        root.path().display().to_string(),
+        "Draft".into(),
+    );
+    task.thread_id = Some("thread".into());
+    task.supervisor = Some(crate::runtime_work::response::RuntimeSupervisorState {
+        trigger_mode: crate::runtime_work::supervisor_review::TRIGGER_MODE_MANUAL.into(),
+        ..Default::default()
+    });
+    store.try_upsert_task(task).unwrap();
+
+    // Older schedulers pick up every enabled supervisor without checking its trigger.
+    let db = rusqlite::Connection::open(&database).unwrap();
+    let bytes: Vec<u8> = db
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id='task'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let legacy: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(legacy["thread_id"], "thread");
+    assert!(legacy["supervisor"].is_null() || legacy["supervisor"]["status"] == "disabled");
+    let reopened = RuntimeWorkStore::open_device(index, &database, false);
+    assert!(reopened.due_supervised_task_ids(i64::MAX).is_empty());
+    let restored = reopened.get_task("task").unwrap().supervisor.unwrap();
+    assert_eq!(restored.trigger_mode, "manual");
+    assert_eq!(restored.status, "active");
+}
+
+#[test]
+fn claude_atomic_outcome_commits_session_and_reply_together() {
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let index = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+    assert!(!store.uses_legacy_storage());
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task".into(),
+        ".".into(),
+        "Task".into(),
+        "claude_code",
+    );
+    task.runtime_handle["executorSession"] = json!({"sessionId":"original"});
+    store.upsert_task(task);
+    let peer = RuntimeWorkStore::open_device(index.clone(), &database, false);
+    let db = rusqlite::Connection::open(&database).unwrap();
+    let generation = || {
+        db.query_row("SELECT generation FROM runtime_work_import", [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap()
+    };
+    let before = generation();
+    let reply = json!({"id":"task:assistant:reply","role":"assistant","turnId":"reply"});
+    let write = |session| {
+        store.record_shell_outcome_if(
+            "task",
+            "reply",
+            reply.clone(),
+            101,
+            Some(PortableTurnStatus::Completed),
+            None,
+            |_| true,
+            |task| {
+                assert!(task.runtime_handle.get("messages").is_none());
+                task.runtime_handle["executorSession"] = json!({"sessionId":session});
+            },
+        )
+    };
+    for table in ["runtime_work_messages", "runtime_work_turn_changes"] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER reject_outcome BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'fixture rejected outcome write'); END;"
+        ))
+        .unwrap();
+        assert!(write("uncommitted").is_err());
+        assert_eq!(generation(), before);
+        let unchanged = peer.get_task("task").unwrap();
+        assert_eq!(
+            unchanged.runtime_handle["executorSession"]["sessionId"],
+            "original"
+        );
+        assert!(unchanged.runtime_handle["messages"].is_null());
+        assert_eq!(
+            peer.portable_turn("task", "reply").unwrap().unwrap()["status"],
+            "not_committed",
+        );
+        db.execute_batch("DROP TRIGGER reject_outcome").unwrap();
+    }
+
+    assert!(write("confirmed").unwrap().is_some());
+    assert_eq!(generation(), before + 1);
+    let committed = peer.get_task("task").unwrap();
+    assert_eq!(
+        committed.runtime_handle["executorSession"]["sessionId"],
+        "confirmed"
+    );
+    assert_eq!(committed.runtime_handle["messages"], json!([reply]));
+    assert_eq!(
+        peer.portable_turn("task", "reply").unwrap().unwrap()["status"],
+        "completed",
+    );
+
+    assert!(write("replayed").is_ok());
+    assert_eq!(generation(), before + 1);
+    let reopened = RuntimeWorkStore::open_device(index, &database, false);
+    let restored = reopened.get_task("task").unwrap();
+    assert_eq!(
+        restored.runtime_handle["executorSession"]["sessionId"],
+        "confirmed"
+    );
+    assert_eq!(restored.runtime_handle["messages"], json!([reply]));
+}
+
+#[test]
+fn migrated_device_writes_task_rows_and_reads_legacy_export_after_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let old = RuntimeWorkStore::new(legacy.clone());
+    let mut task =
+        RuntimeTaskLink::new_pending("task".into(), "/tmp/workspace".into(), "Task".into());
+    task.runtime = "acp".into();
+    task.runtime_handle["executorSession"] = serde_json::json!({"sessionId":"before"});
+    task.runtime_handle["messages"] = serde_json::json!([{"role":"user", "turnId":"old"}]);
+    old.upsert_task(task);
+    let original = fs::read(&legacy).unwrap();
+    drop(old);
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+
+    let owner = RuntimeWorkStore::open_device(legacy.clone(), &database, false);
+    let peer = RuntimeWorkStore::open_device(legacy.clone(), &database, false);
+    owner
+        .try_update_task_with_transcript("task", |task| {
+            task.runtime_handle["executorSession"]["sessionId"] = serde_json::json!("after");
+            task.runtime_handle["messages"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"role":"assistant", "turnId":"next"}));
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(peer.canonical_local_task_id("after"), "task");
+    let message = serde_json::json!({"id":"turn-2:assistant","role":"assistant","turnId":"turn-2"});
+    let sql = rusqlite::Connection::open(&database).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER keep_existing_messages BEFORE DELETE ON runtime_work_messages
+         BEGIN SELECT RAISE(ABORT, 'append must not replace existing transcript rows'); END;",
+    )
+    .unwrap();
+    let presentation = serde_json::json!({"clientUserMessageId":"command-2","turnId":"turn-2","content":"Presentation"});
+    owner
+        .record_shell_message(
+            "task",
+            "turn-2",
+            Some(message.clone()),
+            Some(presentation.clone()),
+            |task| {
+                assert!(task.runtime_handle.get("messages").is_none());
+                assert!(task
+                    .runtime_handle
+                    .get("userMessagePresentations")
+                    .is_none());
+                task.title = "Committed turn".into();
+            },
+        )
+        .unwrap();
+    owner
+        .record_shell_message("task", "turn-2", Some(message), None, |task| {
+            task.title = "Duplicate turn".into();
+        })
+        .unwrap();
+    assert_eq!(peer.get_task("task").unwrap().title, "Committed turn");
+    assert_eq!(
+        peer.read_indexed_task("task", |task, index| index
+            .has_bound_client(&task.runtime_handle, "command-2")),
+        Some(true)
+    );
+    assert_eq!(
+        peer.get_task("task").unwrap().runtime_handle["userMessagePresentations"][0],
+        presentation
+    );
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM runtime_work_messages WHERE task_id = 'task' AND turn_id = 'turn-2'",
+            [],
+            |row| row.get::<_, u64>(0),
+        ).unwrap(),
+        1,
+    );
+    sql.execute_batch("DROP TRIGGER keep_existing_messages")
+        .unwrap();
+    drop(owner);
+
+    let restarted = RuntimeWorkStore::open_device(legacy.clone(), &database, false);
+    let loaded = restarted.get_task("task").unwrap();
+    assert_eq!(loaded.runtime_handle["messages"][0]["turnId"], "old");
+    assert_eq!(loaded.runtime_handle["messages"][1]["turnId"], "next");
+    assert_eq!(loaded.runtime_handle["messages"][2]["turnId"], "turn-2");
+    assert_eq!(fs::read(&legacy).unwrap(), original);
+    let export = home.path().join("export.json");
+    runtime_work_storage_command("export", home.path(), Some(&export)).unwrap();
+    let compatibility = RuntimeWorkStore::new(export);
+    assert_eq!(
+        compatibility.get_task("task").unwrap().runtime_handle["messages"],
+        loaded.runtime_handle["messages"]
+    );
+    restarted.delete_task("task").unwrap();
+    assert!(peer.get_task("task").is_none());
+    assert_eq!(fs::read(&legacy).unwrap(), original);
+}
+
+#[test]
+fn schema_three_fresh_store_uses_sqlite_and_keeps_existing_unmigrated_index_untouched() {
+    let fresh = tempfile::tempdir().unwrap();
+    let fresh_home = fresh.path();
+    let fresh_index = fresh_home.join("runtime-work/index.json");
+    let fresh_db = fresh_home.join("data/tasks.sqlite");
+    let fresh_store = RuntimeWorkStore::open_device(fresh_index.clone(), &fresh_db, true);
+    fresh_store
+        .try_upsert_task(RuntimeTaskLink::new_pending(
+            "task".into(),
+            "/tmp/workspace".into(),
+            "Fresh task".into(),
+        ))
+        .unwrap();
+    assert!(!fresh_index.exists());
+    assert!(fresh_db.is_file());
+    let fresh_restarted = RuntimeWorkStore::open_device(fresh_index, &fresh_db, true);
+    assert_eq!(
+        fresh_restarted.get_task("task").unwrap().title,
+        "Fresh task"
+    );
+
+    let old = tempfile::tempdir().unwrap();
+    let old_home = old.path();
+    let old_index = old_home.join("runtime-work/index.json");
+    let old_db = old_home.join("data/tasks.sqlite");
+    RuntimeWorkStore::new(old_index.clone()).upsert_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "/tmp/workspace".into(),
+        "Existing task".into(),
+    ));
+    let before = fs::read(&old_index).unwrap();
+    let old_store = RuntimeWorkStore::open_device(old_index.clone(), &old_db, true);
+    assert_eq!(old_store.get_task("task").unwrap().title, "Existing task");
+    assert_eq!(fs::read(&old_index).unwrap(), before);
+    assert!(!old_db.exists());
+}
+
+#[test]
+fn binding_an_opening_prompt_writes_only_that_presentation() {
+    use crate::runtime_work::runtime_handle_messages::bind_runtime_handle_user_message_presentation_to_turn;
+    use serde_json::json;
+
+    let mut writes = Vec::new();
+    for size in [2, 64, 8192] {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("index.json");
+        let database = root.path().join("tasks.sqlite");
+        let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+        let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+        task.runtime_handle["userMessagePresentations"] = Value::Array(
+            (0..size)
+                .map(|i| json!({"clientUserMessageId":format!("user-{i}"),"content":"Same text"}))
+                .collect(),
+        );
+        store.try_upsert_task(task).unwrap();
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch(
+            "CREATE TABLE writes(ordinal INTEGER);
+            CREATE TRIGGER count_updated AFTER UPDATE ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(new.ordinal); END;
+            CREATE TRIGGER count_deleted AFTER DELETE ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(old.ordinal); END;
+            CREATE TRIGGER count_inserted AFTER INSERT ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(new.ordinal); END;",
+        )
+        .unwrap();
+        let last = size - 1;
+        let client_id = format!("user-{last}");
+        for _ in 0..2 {
+            let snapshot = store
+                .update_native_prompt(
+                    "task",
+                    Some(&client_id),
+                    |task| {
+                        assert_eq!(
+                            task.runtime_handle["userMessagePresentations"]
+                                .as_array()
+                                .unwrap()
+                                .len(),
+                            1
+                        );
+                        bind_runtime_handle_user_message_presentation_to_turn(
+                            &mut task.runtime_handle,
+                            &client_id,
+                            "turn",
+                            Some("thread"),
+                        );
+                    },
+                    Clone::clone,
+                )
+                .unwrap();
+            assert_eq!(
+                snapshot.runtime_handle["userMessagePresentations"][0]["turnId"],
+                "turn"
+            );
+        }
+        if size == 2 {
+            db.execute_batch(
+                "CREATE TRIGGER reject_second BEFORE UPDATE ON runtime_work_presentations
+                 WHEN old.ordinal = 1 BEGIN SELECT RAISE(ABORT, 'reject binding'); END;",
+            )
+            .unwrap();
+            assert!(store
+                .update_native_prompt(
+                    "task",
+                    Some(&client_id),
+                    |task| {
+                        task.runtime_handle["userMessagePresentations"][0]["turnId"] =
+                            json!("rejected");
+                    },
+                    |_| ()
+                )
+                .is_none());
+            assert_eq!(
+                store.get_task("task").unwrap().runtime_handle["userMessagePresentations"][last]
+                    ["turnId"],
+                "turn"
+            );
+            let failed = store.try_update_task_with_transcript("task", |task| {
+                task.runtime_handle["userMessagePresentations"][0]["turnId"] = json!("new-first");
+                task.runtime_handle["userMessagePresentations"][1]["turnId"] = json!("new-last");
+            });
+            assert!(failed.unwrap_err().to_string().contains("reject binding"));
+            assert!(
+                store.get_task("task").unwrap().runtime_handle["userMessagePresentations"][0]
+                    .get("turnId")
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            store.read_indexed_task("task", |task, index| {
+                index.has_bound_client(&task.runtime_handle, &client_id)
+                    && index
+                        .matching(Some("thread"), &["turn"].into(), &Default::default())
+                        .into_iter()
+                        .eq([last])
+                    && index
+                        .matching(Some("thread"), &["rejected"].into(), &Default::default())
+                        .is_empty()
+            }),
+            Some(true)
+        );
+        writes.push(
+            db.query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
+                Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
+            })
+            .unwrap(),
+        );
+        store.update_task_without_snapshot_with_transcript("task", |task| {
+            crate::runtime_work::runtime_handle_messages::append_runtime_handle_user_message_presentation(
+                &mut task.runtime_handle,
+                json!({"clientUserMessageId":"next", "content":"Next prompt"}),
+            );
+        }).unwrap();
+        let appended: (usize, usize) = db
+            .query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(appended, (2, size));
+        let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+        let restored = reopened.get_task("task").unwrap();
+        let rows = restored.runtime_handle["userMessagePresentations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), size + 1);
+        assert_eq!(rows[size]["clientUserMessageId"], "next");
+        assert_eq!(rows[last]["turnId"], "turn");
+        assert_eq!(rows[last]["sessionThreadId"], "thread");
+        assert!(rows[0].get("turnId").is_none());
+    }
+    assert_eq!(writes, [(1, 1), (1, 63), (1, 8191)]);
+}
+
+#[test]
+fn prompt_binding_reselects_the_first_matching_row_after_a_concurrent_write() {
+    use crate::runtime_work::runtime_handle_messages::bind_runtime_handle_user_message_presentation_to_turn;
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+    task.runtime_handle["userMessagePresentations"] = json!([
+        {"clientUserMessageId":"other"}, {"clientUserMessageId":"prompt"}
+    ]);
+    store.try_upsert_task(task).unwrap();
+    let peer = RuntimeWorkStore::open_device(legacy.clone(), &database, false);
+    let mut insert = true;
+    let bound =
+        store
+            .update_native_prompt(
+                "task",
+                Some("prompt"),
+                |task| {
+                    if std::mem::take(&mut insert) {
+                        peer.try_update_task_with_transcript("task", |current| {
+                current.runtime_handle["userMessagePresentations"].as_array_mut().unwrap()
+                    .insert(0, json!({"client_user_message_id":"prompt", "content":"Original"}));
+            }).unwrap();
+                    }
+                    bind_runtime_handle_user_message_presentation_to_turn(
+                        &mut task.runtime_handle,
+                        "prompt",
+                        "turn",
+                        Some("thread"),
+                    );
+                },
+                |task| task.runtime_handle["userMessagePresentations"][0].clone(),
+            )
+            .unwrap();
+    assert_eq!(bound["content"], "Original");
+    assert_eq!(bound["turnId"], "turn");
+    let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+    let restored = reopened.get_task("task").unwrap();
+    let rows = &restored.runtime_handle["userMessagePresentations"];
+    assert_eq!(rows[0], bound);
+    assert!(rows[1].get("turnId").is_none() && rows[2].get("turnId").is_none());
+}
+
+#[test]
+fn attachment_index_survives_interleaved_terminal_output() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let peer = RuntimeWorkStore::open_device(legacy, &database, false);
+    let mut task = RuntimeTaskLink::new_pending("task".into(), ".".into(), "Task".into());
+    task.thread_id = Some("thread".into());
+    task.running = false;
+    task.updated_at = 100;
+    task.completed_at = None;
+    let mut messages = vec![json!({}); 300];
+    messages.push(json!({"attachments":[{"id":1,"local_path":"image.png"}]}));
+    task.runtime_handle = serde_json::json!({
+        "messages": messages,
+        "userMessagePresentations":[{"clientUserMessageId":"prompt","attachments":[{"id":2,"local_path":"note.txt"}]}],
+        "completedTranscriptThreadId":"thread",
+        "completedTranscriptMessages":[{"id":"cached","blocks":[{
+            "id":"command","status":"running",
+            "render_payload":{"kind":"command_execution","status":"inProgress"}
+        }]}]
+    });
+    store.try_upsert_task(task).unwrap();
+    let _ = peer.get_task("task").unwrap();
+    let scans =
+        |target: &RuntimeWorkStore| target.index.lock().unwrap().tasks.attachment_full_scans;
+
+    let before_incremental = (scans(&store), scans(&peer));
+    for output in ["first", "second"] {
+        let mut updated = false;
+        store.update_completed_codex_command("task", "command", |block| {
+            updated = true;
+            block.insert("output".into(), json!(output));
+        });
+        assert!(updated);
+        store.record_completed_codex_output(
+            "task",
+            1,
+            "thread",
+            vec![json!({"id":output,"blocks":[]})],
+            |_, _| {},
+        );
+    }
+    store
+        .update_task_title("task", |title, _| *title = "renamed".into())
+        .unwrap();
+    for timestamp in [90, 80] {
+        store.repair_legacy_activity_time("task", timestamp);
+        assert_eq!(
+            store.read_task("task", |task| task.completed_at),
+            Some(Some(90))
+        );
+    }
+    for turn in ["turn-a", "turn-b"] {
+        store
+            .update_native_prompt(
+                "task",
+                Some("prompt"),
+                |task| task.runtime_handle["userMessagePresentations"][0]["turnId"] = json!(turn),
+                |_| (),
+            )
+            .unwrap();
+    }
+    // Appending a second reference to the same attachment and clearing the first keeps the path valid.
+    store
+        .record_shell_message(
+            "task",
+            "",
+            None,
+            Some(json!({"clientUserMessageId":"prompt-2","attachments":[{"id":2,"local_path":"note.txt"}]})),
+            |_| {},
+        )
+        .unwrap();
+    store
+        .update_native_prompt(
+            "task",
+            Some("prompt"),
+            |task| task.runtime_handle["userMessagePresentations"][0]["attachments"] = json!([]),
+            |_| (),
+        )
+        .unwrap();
+    assert_eq!(
+        store.task_attachment_path("task", Some(2), None).unwrap().1,
+        "note.txt"
+    );
+    // Peer reads the incremental SQLite delta and resolves the attachment without any full scan.
+    assert_eq!(
+        peer.task_attachment_path("task", Some(2), None).unwrap().1,
+        "note.txt"
+    );
+
+    // Removing the remaining reference denies access without a full scan.
+    store
+        .update_native_prompt(
+            "task",
+            Some("prompt-2"),
+            |task| task.runtime_handle["userMessagePresentations"][0]["attachments"] = json!([]),
+            |_| (),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .task_attachment_path("task", Some(2), Some("note.txt"))
+            .unwrap_err()
+            .code,
+        "workspace_access_denied"
+    );
+    assert_eq!(
+        peer.task_attachment_path("task", Some(2), Some("note.txt"))
+            .unwrap_err()
+            .code,
+        "workspace_access_denied"
+    );
+    store
+        .append_codex_platform_input(
+            "task",
+            json!({"id":"echo","attachments":[{"id":3,"local_path":"echo.png"}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        store.task_attachment_path("task", Some(3), None).unwrap().1,
+        "echo.png"
+    );
+    store
+        .record_shell_message(
+            "task",
+            "",
+            None,
+            Some(json!({"clientUserMessageId":"prompt-3","attachments":[{"id":4,"local_path":"persisted.png"}]})),
+            |_| {},
+        )
+        .unwrap();
+    store
+        .update_task("task", |task| task.running = true)
+        .unwrap();
+    store
+        .update_task_without_snapshot("task", |task| {
+            task.turn_status = Some("inProgress".into());
+        })
+        .unwrap();
+    store
+        .try_update_task("task", |task| {
+            task.goal_status = Some("active".into());
+        })
+        .unwrap();
+    store
+        .upsert_user_message_presentation(
+            "task",
+            json!({"clientUserMessageId":"guidance-1","attachments":[{"id":5,"local_path":"guidance.png"}]}),
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(
+        store.task_attachment_path("task", Some(5), None).unwrap().1,
+        "guidance.png"
+    );
+    assert_eq!(
+        store.task_attachment_path("task", Some(1), None).unwrap().1,
+        "image.png"
+    );
+    assert_eq!(
+        peer.task_attachment_path("task", Some(5), None).unwrap().1,
+        "guidance.png"
+    );
+    store
+        .record_task_send(
+            "task",
+            Some(json!({"clientUserMessageId":"send-1","attachments":[{"id":6,"local_path":"send.png"}]})),
+            |task| {
+                task.updated_at += 1;
+                !task.has_platform_history()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.task_attachment_path("task", Some(6), None).unwrap().1,
+        "send.png"
+    );
+    assert_eq!(
+        peer.task_attachment_path("task", Some(6), None).unwrap().1,
+        "send.png"
+    );
+    assert_eq!(
+        store
+            .task_attachment_path("task", Some(3), Some("echo.png"))
+            .unwrap_err()
+            .code,
+        "workspace_access_denied",
+        "record_task_send clearing messages must clear MESSAGE_SOURCE attachments"
+    );
+    assert_eq!(
+        store
+            .task_attachment_path("task", Some(1), Some("image.png"))
+            .unwrap_err()
+            .code,
+        "workspace_access_denied"
+    );
+    assert_eq!(
+        peer.task_attachment_path("task", Some(4), None).unwrap().1,
+        "persisted.png"
+    );
+    assert_eq!(
+        (scans(&store), scans(&peer)),
+        before_incremental,
+        "metadata-only updates, incremental writes, peer deltas, and reads must not trigger full history scans"
+    );
+}
+
+#[test]
+fn retire_closed_session_prunes_presentations_and_revokes_retired_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runtime-work.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    let mut task = RuntimeTaskLink::new_pending("identity".into(), "/ws".into(), "Identity".into());
+    task.runtime = "codex".into();
+    task.thread_id = Some("thread-active".into());
+    task.runtime_handle = serde_json::json!({
+        "origin": {"type": "stand_in_identity"},
+        "conversationSessions": [
+            {"threadId": "thread-old", "startedAt": 1, "closedAt": 10}
+        ],
+        "userMessagePresentations": [
+            {
+                "clientUserMessageId": "old-prompt",
+                "sessionThreadId": "thread-old",
+                "attachments": [{"id": 11, "local_path": "old.txt"}]
+            },
+            {
+                "clientUserMessageId": "active-prompt",
+                "sessionThreadId": "thread-active",
+                "attachments": [{"id": 12, "local_path": "active.txt"}]
+            }
+        ]
+    });
+    store.upsert_task(task);
+    assert_eq!(
+        store
+            .task_attachment_path("identity", Some(11), None)
+            .unwrap()
+            .1,
+        "old.txt"
+    );
+    assert_eq!(
+        store
+            .task_attachment_path("identity", Some(12), None)
+            .unwrap()
+            .1,
+        "active.txt"
+    );
+
+    let updated = store
+        .try_update_task_segments(
+            "identity",
+            ClosedHistoryChange::Retire,
+            |_| true,
+            |link| {
+                assert!(
+                    crate::runtime_work::conversation_sessions::retire_closed_session(
+                        link,
+                        "thread-old",
+                        10,
+                        20,
+                    )
+                );
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let presentations = updated.runtime_handle["userMessagePresentations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(presentations.len(), 1);
+    assert_eq!(presentations[0]["clientUserMessageId"], "active-prompt");
+    assert_eq!(
+        store
+            .task_attachment_path("identity", Some(11), Some("old.txt"))
+            .unwrap_err()
+            .code,
+        "workspace_access_denied"
+    );
+    assert_eq!(
+        store
+            .task_attachment_path("identity", Some(12), None)
+            .unwrap()
+            .1,
+        "active.txt"
+    );
+
+    let reopened = RuntimeWorkStore::new(path);
+    let persisted = reopened.get_task("identity").unwrap();
+    let persisted_presentations = persisted.runtime_handle["userMessagePresentations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(persisted_presentations.len(), 1);
+    assert_eq!(
+        persisted_presentations[0]["clientUserMessageId"],
+        "active-prompt"
+    );
+    assert_eq!(
+        reopened
+            .task_attachment_path("identity", Some(11), Some("old.txt"))
+            .unwrap_err()
+            .code,
+        "workspace_access_denied"
+    );
+    assert_eq!(
+        reopened
+            .task_attachment_path("identity", Some(12), None)
+            .unwrap()
+            .1,
+        "active.txt"
+    );
+}
+
+#[test]
+fn metadata_only_sqlite_writes_preserve_codex_has_messages_and_normalized_claude_metadata() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+
+    let mut codex = RuntimeTaskLink::new_pending("codex-task".into(), "/ws".into(), "Codex".into());
+    codex.runtime = "codex".into();
+    store.upsert_task(codex);
+    store
+        .append_codex_platform_input(
+            "codex-task",
+            serde_json::json!({"id": "echo-1", "role": "user", "content": "transient echo"}),
+        )
+        .unwrap();
+    store
+        .update_task("codex-task", |task| task.title = "Codex Updated".into())
+        .unwrap();
+    store
+        .try_update_task("codex-task", |task| {
+            task.goal_status = Some("active".into())
+        })
+        .unwrap();
+
+    let mut claude =
+        RuntimeTaskLink::new_pending("claude-task".into(), "/ws".into(), "Claude".into());
+    claude.runtime = "claude_code".into();
+    claude.runtime_handle = serde_json::json!({
+        "messages": [{"id": "m-1", "role": "assistant", "content": "saved reply", "status": "done"}],
+        "userMessagePresentations": [{"clientUserMessageId": "p-1", "content": "saved prompt"}]
+    });
+    store.upsert_task(claude);
+    store
+        .update_task_thread("claude-task", |task| {
+            task.thread_id = Some("claude-session-1".into());
+        })
+        .unwrap();
+    store
+        .try_update_task_segments(
+            "claude-task",
+            ClosedHistoryChange::Bind,
+            |_| true,
+            |task| {
+                task.title = "Claude Bound".into();
+            },
+        )
+        .unwrap();
+
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    let (codex_has_messages, codex_meta): (bool, Vec<u8>) = conn
+        .query_row(
+            "SELECT has_messages, metadata FROM runtime_work_tasks WHERE task_id = 'codex-task'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        !codex_has_messages,
+        "codex task must not persist has_messages=1"
+    );
+    let codex_meta_json: Value = serde_json::from_slice(&codex_meta).unwrap();
+    assert!(codex_meta_json["runtimeHandle"].get("messages").is_none());
+
+    let (claude_has_messages, claude_meta): (bool, Vec<u8>) = conn
+        .query_row(
+            "SELECT has_messages, metadata FROM runtime_work_tasks WHERE task_id = 'claude-task'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        claude_has_messages,
+        "claude task must retain has_messages=1"
+    );
+    let claude_meta_json: Value = serde_json::from_slice(&claude_meta).unwrap();
+    assert!(
+        claude_meta_json["runtimeHandle"].get("messages").is_none(),
+        "metadata blob must not contain normalized messages"
+    );
+    assert!(
+        claude_meta_json["runtimeHandle"]
+            .get("userMessagePresentations")
+            .is_none(),
+        "metadata blob must not contain normalized presentations"
+    );
+
+    let reopened = RuntimeWorkStore::open_device(legacy, &database, true);
+    let reopened_codex = reopened.get_task("codex-task").unwrap();
+    assert!(
+        reopened_codex.runtime_handle.get("messages").is_none(),
+        "reopened codex task must not inject empty messages array"
+    );
+    let reopened_claude = reopened.get_task("claude-task").unwrap();
+    assert_eq!(reopened_claude.title, "Claude Bound");
+    assert_eq!(
+        reopened_claude.runtime_handle["messages"][0]["content"],
+        "saved reply"
+    );
+    assert_eq!(
+        reopened_claude.runtime_handle["userMessagePresentations"][0]["content"],
+        "saved prompt"
+    );
+}
+
+#[test]
+fn record_task_send_on_scoped_codex_task_preserves_enrolled_sqlite_messages() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let peer = RuntimeWorkStore::open_device(legacy, &database, true);
+
+    let mut codex =
+        RuntimeTaskLink::new_pending("scoped-codex".into(), "/ws".into(), "Scoped Codex".into());
+    codex.runtime = "codex".into();
+    codex.runtime_handle["messages"] = serde_json::json!([{
+        "id": "init-user",
+        "turnId": "initial-turn",
+        "role": "user",
+        "content": "Initial scoped prompt",
+        "createdAt": 1
+    }]);
+    store
+        .try_create_scoped_task(codex, "account:1", "initial-turn")
+        .unwrap();
+
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    let enrolled_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM runtime_work_messages WHERE task_id = 'scoped-codex'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        enrolled_before, 1,
+        "scoped codex creation must enroll initial message row in SQLite"
+    );
+
+    store
+        .append_codex_platform_input(
+            "scoped-codex",
+            serde_json::json!({
+                "id": "echo-1",
+                "role": "user",
+                "content": "transient echo",
+                "attachments": [{"id": 21, "local_path": "echo.txt"}]
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .task_attachment_path("scoped-codex", Some(21), None)
+            .unwrap()
+            .1,
+        "echo.txt"
+    );
+
+    let scans_before = store.index.lock().unwrap().tasks.attachment_full_scans;
+    store
+        .record_task_send(
+            "scoped-codex",
+            Some(serde_json::json!({
+                "clientUserMessageId": "send-1",
+                "attachments": [{"id": 22, "local_path": "send.txt"}]
+            })),
+            |task| {
+                task.updated_at += 1;
+                !task.has_platform_history()
+            },
+        )
+        .unwrap();
+
+    let enrolled_after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM runtime_work_messages WHERE task_id = 'scoped-codex'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        enrolled_after, 1,
+        "record_task_send on Codex must not delete enrolled SQLite runtime_work_messages rows"
+    );
+    let current = store.get_task("scoped-codex").unwrap();
+    assert!(
+        current.runtime_handle.get("messages").is_none(),
+        "in-memory transient Codex messages must still be cleared"
+    );
+    assert_eq!(
+        store
+            .task_attachment_path("scoped-codex", Some(21), Some("echo.txt"))
+            .unwrap_err()
+            .code,
+        "workspace_access_denied"
+    );
+    assert_eq!(
+        store
+            .task_attachment_path("scoped-codex", Some(22), None)
+            .unwrap()
+            .1,
+        "send.txt"
+    );
+    assert_eq!(
+        peer.task_attachment_path("scoped-codex", Some(22), None)
+            .unwrap()
+            .1,
+        "send.txt"
+    );
+    assert_eq!(
+        store.index.lock().unwrap().tasks.attachment_full_scans,
+        scans_before,
+        "record_task_send must not trigger full attachment scans"
+    );
+}
+
+#[test]
+fn shell_append_and_settlement_sync_peer_attachments_without_full_scans() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let peer = RuntimeWorkStore::open_device(legacy, &database, true);
+
+    let mut claude =
+        RuntimeTaskLink::new_pending("claude-shell".into(), "/ws".into(), "Claude".into());
+    claude.runtime = "claude_code".into();
+    claude.runtime_handle["messages"] = serde_json::json!([{
+        "id": "m-0",
+        "turnId": "turn-0",
+        "role": "user",
+        "content": "Initial",
+        "attachments": [{"id": 30, "local_path": "init.txt"}]
+    }]);
+    store.upsert_task(claude);
+    assert_eq!(
+        peer.task_attachment_path("claude-shell", Some(30), None)
+            .unwrap()
+            .1,
+        "init.txt"
+    );
+
+    let scans_before = (
+        store.index.lock().unwrap().tasks.attachment_full_scans,
+        peer.index.lock().unwrap().tasks.attachment_full_scans,
+    );
+    store
+        .append_runtime_message(
+            "claude-shell",
+            serde_json::json!({
+                "id": "m-1",
+                "turnId": "turn-1",
+                "role": "user",
+                "content": "Follow-up",
+                "attachments": [{"id": 31, "local_path": "followup.txt"}]
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .task_attachment_path("claude-shell", Some(31), None)
+            .unwrap()
+            .1,
+        "followup.txt"
+    );
+    assert_eq!(
+        peer.task_attachment_path("claude-shell", Some(31), None)
+            .unwrap()
+            .1,
+        "followup.txt"
+    );
+
+    store
+        .record_shell_settlement(
+            "claude-shell",
+            "turn-1",
+            serde_json::json!({
+                "id": "m-2",
+                "turnId": "turn-1",
+                "role": "assistant",
+                "content": "Done",
+                "status": "done",
+                "attachments": [{"id": 32, "local_path": "reply.txt"}]
+            }),
+            |task| {
+                task.status = "done".into();
+                task.interaction_status = Some("waitingForUserInput".into());
+                task.updated_at += 1;
+                false
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .task_attachment_path("claude-shell", Some(32), None)
+            .unwrap()
+            .1,
+        "reply.txt"
+    );
+    assert_eq!(
+        peer.task_attachment_path("claude-shell", Some(32), None)
+            .unwrap()
+            .1,
+        "reply.txt"
+    );
+    assert_eq!(
+        (
+            store.index.lock().unwrap().tasks.attachment_full_scans,
+            peer.index.lock().unwrap().tasks.attachment_full_scans,
+        ),
+        scans_before,
+        "append_runtime_message and record_shell_settlement must sync peers incrementally with 0 full scans"
+    );
+
+    // Repeating settlement with the same message.id (even when clear_messages=true) must settle
+    // terminal metadata without duplicating or wiping persisted/in-memory messages and attachments.
+    store
+        .record_shell_settlement(
+            "claude-shell",
+            "turn-1",
+            serde_json::json!({
+                "id": "m-2",
+                "turnId": "turn-1",
+                "role": "assistant",
+                "content": "Done duplicate",
+                "status": "done"
+            }),
+            |task| {
+                task.status = "done".into();
+                task.interaction_status = None;
+                task.title = "Settled".into();
+                task.completed_at = Some(999);
+                task.updated_at += 1;
+                true
+            },
+        )
+        .unwrap();
+    let settled = store.get_task("claude-shell").unwrap();
+    assert_eq!(settled.interaction_status, None);
+    assert_eq!(settled.title, "Settled");
+    assert_eq!(settled.completed_at, Some(999));
+    assert_eq!(
+        settled.runtime_handle["messages"].as_array().unwrap().len(),
+        3,
+        "duplicate settlement message id must neither duplicate nor wipe existing rows"
+    );
+    assert_eq!(
+        store
+            .task_attachment_path("claude-shell", Some(32), None)
+            .unwrap()
+            .1,
+        "reply.txt"
+    );
+    let peer_settled = peer.get_task("claude-shell").unwrap();
+    assert_eq!(peer_settled.interaction_status, None);
+    assert_eq!(peer_settled.title, "Settled");
+    assert_eq!(
+        peer_settled.runtime_handle["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        peer.task_attachment_path("claude-shell", Some(32), None)
+            .unwrap()
+            .1,
+        "reply.txt"
+    );
+
+    assert_eq!(
+        (
+            store.index.lock().unwrap().tasks.attachment_full_scans,
+            peer.index.lock().unwrap().tasks.attachment_full_scans,
+        ),
+        scans_before
+    );
+
+    // Non-object runtime_handle (e.g. Value::Null) must auto-initialize instead of returning None.
+    let mut null_handle_task = RuntimeTaskLink {
+        local_task_id: "null-handle".into(),
+        runtime: "codex".into(),
+        goal_status: Some("active".into()),
+        runtime_handle: Value::Null,
+        ..Default::default()
+    };
+    null_handle_task.title = "Keep Me".into();
+    store.upsert_task(null_handle_task);
+    let scans_after_null_upsert = store.index.lock().unwrap().tasks.attachment_full_scans;
+    store
+        .record_task_send(
+            "null-handle",
+            Some(serde_json::json!({
+                "clientUserMessageId": "send-null",
+                "attachments": [{"id": 33, "local_path": "null.txt"}]
+            })),
+            |task| {
+                task.updated_at += 1;
+                true
+            },
+        )
+        .unwrap();
+    let updated_null = store.get_task("null-handle").unwrap();
+    assert_eq!(updated_null.title, "Keep Me");
+    assert_eq!(updated_null.goal_status.as_deref(), Some("active"));
+    assert_eq!(
+        store
+            .task_attachment_path("null-handle", Some(33), None)
+            .unwrap()
+            .1,
+        "null.txt"
+    );
+    assert_eq!(
+        store.index.lock().unwrap().tasks.attachment_full_scans,
+        scans_after_null_upsert
+    );
+}
+
+#[test]
+fn incremental_settlement_rebases_after_a_peer_write_and_publishes_once() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let owner = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    for id in ["role", "other"] {
+        owner
+            .try_upsert_task(RuntimeTaskLink::new_pending(
+                id.into(),
+                "".into(),
+                id.into(),
+            ))
+            .unwrap();
+    }
+    let completed = serde_json::json!([{
+        "id":"cached-message",
+        "blocks":[{
+            "id":"command","status":"running",
+            "render_payload":{"kind":"command_execution","status":"inProgress"}
+        }]
+    }]);
+    owner
+        .update_task("role", |task| {
+            task.thread_id = Some("native-thread".into());
+            task.runtime_handle["completedTranscriptThreadId"] = serde_json::json!("native-thread");
+            task.runtime_handle["completedTranscriptMessages"] = completed.clone();
+        })
+        .unwrap();
+    assert_eq!(owner.background_terminal_count(), 1);
+    let peer = RuntimeWorkStore::open_device(legacy, &database, false);
+    let mut staged = 0;
+    let mut committed = 0;
+    owner
+        .settle_task(
+            "role",
+            |task| {
+                staged += 1;
+                if staged == 1 {
+                    peer.update_task_metadata("other", |other| {
+                        other.title = "Updated by peer".into();
+                    })
+                    .unwrap();
+                }
+                task.title = "Completed".into();
+                (false, Some("new-receipt".into()))
+            },
+            || committed += 1,
+        )
+        .unwrap();
+    assert_eq!(staged, 2);
+    assert_eq!(committed, 1);
+    assert_eq!(owner.get_task("other").unwrap().title, "Updated by peer");
+    let role = peer.get_task("role").unwrap();
+    assert_eq!(role.title, "Completed");
+    assert!(peer.has_stand_in_role_receipt(&role, "new-receipt"));
+    assert_eq!(owner.background_terminal_count(), 1);
+    assert_eq!(
+        owner.get_task("role").unwrap().runtime_handle["completedTranscriptMessages"],
+        completed,
+    );
+}
+
+#[test]
+fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewriting_receipts() {
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let index = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task".into(),
+        ".".into(),
+        "Task".into(),
+        "claude_code",
+    );
+    let binding = |session, turn| {
+        json!({
+            "agent":"ClaudeCode", "runtimeTaskId":"task", "sessionId":session,
+            "lastUserInput":{"turnId":turn},
+        })
+    };
+    task.runtime_handle["executorSession"] = binding("source-native", "source");
+    store.upsert_task(task);
+    let lagging = RuntimeWorkStore::open_device(index.clone(), &database, false);
+    assert!(lagging.get_task("task").unwrap().runtime_handle["messages"].is_null());
+
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    db.execute_batch(
+        "INSERT INTO runtime_work_sync_enrollments VALUES ('task', 'account');
+         INSERT INTO runtime_work_sync_initial_turns VALUES ('task', 'source');
+         INSERT INTO runtime_work_sync_turn_provenance VALUES ('task');
+         INSERT INTO runtime_work_portable_lineage VALUES ('task', 'source-native', 0);",
+    )
+    .unwrap();
+    let message = |id, role, turn, content| {
+        json!({
+            "id":id, "role":role, "turnId":turn, "content":content,
+        })
+    };
+    let mut old_user = message("user-original", "user", "source", "original question");
+    old_user["clientUserMessageId"] = json!("user-original");
+    let old_reply = message("reply-original", "assistant", "source", "original reply");
+    assert!(store
+        .record_shell_message("task", "source", Some(old_user.clone()), Some(json!({
+            "clientUserMessageId":"user-original", "content":"original question", "ensureVisible":true
+        })), |_| {})
+        .is_some());
+    assert!(store
+        .record_shell_outcome(
+            "task",
+            "source",
+            old_reply.clone(),
+            100,
+            Some(PortableTurnStatus::Completed),
+        )
+        .is_some());
+    let peer = RuntimeWorkStore::open_device(index.clone(), &database, false);
+    let before = serde_json::to_value(peer.portable_feed_page("account", None).unwrap()).unwrap();
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    let receipt_id = before["items"][0]["receiptId"].as_str().unwrap();
+    let cursor = serde_json::from_value(before["nextCursor"].clone()).unwrap();
+    let generation = || {
+        db.query_row("SELECT generation FROM runtime_work_import", [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap()
+    };
+    let base = generation();
+    let mut cached = RuntimeWorkIndex::default();
+    cached.replace_task(peer.get_task("task").unwrap());
+
+    let new_user = message("user-revision", "user", "replacement", "edited question");
+    let new_reply = message(
+        "reply-revision",
+        "assistant",
+        "replacement",
+        "replacement reply",
+    );
+    let commit = |original_session| {
+        store.record_shell_turn_revision(
+            "task",
+            ShellTurnRevision {
+                source_turn_id: "source",
+                source_session_id: original_session,
+                replacement_turn_id: "replacement",
+                replacement_session: binding("replacement-native", "replacement"),
+                user: new_user.clone(),
+                reply: new_reply.clone(),
+                presentation: Some(
+                    json!({"clientUserMessageId":"user-revision","turnId":"replacement"}),
+                ),
+                timestamp: 102,
+            },
+        )
+    };
+    assert_eq!(commit("foreign-native").unwrap(), None);
+    assert_eq!(generation(), base);
+    for table in ["runtime_work_turn_revisions", "runtime_work_turn_changes"] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER reject_revision BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'fixture denied revision'); END;"
+        ))
+        .unwrap();
+        assert!(commit("source-native").is_err());
+        assert_eq!(generation(), base);
+        assert_eq!(
+            peer.get_task("task").unwrap().runtime_handle["messages"],
+            json!([old_user, old_reply])
+        );
+        assert_eq!(peer.shell_turn_replacement("task", "source").unwrap(), None);
+        assert_eq!(
+            db.query_row(
+                "SELECT tainted FROM runtime_work_portable_lineage",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        db.execute_batch("DROP TRIGGER reject_revision").unwrap();
+    }
+
+    assert_eq!(commit("source-native").unwrap(), Some(()));
+    assert_eq!(generation(), base + 1);
+    assert_eq!(commit("source-native").unwrap(), None);
+    assert_eq!(generation(), base + 1);
+    let delta_db = sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .unwrap();
+    let delta = delta_db.read_changes(base, &cached).unwrap().unwrap();
+    assert_eq!(delta.generation, base + 1);
+    assert_eq!(delta.tasks.len(), 1);
+    let sqlite::TaskRowChange::Delta { appended, .. } = &delta.tasks[0].1 else {
+        panic!("A revision must not trigger a full transcript reload");
+    };
+    assert_eq!(appended, &[new_user.clone(), new_reply.clone()]);
+    let reopened = RuntimeWorkStore::open_device(index, &database, false);
+    for reader in [&store, &peer, &lagging, &reopened] {
+        let handle = reader.get_task("task").unwrap().runtime_handle;
+        assert_eq!(
+            handle["executorSession"],
+            binding("replacement-native", "replacement")
+        );
+        assert_eq!(handle["lastTurnId"], "replacement");
+        assert_eq!(
+            handle["messages"],
+            json!([old_user, old_reply, new_user, new_reply])
+        );
+        assert_eq!(
+            handle["userMessagePresentations"][0]["ensureVisible"],
+            false
+        );
+        assert_eq!(
+            handle["userMessagePresentations"][1]["turnId"],
+            "replacement"
+        );
+        assert_eq!(
+            reader
+                .shell_turn_replacement("task", "source")
+                .unwrap()
+                .as_deref(),
+            Some("replacement")
+        );
+        let continued =
+            serde_json::to_value(reader.portable_feed_page("account", Some(&cursor)).unwrap())
+                .unwrap();
+        assert_eq!(continued["resetRequired"], false);
+        assert_eq!(continued["items"], json!([]));
+        assert_eq!(continued["nextCursor"], before["nextCursor"]);
+        let receipt = serde_json::to_value(
+            reader
+                .read_portable_feed_turn("account", receipt_id)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt["userText"], "original question");
+        assert_eq!(receipt["assistantText"], "original reply");
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT tainted FROM runtime_work_portable_lineage",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert!(db
+        .execute(
+            "DELETE FROM runtime_work_messages WHERE task_id = 'task'",
+            []
+        )
+        .is_err());
+    assert!(store.delete_task("task").is_some());
+    assert_eq!(peer.shell_turn_replacement("task", "source").unwrap(), None);
+}
+
+#[test]
+fn claude_turn_revision_rejects_a_source_with_newer_transcript_rows() {
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let index = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(index, &database, true);
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task".into(),
+        ".".into(),
+        "Task".into(),
+        "claude_code",
+    );
+    task.runtime_handle["executorSession"] = json!({
+        "agent":"ClaudeCode","runtimeTaskId":"task","sessionId":"source-native",
+        "lastUserInput":{"turnId":"source"},
+    });
+    store.upsert_task(task);
+    assert!(store
+        .record_shell_outcome(
+            "task",
+            "source",
+            json!({"id":"reply-old","role":"assistant","turnId":"source"}),
+            100,
+            Some(PortableTurnStatus::Completed),
+        )
+        .is_some());
+    assert!(store
+        .record_shell_message(
+            "task",
+            "later",
+            Some(json!({"id":"later-user","role":"user","turnId":"later"})),
+            None,
+            |_| {},
+        )
+        .is_some());
+
+    let edit = store.record_shell_turn_revision(
+        "task",
+        ShellTurnRevision {
+            source_turn_id: "source",
+            source_session_id: "source-native",
+            replacement_turn_id: "replacement",
+            replacement_session: json!({
+                "agent":"ClaudeCode","runtimeTaskId":"task","sessionId":"replacement-native",
+                "lastUserInput":{"turnId":"replacement"},
+            }),
+            user: json!({"id":"user-revision","role":"user","turnId":"replacement"}),
+            reply: json!({"id":"reply-revision","role":"assistant","turnId":"replacement"}),
+            presentation: None,
+            timestamp: 101,
+        },
+    );
+    assert_eq!(edit.unwrap(), None);
+    assert_eq!(
+        store.shell_turn_replacement("task", "source").unwrap(),
+        None
+    );
+    let task = store.get_task("task").unwrap();
+    assert_eq!(
+        task.runtime_handle["executorSession"]["sessionId"],
+        "source-native"
+    );
+    assert_eq!(task.runtime_handle["messages"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn stopped_storage_migration_rejects_idle_wal_connection_until_writer_closes() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    let old = RuntimeWorkStore::new(legacy.clone());
+    old.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(old);
+
+    // Simulate a running schema-2 executor holding an idle WAL connection to data/tasks.sqlite.
+    let holder = crate::task_runtime::LocalTaskStore::open(&database).unwrap();
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(error.to_string().contains("active writer"));
+    assert!(sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .is_none());
+
+    drop(holder);
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    let migrated = RuntimeWorkStore::open_device(legacy, &database, false);
+    assert!(!migrated.uses_legacy_storage());
+    assert_eq!(
+        migrated.get_task("legacy-task").unwrap().title,
+        "Legacy task"
+    );
+}
+
+#[test]
+fn stopped_storage_migration_rejects_live_codex_execution_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let old = RuntimeWorkStore::new(legacy.clone());
+    old.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(old);
+
+    let lock_path = home.path().join("codex/.execution.lock");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&lock_file).unwrap();
+
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!database.exists());
+
+    drop(lock_file);
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    assert!(sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn stopped_storage_migration_rejects_live_legacy_runtime_work_store() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let seed = RuntimeWorkStore::new(legacy.clone());
+    seed.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(seed);
+
+    let live_legacy = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    assert!(live_legacy.uses_legacy_storage());
+
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!database.exists());
+
+    live_legacy.upsert_task(RuntimeTaskLink::new_pending(
+        "concurrent-task".into(),
+        "/tmp/workspace".into(),
+        "Concurrent task".into(),
+    ));
+    drop(live_legacy);
+
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    let migrated = RuntimeWorkStore::open_device(legacy, &database, true);
+    assert!(!migrated.uses_legacy_storage());
+    assert_eq!(
+        migrated.get_task("legacy-task").unwrap().title,
+        "Legacy task"
+    );
+    assert_eq!(
+        migrated.get_task("concurrent-task").unwrap().title,
+        "Concurrent task"
+    );
+}
+
+#[test]
+fn open_device_waits_for_active_migration_and_opens_sqlite_instead_of_legacy_json() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let seed = RuntimeWorkStore::new(legacy.clone());
+    seed.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(seed);
+
+    // Hold the exclusive legacy-storage lock to simulate an in-flight migration committing SQLite.
+    let migration_lock = acquire_legacy_storage_exclusive_lock(&legacy).unwrap();
+    let legacy_for_thread = legacy.clone();
+    let database_for_thread = database.clone();
+    let opener = std::thread::spawn(move || {
+        RuntimeWorkStore::open_device(legacy_for_thread, &database_for_thread, true)
+    });
+
+    std::thread::sleep(Duration::from_millis(75));
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    sqlite::TaskDatabase::migrate_stopped(&database, &legacy).unwrap();
+    drop(migration_lock);
+
+    let opened = opener.join().unwrap();
+    assert!(!opened.uses_legacy_storage());
+    assert!(!opened.persistence_unavailable);
+    assert_eq!(opened.get_task("legacy-task").unwrap().title, "Legacy task");
 }

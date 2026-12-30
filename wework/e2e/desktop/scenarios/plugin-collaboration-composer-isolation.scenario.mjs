@@ -1,3 +1,4 @@
+import { waitForIssueIdentity } from '../modules/collaboration-project-navigation.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import { inputUserMessageTexts, requestContainsSkillLocator } from '../modules/desktop-server.mjs'
@@ -9,6 +10,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   BlockingNetworkProxy,
   CLOUD_DEVICE_ID,
+  DEFAULT_STEP_TIMEOUT_MS,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
@@ -157,10 +159,16 @@ export async function createDesktopScenario({
     assert.ok(boundTask?.id)
   }
 
-  async function openBoundTask(control) {
+  async function openBoundTask(control, issueReadyTimeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
     await control.command('openWeworkScheme', 'body', {
       value: `wework://boards/${project.id}/issues/${issue.id}`,
     })
+    await waitForIssueIdentity(
+      control,
+      `${CONTENT} ${testId('collaboration-issue-detail')}`,
+      issue.id,
+      issueReadyTimeoutMs
+    )
     await openIssueLinkedTasks(control)
     const bindingButton = `${CONTENT} ${testId(`cloud-todo-open-task-conversation-${boundTask.id}`)}`
     await control.command('waitFor', bindingButton, {
@@ -299,7 +307,8 @@ export async function createDesktopScenario({
         'utf8'
       )
       await restartDesktopApp()
-      await openBoundTask(control)
+      // The board reconnects and restores the issue while the proxy holds remote requests.
+      await openBoundTask(control, 20_000)
       const blockedRequest = await until(
         async () =>
           blockingNetworkProxy.requests

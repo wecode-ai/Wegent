@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 
 import { dragBoardCard, waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -57,15 +58,26 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
     await assertVisibleSnapshot()
   }
   const wait = (load, expected, message) => waitForBoardValue(load, expected, message, uiTimeoutMs)
-  const expectOrder = (control, status, ids) =>
-    wait(
-      async () =>
-        JSON.parse(await control.command('getTestIdOrder', lane(status)))
+  const expectOrder = (control, status, ids) => {
+    const selector = lane(status)
+    return wait(
+      async () => {
+        let order
+        try {
+          order = await control.command('getTestIdOrder', selector)
+        } catch (error) {
+          // Reopening the board can remount its columns after the first card appears.
+          if (error.message !== `Unable to find selector "${selector}"`) throw error
+          return null
+        }
+        return JSON.parse(order)
           .filter(id => id.startsWith('cloud-todo-card-drop-'))
-          .map(id => id.slice('cloud-todo-card-drop-'.length)),
+          .map(id => id.slice('cloud-todo-card-drop-'.length))
+      },
       ids,
       `Unexpected ${status} order`
     )
+  }
   const drag = (control, id, sourceStatus, beforeId) =>
     dragBoardCard(
       control,
@@ -218,7 +230,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
     async verify(control) {
       const [a, b, c] = issues
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await selectCollaborationDomain(control, CONTENT, 'cloud')
       await openBoard(control)
       await control.command('waitFor', 'body', { text: developerName, timeoutMs: uiTimeoutMs })
@@ -314,7 +326,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
         stableMs: 1500,
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', scoped(`${card(a.id)} [title="confirmed"]`), {
+      await control.command('waitFor', scoped(`${card(a.id)} [data-tooltip-label="confirmed"]`), {
         timeoutMs: uiTimeoutMs,
       })
       await expectOrder(control, 'pending', [a.id, b.id, c.id])

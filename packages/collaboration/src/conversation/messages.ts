@@ -5,7 +5,13 @@ export const conversationMessages: Record<
   Record<string, string>
 > = {
   "zh-CN": {
+    "conversation.connector_auth_completed": "已授权，继续任务",
     "conversation.connection_event_received": "已收到连接事件，继续处理",
+    "conversation.tool_activity.approval_pending": "等待审批",
+    "conversation.tool_activity.approval_declined": "操作已拒绝",
+    "conversation.tool_activity.approval_expired": "审批已超时",
+    "conversation.tool_activity.approval_cancelled": "审批已取消",
+    "conversation.tool_activity.approval_summary": "工具活动",
     "conversation.tool_activity.command_done": "运行 {{name}}",
     "conversation.tool_activity.command_running": "正在运行 {{name}}",
     "conversation.tool_activity.command_error": "运行失败 {{name}}",
@@ -38,7 +44,7 @@ export const conversationMessages: Record<
       "操作未执行：AI 审核未通过或未完成",
     "conversation.tool_activity.review_running": "AI 正在审核操作…",
     "conversation.request_user_input.expires_in":
-      "请在 {{time}} 内回复，超时后需重新发起。",
+      "剩余时间 {{time}}，超时后需重新发起。",
     "conversation.request_user_input.expired":
       "请求已超时，未确认操作。请在对话中要求重新发起。",
     "conversation.request_user_input.cancelled": "请求已取消，未确认操作。",
@@ -52,8 +58,8 @@ export const conversationMessages: Record<
     "conversation.request_user_input.url_summary":
       "已响应浏览器授权请求；授权结果由连接器确认。",
     "conversation.workbench.context_compaction_incomplete": "上下文压缩未完成",
-    "conversation.workbench.context_compaction_completed": "上下文已自动压缩",
-    "conversation.workbench.context_compaction_running": "正在自动压缩上下文",
+    "conversation.workbench.context_compaction_completed": "上下文已压缩",
+    "conversation.workbench.context_compaction_running": "正在压缩上下文",
     "conversation.workbench.scroll_to_bottom": "下拉到底",
     "conversation.workbench.loading_conversation": "正在加载会话...",
     "conversation.workbench.empty_conversation_title": "开始新的对话",
@@ -118,6 +124,34 @@ export const conversationMessages: Record<
     "conversation.workbench.browser_annotation_adjustment_height": "高度",
     "conversation.workbench.browser_annotation_adjustment_padding": "内边距",
     "conversation.workbench.browser_annotation_adjustment_margin": "外边距",
+    "conversation.workbench.browser_annotation_adjustment_display": "布局方式",
+    "conversation.workbench.browser_annotation_adjustment_flex-direction":
+      "排列方向",
+    "conversation.workbench.browser_annotation_adjustment_justify-content":
+      "主轴对齐",
+    "conversation.workbench.browser_annotation_adjustment_align-items":
+      "交叉轴对齐",
+    "conversation.workbench.browser_annotation_adjustment_flex-wrap":
+      "换行方式",
+    "conversation.workbench.browser_annotation_adjustment_gap": "间距",
+    "conversation.workbench.browser_annotation_adjustment_column-gap": "列间距",
+    "conversation.workbench.browser_annotation_adjustment_row-gap": "行间距",
+    "conversation.workbench.browser_annotation_adjustment_margin-top":
+      "上外边距",
+    "conversation.workbench.browser_annotation_adjustment_margin-right":
+      "右外边距",
+    "conversation.workbench.browser_annotation_adjustment_margin-bottom":
+      "下外边距",
+    "conversation.workbench.browser_annotation_adjustment_margin-left":
+      "左外边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-top":
+      "上内边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-right":
+      "右内边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-bottom":
+      "下内边距",
+    "conversation.workbench.browser_annotation_adjustment_padding-left":
+      "左内边距",
     "conversation.workbench.browser_annotation_adjustment_border-radius":
       "圆角",
     "conversation.workbench.browser_annotation_adjustment_border-color":
@@ -176,6 +210,7 @@ export const conversationMessages: Record<
     "conversation.plan_card.expand": "全屏查看计划",
     "conversation.plan_card.generating": "正在生成",
     "conversation.plan_card.title": "计划",
+    'conversation.authorization_requested': '此步骤需要账号授权。',
     "conversation.process_text.running": "正在处理",
     "conversation.request_user_input.approval_allow_execpolicy":
       "允许此命令规则",
@@ -200,10 +235,19 @@ export const conversationMessages: Record<
       "拒绝本次请求，并停止当前执行。",
     "conversation.request_user_input.approval_command":
       "是否允许运行此命令？\n{{detail}}",
+    "conversation.request_user_input.approval_host_command": "允许运行这条本机命令吗？",
+    "conversation.request_user_input.approval_command_executable": "可执行文件：",
+    "conversation.request_user_input.approval_command_arguments": "参数：",
+    "conversation.request_user_input.approval_command_workspace": "工作目录：",
     "conversation.request_user_input.approval_decline": "拒绝",
     "conversation.request_user_input.approval_decline_description":
       "拒绝本次请求，并让 Codex 继续。",
     "conversation.request_user_input.approval_decline_tool_description": "拒绝本次工具调用。",
+    "conversation.request_user_input.approval_tool_details": "查看操作详情",
+    "conversation.request_user_input.approval_file_edit": "编辑文件 {{name}}",
+    "conversation.request_user_input.approval_file_read": "读取文件 {{name}}",
+    "conversation.request_user_input.approval_file_delete": "删除文件 {{name}}",
+    "conversation.request_user_input.approval_file_move": "移动文件 {{name}}",
     "conversation.request_user_input.approval_deny_network_host":
       "始终拒绝 {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -214,11 +258,14 @@ export const conversationMessages: Record<
       "Codex 请求访问当前权限边界之外的资源。",
     "conversation.request_user_input.approval_permissions":
       "是否授予请求的权限？\n{{detail}}",
+    "conversation.request_user_input.approval_history": "操作授权",
     "conversation.request_user_input.approval_title": "需要审批",
     "conversation.request_user_input.asked_count": "已询问 {{count}} 个问题",
     "conversation.request_user_input.custom_placeholder": "输入你的回答",
     "conversation.request_user_input.collapse": "收起",
     "conversation.request_user_input.ignore": "取消",
+    "conversation.request_user_input.stop_response": "停止回复",
+    "conversation.request_user_input.cancel_approval": "取消审批请求",
     "conversation.request_user_input.submit": "提交",
     "conversation.request_user_input.skip": "跳过",
     "conversation.request_user_input.skipped_reply": "已跳过 · 回复问题",
@@ -226,9 +273,16 @@ export const conversationMessages: Record<
       "当前会话的附件服务不可用，请重试。",
     "conversation.subagent.active_count": "进行中 · {{count}}",
     "conversation.subagent.activity": "子代理活动",
+    "conversation.subagent.turn": "第 {{number}} 轮",
+    "conversation.subagent.choose_member": "选择子代理",
+    "conversation.subagent.leader": "主代理",
+    "conversation.subagent.graph_node": "{{name}} · {{status}} · 由{{leader}}分派",
+    "conversation.subagent.progress": "{{count}} 个运行中",
+    "conversation.subagent.completed_count": "{{count}} 个子代理已完成",
+    "conversation.subagent.failed_count": "{{count}} 个失败",
+    "conversation.subagent.interrupted_count": "{{count}} 个中断",
     "conversation.subagent.agent": "子代理",
     "conversation.subagent.back": "返回主对话",
-    "conversation.subagent.back_to_list": "返回子代理列表",
     "conversation.subagent.done_count": "已完成 · {{count}}",
     "conversation.subagent.group_failed": "执行失败",
     "conversation.subagent.group_finished": "已完成",
@@ -255,6 +309,10 @@ export const conversationMessages: Record<
     "conversation.subagent.working": "正在工作",
     "conversation.thinking.completed": "思考过程",
     "conversation.thinking.running": "正在思考",
+    "conversation.thinking.searching": "正在查找资料",
+    "conversation.thinking.reading": "正在读取内容",
+    "conversation.thinking.delegating": "正在委派任务",
+    "conversation.thinking.waiting": "正在等待结果",
     "conversation.tool_activity.call_done": "调用 {{name}}",
     "conversation.tool_activity.call_error": "调用 {{name}} 失败",
     "conversation.tool_activity.call_running": "调用 {{name}}",
@@ -365,6 +423,7 @@ export const conversationMessages: Record<
     "conversation.file_changes.review_failed": "加载文件变更失败",
   },
   en: {
+    "conversation.connector_auth_completed": "Authorized. Resuming task.",
     "conversation.connection_event_received":
       "Connection event received; continuing",
     "conversation.tool_activity.command_done": "Ran {{name}}",
@@ -373,6 +432,11 @@ export const conversationMessages: Record<
     "conversation.tool_activity.create_done": "Created {{name}}",
     "conversation.tool_activity.create_running": "Creating {{name}}",
     "conversation.tool_activity.create_error": "Could not create {{name}}",
+    "conversation.tool_activity.approval_pending": "Waiting for approval",
+    "conversation.tool_activity.approval_declined": "Operation denied",
+    "conversation.tool_activity.approval_expired": "Approval expired",
+    "conversation.tool_activity.approval_cancelled": "Approval cancelled",
+    "conversation.tool_activity.approval_summary": "Tool activity",
     "conversation.tool_activity.edit_done": "Edited {{name}}",
     "conversation.tool_activity.edit_running": "Editing {{name}}",
     "conversation.tool_activity.edit_error": "Could not edit {{name}}",
@@ -399,7 +463,7 @@ export const conversationMessages: Record<
       "Not executed: AI review denied or incomplete",
     "conversation.tool_activity.review_running": "AI is reviewing the action…",
     "conversation.request_user_input.expires_in":
-      "Reply within {{time}}. After expiry, request a new confirmation.",
+      "Time remaining {{time}}. After expiry, request a new confirmation.",
     "conversation.request_user_input.expired":
       "This request expired without confirmation. Ask in the conversation to start it again.",
     "conversation.request_user_input.cancelled":
@@ -487,6 +551,35 @@ export const conversationMessages: Record<
     "conversation.workbench.browser_annotation_adjustment_height": "Height",
     "conversation.workbench.browser_annotation_adjustment_padding": "Padding",
     "conversation.workbench.browser_annotation_adjustment_margin": "Margin",
+    "conversation.workbench.browser_annotation_adjustment_display": "Display",
+    "conversation.workbench.browser_annotation_adjustment_flex-direction":
+      "Flex direction",
+    "conversation.workbench.browser_annotation_adjustment_justify-content":
+      "Justify content",
+    "conversation.workbench.browser_annotation_adjustment_align-items":
+      "Align items",
+    "conversation.workbench.browser_annotation_adjustment_flex-wrap":
+      "Flex wrap",
+    "conversation.workbench.browser_annotation_adjustment_gap": "Gap",
+    "conversation.workbench.browser_annotation_adjustment_column-gap":
+      "Column gap",
+    "conversation.workbench.browser_annotation_adjustment_row-gap": "Row gap",
+    "conversation.workbench.browser_annotation_adjustment_margin-top":
+      "Top margin",
+    "conversation.workbench.browser_annotation_adjustment_margin-right":
+      "Right margin",
+    "conversation.workbench.browser_annotation_adjustment_margin-bottom":
+      "Bottom margin",
+    "conversation.workbench.browser_annotation_adjustment_margin-left":
+      "Left margin",
+    "conversation.workbench.browser_annotation_adjustment_padding-top":
+      "Top padding",
+    "conversation.workbench.browser_annotation_adjustment_padding-right":
+      "Right padding",
+    "conversation.workbench.browser_annotation_adjustment_padding-bottom":
+      "Bottom padding",
+    "conversation.workbench.browser_annotation_adjustment_padding-left":
+      "Left padding",
     "conversation.workbench.browser_annotation_adjustment_border-radius":
       "Corner radius",
     "conversation.workbench.browser_annotation_adjustment_border-color":
@@ -552,6 +645,7 @@ export const conversationMessages: Record<
     "conversation.plan_card.expand": "Open plan full screen",
     "conversation.plan_card.generating": "Generating",
     "conversation.plan_card.title": "Plan",
+    'conversation.authorization_requested': 'This step requires account authorization.',
     "conversation.process_text.running": "Working",
     "conversation.request_user_input.approval_allow_execpolicy":
       "Allow this command rule",
@@ -577,10 +671,19 @@ export const conversationMessages: Record<
       "Deny this request and stop the current turn.",
     "conversation.request_user_input.approval_command":
       "Allow this command?\n{{detail}}",
+    "conversation.request_user_input.approval_host_command": "Allow this command on this device?",
+    "conversation.request_user_input.approval_command_executable": "Executable:",
+    "conversation.request_user_input.approval_command_arguments": "Arguments:",
+    "conversation.request_user_input.approval_command_workspace": "Working directory:",
     "conversation.request_user_input.approval_decline": "Deny",
     "conversation.request_user_input.approval_decline_description":
       "Deny this request and let Codex continue.",
     "conversation.request_user_input.approval_decline_tool_description": "Deny this tool call.",
+    "conversation.request_user_input.approval_tool_details": "View operation details",
+    "conversation.request_user_input.approval_file_edit": "Edit file {{name}}",
+    "conversation.request_user_input.approval_file_read": "Read file {{name}}",
+    "conversation.request_user_input.approval_file_delete": "Delete file {{name}}",
+    "conversation.request_user_input.approval_file_move": "Move file {{name}}",
     "conversation.request_user_input.approval_deny_network_host":
       "Always deny {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -591,12 +694,15 @@ export const conversationMessages: Record<
       "Codex requested access outside the current permission boundary.",
     "conversation.request_user_input.approval_permissions":
       "Grant the requested permissions?\n{{detail}}",
+    "conversation.request_user_input.approval_history": "Operation approval",
     "conversation.request_user_input.approval_title": "Approval required",
     "conversation.request_user_input.asked_count":
       "Asked {{count}} question(s)",
     "conversation.request_user_input.custom_placeholder": "Type your answer",
     "conversation.request_user_input.collapse": "Collapse",
     "conversation.request_user_input.ignore": "Cancel",
+    "conversation.request_user_input.stop_response": "Stop response",
+    "conversation.request_user_input.cancel_approval": "Cancel approval request",
     "conversation.request_user_input.submit": "Submit",
     "conversation.request_user_input.skip": "Skip",
     "conversation.request_user_input.skipped_reply":
@@ -605,9 +711,17 @@ export const conversationMessages: Record<
       "Attachment services are unavailable for this conversation. Try again.",
     "conversation.subagent.active_count": "Active · {{count}}",
     "conversation.subagent.activity": "Subagent activity",
+    "conversation.subagent.turn": "Turn {{number}}",
+    "conversation.subagent.choose_member": "Choose a subagent",
+    "conversation.subagent.leader": "Lead agent",
+    "conversation.subagent.graph_node": "{{name}} · {{status}} · Assigned by {{leader}}",
+    "conversation.subagent.progress": "{{count}} running",
+    "conversation.subagent.completed_count_one": "{{count}} subagent completed",
+    "conversation.subagent.completed_count_other": "{{count}} subagents completed",
+    "conversation.subagent.failed_count": "{{count}} failed",
+    "conversation.subagent.interrupted_count": "{{count}} interrupted",
     "conversation.subagent.agent": "Subagent",
     "conversation.subagent.back": "Back to main conversation",
-    "conversation.subagent.back_to_list": "Back to subagents",
     "conversation.subagent.done_count": "Done · {{count}}",
     "conversation.subagent.group_failed": "failed",
     "conversation.subagent.group_finished": "finished",
@@ -636,6 +750,10 @@ export const conversationMessages: Record<
     "conversation.subagent.working": "Working",
     "conversation.thinking.completed": "Thought process",
     "conversation.thinking.running": "Thinking",
+    "conversation.thinking.searching": "Searching",
+    "conversation.thinking.reading": "Reading",
+    "conversation.thinking.delegating": "Delegating a task",
+    "conversation.thinking.waiting": "Waiting for results",
     "conversation.tool_activity.call_done": "Called {{name}}",
     "conversation.tool_activity.call_error": "Failed to call {{name}}",
     "conversation.tool_activity.call_running": "Call {{name}}",

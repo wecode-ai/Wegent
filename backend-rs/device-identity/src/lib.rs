@@ -16,10 +16,13 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Deserialize;
 use std::collections::HashSet;
 
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
+pub mod runtime_target;
 mod snapshot;
-pub use snapshot::DeviceIdentitySnapshot;
+pub use snapshot::{DeviceIdentitySnapshot, owned_runtime_routes};
+mod binding;
+pub use binding::DeviceBinding;
 
 /// `lock_device_owner` (`identity.lock_device_owner`): the owner row lock that
 /// serializes registration against deletion. Shared by the delete endpoint and
@@ -50,11 +53,32 @@ struct LockOwnerRow {
 /// (`app/services/device/identity.py::RECORD_ROUTE_PREFIX`).
 const RECORD_ROUTE_PREFIX: &str = "app-record-";
 
-/// Active devices in the owner's default namespace.
-pub const KINDS_DEVICE_QUERY: &str = "SELECT kinds.id AS kinds_id, \
+/// Replay matches the complete ORM projection. Production only loads the
+/// three fields consumed by DeviceKindRow. Callers may append predicates.
+pub const KINDS_DEVICE_QUERY: &str = {
+    "SELECT kinds.id AS kinds_id, \
      kinds.name AS kinds_name, kinds.json AS kinds_json FROM kinds \
      WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
-     AND kinds.namespace = 'default' AND kinds.is_active = true";
+     AND kinds.namespace = 'default' AND kinds.is_active = true"
+};
+
+/// The same owner-scoped lookup with a literal integer owner.
+pub fn kinds_device_query(user_id: i64) -> String {
+    KINDS_DEVICE_QUERY.replacen('?', &user_id.to_string(), 1)
+}
+
+/// The alias resolver follows the Source Kind lookup, including its column order.
+const FULL_DEVICE_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+         kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+         kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+         kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+         kinds.updated_at AS kinds_updated_at FROM kinds \
+         WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
+         AND kinds.namespace = 'default' AND kinds.is_active = true";
+
+fn owned_alias_query(user_id: i64) -> String {
+    FULL_DEVICE_QUERY.replacen('?', &user_id.to_string(), 1)
+}
 
 /// The device identity and Runtime configuration consumed by alias resolution.
 #[derive(Debug, Clone, FromMysqlRow)]
@@ -103,6 +127,22 @@ impl DeviceKindRow {
             }
             Some(_) => false,
         }
+    }
+
+    /// Resolve a public control target without defaulting malformed route fields to Local.
+    pub fn control_identity(&self) -> Option<RuntimeRouteIdentity> {
+        if !self.remote_control_enabled() {
+            return None;
+        }
+        let spec = match self.json.as_object()?.get("spec") {
+            None => DeviceSpec::default(),
+            Some(value) if value.is_object() => match DeviceSpec::deserialize(value) {
+                Ok(spec) => spec,
+                Err(_) => return None,
+            },
+            Some(_) => return None,
+        };
+        identity_with_spec(self, spec)
     }
 
     /// `device.json.get("spec", {})` parsed into the typed projection.
@@ -184,7 +224,11 @@ pub fn device_connection_route_id(device: &DeviceKindRow) -> String {
 
 /// Source `app/services/device/identity.py::record_route_id`.
 pub fn record_route_id(device: &DeviceKindRow) -> String {
-    if DeviceType::from_spec(&device.spec()) == DeviceType::App {
+    record_route_id_with_type(device, DeviceType::from_spec(&device.spec()))
+}
+
+fn record_route_id_with_type(device: &DeviceKindRow, device_type: DeviceType) -> String {
+    if device_type == DeviceType::App {
         format!("{RECORD_ROUTE_PREFIX}{}", device.id)
     } else {
         device.name.clone()
@@ -194,8 +238,16 @@ pub fn record_route_id(device: &DeviceKindRow) -> String {
 /// Source `app/services/device/identity.py::device_identity_ids`.
 pub fn device_identity_ids(device: &DeviceKindRow) -> Vec<String> {
     let spec = device.spec();
+    device_identity_ids_with_spec(device, &spec, DeviceType::from_spec(&spec))
+}
+
+fn device_identity_ids_with_spec(
+    device: &DeviceKindRow,
+    spec: &DeviceSpec,
+    device_type: DeviceType,
+) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
-    let route = record_route_id(device);
+    let route = record_route_id_with_type(device, device_type);
     if !route.is_empty() {
         candidates.push(route);
     }
@@ -223,6 +275,47 @@ pub fn resolve_device_alias<'a>(
     devices: &'a [DeviceKindRow],
     device_id: &str,
 ) -> Option<&'a DeviceKindRow> {
+    resolve_device_target(devices, device_id, DeviceAliasMode::Logical)
+}
+
+#[derive(Clone, Copy)]
+enum DeviceAliasMode {
+    Logical,
+    PluginRoute,
+}
+
+#[derive(Default)]
+struct DeviceCandidates<'a> {
+    total: usize,
+    any: Option<&'a DeviceKindRow>,
+    apps: usize,
+    app: Option<&'a DeviceKindRow>,
+}
+
+impl<'a> DeviceCandidates<'a> {
+    fn add(&mut self, device: &'a DeviceKindRow, device_type: DeviceType) {
+        self.total += 1;
+        self.any = Some(device);
+        if device_type == DeviceType::App {
+            self.apps += 1;
+            self.app = Some(device);
+        }
+    }
+
+    fn preferred(&self) -> Option<&'a DeviceKindRow> {
+        match (self.total, self.apps) {
+            (1, _) => self.any,
+            (_, 1) => self.app,
+            _ => None,
+        }
+    }
+}
+
+fn resolve_device_target<'a>(
+    devices: &'a [DeviceKindRow],
+    device_id: &str,
+    mode: DeviceAliasMode,
+) -> Option<&'a DeviceKindRow> {
     let submitted = device_id.trim();
     if submitted.is_empty() {
         return None;
@@ -232,18 +325,31 @@ pub fn resolve_device_alias<'a>(
             device.id == record_id && DeviceType::from_spec(&device.spec()) == DeviceType::App
         });
     }
-    let matches: Vec<_> = devices
-        .iter()
-        .filter(|device| device_identity_ids(device).iter().any(|id| id == submitted))
-        .collect();
-    if matches.len() == 1 {
-        return Some(matches[0]);
+    let mut logical = DeviceCandidates::default();
+    let mut connections = DeviceCandidates::default();
+    for device in devices {
+        let spec = device.spec();
+        let device_type = DeviceType::from_spec(&spec);
+        if device_identity_ids_with_spec(device, &spec, device_type)
+            .iter()
+            .any(|id| id == submitted)
+        {
+            logical.add(device, device_type);
+        }
+        if matches!(mode, DeviceAliasMode::PluginRoute)
+            && device_type == DeviceType::Cloud
+            && runtime_device_id_with_spec(device, &spec, device_type) == submitted
+        {
+            connections.add(device, device_type);
+        }
     }
-    let app_matches: Vec<_> = matches
-        .into_iter()
-        .filter(|device| DeviceType::from_spec(&device.spec()) == DeviceType::App)
-        .collect();
-    (app_matches.len() == 1).then(|| app_matches[0])
+    if logical.total > 0 {
+        return logical.preferred();
+    }
+    match connections.total {
+        1 => connections.any,
+        _ => None,
+    }
 }
 
 /// Source `app/services/device/identity.py::resolve_owned_device_alias`.
@@ -272,36 +378,91 @@ pub async fn resolve_owned_device_alias_on<Q>(
     device_id: &str,
 ) -> MysqlResult<Option<DeviceKindRow>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
+    resolve_alias_query(query, user_id, device_id, kinds_device_query).await
+}
+
+/// Reload the logical device with the same Kind projection used by runtime routing.
+pub async fn resolve_session_device<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    logical_id: &str,
+) -> MysqlResult<Option<DeviceKindRow>> {
+    let mut query = mysql;
+    resolve_alias_query(&mut query, user_id, logical_id, owned_alias_query).await
+}
+
+async fn resolve_alias_query<Q: MysqlExecutor>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+    statement: fn(i64) -> String,
+) -> MysqlResult<Option<DeviceKindRow>> {
     let submitted = device_id.trim();
     if submitted.is_empty() {
         return Ok(None);
     }
     if let Some(record_id) = record_id_from_route(submitted) {
-        // Source `query.filter_by(id=record_id).one_or_none()`; the SQLAlchemy
-        // filter appends `AND kinds.id = ?` to the base filter.
-        let sql = format!("{KINDS_DEVICE_QUERY} AND kinds.id = ?");
-        let row: Option<DeviceKindRow> = query.fetch_optional(sql, (user_id, record_id)).await?;
+        // Source `query.filter_by(id=record_id).one_or_none()`: SQLAlchemy
+        // appends `AND kinds.id = <id>` to the same `db.query(Kind)` filter,
+        // and pymysql inlines the owner id and record id in one text
+        // `COM_QUERY`, like the plain listing below.
+        let sql = format!("{} AND kinds.id = {record_id}", statement(user_id));
+        let row: Option<DeviceKindRow> = query.fetch_optional(sql, ()).await?;
         return Ok(
             row.and_then(|d| (DeviceType::from_spec(&d.spec()) == DeviceType::App).then_some(d))
         );
     }
-    let all: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let all: Vec<DeviceKindRow> = query.fetch_all(&statement(user_id), ()).await?;
     Ok(resolve_device_alias(&all, submitted).cloned())
 }
 
-/// Resolve dispatch addresses by transport route, then by their logical aliases.
-pub async fn resolve_device_for_binding_on<Q: MysqlQuery>(
+/// Resolve fresh plugin dispatch targets without widening general logical aliases.
+/// Logical candidates retain their existing App preference and ambiguity rules;
+/// only their absence admits one uniquely owned registered cloud route.
+pub async fn resolve_owned_plugin_route_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
 ) -> MysqlResult<Option<DeviceKindRow>> {
     let submitted = device_id.trim();
-    if record_id_from_route(submitted).is_some() {
+    if submitted.is_empty() || record_id_from_route(submitted).is_some() {
         return resolve_owned_device_alias_on(query, user_id, submitted).await;
     }
     let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    Ok(resolve_device_target(&devices, submitted, DeviceAliasMode::PluginRoute).cloned())
+}
+
+/// Resolve dispatch addresses by transport route, then by their logical aliases.
+pub async fn resolve_device_for_binding_on<Q: MysqlExecutor>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+) -> MysqlResult<Option<DeviceKindRow>> {
+    binding_on(query, user_id, device_id, kinds_device_query).await
+}
+
+/// Resolve a binding in an ORM session with the same projection as its initial alias lookup.
+pub async fn resolve_session_binding_on<Q: MysqlExecutor>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+) -> MysqlResult<Option<DeviceKindRow>> {
+    binding_on(query, user_id, device_id, owned_alias_query).await
+}
+
+async fn binding_on<Q: MysqlExecutor>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+    statement: fn(i64) -> String,
+) -> MysqlResult<Option<DeviceKindRow>> {
+    let submitted = device_id.trim();
+    if record_id_from_route(submitted).is_some() {
+        return resolve_alias_query(query, user_id, submitted, statement).await;
+    }
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&statement(user_id), ()).await?;
     Ok(resolve_device_for_binding(&devices, submitted).cloned())
 }
 
@@ -323,7 +484,7 @@ fn resolve_device_for_binding<'a>(
 }
 
 /// Match the connection route before considering any logical aliases.
-pub async fn active_device_connection_on<Q: MysqlQuery>(
+pub async fn active_device_connection_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     route_id: &str,
@@ -336,7 +497,7 @@ pub async fn active_device_connection_on<Q: MysqlQuery>(
             device.is_some_and(|device| matches_device_connection(&device, route_id, instance))
         );
     }
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(devices
         .iter()
         .any(|device| matches_device_connection(device, route_id, instance)))
@@ -364,7 +525,7 @@ pub async fn owned_device_identity_ids<M>(
 where
     M: Mysql,
 {
-    let devices: Vec<DeviceKindRow> = mysql.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = mysql.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(unambiguous_device_identity_ids(&devices, device_id))
 }
 
@@ -430,9 +591,10 @@ pub async fn resolve_runtime_route_identity_on<Q>(
     submitted_device_id: &str,
 ) -> MysqlResult<Option<RuntimeRouteIdentity>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
-    let Some(device) = resolve_owned_device_alias_on(query, user_id, submitted_device_id).await?
+    let Some(device) =
+        resolve_alias_query(query, user_id, submitted_device_id, owned_alias_query).await?
     else {
         return Ok(None);
     };
@@ -441,40 +603,44 @@ where
 
 /// Source `app/services/device/runtime_route.py::_identity_from_device`.
 pub fn identity_from_device(device: &DeviceKindRow) -> Option<RuntimeRouteIdentity> {
-    let runtime_device_id = runtime_device_id(device);
+    identity_with_spec(device, device.spec())
+}
+
+fn identity_with_spec(device: &DeviceKindRow, spec: DeviceSpec) -> Option<RuntimeRouteIdentity> {
+    let device_type = DeviceType::from_spec(&spec);
+    let runtime_device_id = runtime_device_id_with_spec(device, &spec, device_type);
     // `if not runtime_device_id: return None`.
     if runtime_device_id.is_empty() {
         return None;
     }
     Some(RuntimeRouteIdentity {
-        logical_device_id: record_route_id(device),
-        device_type: DeviceType::from_spec(&device.spec()),
+        logical_device_id: record_route_id_with_type(device, device_type),
+        device_type,
         runtime_device_id,
-        app_device_id: device
-            .spec()
-            .app_device_id
-            .filter(|id| !id.trim().is_empty()),
-        runtime_instance_id: runtime_instance_id(device),
+        app_device_id: spec.app_device_id.filter(|id| !id.trim().is_empty()),
+        runtime_instance_id: spec
+            .runtime_instance_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
     })
-}
-
-/// Source `app/services/device/runtime_route.py::_runtime_instance_id`.
-fn runtime_instance_id(device: &DeviceKindRow) -> Option<String> {
-    device
-        .spec()
-        .runtime_instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
 }
 
 /// Source `app/services/device/runtime_route.py::_runtime_device_id`.
 pub fn runtime_device_id(device: &DeviceKindRow) -> String {
-    if DeviceType::from_spec(&device.spec()) == DeviceType::App {
-        return record_route_id(device);
-    }
     let spec = device.spec();
+    runtime_device_id_with_spec(device, &spec, DeviceType::from_spec(&spec))
+}
+
+fn runtime_device_id_with_spec(
+    device: &DeviceKindRow,
+    spec: &DeviceSpec,
+    device_type: DeviceType,
+) -> String {
+    if device_type != DeviceType::Cloud {
+        return record_route_id_with_type(device, device_type);
+    }
     spec.device_id
         .as_deref()
         .map(str::trim)
@@ -495,21 +661,18 @@ pub fn runtime_device_id(device: &DeviceKindRow) -> String {
 /// Source `app/services/plugin_device_identity.py::resolve_plugin_runtime_device_id`:
 /// resolve an owned plugin target, including registered cloud socket aliases.
 ///
-/// The leading read lists the owner's active devices to detect a cloud route;
-/// the identity then resolves through `resolve_runtime_route_identity` exactly
-/// like the source's second read.
-/// `resolve_plugin_runtime_device_id` on a borrowed session handle: the shared
-/// pool for read-only callers, or the request-session transaction.
-pub async fn resolve_plugin_runtime_device_id_on<Q>(
+/// Reuse the owner's active Device rows to return a binding rather than a name
+/// that could be reinterpreted as another Device's alias during snapshot work.
+pub async fn resolve_plugin_runtime_binding_on<Q>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
-) -> MysqlResult<Option<String>>
+) -> MysqlResult<Option<DeviceBinding>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let submitted = device_id.trim();
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     let cloud_matches: Vec<&DeviceKindRow> = devices
         .iter()
         .filter(|device| {
@@ -518,8 +681,8 @@ where
         })
         .collect();
     if cloud_matches.is_empty() {
-        let identity = resolve_runtime_route_identity_on(query, user_id, submitted).await?;
-        return Ok(identity.map(|identity| identity.logical_device_id));
+        return Ok(resolve_device_alias(&devices, submitted)
+            .and_then(|device| DeviceBinding::from_owned_record(user_id, device)));
     }
     let mut matches: HashSet<i64> = devices
         .iter()
@@ -530,17 +693,7 @@ where
     if matches.len() != 1 {
         return Ok(None);
     }
-    let identity =
-        resolve_runtime_route_identity_on(query, user_id, cloud_matches[0].name.as_str()).await?;
-    match identity {
-        Some(identity)
-            if identity.device_type == DeviceType::Cloud
-                && identity.runtime_device_id == submitted =>
-        {
-            Ok(Some(identity.logical_device_id))
-        }
-        _ => Ok(None),
-    }
+    Ok(DeviceBinding::from_owned_record(user_id, cloud_matches[0]))
 }
 
 /// Source `app/services/device/runtime_route.py::_identity_from_device` plus
@@ -575,7 +728,7 @@ pub async fn plugin_device_id_on<Q>(
     device_id: &str,
 ) -> MysqlResult<String>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     Ok(
         match resolve_owned_device_alias_on(query, user_id, device_id).await? {

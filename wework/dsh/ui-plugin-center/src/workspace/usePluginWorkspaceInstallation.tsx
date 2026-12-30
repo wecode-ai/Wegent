@@ -1,5 +1,5 @@
 import { recordPluginInstallationAccepted } from '@/features/plugins/pluginInstallTelemetry'
-import type { LocalPluginInstallSource } from '@/api/local/codexPlugins'
+import type { LocalPluginInstallSource } from '@/providers'
 import { beginOperation, type OperationAttempt } from '@/telemetry/operationBus'
 import {
   pluginDeviceReceiptPending,
@@ -7,7 +7,7 @@ import {
   PluginDeviceReceiptError,
   PluginInstallationSupersededError,
 } from '@/features/plugins/waitForPluginDeviceReceipt'
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
 import { listWegentConnectorApps } from '@/api/cloud/connectorApps'
 import { trackPluginEvent as track } from '@/telemetry/businessEvents'
@@ -61,6 +61,7 @@ function connectionRelease(item: PluginMarketplaceItem) {
 }
 
 export function usePluginWorkspaceInstallation({
+  remote,
   selectedMarketplacePlugin,
   selectedMarketplacePluginDetail,
   localPluginApi,
@@ -102,6 +103,7 @@ export function usePluginWorkspaceInstallation({
   | 'rollbackInstalledPluginAfterAuthFailure'
   | 'ensureLocalConnectorsAfterInstall'
 > & {
+  remote: boolean
   requestConfirmation(message: string): Promise<boolean>
   syncPersonalPluginInBackground: PersonalPluginCloudInstall
 }) {
@@ -110,7 +112,12 @@ export function usePluginWorkspaceInstallation({
     item.accessRole === 'owner' &&
     Boolean(item.localPersonalSource)
   const capturePluginScope = catalog.captureScope
-  const [pendingInstall, setPendingInstall] = useState<PendingMarketplaceInstall | null>(null)
+  const [pendingInstall, showInstall] = useState<PendingMarketplaceInstall | null>(null)
+  const activePreview = useRef<PendingMarketplaceInstall | null>(null)
+  const setPendingInstall = useCallback((next: PendingMarketplaceInstall | null) => {
+    activePreview.current = next
+    showInstall(next)
+  }, [])
   const [pendingPluginUpdate, setPendingPluginUpdate] = useState<PluginMarketplaceItem | null>(null)
 
   const prepareMarketplaceInstallItem = async (
@@ -140,7 +147,7 @@ export function usePluginWorkspaceInstallation({
   }
 
   const connectionNamesRequiredForInstall = useCallback(
-    async (item: PluginMarketplaceItem): Promise<string[]> => {
+    async (item: PluginMarketplaceItem, isCurrent?: () => boolean): Promise<string[]> => {
       const requiredConnectors = (item.components.connectors ?? []).filter(
         requiresInstallConnectorAuth
       )
@@ -169,6 +176,7 @@ export function usePluginWorkspaceInstallation({
         } catch {
           // Treat unavailable connection state as requiring authorization.
         }
+        if (isCurrent && !isCurrent()) return []
       }
 
       const pending = await Promise.all(
@@ -179,7 +187,9 @@ export function usePluginWorkspaceInstallation({
               : connector.slug
           }
           try {
+            // The pre-install prompt only needs to know about an existing device login.
             const health = await localConnectorAuthHealth({
+              purpose: 'local',
               pluginKey: item.name,
               connectorSlug: connector.slug,
               localAuth: connector.localAuth ?? null,
@@ -208,7 +218,9 @@ export function usePluginWorkspaceInstallation({
       id: `install-device-disconnected-${itemId}`,
       kind: 'error',
       message: t(
-        'workbench.plugins_install_device_disconnected',
+        remote
+          ? 'workbench.plugins_install_local_disconnected'
+          : 'workbench.plugins_install_device_disconnected',
         '当前设备未连接到云端，暂时无法安装插件。请恢复连接后重试。'
       ),
       actionLabel: t('workbench.plugins_open_connection_settings', '连接设置'),
@@ -420,24 +432,23 @@ export function usePluginWorkspaceInstallation({
       return
     }
 
-    // Open the confirm dialog immediately. Do not wait on plugin/read, connector-apps,
-    // or health probes — that made Install feel broken (no UI for seconds).
+    // The dialog owns the preview. Reading detail must not block reopening after cancel.
     const requiresConfirmation =
       !promptAfterInstall ||
       requiresPluginInstallWarning(item) ||
       Boolean(item.connectionReleaseSha256)
-    if (requiresConfirmation) {
-      setPendingInstall({
-        item,
-        requiredConnectionNames: requiredConnectionNames(item),
-        promptAfterInstall,
-      })
+    const dialog = requiresConfirmation
+      ? { item, requiredConnectionNames: requiredConnectionNames(item), promptAfterInstall }
+      : null
+    if (dialog) {
+      setPendingInstall(dialog)
+      operations.releasePreparation(item.id)
     }
 
     void prepareMarketplaceInstallItem(item)
       .then(async preparedItem => {
         if (!isCurrent()) return
-        if (!requiresConfirmation) {
+        if (!dialog) {
           executeMarketplaceInstall({
             item: preparedItem,
             requiredConnectionNames: [],
@@ -445,29 +456,19 @@ export function usePluginWorkspaceInstallation({
           })
           return
         }
-        const names = await connectionNamesRequiredForInstall(preparedItem)
-        if (!isCurrent()) return
-        setPendingInstall(previous => {
-          if (
-            !previous ||
-            String(previous.item.id) !== String(item.id) ||
-            previous.item.latestReleaseId !== item.latestReleaseId ||
-            previous.item.connectionReleaseSha256 !== item.connectionReleaseSha256
-          )
-            return previous
-          return {
-            item: preparedItem,
-            requiredConnectionNames: names,
-            promptAfterInstall: previous.promptAfterInstall,
-          }
-        })
+        // Reopening the same release creates a new preview. Only its owner may
+        // request connector status or publish the result.
+        const ownsPreview = () => activePreview.current === dialog && isCurrent()
+        if (!ownsPreview()) return
+        const names = await connectionNamesRequiredForInstall(preparedItem, ownsPreview)
+        if (!ownsPreview()) return
+        setPendingInstall({ ...dialog, item: preparedItem, requiredConnectionNames: names })
       })
       .catch(() => {
         // Keep the immediately opened dialog; confirm still uses the list-row item.
       })
       .finally(() => {
-        if (!isCurrent()) return
-        operations.releasePreparation(item.id)
+        if (!dialog && isCurrent()) operations.releasePreparation(item.id)
       })
   }
 
@@ -646,15 +647,16 @@ export function usePluginWorkspaceInstallation({
           requireCurrentScope()
           personalOAuthAuthorized = true
         }
-        if (!plugin.status.localExecution)
-          await ensureLocalConnectorsAfterInstall(preparedItem, plugin, isCurrent)
+        const authorizationPending = plugin.status.localExecution
+          ? (plugin.spec.components.connectors ?? []).some(requiresInstallConnectorAuth)
+          : !(await ensureLocalConnectorsAfterInstall(preparedItem, plugin, isCurrent))
         requireCurrentScope()
         recordPluginInstallationAccepted(
           plugin,
           targetDeviceId,
           installFromLocal ? 'local' : 'cloud'
         )
-        return { plugin, targetDeviceId }
+        return { plugin, targetDeviceId, authorizationPending }
       })
 
     const publishInstallation = (
@@ -736,13 +738,10 @@ export function usePluginWorkspaceInstallation({
     }
 
     request
-      .then(({ plugin, targetDeviceId }) => {
+      .then(({ plugin, targetDeviceId, authorizationPending }) => {
         if (!isCurrent()) return
         const { installed, deviceState } = publishInstallation(plugin, targetDeviceId)
         notifyLocalPluginSkillsChanged()
-        const authorizationPending =
-          Boolean(plugin.status.localExecution) &&
-          (plugin.spec.components.connectors ?? []).some(requiresInstallConnectorAuth)
         catalog.showNotice({
           id: `installed-${item.id}`,
           kind: deviceState === 'failed' ? 'error' : 'success',
@@ -756,16 +755,18 @@ export function usePluginWorkspaceInstallation({
                     defaultValue: `${item.displayName || item.name} 已保存，当前设备同步失败，可稍后重试安装`,
                   }
                 )
-              : authorizationPending
-                ? t(
-                    'workbench.plugins_install_authorization_pending',
-                    '{{name}} 已安装，可在插件详情中完成授权',
-                    { name: item.displayName || item.name }
-                  )
-                : t('workbench.plugins_install_success_title', '{{name}} 已安装', {
-                    name: item.displayName || item.name,
-                    defaultValue: `${item.displayName || item.name} 已安装`,
-                  }),
+              : remote && !installFromLocal
+                ? t('workbench.plugin_view_added', { name: item.displayName || item.name })
+                : authorizationPending
+                  ? t(
+                      'workbench.plugins_install_authorization_pending',
+                      '{{name}} 已安装，可在插件详情中完成授权',
+                      { name: item.displayName || item.name }
+                    )
+                  : t('workbench.plugins_install_success_title', '{{name}} 已安装', {
+                      name: item.displayName || item.name,
+                      defaultValue: `${item.displayName || item.name} 已安装`,
+                    }),
         })
         committedPersonalSource = null
         if (installFromLocal) syncPersonalPluginInBackground?.(plugin)

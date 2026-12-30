@@ -4,7 +4,7 @@
 //! Startup-built Socket.IO emitters and framework-owned terminal room bindings.
 
 use brz_socket_io::extract::SocketRef;
-use brz_socket_io::{EmitterError, EventEmitter, Server, SocketIo};
+use brz_socket_io::{EmitterError, EventEmitter, SendError, Server, SocketError, SocketIo};
 use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -167,6 +167,7 @@ pub struct SocketEmitters {
     project_chat_chunk: EventEmitter,
     /// `wework:loop_item:changed` in one Wework Runtime user room.
     loop_item_changed: EventEmitter,
+    project_transcript_changed: EventEmitter,
     /// `runtime:rpc` to one `/local-executor` session (inbound adapter call).
     runtime_rpc: EventEmitter,
     execute_command: EventEmitter,
@@ -235,6 +236,10 @@ impl SocketEmitters {
             )?,
             loop_item_changed: server
                 .emitter(crate::RUNTIME_NAMESPACE, crate::LOOP_ITEM_CHANGED_EVENT)?,
+            project_transcript_changed: server.emitter(
+                crate::RUNTIME_NAMESPACE,
+                crate::PROJECT_TRANSCRIPT_CHANGED_EVENT,
+            )?,
             runtime_rpc: server.emitter(EXECUTOR_NAMESPACE, "runtime:rpc")?,
             execute_command: server.emitter(EXECUTOR_NAMESPACE, "device:execute_command")?,
             start_terminal_session: server
@@ -260,6 +265,17 @@ impl SocketEmitters {
         self.io
             .of(EXECUTOR_NAMESPACE)
             .is_some_and(|namespace| !namespace.to(room.to_owned()).sockets().is_empty())
+    }
+
+    pub fn disconnect_executor(&self, sid: &str) -> bool {
+        let Some(socket) = sid
+            .parse()
+            .ok()
+            .and_then(|id| self.io.of(EXECUTOR_NAMESPACE)?.get_socket(id))
+        else {
+            return false;
+        };
+        socket.disconnect().is_ok()
     }
 
     /// `manager.is_connected(sid, namespace)`: whether this worker owns the
@@ -301,17 +317,21 @@ impl SocketEmitters {
         } else {
             sockets
         };
-        let result = fanout(&sockets, |socket| {
-            if skip_sid.is_some_and(|sid| socket.id.to_string() == sid) {
-                return None;
-            }
-            let delivered = socket.emit(event, args);
-            if let Err(error) = &delivered {
+        let runtime_event = namespace == crate::RUNTIME_NAMESPACE && event == crate::RUNTIME_EVENT;
+        let recipients = sockets
+            .iter()
+            .filter(|socket| !skip_sid.is_some_and(|sid| socket.id.to_string() == sid));
+        let result = fanout(
+            recipients,
+            runtime_event && room.starts_with("wework-runtime:user:"),
+            |socket| socket.emit(event, args),
+            |socket, error| {
                 tracing::warn!(%error, namespace, event, room,
-                    socket_id = %socket.id, "Socket.IO local event delivery failed");
-            }
-            Some(delivered.is_ok())
-        });
+                    socket_id = %socket.id, transport = ?socket.transport_type(),
+                    room_members, "Socket.IO local event delivery failed");
+            },
+        )
+        .await;
         if let Some(message) = args
             .0
             .first()
@@ -544,6 +564,9 @@ impl SocketEmitters {
         room: &str,
         sockets: Vec<SocketRef>,
     ) -> Vec<SocketRef> {
+        if sockets.is_empty() {
+            return sockets;
+        }
         let Some(scope) = room.strip_prefix("wework-project-chat:task:") else {
             return sockets;
         };
@@ -561,6 +584,18 @@ impl SocketEmitters {
         self.loop_item_changed
             .clone()
             .to(format!("wework-runtime:user:{user_id}"))
+            .emit(data)
+            .await
+    }
+
+    pub async fn project_transcript_changed(
+        &self,
+        user_id: i64,
+        data: &Value,
+    ) -> Result<(), EmitterError> {
+        self.project_transcript_changed
+            .clone()
+            .to(crate::runtime_user_room(user_id))
             .emit(data)
             .await
     }
@@ -602,6 +637,19 @@ impl SocketEmitters {
         timeout: std::time::Duration,
     ) -> Result<Value, EmitterError> {
         self.execute_command
+            .clone()
+            .to(socket_id.to_owned())
+            .request(payload, timeout)
+            .await
+    }
+
+    pub async fn call_close_task_session(
+        &self,
+        socket_id: &str,
+        payload: &Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, EmitterError> {
+        self.close_session
             .clone()
             .to(socket_id.to_owned())
             .request(payload, timeout)
@@ -652,17 +700,40 @@ impl SocketEmitters {
 
 /// Deliver one event to every selected recipient, even after a peer fails.
 ///
-/// The source's `_handle_emit` emits to each participant of the room; a closed
-/// or saturated recipient must not stop the remaining peers. `deliver` returns
-/// `None` for an excluded recipient and `Some(ok)` for an attempted delivery;
-/// the returned `(sent, failed)` counts attempted deliveries.
-fn fanout<T>(recipients: &[T], mut deliver: impl FnMut(&T) -> Option<bool>) -> (usize, usize) {
+/// Socket.IO reserves capacity before encoding or sending. Only a failed
+/// reservation can be retried safely. Give all blocked sockets a single shared
+/// scheduling turn to drain, without waiting for any particular client or
+/// allowing the adapter worker to dequeue the next frame first.
+async fn fanout<'a, T: 'a>(
+    recipients: impl Iterator<Item = &'a T>,
+    retry_full: bool,
+    mut deliver: impl FnMut(&T) -> Result<(), SendError>,
+    mut report: impl FnMut(&T, SendError),
+) -> (usize, usize) {
     let (mut sent, mut failed) = (0, 0);
+    let mut blocked = Vec::new();
     for recipient in recipients {
         match deliver(recipient) {
-            Some(true) => sent += 1,
-            Some(false) => failed += 1,
-            None => {}
+            Ok(()) => sent += 1,
+            Err(SendError::Socket(SocketError::InternalChannelFull)) if retry_full => {
+                blocked.push(recipient);
+            }
+            Err(error) => {
+                failed += 1;
+                report(recipient, error);
+            }
+        }
+    }
+    if !blocked.is_empty() {
+        tokio::task::yield_now().await;
+        for recipient in blocked {
+            match deliver(recipient) {
+                Ok(()) => sent += 1,
+                Err(error) => {
+                    failed += 1;
+                    report(recipient, error);
+                }
+            }
         }
     }
     (sent, failed)
@@ -670,22 +741,111 @@ fn fanout<T>(recipients: &[T], mut deliver: impl FnMut(&T) -> Option<bool>) -> (
 
 #[cfg(test)]
 mod fanout_tests {
-    use super::fanout;
+    use super::{SendError, SocketError, fanout};
 
     /// A failed or excluded recipient never stops the remaining peers.
-    #[test]
-    fn a_failed_peer_does_not_stop_the_remaining_recipients() {
+    #[tokio::test]
+    async fn a_failed_peer_does_not_stop_the_remaining_recipients() {
         let recipients = ["healthy-a", "failed", "excluded", "healthy-b"];
         let mut delivered = Vec::new();
-        let (sent, failed) = fanout(&recipients, |peer| match *peer {
-            "excluded" => None,
-            "failed" => Some(false),
-            peer => {
-                delivered.push(peer);
-                Some(true)
-            }
-        });
+        let (sent, failed) = fanout(
+            recipients.iter().filter(|peer| **peer != "excluded"),
+            false,
+            |peer| match *peer {
+                "failed" => Err(SendError::Socket(SocketError::Closed)),
+                peer => {
+                    delivered.push(peer);
+                    Ok(())
+                }
+            },
+            |_, _| {},
+        )
+        .await;
         assert_eq!((sent, failed), (2, 1));
         assert_eq!(delivered, vec!["healthy-a", "healthy-b"]);
+    }
+
+    #[tokio::test]
+    async fn only_full_peers_get_one_more_chance_before_the_next_frame() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send("previous").unwrap();
+        let mut delivered = Vec::new();
+        let mut failures = Vec::new();
+        let mut stalled_attempts = 0;
+        let delivery = fanout(
+            ["draining", "stalled", "closed", "healthy"].iter(),
+            true,
+            |peer| match *peer {
+                "draining" => tx
+                    .try_send("current")
+                    .map_err(|_| SendError::Socket(SocketError::InternalChannelFull)),
+                "stalled" => {
+                    stalled_attempts += 1;
+                    Err(SendError::Socket(SocketError::InternalChannelFull))
+                }
+                "closed" => Err(SendError::Socket(SocketError::Closed)),
+                peer => {
+                    delivered.push(peer);
+                    Ok(())
+                }
+            },
+            |peer, _| failures.push(*peer),
+        );
+        // Poll delivery first so the queue stays full until delivery yields.
+        let (counts, ()) = tokio::join!(biased; delivery, async {
+            assert_eq!(rx.try_recv(), Ok("previous"));
+        });
+        assert_eq!(counts, (2, 2));
+        assert_eq!(rx.try_recv(), Ok("current"));
+        assert_eq!(delivered, ["healthy"]);
+        assert_eq!(stalled_attempts, 2);
+        assert_eq!(failures, ["closed", "stalled"]);
+    }
+}
+
+#[cfg(test)]
+mod issue_delivery_tests {
+    use super::*;
+
+    struct EmptyRoomAccess;
+
+    #[async_trait::async_trait]
+    impl IssueRoomAccess for EmptyRoomAccess {
+        async fn authorize(&self, _: &str, _: &str, _: &str, _: Vec<SocketRef>) -> Vec<SocketRef> {
+            panic!("An empty room must not trigger an Issue access lookup")
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_broadcasts_without_local_recipients_skip_authorization() {
+        let server = Server::builder().build().await.unwrap();
+        for namespace in [
+            CHAT_NAMESPACE,
+            EXECUTOR_NAMESPACE,
+            TERMINAL_NAMESPACE,
+            crate::RUNTIME_NAMESPACE,
+        ] {
+            server.io().ns(namespace, async || {});
+        }
+        let emitters =
+            SocketEmitters::new(&server, Some(std::sync::Arc::new(EmptyRoomAccess))).unwrap();
+        let room = "wework-project-chat:task:1:PROJECT-2";
+        let message = serde_json::json!({"fixture": "message"});
+        assert_eq!(
+            emitters
+                .emit_room(
+                    crate::RUNTIME_NAMESPACE,
+                    crate::PROJECT_CHAT_CREATED_EVENT,
+                    room,
+                    None,
+                    &ArgsTuple(std::slice::from_ref(&message)),
+                )
+                .await,
+            (0, 0)
+        );
+        emitters
+            .project_chat_message(room, false, &message)
+            .await
+            .unwrap();
     }
 }

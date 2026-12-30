@@ -55,44 +55,7 @@ export interface StageEvolvedEvent {
   new_stage_name: PetStageName
 }
 
-export interface TraitsUpdatedEvent {
-  traits: AppearanceTraits
-}
-
 export type PetAnimationState = 'idle' | 'busy' | 'evolving' | 'gaining_exp'
-
-// Domain to appearance mapping
-export const DOMAIN_APPEARANCE_MAP: Record<string, { color_tone: string; accessories: string[] }> =
-  {
-    legal: {
-      color_tone: 'navy',
-      accessories: ['bowtie', 'briefcase', 'scales'],
-    },
-    tech: {
-      color_tone: 'teal',
-      accessories: ['glasses', 'code_symbol', 'gear'],
-    },
-    design: {
-      color_tone: 'purple',
-      accessories: ['paintbrush', 'palette'],
-    },
-    finance: {
-      color_tone: 'gold',
-      accessories: ['tie', 'chart'],
-    },
-    medical: {
-      color_tone: 'blue',
-      accessories: ['stethoscope', 'heart'],
-    },
-    education: {
-      color_tone: 'green',
-      accessories: ['book', 'graduation_cap'],
-    },
-    general: {
-      color_tone: 'gray',
-      accessories: [],
-    },
-  }
 
 // Stage thresholds
 export const STAGE_THRESHOLDS: Record<PetStage, number> = {

@@ -261,7 +261,21 @@ fn eligible_rows_require_marketplace_auto_and_integer_ids() {
         "pluginId": 17,
         "releaseId": 129,
     }));
-    let rows = vec![eligible, manual, upload, string_id, confirmed];
+    let builtin_cloud = make(serde_json::json!({
+        "source": {"type": "marketplace"},
+        "sourcePayload": {"builtinCloud": true},
+        "updatePolicy": "auto",
+        "pluginId": 17,
+        "releaseId": 129,
+    }));
+    let rows = vec![
+        eligible,
+        manual,
+        upload,
+        string_id,
+        confirmed,
+        builtin_cloud,
+    ];
     let selected = eligible_rows(&rows);
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].plugin_id, 17);
@@ -285,7 +299,7 @@ async fn missing_redis_rejects_before_reading_or_writing_installations() {
     assert!(mysql.writes().is_empty());
 }
 
-fn auto_installation(plugin_id: i64) -> InstalledKindRow {
+pub(crate) fn auto_installation(plugin_id: i64) -> InstalledKindRow {
     let mut row = installed_with_revision(Some(Value::from(0)));
     row.id = 100 + plugin_id;
     row.name = format!("plugin-{plugin_id}");
@@ -303,7 +317,7 @@ fn auto_installation(plugin_id: i64) -> InstalledKindRow {
     row
 }
 
-fn plugin_row(id: i64) -> PluginRow {
+pub(crate) fn plugin_row(id: i64) -> PluginRow {
     PluginRow {
         id,
         catalog_namespace: "enterprise".into(),
@@ -331,7 +345,7 @@ fn plugin_row(id: i64) -> PluginRow {
     }
 }
 
-fn release_row(id: i64, plugin_id: i64) -> PluginReleaseRow {
+pub(crate) fn release_row(id: i64, plugin_id: i64) -> PluginReleaseRow {
     PluginReleaseRow {
         id,
         plugin_id,

@@ -18,6 +18,8 @@ arc and remaining track automatically adapt their contrast for light and dark th
 reaches the compaction threshold, the indicator switches to a warning color and, when compaction
 is available, offers the compact action.
 
+To compare output speed and input-cache reuse for the current task, the main task composer shows the latest available call speed and task cache-hit rate. Click the indicator for the last 20 available speeds, weighted average, measured peak, total output and cache hits. Hover or use arrow keys on the chart to inspect calls. Open **Details** for first-token wait and input usage. Estimates count toward the average. Only measured calls count toward the peak. History is held in memory and resets on restart. Measured speed uses provider-reported output tokens and trusted decode time, excluding time to first token, tool execution and idle time. Calls with missing first-token timing, hidden reasoning or an implausible burst use full request time. The last valid summary remains visible during tool execution and new model calls, with no measuring state, dash or one-second `0 tok/s` reset. Cache hit and token totals aggregate over completed calls that report provider usage, including calls without a measurable speed. Near-100% hits add decimal places, and `100%` appears only for a true full hit. Performance and usage details describe completed model calls only. Context occupancy and compaction remain on the context ring. The indicator hides in a narrow composer. This preference is on by default, applies only to the main task composer, and can be turned off under **Settings → Personal → General → Show speed and cache hits in the task composer**.
+
 The permission-mode control appears as the current mode's icon in the left composer toolbar,
 immediately after quick phrases. Hover to see the active mode, or click to choose **Read only**, **Workspace**, or
 **Full access**. After selecting a project space, the composer chip shows only the board name;
@@ -25,13 +27,19 @@ its hover text still explains that sending creates a task on that board.
 
 <a id="command-approval"></a>
 
+Ordinary tasks and assistants share the same permission menu. Read-only and Workspace offer manual or AI review. Automatic execution requires Full access and clears when you lower access.
+
 In a Codex conversation, select **Full access** in the permission menu. Choose how later messages handle risky commands in the confirmation dialog. You can change the choice from the permission menu after enabling Full access.
 
 - **Confirm risky commands manually** shows an approval in the conversation.
 - **Review risky commands with AI** (default) lets Codex decide whether to approve.
 - **Run risky commands automatically** opens a confirmation with all three choices. You can change your selection there. Eligible risky commands can run automatically once enabled.
 
-Wework remembers your last choice and uses it for Full access in new standalone conversations.
+In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually**, **Review risky commands with AI** (when the device supports Antigravity `auto` mode; safe commands run automatically and risky ones ask for confirmation), or **Run risky commands automatically**. Confirm each time you switch to automatic execution. If the current device or Antigravity version does not support `auto` mode, AI review falls back to manual confirmation.
+
+In a personal conversation with **Full access**, Antigravity and Codex can use native file tools to read, search, create, and edit local files without confirmation. This includes attachments and files outside the workspace that you have not uploaded. Terminal commands still follow your risky command setting. MCP tools follow their own permissions. The built-in browser also checks its browser control settings.
+
+Wework remembers your last choice and uses it for Full access in new standalone conversations when the execution tool supports it.
 
 Under **Settings → General → General**, choose the Wework feature mode:
 
@@ -44,6 +52,40 @@ The preference stays on the current device. Switching modes automatically restar
 Core DSH runtime so the plugin state takes effect immediately. Mode controls the Git plugin, so it
 cannot be enabled or disabled separately from the plugin management page.
 
+## Change settings from a personal task
+
+In a personal task on this device, ask “Set my personal task limit to three and leave the other limits unchanged” or “Make the workbench follow the system appearance.” The task can read the current value, save the requested fields and check the result without opening Settings.
+
+Available scopes include desktop preferences, the three task concurrency limits, Git worktree policy, local code project instructions and default models, Smart app residency and model selection, and installed DSH plugin enablement. Name the project, app or plugin you want to change. Changing automatic cleanup or retention can trigger pruning of archived worktrees.
+
+Personal tasks can set or clear a project color, reorder projects within the same pin group and change the manual order of Codex tasks within a project. An explicit move places a Codex task in another available project on the same device and keeps its working directory. Sorting preserves project membership.
+
+Try “Pin this task”, “Unpin this code project” or “Set the Open Settings shortcut to Control+Alt+K”. You can also list installed hooks and toggle those that allow it. An enabled hook can run its configured commands when the corresponding event occurs.
+
+You can also add, edit or remove global quick phrases and groups, reorder group steps, change a notification channel, inspect a linked Smart app’s verification status or export a package to Downloads. Disabling in-app delivery for collaboration or general notifications also marks that inbox as read. Task IM is independent. Check Downloads before repeating an export that timed out.
+
+Personal tasks can list tabs, pin or unpin them, change their order and set the startup tab. Review and confirm directories locally when creating a local project. Rename or remove a local project by ID. Removing it keeps its files on disk. Confirm the full directory list locally when changing project roots. With experimental features enabled, you can select an accessible default project space or clear the default.
+
+Personal tasks can create a permanent Git worktree from the first directory of a local project or archive all conversations in that project. Confirm the source directory and worktree name or review the project and conversation count before archiving. Each conversation still requires authorization. After a partial failure, check the archive before taking further action. Successfully archived conversations remain there.
+
+Personal tasks can browse the Smart app marketplace when connected to the cloud, install a selected release or local ZIP, bind a model, launch an app in its tab and stop it. Check the app ID and confirm removal on this device. Removal preserves instance data and linked sources. Check installation state after a timeout.
+
+The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
+
+### Set a conversation goal
+
+In a personal task you started directly, use `get_conversation_goal` to inspect a writable local Codex or Claude Code conversation. To explicitly set or replace its goal, pass `conversation_id` and `objective` to `set_conversation_goal`. An optional `token_budget` must be a positive integer. The default `active` status may continue work automatically. Set `status` to `paused` to save without activation. Check `accepted` and the returned `goal`. Use `clear_conversation_goal` to remove it.
+
+### Configure a conversation supervisor
+
+In a personal task you started directly, inspect the target with `get_conversation_supervisor`. For a writable local conversation that supports supervision, call `set_conversation_supervisor` with `conversation_id`, `model`, `mode` and `interval_seconds` (10, 30, 60 or 300). Optionally include `instructions`. Select a model by its unique available name or full desktop model key. Use `suggest` for suggestions only. In `auto` mode the supervisor may send corrections automatically.
+
+The `set_conversation_supervisor` tool schedules fast conversation checks at the specified interval. It clears any previous workspace access and review scope, even if the supervisor previously used deep checks. To include files or Git changes, confirm access again in the target conversation’s supervisor settings.
+
+Saving starts a check when the session is ready. To check again, wait for the current check to finish and call `run_conversation_supervisor_now`. An `accepted` response confirms scheduling. Read `lastEvaluatedAt` and `lastError` to verify the result. Use `clear_conversation_supervisor` to disable supervision.
+
+Older versions that lack trigger modes ignore supervisor settings saved by newer versions. If you edit a conversation after rolling back, check its supervisor settings when you upgrade again. You may need to configure them again.
+
 ## General controls
 
 <a id="settings-controls"></a>
@@ -52,10 +94,11 @@ cannot be enabled or disabled separately from the plugin management page.
 
 On desktop, open **Settings → Personal → General → Import work from other AI apps → Import** and select Codex to import configuration, instructions, plugins, and skills. Choose **Sign in to Codex in model settings** to open Models, then open **Codex subscription → Manage account**. Choose **Sign in** if there is no account, or **Add account** if an account is already configured.
 
-If General shows a preference loading error, choose Retry at the bottom. With experimental features enabled, a failed Smart app list for Fixed tabs has its own Retry; other general controls remain available. Cloud quota issues do not prevent saving local preferences.
+If General shows a preference loading error, choose Retry at the bottom. If **Fixed tabs** cannot load local workbenches, select **Retry** in that section. Other general controls remain available. Cloud quota issues do not prevent saving local preferences.
 <!-- ui-source: dsh/ui-core-settings/src/RuntimeConcurrencySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/GeneralDownloadsSettings.tsx -->
 
-Open **bottom-left account menu → Settings → Personal → General**. The page groups basic preferences, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
+Open **bottom-left account menu → Settings → Personal → General**. The page groups basic preferences, downloads, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
 
 The workbench remains open when the settings file is damaged or unreadable, and the original file is preserved. This does not authorize importing or removing native Codex credentials or replacing the active shortcut with a default. Affected setting changes report a failure and can be retried after repairing the file.
 
@@ -65,16 +108,19 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Interface language                         | Select system language, Chinese or English                                                                   | Changes this device's UI, not task content                                                                                                          |
 | Message send shortcut                      | Select Enter or Command/Ctrl+Enter                                                                           | Check the option's newline behavior; composition input should not submit prematurely                                                                |
 | Follow-up behavior                         | Select queue or guide                                                                                        | Queue waits for the current turn; guide sends instructions to it. See [Task controls](./tasks.md#task-controls)                                     |
-| Fixed tabs                                 | Add Tasks, Collaboration or Agent tabs, reorder with up/down, choose the startup item or remove a fixed item | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
+| Fixed tabs                                 | Select **+ Add fixed tab** to add Tasks, Collaboration, Wegent or a local workbench. Reorder tabs, choose a startup item or remove a fixed tab | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
-| Collaboration experience preview           | Enable Experimental features, then this switch; add Collaboration exp from Fixed tabs                        | Off by default and saved immediately; disabling retains hidden tabs and data. See [Collaboration experience preview](./collaboration-experience.md) |
 | Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |
+| Downloads → Location                       | Choose Change and a directory; restore the default beside a custom path                                      | Controls downloads across the built-in browser, collaboration attachments, chat attachments, and the workbench without moving existing files |
+| Ask where to save before downloading       | Enable before downloading                                                                                    | Shows the system save dialog for each download; otherwise saves to the configured folder, and main-window downloads show a top notice to reveal the file |
 | Task, stand-in and agent concurrency       | Select each concurrency limit in the runtime group                                                           | Controls scheduling, not reasoning effort; high limits increase device load                                                                         |
 | Keep running after closing the main window | Enable to retain background work when closing the window                                                     | Quitting the application stops managed local execution processes                                                                                    |
 | Prevent sleep while tasks are running      | Enable the running-task sleep prevention preference                                                          | Does not allow execution through shutdown or loss of connectivity                                                                                   |
 | Record performance data                    | Enable, reproduce the slowdown, then export diagnostics through Feedback                                     | See sampling and retention rules below                                                                                                              |
+| Show speed and cache hits in the task composer | Show completed-call output speed and cache hits in the main task composer                                  | On by default; hides in a narrow composer. Open the metric for speed history and Details for first-token wait and input usage. Context occupancy remains on the ring |
 | Tray display content                       | Select Unread tasks, running tasks, Codex quota and cloud quota separately                                   | Codex quota requires the local subscription; cloud quota labels can be server-defined                                                               |
+| Persistent mode | Turn it on under **AI assistance**. It is off by default. On a supported model, click **∞** beside the reasoning slider to activate it for this chat. | This device remembers the setting. Persistent mode can use more quota. Turning the setting off restores the goal editor for `/goal` and ordinary reasoning for subsequent turns. The active turn continues. |
 | Use friendly titles                        | Enable and select the task model or a specific model                                                         | Generates titles asynchronously; manual renames are preserved                                                                                       |
 | Help improve Wework                        | Change the privacy preference and read the collection notice                                                 | Separate from explicitly exporting diagnostic logs                                                                                                  |
 | Popout Window shortcut                     | Record a new key combination or clear the binding                                                            | Opens the Wework popout, not the message-send action                                                                                                |
@@ -198,9 +244,11 @@ updated environment.
 
 If a version-notice card appears in the sidebar after an upgrade, open its version/new-features action to read **Wework release notes** and links. Close the dialog, press Esc or click its outside overlay to return. Dismissing the card neither uninstalls/rolls back the update nor performs an update check.
 
+<a id="account-menu-quota-details"></a>
+
 ### Account-menu quota details
 
-Open the **bottom-left account menu** and expand **Codex remaining usage** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
+Open the **bottom-left account menu** and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; **Antigravity quota remaining** appears only when an official Antigravity account profile is signed in under **Settings → Coding → Coding tools** without an enabled custom gateway, showing 5-hour and 7-day remaining percentages and reset times grouped under **Gemini** and **Claude / GPT**; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
 
 <!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 
@@ -257,7 +305,31 @@ Common macOS shortcuts include:
 
 ## Local harnesses
 
+<a id="local-coding-harnesses"></a>
+
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
+
+Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
+are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
+not on your PATH, select **Configure**, choose the installed executable, and sign in from
+the form. Wework opens your system browser. After you sign in, paste the displayed authorization
+code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
+conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
+saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
+
+On macOS, save a Gemini API key in the Antigravity App under **Settings → Models**. In Wework, choose **Subscription** or **App Key** under **Conversation tools → Antigravity**. App Key reads the key from Keychain and uses separate Gemini API billing. Check the requester if Keychain prompts for access.
+
+Once both methods are configured, switch either way and send your next message in the same local Antigravity personal chat. The conversation keeps its context. Replies already in progress keep their original billing method. If the selected method is unavailable, Wework reports an error without charging the other method. Chats using Wework model interfaces are unaffected.
+
+Wework reads the key from the local Keychain each turn. Replacing it takes effect on the next turn. Deleting it or denying access blocks this connection. **Edit → Remove** disconnects it from Wework and preserves the key in the App.
+
+If a conversation reports that Antigravity requires sign-in, go to **Conversation tools → Antigravity → Edit → Sign in again**, then start a new conversation. Existing conversations remain bound to their original instance configuration and their history remains readable.
+
+For other compatible tools, select **Add ACP tool**. Enter the instance name, executable, and one
+default argument per line, then save. The executable receives those arguments directly. If the tool
+requires sign-in, complete it with the tool and save the configuration again to recheck availability.
+Use the model picker when starting a local conversation to choose the available instance and model. The permission menu shows which modes the tool can enforce.
+Select **Edit** to change an instance or choose **Remove** and confirm. Conversation history remains readable after removal.
 
 | Field             | Steps and effect                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -267,7 +339,9 @@ Common macOS shortcuts include:
 | Environment       | Enter one NAME=VALUE per line; saved on this device, not in chat                                                  |
 
 The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
-harness. Under **Settings → Coding → Coding tools** (experimental), you can:
+harness. These switches apply to terminal sessions. For example, turning off Claude Code here
+still allows you to use a configured Claude Code instance in the conversation model picker.
+Under **Settings → Coding → Coding tools → Terminal coding tools**, you can:
 
 - Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
   the new-conversation runtime selector.
@@ -329,7 +403,7 @@ Responses, or OpenAI Chat Completions according to the selected model. Native An
 requests and responses preserve their original fields. Closing or exiting a harness unregisters
 its route; abandoned routes expire after an idle timeout.
 
-Harnesses are experimental; Codex itself is not marked experimental. OpenCode, Claude Code, and
+OpenCode, Claude Code, and
 Kimi Code load Agent Plugins-standard Skills and MCP servers from the Wework plugins selected for
 the task. They also connect automatically to the `wework_browser` MCP server so they can operate
 the Wework built-in browser through controlled tools. Plugin data is isolated by plugin and reused
@@ -365,7 +439,7 @@ base Catalog supplied by the current version.
 
 ## Friendly titles
 
-Under **Settings → General → Task runtime**, enable **Use friendly titles** and select an available model. Wework
+Under **Settings → General → AI assistance**, enable **Use friendly titles**. For **Title model**, select **Use the task model when supported** or choose a model that supports standalone text generation. Wework
 then generates a concise title asynchronously for each new task. Creation never waits for that
 model: the task starts with the original user-provided title, and its display name is replaced
 when generation finishes with a brief shimmer.
@@ -423,12 +497,23 @@ Open **Settings → Personal → Appearance**. Changes stay on this device. **Re
 | Light theme, Dark theme                  | Defaults to the original Wework palette, alongside all 29 names from the installed ChatGPT Desktop, including Tokyo Night: 30 names and 46 light/dark variants in total; system mode uses the corresponding choice |
 | Accent, Contrast                         | Choose a color or move the slider to adjust emphasis and contrast                                                                                                                                                  |
 | Restore theme accent                     | After customizing the accent, click Restore to use the current light/dark theme's accent again; fonts and background images remain unchanged                                                                       |
+| Subagent avatars                         | Choose **Robot**, **Yellow duck**, or an imported theme. The conversation summary, subagent graph, and detail panel update immediately. This device remembers your choice. Reset restores Yellow duck. |
 | Translucent sidebar                      | Toggle transparency; system and window background affect the result                                                                                                                                                |
 | Use different light and dark backgrounds | Enable to configure each mode separately; disable for a shared background                                                                                                                                          |
 | Background visibility, Background blur | After selecting an image, use the sliders to set visibility (0–100) and blur radius (0–20px); unavailable until an image is selected |
 | Background image                         | Select or remove an image on the relevant mode card; adjust visibility and blur and choose main, sidebar or top-bar regions                                                                                        |
 | UI font, UI font size                    | Enter the interface font and adjust its size                                                                                                                                                                       |
 | Code font, Code font size                | Set the font and size for code/monospace content separately                                                                                                                                                        |
+
+**Import subagent avatars**
+
+1. In the desktop app, open **Settings → Personal → Appearance → Subagent avatars**. Open **Theme packs** next to the avatar selector. In narrow windows, use **…** with the **Manage avatar theme packs** tooltip. Select **Import ZIP** for an archive or **Import folder** for a directory containing `manifest.json`.
+2. Preview the leader and members and select **Import**. Confirm **Replace theme** to update a theme with the same name.
+3. The list refreshes automatically. Choose the new theme from the menu to use it. **Theme packs → Refresh** reads installed themes on this device. Reimport the package after editing the source files.
+
+Choose **Yellow duck** or **Robot** under **Subagent avatars**, open **Theme packs** and select **Export Yellow duck** or **Export Robot**. Unzip the package, edit the manifest and artwork, rename the theme and import your copy. The built-in themes stay available. The duck hatches, the robot powers on, and the animated cat template peeks out of a box. The duck leader wears a red scarf. Sibling ducks draw from eight looks in shuffled batches and keep their accessories through completion.
+
+In **Theme packs**, select **Download static template** for static artwork or **Download animated template** for a sprite sheet. New members play the selected theme’s start and work sequences. See [how to make a theme](./component-library.md#customize-subagent-avatars). Reset keeps installed themes. **Theme packs → Remove theme** deletes the selected local copy and switches to Yellow duck. The source files stay in place.
 
 The original Wework palette uses a white light background, a `#181818` dark background and a `#2563eb` blue accent.
 New preferences, migration from legacy default palettes and Reset select Wework. Changing the default does not overwrite saved named themes or custom color edits.

@@ -9,6 +9,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
@@ -57,29 +58,6 @@ async fn env_lock() -> EnvLockGuard {
         _codex_home: codex_home,
         _codex_home_directory: codex_home_directory,
         _guard: guard,
-    }
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
     }
 }
 
@@ -166,12 +144,8 @@ async fn app_ipc_initializes_the_bundled_plugin_marketplace() {
         "builder",
     )
     .unwrap();
-    let _source = EnvGuard::set(
-        "WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR",
-        &source.display().to_string(),
-    );
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _source = EnvGuard::set("WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR", &source);
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
 
     let result = AppIpcServer::new()
         .dispatch("executor.plugins.initialize_bundled_marketplace", json!({}))
@@ -219,8 +193,7 @@ async fn app_ipc_lists_ensures_and_packages_personal_plugins() {
         r#"{"name":"wework-personal","plugins":[{"name":"example-plugin","source":{"source":"local","path":"./plugins/example-plugin"}}]}"#,
     )
     .unwrap();
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let server = AppIpcServer::new();
 
     let ensured = server
@@ -353,11 +326,10 @@ async fn app_ipc_lists_store_reads_manifest_and_saves_plugin_example() {
     let destination = root.path().join("downloads/wework-plugin-example.zip");
     fs::create_dir_all(destination.parent().unwrap()).unwrap();
 
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _bundled_marketplace = EnvGuard::set(
         "WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR",
-        &bundled_marketplace.display().to_string(),
+        &bundled_marketplace,
     );
     let server = AppIpcServer::new();
 
@@ -441,8 +413,7 @@ async fn app_ipc_imports_and_rolls_back_a_bounded_personal_plugin_copy() {
         stream.write_all(headers.as_bytes()).await.unwrap();
         stream.write_all(&response_package).await.unwrap();
     });
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let server = AppIpcServer::new();
 
     let imported = server
@@ -516,14 +487,10 @@ async fn app_ipc_initializes_a_blank_codex_home() {
     let native_home = root.path().join("native-codex");
     fs::create_dir_all(&native_home).unwrap();
     fs::write(native_home.join("config.toml"), "# native marker\n").unwrap();
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
-    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
+    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home);
     let _e2e = EnvGuard::set("VITE_WEWORK_E2E", "true");
-    let _native_home = EnvGuard::set(
-        "WEWORK_E2E_NATIVE_CODEX_HOME",
-        &native_home.display().to_string(),
-    );
+    let _native_home = EnvGuard::set("WEWORK_E2E_NATIVE_CODEX_HOME", &native_home);
 
     let server = AppIpcServer::new();
     let status = server
@@ -560,7 +527,7 @@ async fn app_ipc_reads_and_updates_codex_local_config() {
         "model = \"gpt-5\"\n\n[features]\napps = false\n",
     )
     .unwrap();
-    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home.display().to_string());
+    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home);
     let server = AppIpcServer::new();
 
     let current = server
@@ -603,12 +570,9 @@ async fn app_ipc_imports_external_codex_content() {
     let source_config = "model = \"gpt-5\"\npersonality = \"friendly\"\n";
     fs::write(native_codex_home.join("config.toml"), source_config).unwrap();
     fs::write(native_codex_home.join("skills/example/SKILL.md"), "example").unwrap();
-    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home.display().to_string());
+    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home);
     let _e2e = EnvGuard::set("VITE_WEWORK_E2E", "true");
-    let _native_home = EnvGuard::set(
-        "WEWORK_E2E_NATIVE_CODEX_HOME",
-        &native_codex_home.display().to_string(),
-    );
+    let _native_home = EnvGuard::set("WEWORK_E2E_NATIVE_CODEX_HOME", &native_codex_home);
 
     let result = AppIpcServer::new()
         .dispatch(
@@ -711,10 +675,7 @@ async fn app_ipc_routes_local_plugin_uninstall_as_runtime_rpc() {
 async fn app_ipc_manages_local_projects_and_nested_todos() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let project = server
@@ -777,6 +738,7 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
                 "project_id": project_id,
                 "todo": {
                     "title": "Child",
+                    "tags": ["intake"],
                     "parent_id": parent_id
                 }
             }),
@@ -790,6 +752,21 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
         .unwrap();
     assert_eq!(todos.as_array().unwrap().len(), 2);
     assert_eq!(child["parent_id"], parent["id"]);
+    let listed = todos
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == child["id"])
+        .unwrap();
+    assert_eq!(listed["tags"], json!(["intake"]));
+    let detail = server
+        .dispatch(
+            "todos.get",
+            json!({"project_id":project_id,"task_id":child["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail["tags"], listed["tags"]);
 
     let read_child = server
         .dispatch(
@@ -980,10 +957,7 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
 async fn app_ipc_preserves_task_binding_model_selection() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
     let project = server
         .dispatch(
@@ -1047,10 +1021,7 @@ async fn app_ipc_preserves_task_binding_model_selection() {
 async fn app_ipc_stores_project_files_attachments_and_deliveries_locally() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let project = server
@@ -1204,10 +1175,7 @@ async fn app_ipc_stores_project_files_attachments_and_deliveries_locally() {
 async fn app_ipc_reclaims_expired_local_robot_runs() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new()
         .with_runtime_instance_id("runtime-1")
         .with_runtime_work_handler(CapacityRuntimeHandler);
@@ -1358,10 +1326,7 @@ async fn app_ipc_reclaims_expired_local_robot_runs() {
 async fn app_ipc_encrypts_provider_credentials_and_masks_project_responses() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let project = server
@@ -1550,8 +1515,7 @@ async fn app_ipc_runtime_auth_status_scopes_catalog_to_the_codex_user_and_worksp
     let executor_home = root.path().join("executor-home");
     let codex_home = executor_home.join("codex");
     fs::create_dir_all(&codex_home).unwrap();
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", "");
     let _native_codex_home = EnvGuard::set("CODEX_HOME", "");
 
@@ -1762,7 +1726,7 @@ async fn app_ipc_reads_workspace_files_outside_previous_allowed_roots() {
 async fn app_ipc_lists_codex_skills_from_runtime_directories() {
     let _lock = env_lock().await;
     let home = unique_dir("local-skills-home");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let _codex_home = EnvGuard::set("CODEX_HOME", "");
     let agents_skill = home.join(".agents/skills/env-context");
     let claude_skill = home.join(".claude/skills/claude-review");
@@ -2471,10 +2435,7 @@ async fn app_ipc_accepts_gitdir_with_configured_worktree_as_worktree_source() {
 async fn app_ipc_routes_external_project_configuration() {
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
     let server = AppIpcServer::new();
 
     let response = server
@@ -2637,6 +2598,7 @@ async fn app_ipc_stdio_serves_ready_event_and_responses_until_input_closes() {
 async fn app_ipc_describes_the_versioned_desktop_protocol() {
     let server = AppIpcServer::new()
         .with_device_id("device-1")
+        .with_device_name("Studio Mac")
         .with_runtime_instance_id("runtime-1");
 
     let description = server
@@ -2646,6 +2608,7 @@ async fn app_ipc_describes_the_versioned_desktop_protocol() {
 
     assert_eq!(description["protocol_version"], 1);
     assert_eq!(description["device_id"], "device-1");
+    assert_eq!(description["device_name"], "Studio Mac");
     assert_eq!(description["runtime_instance_id"], "runtime-1");
     assert_eq!(description["features"]["structured_errors"], true);
     assert_eq!(description["features"]["event_resume"], true);

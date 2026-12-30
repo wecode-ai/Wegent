@@ -31,11 +31,6 @@ export type GroupRole = BaseRole
  */
 export type MemberRole = BaseRole
 
-/**
- * @deprecated Use BaseRole instead. Kept for backward compatibility.
- */
-export type ResourceRole = BaseRole
-
 // ============================================================================
 // Role Constants
 // ============================================================================
@@ -62,16 +57,6 @@ export const ASSIGNABLE_ROLES: BaseRole[] = [
   'RestrictedAnalyst',
 ]
 
-/**
- * Roles that have management permissions (Owner and Maintainer)
- */
-export const MANAGER_ROLES: BaseRole[] = ['Owner', 'Maintainer']
-
-/**
- * Roles that have edit permissions (Owner, Maintainer, Developer)
- */
-export const EDITOR_ROLES: BaseRole[] = ['Owner', 'Maintainer', 'Developer']
-
 // ============================================================================
 // Role Hierarchy
 // ============================================================================
@@ -89,48 +74,8 @@ export const ROLE_HIERARCHY: Record<BaseRole, number> = {
 }
 
 // ============================================================================
-// Display Names
-// ============================================================================
-
-/**
- * Role display names in Chinese
- */
-export const ROLE_DISPLAY_NAMES: Record<BaseRole, string> = {
-  Owner: '创建者',
-  Maintainer: '管理员',
-  Developer: '开发者',
-  Reporter: '使用者',
-  RestrictedAnalyst: '访客',
-}
-
-/**
- * Role display names in English
- */
-export const ROLE_DISPLAY_NAMES_EN: Record<BaseRole, string> = {
-  Owner: 'Owner',
-  Maintainer: 'Maintainer',
-  Developer: 'Developer',
-  Reporter: 'Reporter',
-  RestrictedAnalyst: 'Restricted Analyst',
-}
-
-// ============================================================================
 // Permission Utility Functions
 // ============================================================================
-
-/**
- * Check if a role has permission to perform an action based on hierarchy
- * @param userRole - The role of the user
- * @param requiredRole - The minimum role required
- * @returns boolean indicating if user has permission
- */
-export function hasPermission(
-  userRole: BaseRole | null | undefined,
-  requiredRole: BaseRole
-): boolean {
-  if (!userRole) return false
-  return ROLE_HIERARCHY[userRole] >= ROLE_HIERARCHY[requiredRole]
-}
 
 /**
  * Check if a role can manage members (add, remove, update roles)
@@ -192,23 +137,4 @@ export function isEditor(role: BaseRole | null | undefined): boolean {
  */
 export function compareRoles(roleA: BaseRole, roleB: BaseRole): number {
   return ROLE_HIERARCHY[roleA] - ROLE_HIERARCHY[roleB]
-}
-
-/**
- * Get the higher role between two roles
- */
-export function getHigherRole(roleA: BaseRole, roleB: BaseRole): BaseRole {
-  return ROLE_HIERARCHY[roleA] >= ROLE_HIERARCHY[roleB] ? roleA : roleB
-}
-
-/**
- * Check if userRole can manage targetRole (has higher or equal hierarchy)
- * Used for role updates - cannot update someone with equal or higher role
- */
-export function canManageRole(
-  userRole: BaseRole | null | undefined,
-  targetRole: BaseRole | null | undefined
-): boolean {
-  if (!userRole || !targetRole) return false
-  return ROLE_HIERARCHY[userRole] > ROLE_HIERARCHY[targetRole]
 }

@@ -11,7 +11,6 @@ export interface RuntimeLocalProjectUpsertRequest {
   roots: string[];
   defaultProjectSpace?: RuntimeProjectSpaceRef | null;
   aiSettings?: RuntimeProjectAiSettings | null;
-  runtime: "codex";
 }
 
 export interface RuntimeLocalProjectUpsertResponse {
@@ -22,7 +21,7 @@ export interface RuntimeLocalProjectUpsertResponse {
   roots: string[];
   defaultProjectSpace?: RuntimeProjectSpaceRef | null;
   aiSettings?: RuntimeProjectAiSettings | null;
-  runtime: "codex";
+  runtime?: RuntimeName | null;
   error?: string | null;
 }
 
@@ -30,7 +29,6 @@ export interface RuntimeWorkspaceRenameRequest {
   deviceId: string;
   projectKey?: string | null;
   workspacePath: string;
-  runtime: RuntimeName;
   name: string;
 }
 
@@ -38,7 +36,6 @@ export interface RuntimeWorkspaceRemoveRequest {
   deviceId: string;
   projectKey?: string | null;
   workspacePath: string;
-  runtime: RuntimeName;
 }
 
 export interface RuntimeProjectPinRequest {
@@ -94,5 +91,6 @@ export interface ArchivedConversationsListResponse {
 }
 
 export interface RuntimeTaskArchiveRequest extends RuntimeTaskAddress {
+  confirmedArchive?: { project: string; threadId: string | null; cloud: boolean };
   cleanupWorktree?: boolean;
 }

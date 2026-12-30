@@ -5,7 +5,6 @@
 use std::env;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,11 +17,10 @@ use crate::filters::{
 };
 use crate::{Application, BoxError, Gateway, OriginService, RouteTable, RustApi, bind, serve};
 
+#[cfg(test)]
 mod routes;
 #[cfg(test)]
 mod runtime_tests;
-use routes::load as load_routes;
-pub use routes::load_routes_config;
 
 const DEFAULT_HOST: &str = "0.0.0.0";
 const DEFAULT_PORT: u16 = 8000;
@@ -47,32 +45,13 @@ pub struct HybridConfig {
     pub listen_address: SocketAddr,
     pub python_upstream: Uri,
     pub routes: RouteTable,
+    pub python_fallback: bool,
     pub shutdown_grace: Duration,
 }
 
 impl HybridConfig {
-    /// Loads the existing hybrid gateway environment contract.
-    ///
-    /// An unset route file produces an empty route table, preserving full
-    /// Python fallback.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an invalid address, port, upstream URL, or route
-    /// configuration.
+    /// Loads the listener and upstream settings.
     pub fn from_env() -> Result<Self, BoxError> {
-        let mut config = Self::from_env_without_routes()?;
-        if let Some(path) = env::var_os("WEGENT_RS_ROUTES_FILE") {
-            config = config.with_routes_file(Path::new(&path))?;
-        }
-        Ok(config)
-    }
-
-    /// Loads listener and upstream settings, leaving route selection to callers.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid address, port or upstream URL.
-    pub fn from_env_without_routes() -> Result<Self, BoxError> {
         let host: IpAddr = env::var("WEGENT_RS_LISTEN_HOST")
             .unwrap_or_else(|_| DEFAULT_HOST.to_owned())
             .parse()?;
@@ -85,6 +64,8 @@ impl HybridConfig {
             listen_address: SocketAddr::new(host, port),
             python_upstream,
             routes: RouteTable::empty(),
+            python_fallback: env::var("WEGENT_RS_PYTHON_FALLBACK_ENABLED")
+                .map_or(Ok(true), |s| s.parse::<bool>())?,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         })
     }
@@ -96,6 +77,7 @@ impl HybridConfig {
             listen_address,
             python_upstream,
             routes,
+            python_fallback: true,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         }
     }
@@ -106,19 +88,23 @@ impl HybridConfig {
         self
     }
 
-    /// Adds route rules from a file, including files it explicitly includes.
-    ///
-    /// # Errors
-    /// Returns an error when a route file cannot be read or has an invalid rule.
-    pub fn with_routes_file(mut self, path: &Path) -> Result<Self, BoxError> {
-        self.routes = load_routes(path)?;
-        Ok(self)
-    }
-
     /// Reports whether a request is selected for the Rust API listener.
     #[must_use]
     pub fn selects_rust(&self, method: &Method, path: &str) -> bool {
-        self.routes.matches(method, path)
+        !self.python_fallback || self.routes.matches(method, path)
+    }
+
+    /// Build the outer gateway after the application has supplied its route table.
+    pub fn gateway<S: RustApi>(
+        &self,
+        api: S,
+        fallback: Option<Gateway<OriginService>>,
+    ) -> Result<Gateway<S>, BoxError> {
+        let gateway = Gateway::new(self.routes.clone(), api, &self.python_upstream)?;
+        Ok(match fallback {
+            Some(fallback) => gateway.with_fallback_gateway(fallback),
+            None => gateway,
+        })
     }
 }
 
@@ -136,7 +122,11 @@ where
     // The gateway selects the Rust origin once. Requests not in the table are
     // forwarded to Python and are the only ones written to fallback.log.
     let gateway = Gateway::new(
-        config.routes.clone(),
+        if config.python_fallback {
+            config.routes.clone()
+        } else {
+            RouteTable::all()
+        },
         RequestIdFilter::new(SourceCorsFilter::new(api)),
         &config.python_upstream,
     )?;
@@ -156,7 +146,7 @@ async fn serve_gateway<S: RustApi, F: Future<Output = ()>>(
     info!(
         listen = %listener.local_addr()?,
         python_upstream = %config.python_upstream,
-        rust_routes = config.routes.len(),
+        python_fallback = config.python_fallback,
         "Wegent migration gateway started"
     );
 
@@ -167,7 +157,7 @@ async fn serve_gateway<S: RustApi, F: Future<Output = ()>>(
 /// Serves a macro-exported application behind the hybrid gateway.
 ///
 /// The Breeze router listens only on an ephemeral loopback address. The public
-/// listener sends configured Rust routes to it and forwards every other route
+/// listener sends registered Rust routes to it and forwards every other route
 /// directly to Python.
 ///
 /// # Errors
@@ -183,13 +173,29 @@ where
     F: Future<Output = ()>,
 {
     serve_hybrid_application_with_gateway(config, application, shutdown, |config, api| {
-        Ok(Gateway::new(
-            config.routes.clone(),
-            api,
-            &config.python_upstream,
-        )?)
+        config.gateway(api, None)
     })
     .await
+}
+
+// A cancelled future cannot await Server::close. Unregister any namespaces
+// left after a failed bind or cancellation, breaking the path from the local
+// emitters back to the runtime and its queue senders.
+struct SocketNamespaces<'a> {
+    server: &'a brz_socket_io::Server,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Drop for SocketNamespaces<'_> {
+    fn drop(&mut self) {
+        // Disconnect hooks spawn tasks even when an embedding application
+        // drops the gateway future outside the runtime that polled it.
+        let _entered = self.runtime.enter();
+        let io = self.server.io();
+        for namespace in io.nsps() {
+            io.delete_ns(namespace.ns_path());
+        }
+    }
 }
 
 /// Serves an application using a caller-supplied gateway assembly.
@@ -213,36 +219,6 @@ where
         RequestIdFilter<SourceCorsFilter<OriginService>>,
     ) -> Result<Gateway<S>, BoxError>,
 {
-    serve_hybrid_application_with_services(config, application, shutdown, |config, _state, api| {
-        build_gateway(config, api)
-    })
-    .await
-}
-
-/// Serves an application using a caller-supplied gateway that also receives the
-/// application state.
-///
-/// The builder receives the same [`crate::state::AppState`] used by the HTTP
-/// and Socket.IO handlers. Protocol upgrades belong to the loopback HTTP
-/// listener; a gateway only forwards the selected origin's connection.
-///
-/// # Errors
-/// Returns gateway construction, listener binding and serving errors.
-pub async fn serve_hybrid_application_with_services<S, F, G>(
-    config: HybridConfig,
-    application: Application,
-    shutdown: F,
-    build_gateway: G,
-) -> Result<(), BoxError>
-where
-    S: RustApi,
-    F: Future<Output = ()>,
-    G: FnOnce(
-        &HybridConfig,
-        Arc<crate::state::AppState>,
-        RequestIdFilter<SourceCorsFilter<OriginService>>,
-    ) -> Result<Gateway<S>, BoxError>,
-{
     let Application {
         state,
         routes,
@@ -251,12 +227,59 @@ where
     let job_client = state.background_jobs.clone();
     let job_grace = job_client.configuration().shutdown_grace;
     let authenticator = crate::auth::AppAuthenticator::new(state.authentication_services());
-    let socketio = crate::socketio::handlers::build(Arc::clone(&state)).await?;
+    let worker_shutdown = Arc::clone(&state.shutdown);
+    let _workers = worker_shutdown.gateway_workers();
+    let socketio = crate::socketio::handlers::build(&state).await?;
+    let _namespaces = SocketNamespaces {
+        server: &socketio,
+        runtime: tokio::runtime::Handle::current(),
+    };
+    let routes = Arc::new(routes);
+    let mut config = config;
+    config.routes = if config.python_fallback {
+        RouteTable::from_router(Arc::clone(&routes), vec![socketio.config().path.clone()])
+    } else {
+        RouteTable::all()
+    };
+    // Diagnostic archives can exceed the general 100 MiB cap. Share the
+    // assembled router and auth policy, but isolate the feedback body budget.
+    let mut feedback_config = server_config();
+    let max = crate::cloud_projects::issue_creation::bundle_limit()
+        .saturating_add(1024 * 1024)
+        .min(u32::MAX as usize);
+    feedback_config.max_request_body_bytes = feedback_config.max_request_body_bytes.max(max);
+    feedback_config.max_in_flight_request_body_bytes =
+        feedback_config.max_in_flight_request_body_bytes.max(max);
+    let feedback = brz_http_server::hyper::HandlerService::with_authenticator(
+        crate::http_fallback::FastApiFallback::new(routes.clone()).with_filter(FastApiCorsFilter),
+        crate::auth::AppAuthenticator::new(state.authentication_services()),
+        feedback_config,
+    )?;
     let http = brz_http_server::hyper::HandlerService::with_authenticator(
         crate::http_fallback::FastApiFallback::new(routes).with_filter(FastApiCorsFilter),
         authenticator,
         server_config(),
     )?;
+    // Route small forms and receipt checks through normal admission, even
+    // while a large upload occupies the entire diagnostics budget.
+    let http = hyper::service::service_fn(move |request: http::Request<hyper::body::Incoming>| {
+        use hyper::{body::Body, service::Service};
+        if request.uri().path() == "/api/v1/feedback"
+            && request
+                .body()
+                .size_hint()
+                .upper()
+                .is_none_or(|n| n > 1024 * 1024)
+            && !request.uri().query().is_some_and(|q| {
+                url::form_urlencoded::parse(q.as_bytes())
+                    .any(|(key, value)| key == "preview" && value == "true")
+            })
+        {
+            feedback.call(request)
+        } else {
+            http.call(request)
+        }
+    });
     let api_service = brz_http_server::hyper::Mount::new(
         socketio.config().path.clone(),
         // Engine.IO owns this mount's CORS policy: its HTTP responses reflect
@@ -285,30 +308,71 @@ where
         },
         origin_runtime_config(config.shutdown_grace),
     );
-    let gateway = build_gateway(
-        &config,
-        Arc::clone(&state),
-        RequestIdFilter::new(SourceCorsFilter::new(api)),
-    )?
-    .with_cors(gateway_cors())?;
+    #[cfg(unix)]
+    let api_server = {
+        let ipc = crate::ipc::bind(&state, stop_servers.subscribe(), config.shutdown_grace)?;
+        async move {
+            tokio::try_join!(api_server, ipc)?;
+            Ok::<_, std::io::Error>(())
+        }
+    };
+    let gateway = build_gateway(&config, RequestIdFilter::new(SourceCorsFilter::new(api)))?
+        .with_cors(gateway_cors())?;
     // Bind both listeners before any opted-in background work can cause side effects.
     let listener = bind(config.listen_address).await?;
     info!(
         listen = %listener.local_addr()?,
         python_upstream = %config.python_upstream,
-        rust_routes = config.routes.len(),
+        python_fallback = config.python_fallback,
         "Wegent migration gateway started"
     );
+    let ack_probe = if let (Some(rpc), Some(redis)) = (
+        state.socketio_rpc.as_ref(),
+        state.socketio_redis.as_ref().or(state.redis.as_ref()),
+    ) {
+        rpc.prepare_ack_probe(redis).await?
+    } else {
+        None
+    };
     let mut jobs =
         crate::background_jobs::BackgroundJobsRuntime::start(background_jobs, &job_client).await?;
+    match wegent_channel_streaming::messager_config::enabled_non_dingtalk_count(&state.mysql).await
+    {
+        Ok(count) => info!(count, "Discovered enabled non-DingTalk channels"),
+        Err(error) => tracing::warn!(%error, "Failed to discover IM channels"),
+    }
+
+    // Follow the lifespan order. Waiting for terminal invalidations must not
+    // block the initial job scans, but must finish before serving requests.
+    if let Some(redis) = state.redis.as_ref() {
+        wegent_terminal::start_invalidation_listener(redis.clone()).await;
+    }
+    if let Some(probe) = ack_probe {
+        tokio::spawn(probe);
+    }
     let stop_jobs = jobs.stop_sender();
     let gateway_stop = stop_servers.clone();
     let mut gateway_stopped = stop_servers.subscribe();
     let external_stop_jobs = stop_jobs.clone();
+    let shutdown_state = worker_shutdown.as_ref();
+    let shutdown_redis = state.redis.clone();
+    let plugin_writes = state.plugin_write_tracker.clone();
+    // All serving and shutdown tasks now own the handles they use.
+    drop(state);
     let shutdown = async move {
-        tokio::select! {
-            () = shutdown => {}
-            _ = gateway_stopped.wait_for(|stopped| *stopped) => {}
+        // Drop the watch read guard before waiting for the request drain.
+        let drain = tokio::select! {
+            () = shutdown => true,
+            _ = gateway_stopped.wait_for(|stopped| *stopped) => false,
+        };
+        if drain {
+            shutdown_state
+                .drain(
+                    shutdown_redis.as_ref(),
+                    crate::shutdown_state::graceful_timeout(),
+                    true,
+                )
+                .await;
         }
         let _ = gateway_stop.send(true);
         let _ = external_stop_jobs.send(true);
@@ -344,7 +408,11 @@ where
     }
     .await;
     let shutdown_result = jobs.shutdown(job_grace).await;
-    socketio.close().await?;
+    let socketio_result = socketio.close().await;
+    if !Box::pin(plugin_writes.close_and_drain(config.shutdown_grace)).await {
+        tracing::warn!("timed out waiting for in-flight plugin writes to release leases");
+    }
+    socketio_result?;
     result?;
     shutdown_result?;
     Ok(())
@@ -358,12 +426,22 @@ where
 /// Returns the same listener, upstream configuration, and serving errors as
 /// [`serve_hybrid_application`].
 pub async fn run_hybrid(config: HybridConfig, application: Application) -> Result<(), BoxError> {
-    Box::pin(serve_hybrid_application(
+    run_hybrid_with_fallback(config, application, None).await
+}
+
+/// Run the standard gateway with an optional, preconfigured fallback origin.
+/// Keep the listener and shutdown futures in this crate when only the fallback differs.
+pub fn run_hybrid_with_fallback(
+    config: HybridConfig,
+    application: Application,
+    fallback: Option<Gateway<OriginService>>,
+) -> futures_util::future::BoxFuture<'static, Result<(), BoxError>> {
+    Box::pin(serve_hybrid_application_with_gateway(
         config,
         application,
         shutdown_signal(),
+        move |config, api| config.gateway(api, fallback),
     ))
-    .await
 }
 
 /// Runs a caller-supplied gateway until an interrupt or terminate signal.
@@ -383,32 +461,6 @@ where
     ) -> Result<Gateway<S>, BoxError>,
 {
     Box::pin(serve_hybrid_application_with_gateway(
-        config,
-        application,
-        shutdown_signal(),
-        build_gateway,
-    ))
-    .await
-}
-
-/// Runs a caller-supplied state-aware gateway until a signal arrives.
-///
-/// # Errors
-/// Returns the errors from [`serve_hybrid_application_with_services`].
-pub async fn run_hybrid_with_services<S, G>(
-    config: HybridConfig,
-    application: Application,
-    build_gateway: G,
-) -> Result<(), BoxError>
-where
-    S: RustApi,
-    G: FnOnce(
-        &HybridConfig,
-        Arc<crate::state::AppState>,
-        RequestIdFilter<SourceCorsFilter<OriginService>>,
-    ) -> Result<Gateway<S>, BoxError>,
-{
-    Box::pin(serve_hybrid_application_with_services(
         config,
         application,
         shutdown_signal(),
@@ -440,6 +492,50 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires disposable loopback Redis and an isolated IPC socket"]
+    async fn failed_gateway_bind_releases_socket_dependencies() -> Result<(), BoxError> {
+        let address: SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")?.parse()?;
+        assert!(address.ip().is_loopback());
+        let redis = crate::config::RedisConfig::from_urls(&format!("redis://{address}/0"), None)?;
+        let rpc = crate::socketio_rpc::SocketIoRpc::start_subscriber(&redis, None);
+        let rpc_ref = Arc::downgrade(&rpc);
+        let mut state = crate::app_test_support::app(brz_mysql::MysqlService::connect_lazy(
+            "mysql://root@127.0.0.1:1/test",
+        )?);
+        Arc::get_mut(&mut state).unwrap().socketio_rpc = Some(rpc);
+        let dispatch = Arc::downgrade(state.dispatch_resources());
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let config = HybridConfig::new(
+            occupied.local_addr()?,
+            "http://127.0.0.1:8004".parse()?,
+            RouteTable::empty(),
+        );
+        let app = Application {
+            state,
+            routes: Default::default(),
+            background_jobs: Default::default(),
+        };
+        let error = serve_hybrid_application(config, app, std::future::pending())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::AddrInUse),
+            "{error}"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while dispatch.strong_count() > 0 || rpc_ref.strong_count() > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("failed bind retained dispatch or Socket.IO RPC resources");
+        Ok(())
+    }
+
     #[test]
     fn explicit_config_preserves_empty_route_fallback() {
         let routes = RouteTable::empty();
@@ -450,6 +546,10 @@ mod tests {
         );
 
         assert!(config.routes.is_empty());
+        assert!(!config.selects_rust(&Method::GET, "/unknown"));
+        let mut isolated = config.clone();
+        isolated.python_fallback = false;
+        assert!(isolated.selects_rust(&Method::GET, "/unknown"));
         assert_eq!(config.listen_address.port(), 0);
         assert_eq!(config.shutdown_grace, DEFAULT_SHUTDOWN_GRACE);
     }

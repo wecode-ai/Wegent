@@ -13,12 +13,13 @@
 //! conditional persistence of an acknowledged snapshot.
 
 use super::*;
-use crate::device_identity::resolve_plugin_runtime_device_id_on;
+use crate::device_identity::{DeviceBinding, resolve_plugin_runtime_binding_on};
 use crate::plugins_installed::desired_capabilities::{BuildError, build_desired_plugins_on};
-use crate::plugins_installed::online_route::supports_plugin_delta;
+use crate::plugins_installed::online_route::{resolve_bound_online_route, supports_plugin_delta};
+use crate::plugins_installed::plugin_sync_protocol::periodic;
 use crate::plugins_installed::plugin_sync_protocol::{
-    WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state, retry_plugin_receipt,
-    touch_desired_state, write_sync_state_document,
+    BoundPluginSnapshot, WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state,
+    retry_plugin_receipt, retry_reconciliation_receipt, touch_desired_state,
 };
 use crate::plugins_installed::record_sync_result::SyncItem;
 use crate::plugins_installed::write_coordination;
@@ -29,16 +30,20 @@ enum ReconcileSession {
     Rejected(FastApiError),
     Resolved {
         user_id: i64,
-        device_id: Option<String>,
+        personal_key_id: Option<i64>,
+        binding: Option<DeviceBinding>,
+        request_id: String,
     },
 }
 
 /// Source `reconcile_device_plugins`: dispatch the plugins-only payload and
 /// require the executor's `scope="plugins"` acknowledgement.
-pub(super) async fn reconcile_device_plugins(
+pub(in crate::plugins_installed) async fn reconcile_device_plugins(
     state: &PluginState,
     actor: &auth::SyncDeviceUser,
     device_id: Result<&str, FastApiError>,
+    correlation_id: Option<&str>,
+    periodic_report: Option<&periodic::Report>,
 ) -> Result<Value, FastApiError> {
     // `current_user` is the auth dependency's row, read on the same request
     // session the endpoint receives. A device key resolves through
@@ -62,10 +67,10 @@ pub(super) async fn reconcile_device_plugins(
                     .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                 async |transaction| {
                     let mut session = &mut *transaction;
-                    let user_id = match &actor.api_key {
+                    let (user_id, personal_key_id) = match &actor.api_key {
                         Some(api_key) => {
                             match auth::verify_personal_api_key_on(&mut session, api_key).await? {
-                                Some(user) => user.id,
+                                Some((user, id)) => (user.id, Some(id)),
                                 None => {
                                     slot = Some(ReconcileSession::Rejected(
                                         FastApiError::unauthorized(auth::INVALID_API_KEY_DETAIL),
@@ -75,7 +80,7 @@ pub(super) async fn reconcile_device_plugins(
                             }
                         }
                         None => match session_user(&mut session, &actor.user_name).await? {
-                            Ok(user) => user.id,
+                            Ok(user) => (user.id, None),
                             Err(rejection) => {
                                 slot = Some(ReconcileSession::Rejected(rejection));
                                 return Err(request_session_rollback());
@@ -97,13 +102,18 @@ pub(super) async fn reconcile_device_plugins(
                         }
                     };
                     // `resolve_plugin_runtime_device_id` on the request session (`kinds` reads).
-                    let device_id = resolve_plugin_runtime_device_id_on(
+                    let binding = resolve_plugin_runtime_binding_on(
                         &mut session,
                         user_id,
                         normalized_device_id,
                     )
                     .await?;
-                    slot = Some(ReconcileSession::Resolved { user_id, device_id });
+                    slot = Some(ReconcileSession::Resolved {
+                        user_id,
+                        personal_key_id,
+                        binding,
+                        request_id: normalized_device_id.to_owned(),
+                    });
                     Err(request_session_rollback())
                 },
             )
@@ -119,38 +129,106 @@ pub(super) async fn reconcile_device_plugins(
             Ok(()) => unreachable!("the request-session transaction always rolls back"),
         }
     };
-    let (user_id, device_id) = match resolved {
+    let (user_id, personal_key_id, binding, request_id) = match resolved {
         ReconcileSession::Rejected(rejection) => return Err(rejection),
-        ReconcileSession::Resolved { user_id, device_id } => (user_id, device_id),
+        ReconcileSession::Resolved {
+            user_id,
+            personal_key_id,
+            binding,
+            request_id,
+        } => (user_id, personal_key_id, binding, request_id),
     };
-    let Some(device_id) = device_id else {
+    let Some(binding) = binding else {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::NOT_FOUND,
             "Device not found",
         ));
     };
-    let versioned = supports_plugin_delta(state, user_id, &device_id).await;
+    let device_id = binding.canonical_id().to_owned();
+    // Reconcile builtin intent before any installation lease or payload snapshot.
+    // Older Runtimes already call this entry on their ordinary periodic timer.
+    let builtin = crate::plugins_installed::builtin_cloud::reconcile_state_bound(
+        state,
+        user_id,
+        &binding,
+        correlation_id.unwrap_or_default(),
+    )
+    .await;
+    if let Err(error) = &builtin {
+        tracing::warn!(user_id, %error, "automatic builtin reconciliation failed; continuing account plugin sync");
+    }
+    let legacy = periodic::Report::default();
+    let (report, versioned) = match personal_key_id.filter(|_| actor.legacy_candidate) {
+        Some(key_id) => {
+            let (supported, eligibility) =
+                legacy_timer_binding(state, user_id, &binding, &request_id, key_id).await;
+            match eligibility {
+                Ok(()) => (Some(&legacy), Some(supported)),
+                Err(reason) => {
+                    tracing::info!(
+                        source = source(),
+                        hit = false,
+                        reason,
+                        "plugin_periodic_reconcile"
+                    );
+                    (None, Some(supported))
+                }
+            }
+        }
+        None => (periodic_report, None),
+    };
+    if let Some(report) = report
+        && periodic::hit(
+            &mut &state.mysql,
+            user_id,
+            &binding,
+            report,
+            builtin.as_ref().is_ok_and(|result| !result.deferred),
+        )
+        .await
+    {
+        return Ok(periodic::unchanged(&device_id));
+    }
+    let versioned = match versioned {
+        Some(value) => value,
+        None => supports_plugin_delta(state, user_id, &request_id).await,
+    };
     // Repair catalog references before taking the ordered complete snapshot.
     if versioned {
-        desired_plugins(state, user_id, &device_id).await?;
+        desired_plugins(state, user_id, &binding).await?;
     }
-    let mut payload = load_plugins_payload(state, user_id, &device_id, versioned).await?;
+    let mut snapshot = load_plugins_payload(state, user_id, &binding, versioned).await?;
     for _attempt in 0..DESIRED_STATE_SYNC_ATTEMPTS {
         let result = sync_device_payload(
             state,
             user_id,
-            &device_id,
-            &payload,
+            &request_id,
+            &snapshot.payload,
             None,
             SYNC_TIMEOUT_SECONDS,
+            Some(&snapshot.binding),
         )
         .await?;
-        if !result.success || !result.errors.is_empty() || result.plugins.iter().any(is_failed_item)
-        {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::BAD_GATEWAY,
-                reconciliation_failure_detail(&result),
-            ));
+        let failed = result
+            .plugin_failure
+            .as_ref()
+            .map(|failure| &result.plugins[failure.index]);
+        if !result.success || !result.errors.is_empty() || failed.is_some() {
+            let (error, reason) = reconciliation_failure(&result, failed);
+            tracing::warn!(
+                request_id_hash = %crate::plugins_installed::builtin_cloud::request_id_hash(correlation_id.unwrap_or_default()),
+                device_record_id = binding.record_id(),
+                source = source(),
+                versioned,
+                acknowledged = result.acknowledged || result.versioned_rejection,
+                success = result.success,
+                error_count = result.errors.len(),
+                installed_plugin_id = failed.and_then(|item| sync_device_writes::parse_int(&item.id)),
+                retryable = failed.and_then(|item| item.retryable.as_bool()),
+                reason,
+                "plugin_reconcile_failed"
+            );
+            return Err(error);
         }
         if result.scope.as_str() != Some("plugins") {
             return Err(FastApiError::detail(
@@ -158,13 +236,22 @@ pub(super) async fn reconcile_device_plugins(
                 "Update the desktop runtime to reconcile plugins",
             ));
         }
-        let latest =
-            record_reconciliation_result(state, user_id, &device_id, &payload, &result).await?;
+        let (latest, result) = record_reconciliation_result(
+            state,
+            user_id,
+            &snapshot.binding,
+            snapshot.payload,
+            result,
+        )
+        .await?;
         if let Some(latest) = latest {
-            payload = if versioned {
-                load_plugins_payload(state, user_id, &device_id, true).await?
+            snapshot = if versioned {
+                load_plugins_payload(state, user_id, &binding, true).await?
             } else {
-                latest
+                BoundPluginSnapshot {
+                    payload: latest,
+                    binding: binding.clone(),
+                }
             };
             continue;
         }
@@ -181,24 +268,74 @@ pub(super) async fn reconcile_device_plugins(
     ))
 }
 
+// Reuse the full path's protocol lookup on misses. Revalidate the owned row
+// by primary key instead of resolving the submitted alias a second time.
+async fn legacy_timer_binding(
+    state: &PluginState,
+    user_id: i64,
+    binding: &DeviceBinding,
+    requested: &str,
+    key_id: i64,
+) -> (bool, Result<(), &'static str>) {
+    let Ok(OnlineRouteResolution::Ready(route)) =
+        resolve_bound_online_route(state, user_id, binding).await
+    else {
+        return (false, Err("route_unavailable"));
+    };
+    let supported = supports_plugin_sync_v2(route.online.get("runtime_features"));
+    (
+        supported,
+        validate_legacy_route(requested, key_id, &route, supported),
+    )
+}
+
+pub(super) fn validate_legacy_route(
+    requested: &str,
+    key_id: i64,
+    route: &OnlineRoute,
+    supported: bool,
+) -> Result<(), &'static str> {
+    if requested != route.runtime_device_id || route.runtime_instance_id.is_none() {
+        return Err("legacy_route_mismatch");
+    }
+    if route.online["personal_key_id"].as_i64() != Some(key_id) {
+        return Err("legacy_key_mismatch");
+    }
+    if !supported {
+        return Err("legacy_protocol");
+    }
+    Ok(())
+}
+
 /// `load_payload` of `reconcile_device_plugins`: the versioned loader bumps the
 /// ordered snapshot generation; every other device takes the legacy desired
 /// state.
-async fn load_plugins_payload(
+pub(crate) async fn load_plugins_payload(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
     versioned: bool,
-) -> Result<Value, FastApiError> {
+) -> Result<BoundPluginSnapshot, FastApiError> {
     if versioned {
-        load_versioned_plugins_payload(state, user_id, device_id)
-            .await
-            .map_err(|error| {
-                log_build_error(user_id, &error);
-                FastApiError::unhandled()
-            })
+        let tracker = std::sync::Arc::clone(&state.write_tracker);
+        let state = state.clone();
+        let binding = binding.clone();
+        write_coordination::complete_plugin_write(&tracker, async move {
+            Ok(load_versioned_plugins_payload(&state, user_id, &binding).await)
+        })
+        .await
+        .unwrap_or_else(|error| Err(BuildError::from(error)))
+        .map_err(|error| {
+            log_build_error(user_id, &error);
+            FastApiError::unhandled()
+        })
     } else {
-        desired_plugins(state, user_id, device_id).await
+        desired_plugins(state, user_id, binding)
+            .await
+            .map(|payload| BoundPluginSnapshot {
+                payload,
+                binding: binding.clone(),
+            })
     }
 }
 
@@ -210,18 +347,24 @@ async fn load_plugins_payload(
 async fn record_reconciliation_result(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
-    payload: &Value,
-    result: &SyncResult,
-) -> Result<Option<Value>, FastApiError> {
-    let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
-    retry_plugin_receipt(deadline, || {
-        persist_reconciliation_result(state, user_id, device_id, payload, result)
+    binding: &DeviceBinding,
+    payload: Value,
+    result: SyncResult,
+) -> Result<(Option<Value>, SyncResult), FastApiError> {
+    let tracker = std::sync::Arc::clone(&state.write_tracker);
+    let state = state.clone();
+    let binding = binding.clone();
+    write_coordination::complete_plugin_write(&tracker, async move {
+        let latest = retry_reconciliation_receipt(|| {
+            persist_reconciliation_result(&state, user_id, &binding, &payload, &result)
+        })
+        .await?;
+        Ok((latest, result))
     })
     .await
     .map_err(|error| {
         tracing::error!(%error, user_id, "reconcile result recording failed");
-        if write_coordination::is_plugin_write_error(&error) {
+        if write_coordination::is_lease_http_error(&error) {
             return write_coordination::http_error(error);
         }
         FastApiError::unhandled()
@@ -231,7 +374,7 @@ async fn record_reconciliation_result(
 async fn persist_reconciliation_result(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
     payload: &Value,
     result: &SyncResult,
 ) -> MysqlResult<Option<Value>> {
@@ -246,9 +389,21 @@ async fn persist_reconciliation_result(
                 let mut session = &mut *transaction;
                 let revisions = lease.read_plugin_revisions(&mut *session).await?;
                 let sync_state = lock_plugin_sync_state(&mut session, user_id).await?;
-                let latest = match build_desired_plugins_on(&mut session, user_id, device_id).await
+                if !binding.validate_on(&mut session, user_id).await? {
+                    return Err(write_coordination::coordination_error(
+                        "device_binding_changed",
+                    ));
+                }
+                let latest = match build_desired_plugins_on(
+                    &mut session,
+                    user_id,
+                    binding.canonical_id(),
+                    Some(binding),
+                )
+                .await
                 {
                     Ok(latest) => latest,
+                    Err(BuildError::Mysql(error)) => return Err(error),
                     Err(error) => {
                         log_build_error(user_id, &error);
                         return Err(write_coordination::coordination_error(
@@ -264,25 +419,18 @@ async fn persist_reconciliation_result(
                 if outdated {
                     return Ok(Some(latest));
                 }
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await?;
-                write_sync_state_document(
-                    &mut session,
-                    sync_state.id,
-                    user_id,
-                    &crate::json_compat::python_json_value(&sync_state.json),
-                    true,
-                )
-                .await?;
                 record_device_sync_result_for_installs(
                     &mut session,
                     user_id,
                     result,
                     Some(&lease),
                     lease.installation_ids(),
+                    Some(&sync_state),
                 )
                 .await?;
+                lease
+                    .commit_plugin_revisions(&mut *session, revisions)
+                    .await?;
                 Ok(None)
             },
         )
@@ -296,16 +444,22 @@ async fn persist_reconciliation_result(
 async fn desired_plugins(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
 ) -> Result<Value, FastApiError> {
     let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
-    retry_plugin_receipt(deadline, || {
-        refresh_catalog_snapshot(state, user_id, device_id)
+    let tracker = std::sync::Arc::clone(&state.write_tracker);
+    let state = state.clone();
+    let binding = binding.clone();
+    write_coordination::complete_plugin_write(&tracker, async move {
+        retry_plugin_receipt(deadline, || {
+            refresh_catalog_snapshot(&state, user_id, &binding)
+        })
+        .await
     })
     .await
     .map_err(|error| {
         tracing::error!(%error, user_id, "reconcile catalog refresh failed");
-        if write_coordination::is_plugin_write_error(&error) {
+        if write_coordination::is_lease_http_error(&error) {
             return write_coordination::http_error(error);
         }
         FastApiError::unhandled()
@@ -315,7 +469,7 @@ async fn desired_plugins(
 async fn refresh_catalog_snapshot(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
 ) -> MysqlResult<Value> {
     let lease = acquire_sync_installations(state, user_id, None).await?;
     let mut build_error: Option<BuildError> = None;
@@ -335,7 +489,18 @@ async fn refresh_catalog_snapshot(
                     lease.installation_ids(),
                 )
                 .await?;
-                let payload = match build_desired_plugins_on(&mut session, user_id, device_id).await
+                if !binding.validate_on(&mut session, user_id).await? {
+                    return Err(write_coordination::coordination_error(
+                        "device_binding_changed",
+                    ));
+                }
+                let payload = match build_desired_plugins_on(
+                    &mut session,
+                    user_id,
+                    binding.canonical_id(),
+                    Some(binding),
+                )
+                .await
                 {
                     Ok(payload) => payload,
                     Err(error) => {
@@ -345,11 +510,20 @@ async fn refresh_catalog_snapshot(
                         ));
                     }
                 };
-                if changed > 0 {
+                if changed.count > 0 {
                     lease
                         .commit_plugin_revisions(&mut *session, revisions)
                         .await?;
-                    touch_desired_state(&mut session, user_id).await?;
+                    if !changed.renamed_names.is_empty() {
+                        super::super::builtin_cloud::history_cache::invalidate(
+                            &mut session,
+                            user_id,
+                            &changed.renamed_names,
+                        )
+                        .await?;
+                    } else {
+                        touch_desired_state(&mut session, user_id).await?;
+                    }
                 }
                 Ok(payload)
             },
@@ -362,8 +536,37 @@ async fn refresh_catalog_snapshot(
     outcome
 }
 
-fn is_failed_item(item: &SyncItem) -> bool {
-    item.status.as_str() == Some("failed")
+pub(super) fn reconciliation_failure<'a>(
+    result: &SyncResult,
+    failed: Option<&'a SyncItem>,
+) -> (FastApiError, &'a str) {
+    use brz_http_server::StatusCode;
+
+    let detail = reconciliation_failure_detail(result, failed);
+    // A failed snapshot must never reach receipt persistence. Mixed failures
+    // retain the gateway error even if the first plugin has a local conflict.
+    if !result.success
+        && result.acknowledged
+        && result.scope == "plugins"
+        && result.errors.is_empty()
+        && result
+            .desired_plugin_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot["plugin_sync"]["complete"] == true)
+        && let Some((reason, explanation)) = result
+            .plugin_failure
+            .as_ref()
+            .and_then(|failure| failure.conflict)
+    {
+        return (
+            FastApiError::detail(StatusCode::CONFLICT, format!("{detail} ({explanation})")),
+            reason,
+        );
+    }
+    (
+        FastApiError::detail(StatusCode::BAD_GATEWAY, detail),
+        failure_reason(result, failed),
+    )
 }
 
 /// Source `plugin_snapshot`: signed URLs and expirations are excluded, and
@@ -409,13 +612,65 @@ fn python_text(value: &Value) -> String {
     }
 }
 
+// Device errors, names and even code fields may contain arbitrary private text.
+pub(super) fn failure_reason<'a>(result: &SyncResult, failed: Option<&'a SyncItem>) -> &'a str {
+    if let Some(item) = failed {
+        return match item.error_code.as_str() {
+            Some(
+                code @ ("INVALID_CODEX_CONFIG"
+                | "PLUGIN_RUNTIME_METADATA_FAILED"
+                | "PLUGIN_PACKAGE_BUSY"
+                | "PLUGIN_DOWNLOAD_FAILED"
+                | "PLUGIN_CHECKSUM_MISMATCH"
+                | "PLUGIN_PACKAGE_INTEGRITY_FAILED"
+                | "PLUGIN_PACKAGE_EXTRACT_FAILED"
+                | "PLUGIN_PACKAGE_PREPARE_FAILED"
+                | "PLUGIN_PACKAGE_UNAVAILABLE"),
+            ) => code,
+            _ => "plugin_failed",
+        };
+    }
+    if result.acknowledged || result.versioned_rejection {
+        return if result.success {
+            "device_errors"
+        } else {
+            "device_rejected"
+        };
+    }
+    match result.error.as_deref() {
+        Some("Device returned invalid plugin acknowledgement success") => "invalid_ack_success",
+        Some("Device returned an invalid personal source acknowledgement") => {
+            "invalid_personal_source"
+        }
+        Some("Device returned invalid plugin acknowledgement items") => "invalid_ack_items",
+        Some("Device returned unexpected plugin acknowledgement items") => "unexpected_ack_items",
+        Some("Device returned an invalid plugin acknowledgement status") => "invalid_ack_status",
+        Some("Device returned a mismatched plugin operation") => "operation_mismatch",
+        Some("Device plugin sync capability changed; retry synchronization") => {
+            "capability_changed"
+        }
+        Some("device is offline") => "offline",
+        Some("connection closed") => "connection_closed",
+        Some("device not found or access denied") => "device_unavailable",
+        Some("Device binding changed; retry synchronization") => "binding_changed",
+        Some("Device returned a mismatched plugin snapshot acknowledgement") => "snapshot_mismatch",
+        Some("Device returned a mismatched plugin package acknowledgement") => "package_mismatch",
+        Some("Device returned a mismatched plugin removal acknowledgement") => "removal_mismatch",
+        Some("Device returned an obsolete plugin acknowledgement") => "obsolete_ack",
+        Some("Device did not acknowledge every requested plugin") => "incomplete_ack",
+        Some("Capability sync RPC returned invalid data") => "invalid_rpc_data",
+        Some("Device capability sync acknowledgement timed out") => "ack_timeout",
+        Some("Socket.IO Redis adapter is unavailable") => "adapter_unavailable",
+        _ => "unacknowledged",
+    }
+}
+
 /// Source `reconciliation_failure_detail`.
-pub(super) fn reconciliation_failure_detail(result: &SyncResult) -> String {
-    if let Some(failed) = result
-        .plugins
-        .iter()
-        .find(|item| item.status.as_str() == Some("failed"))
-    {
+pub(super) fn reconciliation_failure_detail(
+    result: &SyncResult,
+    failed: Option<&SyncItem>,
+) -> String {
+    if let Some(failed) = failed {
         let identity = failed
             .name
             .as_str()

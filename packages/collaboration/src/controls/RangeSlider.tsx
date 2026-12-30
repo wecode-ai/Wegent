@@ -54,6 +54,7 @@ export interface RangeSliderProps {
   describedBy?: string
   valueText?: string
   onChange(value: number): void
+  onPreviewChange?(value: number): void
   onInteractionChange?(active: boolean): void
   className?: string
   progressClassName?: string
@@ -75,6 +76,7 @@ export function RangeSlider({
   describedBy,
   valueText,
   onChange,
+  onPreviewChange,
   onInteractionChange,
   className,
   progressClassName,
@@ -92,8 +94,13 @@ export function RangeSlider({
       data-testid={inputTestId === testId ? testId + '-control' : testId}
       className={className}
       onValueChange={(next, details) => {
-        if (details.reason === 'drag' || details.reason === 'track-press')
+        if (details.reason === 'drag' || details.reason === 'track-press') {
           onInteractionChange?.(true)
+          if (onPreviewChange) {
+            onPreviewChange(next)
+            return
+          }
+        }
         onChange(next)
       }}
       onValueCommit={() => onInteractionChange?.(false)}

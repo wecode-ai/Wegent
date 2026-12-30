@@ -36,52 +36,59 @@ async function withReviewCleanup(verify, cleanupSteps) {
 
 async function verifyUnchangedRefresh({
   renderer,
-  detach,
   reviewLinesSelector,
+  reviewRefreshSelector,
   clickRefresh,
-  waitForReviewLine,
 }) {
-  let previousReviewId
+  let observationId
   await withReviewCleanup(async () => {
-    const previousReview = await renderer('Runtime.evaluate', {
-      expression: `document.querySelector(${JSON.stringify(reviewLinesSelector)})`,
-    })
-    previousReviewId = previousReview.result.objectId
-    assert.ok(previousReviewId, 'Missing the original loaded Diff view')
-    await clickRefresh()
-    const replaced = await renderer('Runtime.callFunctionOn', {
-      objectId: previousReviewId,
-      functionDeclaration: `function (timeout) {
-          if (!this.isConnected) return true
-          return new Promise(resolve => {
-            const finish = replaced => {
-              observer.disconnect()
-              clearTimeout(timer)
-              resolve(replaced)
-            }
-            const observer = new MutationObserver(() => {
-              if (!this.isConnected) finish(true)
-            })
-            observer.observe(document, { childList: true, subtree: true })
-            const timer = setTimeout(() => finish(false), timeout)
+    // Register before clicking so even a fast, unchanged read must complete a real refresh.
+    const observation = await renderer('Runtime.evaluate', {
+      expression: `(() => {
+        const lines = document.querySelector(${JSON.stringify(reviewLinesSelector)})
+        const refresh = document.querySelector(${JSON.stringify(reviewRefreshSelector)})
+        const scroller = lines?.querySelector('.scrollbar-soft')
+        const panel = lines?.closest('[data-testid="file-changes-review-panel"]')
+        if (!scroller || !refresh || !panel) return null
+        const initialTop = scroller.scrollTop
+        return new Promise(resolve => {
+          const finish = status => {
+            observer.disconnect()
+            clearTimeout(timer)
+            resolve({ status, connected: lines.isConnected && scroller.isConnected,
+              error: panel.querySelector('[data-testid="file-changes-review-action-error"]')?.textContent,
+              offset: Math.abs(scroller.scrollTop - initialTop) })
+          }
+          const observer = new MutationObserver(changes => {
+            if (changes.some(change => change.oldValue === 'true') &&
+                refresh.getAttribute('aria-busy') === 'false') finish('completed')
           })
-        }`,
-      arguments: [{ value: DEFAULT_STEP_TIMEOUT_MS }],
-      awaitPromise: true,
+          observer.observe(refresh, {
+            attributes: true, attributeOldValue: true, attributeFilter: ['aria-busy']
+          })
+          const timer = setTimeout(() => finish('timeout'), ${DEFAULT_STEP_TIMEOUT_MS})
+        })
+      })()`,
+      awaitPromise: false,
+    })
+    observationId = observation.result.objectId
+    assert.ok(observationId, 'Missing the original Diff scroller or refresh action')
+    await clickRefresh()
+    const { result } = await renderer('Runtime.awaitPromise', {
+      promiseObjectId: observationId,
       returnByValue: true,
     })
-    assert.equal(replaced.result?.value, true, 'Unchanged review refresh did not reload the Diff')
-    const unchangedReview = await waitForReviewLine(REVIEW_RESTORE_MARKER)
-    assert.ok(unchangedReview.includes(FILE_PREVIEW_RESTORE_MARKER))
+    assert.equal(result.value?.status, 'completed', 'Unchanged review did not finish refreshing')
+    assert.equal(result.value.error, undefined, `Review refresh failed: ${result.value.error}`)
+    assert.equal(result.value.connected, true, 'Refresh replaced the active Diff scroller')
+    assert.ok(result.value.offset <= 1, 'Unchanged review jumped to a different scroll position')
   }, [
     [
-      'release original Diff',
+      'release refresh observation',
       async () => {
-        if (previousReviewId)
-          await renderer('Runtime.releaseObject', { objectId: previousReviewId })
+        if (observationId) await renderer('Runtime.releaseObject', { objectId: observationId })
       },
     ],
-    ['detach renderer', detach],
   ])
 }
 
@@ -176,6 +183,7 @@ async function verifyLiveFontRoundTrip({
   renderer,
   detach,
   reviewLinesSelector,
+  refreshUnchanged,
   expectedRows,
 }) {
   let diffContainerId
@@ -225,6 +233,14 @@ async function verifyLiveFontRoundTrip({
         beforeFont.renderedRows < expectedRows &&
         Math.abs(beforeFont.anchor.height - Math.round(beforeFont.font * 1.8)) <= 1,
       'The live font fixture did not exercise Diff row virtualization'
+    )
+    await refreshUnchanged()
+    const refreshed = await readGeometry(beforeFont)
+    assert.ok(
+      refreshed.connected &&
+        refreshed.anchor?.index === beforeFont.anchor.index &&
+        Math.abs(refreshed.anchor.offset - beforeFont.anchor.offset) <= 2,
+      'Unchanged review lost its visible line during refresh'
     )
     const rendererFont = await readFont()
     assert.equal(rendererFont, beforeFont.font, 'The Diff did not use the renderer code font')
@@ -320,13 +336,11 @@ export async function verifyWorkspaceReviewRefresh({
   const renderer = (method, params) =>
     devtools({ action: 'command', target: reviewTarget, method, params })
   const detach = () => devtools({ action: 'detach', target: reviewTarget })
-  await verifyUnchangedRefresh({
-    renderer,
-    detach,
-    reviewLinesSelector,
-    clickRefresh,
-    waitForReviewLine,
-  })
+  const refreshUnchanged = () =>
+    verifyUnchangedRefresh({ renderer, reviewLinesSelector, reviewRefreshSelector, clickRefresh })
+  await withReviewCleanup(refreshUnchanged, [['detach renderer', detach]])
+  const unchangedReview = await waitForReviewLine(REVIEW_RESTORE_MARKER)
+  assert.ok(unchangedReview.includes(FILE_PREVIEW_RESTORE_MARKER))
   await waitForValue(
     readBodyHeight,
     height => height > 0 && Math.abs(height - originalBodyHeight) <= 3,
@@ -360,7 +374,14 @@ export async function verifyWorkspaceReviewRefresh({
     await writeFile(readmePath, originalReadme + extraLines.join('\n') + '\n')
     await refreshReview(extraLines[0])
     const expectedRows = originalReadme.trimEnd().split('\n').length + extraLines.length
-    await verifyLiveFontRoundTrip({ control, renderer, detach, reviewLinesSelector, expectedRows })
+    await verifyLiveFontRoundTrip({
+      control,
+      renderer,
+      detach,
+      reviewLinesSelector,
+      refreshUnchanged,
+      expectedRows,
+    })
   }, [['restore README', () => writeFile(readmePath, originalReadme)]])
   setPhase('workspace-review-restore-refresh')
   await clickRefresh()

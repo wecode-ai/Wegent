@@ -3,8 +3,11 @@ import type {
   Attachment,
   ModelSelectionConfig,
   RuntimeAttachment,
+  RuntimeAttachmentInput,
   RuntimeCreateRequest,
   RuntimeCreateResponse,
+  RuntimeInputDelivery,
+  RuntimeSendOptions,
   RuntimeSendResponse,
   RuntimeTaskAddress,
   RuntimeUploadAsset,
@@ -16,16 +19,16 @@ import {
   createRuntimeTurnSeed,
 } from '../../../packages/chat-core/src/local-runtime-execution'
 import {
-  applyRuntimeModelOptionValues,
   isCloudModelType,
-  resolveLocalRuntimeModelConfig,
   runtimeReasoningConfig,
 } from '../../../packages/chat-core/src/local-runtime-model'
 import { requestUserInputResponseText } from '../../../packages/chat-core/src/runtime-user-input'
 import { runtimePermissionMode } from '../../../packages/chat-core/src/runtime-permission'
 import { localRuntimeFileReference } from '@/domain/localRuntimeFiles'
 import type { RuntimeSessionConfig } from './backendConfig'
+import { runtimeModelConfig } from './runtimeModelConfig'
 import type { LocalRuntime } from './localRuntime'
+import { MobileRequestNotSentError } from './mobileAbort'
 import type { PhoneLocalModelStore } from './phoneLocalModels'
 
 /** The PC's trusted local IPC path, using the phone's workspace and Codex home. */
@@ -33,7 +36,7 @@ export class LocalRuntimeApi {
   private nextAttachmentId = -1
   private backendIdentity: string | null = null
   private backendGeneration = 0
-  private readonly attachments = new Map<number, Attachment>()
+  private readonly attachments = new Map<number, { deviceId: string; attachment: Attachment }>()
 
   constructor(
     readonly runtime: LocalRuntime,
@@ -64,10 +67,10 @@ export class LocalRuntimeApi {
   }
 
   async listModels(): Promise<{ models: RunnerModel[]; catalog_error?: string | null }> {
-    await this.models?.sync(this.runtime)
+    await this.models?.sync(this.runtime, undefined, true)
     const [catalog, accounts] = await Promise.all([
       this.runtime.request<{ models: RunnerModel[]; errors: string[] }>('runtime.runner.catalog'),
-      this.runtime.request<{ activeAccountId: string | null }>('runtime.codex.accounts.list'),
+      this.runtime.readAccounts(),
     ])
     if (!Array.isArray(catalog.models)) throw new Error('本机返回了无效的模型目录')
     return {
@@ -96,7 +99,7 @@ export class LocalRuntimeApi {
           modelType: data.modelType,
           options: data.modelOptions,
         },
-        attachmentIds: data.attachmentIds,
+        attachments: this.resolveAttachments(data.deviceId, data),
         newSession: true,
         standaloneChatWorkspace: data.standaloneChatWorkspace,
         workspaceSource: source,
@@ -107,6 +110,7 @@ export class LocalRuntimeApi {
     const payload = { ...data, executionRequest }
     // Local attachment IDs only index this adapter; the executor receives guest paths.
     delete payload.attachmentIds
+    delete payload.localAttachments
     return this.runtime.requestUserWork(data.taskId, data.title, 'runtime.tasks.create', payload)
   }
 
@@ -115,39 +119,56 @@ export class LocalRuntimeApi {
     message: string,
     clientUserMessageId: string,
     selection: ModelSelectionConfig,
-    attachmentIds: number[]
+    options: RuntimeSendOptions = {}
   ): Promise<RuntimeSendResponse> {
-    this.assertDevice(address.deviceId)
-    const context = this.modelContext(selection.modelType)
-    await this.models?.sync(this.runtime, selection.modelName)
-    this.assertModelContext(context)
-    const executionRequest = this.executionRequest(
+    const { queueIfBusy = false, initialGoal } = options
+    let executionRequest: Record<string, unknown>
+    try {
+      this.assertDevice(address.deviceId)
+      const context = this.modelContext(selection.modelType)
+      await this.models?.sync(this.runtime, selection.modelName, queueIfBusy)
+      this.assertModelContext(context)
+      executionRequest = this.executionRequest(
+        {
+          taskId: address.taskId,
+          workspacePath: address.workspacePath,
+          title: address.taskId,
+          message,
+          clientUserMessageId,
+          selection,
+          attachments: this.resolveAttachments(address.deviceId, options),
+          newSession: false,
+          workspaceSource: 'local_path',
+        },
+        context
+      )
+    } catch (cause) {
+      throw new MobileRequestNotSentError(cause instanceof Error ? cause.message : String(cause), {
+        cause,
+      })
+    }
+    return this.runtime.requestUserWork(
+      address.taskId,
+      'Wework 正在执行',
+      options.interrupt ? 'runtime.tasks.interrupt_and_send' : 'runtime.tasks.send',
       {
+        address,
         taskId: address.taskId,
-        workspacePath: address.workspacePath,
-        title: address.taskId,
         message,
         clientUserMessageId,
-        selection,
-        attachmentIds,
-        newSession: false,
-        workspaceSource: 'local_path',
-      },
-      context
+        modelSelection: selection,
+        ...(options.guidanceCorrection ? { guidanceCorrection: options.guidanceCorrection } : {}),
+        ...(queueIfBusy ? { queueIfBusy } : {}),
+        ...(initialGoal ? { initialGoal } : {}),
+        executionRequest,
+      }
     )
-    return this.runtime.requestUserWork(address.taskId, 'Wework 正在执行', 'runtime.tasks.send', {
-      address,
-      taskId: address.taskId,
-      message,
-      clientUserMessageId,
-      modelSelection: selection,
-      executionRequest,
-    })
   }
 
   respondToUserInput(
     address: RuntimeTaskAddress,
-    response: RequestUserInputResponse
+    response: RequestUserInputResponse,
+    delivery?: RuntimeInputDelivery
   ): Promise<RuntimeSendResponse> {
     this.assertDevice(address.deviceId)
     return this.runtime.requestUserWork(address.taskId, 'Wework 正在执行', 'runtime.tasks.send', {
@@ -155,14 +176,24 @@ export class LocalRuntimeApi {
       taskId: address.taskId,
       message: requestUserInputResponseText(response),
       requestUserInputResponse: response,
+      ...delivery,
     })
   }
 
   async uploadAttachment(asset: RuntimeUploadAsset): Promise<RuntimeAttachment> {
     if (asset.size && asset.size > 100 * 1024 * 1024) throw new Error('附件不能超过 100 MB')
-    const file = await this.runtime.importFile(asset.uri, asset.name)
+    const { generation, deviceId } = this.runtime.status
+    if (!deviceId) throw new Error('请先启动本机执行环境')
+    const file = await this.runtime.importFile(asset.uri, asset.name, asset.signal)
+    let workspaceFile
+    try {
+      workspaceFile = localRuntimeFileReference(deviceId, file.path)
+    } catch (error) {
+      this.runtime.discardImports([file.importId])
+      throw error
+    }
     const id = this.nextAttachmentId--
-    this.attachments.set(id, {
+    const attachment: Attachment = {
       id,
       filename: asset.name,
       file_size: file.size,
@@ -171,15 +202,47 @@ export class LocalRuntimeApi {
       local_path: file.path,
       file_extension: /\.[^.]+$/.exec(asset.name)?.[0] ?? '',
       created_at: new Date().toISOString(),
-    })
+    }
+    const register = () => this.attachments.set(id, { deviceId, attachment })
+    if (asset.stageLocalImport) {
+      asset.stageLocalImport(this.runtime, generation, file.importId, register)
+    } else {
+      this.runtime.finishImports([file.importId], generation, asset.signal)
+      register()
+    }
     return {
       id,
       filename: asset.name,
       fileSize: file.size,
       mimeType: asset.mimeType,
       localPath: file.path,
-      workspaceFile: localRuntimeFileReference(this.runtime.status.deviceId!, file.path),
+      workspaceFile,
     }
+  }
+
+  resolveAttachments(
+    deviceId: string,
+    { attachmentIds = [], localAttachments = [] }: RuntimeAttachmentInput
+  ): Attachment[] {
+    this.assertDevice(deviceId)
+    const invalid = '附件属于另一台设备或已过期，请在当前设备重新添加'
+    if (attachmentIds.length !== localAttachments.length) throw new Error(invalid)
+    // A restored transcript can reuse a new import's process-local ID.
+    return attachmentIds.map((id, index) => {
+      const original = localAttachments[index]
+      const stored = this.attachments.get(id)
+      if (
+        !stored ||
+        stored.deviceId !== deviceId ||
+        original?.id !== id ||
+        original.local_path !== stored.attachment.local_path ||
+        (original.workspace_file !== undefined &&
+          (original.workspace_file?.device_id !== deviceId ||
+            original.workspace_file.path !== stored.attachment.local_path))
+      )
+        throw new Error(invalid)
+      return stored.attachment
+    })
   }
 
   private executionRequest(
@@ -190,7 +253,7 @@ export class LocalRuntimeApi {
       message: string
       clientUserMessageId: string
       selection: ModelSelectionConfig
-      attachmentIds?: number[]
+      attachments: Attachment[]
       newSession: boolean
       standaloneChatWorkspace?: boolean
       workspaceSource: 'local_path' | 'git_worktree'
@@ -202,28 +265,10 @@ export class LocalRuntimeApi {
       throw new Error(
         '手机执行环境不支持 Linux 只读或工作区沙盒。请明确选择“完整访问”后重试；访问范围仍受 App 沙盒限制。'
       )
-    const gateway = context
-      ? {
-          baseUrl: `${context.config.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
-          backendUrl: context.config.backendUrl,
-          apiKey: context.token,
-        }
-      : undefined
-    const modelConfig = applyRuntimeModelOptionValues(
-      resolveLocalRuntimeModelConfig({
-        runtime: 'codex',
-        modelName: input.selection.modelName,
-        modelType: input.selection.modelType,
-        modelOptions: input.selection.options,
-        cloudModelGateway: gateway,
-      }),
-      input.selection.options
+    const { modelConfig, gateway } = runtimeModelConfig(
+      input.selection,
+      context ? { ...context.config, token: context.token } : null
     )
-    const attachments = (input.attachmentIds ?? []).map(id => {
-      const attachment = this.attachments.get(id)
-      if (!attachment) throw new Error('附件属于另一台设备或已过期，请在当前设备重新添加')
-      return attachment
-    })
     return buildLocalRuntimeExecutionRequest({
       ...input,
       runtime: 'codex',
@@ -233,7 +278,6 @@ export class LocalRuntimeApi {
       modelOptions: input.selection.options,
       cloudModelGateway: gateway,
       localDeviceId: this.runtime.status.deviceId!,
-      attachments,
       user: { id: this.user.id, user_name: this.user.user_name, email: this.user.email ?? '' },
     })
   }

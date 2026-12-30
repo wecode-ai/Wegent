@@ -16,105 +16,43 @@ use super::access::{
     quote_literal, resolve_entity_roles,
 };
 
-/// `is_restricted_analyst(db, user_id, group_name)` ->
-/// `get_restricted_analyst_groups` ->
-/// `get_effective_roles_in_groups(db, user_id, [group_name])` ->
-/// `iter_user_groups_with_roles(db, user_id)`: the full membership batch.
-pub(crate) async fn is_restricted_analyst<M, R>(
+pub(super) enum AnalystMembershipScope {
+    /// Preserve the recorded membership batch for existing compatibility routes.
+    AllGroups,
+    /// Resolve the requested namespace and its ancestors, including entity grants.
+    KnowledgeBase,
+}
+
+pub(super) async fn is_restricted_analyst<M, R>(
     mysql: &M,
     redis: Option<&R>,
     resolvers: &crate::permissions::EntityResolvers<R>,
     user_id: i64,
     group_name: &str,
+    scope: AnalystMembershipScope,
 ) -> MysqlResult<bool>
 where
     M: Mysql,
     R: brz_redis::Redis,
 {
-    let memberships = user_group_memberships(mysql, redis, resolvers, user_id).await?;
-    let effective = effective_roles(&memberships, &[group_name.to_string()]);
-    Ok(effective
-        .get(group_name)
-        .is_some_and(|role| role == "RestrictedAnalyst"))
-}
-
-/// One resolved group membership (`iter_user_groups_with_roles` entry).
-pub(super) struct GroupMembership {
-    pub(super) group_name: String,
-    pub(super) role: String,
-}
-
-/// `iter_user_groups_with_roles(db, user_id)`: direct user memberships of
-/// active namespaces plus entity-derived memberships through the
-/// registered resolvers (`namespace` then each external entity type).
-///
-/// The Source keeps this resolution in one shared helper
-/// (`group_member_helper.py:520-640`): per entity type it reads every approved
-/// `Namespace` member row, calls `match_entity_bindings`, and keeps the
-/// matched rows in memory. It never runs
-/// `NamespaceEntityResolver.get_resource_ids_by_entity`'s namespace-grant
-/// read (`resource_type IN ('Namespace')` with `entity_type='namespace'`), so
-/// the shared `permissions` helper implements the whole batch.
-async fn user_group_memberships<M, R>(
-    mysql: &M,
-    redis: Option<&R>,
-    resolvers: &crate::permissions::EntityResolvers<R>,
-    user_id: i64,
-) -> MysqlResult<Vec<GroupMembership>>
-where
-    M: Mysql,
-    R: brz_redis::Redis,
-{
-    let entries =
-        crate::permissions::iter_user_groups_with_roles(mysql, resolvers, redis, user_id).await?;
-    Ok(entries
-        .into_iter()
-        .map(|entry| GroupMembership {
-            group_name: entry.group_name,
-            role: entry.role,
-        })
-        .collect())
-}
-
-/// `get_effective_roles_in_groups`: direct/entity roles plus parent-group
-/// inheritance for groups without their own entries.
-pub(super) fn effective_roles(
-    memberships: &[GroupMembership],
-    group_names: &[String],
-) -> std::collections::HashMap<String, String> {
-    let mut role_map: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
-    for membership in memberships {
-        role_map
-            .entry(membership.group_name.as_str())
-            .or_default()
-            .push(membership.role.as_str());
-    }
-    let mut effective = std::collections::HashMap::new();
-    for group_name in group_names {
-        let mut roles: Vec<&str> = role_map
-            .get(group_name.as_str())
-            .cloned()
-            .unwrap_or_default();
-        if roles.is_empty() && group_name.contains('/') {
-            let parts: Vec<&str> = group_name.split('/').collect();
-            for index in (1..parts.len()).rev() {
-                let parent = parts[..index].join("/");
-                if let Some(parent_roles) = role_map.get(parent.as_str()) {
-                    roles = parent_roles.clone();
-                    break;
-                }
-            }
+    let names = [group_name.to_owned()];
+    let roles = match scope {
+        AnalystMembershipScope::AllGroups => {
+            let entries =
+                crate::permissions::iter_user_groups_with_roles(mysql, resolvers, redis, user_id)
+                    .await?;
+            crate::permissions::effective_roles_in_groups(&entries, &names)
         }
-        if let Some(role) = highest_role(
-            &roles
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<String>>(),
-        ) {
-            effective.insert(group_name.clone(), role);
+        AnalystMembershipScope::KnowledgeBase => {
+            crate::permissions::effective_roles_for_names(
+                mysql, resolvers, redis, user_id, &names, true,
+            )
+            .await?
         }
-    }
-    effective
+    };
+    Ok(roles
+        .iter()
+        .any(|(name, role)| name == group_name && role == "RestrictedAnalyst"))
 }
 
 /// `get_effective_role_in_group(db, user_id, group_name)` (the ACL group

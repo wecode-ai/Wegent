@@ -14,6 +14,12 @@ vi.mock('./ConversationTranslation', () => ({
   useConversationTranslation: () => ({ t: (key: string) => key }),
 }))
 
+function finishTransition(node: HTMLElement, propertyName = 'opacity') {
+  const event = new Event('transitionend', { bubbles: true })
+  Object.defineProperty(event, 'propertyName', { value: propertyName })
+  node.querySelector('[data-testid="message-hover-actions"]')!.dispatchEvent(event)
+}
+
 it('retains feedback until hiding and ignores late copies from an earlier hover', async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const node = document.createElement('div')
@@ -22,11 +28,6 @@ it('retains feedback until hiding and ignores late copies from an earlier hover'
   const show = (visible: boolean) =>
     root.render(<MessageHoverActions message={message} align="left" visible={visible} />)
   const copied = () => Boolean(node.querySelector('[data-testid="copy-message-success-icon"]'))
-  const transition = (propertyName: string) => {
-    const event = new Event('transitionend', { bubbles: true })
-    Object.defineProperty(event, 'propertyName', { value: propertyName })
-    node.querySelector('[data-testid="message-hover-actions"]')!.dispatchEvent(event)
-  }
   const copy = () =>
     node.querySelector<HTMLButtonElement>('[data-testid="copy-message-button"]')!.click()
   try {
@@ -34,12 +35,12 @@ it('retains feedback until hiding and ignores late copies from an earlier hover'
     await act(async () => copy())
     expect(copied()).toBe(true)
     await act(async () => copy())
-    act(() => transition('opacity'))
+    act(() => finishTransition(node))
     expect(copied()).toBe(true)
     await act(async () => show(false))
-    act(() => transition('transform'))
+    act(() => finishTransition(node, 'transform'))
     expect(copied()).toBe(true)
-    act(() => transition('opacity'))
+    act(() => finishTransition(node))
     expect(copied()).toBe(false)
 
     await act(async () => show(true))
@@ -52,7 +53,7 @@ it('retains feedback until hiding and ignores late copies from an earlier hover'
     )
     await act(async () => copy())
     await act(async () => show(false))
-    act(() => transition('opacity'))
+    act(() => finishTransition(node))
     await act(async () => resolveCopy())
     expect(copied()).toBe(false)
     await act(async () => show(true))
@@ -74,6 +75,31 @@ it('retains feedback until hiding and ignores late copies from an earlier hover'
     expect(copied()).toBe(true)
   } finally {
     await act(async () => root.unmount())
+  }
+})
+
+it('keeps keyboard copy feedback through focus fade-in and resets it when focus leaves', async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const node = document.createElement('div')
+  document.body.append(node)
+  const root = createRoot(node)
+  const message = { content: 'Hello', createdAt: '' } as WorkbenchMessage
+  try {
+    act(() => root.render(<MessageHoverActions message={message} align="left" visible={false} />))
+    const button = node.querySelector<HTMLButtonElement>('[data-testid="copy-message-button"]')!
+    act(() => button.focus())
+    await act(async () => button.click())
+    act(() => finishTransition(node))
+    expect(button.getAttribute('aria-label')).toBe('message_actions.copied')
+    act(() => root.render(<MessageHoverActions message={message} align="left" visible />))
+    expect(button.getAttribute('aria-label')).toBe('message_actions.copied')
+    act(() => root.render(<MessageHoverActions message={message} align="left" visible={false} />))
+    act(() => button.blur())
+    act(() => finishTransition(node))
+    expect(button.getAttribute('aria-label')).toBe('message_actions.copy_message')
+  } finally {
+    act(() => root.unmount())
+    node.remove()
   }
 })
 

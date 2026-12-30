@@ -2,7 +2,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
-import { HostCapabilityRouter } from './capability-router.js'
+import { HostCapabilityError, HostCapabilityRouter } from './capability-router.js'
 import { HostPipeServer } from './host-pipe.js'
 import { DesktopHostEventBroker } from './desktop-host-events.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
@@ -91,6 +91,75 @@ test.each(['runtime.text.generate', 'runtime.text.predict_reply', 'runtime.tasks
     expect(remote).not.toHaveBeenCalled()
   }
 )
+
+test('routes the same local model through the configured interface for each harness', async () => {
+  await save([
+    {
+      ...provider,
+      models: [
+        {
+          ...provider.models[0],
+          interfaces: {
+            'openai-responses': {
+              provider_id: 'responses',
+              model_id: 'responses-model',
+              request_path: '/responses',
+            },
+          },
+        },
+      ],
+    },
+    {
+      id: 'responses',
+      name: 'Responses API',
+      base_url: 'https://responses.example/v1',
+      api_format: 'openai-responses',
+      api_key: 'native-responses-secret',
+      models: [],
+    },
+  ])
+  for (const [harness, host, model, key] of [
+    [
+      'codex',
+      'https://responses.example/v1/responses',
+      'responses-model',
+      'native-responses-secret',
+    ],
+    ['claude_code', 'https://saved.example/v1/messages', 'saved-model', provider.api_key],
+  ]) {
+    await runtime.request({
+      method: 'runtime.tasks.create',
+      params: { runtime: harness, modelConfig: reference },
+    })
+    expect(local.request).toHaveBeenLastCalledWith(
+      'runtime.tasks.create',
+      {
+        runtime: harness,
+        modelConfig: expect.objectContaining({
+          wework_local_model_id: reference.wework_local_model_id,
+          model_id: model,
+          responses_url: host,
+          api_key: key,
+        }),
+      },
+      undefined
+    )
+    await runtime.request({
+      method: 'runtime.tasks.send',
+      params: {
+        address: { runtime: harness, taskId: 'same-conversation' },
+        modelConfig: reference,
+      },
+    })
+    expect(local.request).toHaveBeenLastCalledWith(
+      'runtime.tasks.send',
+      expect.objectContaining({
+        modelConfig: expect.objectContaining({ model_id: model, responses_url: host }),
+      }),
+      undefined
+    )
+  }
+})
 
 test('uses rotated native credentials for the same public identity and refuses removed models', async () => {
   await runtime.request({ method: 'runtime.text.generate', params: { modelConfig: reference } })
@@ -517,3 +586,196 @@ test.each(['throw', 'reject', 'pending'])(
     expect(error.stack.includes(provider.api_key)).toBe(false)
   }
 )
+
+async function saveDualProtocolModel() {
+  await save([
+    {
+      ...provider,
+      models: [
+        {
+          ...provider.models[0],
+          interfaces: {
+            'openai-responses': {
+              provider_id: 'responses',
+              model_id: 'responses-model',
+              request_path: '/responses',
+            },
+          },
+        },
+      ],
+    },
+    {
+      id: 'responses',
+      name: 'Responses API',
+      base_url: 'https://responses.example/v1',
+      api_format: 'openai-responses',
+      api_key: 'native-responses-secret',
+      models: [],
+    },
+  ])
+}
+
+test('sends and retries a local model through the target runtime interface', async () => {
+  await saveDualProtocolModel()
+  for (const [source, target, protocol, model] of [
+    ['codex', 'claude_code', 'anthropic-messages', 'saved-model'],
+    ['acp', 'claude_code', 'anthropic-messages', 'saved-model'],
+    ['claude_code', 'codex', 'openai-responses', 'responses-model'],
+  ]) {
+    for (const retry of [false, true]) {
+      await runtime.request({
+        method: retry ? 'runtime.tasks.handoff.retry' : 'runtime.tasks.send',
+        params: {
+          address: { runtime: retry ? target : source },
+          ...(!retry && { handoffTarget: { runtime: target } }),
+          executionRequest: { model_config: reference },
+        },
+      })
+      expect(local.request.mock.calls.at(-1)?.[1].executionRequest.model_config).toMatchObject({
+        upstream_api_format: protocol,
+        model_id: model,
+      })
+    }
+  }
+})
+
+test('keeps enrollment when only the initial supervisor uses a native model', async () => {
+  const createPersonalTask = vi.fn().mockResolvedValue({ taskId: 'enrolled' })
+  const native = new ModelRuntimeRequest(store, { ...local, createPersonalTask }, remote, proxy)
+  const create = (extra: Record<string, unknown> = {}) =>
+    native.request({
+      method: 'runtime.tasks.create',
+      params: {
+        taskId: 'new-task',
+        runtime: 'codex',
+        executionRequest: { new_session: true },
+        initialSupervisor: {
+          mode: 'suggest',
+          modelConfig: { ...reference, runtime: 'claude_code' },
+        },
+        ...extra,
+      },
+    })
+  await expect(create()).resolves.toEqual({ taskId: 'enrolled' })
+  expect(createPersonalTask.mock.calls[0][0]).toMatchObject({
+    initialSupervisor: { modelConfig: { api_key: provider.api_key, runtime: 'claude_code' } },
+  })
+  createPersonalTask.mockRejectedValueOnce(new HostCapabilityError('request_timeout', 'Unknown'))
+  await expect(create()).rejects.toThrow('Unknown')
+  expect(local.request).not.toHaveBeenCalled()
+  createPersonalTask.mockRejectedValueOnce(
+    new HostCapabilityError('invalid_sync_admission', 'Local task')
+  )
+  await expect(create()).resolves.toEqual({ taskId: 'created' })
+  await expect(create({ sideSource: { threadId: 'source' } })).resolves.toEqual({
+    taskId: 'created',
+  })
+  await expect(create({ projectId: 'project' })).resolves.toEqual({ taskId: 'created' })
+  expect(createPersonalTask).toHaveBeenCalledTimes(3)
+})
+
+test('keeps native model handoffs scoped without retrying a possibly accepted send', async () => {
+  await saveDualProtocolModel()
+  const sendPersonalMessage = vi.fn().mockResolvedValue({ accepted: true })
+  const native = new ModelRuntimeRequest(store, { ...local, sendPersonalMessage }, remote, proxy)
+  const params = {
+    handoffTaskId: 'task',
+    address: { runtime: 'acp' },
+    handoffTarget: { runtime: 'codex' },
+    executionRequest: { model_config: reference },
+  }
+  const send = () => native.request({ method: 'runtime.tasks.send', params })
+  await expect(send()).resolves.toEqual({ accepted: true })
+  expect(sendPersonalMessage.mock.calls[0][0]).toMatchObject({
+    handoffTaskId: 'task',
+    executionRequest: { model_config: { model_id: 'responses-model' } },
+  })
+  sendPersonalMessage.mockRejectedValueOnce(new HostCapabilityError('request_timeout', 'Unknown'))
+  await expect(send()).rejects.toThrow('Unknown')
+  expect(local.request).not.toHaveBeenCalled()
+  sendPersonalMessage.mockRejectedValueOnce(
+    new HostCapabilityError('invalid_sync_continuation', 'Local task')
+  )
+  await expect(send()).resolves.toEqual({ taskId: 'created' })
+  expect(local.request).toHaveBeenCalledTimes(1)
+  sendPersonalMessage.mockRejectedValueOnce(
+    new HostCapabilityError('sync_account_unavailable', 'Offline')
+  )
+  await expect(send()).resolves.toEqual({ taskId: 'created' })
+  await expect(
+    native.request({
+      method: 'runtime.tasks.send',
+      params: { ...params, projectId: 'project' },
+    })
+  ).resolves.toEqual({ taskId: 'created' })
+  expect(sendPersonalMessage).toHaveBeenCalledTimes(4)
+  expect(local.request).toHaveBeenCalledTimes(3)
+})
+
+test('preserves claude_code supervisor identity and selects anthropic-messages on a codex task', async () => {
+  await saveDualProtocolModel()
+  const claudeSupervisorRef = {
+    ...reference,
+    runtime: 'claude_code',
+    runnerModelRuntime: 'claude_code',
+  }
+
+  // 1. Standalone runtime.tasks.supervisor.set on a codex task
+  await runtime.request({
+    method: 'runtime.tasks.supervisor.set',
+    params: {
+      taskId: 'task-1',
+      runtime: 'codex',
+      modelConfig: claudeSupervisorRef,
+    },
+  })
+  expect(local.request).toHaveBeenLastCalledWith(
+    'runtime.tasks.supervisor.set',
+    {
+      taskId: 'task-1',
+      runtime: 'codex',
+      modelConfig: expect.objectContaining({
+        api_key: provider.api_key,
+        upstream_api_format: 'anthropic-messages',
+        responses_url: 'https://saved.example/v1/messages',
+        runtime: 'claude_code',
+        runnerModelRuntime: 'claude_code',
+      }),
+    },
+    undefined
+  )
+
+  // 2. Embedded initialSupervisor inside runtime.tasks.create for a codex task
+  await runtime.request({
+    method: 'runtime.tasks.create',
+    params: {
+      runtime: 'codex',
+      modelConfig: reference,
+      initialSupervisor: {
+        mode: 'suggest',
+        modelConfig: claudeSupervisorRef,
+      },
+    },
+  })
+  expect(local.request).toHaveBeenLastCalledWith(
+    'runtime.tasks.create',
+    {
+      runtime: 'codex',
+      modelConfig: expect.objectContaining({
+        api_key: 'native-responses-secret',
+        upstream_api_format: 'openai-responses',
+      }),
+      initialSupervisor: {
+        mode: 'suggest',
+        modelConfig: expect.objectContaining({
+          api_key: provider.api_key,
+          upstream_api_format: 'anthropic-messages',
+          responses_url: 'https://saved.example/v1/messages',
+          runtime: 'claude_code',
+          runnerModelRuntime: 'claude_code',
+        }),
+      },
+    },
+    undefined
+  )
+})

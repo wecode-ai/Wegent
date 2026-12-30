@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./project-chat": {
+      "types": "./src/project-chat.ts",
+      "import": "./src/project-chat.ts"
+    },
     "./git-access": {
       "types": "./src/git-access.ts",
       "import": "./src/git-access.ts"
@@ -96,6 +100,10 @@
       "types": "./src/codex-directives.ts",
       "import": "./src/codex-directives.ts"
     },
+    "./inline-visualization": {
+      "types": "./src/inline-visualization.ts",
+      "import": "./src/inline-visualization.ts"
+    },
     "./code-comment-context": {
       "types": "./src/code-comment-context.ts",
       "import": "./src/code-comment-context.ts"
@@ -119,6 +127,10 @@
     "./runtime-stream-types": {
       "types": "./src/runtime-stream-types.ts",
       "import": "./src/runtime-stream-types.ts"
+    },
+    "./runtime-token-metrics": {
+      "types": "./src/runtime-token-metrics.ts",
+      "import": "./src/runtime-token-metrics.ts"
     },
     "./runtime-stream-handlers": {
       "types": "./src/runtime-stream-handlers.ts",
@@ -155,6 +167,10 @@
     "./workspace-file-bytes": {
       "types": "./src/workspace-file-bytes.ts",
       "import": "./src/workspace-file-bytes.ts"
+    },
+    "./runtime-sidebar": {
+      "types": "./src/runtime-sidebar.ts",
+      "import": "./src/runtime-sidebar.ts"
     },
     "./runtime-task-title": {
       "types": "./src/runtime-task-title.ts",
@@ -402,7 +418,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "socket.io-client": "^4.8.3"
+    "socket.io-client": "^4.8.3",
+    "sorted-btree": "2.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",

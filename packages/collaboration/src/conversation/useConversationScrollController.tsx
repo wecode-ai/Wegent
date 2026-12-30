@@ -9,6 +9,7 @@ import {
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { useDOMEvent, useWindowEvent } from '../dom-events'
 import type { ScrollableMessageAreaProps } from './scrollableMessageTypes'
+import { messageScrollState } from './messageHistory'
 import { scrollPositionKey } from './conversationScrollGeometry'
 import { useConversationFooterHeight } from './useConversationFooterHeight'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
@@ -34,6 +35,7 @@ type Options = Pick<
   | 'loadedTranscriptRanges'
   | 'autoScrollSuspended'
   | 'initialScrollPosition'
+  | 'messageTarget'
 >
 
 /** Application scroll semantics belong to the committed viewport resource. */
@@ -49,6 +51,7 @@ export function useConversationScrollController(options: Options) {
     loadedTranscriptRanges,
     autoScrollSuspended,
     initialScrollPosition,
+    messageTarget,
   } = options
   const internalScrollRef = useRef<HTMLDivElement>(null)
   const scrollRef = externalScrollRef ?? internalScrollRef
@@ -78,6 +81,7 @@ export function useConversationScrollController(options: Options) {
       onLoadTranscriptGap,
       autoScrollSuspended,
       initialScrollPosition,
+      messageTarget,
     }),
     [
       messages,
@@ -88,6 +92,7 @@ export function useConversationScrollController(options: Options) {
       onLoadTranscriptGap,
       autoScrollSuspended,
       initialScrollPosition,
+      messageTarget,
     ]
   )
   const initialConfiguration = {
@@ -97,6 +102,7 @@ export function useConversationScrollController(options: Options) {
     onLoadTranscriptGap,
     autoScrollSuspended,
     initialScrollPosition,
+    messageTarget,
   }
   const [owner, setOwner] = useState(() => ({
     key: currentScrollKey,
@@ -167,6 +173,7 @@ export function useConversationScrollController(options: Options) {
   return {
     internalScrollRef,
     scrollRef,
+    scrollViewport: snapshot.viewport,
     contentRef,
     bindContentRef,
     stickyFooterRef,
@@ -187,10 +194,11 @@ export function useConversationScrollController(options: Options) {
     preserveUserMessagePosition: resource.preserveUserMessagePosition,
     renderTranscriptGapAfterMessage,
     onVirtualScrollAdjustment: resource.onVirtualScrollAdjustment,
+    hasReaderAnchor: resource.hasReaderAnchor,
     captureNativeScrollRange: resource.captureNativeScrollRange,
     virtualAnchorToEnd:
       snapshot.virtualAnchorToEnd &&
-      !messages.some(message => message.status === 'streaming') &&
+      messageScrollState(messages).streaming.length === 0 &&
       !autoScrollSuspended,
     virtualAnchor:
       snapshot.mode === 'navigate' || snapshot.mode === 'drag'

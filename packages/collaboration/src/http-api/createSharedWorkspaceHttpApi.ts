@@ -16,6 +16,11 @@ import { filterClaudeCodeDevices } from "@wegent/chat-core/device-capabilities";
 import type { DeviceInfo } from "@wegent/chat-core/execution-project";
 import { getClientRequestCache } from "@wegent/chat-core/request-cache";
 import type {
+  AgentAccessGroupPage,
+  AgentResourceOptions,
+  AgentProjectOptions,
+  AgentGrantPage,
+  AgentProfile,
   SharedCollaborationResourcesApi,
   SharedCollaborationWorkspacesApi,
   SharedWorkspaceAgentsApi,
@@ -24,10 +29,8 @@ import type {
   SharedWorkspaceGitRepositoriesApi,
   SharedWorkspaceProjectsApi,
   WorkspaceProjectAgent,
-  ProjectAssistantDispatchInput,
-  ProjectAssistantDispatchResult,
-  ProjectAssistantRosterEntry,
-  ProjectAssistantRosterInput,
+  ProjectMemberDispatchInput,
+  ProjectMemberDispatchResult,
   AssistantParticipation,
   AssistantParticipationWorkroom,
   SharedWorkspaceApi,
@@ -41,7 +44,7 @@ import type {
 
 export interface SharedWorkspaceHttpTransport {
   getCacheScope?(): unknown;
-  get<T>(endpoint: string): Promise<T>;
+  get<T>(endpoint: string, options?: { cache?: RequestCache; signal?: AbortSignal }): Promise<T>
   post<T>(endpoint: string, data?: unknown): Promise<T>;
   patch<T>(endpoint: string, data?: unknown): Promise<T>;
   delete<T>(endpoint: string, data?: unknown): Promise<T>;
@@ -60,9 +63,7 @@ export interface SharedWorkspaceHttpApi {
     | "createCollaborationGroup"
     | "updateCollaborationGroup"
     | "removeCollaborationGroup"
-    | "listAssistantRoster"
-    | "saveAssistantRosterEntry"
-    | "createAssistantDispatch"
+    | "createMemberDispatch"
     | "backfillAssistantParticipations"
     | "listExecutionEnvironments"
     | "addExecutionEnvironment"
@@ -71,6 +72,7 @@ export interface SharedWorkspaceHttpApi {
   issues: Required<
     Pick<
       SharedWorkspaceApi["issues"],
+      | "list"
       | "submitRound"
       | "decideRound"
       | "listAssistantParticipations"
@@ -179,6 +181,7 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
   );
   const requiredTags =
     executionRequirements.required_tags ?? executionRequirements.requiredTags;
+  const source = record(row.template_source ?? row.templateSource);
   const leader = record(row.leader);
   const mapStage = (stage: unknown) => {
     const value = record(stage);
@@ -204,6 +207,15 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
   return {
     id: String(row.id),
     workspace_id: String(row.workspace_id ?? row.workspaceId),
+    ...(typeof source.name === 'string' && typeof source.version === 'string'
+      ? {
+          template_source: {
+            name: source.name,
+            version: source.version,
+            responsibilities: record(source.responsibilities) as Record<string, string>,
+          },
+        }
+      : {}),
     owner_type:
       (row.owner_type ?? row.ownerType) === "project" ? "project" : "workspace",
     owner_id: String(row.owner_id ?? row.ownerId),
@@ -224,6 +236,7 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
         kind: value.kind === "human" ? "human" : "agent",
         id: String(value.id),
         ...(value.name ? { name: String(value.name) } : {}),
+        ...(value.model_override ? { model_override: value.model_override as import('../agent-form/runnerRouting').RunnerModelIdentity } : {}),
         responsibility: String(value.responsibility ?? ""),
       };
     }),
@@ -257,8 +270,8 @@ function mapProjectAgentDto(input: unknown): WorkspaceProjectAgent {
 
 export function createSharedWorkspaceHttpApi(
   transport: SharedWorkspaceHttpTransport,
+  cache = getClientRequestCache(transport),
 ): SharedWorkspaceHttpApi {
-  const cache = getClientRequestCache(transport);
   const invalidateExecutionEnvironments = () =>
     cache.invalidate("/v1/resources/execution-environments");
   const get = <T>(endpoint: string, maxAgeMs?: number) => {
@@ -475,6 +488,74 @@ export function createSharedWorkspaceHttpApi(
       },
     },
     resources: {
+      agentAccess: {
+        agreements: {
+          count: () => transport.get('/v1/agent-project-agreements?view=count'),
+          policy: (team, project) => transport.get('/v1/agent-project-agreements?' + new URLSearchParams({
+            view: project ? 'terms':'policy', team:String(team), ...(project ? {project}:{}),
+          })),
+          list: (view,team,project,before) => transport.get('/v1/agent-project-agreements?' + new URLSearchParams({
+            view, ...(team ? {team:String(team)}:{}), ...(project ? {project}:{}), ...(before ? {before}:{}),
+          })),
+          async change(body) {
+            const result = await transport.post<{ status?: string }>('/v1/agent-project-agreements', body)
+            if (result.status === 'accepted' || result.status === 'left') {
+              invalidateAgents('project' in body ? body.project : undefined)
+              if (body.action === 'accept') cache.invalidate('/v1/cloud-projects/')
+            }
+            return result
+          },
+        },
+        resourceOptions(teamId, signal, namespace = 'default') {
+          const path =
+            teamId === undefined
+              ? '/v1/collaboration-agents/resource-options?' + new URLSearchParams({ namespace })
+              : `/v1/collaboration-agents/${teamId}/resource-options`
+          return transport.get<AgentResourceOptions>(path, { signal })
+        },
+        projectOptions(teamId, signal) {
+          return transport.get<AgentProjectOptions>(
+            `/v1/collaboration-agents/${teamId}/project-options`,
+            { signal }
+          )
+        },
+        listGroups({ q, cursor, signal } = {}) {
+          const path = '/v1/collaboration-agents/access-groups'
+          const params = new URLSearchParams()
+          if (q) params.set('q', q)
+          if (cursor) params.set('cursor', cursor)
+          return transport.get<AgentAccessGroupPage>(params.size ? path + '?' + params : path, {
+            signal,
+          })
+        },
+        list(teamId, query) {
+          const path = `/v1/collaboration-agents/${teamId}/access`
+          if (!query) return transport.get<AgentGrantPage>(path)
+          const params = new URLSearchParams()
+          if ('targets' in query) {
+            const targets = query.targets.map(target => target.entity_type + ':' + target.entity_id)
+            params.set('targets', targets.join(','))
+          } else {
+            params.set('role', query.role)
+            params.set('cursor', query.cursor)
+          }
+          return transport.get<AgentGrantPage>(path + '?' + params)
+        },
+        async change(teamId, changes, options) {
+          const body = options?.clearDevelopers ? { changes, clear_developers: true } : { changes }
+          await transport.patch(`/v1/collaboration-agents/${teamId}/access`, body)
+          cache.invalidate('/v1/resources')
+        },
+        profile(teamId) {
+          return transport.get<AgentProfile>(`/v1/collaboration-agents/${teamId}/profile`)
+        },
+        async saveProfile(teamId, profile) {
+          await transport.patch(`/v1/collaboration-agents/${teamId}/profile`, profile)
+          cache.invalidate('/v1/resources')
+          cache.invalidate('/v1/workspaces/')
+          cache.invalidate('/v1/cloud-projects/')
+        },
+      },
       devices: {
         async cloud() {
           const response = await transport.get<{ items: DeviceInfo[] }>(
@@ -522,10 +603,25 @@ export function createSharedWorkspaceHttpApi(
         cache.invalidate("/v1/workspaces/");
         cache.invalidate("/v1/cloud-projects/");
       },
-      async list() {
-        return mapCollaborationPlatformResourcesDto(
-          await get("/v1/resources?include_readiness=false"),
-        );
+      async list(options) {
+        const endpoint = options?.market
+          ? "/v1/resources?catalog=agents"
+          : "/v1/resources?include_readiness=false";
+        const data = options?.projectId
+          ? await transport.get<object>(
+              `${endpoint}&project_id=${encoded(options.projectId)}`,
+            )
+          : await get<object>(options?.discovery ? endpoint + "&include_activity=true" : endpoint);
+        return mapCollaborationPlatformResourcesDto(data);
+      },
+      async listIssueGroups(projectId, groupId) {
+        const query = new URLSearchParams({ catalog: 'groups' })
+        if (projectId) query.set('project_id', projectId)
+        if (groupId != null) query.set('group_id', String(groupId))
+        const response = await transport.get<{ collaboration_groups: unknown[] }>(
+          `/v1/resources?${query}`,
+        )
+        return response.collaboration_groups.map(mapCollaborationGroupDto);
       },
       async removeAgent(agent) {
         if (agent.team_id == null) {
@@ -533,7 +629,7 @@ export function createSharedWorkspaceHttpApi(
         }
         const query = new URLSearchParams({
           force: "true",
-          confirm_name: agent.name,
+          confirm_name: agent.technicalName ?? agent.name,
         });
         await transport.delete(
           `/teams/${encoded(agent.team_id)}?${query.toString()}`,
@@ -561,6 +657,19 @@ export function createSharedWorkspaceHttpApi(
       },
     },
     issues: {
+      async list(projectId, filters) {
+        const query = new URLSearchParams()
+        if (filters?.assigneeType) query.set('assignee_type', filters.assigneeType)
+        if (filters?.assigneeId != null) query.set('assignee_id', String(filters.assigneeId))
+        if (filters?.executionState) query.set('execution_state', filters.executionState)
+        if (filters?.hierarchy) query.set('hierarchy', 'true')
+        const suffix = query.size ? `?${query}` : ''
+        const path = `/v1/cloud-projects/${encoded(projectId)}/loop-items${suffix}`
+        const response = await transport.get<{ items: CollaborationIssue[] }>(
+          path, ...(filters?.signal ? [{ signal: filters.signal }] as const : [])
+        )
+        return response.items
+      },
       async submitRound(projectId, input) {
         await transport.post(`/v1/cloud-projects/${encoded(projectId)}/executions/batch`, input);
       },
@@ -614,21 +723,16 @@ export function createSharedWorkspaceHttpApi(
         );
         invalidateExecutionEnvironments();
       },
-      listAssistantRoster(projectId) {
-        return transport.get<ProjectAssistantRosterEntry[]>(
-          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
-        );
-      },
-      saveAssistantRosterEntry(projectId, input: ProjectAssistantRosterInput) {
-        return transport.post<ProjectAssistantRosterEntry>(
-          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
-          input,
-        );
-      },
-      createAssistantDispatch(projectId, input: ProjectAssistantDispatchInput) {
-        return transport.post<ProjectAssistantDispatchResult>(
+      createMemberDispatch(projectId, input: ProjectMemberDispatchInput) {
+        return transport.post<ProjectMemberDispatchResult>(
           `/v1/cloud-projects/${encoded(projectId)}/assistant-dispatches`,
-          input,
+          {
+            intentId: input.intentId,
+            goal: input.goal,
+            recipientType: "user",
+            confirmationState: input.confirmationState,
+            assignments: input.assignments.map(({ userId, brief }) => ({ userId, brief })),
+          },
         );
       },
       backfillAssistantParticipations(projectId, input) {

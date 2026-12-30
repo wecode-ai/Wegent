@@ -1,3 +1,4 @@
+import { createCollaborationVisit } from './collaborationTelemetry'
 import type { CollaborationPlatformLocation, CollaborationProject } from '@wegent/collaboration'
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
@@ -6,6 +7,15 @@ import type { LocatedProjectSpace } from './projectSpaceSelection'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 
+function projectUnavailable(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error.status === 403 || error.status === 404)
+  )
+}
+
 export interface PlatformNavigationInput {
   api: { projects: { get(id: string): Promise<CollaborationProject> } } | null | undefined
   activeProject: WeworkCollaborationPlatformProps['activeProjectRef']
@@ -13,6 +23,9 @@ export interface PlatformNavigationInput {
   focusedCommentId: WeworkCollaborationPlatformProps['focusedCommentId']
   focusedCommentRequestKey: WeworkCollaborationPlatformProps['focusedCommentRequestKey']
   onActiveProjectChange: WeworkCollaborationPlatformProps['onActiveProjectChange']
+  workspaceActive?: boolean
+  issueSelection?: string | null
+  issueLogin?: boolean
   startupActive: WeworkCollaborationPlatformProps['startupActive']
 }
 export function createWeworkPlatformNavigation(initial: PlatformNavigationInput) {
@@ -22,7 +35,9 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
         initialLocation),
     },
     personalHomeEntryKey: 0,
+    activationRevision: 0,
   }
+  const visit = createCollaborationVisit()
   let input = initial
   const observers = new Map<() => void, PlatformNavigationInput>()
   let generation = 0
@@ -37,9 +52,11 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
   const active = () => observers.size > 0
   const publish = (location: CollaborationPlatformLocation, homeEntry = false) => {
     snapshot = {
+      ...snapshot,
       location,
       personalHomeEntryKey: snapshot.personalHomeEntryKey + (homeEntry ? 1 : 0),
     }
+    visit(location, input)
     observers.forEach((_, listener) => listener())
   }
   function syncRoute(force = false) {
@@ -109,12 +126,27 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
         )
           publish({ ...current, collaborationDomain, workspaceId })
       })
-      .catch(() => {
-        if (generation === epoch && revision === routeLookupRevision) {
-          resolvingWorkspaceKey = null
-          // Keep the board available when workspace metadata cannot be loaded.
-          resolvedWorkspaceKey = workspaceKey
+      .catch((error: unknown) => {
+        if (!active() || generation !== epoch || revision !== routeLookupRevision) return
+        resolvingWorkspaceKey = null
+        resolvedWorkspaceKey = workspaceKey
+        const current = snapshot.location
+        if (
+          store !== 'backend' ||
+          current.collaborationDomain !== 'cloud' ||
+          String(current.projectId) !== projectId ||
+          current.issueId ||
+          !projectUnavailable(error)
+        )
+          return
+        // A restored board may belong to the previous account. A focused Issue
+        // can have a separate invitation and must resolve its own access.
+        if (input.onActiveProjectChange) {
+          pendingProjectId = null
+          resolvedWorkspaceKey = null
         }
+        publish({ ...initialLocation }, true)
+        publishActiveProject(null)
       })
   }
   function publishActiveProject(project: LocatedProjectSpace | null) {
@@ -131,8 +163,13 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: PlatformNavigationInput) {
       observers.set(listener, next)
+      // Refresh the directory on entry. Hiding the workspace needs no new reads.
+      if (next.startupActive && !input.startupActive) {
+        snapshot = { ...snapshot, activationRevision: snapshot.activationRevision + 1 }
+      }
       input = next
       syncRoute()
+      visit(snapshot.location, input)
       return () => {
         observers.delete(listener)
         input = [...observers.values()].at(-1) ?? input
@@ -177,9 +214,11 @@ export function createWeworkPlatformNavigation(initial: PlatformNavigationInput)
             location: project.project_store === 'local' ? 'local' : 'cloud',
           })
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (!active() || epoch !== generation || revision !== navigationRevision) return
           pendingProjectId = undefined
+          // The scoped Issue editor verifies invitations independently of project access.
+          if (location.issueId && projectUnavailable(error)) return
           syncRoute(true)
         })
     },

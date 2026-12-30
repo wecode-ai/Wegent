@@ -1,8 +1,8 @@
 //! Exercise an unchanged ACK's commit fence using the existing real HTTP fixture.
 use super::*;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlExecution, MysqlResult, MysqlTransaction};
 use tokio::sync::oneshot;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_plugin_runtime::test_support::{
     plugin_sync_protocol, record_sync_result, write_coordination,
 };
@@ -41,6 +41,7 @@ pub(super) async fn verify(
             81001,
             &context.device,
             &payload,
+            None,
         )
         .await?;
         let newer_plan = context.plan().await?;
@@ -106,7 +107,71 @@ pub(super) async fn verify(
             );
         }
     }
-    Ok(())
+    verify_complete_removal_fence(context, state).await
+}
+
+/// A complete snapshot implicitly removes inactive plugins. A newer dispatch
+/// must still fence its blocked predecessor; only the current ACK may clear
+/// the persisted uninstall intent.
+async fn verify_complete_removal_fence(
+    context: &Context<'_>,
+    state: &wegent_plugin_runtime::PluginState,
+) -> anyhow::Result<()> {
+    context.set_intent(21, false).await?;
+    context.seed_removal().await?;
+    let mut older = context.plan().await?;
+    older["payload"]["plugin_sync"]["complete"] = json!(true);
+    older["payload"]["removed_plugins"] = json!([]);
+    assert_eq!(older["payload"]["plugins"], json!([]));
+    plugin_sync_protocol::register_plugin_snapshot_intent(
+        state,
+        81001,
+        &context.device,
+        &older["payload"],
+        None,
+    )
+    .await?;
+    let mut newer = context.plan().await?;
+    newer["payload"]["plugin_sync"]["complete"] = json!(true);
+    newer["payload"]["removed_plugins"] = json!([]);
+    assert!(newer["generation"].as_i64() > older["generation"].as_i64());
+    let result_for = |plan: &Value| {
+        let mut result = record_sync_result::SyncResult::from_ack(
+            &context.device,
+            &json!({"success":true,"plugin_sync":plan["payload"]["plugin_sync"],"plugins":[]}),
+        );
+        result.desired_plugin_snapshot = Some(plan["payload"].clone());
+        result
+    };
+    let old_result = result_for(&older);
+    let outcome = paused_ack(context, state, &old_result, &newer, true).await?;
+    assert_eq!(
+        outcome
+            .as_ref()
+            .err()
+            .and_then(write_coordination::plugin_write_error_code),
+        Some("plugin_write_conflict"),
+        "A blocked removal ACK committed after a newer complete intent: {outcome:?}"
+    );
+    assert_eq!(context.state().await?.as_deref(), Some("uninstalling"));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    wegent_plugin_runtime::test_support::registration_sync::record_registration_sync_result_until(
+        state,
+        81001,
+        &old_result,
+        deadline,
+    )
+    .await?;
+    assert_eq!(context.state().await?.as_deref(), Some("uninstalling"));
+    wegent_plugin_runtime::test_support::registration_sync::record_registration_sync_result_until(
+        state,
+        81001,
+        &result_for(&newer),
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    )
+    .await?;
+    assert_eq!(context.state().await?, None);
+    context.set_intent(22, true).await
 }
 
 async fn paused_ack(
@@ -145,6 +210,7 @@ async fn paused_ack(
                         result,
                         Some(&lease),
                         Some(&[context.id]),
+                        None,
                     )
                     .await?;
                     lease.commit_plugin_revisions(query.tx, revisions).await
@@ -163,6 +229,7 @@ async fn paused_ack(
                 81001,
                 &context.device,
                 &newer_plan["payload"],
+                None,
             )
             .await?;
         }
@@ -182,7 +249,28 @@ struct PausedStateRead<'a, T> {
     pause: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
-impl<Tx: MysqlTransaction> MysqlQuery for PausedStateRead<'_, Tx> {
+impl<Tx: MysqlTransaction> MysqlExecutor for PausedStateRead<'_, Tx> {
+    async fn fetch_one<S: AsRef<str> + Send, A: MysqlArgs + Send, T: FromMysqlRow + Send>(
+        &mut self,
+        sql: S,
+        args: A,
+    ) -> MysqlResult<T> {
+        MysqlTransaction::fetch_one(self.tx, sql, args).await
+    }
+
+    fn fetch<'a, S, A, T>(
+        &'a mut self,
+        sql: S,
+        args: A,
+    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
+    where
+        S: AsRef<str> + Send + 'a,
+        A: MysqlArgs + Send + 'a,
+        T: FromMysqlRow + Send + 'a,
+    {
+        MysqlTransaction::fetch(self.tx, sql, args)
+    }
+
     async fn fetch_all<S: AsRef<str> + Send, A: MysqlArgs + Send, T: FromMysqlRow + Send>(
         &mut self,
         sql: S,

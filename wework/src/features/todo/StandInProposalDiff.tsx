@@ -147,6 +147,8 @@ export function StandInProposalDiff({
   identity,
   previous,
   projects,
+  currentDeviceId,
+  profileDeviceId,
   dingTalkAccount,
   deviceId,
   previousDeviceId,
@@ -157,6 +159,8 @@ export function StandInProposalDiff({
   identity: Identity
   previous?: Identity
   projects: CollaborationProject[]
+  currentDeviceId?: string
+  profileDeviceId?: string
   dingTalkAccount?: ConnectionProviderDescriptor['availability']
   deviceId?: string
   previousDeviceId?: string
@@ -167,12 +171,32 @@ export function StandInProposalDiff({
   const description = (value?: Identity) =>
     [value?.prompt, value?.preferences].filter(Boolean).join('\n\n')
   const descriptionChanged = description(identity) !== description(previous)
+  const formatDevice = (id: string) =>
+    deviceNamesById?.[id]?.trim() || (id === currentDeviceId ? t('standIn.current_device') : id)
+  const deviceChanged = Boolean(
+    identity.executionDeviceId &&
+    (previous?.executionDeviceId
+      ? identity.executionDeviceId !== previous.executionDeviceId
+      : profileDeviceId && identity.executionDeviceId !== profileDeviceId)
+  )
   return (
     <div className="space-y-2 py-3" data-testid="stand-in-proposal-change">
       <h3 className="font-medium">{name}</h3>
       {previous?.name && identity.name !== previous.name && (
         <p className="text-sm">
           {t('standIn.workspace.role_renamed', { before: previous.name, after: identity.name })}
+        </p>
+      )}
+      {deviceChanged && identity.executionDeviceId && (
+        <p className="text-sm">
+          {previous?.executionDeviceId
+            ? t('standIn.workspace.execution_device_changed', {
+                before: formatDevice(previous.executionDeviceId),
+                after: formatDevice(identity.executionDeviceId),
+              })
+            : t('standIn.workspace.execution_device_selected', {
+                after: formatDevice(identity.executionDeviceId),
+              })}
         </p>
       )}
       {identity.enabled !== previous?.enabled && (

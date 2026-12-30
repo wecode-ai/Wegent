@@ -156,3 +156,144 @@ fn api_key_detection_requires_the_wg_prefix() {
     assert!(!is_api_key("eyJhbGciOi.payload.sig"));
     assert!(!is_api_key(""));
 }
+
+#[test]
+fn pinned_download_rejects_a_missing_or_changed_release_before_storage() {
+    assert!(super::check_release(None, None).is_ok());
+    assert!(super::check_release(Some(9), None).is_ok());
+    assert!(super::check_release(Some(9), Some(9)).is_ok());
+    assert!(super::check_release(Some(9), Some(10)).is_err());
+    assert!(super::check_release(None, Some(10)).is_err());
+}
+
+/// `expected_release_id: int | None = None` is bound by FastAPI before the
+/// endpoint; pydantic's lax integer parsing decides both the accepted forms
+/// and the `422` request-validation body.
+#[test]
+fn expected_release_id_follows_pydantic_query_parsing() {
+    assert_eq!(super::parse_expected_release_id(None).unwrap(), None);
+    for (raw, expected) in [
+        ("42", 42),
+        (" 42 ", 42),
+        ("+42", 42),
+        ("-1", -1),
+        ("42.0", 42),
+        ("4_2", 42),
+    ] {
+        assert_eq!(
+            super::parse_expected_release_id(Some(raw)).unwrap(),
+            Some(expected),
+            "{raw}"
+        );
+    }
+
+    for raw in ["", "abc", "42.5", "5e2", "_42", "42_"] {
+        let error = super::parse_expected_release_id(Some(raw)).unwrap_err();
+        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = error.body_json();
+        assert_eq!(body["detail"], "Request parameter validation failed");
+        assert_eq!(body["errors"][0]["type"], "int_parsing");
+        assert_eq!(
+            body["errors"][0]["loc"],
+            serde_json::json!(["query", "expected_release_id"])
+        );
+        assert_eq!(body["errors"][0]["input"], raw);
+    }
+
+    // Python integers are unbounded; a value past `i128` can never equal a
+    // stored release id, so it stays a mismatch instead of a parse error.
+    assert_eq!(
+        super::parse_expected_release_id(Some(&"9".repeat(60))).unwrap(),
+        Some(i128::MAX)
+    );
+}
+
+/// A `skill_binaries` row whose `binary_data` is empty is `not package.binary_data`
+/// in the source and must not render an empty 200 package.
+#[test]
+fn empty_skill_binary_payload_is_not_a_package() {
+    assert_eq!(super::non_empty_payload(None), None);
+    assert_eq!(super::non_empty_payload(Some(Vec::new())), None);
+    assert_eq!(
+        super::non_empty_payload(Some(vec![1, 2, 3])),
+        Some(vec![1, 2, 3])
+    );
+}
+
+/// Every source `HTTPException(401)` carries `WWW-Authenticate: Bearer`.
+#[test]
+fn authentication_rejections_carry_the_bearer_challenge() {
+    for rejection in [
+        super::AuthRejection::MissingCredentials,
+        super::AuthRejection::InvalidApiKey,
+        super::AuthRejection::InvalidCredentials,
+    ] {
+        let error = rejection.into_error();
+        assert_eq!(error.status(), StatusCode::UNAUTHORIZED);
+        assert!(error.carries_challenge());
+    }
+}
+
+/// The download task-token fallback uses the shared `verify_task_token`
+/// contract: every claim the source reads with `payload[...]` is required, so
+/// a token missing `task_id`, `subtask_id`, `user_name` or `type` is not a
+/// credential this endpoint accepts.
+#[test]
+fn task_token_fallback_requires_the_full_source_claim_set() {
+    let auth = auth_config();
+    let mut claims = serde_json::json!({
+        "task_id": 1606,
+        "subtask_id": 9001,
+        "user_id": 5831,
+        "user_name": "example-user",
+        "exp": 1893456000,
+        "type": "task_token",
+    });
+    let token = task_token(&claims, "test-key");
+    assert_eq!(
+        super::task_token_identity(&auth, &token)
+            .expect("valid task token")
+            .user_id,
+        5831
+    );
+
+    for claim in ["task_id", "subtask_id", "user_id", "user_name", "type"] {
+        let mut incomplete = claims.clone();
+        incomplete.as_object_mut().unwrap().remove(claim);
+        assert!(
+            super::task_token_identity(&auth, &task_token(&incomplete, "test-key")).is_none(),
+            "a task token without {claim} must be rejected"
+        );
+    }
+
+    let mut wrong_type = claims.clone();
+    wrong_type["type"] = serde_json::json!("access");
+    assert!(
+        super::task_token_identity(&auth, &task_token(&wrong_type, "test-key")).is_none(),
+        "a non-task token must not authenticate the download"
+    );
+
+    claims["exp"] = serde_json::json!(1);
+    assert!(
+        super::task_token_identity(&auth, &task_token(&claims, "test-key")).is_none(),
+        "an expired task token must be rejected"
+    );
+}
+
+fn auth_config() -> wegent_identity::config::AuthConfig {
+    wegent_identity::config::AuthConfig {
+        jwt_key: "test-key".to_string(),
+        legacy_jwt_keys: Vec::new(),
+        algorithm: "HS256".to_string(),
+    }
+}
+
+fn task_token(claims: &serde_json::Value, key: &str) -> String {
+    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
+    jsonwebtoken::encode(
+        &header,
+        claims,
+        &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+    )
+    .expect("encode task token")
+}

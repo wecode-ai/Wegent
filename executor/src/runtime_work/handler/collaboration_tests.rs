@@ -2,10 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::super::tests::isolated_runtime_work_handler_for_device;
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+
+#[path = "collaboration_recovery_tests.rs"]
+mod recovery_tests;
 
 #[test]
 fn native_member_does_not_complete_before_its_first_turn_starts() {
@@ -186,13 +190,16 @@ async fn rejected_manager_publication_keeps_the_round_without_starting_a_hidden_
 }
 
 fn round_handler(root: &std::path::Path, backend_url: &str) -> RuntimeWorkRpcHandler {
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "unused-runner");
-    handler.store = RuntimeWorkStore::new(root.join("index.json"));
-    handler.with_backend_connection(Arc::new(Mutex::new(Some(ConnectionConfig {
+    let handler = isolated_runtime_work_handler_for_device(root, "device-1");
+    handler.with_backend_connection(Arc::new(Mutex::new(Some(round_connection(backend_url)))))
+}
+
+fn round_connection(backend_url: &str) -> ConnectionConfig {
+    ConnectionConfig {
         backend_url: backend_url.to_owned(),
         auth_token: "test-session".to_owned(),
         ..ConnectionConfig::default()
-    }))))
+    }
 }
 
 fn store_completed_member(
@@ -299,21 +306,21 @@ async fn persisted_round_retries_unacknowledged_terminal_report_after_restart() 
 
     let restarted = round_handler(root.path(), &backend_url);
     store_started_manager(&restarted, &command);
-    let restored = restarted
-        .local_task_link(&command.manager_runtime_task_id)
-        .unwrap()
-        .runtime_handle[CLOUD_COLLABORATION_ROUND_KEY]
-        .clone();
-    let restored: CloudCollaborationRoundCommand = serde_json::from_value(restored).unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        restarted.monitor_cloud_collaboration_round(restored.clone()),
-    )
+    restarted.resume_cloud_collaboration_rounds();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while restarted
+            .store
+            .is_pending_collaboration_round(&command.manager_runtime_task_id, &command.round_id)
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
     .await
     .unwrap();
     assert_eq!(reports.load(Ordering::SeqCst), 2);
     assert!(restarted
-        .local_task_link(&restored.manager_runtime_task_id)
+        .local_task_link(&command.manager_runtime_task_id)
         .unwrap()
         .runtime_handle
         .get(CLOUD_COLLABORATION_ROUND_KEY)
@@ -356,7 +363,10 @@ async fn rejected_terminal_report_stops_without_finishing_or_restarting_the_roun
     let root = tempfile::tempdir().unwrap();
     let (backend_url, reports, server) =
         assignment_report_backend_with_status(StatusCode::NOT_FOUND).await;
-    let handler = round_handler(root.path(), &backend_url);
+    // Drive the monitor directly without scheduling unrelated backend work on
+    // the same current-thread runtime. The restart below uses full recovery.
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "device-1");
+    *handler.backend_connection.lock().unwrap() = Some(round_connection(&backend_url));
     let mut command = command();
     command.human_assignment_ids.clear();
     handler.store.upsert_task(source_link());
@@ -384,8 +394,7 @@ async fn rejected_terminal_report_stops_without_finishing_or_restarting_the_roun
         .is_none());
     assert_eq!(reports.load(Ordering::SeqCst), 1);
 
-    let mut restarted = round_handler(root.path(), &backend_url);
-    restarted.store = RuntimeWorkStore::new(root.path().join("index.json"));
+    let restarted = round_handler(root.path(), &backend_url);
     restarted.resume_cloud_collaboration_rounds();
     sleep(CLOUD_COLLABORATION_POLL_INTERVAL + Duration::from_millis(50)).await;
     assert_eq!(reports.load(Ordering::SeqCst), 1);
@@ -487,7 +496,8 @@ async fn agent_only_round_keeps_results_until_its_manager_can_start() {
 
 #[test]
 fn native_default_manager_resumes_after_human_delivery_without_model_credentials() {
-    let handler = RuntimeWorkRpcHandler::new("device-1", "unused-runner");
+    let root = tempfile::tempdir().unwrap();
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "device-1");
     let mut source = source_link();
     source
         .runtime_handle
@@ -521,8 +531,7 @@ fn native_default_manager_resumes_after_human_delivery_without_model_credentials
 #[tokio::test]
 async fn unavailable_human_status_keeps_the_manager_round_pending() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "device-1");
     let mut command = command();
     command.assignments.clear();
     handler.store.upsert_task(source_link());
@@ -699,7 +708,9 @@ fn fresh_manager_preserves_direct_runtime_home_classification() {
 fn cloud_manager_payload_reuses_the_existing_session_with_a_separate_turn() {
     let command = command();
     let mut source = source_link();
-    source.runtime_handle["executionRequest"]["extra"]["origin"]["executionId"] = json!(91);
+    source.runtime_handle["origin"]["executionId"] = json!(91);
+    source.runtime_handle["origin"]["comment_trigger_message_id"] = json!("prior-reply");
+    source.runtime_handle["executionRequest"]["issue_comment_trigger_id"] = json!("prior-reply");
     let outcomes = vec![json!({
         "execution_id": "execution-1",
         "status": "completed",
@@ -714,6 +725,10 @@ fn cloud_manager_payload_reuses_the_existing_session_with_a_separate_turn() {
     assert!(!request.new_session);
     assert!(request.history.is_empty());
     assert_eq!(request.message_id, None);
+    assert!(!request.extra.contains_key("issue_comment_trigger_id"));
+    assert!(payload["origin"]
+        .get("comment_trigger_message_id")
+        .is_none());
     assert!(request.extra["origin"].get("executionId").is_none());
     assert!(payload["origin"].get("executionId").is_none());
     assert_eq!(request.system_prompt, "manager system instructions");
@@ -727,7 +742,7 @@ fn cloud_manager_payload_reuses_the_existing_session_with_a_separate_turn() {
         .as_str()
         .is_some_and(|prompt| prompt.contains("Issue: 根 Issue 标题")
             && prompt.contains("项目协作规则：每轮独立验收。")
-            && prompt.contains("\"result\": \"done\"")));
+            && prompt.contains("\"result\":\"done\"")));
     assert_eq!(payload["runtime"], "codex");
     assert_eq!(payload["workspacePath"], "/tmp/project");
     assert_eq!(
@@ -818,7 +833,8 @@ fn executor_materializes_member_task_from_root_profile() {
 
 #[test]
 fn fresh_cloud_manager_replaces_expired_credentials_for_manager_and_members() {
-    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    let root = tempfile::tempdir().unwrap();
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "device-1");
     let source = source_link();
     let command = command();
     let model_config = json!({
@@ -864,8 +880,9 @@ fn coordination_manager_round_retains_enabling_identity_instead_of_device_accoun
         authenticated_user_name: None,
         runtime_auth_token: "device-owner-runtime".into(),
     })));
-    let handler =
-        RuntimeWorkRpcHandler::new("runner-device", "/bin/false").with_backend_connection(snapshot);
+    let root = tempfile::tempdir().unwrap();
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "runner-device")
+        .with_backend_connection(snapshot);
     let mut source = source_link();
     let scope = json!({"userId":7,"deviceId":"coordination-host","projectId":"1001",
         "groupId":"101","commandId":"command","generation":"one","inputDigest":"digest"});

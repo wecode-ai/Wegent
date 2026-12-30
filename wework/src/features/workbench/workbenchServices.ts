@@ -1,4 +1,4 @@
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
 import type { LocalRuntimeSidebarIdentity } from '@/lib/local-runtime-sidebar-identity'
 import { createDeviceApi } from '@/api/devices'
 import type { createRuntimeComposerApi } from '@wegent/chat-core/runtime-composer-api'
@@ -24,7 +24,10 @@ import type {
   createLocalLoopItemExecutionApi,
   createLocalProjectChatAgentApi,
 } from '@/api/local/localDelivery'
-import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import {
+  createRuntimeWorkApi,
+  type createProjectRuntimeTaskSnapshotReader,
+} from '@/api/runtimeWork'
 import type { RuntimeBackgroundTerminalsApi } from '@/api/runtimeBackgroundTerminals'
 import type { RuntimeMcpAppsApi } from '@/api/mcpApps'
 import { createSkillApi } from '@/api/skills'
@@ -48,13 +51,14 @@ import type {
 import type { DeviceSessionResponse } from '@/types/devices'
 import type {
   Automation,
+  AutomationAddress,
   AutomationListResponse,
   AutomationMutation,
   AutomationRun,
   AutomationRunListResponse,
 } from '@/types/automation'
 import type { WorkspaceFileApi } from '@/types/workspace-files'
-import type { AuthenticatedSocketClient } from '@wegent/chat-core'
+import type { AuthenticatedSocketClient, SocketAccount } from '@wegent/chat-core'
 import type { SharedWorkspaceApi, WeworkWorkspaceRuntimePort } from '@wegent/collaboration'
 import type { createExternalIssueApi } from '@/api/local/localDelivery'
 import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
@@ -91,7 +95,9 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
+  resumeLocalIssue?(task: RuntimeTaskAddress): Promise<string | null>
   subscribeMyWorkChanges?(listener: () => void): () => void
+  batchMyWorkChanges?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>
   adoptPersonalTeam?(
     userId: number,
     projectId: string,
@@ -117,11 +123,6 @@ export type LocalProjectSpaceApi = DeliveryApi & {
     fingerprint: string,
     target: string
   ): Promise<void>
-  importLocalCodeProject?(input: {
-    runtimeProjectKey: string
-    name: string
-    roots: string[]
-  }): Promise<import('@/api/deliveries').CloudProject>
 }
 export type ExternalIssueApi = ReturnType<typeof createExternalIssueApi>
 
@@ -157,17 +158,24 @@ export interface ProjectSpaceDetailServiceMap {
 }
 
 export interface AutomationApi {
-  listAutomations: () => Promise<AutomationListResponse>
-  getAutomation: (automationId: string) => Promise<{ automation: Automation }>
+  listAutomations: (options?: {
+    deviceId?: string
+    assistantDeviceIds?: readonly string[]
+    cached?: boolean
+  }) => Promise<AutomationListResponse>
+  getAutomation: (address: AutomationAddress) => Promise<{ automation: Automation }>
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (
-    automationId: string,
+    address: AutomationAddress,
     data: AutomationMutation
   ) => Promise<{ automation: Automation }>
-  deleteAutomation: (automationId: string) => Promise<{ deleted: boolean }>
-  toggleAutomation: (automationId: string, enabled: boolean) => Promise<{ automation: Automation }>
-  runAutomationNow: (automationId: string) => Promise<{ run: AutomationRun | null }>
-  listAutomationRuns: (automationId?: string) => Promise<AutomationRunListResponse>
+  deleteAutomation: (address: AutomationAddress) => Promise<{ deleted: boolean }>
+  toggleAutomation: (
+    address: AutomationAddress,
+    enabled: boolean
+  ) => Promise<{ automation: Automation }>
+  runAutomationNow: (address: AutomationAddress) => Promise<{ run: AutomationRun | null }>
+  listAutomationRuns: (address?: AutomationAddress) => Promise<AutomationRunListResponse>
 }
 
 /**
@@ -205,6 +213,21 @@ export interface WorkbenchServices {
   >
   /** Read the current healthy local IPC identity, independently of the device catalog. */
   getLocalRuntimeSidebarIdentity?: () => Promise<LocalRuntimeSidebarIdentity | null>
+  tailRemoteDeviceLogs?: (
+    deviceId: string,
+    options?: { maxBytes?: number; timeoutMs?: number }
+  ) => Promise<{
+    deviceId: string
+    executorVersion?: string | null
+    os?: string | null
+    arch?: string | null
+    logs: Array<{
+      name: string
+      content: string
+      truncated?: boolean
+      sourceBytes?: number
+    }>
+  }>
   agentResourceApi?: ReturnType<typeof createAgentResourceApi>
   teamApi: ReturnType<typeof createTeamApi>
   modelApi: ModelApi
@@ -239,6 +262,13 @@ export interface WorkbenchServices {
     >['createDockerRemoteDeviceCommand']
   }
   deliveryApi?: DeliveryApi
+  subscribeProgramChanges?: (
+    deviceId: string,
+    subscription: string,
+    wake: () => void
+  ) => Promise<() => void>
+  projectProgramRequest?: <T>(deviceId: string, payload: Record<string, unknown>) => Promise<T>
+  projectWorkbenchRequest?: <T>(path: string, init?: RequestInit) => Promise<T>
   sharedWorkspaceApi?: SharedWorkspaceApi
   workspaceRuntimePort?: WeworkWorkspaceRuntimePort
   aitableApi?: AITableApi
@@ -249,17 +279,13 @@ export interface WorkbenchServices {
   imSessionApi?: ReturnType<typeof createImSessionApi>
   runtimeWorkApi?: ReturnType<typeof createRuntimeWorkApi> &
     Partial<RuntimeBackgroundTerminalsApi & RuntimeMcpAppsApi> & {
-      openPlatformTask?: (
-        deviceId: string,
-        platformTaskId: number,
-        expectedApiBaseUrl: string,
-        expectedUserId: number
-      ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
+  readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
-  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>
+  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'> &
+    Partial<Pick<ReturnType<typeof createRuntimeComposerApi>, 'readPluginImage'>>
   pluginApi?: ProjectPluginCatalogApi
   projectDevicePluginApi?: (deviceId: string) => ProjectDevicePluginApi
   automationApi?: AutomationApi
@@ -344,7 +370,8 @@ interface CloudConnectionServicesSnapshot {
   apiBaseUrl?: string
   socketBaseUrl?: string
   socketPath?: string
-  token: string | null
+  getToken: () => string | null
+  account?: SocketAccount
   user?: User
 }
 
@@ -378,7 +405,7 @@ export function createDefaultWorkbenchServices(
         !cloudConnection.apiBaseUrl ||
         !cloudConnection.socketBaseUrl ||
         !cloudConnection.socketPath ||
-        !cloudConnection.token ||
+        !cloudConnection.getToken() ||
         !cloudConnection.user
       ) {
         throw new Error('Connected cloud runtime configuration is incomplete')
@@ -388,7 +415,8 @@ export function createDefaultWorkbenchServices(
         apiBaseUrl: cloudConnection.apiBaseUrl,
         socketBaseUrl: cloudConnection.socketBaseUrl,
         socketPath: cloudConnection.socketPath,
-        token: cloudConnection.token,
+        getToken: cloudConnection.getToken,
+        account: cloudConnection.account,
         user: cloudConnection.user,
       })
     }

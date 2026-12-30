@@ -14,10 +14,15 @@ mod codex_transcript_page;
 mod codex_transcript_search;
 mod codex_user_input;
 mod collaboration_projects;
+pub(crate) mod connection_action_lease;
 mod connection_cli;
 mod connection_dependencies;
 pub(crate) mod connection_host;
+mod connection_managed_mcp;
+mod connection_managed_plugins;
+pub(crate) use connection_managed_plugins::dingtalk_installation;
 mod connection_mcp;
+mod connection_mcp_servers;
 mod connection_reader;
 pub(crate) mod connection_service;
 mod connectors;
@@ -27,12 +32,15 @@ mod events;
 pub mod fork_transfer;
 pub(crate) mod git_connections;
 mod handler;
+mod issue_wakeups;
 pub(crate) mod lifecycle;
 pub(crate) mod local_connector_auth;
 mod local_execution;
+pub(crate) mod managed_connection_packages;
 mod mcp_elicitation;
 pub(crate) mod native_transcript;
 mod notification_mapping;
+pub(crate) mod portable_handoff;
 mod reader;
 mod remote_projects;
 pub(crate) mod remote_task_access;
@@ -40,8 +48,11 @@ mod response;
 pub(crate) use response::CONNECTION_EVENT_SUBSCRIPTIONS;
 mod restored_workspaces;
 mod runtime_handle_messages;
+mod stand_in_report;
+mod stand_in_result;
 mod stand_in_task_permissions;
 pub(crate) mod store;
+pub(crate) mod supervisor_review;
 mod task_create_contract;
 mod transcript;
 pub(crate) use transcript::{codex_file_change_content, unsettled_children_of_interrupted_turn};
@@ -53,18 +64,20 @@ mod transcript_transport;
 pub(crate) mod transcript_work;
 mod util;
 pub(crate) use util::{
-    calendar_allows_full_access, calendar_confirmation, external_work_kind, ExternalWorkKind,
+    calendar_confirmation, custom_connection_work, external_work_git_source, external_work_kind,
+    external_work_policy, ExternalWorkKind,
 };
 pub(crate) use util::{is_stand_in_origin, stand_in_requires_confirmation};
 pub(crate) use util::{normalize_runtime_goal_timestamps, prompt_text};
 mod worktrees;
 
 pub use codex_global_state::run_project_state_query;
-pub(crate) use collaboration_projects::sync_local_collaboration_projects;
+pub(crate) use collaboration_projects::duplicate_collaboration_project_keys;
 pub(crate) use events::{codex_approval_render_payload, CodexNotificationEventMapper};
 pub use handler::RuntimeWorkRpcHandler;
 pub(crate) use handler::{read_codex_auth_status, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS};
 pub(crate) use notification_mapping::codex_stream_debug_enabled;
+pub use store::runtime_work_storage_command;
 pub(crate) use util::runtime_task_title;
 
 pub(crate) fn runtime_features() -> serde_json::Value {

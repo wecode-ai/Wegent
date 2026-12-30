@@ -19,8 +19,10 @@ use wegent_socket_events::socketio_emit;
 #[cfg(test)]
 use wegent_backend_test_support as sql_test_support;
 
+mod admin_marketplace_plugins;
 mod plugin_publications;
 mod plugin_release_publish;
+pub use plugin_release_publish::{prepare_bundled_official, publish_bundled_official};
 pub mod plugins_marketplace;
 
 pub struct CatalogState {
@@ -40,13 +42,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

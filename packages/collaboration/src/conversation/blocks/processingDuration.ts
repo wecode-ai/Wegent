@@ -33,18 +33,21 @@ function getProcessingDurationMs(
   return Math.max(isRunning ? 1000 : 0, endTime - turnStartedAt);
 }
 
-export function formatDuration(durationMs: number, locale = "zh-CN"): string {
+export function getDurationParts(durationMs: number) {
   const seconds = Math.floor(Math.max(durationMs, 0) / 1000);
-  const units: [number, string][] = [
+  const units: [number, "day" | "hour" | "minute" | "second"][] = [
     [Math.floor(seconds / 86400), "day"],
     [Math.floor((seconds % 86400) / 3600), "hour"],
     [Math.floor((seconds % 3600) / 60), "minute"],
     [seconds % 60, "second"],
   ];
-  return units
-    .filter(
-      ([value, unit]) => value > 0 || (seconds === 0 && unit === "second"),
-    )
+  return units.filter(
+    ([value, unit]) => value > 0 || (seconds === 0 && unit === "second"),
+  );
+}
+
+export function formatDuration(durationMs: number, locale = "zh-CN"): string {
+  return getDurationParts(durationMs)
     .map(([value, unit]) => {
       const key = `${locale}:${unit}`;
       let formatter = durationFormatters.get(key);

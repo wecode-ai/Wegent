@@ -1,9 +1,11 @@
+import { lazy, Suspense, useState } from 'react'
 import {
   SelectRoot,
   SelectTrigger,
   SelectContent,
   SelectItem,
 } from '@wegent/collaboration/controls/SelectParts'
+import { HarnessModelField } from '@/components/layout/WorkbenchHarnessModelSelector'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -32,6 +34,10 @@ import type { useSmartAppsMarketplaceModel } from './useSmartAppsMarketplaceMode
 import { SmartAppCard, EmptyState, SmartAppDetails } from './SmartAppsMarketplaceCards'
 import { SmartAppShareDialog } from './SmartAppsMarketplaceAccess'
 import { SmartAppPublishDialog } from './SmartAppPublishDialog'
+const WorkbenchPublisher = lazy(async () => ({
+  default: (await import('@wegent/collaboration/project-workbench')).WorkbenchPublisher,
+}))
+
 export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMarketplaceModel>) {
   const {
     requestDialogs,
@@ -115,6 +121,7 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
     localActions,
     deleteLocalInstallation,
   } = model
+  const [publisher, setPublisher] = useState<typeof api>(null)
   return (
     <section
       data-testid={mode === 'owned' ? 'smart-apps-owned-page' : 'smart-apps-marketplace-page'}
@@ -122,7 +129,17 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
       onDrop={mode === 'owned' ? event => void dropCreatedPackage(event) : undefined}
     >
       <header className="mb-3 flex justify-end md:absolute md:right-8 md:top-4 md:mb-0">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
+          {api && (
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="smart-apps-project-publisher"
+              onClick={() => setPublisher(api)}
+            >
+              {t('workbench.smart_apps_project_publisher')}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -161,6 +178,16 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
           </Button>
         </div>
       </header>
+
+      {api && publisher === api && (
+        <Suspense fallback={<span role="status">{t('workbench.smart_apps_preparing')}</span>}>
+          <WorkbenchPublisher
+            request={api.requestProjectReleases}
+            locale={i18n.language}
+            onClose={() => setPublisher(null)}
+          />
+        </Suspense>
+      )}
 
       <ApplicationContextToolbar
         leading={
@@ -523,44 +550,24 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
                         {installation ? (
                           <label className="flex min-w-0 items-center gap-1">
                             <span>{t('workbench.harness_apps_bound_model', '模型')}：</span>
-                            <SelectRoot
-                              value={normalizeSelectValue(installation.modelKey ?? '')}
+                            <HarnessModelField
+                              options={modelOptions}
+                              value={installation.modelKey ?? ''}
                               disabled={
                                 !localReady ||
                                 busy === installation.id ||
                                 installation.state === 'running'
                               }
-                              onValueChange={selectedValue => {
-                                if (selectedValue !== null)
-                                  return withCurrentInstallation(installation, current =>
-                                    changeModel(current, selectedValue)
+                              onChange={option => {
+                                if (option)
+                                  withCurrentInstallation(installation, current =>
+                                    changeModel(current, option.key)
                                   )
                               }}
-                            >
-                              <SelectTrigger
-                                data-value={installation.modelKey ?? ''}
-                                data-testid={`harness-app-model-${installation.id}`}
-                                aria-label={t('workbench.smart_apps_change_model', '修改模型')}
-                                className="min-w-0 max-w-44 py-0.5 text-xs text-text-secondary disabled:cursor-not-allowed disabled:opacity-60"
-                              />
-                              <SelectContent>
-                                {!installation.modelKey ? (
-                                  <SelectItem value="">
-                                    {t('workbench.harness_apps_model_choose', '请选择模型')}
-                                  </SelectItem>
-                                ) : null}
-                                {modelOptions.map(option => (
-                                  <SelectItem key={option.key} value={String(option.key)}>
-                                    {option.label}
-                                  </SelectItem>
-                                ))}
-                                {!hasSelectedModel(installation) && installation.modelKey ? (
-                                  <SelectItem value={String(installation.modelKey)}>
-                                    {t('workbench.harness_apps_model_unavailable', '模型不可用')}
-                                  </SelectItem>
-                                ) : null}
-                              </SelectContent>
-                            </SelectRoot>
+                              testId={'harness-app-model-' + installation.id}
+                              label={t('workbench.smart_apps_change_model', '修改模型')}
+                              className="max-w-44 text-xs text-text-secondary"
+                            />
                           </label>
                         ) : null}
                         {item?.updatedAt ? (

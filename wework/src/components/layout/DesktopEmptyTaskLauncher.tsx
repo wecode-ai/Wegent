@@ -3,12 +3,67 @@ import { useConversationFind } from '@/components/chat/useConversationFind'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
+import homeTips from '@/i18n/locales/en/homeTips.json'
 import { focusComposerAtEnd, WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
 import { focusEditorTarget, useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { ChevronRight, Lightbulb } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 
 const EMPTY_CONVERSATION = { messages: [] }
+
+const TIP_COUNT = homeTips.items.length
+let nextHomeTipIndex = Math.floor(Math.random() * TIP_COUNT)
+
+function takeNextTip(current?: number) {
+  const index = nextHomeTipIndex === current ? (current + 1) % TIP_COUNT : nextHomeTipIndex
+  nextHomeTipIndex = (index + 1) % TIP_COUNT
+  return index
+}
+
+function HomeTip() {
+  const { t } = useTranslation(['common', 'homeTips'])
+  const [index, setIndex] = useState(nextHomeTipIndex)
+  const claimed = useRef(false)
+  // Claim once at commit so panes mounting together receive consecutive tips.
+  const showTip = useCallback((node: HTMLDivElement | null) => {
+    if (!node || claimed.current) return
+    claimed.current = true
+    setIndex(takeNextTip())
+  }, [])
+  const nextLabel = t('workbench.next_home_tip')
+
+  return (
+    <div
+      ref={showTip}
+      className="mb-2 flex items-center gap-2 pl-3 pr-1 text-sm text-text-secondary [container-type:inline-size]"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <Lightbulb aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        <span aria-live="polite" aria-atomic="true" className="min-w-0 text-pretty break-words">
+          <span className="mr-1 font-medium text-text-primary">
+            {t(`homeTips:modules.${homeTips.items[index].module}`)}
+          </span>{' '}
+          {t(`homeTips:items.${index}.text`)}
+        </span>
+      </div>
+      <div className="flex min-h-[2lh] items-center self-end">
+        <ControlButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="gap-1 px-2 text-text-secondary hover:text-text-primary max-md:min-w-11"
+          aria-label={nextLabel}
+          data-testid="home-next-tip"
+          onClick={() => setIndex(takeNextTip(index))}
+        >
+          <span className="[@container(max-width:28rem)]:hidden">{nextLabel}</span>
+          <ChevronRight aria-hidden="true" />
+        </ControlButton>
+      </div>
+    </div>
+  )
+}
 
 interface DesktopEmptyTaskLauncherProps {
   projectName?: string | null
@@ -19,7 +74,9 @@ interface DesktopEmptyTaskLauncherProps {
   /** Defaults to the workbench empty-state composer input. */
   composerInputTestId?: string
   compact?: boolean
-  searchActive?: boolean
+  visible?: boolean
+  searchEnabled?: boolean
+  searchShortcutsActive?: boolean
   /** Home contributions render translucent surfaces when the workbench background is visible. */
   showWorkbenchBackground?: boolean
 }
@@ -32,12 +89,17 @@ export function DesktopEmptyTaskLauncher({
   connectorAuthCard,
   composerInputTestId = 'chat-message-input',
   compact = false,
-  searchActive = false,
+  visible = true,
+  searchEnabled = false,
+  searchShortcutsActive,
   showWorkbenchBackground = false,
 }: DesktopEmptyTaskLauncherProps) {
   const { t } = useTranslation('common')
-  const find = useConversationFind(EMPTY_CONVERSATION, searchActive)
   const launcherRef = useRef<HTMLElement>(null)
+  const find = useConversationFind(
+    { ...EMPTY_CONVERSATION, findSurfaceRef: launcherRef, shortcutsActive: searchShortcutsActive },
+    visible && searchEnabled
+  )
   const composerInputSelector = `[data-testid="${composerInputTestId}"]`
 
   const focusComposer = useCallback(() => {
@@ -75,7 +137,7 @@ export function DesktopEmptyTaskLauncher({
               type="button"
               data-testid="empty-project-title-button"
               onClick={event => onOpenProjectSelector(event.currentTarget)}
-              title={t('workbench.change_project', '更改项目')}
+              aria-label={projectName}
               className="max-w-[18rem] truncate align-bottom underline decoration-text-muted decoration-dotted underline-offset-4 transition-colors hover:text-text-secondary focus-visible:rounded focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
             >
               {projectName}
@@ -90,9 +152,11 @@ export function DesktopEmptyTaskLauncher({
     [onOpenProjectSelector, projectName, t]
   )
 
+  const contentWidth = 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
   return (
     <section
       ref={attachLauncher}
+      data-conversation-find-surface
       data-testid="desktop-empty-composer-frame"
       className={
         compact
@@ -102,21 +166,24 @@ export function DesktopEmptyTaskLauncher({
     >
       <ConversationFindBar find={find} />
       {!compact && (
-        <div className="flex min-h-0 flex-1 items-center justify-center pb-8">
-          <DshContributionSlotSurface
-            attachedClassName="w-full"
-            slot={WEWORK_DSH_SLOTS.home}
-            props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
-          />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="my-auto shrink-0 pb-8">
+            <DshContributionSlotSurface
+              attachedClassName="w-full"
+              slot={WEWORK_DSH_SLOTS.home}
+              props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
+            />
+          </div>
+          {visible && (
+            <div className={contentWidth}>
+              <HomeTip />
+            </div>
+          )}
         </div>
       )}
       <div
         data-testid="desktop-empty-composer-dock"
-        className={
-          compact
-            ? 'w-full min-w-0 shrink-0'
-            : 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
-        }
+        className={compact ? 'w-full min-w-0 shrink-0' : contentWidth}
       >
         {connectorAuthCard}
         {composer}

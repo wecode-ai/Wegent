@@ -92,7 +92,7 @@ impl Drop for Invocation {
     }
 }
 
-pub(super) async fn read_stderr<R: AsyncRead + Unpin>(
+pub(crate) async fn read_stderr<R: AsyncRead + Unpin>(
     mut reader: R,
     mut emit: impl FnMut(Value),
 ) -> io::Result<Vec<u8>> {
@@ -135,7 +135,7 @@ pub(super) async fn read_stderr<R: AsyncRead + Unpin>(
     Ok(tail)
 }
 
-pub(super) fn log_event(event: Value) {
+pub(crate) fn log_event(event: Value) {
     crate::logging::log_executor_event(
         "plugin auth diagnostic",
         &[("diagnostic", event.to_string())],

@@ -15,4 +15,5 @@ export function splitRuntimeUserMessage(
 export function visibleRuntimeUserMessage(content: string): string;
 export function projectRuntimeUserText(
   content: string,
+  options?: { preserveWhitespace?: boolean },
 ): RuntimeUserTextProjection;

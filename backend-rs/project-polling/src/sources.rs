@@ -5,6 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use wegent_project_coordination::project_change_requests::github_repository;
+
+mod checks;
+pub use checks::{CHECKS_COMPLETED, github_revision_source, github_webhook};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Event {
@@ -51,14 +55,21 @@ pub fn resource_matches(configured: &Value, observed: &Value) -> bool {
     if text(&configured["resource_type"]) != text(&observed["resource_type"]) {
         return false;
     }
+    let resource_path = |value: &Value| {
+        if configured["resource_type"] == "repository" {
+            github_repository(text(&value["path"]))
+        } else {
+            path(&value["path"])
+        }
+    };
     let (a, b) = (
         instance(&configured["instance_url"]),
         instance(&observed["instance_url"]),
     );
     if !a.is_empty() && !b.is_empty() && a != b {
-        return local(&a) && local(&b) && path(&configured["path"]) == path(&observed["path"]);
+        return local(&a) && local(&b) && resource_path(configured) == resource_path(observed);
     }
-    let (a, b) = (path(&configured["path"]), path(&observed["path"]));
+    let (a, b) = (resource_path(configured), resource_path(observed));
     if !a.is_empty() && a == b {
         return true;
     }
@@ -71,6 +82,9 @@ pub fn resource_matches(configured: &Value, observed: &Value) -> bool {
 
 impl Event {
     pub fn identity(&self) -> String {
+        if self.event_type == CHECKS_COMPLETED {
+            return checks::identity(self);
+        }
         let mut object = String::new();
         let mut version = String::new();
         for key in ["check", "review", "comment", "pipeline", "note"] {
@@ -517,7 +531,7 @@ mod tests {
 
     #[test]
     fn repository_paths_match_numeric_vendor_id_and_local_ports() {
-        let configured = json!({"resource_type":"repository","instance_url":"https://github.com","path":"acme/app.git","external_id":"42"});
+        let configured = json!({"resource_type":"repository","instance_url":"https://github.com","path":"Acme/App.GIT","external_id":"42"});
         let observed = json!({"resource_type":"repository","instance_url":"https://github.com","path":"acme/app","external_id":"acme/app"});
         assert!(resource_matches(&configured, &observed));
         let mut wrong = observed.clone();

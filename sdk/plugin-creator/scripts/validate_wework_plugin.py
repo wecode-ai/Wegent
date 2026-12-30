@@ -168,6 +168,33 @@ def validate_connectors(root: Path, value: Any) -> list[str]:
             validate_local_auth(
                 root, connector["localAuth"], errors, f"{label}.localAuth"
             )
+            local = connector["localAuth"]
+            recovery = local.get("managedRecovery") if isinstance(local, dict) else None
+            if recovery is not None:
+                source = (
+                    recovery.get("sourceDirectoryEnvironment")
+                    if isinstance(recovery, dict)
+                    else None
+                )
+                account_auth = connector.get("accountAuth")
+                settings = (
+                    account_auth.get("localEnvironment")
+                    if isinstance(account_auth, dict)
+                    else None
+                )
+                if (
+                    not isinstance(recovery, dict)
+                    or set(recovery) != {"sourceDirectoryEnvironment"}
+                    or local.get("kind", "local_qr") != "browser_oauth"
+                    or not isinstance(account_auth, dict)
+                    or account_auth.get("credentialType") != "oauth2"
+                    or not isinstance(source, str)
+                    or not isinstance(settings, dict)
+                    or settings.get(source) != {"type": "directory"}
+                ):
+                    errors.append(
+                        f"{label}.localAuth.managedRecovery requires a declared source directory"
+                    )
     return errors
 
 

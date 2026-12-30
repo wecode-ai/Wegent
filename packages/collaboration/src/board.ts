@@ -8,6 +8,7 @@ import {
   type CollaborationTranslate,
 } from './i18n'
 
+import { configuredStatuses, defaultStatuses } from './projectStatuses'
 import type { CollaborationIssue, CollaborationProject, CollaborationStatus } from './types'
 
 export interface CollaborationBoardGroup {
@@ -17,38 +18,7 @@ export interface CollaborationBoardGroup {
   issues: CollaborationIssue[]
 }
 
-interface TreeItem {
-  id: string
-  parent_id: string | null
-}
-
-/**
- * Collect an Issue and every descendant below it. Deleting an Issue soft
- * deletes its whole subtree on the server, so board state has to drop the
- * same closure instead of only the requested Issue.
- */
-export function collectIssueSubtreeIds<T extends TreeItem>(
-  items: T[],
-  rootId: string
-): Set<string> {
-  const subtreeIds = new Set([rootId])
-  let grew = true
-  while (grew) {
-    grew = false
-    for (const item of items) {
-      if (item.parent_id && subtreeIds.has(item.parent_id) && !subtreeIds.has(item.id)) {
-        subtreeIds.add(item.id)
-        grew = true
-      }
-    }
-  }
-  return subtreeIds
-}
-
-export function removeIssueSubtree<T extends TreeItem>(items: T[], rootId: string): T[] {
-  const subtreeIds = collectIssueSubtreeIds(items, rootId)
-  return items.filter(item => !subtreeIds.has(item.id))
-}
+export { collectIssueSubtreeIds } from './issue-archive/prepareIssueArchive'
 
 function assigneeLabel(issue: CollaborationIssue, unassigned: string): string {
   return (
@@ -101,18 +71,8 @@ export function projectStatuses(
   messages: (typeof collaborationMessages)['zh-CN'] | (typeof collaborationMessages)['en'],
   translate: CollaborationTranslate
 ): CollaborationStatus[] {
-  const statuses = project.board_config?.statuses
-  return statuses && statuses.length > 0
+  const statuses = configuredStatuses(project)
+  return statuses
     ? localizeStandardStatuses(statuses, translate)
-    : [
-        { id: 'inbox', name: messages.statusInbox, color: 'gray' },
-        { id: 'pending', name: messages.statusPending, color: 'blue' },
-        {
-          id: 'in_progress',
-          name: messages.statusInProgress,
-          color: 'orange',
-        },
-        { id: 'in_review', name: messages.statusInReview, color: 'purple' },
-        { id: 'completed', name: messages.statusCompleted, color: 'green' },
-      ]
+    : defaultStatuses.map(({ id, label, color }) => ({ id, name: messages[label], color }))
 }

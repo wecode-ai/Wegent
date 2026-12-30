@@ -7,18 +7,19 @@ license.workspace = true
 description = "Task and subtask mutation routes and committed lifecycle effects"
 
 [dependencies]
-anyhow.workspace = true
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
+futures-util = { workspace = true, features = ["std"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["macros"] }
 tracing.workspace = true
-wegent-access.workspace = true
+wegent-backend-persistence.workspace = true
 wegent-capabilities.workspace = true
-wegent-chat-history.workspace = true
+wegent-device-identity.workspace = true
 wegent-execution-runtime.workspace = true
 wegent-executor-manager.workspace = true
 wegent-http-compat.workspace = true

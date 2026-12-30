@@ -1,0 +1,23 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2406,
+      "max": 3609
+    },
+    "mysqlRowsExamined": {
+      "expected": 699,
+      "max": 1049
+    },
+    "redisCommands": {
+      "expected": 20322,
+      "max": 30483
+    },
+    "reason": "Uses the dual-harness matrix ceiling with only the Claude cases."
+  },
+  "order": 196051,
+  "ciHost": "claude-runtime-personal-team",
+  "scenario": "./scenarios/personal-native-matrix.scenario.mjs",
+  "scenarioOnly": true,
+  "codexFreeOnly": true
+}

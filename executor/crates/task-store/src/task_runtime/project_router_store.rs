@@ -2,13 +2,51 @@
 use super::stand_in_processing::write;
 use super::*;
 
+#[path = "project_router_feed.rs"]
+mod feed;
+
+#[path = "project_router_cloud.rs"]
+mod cloud;
+
+#[path = "project_router_planning.rs"]
+mod planning;
+
+#[path = "project_router_creation.rs"]
+mod creation;
+
 const KIND: &str = "project_coordination_state";
 
 fn invalid(message: &str) -> TaskRuntimeError {
     TaskRuntimeError::Invalid(message.into())
 }
 
+fn first_rows_by_id(rows: &[Value]) -> HashMap<&str, &Value> {
+    let mut indexed = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if let Some(id) = row["id"].as_str() {
+            indexed.entry(id).or_insert(row);
+        }
+    }
+    indexed
+}
+
 pub fn context_id(target: &Value) -> String {
+    generation_context(target, &target["binding"]["generation"])
+}
+
+/// Serialize intake and dispatch across edits by the same member on the same device.
+/// Snapshots and command authority still belong to their individual generations.
+pub fn tracking_context_id(target: &Value) -> String {
+    let binding = &target["binding"];
+    generation_context(
+        target,
+        binding
+            .get("trackingGeneration")
+            .unwrap_or(&binding["generation"]),
+    )
+}
+
+fn generation_context(target: &Value, generation: &Value) -> String {
     format!(
         "project:{}",
         LocalTaskStore::coordination_event_version(&json!([
@@ -17,7 +55,7 @@ pub fn context_id(target: &Value) -> String {
             target["groupId"],
             target["userId"],
             target["deviceId"],
-            target["binding"]["generation"]
+            generation
         ]))
     )
 }
@@ -38,8 +76,36 @@ fn read_on(connection: &Connection, target: &Value) -> Result<Value, TaskRuntime
 }
 
 fn save_on(connection: &Connection, state: &mut Value) -> Result<(), TaskRuntimeError> {
+    feed::store_touched_rows(connection, state)?;
     state["version"] = json!(state["version"].as_i64().unwrap_or(0) + 1);
     write(connection, KIND, state)
+}
+
+fn dispatch_intent(
+    target: &Value,
+    batch: &Value,
+    issue: &str,
+    version: &Value,
+    event_ids: &[Value],
+) -> Value {
+    let command = LocalTaskStore::coordination_event_version(&json!([
+        context_id(target),
+        batch["id"],
+        issue
+    ]));
+    let command = if target["projectStore"] == "local" {
+        format!("plan-{}", &command[..59])
+    } else {
+        command
+    };
+    json!({
+        "commandId": command, "eventIds": event_ids, "issueId": issue, "status": "pending",
+        "input": {
+            "generation":target["binding"]["generation"], "deviceId":target["deviceId"],
+            "projectVersion":batch["source"]["project"]["version"], "groupVersion":batch["source"]["group"]["version"],
+            "issueId":issue, "issueVersion":version
+        }
+    })
 }
 
 fn check_target(target: &Value) -> Result<(), TaskRuntimeError> {
@@ -71,6 +137,7 @@ impl LocalTaskStore {
             }
         }
         let mut state = json!({"id":id,"target":target,"version":0,"known":{},"events":[],"receipts":{},"batch":null,"snapshot":null,"error":null,"questions":{}});
+        planning::inherit_work(&tx, &mut state)?;
         save_on(&tx, &mut state)?;
         tx.commit()?;
         Ok(())
@@ -117,8 +184,30 @@ impl LocalTaskStore {
         let issues = source["issues"]
             .as_array()
             .ok_or_else(|| invalid("Missing current project Issues"))?;
+        const BACKLOG_PAGE: usize = 20;
+        let mut remaining = if planning::policy(target).is_some_and(|p| p.include_existing_issues) {
+            BACKLOG_PAGE
+        } else {
+            0
+        };
+        let by_id = first_rows_by_id(issues);
+        // This path consumes the complete visible board. Incremental feeds use
+        // project_router_cloud_snapshot and project_router_feed_snapshot instead.
+        let tracked: Vec<_> = ["activeWork", "outcomes"]
+            .into_iter()
+            .filter_map(|key| state[key].as_object())
+            .flat_map(|rows| rows.keys().cloned())
+            .chain(state["lastReview"]["issueId"].as_str().map(str::to_owned))
+            .collect();
+        for id in tracked {
+            if let Some(issue) = by_id.get(id.as_str()) {
+                planning::observe(&mut state, issue);
+            } else {
+                planning::forget_issue(&mut state, &id);
+            }
+        }
         state["events"].as_array_mut().unwrap().retain_mut(|event| {
-            let Some(issue) = issues.iter().find(|issue| issue["id"] == event["issueId"]) else {
+            let Some(&issue) = event["issueId"].as_str().and_then(|id| by_id.get(id)) else {
                 return false;
             };
             event["issue"] = issue.clone();
@@ -126,7 +215,7 @@ impl LocalTaskStore {
             true
         });
         if let Some(questions) = state["questions"].as_object_mut() {
-            questions.retain(|id, _| issues.iter().any(|issue| issue["id"] == *id));
+            questions.retain(|id, _| by_id.contains_key(id.as_str()));
         }
         for event in events {
             let id = event["id"]
@@ -137,7 +226,17 @@ impl LocalTaskStore {
                 .as_str()
                 .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
                 .ok_or_else(|| invalid("Project source event has no receive time"))?;
-            if at < cutoff || state["known"].get(id).is_some() {
+            if state["known"].get(id).is_some() {
+                continue;
+            }
+            if at < cutoff {
+                if remaining > 0 && event["comment"].is_null() {
+                    if let Some(candidate) = planning::candidate(target, &event["issue"]) {
+                        state["known"][id] = json!(true);
+                        state["events"].as_array_mut().unwrap().push(candidate);
+                        remaining -= 1;
+                    }
+                }
                 continue;
             }
             state["known"][id] = json!(true);
@@ -166,22 +265,10 @@ impl LocalTaskStore {
                 .filter(|at| *at > Utc::now())
         });
         pending.truncate(100);
-        let snapshot = json!({"id":Uuid::new_v4().to_string(),"context":{"id":context_id(target),"kind":"project","enabled":true,"revision":target["binding"]["generation"]},
-            "source":source,"events":pending,"now":now(),"force":state["force"]==true,"target":target});
-        state["snapshot"] = snapshot.clone();
-        state["lastCheckAt"] = json!(now());
-        if pending.is_empty() {
-            state["force"] = json!(false);
-            state["nextWakeAt"] = Value::Null;
-            state["snapshot"] = Value::Null;
-        }
+        let snapshot = build_snapshot(target, source, &mut state, pending);
         save_on(&tx, &mut state)?;
         tx.commit()?;
-        if pending.is_empty() {
-            Ok(json!({"skip":true}))
-        } else {
-            Ok(snapshot)
-        }
+        Ok(snapshot)
     }
 
     pub fn commit_project_router_plan(
@@ -197,13 +284,14 @@ impl LocalTaskStore {
         let mut guard = self.connection()?;
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut state = read_on(&tx, target)?;
-        if let Some(receipt) = state["receipts"].get(id) {
+        if let Some(receipt) = feed::receipt(&tx, &state, id)? {
             if receipt["digest"] != digest {
                 return Err(TaskRuntimeError::VersionConflict);
             }
             return Ok(receipt["result"].clone());
         }
         let snapshot = state["snapshot"].clone();
+        feed::load_touched_rows(&tx, &mut state, &snapshot["events"], "id")?;
         if snapshot["id"] != id
             || snapshot["context"]["revision"] != target["binding"]["generation"]
             || state["batch"].is_object()
@@ -257,7 +345,9 @@ impl LocalTaskStore {
                     .as_str()
                     .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
                 if deferred.is_some_and(|at| at > now)
-                    || (state["force"] != true && received + chrono::Duration::minutes(5) > now)
+                    || (source["kind"] != "planning_candidate"
+                        && state["force"] != true
+                        && received + chrono::Duration::minutes(5) > now)
                 {
                     return Err(invalid("The project source window is not due"));
                 }
@@ -285,12 +375,15 @@ impl LocalTaskStore {
                 }
             }
         }
-        if !assess.is_empty() {
+        if payload["planningId"] != snapshot["planning"]["id"] {
+            return Err(TaskRuntimeError::VersionConflict);
+        }
+        if !assess.is_empty() || snapshot["planning"].is_object() {
             let instructions = payload["assessmentInstructions"]
                 .as_str()
                 .filter(|text| !text.is_empty() && text.len() <= 20000)
                 .ok_or_else(|| invalid("Missing project assessment instructions"))?;
-            state["batch"] = json!({"id":id,"status":"pending","events":assess,"source":snapshot["source"],"target":target,
+            state["batch"] = json!({"id":id,"status":"pending","events":assess,"available":snapshot["available"],"planning":snapshot["planning"],"source":snapshot["source"],"target":target,
                 "taskId":format!("project-assessment-{}",Self::coordination_event_version(&json!([context_id(target),id]))),"attempt":0,"instructions":instructions});
         }
         state["force"] = json!(false);
@@ -342,10 +435,30 @@ impl LocalTaskStore {
             return Ok(());
         }
         let batch = state["batch"].clone();
+        feed::load_touched_rows(&tx, &mut state, &batch["events"], "id")?;
         let decisions = output["decisions"]
             .as_array()
             .filter(|rows| rows.len() <= 100)
             .ok_or_else(|| invalid("The project assessment did not return valid decisions"))?;
+        let batch_events = batch["events"]
+            .as_array()
+            .ok_or_else(|| invalid("Missing project assessment events"))?;
+        let events_by_id = first_rows_by_id(batch_events);
+        let issues_by_id = first_rows_by_id(
+            batch["source"]["issues"]
+                .as_array()
+                .map_or(&[], Vec::as_slice),
+        );
+        // Legacy pending state may contain multiple rows for a source event.
+        let mut pending_by_id: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, pending) in state["events"].as_array().into_iter().flatten().enumerate() {
+            if let Some(id) = pending["id"]
+                .as_str()
+                .filter(|id| events_by_id.contains_key(id))
+            {
+                pending_by_id.entry(id.to_owned()).or_default().push(index);
+            }
+        }
         let mut chosen = HashSet::new();
         let mut dispatched = HashSet::new();
         let mut effects = Vec::new();
@@ -365,16 +478,17 @@ impl LocalTaskStore {
                 let id = id
                     .as_str()
                     .ok_or_else(|| invalid("Invalid project source identity"))?;
-                let event = batch["events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|event| event["id"] == id)
+                let event = events_by_id
+                    .get(id)
+                    .copied()
                     .ok_or_else(|| invalid("Project decision is outside its source batch"))?;
                 if !chosen.insert(id.to_owned()) {
                     return Err(invalid("A project source event was resolved twice"));
                 }
                 events.push(event);
+            }
+            if kind == "dispatch_issue" && target["binding"]["initiative"]["mode"] == "suggest" {
+                return Err(invalid("Suggestion mode cannot dispatch project work"));
             }
             if kind == "dispatch_issue" {
                 let issue = decision["issueId"]
@@ -387,14 +501,16 @@ impl LocalTaskStore {
                 {
                     return Err(invalid("Preserve the original Issue and its existing work"));
                 }
-                let item = batch["source"]["issues"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|item| item["id"] == issue)
+                let item = issues_by_id
+                    .get(issue)
                     .ok_or_else(|| invalid("The Issue is outside the project source"))?;
-                effects.push(json!({"commandId":Self::coordination_event_version(&json!([context_id(target),batch_id,issue])),"eventIds":ids,"issueId":issue,"status":"pending",
-                    "input":{"generation":target["binding"]["generation"],"deviceId":target["deviceId"],"projectVersion":batch["source"]["project"]["version"],"groupVersion":batch["source"]["group"]["version"],"issueId":issue,"issueVersion":item["version"]}}));
+                effects.push(dispatch_intent(
+                    target,
+                    &batch,
+                    issue,
+                    &item["version"],
+                    ids,
+                ));
                 continue;
             }
             let reason = decision["reason"]
@@ -419,12 +535,12 @@ impl LocalTaskStore {
                 }
             }
             for event in events {
-                for pending in state["events"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .filter(|pending| pending["id"] == event["id"])
+                for &index in pending_by_id
+                    .get(event["id"].as_str().unwrap())
+                    .into_iter()
+                    .flatten()
                 {
+                    let pending = &mut state["events"][index];
                     pending["status"] = json!(if kind == "defer" {
                         "pending"
                     } else {
@@ -440,10 +556,16 @@ impl LocalTaskStore {
                 }
             }
         }
-        if chosen.len() != batch["events"].as_array().unwrap().len() {
+        if chosen.len() != batch_events.len() {
             return Err(invalid(
                 "The project assessment left source events unresolved",
             ));
+        }
+        planning::record_review(&mut state, &batch, output)?;
+        if let Some(available) = planning::capacity(&state) {
+            if effects.len() + usize::from(state["batch"]["creation"].is_object()) > available {
+                return Err(invalid("Project dispatch exceeds available capacity"));
+            }
         }
         state["batch"]["decisions"] = output["decisions"].clone();
         state["batch"]["effects"] = json!(effects);
@@ -475,9 +597,19 @@ impl LocalTaskStore {
         if result["accepted"] != true {
             return Err(invalid("The project command was not accepted"));
         }
+        if effect["status"] == "accepted" {
+            return Ok(());
+        }
         effect["status"] = json!("accepted");
         effect["result"] = result.clone();
-        let events = effect["eventIds"].as_array().unwrap().clone();
+        let events = effect["eventIds"].clone();
+        let issue = effect["issueId"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing dispatched Issue"))?
+            .to_owned();
+        planning::track_dispatch(&tx, &mut state, &issue, result)?;
+        feed::load_touched_rows(&tx, &mut state, &events, "")?;
+        let events = events.as_array().unwrap();
         for event in state["events"]
             .as_array_mut()
             .unwrap()
@@ -524,6 +656,8 @@ impl LocalTaskStore {
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut state = read_on(&tx, target)?;
         if state["batch"]["status"] == "dispatching"
+            && (state["batch"]["creation"].is_null()
+                || state["batch"]["creation"]["settled"] == true)
             && state["batch"]["effects"].as_array().is_some_and(|effects| {
                 effects
                     .iter()
@@ -556,5 +690,68 @@ impl LocalTaskStore {
         save_on(&tx, &mut state)?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+fn build_snapshot(target: &Value, source: &Value, state: &mut Value, pending: Vec<Value>) -> Value {
+    state["lastCheckAt"] = json!(now());
+    let planning = planning::review(state, source, &pending);
+    let available = planning::capacity(state);
+    if pending.is_empty() && planning.is_null() {
+        state["force"] = json!(false);
+        state["nextWakeAt"] = Value::Null;
+        state["snapshot"] = Value::Null;
+        return json!({"skip":true});
+    }
+    let snapshot = json!({"id":Uuid::new_v4().to_string(),"context":{"id":context_id(target),"kind":"project","enabled":true,"revision":target["binding"]["generation"]},
+        "available":available,"planning":planning,"source":source,"events":pending,"now":now(),"force":state["force"]==true,"target":target});
+    state["snapshot"] = snapshot.clone();
+    snapshot
+}
+
+#[cfg(test)]
+mod assessment_tests {
+    use super::*;
+
+    #[test]
+    fn assessment_uses_first_issue_and_handles_every_legacy_pending_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(directory.path().join("project.sqlite")).unwrap();
+        let target = json!({
+            "projectStore":"local","projectId":"project","groupId":"group","userId":1,
+            "deviceId":"device",
+            "binding":{"enabled":true,"userId":1,"deviceId":"device","generation":"generation"}
+        });
+        let dispatch = json!({"id":"dispatch","issueId":"issue","status":"pending"});
+        let ignore = json!({"id":"ignore","issueId":"issue","status":"pending"});
+        {
+            let connection = store.connection().unwrap();
+            let mut state = read_on(&connection, &target).unwrap();
+            state["events"] =
+                json!([dispatch, ignore, ignore, {"id":"unselected","status":"pending"}]);
+            state["batch"] = json!({
+                "id":"batch","events":[dispatch, ignore],
+                "source":{"issues":[{"id":"issue","version":3},{"id":"issue","version":7}]}
+            });
+            save_on(&connection, &mut state).unwrap();
+        }
+
+        store
+            .finish_project_router_assessment(
+                &target,
+                "batch",
+                &json!({"decisions":[
+                    {"kind":"dispatch_issue","eventIds":["dispatch"],"issueId":"issue"},
+                    {"kind":"ignore","eventIds":["ignore"],"reason":"Duplicate observation"}
+                ]}),
+            )
+            .unwrap();
+
+        let state = store.project_router_state(&target).unwrap();
+        assert_eq!(state["batch"]["effects"][0]["input"]["issueVersion"], 3);
+        assert_eq!(state["events"][0]["status"], "pending");
+        assert_eq!(state["events"][1]["status"], "handled");
+        assert_eq!(state["events"][2]["status"], "handled");
+        assert_eq!(state["events"][3]["status"], "pending");
     }
 }

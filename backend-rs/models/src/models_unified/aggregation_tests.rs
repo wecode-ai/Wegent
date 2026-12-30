@@ -39,9 +39,9 @@ fn materialized(sql: &str, arguments: &[String]) -> String {
 
 #[test]
 fn referenced_capabilities_statement_matches_the_recorded_source() {
-    // Case b6f65cd8 of recording 20260924102622: the recorded source statement
-    // renders the `user` branch with entity id '358' before the `namespace`
-    // branch with entity ids '452', '464', '92'.
+    // Recording 20261204032859 seq 4854553: the recorded source statement
+    // renders the `namespace` branch with the 18 target ids before the `user`
+    // branch with entity id '2'.
     let targets = [
         target("user", "358", "default"),
         target("namespace", "452", "group-a"),
@@ -50,7 +50,7 @@ fn referenced_capabilities_statement_matches_the_recorded_source() {
     ];
     let (sql, arguments) = referenced_capabilities_statement(REFERENCE_MODEL_KIND, &targets);
     // The bound arguments follow the recorded branch order.
-    assert_eq!(arguments, vec!["358", "452", "464", "92"]);
+    assert_eq!(arguments, vec!["452", "464", "92", "358"]);
     assert_eq!(
         normalized(&materialized(&sql, &arguments)),
         normalized(
@@ -63,13 +63,34 @@ fn referenced_capabilities_statement_matches_the_recorded_source() {
              FROM resource_members INNER JOIN kinds ON kinds.id = resource_members.resource_id \
              WHERE resource_members.resource_type = 'Model' \
              AND resource_members.status = 'approved' \
-             AND (resource_members.entity_type = 'user' \
-             AND resource_members.entity_id IN ('358') \
-             OR resource_members.entity_type = 'namespace' \
-             AND resource_members.entity_id IN ('452', '464', '92')) \
+             AND (resource_members.entity_type = 'namespace' \
+             AND resource_members.entity_id IN ('452', '464', '92') \
+             OR resource_members.entity_type = 'user' \
+             AND resource_members.entity_id IN ('358')) \
              AND kinds.kind = 'Model' AND kinds.user_id != 0 AND kinds.is_active IS true \
              ORDER BY kinds.id"
         )
+    );
+}
+
+/// Recording 20261204032859 seq 4854553 renders the join with a newline before
+/// `FROM` and before `WHERE`. Pin the exact bytes so whitespace normalization
+/// cannot hide a divergence from the recorded statement.
+#[test]
+fn referenced_capabilities_statement_keeps_the_recorded_clause_newlines() {
+    let targets = [
+        target("user", "2", "default"),
+        target("namespace", "56", "group-a"),
+    ];
+    let (sql, arguments) = referenced_capabilities_statement(REFERENCE_MODEL_KIND, &targets);
+    let rendered = materialized(&sql, &arguments);
+    assert!(
+        rendered.contains(
+            "kinds_updated_at \nFROM resource_members INNER JOIN kinds \
+             ON kinds.id = resource_members.resource_id \nWHERE \
+             resource_members.resource_type = 'Model'"
+        ),
+        "{rendered}"
     );
 }
 
@@ -110,7 +131,7 @@ fn referenced_capabilities_statement_keeps_one_branch_per_entity_type() {
         target("namespace", "92", "group-c"),
     ];
     let (sql, arguments) = referenced_capabilities_statement(REFERENCE_MODEL_KIND, &targets);
-    assert_eq!(arguments, vec!["358", "452", "464", "92"]);
+    assert_eq!(arguments, vec!["452", "464", "92", "358"]);
     assert_eq!(
         sql.matches("resource_members.entity_type = 'user'").count(),
         1
@@ -122,8 +143,8 @@ fn referenced_capabilities_statement_keeps_one_branch_per_entity_type() {
     );
     assert!(sql.contains("resource_members.entity_id IN (?, ?, ?)"));
     assert!(
-        sql.find("resource_members.entity_type = 'user'")
-            < sql.find("resource_members.entity_type = 'namespace'")
+        sql.find("resource_members.entity_type = 'namespace'")
+            < sql.find("resource_members.entity_type = 'user'")
     );
 }
 
@@ -131,6 +152,72 @@ fn referenced_capabilities_statement_keeps_one_branch_per_entity_type() {
 fn placeholders_match_the_requested_list_length() {
     assert_eq!(placeholders(1), "?");
     assert_eq!(placeholders(3), "?, ?, ?");
+}
+
+/// Recording 20261204032859 seqs 4854366 / 4854395 / 4854613: the execution
+/// catalog reads the labeled `kinds_<column>` projection, never the unified
+/// endpoint's bare one. Replay matches statement text, so the aliases and the
+/// `is_active` spellings are part of the contract.
+#[test]
+fn catalog_kind_reads_render_the_labeled_projection() {
+    let direct = normalized(&direct_models_statement());
+    assert!(direct.starts_with(
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, \
+         kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+         kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+         kinds.updated_at AS kinds_updated_at"
+    ));
+    assert!(direct.ends_with(
+        "WHERE kinds.user_id = ? AND kinds.kind = 'Model' \
+         AND kinds.namespace = 'default' AND kinds.is_active = true"
+    ));
+
+    let group = normalized(&group_models_statement(18));
+    assert!(group.contains(
+        "WHERE kinds.kind = 'Model' AND kinds.namespace IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+         ?, ?, ?, ?, ?, ?, ?) AND kinds.is_active IS true"
+    ));
+
+    let public = normalized(&public_models_statement());
+    assert!(public.ends_with(
+        "WHERE kinds.user_id = 0 AND kinds.kind = 'Model' \
+         AND kinds.namespace = 'default' AND kinds.is_active = true \
+         ORDER BY kinds.created_at DESC"
+    ));
+}
+
+/// Recording 20261204032859 seq 4854507: the reference targets render
+/// `namespace.id AS namespace_id, namespace.name AS namespace_name`.
+#[test]
+fn referenced_namespace_target_read_uses_the_labeled_projection() {
+    let sql = normalized(&format!(
+        "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name \n\
+         FROM namespace \nWHERE namespace.name IN ({}) \
+         AND namespace.is_active IS true",
+        placeholders(2)
+    ));
+    assert!(sql.starts_with(
+        "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name FROM namespace"
+    ));
+    assert!(sql.ends_with("WHERE namespace.name IN (?, ?) AND namespace.is_active IS true"));
+}
+
+/// `_persisted_cloud_model_kind` reads the exact four-part identity plus
+/// `is_active IS true` with the Source's ` LIMIT 1`.
+#[tokio::test]
+async fn persisted_cloud_model_lookup_matches_the_source_statement() {
+    use crate::sql_test_support::KindQueryCapture;
+    let mysql = KindQueryCapture::default();
+    let persisted =
+        persisted_cloud_model_kind(&mysql, "user", "public", "default", "hidden-model", 0)
+            .await
+            .expect("captured");
+    assert!(!persisted);
+    let sql = normalized(&mysql.queries()[0].sql);
+    assert!(sql.ends_with(
+        "WHERE kinds.user_id = ? AND kinds.kind = 'Model' AND kinds.namespace = ? \
+         AND kinds.name = ? AND kinds.is_active IS true LIMIT 1"
+    ));
 }
 
 /// `PublicModelService.get_models` filters rows through the `allowedUsers`

@@ -16,12 +16,12 @@ export function DesktopSidebarHeader({
   title = 'Wework',
 }: DesktopSidebarHeaderProps) {
   return (
-    <div className="mb-1 flex h-9 shrink-0 items-center justify-between px-2">
-      <span className="min-w-0 truncate text-heading-sm font-medium leading-6 text-[rgb(var(--color-sidebar-text-primary))]">
+    <div className="mb-1 flex h-9 shrink-0 items-center justify-between gap-4 pl-2">
+      <span className="min-w-0 truncate text-lg font-medium leading-6 text-[rgb(var(--color-sidebar-text-primary))]">
         {title}
       </span>
       {actions && (
-        <div data-testid={actionsTestId} className="flex items-center gap-1">
+        <div data-testid={actionsTestId} className="sidebar-actions">
           {actions}
         </div>
       )}
@@ -33,8 +33,10 @@ interface DesktopSidebarNavItemProps {
   icon?: ComponentType<LucideProps>
   iconElement?: ReactNode
   label: string
+  tooltip?: string
   badge?: ReactNode
   onClick: MouseEventHandler<HTMLButtonElement>
+  disabled?: boolean
   selected?: boolean
   testId?: string
   onPointerEnter?: () => void
@@ -45,8 +47,10 @@ export function DesktopSidebarNavItem({
   icon: Icon,
   iconElement,
   label,
+  tooltip,
   badge,
   onClick,
+  disabled,
   selected,
   testId,
   onPointerEnter,
@@ -56,19 +60,23 @@ export function DesktopSidebarNavItem({
       variant="unstyled"
       size="sm"
       type="button"
+      {...(tooltip && { tooltip })}
       data-testid={testId}
+      disabled={disabled}
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}
       onPointerEnter={onPointerEnter}
       className={cn(
-        'flex h-[30px] w-full items-center gap-2 rounded-[10px] px-2 text-left text-base leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary max-md:h-11',
+        'sidebar-row workbench-icon-label w-full rounded-[10px] px-2 text-left text-base leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary max-md:h-11',
         selected
           ? 'bg-[rgb(var(--color-sidebar-active))] text-text-primary'
           : 'text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))]'
       )}
     >
-      {iconElement ?? (Icon ? <Icon className="h-4 w-4 text-current" /> : null)}
-      <span>{label}</span>
+      {iconElement ?? (Icon ? <Icon className="h-4 w-4 shrink-0 text-current" /> : null)}
+      <span className="truncate" title={tooltip ? undefined : label}>
+        {label}
+      </span>
       {badge}
     </ControlButton>
   )
@@ -97,7 +105,7 @@ export function DesktopSidebarSectionHeader({
     hasContent && !expanded ? 'opacity-100' : 'opacity-0 group-hover/section:opacity-100'
 
   return (
-    <div className="group/section relative mb-2 flex h-[30px] items-center px-2.5">
+    <div className="sidebar-section-heading group/section">
       <ControlButton
         variant="unstyled"
         size="sm"
@@ -105,11 +113,9 @@ export function DesktopSidebarSectionHeader({
         data-testid={toggleTestId}
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md pr-8 text-left"
+        className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-md text-left"
       >
-        <span className="truncate text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-          {title}
-        </span>
+        <span className="truncate">{title}</span>
         <ChevronRight
           data-testid={iconTestId}
           className={cn(
@@ -121,7 +127,7 @@ export function DesktopSidebarSectionHeader({
       </ControlButton>
       <div
         data-testid={`${toggleTestId}-actions`}
-        className="absolute right-1 top-1/2 z-[70] flex -translate-y-1/2 items-center"
+        className="sidebar-actions relative z-[70] -mr-2"
       >
         {children}
       </div>

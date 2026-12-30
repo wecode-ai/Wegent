@@ -28,6 +28,10 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   packages/chat-core \
   packages/collaboration \
   packages/process-explorer \
+  examples/project-integrations/weibo-editor \
+  examples/project-workbench/customer-service \
+  examples/project-workbench/weibo-hot-editor \
+  packages/smart-app-sdk \
   patches \
   shared/assets \
   shared/data \

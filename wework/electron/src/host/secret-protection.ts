@@ -1,5 +1,7 @@
 import { HostCapabilityError } from './capability-router.js'
 
+const NATIVE_STORAGE_AVAILABILITY_TIMEOUT_MS = 10_000
+
 export interface SecretProtection {
   encrypt(value: string): Promise<string>
   decrypt(value: string): Promise<{ result: string; shouldReEncrypt: boolean }>
@@ -20,7 +22,26 @@ function requireProtectedCiphertext(value: Buffer): Buffer {
 async function nativeStorage() {
   const { safeStorage } = await import('electron')
   if (
-    !(await observeNativeStorage('availability', () => safeStorage.isAsyncEncryptionAvailable())) ||
+    !(await observeNativeStorage('availability', async () => {
+      let deadline: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await Promise.race([
+          safeStorage.isAsyncEncryptionAvailable(),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => {
+              reject(
+                new HostCapabilityError(
+                  'secure_storage_unavailable',
+                  'OS credential storage availability check timed out'
+                )
+              )
+            }, NATIVE_STORAGE_AVAILABILITY_TIMEOUT_MS)
+          }),
+        ])
+      } finally {
+        clearTimeout(deadline)
+      }
+    })) ||
     (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
   ) {
     throw new HostCapabilityError(
@@ -45,14 +66,21 @@ async function observeNativeStorage<T>(operation: string, action: () => Promise<
     return result
   } finally {
     clearTimeout(pending)
-    if (Date.now() - started >= 1_000) report(status)
+    if (status === 'failed' || Date.now() - started >= 1_000) report(status)
   }
 }
 
 export const systemSecretProtection: SecretProtection = {
   async encrypt(value) {
     const storage = await nativeStorage()
-    const encrypted = await observeNativeStorage('encrypt', () => storage.encryptStringAsync(value))
+    const encrypted = await observeNativeStorage('encrypt', () =>
+      storage.encryptStringAsync(value)
+    ).catch(() => {
+      throw new HostCapabilityError(
+        'secure_storage_unavailable',
+        'OS credential storage could not encrypt the value'
+      )
+    })
     return requireProtectedCiphertext(encrypted).toString('base64')
   },
   async decrypt(value) {

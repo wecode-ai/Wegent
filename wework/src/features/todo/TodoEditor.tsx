@@ -1,8 +1,16 @@
 import type { AITableApi } from '@/api/aitable'
 import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
-import type { CloudLoopItem, CloudProject, LoopItemTaskBinding } from '@/api/deliveries'
+import {
+  DEFAULT_WORK_ITEM_PROJECT_ID,
+  type CloudLoopItem,
+  type CloudProject,
+  type LoopItemTaskBinding,
+} from '@/api/deliveries'
 import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
-import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
+import {
+  AttachmentPreviewContext,
+  createDialogAttachmentPreview,
+} from '@/components/chat/AttachmentPreviewContext'
 import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration/weworkSharedWorkspaceApi'
 import { PendingCommandApprovalContext } from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -11,7 +19,6 @@ import { saveBlobToDownloads } from '@/lib/blobDownload'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
-import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type {
   CollaborationAssignment,
@@ -32,7 +39,7 @@ import {
   TodoEditor as SharedIssueDetailEditor,
 } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Send } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { AITableTaskFields } from './AITableTaskFields'
@@ -48,10 +55,11 @@ import { IssueAssignmentReceipts } from './IssueAssignmentReceipts'
 import { issueAssignmentRevision } from './issueAssignmentReceiptScope'
 import type { ExistingIssueTaskSource } from './IssueExistingTaskAction'
 import { IssueExistingTaskAction } from './IssueExistingTaskAction'
-import { IssueWebLinkButton } from './IssueWebLinkButton'
+import { ProjectWebActions } from './ProjectWebActions'
 import { canEditProjectSpaceIssue } from './projectSpaceSelection'
 import { StatusHistoryPopover } from './StatusHistoryPopover'
 import type { StartHumanTaskFromReplyInput } from './TaskActivityView'
+import { usePeerIssueActivity } from './peerIssueActivity'
 import { TaskActivityView } from './TaskActivityView'
 import { normalizeTaskDescription } from './taskDescription'
 import { TaskDescriptionEditor } from './TaskDescriptionEditor'
@@ -99,7 +107,6 @@ export type TodoEditorProps = TodoEditorApiProps & {
   commentBoard?: import('@wegent/collaboration').IssueCommentBoardContext
   aitableApi?: AITableApi
   projectChatAgentApi?: ReturnType<typeof createProjectChatAgentApi>
-  teamApi?: WorkbenchServices['teamApi']
   projectChatClient?: ProjectChatClient
   selfManagedExecution?: boolean
   currentUserId?: string | number
@@ -176,6 +183,9 @@ export function TodoEditor(props: TodoEditorProps) {
   const { t, i18n } = useTranslation('common')
   const pendingCommandApproval = useContext(PendingCommandApprovalContext)
   const [taskLinkRevision, setTaskLinkRevision] = useState(0)
+  const [executionApprovalTarget, setExecutionApprovalTarget] = useState<HTMLDivElement | null>(
+    null
+  )
   const taskOwnerUserId = props.project?.project_store === 'local' ? 0 : props.currentUserId
   const collaboratorEditingSupported = props.project?.project_store !== 'local'
   const showPersonalTaskAction = canCreatePersonalTask(props)
@@ -279,26 +289,37 @@ export function TodoEditor(props: TodoEditorProps) {
     },
     [port.attachments]
   )
-  const openStagedAttachment = useCallback((source: WorkspaceAttachmentPreviewSource) => {
-    setPreview({
-      index: 0,
-      files: [
-        {
-          ...source,
-          sizeBytes: 0,
-          download: async () => {
-            await saveBlobToDownloads(await source.loadFile(), source.filename)
-          },
-        },
-      ],
-    })
-  }, [])
-  const loadTeams = useCallback(
-    () => props.teamApi?.listTeams() ?? Promise.resolve([]),
-    [props.teamApi]
+  const openStagedAttachment = useMemo(
+    () =>
+      createDialogAttachmentPreview(source => {
+        setPreview({
+          index: 0,
+          files: [
+            {
+              ...source,
+              sizeBytes: 0,
+              download: async () => {
+                await saveBlobToDownloads(await source.loadFile(), source.filename)
+              },
+            },
+          ],
+        })
+      }),
+    []
   )
 
+  const peerIssueActivity = usePeerIssueActivity()
+  const observer =
+    props.mode === 'edit' &&
+    props.project?.project_store === 'backend' &&
+    String(props.project.id) !== DEFAULT_WORK_ITEM_PROJECT_ID
+      ? peerIssueActivity(
+          Number(props.currentUserId ?? props.project.current_user_id),
+          props.item.created_by_user_id
+        )
+      : undefined
   const extensions: SharedIssueDetailExtensions = {
+    onIssueViewed: observer?.onIssueViewed,
     onDeliveryDetailViewed: reportDeliveryDetailViewed,
     onDeliveryContentCopied: (correlationId, kind) =>
       trackBusinessEvent('delivery_content_copied', {
@@ -320,9 +341,13 @@ export function TodoEditor(props: TodoEditorProps) {
         disabled={!context.editable}
       />
     ),
+    executionApprovalTargetRef:
+      props.presentation === 'workspace-panel' ? setExecutionApprovalTarget : undefined,
     renderActivity: context =>
       props.projectChatClient && context.project ? (
         <TaskActivityView
+          onCommentPersisted={observer?.onCommentPersisted}
+          approvalTarget={executionApprovalTarget}
           assignmentReceipts={assignmentReceipts}
           commentAssignment={context.commentAssignment}
           commentActions={context.commentActions}
@@ -405,10 +430,10 @@ export function TodoEditor(props: TodoEditorProps) {
                   variant="unstyled"
                   type="button"
                   data-testid="cloud-todo-personal-task-start"
-                  title={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
+                  tooltip={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
                   onClick={onCreateTask}
                 >
-                  <Send aria-hidden="true" size={14} />
+                  <Plus aria-hidden="true" size={14} />
                   {t('todo.create_personal_task')}
                 </ControlButton>
               </span>
@@ -450,7 +475,6 @@ export function TodoEditor(props: TodoEditorProps) {
       if (shared !== key) return shared
       return fallback === undefined ? t(key, options) : t(key, fallback, options)
     },
-    loadTeams,
     allItems: props.allItems as SharedEditorIssue[],
     onClose: props.onClose,
     onEscape: props.onEscape,
@@ -472,7 +496,7 @@ export function TodoEditor(props: TodoEditorProps) {
     headerActions: (
       <>
         {props.mode === 'edit' ? (
-          <IssueWebLinkButton key={props.item.id} project={props.project} issueId={props.item.id} />
+          <ProjectWebActions key={props.item.id} project={props.project} issueId={props.item.id} />
         ) : null}
         {props.headerActions}
       </>
@@ -541,7 +565,6 @@ export function TodoEditor(props: TodoEditorProps) {
       <SharedIssueDetailEditor
         {...commonProps}
         mode="edit"
-        desktopIssueLayout
         item={props.item as SharedEditorIssue}
         editable={canEditProjectSpaceIssue({
           ...props.item,

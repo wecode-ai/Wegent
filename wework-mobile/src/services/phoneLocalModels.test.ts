@@ -105,6 +105,22 @@ describe('phone Responses model configuration', () => {
       models: [],
     })
   })
+  it('reuses only a successful sync for queued sends in the same model and runtime generation', async () => {
+    const store = new PhoneLocalModelStore()
+    const runtime = {
+      request: vi.fn().mockResolvedValue({}),
+      status: { generation: 1 },
+    }
+    await store.sync(runtime, 'one')
+    await store.sync(runtime, 'one', true)
+    expect(runtime.request).toHaveBeenCalledTimes(2)
+    runtime.status.generation++
+    await store.sync(runtime, 'one', true)
+    await store.save(input)
+    await store.sync(runtime, 'one', true)
+    await store.sync(runtime, 'two', true)
+    expect(runtime.request).toHaveBeenCalledTimes(8)
+  })
   it('keeps corrupted configuration and rejects edits to deleted models', async () => {
     const store = new PhoneLocalModelStore()
     state.raw = '{broken'

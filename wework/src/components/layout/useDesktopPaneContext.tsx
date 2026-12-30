@@ -1,18 +1,24 @@
+import { supportsRuntimeCapability } from '@/providers'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { createMcpAppConversationServices } from '@/features/mcp-apps/conversationServices'
 import {
   createDesktopPaneContextSource,
   readDesktopPaneRuntimeTaskSummary,
 } from './desktopPaneContextSource'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import { reconcileRuntimeTaskAddress } from '@/features/workbench/workbenchInventoryState'
+import { useBlankPaneModelSelection } from '@/features/workbench/useBlankPaneModelSelection'
+import { useRuntimeTaskModelSelection } from '@/features/workbench/useRuntimeTaskModelSelection'
+import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
-import { runtimeProjectUiId } from '@/lib/runtime-project'
+import { getActiveWorkbenchDeviceId, resolveRemoteModelDeviceId } from '@/lib/workbench-device'
+import { findRuntimeWorkProject, workspaceTargetDeviceId } from '@/lib/workspace-target'
 import {
   defaultAppearance,
   getWorkbenchBackground,
@@ -26,7 +32,10 @@ import {
   useWorkbenchPaneVisible,
 } from './workbenchPanePresentation'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
-import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
+import {
+  findProjectDeviceWorkspace,
+  truncateRuntimeTaskTitle,
+} from '@/features/workbench/workbenchRuntimeHelpers'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import { useWorkbenchProjectWorkControls } from './useWorkbenchProjectWorkControls'
 import { useActivePaneDiagnostics, type ActivePaneDiagnostics } from './activePaneDiagnostics'
@@ -39,10 +48,11 @@ import {
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
 import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
-  sanitizeEmbeddedBrowserLabelSegment,
+  getWorkbenchPaneBrowserLabel,
 } from './desktopWorkbenchMainHelpers'
 
 interface Input {
+  renderAssistantContent?: DesktopWorkbenchPaneProps['renderAssistantContent']
   pane: DesktopWorkbenchPaneProps['pane']
   workbenchVisible: DesktopWorkbenchPaneProps['workbenchVisible']
   presentation: DesktopWorkbenchPaneProps['presentation']
@@ -51,6 +61,7 @@ interface Input {
   activeLocalHarnessSession: DesktopWorkbenchPaneProps['activeLocalHarnessSession']
 }
 export function useDesktopPaneContext({
+  renderAssistantContent,
   pane,
   workbenchVisible,
   presentation,
@@ -58,6 +69,8 @@ export function useDesktopPaneContext({
   initialWorkspaceState,
   activeLocalHarnessSession,
 }: Input) {
+  // A custom surface supplies its own content and does not mount the task composer.
+  const ownsConversation = renderAssistantContent === undefined
   const paneActive = useWorkbenchPaneActive()
   const showComposerProjectMenuAction = presentation === 'popout'
   const alwaysShowComposerToolbar = presentation === 'popout'
@@ -67,7 +80,7 @@ export function useDesktopPaneContext({
   const splitMode = paneHeaderActionsPortalId !== null
   const environmentInfoVisibility =
     environmentInfoVisibilityByPane[paneId] ?? DEFAULT_ENVIRONMENT_INFO_VISIBILITY
-  const environmentInfoPinned = environmentInfoVisibility.pinned
+  const environmentInfoPinned = presentation === 'workbench' && environmentInfoVisibility.pinned
   const environmentInfoOverlayOpen = environmentInfoVisibility.overlayOpen
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
   const appPreferences = useAppPreferencesState()
@@ -100,17 +113,216 @@ export function useDesktopPaneContext({
   const deviceApi = services?.deviceApi
   const { t } = useTranslation('common')
   const { t: tChat } = useTranslation('chat')
-  const currentRuntimeTask = pane.currentRuntimeTask
   const currentProject = pane.currentProject
-  const currentRuntimeProjectWork = state.runtimeWork?.projects.find(
-    projectWork => currentProject && runtimeProjectUiId(projectWork.project) === currentProject.id
+  const runtimeWork = state.runtimeWork
+  const lifecycleStore = useRuntimeTaskLifecycleStore()
+  // A handoff event can reach a pinned or split pane before its task list refreshes.
+  const runtimeTaskSummary = readDesktopPaneRuntimeTaskSummary(
+    lifecycleStore,
+    runtimeWork,
+    pane.currentRuntimeTask
   )
+  const currentRuntimeTask = useMemo(
+    () =>
+      pane.currentRuntimeTask && runtimeTaskSummary && (runtimeTaskSummary.handoffCount ?? 0) > 0
+        ? reconcileRuntimeTaskAddress(pane.currentRuntimeTask, runtimeTaskSummary)
+        : pane.currentRuntimeTask,
+    [pane.currentRuntimeTask, runtimeTaskSummary]
+  )
+  const currentRuntimeProjectWork = currentProject
+    ? (findRuntimeWorkProject(runtimeWork, currentProject.id) ?? undefined)
+    : undefined
   const currentRuntimeProject = currentRuntimeProjectWork?.project
   const defaultProjectSpace = currentRuntimeProject?.defaultProjectSpace ?? null
   const paneKey = getWorkbenchPaneKey(pane)
   const initialBlankWorkspaceState =
     currentRuntimeTask && initialWorkspaceState?.transferredFromBlank ? initialWorkspaceState : null
   const currentProjectId = currentProject?.id ?? null
+  const projectWork = useWorkbenchProjectWorkControls({
+    pane,
+    enableShellProjectActions: true,
+  })
+  const paneProjectWorkspace =
+    !currentRuntimeTask && currentProject
+      ? findProjectDeviceWorkspace(
+          runtimeWork,
+          currentProject.id,
+          projectWork.selectedDeviceWorkspaceId
+        )
+      : null
+  const paneTargetDeviceId =
+    currentRuntimeTask?.deviceId ??
+    (paneProjectWorkspace ? workspaceTargetDeviceId(paneProjectWorkspace) : null) ??
+    getActiveWorkbenchDeviceId({
+      currentProject,
+      standaloneDeviceId: projectWork.currentStandaloneDeviceId,
+    })
+  const paneModelDeviceId = resolveRemoteModelDeviceId(state.devices, paneTargetDeviceId)
+  const usesWorkbenchModelCatalog = paneModelDeviceId === (projectChat.activeModelDeviceId ?? null)
+  const usesSplitPaneModelCatalog = !usesWorkbenchModelCatalog && paneVisible && workbenchVisible
+  const splitPaneModels = useWorkbenchModels({
+    api: services.modelApi,
+    locked: false,
+    enabled: usesSplitPaneModelCatalog,
+    deviceId: paneModelDeviceId,
+    scopeKey: paneKey,
+    persistSelection: false,
+  })
+  const resolvePaneTask = useCallback(
+    (address: typeof currentRuntimeTask extends infer T ? NonNullable<T> : never) =>
+      readDesktopPaneRuntimeTaskSummary(lifecycleStore, runtimeWork, address),
+    [lifecycleStore, runtimeWork]
+  )
+  const splitPaneRuntimeTaskModels = useRuntimeTaskModelSelection({
+    devices: state.devices,
+    readCatalog: services.standInApi?.catalog,
+    userId: state.user?.id ?? 0,
+    resolveTask: resolvePaneTask,
+    modelStore: splitPaneModels,
+  })
+  const splitPaneBlankModels = useBlankPaneModelSelection({
+    userId: state.user?.id ?? 0,
+    currentUser: state.user,
+    runtimeWork: usesSplitPaneModelCatalog ? runtimeWork : null,
+    isBootstrapping: state.isBootstrapping,
+    activeBlankModelSelectionScopeKey: null,
+    modelStore: splitPaneModels,
+  })
+  const {
+    models: splitModels,
+    selectedModel: splitSelectedModel,
+    selectedModelOptions: splitSelectedModelOptions,
+    isSelectionReady: splitIsSelectionReady,
+    selectedModelAvailable: splitSelectedModelAvailable,
+    isCatalogReady: splitIsCatalogReady,
+    isConfiguredModelUnavailable: splitIsConfiguredModelUnavailable,
+    providerInstances: splitProviderInstances,
+    deviceCatalogLoading: splitDeviceCatalogLoading,
+    deviceCatalogError: splitDeviceCatalogError,
+    refreshModels: splitRefreshModels,
+    setSelectedModel: splitSetSelectedModel,
+    setSelectedModelAndOptions: splitSetSelectedModelAndOptions,
+    setSelectedModelOption: splitSetSelectedModelOption,
+    getSelectedModel: splitGetSelectedModel,
+    getSelectedModelOptions: splitGetSelectedModelOptions,
+  } = splitPaneModels
+  const {
+    resolveRuntimeTaskModelSelection: splitResolveRuntimeTaskModelSelection,
+    setRuntimeTaskSelectedModel: splitSetRuntimeTaskSelectedModel,
+    setRuntimeTaskSelectedModelAndOptions: splitSetRuntimeTaskSelectedModelAndOptions,
+    setRuntimeTaskSelectedModelOption: splitSetRuntimeTaskSelectedModelOption,
+  } = splitPaneRuntimeTaskModels
+  const {
+    resolveBlankPaneModelSelection: splitResolveBlankPaneModelSelection,
+    setBlankPaneSelectedModel: splitSetBlankPaneSelectedModel,
+    setBlankPaneSelectedModelAndOptions: splitSetBlankPaneSelectedModelAndOptions,
+    setBlankPaneSelectedModelOption: splitSetBlankPaneSelectedModelOption,
+  } = splitPaneBlankModels
+  const paneProjectChat = useMemo(() => {
+    if (!usesSplitPaneModelCatalog) return projectChat
+    return {
+      ...projectChat,
+      models: splitModels,
+      selectedModel: splitSelectedModel,
+      selectedModelOptions: splitSelectedModelOptions,
+      isModelSelectionReady: splitIsSelectionReady && splitSelectedModelAvailable,
+      isModelCatalogReady: splitIsCatalogReady,
+      isConfiguredModelUnavailable: splitIsConfiguredModelUnavailable,
+      modelProviderInstances: splitProviderInstances,
+      modelDeviceCatalogLoading: splitDeviceCatalogLoading,
+      modelDeviceCatalogError: splitDeviceCatalogError,
+      activeModelDeviceId: paneModelDeviceId,
+      refreshModels: splitRefreshModels,
+      onModelSelectorOpenChange(open: boolean) {
+        if (open) splitRefreshModels()
+      },
+      setSelectedModel: splitSetSelectedModel,
+      setSelectedModelAndOptions: splitSetSelectedModelAndOptions,
+      setSelectedModelOption: splitSetSelectedModelOption,
+      getSelectedModel: splitGetSelectedModel,
+      getSelectedModelOptions: splitGetSelectedModelOptions,
+      resolveRuntimeTaskModelSelection: splitResolveRuntimeTaskModelSelection,
+      setRuntimeTaskSelectedModel: (
+        address: NonNullable<typeof currentRuntimeTask>,
+        model: (typeof splitModels)[number] | null
+      ) => {
+        splitSetRuntimeTaskSelectedModel(address, model)
+        projectChat.setRuntimeTaskSelectedModel(address, model)
+      },
+      setRuntimeTaskSelectedModelAndOptions: (
+        address: NonNullable<typeof currentRuntimeTask>,
+        model: (typeof splitModels)[number] | null,
+        options: typeof splitSelectedModelOptions,
+        origin?: 'handoff'
+      ) => {
+        splitSetRuntimeTaskSelectedModelAndOptions(address, model, options, origin)
+        projectChat.setRuntimeTaskSelectedModelAndOptions(address, model, options, origin)
+      },
+      setRuntimeTaskSelectedModelOption: (
+        address: NonNullable<typeof currentRuntimeTask>,
+        optionId: string,
+        value: string
+      ) => {
+        splitSetRuntimeTaskSelectedModelOption(address, optionId, value)
+        projectChat.setRuntimeTaskSelectedModelOption(address, optionId, value)
+      },
+      resolveBlankPaneModelSelection: splitResolveBlankPaneModelSelection,
+      setBlankPaneSelectedModel: (
+        scopeKey: string,
+        model: (typeof splitModels)[number] | null,
+        projectId?: number | null
+      ) => {
+        splitSetBlankPaneSelectedModel(scopeKey, model, projectId)
+        projectChat.setBlankPaneSelectedModel?.(scopeKey, model, projectId)
+      },
+      setBlankPaneSelectedModelAndOptions: (
+        scopeKey: string,
+        model: (typeof splitModels)[number],
+        options: typeof splitSelectedModelOptions,
+        projectId?: number | null
+      ) => {
+        splitSetBlankPaneSelectedModelAndOptions(scopeKey, model, options, projectId)
+        projectChat.setBlankPaneSelectedModelAndOptions?.(scopeKey, model, options, projectId)
+      },
+      setBlankPaneSelectedModelOption: (
+        scopeKey: string,
+        optionId: string,
+        value: string,
+        projectId?: number | null
+      ) => {
+        splitSetBlankPaneSelectedModelOption(scopeKey, optionId, value, projectId)
+        projectChat.setBlankPaneSelectedModelOption?.(scopeKey, optionId, value, projectId)
+      },
+    }
+  }, [
+    paneModelDeviceId,
+    projectChat,
+    splitDeviceCatalogError,
+    splitDeviceCatalogLoading,
+    splitGetSelectedModel,
+    splitGetSelectedModelOptions,
+    splitIsCatalogReady,
+    splitIsConfiguredModelUnavailable,
+    splitIsSelectionReady,
+    splitModels,
+    splitProviderInstances,
+    splitRefreshModels,
+    splitResolveBlankPaneModelSelection,
+    splitResolveRuntimeTaskModelSelection,
+    splitSelectedModel,
+    splitSelectedModelAvailable,
+    splitSelectedModelOptions,
+    splitSetBlankPaneSelectedModel,
+    splitSetBlankPaneSelectedModelAndOptions,
+    splitSetBlankPaneSelectedModelOption,
+    splitSetRuntimeTaskSelectedModel,
+    splitSetRuntimeTaskSelectedModelAndOptions,
+    splitSetRuntimeTaskSelectedModelOption,
+    splitSetSelectedModel,
+    splitSetSelectedModelAndOptions,
+    splitSetSelectedModelOption,
+    usesSplitPaneModelCatalog,
+  ])
   const paneSession = useWorkbenchPaneSession({
     currentRuntimeTask,
     scopeKey: paneKey,
@@ -118,12 +330,10 @@ export function useDesktopPaneContext({
     separateTranscript: true,
     presentationActive: paneVisible && workbenchVisible,
     debugSnapshotEnabled: paneActive && paneVisible && workbenchVisible,
+    projectChatOverride: usesSplitPaneModelCatalog ? paneProjectChat : undefined,
   })
   const startupSurfaceReady =
-    (state.runtimeWork !== null || state.runtimeWorkLoad.phase === 'error') &&
-    paneActive &&
-    paneVisible &&
-    workbenchVisible
+    state.initialWorkLoadSettled && paneActive && paneVisible && workbenchVisible
   const startupSurfaceSource = state.runtimeWork !== null ? 'task-list' : 'task-list-error'
   const refinePluginTrialPrompt = usePluginTrialPromptRefinement({
     source: currentRuntimeTask,
@@ -131,16 +341,8 @@ export function useDesktopPaneContext({
   })
   const sendPaneInput = paneSession.send
   const getPaneInput = paneSession.getInput
-  const setPaneInput = paneSession.setInput
   const replacePaneInput = paneSession.replaceInput
   const getDraftEditVersion = paneSession.getDraftEditVersion
-  const runtimeWork = state.runtimeWork
-  const lifecycleStore = useRuntimeTaskLifecycleStore()
-  const runtimeTaskSummary = readDesktopPaneRuntimeTaskSummary(
-    lifecycleStore,
-    runtimeWork,
-    currentRuntimeTask
-  )
   const taskPermissions = useRuntimeTaskPermissions(
     currentRuntimeTask,
     runtimeTaskSummary,
@@ -152,23 +354,24 @@ export function useDesktopPaneContext({
   const paneModelChat = useMemo<ProjectChatControls>(() => {
     if (!currentRuntimeTask) {
       if (
-        projectChat.resolveBlankPaneModelSelection &&
-        projectChat.setBlankPaneSelectedModel &&
-        projectChat.setBlankPaneSelectedModelAndOptions &&
-        projectChat.setBlankPaneSelectedModelOption
+        paneProjectChat.resolveBlankPaneModelSelection &&
+        paneProjectChat.setBlankPaneSelectedModel &&
+        paneProjectChat.setBlankPaneSelectedModelAndOptions &&
+        paneProjectChat.setBlankPaneSelectedModelOption
       ) {
-        const selection = projectChat.resolveBlankPaneModelSelection(
+        const selection = paneProjectChat.resolveBlankPaneModelSelection(
           paneSession.scopeKey,
           currentProjectId
         )
         return {
-          ...projectChat,
+          ...paneProjectChat,
           ...blankPaneModelControlOverrides(
             {
-              resolveBlankPaneModelSelection: projectChat.resolveBlankPaneModelSelection,
-              setBlankPaneSelectedModel: projectChat.setBlankPaneSelectedModel,
-              setBlankPaneSelectedModelAndOptions: projectChat.setBlankPaneSelectedModelAndOptions,
-              setBlankPaneSelectedModelOption: projectChat.setBlankPaneSelectedModelOption,
+              resolveBlankPaneModelSelection: paneProjectChat.resolveBlankPaneModelSelection,
+              setBlankPaneSelectedModel: paneProjectChat.setBlankPaneSelectedModel,
+              setBlankPaneSelectedModelAndOptions:
+                paneProjectChat.setBlankPaneSelectedModelAndOptions,
+              setBlankPaneSelectedModelOption: paneProjectChat.setBlankPaneSelectedModelOption,
             },
             paneSession.scopeKey,
             currentProjectId,
@@ -180,16 +383,16 @@ export function useDesktopPaneContext({
         }
       }
       if (
-        !projectChat.activeModel &&
-        !projectChat.supportsModelProviderSwitch &&
-        !projectChat.hasConversationContext &&
-        projectChat.contextUsage === undefined &&
-        !projectChat.isOptionsLocked
+        !paneProjectChat.activeModel &&
+        !paneProjectChat.supportsModelProviderSwitch &&
+        !paneProjectChat.hasConversationContext &&
+        paneProjectChat.contextUsage === undefined &&
+        !paneProjectChat.isOptionsLocked
       ) {
-        return projectChat
+        return paneProjectChat
       }
       return {
-        ...projectChat,
+        ...paneProjectChat,
         activeModel: null,
         supportsModelProviderSwitch: false,
         hasConversationContext: false,
@@ -197,21 +400,42 @@ export function useDesktopPaneContext({
         isOptionsLocked: false,
       }
     }
-    const selection = projectChat.resolveRuntimeTaskModelSelection(
+    const selection = paneProjectChat.resolveRuntimeTaskModelSelection(
       currentRuntimeTask,
       runtimeTaskSummary
     )
     return {
-      ...projectChat,
-      ...runtimeTaskModelControlOverrides(projectChat, currentRuntimeTask, selection),
+      ...paneProjectChat,
+      hasConversationContext: true,
+      ...runtimeTaskModelControlOverrides(
+        paneProjectChat,
+        currentRuntimeTask,
+        selection,
+        runtimeTaskSummary?.runtime
+      ),
+      continueInNewConversation(model, options, source) {
+        const reference = createConversationMentionReference(
+          runtimeTaskSummary?.title ?? currentRuntimeTask.taskId,
+          currentRuntimeTask
+        )
+        const workspacePath = runtimeTaskSummary?.workspacePath ?? currentRuntimeTask.workspacePath
+        startNewChat({
+          initialInput: `${reference} ${source?.draft ?? ''}`,
+          ...(workspacePath
+            ? { workspace: { deviceId: currentRuntimeTask.deviceId, path: workspacePath } }
+            : { localDeviceId: currentRuntimeTask.deviceId }),
+          modelSelection: { model, options: options ?? {} },
+        })
+      },
       ...taskPermissions,
     }
   }, [
     currentProjectId,
     currentRuntimeTask,
+    paneProjectChat,
     paneSession.scopeKey,
-    projectChat,
     runtimeTaskSummary,
+    startNewChat,
     taskPermissions,
   ])
   const currentProjectSpaceRuntimeTask = currentRuntimeTask
@@ -250,7 +474,7 @@ export function useDesktopPaneContext({
     todoBindingError,
     visibleCloudMentionCandidates,
   } = useWorkbenchCloudProjectContext({
-    active: paneActive && workbenchVisible,
+    active: ownsConversation && paneActive && workbenchVisible,
     currentRuntimeTask: currentProjectSpaceRuntimeTask,
     runtimeTaskCreationPending: paneSession.status.isCreatingTask,
     devices: state.devices,
@@ -294,6 +518,7 @@ export function useDesktopPaneContext({
         current: currentRuntimeTask,
         resolved: boundRuntimeTaskAddress,
         runtimeWork,
+        subscribeTaskSummary: paneSession.subscribeTaskSummary,
         openTask: openRuntimeTask,
       }),
     [
@@ -304,6 +529,7 @@ export function useDesktopPaneContext({
       currentRuntimeTask,
       boundRuntimeTaskAddress,
       runtimeWork,
+      paneSession.subscribeTaskSummary,
       openRuntimeTask,
     ]
   )
@@ -313,9 +539,54 @@ export function useDesktopPaneContext({
     contextView.getSnapshot
   )
   const currentRuntimeConversationSource = contextSnapshot.currentRuntimeConversationSource
+  const workItemContextAvailable = Boolean(
+    currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
+  )
+  const issueExecutionReadOnly = Boolean(currentProjectSpaceRuntimeTask?.issueExecution)
+  const mcpAppConversationServices = useMemo(
+    () =>
+      createMcpAppConversationServices({
+        address: currentRuntimeTask,
+        api: services?.runtimeWorkApi,
+        readOnly: issueExecutionReadOnly,
+        sendMessage: sendRuntimePaneMessage,
+      }),
+    [currentRuntimeTask, services?.runtimeWorkApi, issueExecutionReadOnly, sendRuntimePaneMessage]
+  )
+  const supervisor = runtimeTaskSummary?.supervisor ?? null
+  const defaultEmbeddedBrowserLabel = getWorkbenchPaneBrowserLabel(pane)
+  const currentRuntimeTaskSupportsSupervisor = supportsRuntimeCapability(
+    runtimeTaskSummary?.runtime,
+    'supportsSupervisor'
+  )
+  const runtimeWorkApi = services?.runtimeWorkApi
+  const paneEnvironment = useWorkbenchPaneEnvironment({
+    pane,
+    projectWork,
+    presentationActive: paneVisible && workbenchVisible && presentation !== 'focused',
+    environmentRefreshActive: Boolean(currentRuntimeTask && paneSession.status.isBusy),
+  })
+  const {
+    workspaceProject,
+    workspaceTarget,
+    workspaceTargetError,
+    environmentInfo,
+    conversationSummaryIsGitRepository,
+    projectWork: paneProjectWork,
+    refreshEnvironmentInfo,
+    retryEnvironmentInfo,
+    commitEnvironmentChanges,
+    commitAndPushEnvironmentChanges,
+    pushEnvironmentChanges,
+    loadEnvironmentDiff,
+    listEnvironmentBranches,
+    checkoutEnvironmentBranch,
+    createEnvironmentBranch,
+  } = paneEnvironment
   const paneDiagnostics: ActivePaneDiagnostics = {
     hasActiveTask: Boolean(currentRuntimeTask),
-    deviceId: currentRuntimeTask?.deviceId ?? null,
+    deviceId:
+      currentRuntimeTask?.deviceId ?? workspaceTarget?.deviceId ?? environmentInfo.deviceId ?? null,
     taskId: currentRuntimeTask?.taskId ?? null,
     conversationReference: currentRuntimeConversationSource
       ? createConversationMentionReference(
@@ -327,7 +598,7 @@ export function useDesktopPaneContext({
       if (!currentRuntimeTask) {
         return {
           task: { state: 'new-conversation' },
-          modelSelection: projectChat.modelSelectionDiagnostics,
+          modelSelection: projectChat.getModelSelectionDiagnostics?.(),
           runtime: {
             status: paneSession.status,
             goal: paneSession.goal,
@@ -345,7 +616,7 @@ export function useDesktopPaneContext({
       }
       const { messages } = transcript
       return {
-        modelSelection: projectChat.modelSelectionDiagnostics,
+        modelSelection: projectChat.getModelSelectionDiagnostics?.(),
         task: {
           taskId: currentRuntimeTask.taskId ?? null,
           deviceId: currentRuntimeTask.deviceId ?? null,
@@ -370,52 +641,6 @@ export function useDesktopPaneContext({
     },
   }
   useActivePaneDiagnostics(workbenchVisible && paneActive, paneDiagnostics)
-  const workItemContextAvailable = Boolean(
-    currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
-  )
-  const issueExecutionReadOnly = Boolean(currentProjectSpaceRuntimeTask?.issueExecution)
-  const mcpAppConversationServices = useMemo(
-    () =>
-      createMcpAppConversationServices({
-        address: currentRuntimeTask,
-        api: services?.runtimeWorkApi,
-        readOnly: issueExecutionReadOnly,
-        sendMessage: sendRuntimePaneMessage,
-      }),
-    [currentRuntimeTask, services?.runtimeWorkApi, issueExecutionReadOnly, sendRuntimePaneMessage]
-  )
-  const supervisor = runtimeTaskSummary?.supervisor ?? null
-  const defaultEmbeddedBrowserLabel = currentRuntimeTask?.taskId
-    ? `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(currentRuntimeTask.taskId)}`
-    : `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(paneKey)}`
-  const currentRuntimeTaskSupportsSupervisor =
-    runtimeTaskSummary?.runtime?.toLowerCase() === 'codex'
-  const runtimeWorkApi = services?.runtimeWorkApi
-  const projectWork = useWorkbenchProjectWorkControls({
-    pane,
-    enableShellProjectActions: true,
-  })
-  const paneEnvironment = useWorkbenchPaneEnvironment({
-    pane,
-    projectWork,
-    environmentRefreshActive: Boolean(currentRuntimeTask && paneSession.status.isBusy),
-  })
-  const {
-    workspaceProject,
-    workspaceTarget,
-    workspaceTargetError,
-    environmentInfo,
-    conversationSummaryIsGitRepository,
-    projectWork: paneProjectWork,
-    refreshEnvironmentInfo,
-    commitEnvironmentChanges,
-    commitAndPushEnvironmentChanges,
-    pushEnvironmentChanges,
-    loadEnvironmentDiff,
-    listEnvironmentBranches,
-    checkoutEnvironmentBranch,
-    createEnvironmentBranch,
-  } = paneEnvironment
   const isBootstrapping = state.isBootstrapping
   const devices = state.devices
   const runtimeTaskWorkspacePath = useMemo(() => {
@@ -433,6 +658,7 @@ export function useDesktopPaneContext({
     )
   }, [currentRuntimeTask, runtimeWork])
   return {
+    ownsConversation,
     paneActive,
     showComposerProjectMenuAction,
     alwaysShowComposerToolbar,
@@ -470,6 +696,8 @@ export function useDesktopPaneContext({
     currentRuntimeTask: contextSnapshot.currentRuntimeTask,
     currentProject,
     paneModelChat,
+    paneProjectChat,
+    paneModelDeviceId,
     currentRuntimeProjectWork,
     defaultProjectSpace,
     paneKey,
@@ -480,7 +708,6 @@ export function useDesktopPaneContext({
     refinePluginTrialPrompt,
     sendPaneInput,
     getPaneInput,
-    setPaneInput,
     replacePaneInput,
     getDraftEditVersion,
     runtimeWork,
@@ -533,6 +760,7 @@ export function useDesktopPaneContext({
     paneProjectWork,
     projectWork,
     refreshEnvironmentInfo,
+    retryEnvironmentInfo,
     commitEnvironmentChanges,
     commitAndPushEnvironmentChanges,
     pushEnvironmentChanges,

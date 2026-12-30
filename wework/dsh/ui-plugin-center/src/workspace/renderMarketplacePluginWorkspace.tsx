@@ -38,11 +38,12 @@ import {
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import type { PluginsWorkspaceViewContext } from './pluginWorkspaceViewContext'
 import {
-  isLocalPersonalPlugin,
+  personalPluginRepairSource,
   syncPersonalPluginToCurrentAccount,
 } from './personalPluginCloudInstall'
 
 export function renderMarketplacePluginWorkspace({
+  deviceView,
   selectedMarketplacePlugin,
   syncPersonalPluginInBackground,
   catalog,
@@ -72,6 +73,7 @@ export function renderMarketplacePluginWorkspace({
   requestDeletePersonalPlugin,
   marketplaceDetailLoadError,
   pluginDetailActionError,
+  retryConnectorHealth,
   setMarketplaceDetailRevision,
   copyMarketplacePlugin,
   closePluginDetail,
@@ -158,10 +160,11 @@ export function renderMarketplacePluginWorkspace({
         ]) ??
         (installedDetail && isPackableCreatedPlugin(installedDetail) ? installedDetail : null))
       : null
-    const syncSource =
-      packableCreated && isLocalPersonalPlugin(packableCreated.raw)
-        ? packableCreated.raw
-        : selectedMarketplacePlugin.localPersonalSource
+    const syncSource = personalPluginRepairSource(
+      selectedMarketplacePlugin,
+      packableCreated?.raw,
+      installedDetail?.raw
+    )
     const isOwnedPersonalListing =
       selectedMarketplacePlugin.accessRole === 'owner' &&
       selectedMarketplacePlugin.visibility === 'personal'
@@ -213,6 +216,8 @@ export function renderMarketplacePluginWorkspace({
     return (
       <>
         <PluginDetailView
+          listing={selectedMarketplacePlugin}
+          onInstallAccount={() => installMarketplacePlugin(detailedMarketplacePlugin)}
           builtin={isBundledMarketplacePlugin(selectedMarketplacePlugin)}
           plugin={detailPlugin}
           detailLoading={marketplaceDetailLoading}
@@ -284,7 +289,7 @@ export function renderMarketplacePluginWorkspace({
               : undefined
           }
           onSyncToAccount={
-            syncSource && isOwnedPersonalListing && syncPersonalPluginInBackground
+            syncSource && syncPersonalPluginInBackground
               ? () =>
                   void syncPersonalPluginToCurrentAccount({
                     source: syncSource,
@@ -329,17 +334,25 @@ export function renderMarketplacePluginWorkspace({
             marketplacePluginDistribution(selectedMarketplacePlugin) === 'public'
           }
           actionError={
-            marketplaceDetailLoadError ||
-            (deviceState === 'failed' &&
-              selectedMarketplacePlugin.currentDeviceInstallation?.errorMessage) ||
-            pluginDetailActionErrorMessage(pluginDetailActionError, selectedMarketplacePlugin.id)
+            deviceView.remote
+              ? marketplaceDetailLoadError
+              : marketplaceDetailLoadError ||
+                (deviceState === 'failed' &&
+                  selectedMarketplacePlugin.currentDeviceInstallation?.errorMessage) ||
+                pluginDetailActionErrorMessage(
+                  pluginDetailActionError,
+                  selectedMarketplacePlugin.id
+                )
           }
           onRetryAction={
-            marketplaceDetailLoadError ||
-            detailPlugin.raw.spec.components.configuration?.errorCode ===
-              'plugin_configuration_read_failed'
-              ? () => setMarketplaceDetailRevision(revision => revision + 1)
-              : undefined
+            !deviceView.remote && pluginDetailActionError?.source === 'auth-health'
+              ? retryConnectorHealth
+              : marketplaceDetailLoadError ||
+                  (!deviceView.remote &&
+                    detailPlugin.raw.spec.components.configuration?.errorCode ===
+                      'plugin_configuration_read_failed')
+                ? () => setMarketplaceDetailRevision(revision => revision + 1)
+                : undefined
           }
           primaryActionLabel={
             primaryActionPending
@@ -428,7 +441,9 @@ export function renderMarketplacePluginWorkspace({
             }
             installMarketplacePlugin(detailedMarketplacePlugin, prompt)
           }}
-          onManageConnector={slug => void managePluginConnector(slug, detailPlugin)}
+          onManageConnector={(slug, action) =>
+            void managePluginConnector(slug, detailPlugin, action)
+          }
           onOpenConfiguration={
             detailPlugin ? () => void openConfiguration(detailPlugin) : undefined
           }

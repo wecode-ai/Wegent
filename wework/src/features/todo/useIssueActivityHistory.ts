@@ -51,9 +51,16 @@ export function useIssueActivityHistory(
       )
     )
   const resource = current ? selection.resource : null
+  // A full issue response includes both histories, including a valid empty list.
+  // Summary projections can omit history and still need the detail read.
+  const knownStatusHistory = statusHistory.length
+    ? statusHistory
+    : task.detail_loaded === true
+      ? task.status_history
+      : undefined
   const needsHistory =
     enabled &&
-    !(statusHistory.length > 0 && task.assignment_history !== undefined) &&
+    (knownStatusHistory === undefined || task.assignment_history === undefined) &&
     Boolean(api?.getLoopItem)
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -72,9 +79,9 @@ export function useIssueActivityHistory(
   return useMemo(
     () => ({
       loading: needsHistory && !snapshot.settled,
-      statusHistory: statusHistory.length ? statusHistory : (snapshot.data?.status_history ?? []),
+      statusHistory: knownStatusHistory ?? snapshot.data?.status_history ?? [],
       assignmentHistory: task.assignment_history ?? snapshot.data?.assignment_history ?? [],
     }),
-    [needsHistory, snapshot, statusHistory, task.assignment_history]
+    [needsHistory, snapshot, knownStatusHistory, task.assignment_history]
   )
 }

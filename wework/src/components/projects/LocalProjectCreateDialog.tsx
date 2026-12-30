@@ -10,6 +10,7 @@ import { Folder, FolderPlus, Loader2, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface LocalProjectCreateDialogProps {
   open: boolean
@@ -163,9 +164,9 @@ function LocalProjectCreateDialogContent({
               className="flex min-h-12 items-center gap-3 border-b border-border px-3 last:border-b-0"
             >
               <Folder className="h-4 w-4 shrink-0 text-text-secondary" />
-              <span className="min-w-0 flex-1 truncate text-base" title={root}>
-                {folderName(root)}
-              </span>
+              <Tooltip label={root ?? ''} onlyWhenTruncated="not-full">
+                <span className="min-w-0 flex-1 truncate text-base">{folderName(root)}</span>
+              </Tooltip>
               <ControlButton
                 variant="unstyled"
                 type="button"

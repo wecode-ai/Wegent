@@ -1,6 +1,8 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import { initializeBundledPluginMarketplace } from '@/desktop/localExecutor'
+import { maintainBundledPluginMarketplace } from '@/desktop/localExecutor'
 import { isElectronRuntime } from '@/lib/runtime-environment'
+import { preloadNativeWorkbench } from '@/features/workspace-tabs/workspaceViewModules'
+import { scheduleDeferredLoad } from '@/lib/scheduleDeferredLoad'
 import {
   recordIdleTaskUserActivity,
   scheduleIdleTask,
@@ -16,11 +18,10 @@ export function createWorkbenchIdleMaintenance() {
   const owner = ++windowOwner
   let ready: boolean | undefined
   let disposed = false
+  let cancelPreload: (() => void) | undefined
   const cancelBundledMarketplace = scheduleIdleTask(
     'plugins.initialize-bundled-marketplace',
-    async () => {
-      await initializeBundledPluginMarketplace()
-    }
+    maintainBundledPluginMarketplace
   )
   const cancelTemporaryImageCleanup = isElectronRuntime()
     ? scheduleIdleTask('maintenance.cleanup-temporary-images', () =>
@@ -31,6 +32,8 @@ export function createWorkbenchIdleMaintenance() {
     if (!disposed && owner === windowOwner && ready) recordIdleTaskUserActivity()
   }
   const stopActivity = () => {
+    cancelPreload?.()
+    cancelPreload = undefined
     for (const event of USER_ACTIVITY_EVENTS)
       window.removeEventListener(event, recordActivity, true)
     if (owner === windowOwner) stopIdleTaskScheduler()
@@ -46,6 +49,7 @@ export function createWorkbenchIdleMaintenance() {
       for (const event of USER_ACTIVITY_EVENTS)
         window.addEventListener(event, recordActivity, { passive: true, capture: true })
       startIdleTaskScheduler()
+      cancelPreload = scheduleDeferredLoad(() => void preloadNativeWorkbench(), {})
     },
     dispose() {
       if (disposed) return

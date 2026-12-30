@@ -24,7 +24,7 @@ export function IssueHistorySection({
     <section className="desktop-issue-history" data-testid="issue-history">
       <header ref={readRef} className="desktop-issue-section-heading">
         <h2>
-          {t('activity.issue_history')} · {history.length}
+          {t('activity.issue_history')} {history.length}
         </h2>
         <Button
           variant="unstyled"
@@ -41,6 +41,7 @@ export function IssueHistorySection({
         <IssueActivityTimelineRows
           {...rowProps}
           translate={t}
+          groupHistoryByDate
           rows={(expanded || onlyStatus ? history : history.slice(0, 4)).map(activity => ({
             kind: 'activity',
             activity,
@@ -54,7 +55,7 @@ export function IssueHistorySection({
         <Button
           variant="unstyled"
           type="button"
-          className="min-h-8 rounded-md px-2 text-xs hover:bg-muted max-md:min-h-11"
+          className="-ml-2 min-h-8 rounded-md px-2 text-xs hover:bg-muted max-md:min-h-11"
           data-testid="issue-history-toggle"
           aria-controls={rowsId}
           aria-expanded={expanded}
@@ -62,7 +63,7 @@ export function IssueHistorySection({
         >
           {expanded
             ? t('todo.collapse')
-            : t('todo.view_all_count', undefined, { count: history.length })}
+            : t('activity.issue_history_view_all', undefined, { count: history.length })}
         </Button>
       ) : null}
     </section>

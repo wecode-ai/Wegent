@@ -95,142 +95,143 @@ async fn runtime(
 #[test]
 fn cold_runtime_recovers_and_cancels_without_reinitializing_a_provider() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let (snapshot, signal) = snapshot();
-            let (handler, calls, server, _) = runtime(snapshot.clone()).await;
-            assert_eq!(
-                handler
-                    .sync_cloud_connection_subscription(signal.clone())
-                    .await
-                    .unwrap()["status"],
-                "armed"
-            );
-            let id = handler.subscription_id("task", "key");
-            let mut recovered =
-                event_store::transact(&handler.event_subscription_path(), |state| {
-                    Ok(state["operations"][&id].clone())
-                })
-                .unwrap();
-            assert_eq!(
-                recovered["intent"],
-                snapshot["subscription"]["requestIntent"]
-            );
-            recovered["status"] = json!("cancelled");
-            handler.save_event_subscription(&id, &recovered).unwrap();
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let (snapshot, signal) = snapshot();
+        let (handler, calls, server, _) = runtime(snapshot.clone()).await;
+        assert_eq!(
             handler
-                .finish_cloud_connection_cancellation(&id, &mut recovered)
+                .sync_cloud_connection_subscription(signal.clone())
                 .await
-                .unwrap();
-            assert_eq!(recovered["cloud_cancel_acknowledged"], true);
-            assert_eq!(recovered["cloud_cancel_pending"], false);
-            assert_eq!(
-                calls
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|call| call["action"].as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                vec!["get_subscription", "cancel", "ack_projection"]
-            );
-            assert!(handler.command_journal.lock().unwrap().is_empty());
-            server.abort();
-            let _ = server.await;
-        });
+                .unwrap()["status"],
+            "armed"
+        );
+        let id = handler.subscription_id("task", "key");
+        let mut recovered = event_store::transact(&handler.event_subscription_path(), |state| {
+            Ok(state["operations"][&id].clone())
+        })
+        .unwrap();
+        assert_eq!(
+            recovered["intent"],
+            snapshot["subscription"]["requestIntent"]
+        );
+        recovered["status"] = json!("cancelled");
+        handler.save_event_subscription(&id, &recovered).unwrap();
+        handler
+            .finish_cloud_connection_cancellation(&id, &mut recovered)
+            .await
+            .unwrap();
+        assert_eq!(recovered["cloud_cancel_acknowledged"], true);
+        assert_eq!(recovered["cloud_cancel_pending"], false);
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|call| call["action"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["get_subscription", "cancel", "ack_projection"]
+        );
+        assert!(handler.command_journal.lock().unwrap().is_empty());
+        server.abort();
+        let _ = server.await;
+    });
 }
 
 #[test]
 fn cold_cancelled_projection_clears_its_pending_acknowledgement() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let (mut snapshot, signal) = snapshot();
-            snapshot["subscription"]["status"] = json!("cancelled");
-            let (handler, calls, server, _) = runtime(snapshot).await;
-            assert_eq!(
-                handler
-                    .sync_cloud_connection_subscription(signal)
-                    .await
-                    .unwrap()["status"],
-                "cancelled"
-            );
-            let id = handler.subscription_id("task", "key");
-            let record = event_store::transact(&handler.event_subscription_path(), |state| {
-                Ok(state["operations"][&id].clone())
-            })
-            .unwrap();
-            assert_eq!(record["cloud_cancel_acknowledged"], true);
-            assert_eq!(record["cloud_cancel_pending"], false);
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let (mut snapshot, signal) = snapshot();
+        snapshot["subscription"]["status"] = json!("cancelled");
+        let (handler, calls, server, _) = runtime(snapshot).await;
+        assert_eq!(
             handler
-                .poll_conversation_connection_events(true)
+                .sync_cloud_connection_subscription(signal)
                 .await
-                .unwrap();
-            assert_eq!(
-                calls
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|call| call["action"].as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                vec!["get_subscription", "ack_projection"]
-            );
-            server.abort();
-            let _ = server.await;
-        });
+                .unwrap()["status"],
+            "cancelled"
+        );
+        let id = handler.subscription_id("task", "key");
+        let record = event_store::transact(&handler.event_subscription_path(), |state| {
+            Ok(state["operations"][&id].clone())
+        })
+        .unwrap();
+        assert_eq!(record["cloud_cancel_acknowledged"], true);
+        assert_eq!(record["cloud_cancel_pending"], false);
+        handler
+            .poll_conversation_connection_events(true)
+            .await
+            .unwrap();
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|call| call["action"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["get_subscription", "ack_projection"]
+        );
+        server.abort();
+        let _ = server.await;
+    });
 }
 
 #[test]
-fn cold_recovery_cannot_recreate_another_owners_or_restricted_task_subscription() {
+fn cold_recovery_rejects_other_owners_and_archived_tasks_while_allowing_scoped_delegated_tasks() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            for restriction in ["owner", "archived", "delegated"] {
-                let root = tempfile::tempdir().unwrap();
-                let _env = EnvGuard::home(root.path().to_str().unwrap());
-                let (mut snapshot, signal) = snapshot();
-                if restriction == "owner" {
-                    snapshot["ownerId"] = json!(8);
-                }
-                let (handler, calls, server, _) = runtime(snapshot).await;
-                handler.store.update_task("task", |link| match restriction {
-                    "archived" => link.status = "archived".into(),
-                    "delegated" => {
-                        link.runtime_handle["origin"] = json!({"type":"project_coordinator"})
-                    }
-                    _ => {}
-                });
-                assert!(
-                    handler
-                        .sync_cloud_connection_subscription(signal)
-                        .await
-                        .is_err(),
-                    "{restriction}"
-                );
-                let operations =
-                    event_store::transact(&handler.event_subscription_path(), |state| {
-                        Ok(state["operations"].clone())
-                    })
-                    .unwrap();
-                assert!(operations.as_object().unwrap().is_empty());
-                assert!(handler.command_journal.lock().unwrap().is_empty());
-                assert_eq!(calls.lock().unwrap().len(), 1);
-                server.abort();
-                let _ = server.await;
+    crate::test_env::runtime().block_on(async {
+        for restriction in ["owner", "archived"] {
+            let root = tempfile::tempdir().unwrap();
+            let _env = EnvGuard::home(root.path().to_str().unwrap());
+            let (mut snapshot, signal) = snapshot();
+            if restriction == "owner" {
+                snapshot["ownerId"] = json!(8);
             }
+            let (handler, calls, server, _) = runtime(snapshot).await;
+            handler.store.update_task("task", |link| {
+                if restriction == "archived" {
+                    link.status = "archived".into();
+                }
+            });
+            assert!(
+                handler
+                    .sync_cloud_connection_subscription(signal)
+                    .await
+                    .is_err(),
+                "{restriction}"
+            );
+            let operations = event_store::transact(&handler.event_subscription_path(), |state| {
+                Ok(state["operations"].clone())
+            })
+            .unwrap();
+            assert!(operations.as_object().unwrap().is_empty());
+            assert!(handler.command_journal.lock().unwrap().is_empty());
+            assert_eq!(calls.lock().unwrap().len(), 1);
+            server.abort();
+            let _ = server.await;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let (snapshot, signal) = snapshot();
+        let (handler, _, server, _) = runtime(snapshot).await;
+        handler.store.update_task("task", |link| {
+            link.runtime_handle["origin"] = json!({"type":"project_coordinator"});
         });
+        assert_eq!(
+            handler
+                .sync_cloud_connection_subscription(signal)
+                .await
+                .unwrap()["status"],
+            "armed"
+        );
+        server.abort();
+        let _ = server.await;
+    });
 }
 
 #[test]

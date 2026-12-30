@@ -2,7 +2,7 @@ import { type QuestionDiscussionTab } from '@/features/notifications/questionDis
 import { type McpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 
 import type { ReactNode, Ref } from 'react'
-import { type FileChangesReviewViewOption } from '@/components/chat/FileChangesReviewPanel'
+import type { FileChangesReviewViewOption } from '@/components/chat/FileChangesReviewPanel'
 
 import type { LocalHarnessWorkbenchSession } from '@/components/layout/localHarnessWorkbench'
 
@@ -18,11 +18,15 @@ import type {
 } from '@/types/workspace-files'
 import type { BrowserAnnotationCommand, BrowserAnnotationScope } from '@/types/browser-annotation'
 
-import { type EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
+import {
+  type EmbeddedBrowserOpenRequest,
+  type EmbeddedBrowserPageState,
+} from '@/lib/embedded-browser'
 
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
-import type { DesktopReviewMode } from '../desktopWorkbenchPaneTypes'
+import type { DesktopReviewState } from '../desktopWorkbenchPaneTypes'
 import {
   type FileWorkspacePanelHandle,
   type FileWorkspacePanelSelection,
@@ -67,6 +71,12 @@ export type RightWorkspacePanelView = 'launcher' | RightWorkspacePanelTab
 export interface RightWorkspaceBrowserState {
   label: string
   nativeLabel?: string | null
+  ownerLabel?: string
+  documentId?: string
+  customTitle?: string
+  pinned?: boolean
+  activity?: EmbeddedBrowserPageState['activity']
+  media?: EmbeddedBrowserPageState['media']
   browserSessionId: string
   url: string | null
   title: string | null
@@ -87,17 +97,7 @@ export interface RightWorkspaceBrowserState {
   }
 }
 
-export interface RightWorkspaceReviewState {
-  loading: boolean
-  diff: string
-  error?: string
-  reviewTitle?: string
-  defaultFileTreeVisible?: boolean
-  branchName?: string
-  targetBranchName?: string
-  focusFilePath?: string
-  reviewMode?: DesktopReviewMode
-}
+export type RightWorkspaceReviewState = Omit<DesktopReviewState, 'reloadDiff' | 'sourceSubtaskId'>
 
 export type RightWorkspacePanelHandle = FileWorkspacePanelHandle
 
@@ -112,6 +112,7 @@ export interface RightWorkspacePanelProps {
   openTabs: RightWorkspacePanelTab[]
   currentProject: ProjectWithTasks | null
   canBrowseFiles: boolean
+  projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   currentRuntimeTask: RuntimeTaskAddress | null
   devices: DeviceInfo[]
   workspaceTarget: WorkspaceTarget | null
@@ -138,6 +139,7 @@ export interface RightWorkspacePanelProps {
   extensionScope: WeworkWorkspaceScope
   browserStates: Partial<Record<RightWorkspaceBrowserTab, RightWorkspaceBrowserState>>
   browserTransferSourceLabels?: Partial<Record<RightWorkspaceBrowserTab, string>>
+  onBrowserPanelRequest?(tab: RightWorkspaceBrowserTab, visible: boolean, nativeLabel: string): void
   onBrowserStateChange: (
     tab: RightWorkspaceBrowserTab,
     update: Partial<RightWorkspaceBrowserState>
@@ -160,6 +162,7 @@ export interface RightWorkspacePanelProps {
   browserAnnotationCommand?: BrowserAnnotationCommand | null
   canOpenReview: boolean
   reviewViewOptions?: FileChangesReviewViewOption[]
+  onAttachBrowserImage?: (image: File) => void
   onAddCodeComment: (context: CodeCommentContext) => void
   onReplaceBrowserCodeComments?: (
     scope: BrowserAnnotationScope,
@@ -171,31 +174,43 @@ export interface RightWorkspacePanelProps {
   onSelectFileWorkspaceTarget?: (target: WorkspaceTarget) => void
   onSelectReview: () => void
   onSelectTerminal: () => void
-  onSelectBrowser: () => void
+  onSelectBrowser: (after?: RightWorkspaceBrowserTab, url?: string) => void
   onSelectFiles: () => void
   onSelectChat: () => void
   onSelectPlan: () => void
   onSelectTab: (tab: RightWorkspacePanelTab) => void
-  onCloseTab: (tab: RightWorkspacePanelTab) => void
+  onCloseTab: (tab: RightWorkspacePanelTab, closedNativeLabel?: string) => void
+  canReopenClosedBrowserTab?: boolean
+  onReopenClosedBrowserTab?: () => void
+  onTogglePinBrowserTab?: (tab: RightWorkspaceBrowserTab) => void
+  onCloseOtherBrowserTabs?: (tab: RightWorkspaceBrowserTab) => void
+  onCloseBrowserTabsToRight?: (tab: RightWorkspaceBrowserTab) => void
   onHarnessSessionExit?: (sessionId: string) => void
-  onRefreshReview?: () => void
+  onRefreshReview?: () => Promise<void>
   onOpenWorkspaceFile?: (path: string, options?: WorkspaceFileOpenOptions) => void
   onOpenReviewSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyReviewPatch?: (action: GitPatchAction, patch: string) => Promise<void>
   onRestoreConversation?: () => void
+  onForwardToMainComposer?: (text: string) => void
   getChatInitialInput?: (tab: RightWorkspaceChatTab) => string | undefined
   getChatInitialAddress?: (tab: RightWorkspaceChatTab) => RuntimeTaskAddress | null | undefined
   onChatAddressChange?: (tab: RightWorkspaceChatTab, address: RuntimeTaskAddress | null) => void
 }
 
 export interface RightWorkspaceBrowserPanelSlotProps {
+  suggestTabs?: import('./workspaceBrowserSessionTypes').WorkspaceBrowserPanelProps['suggestTabs']
+  closeBrowserTab(tab: RightWorkspaceBrowserTab, closedNativeLabel: string): void
+  onBrowserPanelRequest?: RightWorkspacePanelProps['onBrowserPanelRequest']
+  onSelectTabIndex?(index: number | 'last'): void
   tab: RightWorkspaceBrowserTab
   active: boolean
+  expanded?: boolean
   state: RightWorkspaceBrowserState
   transferFromLabel?: string
   codeCommentCount: number
   codeCommentContexts: CodeCommentContext[]
   browserAnnotationCommand?: BrowserAnnotationCommand | null
+  onAttachBrowserImage?: (image: File) => void
   onAddCodeComment: (context: CodeCommentContext) => void
   onReplaceBrowserCodeComments?: (
     scope: BrowserAnnotationScope,

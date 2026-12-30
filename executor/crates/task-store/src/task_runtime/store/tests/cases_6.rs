@@ -1,6 +1,74 @@
 use super::*;
 
 #[test]
+fn cross_project_relations_preserve_scope_and_reject_cycles_through_archived_issues() {
+    let (_directory, store) = store();
+    let first = local_project(&store);
+    let second = store
+        .create_project(serde_json::from_value(json!({"name":"Other project"})).unwrap())
+        .unwrap();
+    let create = |project: &str, parent: Option<&str>| {
+        store
+            .create_task(
+                project,
+                serde_json::from_value(json!({"title":"Issue","parent_id":parent})).unwrap(),
+            )
+            .unwrap()
+    };
+    let root = create(&first.id, None);
+    let middle = create(&second.id, Some(&root.id));
+    let owner = || {
+        sqlite_budget::check(&store, "resolve task owner", 1, 0, || {
+            store.task_project_id(&middle.id)
+        })
+    };
+    assert_eq!(owner().unwrap(), second.id);
+    let leaf = create(&first.id, None);
+    let link = |task: &LoopItem, parent: Option<&str>| {
+        store.update_task(
+            task.cloud_project_id.as_deref().unwrap(),
+            &task.id,
+            serde_json::from_value(json!({"version":task.version,"parent_id":parent})).unwrap(),
+        )
+    };
+    let leaf = link(&leaf, Some(&middle.id)).unwrap();
+    let related = |task: &LoopItem| {
+        sqlite_budget::check(&store, "related issues", 1, 0, || {
+            store
+                .related_issues(task.cloud_project_id.as_deref().unwrap(), &task.id)
+                .unwrap()
+        })
+    };
+    assert_eq!(
+        related(&root)[0]["project_name"],
+        second.name.as_deref().unwrap()
+    );
+    assert_eq!(related(&middle).as_array().unwrap().len(), 2);
+    let parent = &related(&leaf)[0];
+    assert_eq!(parent["id"], middle.id);
+    assert_eq!(parent["parent_id"], Value::Null);
+    assert!(parent.get("description").is_none());
+    assert!(store.get_task(&first.id, &middle.id).is_err());
+    assert!(store.require_scoped_parent(&first.id, &middle.id).is_err());
+    store.require_scoped_parent(&second.id, &middle.id).unwrap();
+    assert!(link(&root, Some(&leaf.id)).is_err());
+
+    store.archive_task(&second.id, &middle.id).unwrap();
+    assert_eq!(owner().unwrap(), second.id);
+    assert_eq!(related(&root), json!([]));
+    assert_eq!(related(&leaf), json!([]));
+    assert!(link(&root, Some(&leaf.id)).is_err());
+    store.restore_task(&second.id, &middle.id).unwrap();
+    assert_eq!(related(&leaf)[0]["id"], middle.id);
+    assert!(link(&leaf, None).unwrap().parent_id.is_none());
+    assert_eq!(related(&middle).as_array().unwrap().len(), 1);
+    store.archive_project(&second.id, second.version).unwrap();
+    assert!(owner().is_err());
+    assert_eq!(related(&root), json!([]));
+    assert!(link(&root, Some(&middle.id)).is_err());
+}
+
+#[test]
 fn tracks_additional_context_for_default_runtime_issues() {
     let (_directory, store) = store();
     let binding = store
@@ -124,17 +192,10 @@ fn tracks_additional_context_for_default_runtime_issues() {
         .create_task(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             TaskCreate {
-                milestone_id: None,
                 title: "Temporary child context".to_owned(),
-                description: String::new(),
                 status: "completed".to_owned(),
-                priority: "none".to_owned(),
                 parent_id: Some(parent_id.clone()),
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -184,17 +245,8 @@ fn lists_task_bindings_for_multiple_items_in_one_query() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "First bound task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -202,17 +254,8 @@ fn lists_task_bindings_for_multiple_items_in_one_query() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Second bound task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -255,6 +298,246 @@ fn lists_task_bindings_for_multiple_items_in_one_query() {
 }
 
 #[test]
+fn retained_issue_links_restore_only_runtime_owned_progress() {
+    let (_directory, store) = store();
+    let project = local_project(&store);
+    let create = |title: &str, status: &str| {
+        store
+            .create_task(
+                &project.id,
+                TaskCreate {
+                    title: title.into(),
+                    status: status.into(),
+                    ..task_input()
+                },
+            )
+            .unwrap()
+            .id
+    };
+    let first = create("First", "in_review");
+    let second = create("Second", "pending");
+    let manual = create("Manual", "in_progress");
+    let address: RuntimeTaskAddress =
+        serde_json::from_value(json!({"deviceId":"local-device","taskId":"task"})).unwrap();
+    let bind = |item: &str| {
+        store
+            .bind_task(&project.id, Some(item), None, address.clone(), None)
+            .unwrap()
+            .id
+    };
+    let status = |item: &str| store.get_task(&project.id, item).unwrap().status.unwrap();
+    let observe = |at| {
+        store
+            .project_bound_task_status("local-device", "task", "running", at)
+            .unwrap()
+    };
+    let drain = || {
+        let due = store
+            .due_binding_reconciliation("local-device", 0, false)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0, "task");
+        store
+            .finish_binding_reconciliation("local-device", "task", &due[0].1, None)
+            .unwrap();
+    };
+    let a = bind(&first);
+    assert_eq!(observe(10), 1);
+    assert_eq!(status(&first), "in_progress");
+    let b = bind(&second);
+    assert_eq!(status(&first), "in_review");
+    for i in 1..=2 {
+        assert_eq!(observe(10 + i * 2), 1);
+        assert_eq!(status(&first), "in_review");
+        drain();
+        let updated = RuntimeTaskAddress {
+            task_title: Some(format!("Title {i}")),
+            backend_task_id: Some(i),
+            model_selection: Some(json!({"model":"example"})),
+            execution_context: Some(json!({"path":"workspace"})),
+            ..address.clone()
+        };
+        let row = store
+            .bind_task(&project.id, Some(&first), None, updated.clone(), None)
+            .unwrap();
+        assert_eq!(row.id, a);
+        assert_eq!(row.task_title, updated.task_title);
+        assert_eq!(row.backend_task_id, updated.backend_task_id);
+        assert_eq!(row.model_selection, updated.model_selection);
+        assert_eq!(row.execution_context, updated.execution_context);
+        drain();
+        assert_eq!(status(&second), "pending");
+        assert_eq!(observe(11 + i * 2), 1);
+        assert_eq!(bind(&second), b);
+        assert_eq!(status(&first), "in_review");
+        assert_eq!(store.list_task_bindings(&first).unwrap().len(), 1);
+        assert_eq!(store.list_task_bindings(&second).unwrap().len(), 1);
+    }
+    bind(&manual);
+    assert_eq!(observe(20), 0);
+    drain();
+    assert!(store
+        .unlink_issue("local-device", "task", &project.id, &manual)
+        .unwrap());
+    drain();
+    assert_eq!(status(&manual), "in_progress");
+    assert_eq!(
+        store
+            .find_user_task_binding("local-device", "task")
+            .unwrap()
+            .id,
+        b
+    );
+    assert_eq!(observe(30), 1);
+    let restored = store
+        .unbind_task("local-device", "task", Some(&second))
+        .unwrap();
+    assert_eq!(restored.as_ref(), Some(&project.id));
+    assert_eq!(status(&second), "pending");
+    assert_eq!(
+        store
+            .find_user_task_binding("local-device", "task")
+            .unwrap()
+            .id,
+        a
+    );
+    drain();
+    assert_eq!(observe(40), 1);
+    let mut other = address.clone();
+    other.task_id = "other".into();
+    store
+        .bind_task(&project.id, Some(&first), None, other, None)
+        .unwrap();
+    store
+        .unbind_task("local-device", "task", Some(&first))
+        .unwrap();
+    assert_eq!(status(&first), "in_progress");
+    store
+        .unbind_task("local-device", "other", Some(&first))
+        .unwrap();
+    assert_eq!(status(&first), "in_review");
+}
+
+#[test]
+fn suspended_and_archived_issue_links_can_be_removed() {
+    let (_directory, store) = store();
+    let project = local_project(&store);
+    let item = store
+        .create_task(
+            &project.id,
+            TaskCreate {
+                title: "First".into(),
+                ..task_input()
+            },
+        )
+        .unwrap();
+    let bind = || {
+        store
+            .bind_task(
+                &project.id,
+                Some(&item.id),
+                None,
+                serde_json::from_value(json!({"deviceId":"device","taskId":"task"})).unwrap(),
+                None,
+            )
+            .unwrap()
+    };
+    let link = bind();
+    let other = store
+        .create_task(
+            &project.id,
+            TaskCreate {
+                title: "Other".into(),
+                ..task_input()
+            },
+        )
+        .unwrap();
+    let second = store
+        .bind_task(
+            &project.id,
+            Some(&other.id),
+            None,
+            serde_json::from_value(json!({"deviceId":"device","taskId":"task"})).unwrap(),
+            None,
+        )
+        .unwrap();
+    store
+        .suspend_local_issue("device", "task", Some(&second.id))
+        .unwrap();
+    store.archive_task(&project.id, &other.id).unwrap();
+    assert_eq!(
+        store
+            .resume_local_issue("device", "task")
+            .unwrap()
+            .unwrap()
+            .id,
+        link.id
+    );
+    store.restore_task(&project.id, &other.id).unwrap();
+    assert_eq!(
+        store
+            .resume_local_issue("device", "task")
+            .unwrap()
+            .unwrap()
+            .id,
+        link.id
+    );
+    store
+        .unbind_task("device", "task", Some(&other.id))
+        .unwrap();
+    assert!(matches!(
+        store.suspend_local_issue("device", "task", None),
+        Err(TaskRuntimeError::VersionConflict)
+    ));
+    store
+        .suspend_local_issue("device", "task", Some(&link.id))
+        .unwrap();
+    store.suspend_local_issue("device", "task", None).unwrap();
+    assert!(matches!(
+        store.find_user_task_binding("device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
+    store.unbind_task("device", "task", Some(&item.id)).unwrap();
+    assert!(store.list_task_bindings(&item.id).unwrap().is_empty());
+    bind();
+    assert_eq!(
+        store
+            .project_bound_task_status("device", "task", "running", 10)
+            .unwrap(),
+        1
+    );
+    store.archive_project(&project.id, project.version).unwrap();
+    store.unbind_task("device", "task", None).unwrap();
+    assert!(matches!(
+        store.find_user_task_binding("device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
+}
+
+#[test]
+fn issue_link_index_upgrade_isolates_invalid_legacy_metadata() {
+    let (directory, store) = store();
+    let project = local_project(&store);
+    let address: RuntimeTaskAddress =
+        serde_json::from_value(json!({"deviceId":"local-device","taskId":"legacy"})).unwrap();
+    let row = store
+        .bind_task(&project.id, None, None, address, None)
+        .unwrap();
+    let db = store.connection().unwrap();
+    db.execute_batch("DROP INDEX ix_issue_link_target").unwrap();
+    db.execute("UPDATE loop_items SET metadata='{' WHERE id=?1", [&row.id])
+        .unwrap();
+    drop(db);
+    drop(store);
+    let reopened = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    assert!(reopened.get_project(&project.id).is_ok());
+    assert!(reopened
+        .list_task_bindings("another-item")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn keeps_one_system_binding_alongside_the_current_user_binding() {
     let (_directory, store) = store();
     let user_project = local_project(&store);
@@ -262,17 +545,8 @@ fn keeps_one_system_binding_alongside_the_current_user_binding() {
         .create_task(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             TaskCreate {
-                milestone_id: None,
                 title: "System task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -280,17 +554,9 @@ fn keeps_one_system_binding_alongside_the_current_user_binding() {
         .create_task(
             &user_project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "User issue".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -314,8 +580,18 @@ fn keeps_one_system_binding_alongside_the_current_user_binding() {
         )
         .unwrap();
     let user_binding = store
-        .bind_task(&user_project.id, Some(&user_task.id), None, address, None)
+        .bind_task(
+            &user_project.id,
+            Some(&user_task.id),
+            None,
+            address.clone(),
+            None,
+        )
         .unwrap();
+    assert!(matches!(
+        store.bind_task_if_current(&user_project.id, None, None, address, None, Some("")),
+        Err(TaskRuntimeError::VersionConflict)
+    ));
 
     assert_eq!(system_binding.binding_type, "system");
     assert_eq!(user_binding.binding_type, "user");
@@ -371,17 +647,8 @@ fn stores_project_content_without_persisting_external_issues() {
         .create_task(
             &local_project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Persisted".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -547,16 +814,8 @@ fn finalized_delivery_is_bound_to_the_source_workflow_node() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Workflow delivery".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
                 workflow: Some(json!({
                     "version": 1,
                     "nodes": [{
@@ -570,6 +829,7 @@ fn finalized_delivery_is_bound_to_the_source_workflow_node() {
                         "delivery_ids": []
                     }]
                 })),
+                ..task_input()
             },
         )
         .unwrap();
@@ -633,6 +893,27 @@ fn external_provider_projects_do_not_create_local_task_rows() {
 
     let error = store.list_tasks(&project.id).unwrap_err();
     assert!(matches!(error, TaskRuntimeError::UnsupportedProvider(_)));
+    assert_eq!(store.task_project_id("GH-42").unwrap(), project.id);
+    assert!(store.task_project_id("aitable:GH:record").is_err());
+    for (provider, key, reference) in [
+        (TaskProviderKind::Gitlab, "TEAM-GL", "TEAM-GL-42"),
+        (
+            TaskProviderKind::DingtalkAitable,
+            "TABLE",
+            "aitable:TABLE:record-3",
+        ),
+    ] {
+        let other = store
+            .create_project(ProjectCreate {
+                name: "External".into(),
+                project_key: Some(key.into()),
+                description: String::new(),
+                task_provider: provider,
+                provider_config: json!({}),
+            })
+            .unwrap();
+        assert_eq!(store.task_project_id(reference).unwrap(), other.id);
+    }
     let connection = store.connection().unwrap();
     let task_count: i64 = connection
         .query_row(

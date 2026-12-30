@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openMessageSequence } from '../modules/message-sequence.mjs'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
@@ -99,7 +100,7 @@ export async function createDesktopScenario({ workspacePath }) {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
           value: marker(location, 'FIRST'),
         })
-        await control.command('clickWhenEnabled', pane('composer-message-sequence'))
+        await openMessageSequence(control)
         await control.command('clickWhenEnabled', '[data-testid="sequence-add"]')
         await control.command('fill', '[data-testid="sequence-content-2"]', {
           value: marker(location, 'ORIGINAL_LAST'),

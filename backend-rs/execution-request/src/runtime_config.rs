@@ -65,8 +65,23 @@ pub async fn apply_user_runtime_config(
     let Some(config) = model_config.as_object() else {
         return Ok(());
     };
+    if let Some(status) = load_runtime_config(mysql, config, user_id, user_preferences).await? {
+        attach_runtime_config(model_config, &status);
+    }
+    Ok(())
+}
+
+pub(crate) async fn load_runtime_config(
+    mysql: &brz_mysql::MysqlService,
+    config: &serde_json::Map<String, Value>,
+    user_id: i64,
+    user_preferences: Option<&str>,
+) -> Result<
+    Option<wegent_backend_users::users_runtime_configs::ExecutionRuntimeConfig>,
+    wegent_http_compat::FastApiError,
+> {
     if !is_codex_model_config(config) {
-        return Ok(());
+        return Ok(None);
     }
     let status = wegent_backend_users::users_runtime_configs::get_execution_config(
         mysql,
@@ -75,13 +90,12 @@ pub async fn apply_user_runtime_config(
         CODEX_RUNTIME,
     )
     .await?;
-    attach_runtime_config(model_config, &status);
-    Ok(())
+    Ok(Some(status))
 }
 
 /// The in-place half of `_apply_user_runtime_config`: one `codex` entry with the
 /// six fields the source emits, plus the `proxy.url` the executor forwards.
-fn attach_runtime_config(
+pub(crate) fn attach_runtime_config(
     model_config: &mut Value,
     status: &wegent_backend_users::users_runtime_configs::ExecutionRuntimeConfig,
 ) {

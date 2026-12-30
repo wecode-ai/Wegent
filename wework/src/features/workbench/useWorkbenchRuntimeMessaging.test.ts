@@ -2,6 +2,10 @@ import i18n from '@/i18n'
 import { createPaneSubmissionCommands } from '@/components/layout/workbenchPaneSubmissionCommands'
 import { createPaneQueueGoalCommands } from '@/components/layout/workbenchPaneQueueGoalCommands'
 import { sendTemporaryChatMessage } from '@/components/layout/workspace-panels/temporaryChatSend'
+import { createTemporaryChatSession } from '@/components/layout/workspace-panels/temporaryChatSession'
+import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-context-usage'
+import { runtimePaneQueue } from '@/components/layout/workspace-panels/runtimePaneQueues'
+import { RuntimeConversationQueue } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import type { Attachment, DeviceInfo, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
 import { act, renderHook, waitFor } from '@testing-library/react'
@@ -19,6 +23,7 @@ import { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import { useImageEditSubmission } from '@/components/layout/useImageEditSubmission'
 import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
 import {
+  buildOptimisticRuntimeWorkspace,
   buildRuntimeTaskCreateHandle,
   friendlyTitleForTask,
   loadTemporaryChatSource,
@@ -99,6 +104,7 @@ function temporarySendContext({
   busy?: boolean
 }): TemporarySendContext {
   const address = { deviceId: 'device', taskId: 'task' }
+  let submitting = false
   return {
     address,
     source: address,
@@ -142,16 +148,189 @@ function temporarySendContext({
     setAcceptedSourceMessageIds: vi.fn(),
     sessionCommands: {
       isCurrent: () => true,
-      nativeSubmissionPending: () => false,
+      markCreatedAddress: vi.fn(),
+      nativeSubmissionPending: () => submitting,
+      setNativeSubmissionPending: (value: boolean) => {
+        submitting = value
+      },
       getDraftEditVersion: () => 0,
     },
   } as unknown as TemporarySendContext
 }
 
+test('admits the next draft to the opening side chat queue and binds it to the created task', async () => {
+  const queue = new RuntimeConversationQueue<number>()
+  const capture = vi.fn(() => [])
+  const context = temporarySendContext({
+    instanceId: 'opening-side-chat',
+    attachments: [],
+    captureAttachmentsForScope: capture,
+    resetAttachments: vi.fn(),
+    addExistingAttachment: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  const lifecycleStore = context.lifecycleStore
+  context.address = null
+  context.createTask = undefined
+  context.conversationQueue = queue
+  let finish!: (address: RuntimeTaskAddress | false) => void
+  context.createTemporaryRuntimeTask = vi.fn(
+    () =>
+      new Promise<RuntimeTaskAddress | false>(resolve => {
+        finish = resolve
+      })
+  )
+
+  const opening = sendTemporaryChatMessage(context, 'first')
+  expect(context.sessionCommands.nativeSubmissionPending()).toBe(true)
+  await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(true)
+  expect(context.createTemporaryRuntimeTask).toHaveBeenCalledTimes(1)
+  expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
+  expect(context.setInput).toHaveBeenCalledTimes(2)
+
+  const target = { deviceId: 'device', taskId: 'opened-task' }
+  finish(target)
+  await expect(opening).resolves.toBe(true)
+  expect(queue.getSnapshot()).toEqual([])
+  expect(runtimePaneQueue(lifecycleStore, target, 'opening-side-chat').getSnapshot()).toMatchObject(
+    [{ content: 'new draft', status: 'queued' }]
+  )
+})
+
+test('hands off a burst once when an optimistic side-chat address already has messages', async () => {
+  const context = temporarySendContext({
+    instanceId: 'opening-side-chat',
+    attachments: [],
+    captureAttachmentsForScope: vi.fn(() => []),
+    resetAttachments: vi.fn(),
+    addExistingAttachment: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.address = null
+  context.createTask = undefined
+  const queue = runtimePaneQueue(context.lifecycleStore, null, context.instanceId)
+  context.conversationQueue = queue
+  const target = { deviceId: 'device', taskId: 'optimistic-task' }
+  const bound = runtimePaneQueue(context.lifecycleStore, target, context.instanceId)
+  let finish!: (address: RuntimeTaskAddress | false) => void
+  let showOptimisticAddress!: () => void
+  const pendingAddress = { ...target, taskId: 'pending-task' }
+  context.createTemporaryRuntimeTask = (_, options) =>
+    new Promise<RuntimeTaskAddress | false>(resolve => {
+      showOptimisticAddress = () => void options?.onRuntimeTaskOptimisticOpen?.(pendingAddress)
+      finish = resolve
+    })
+  const opening = sendTemporaryChatMessage(context, 'first')
+  const burst = Array.from({ length: 32 }, (_, index) => 'draft ' + index)
+  await sendTemporaryChatMessage(context, burst[0])
+  showOptimisticAddress()
+  expect(context.setAddress).toHaveBeenCalledWith(pendingAddress)
+  const provisional = { ...context, address: pendingAddress, opening: true }
+  for (const text of burst.slice(1)) await sendTemporaryChatMessage(provisional, text)
+  expect(context.sendRuntimePaneMessage).not.toHaveBeenCalled()
+  const [first] = queue.getSnapshot()
+  if (!first) throw new Error('Expected an opening draft')
+  bound.enqueue({ ...first, content: 'already received' })
+  const transferred = vi.fn(() => expect(queue.getSnapshot()).toEqual([]))
+  const drained = vi.fn(() => expect(bound.getSnapshot()).toHaveLength(burst.length))
+  bound.subscribe(transferred)
+  queue.subscribe(drained)
+  finish(target)
+  await expect(opening).resolves.toBe(true)
+  expect(drained).toHaveBeenCalledTimes(1)
+  expect(transferred).toHaveBeenCalledTimes(1)
+  expect(bound.getSnapshot().map(item => item.content)).toEqual([
+    'already received',
+    ...burst.slice(1),
+  ])
+})
+
+test('retains the queued next draft when opening the first side chat fails', async () => {
+  const queue = new RuntimeConversationQueue<number>()
+  const capture = vi.fn(() => [])
+  const context = temporarySendContext({
+    instanceId: 'opening-failed-side-chat',
+    attachments: [],
+    captureAttachmentsForScope: capture,
+    resetAttachments: vi.fn(),
+    addExistingAttachment: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.address = null
+  context.createTask = undefined
+  context.conversationQueue = queue
+  const session = createTemporaryChatSession()
+  const observe = (address: RuntimeTaskAddress | null) =>
+    session.observe({
+      instanceId: context.instanceId,
+      address,
+      opening: Boolean(address),
+      initialAddress: null,
+      initialInput: '',
+      writeDraft: vi.fn(),
+      autoSubmitInitialInput: false,
+      sendInitialInput: vi.fn(),
+      modelPending: false,
+      active: true,
+      readOnly: false,
+      sendEphemeral: true,
+      hideProcessing: false,
+      markReadWhenActive: false,
+      messageViewId: context.instanceId,
+      lifecycleStore: context.lifecycleStore,
+      contextUsageStore: createRuntimeContextUsageStore(),
+      loadTranscript: vi.fn(),
+      subscribeStream: () => () => {},
+      queue,
+      queuePort: () => context.queuePort,
+    })
+  let observation = observe(null)
+  let unsubscribe = observation.subscribe(vi.fn())
+  context.sessionCommands = observation.commands
+  context.setError = observation.commands.setError
+  context.setAddress = context.updateAddress = address => {
+    unsubscribe()
+    observation = observe(address)
+    unsubscribe = observation.subscribe(vi.fn())
+  }
+  const provisional = { deviceId: 'device', taskId: 'pending' }
+  let fail!: () => void
+  context.createTemporaryRuntimeTask = vi.fn<typeof context.createTemporaryRuntimeTask>(
+    (_message, options) =>
+      new Promise<false>(resolve => {
+        fail = () => {
+          options?.onError?.('Source not ready')
+          resolve(false)
+        }
+        void options?.onRuntimeTaskOptimisticOpen?.(provisional)
+      })
+  )
+
+  const opening = sendTemporaryChatMessage(context, 'first')
+  expect(context.sessionCommands.nativeSubmissionPending()).toBe(true)
+  await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(true)
+  expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
+
+  const pending = { ...context, address: provisional, opening: true }
+  await expect(sendTemporaryChatMessage(pending, 'another draft')).resolves.toBe(true)
+  fail()
+  await expect(opening).resolves.toBe(false)
+  const failure = observation.getSnapshot().error
+  unsubscribe()
+  expect(failure).toBe('Source not ready')
+  expect(context.sessionCommands.nativeSubmissionPending()).toBe(false)
+  expect(queue.getSnapshot()).toMatchObject([
+    { content: 'new draft', status: 'queued' },
+    { content: 'another draft', status: 'queued' },
+  ])
+  expect(context.createTemporaryRuntimeTask).toHaveBeenCalledTimes(1)
+})
+
 test.each([
-  ['successful transport', false],
-  ['busy queue', true],
-] as const)('keeps a newer draft attachment through a pending %s', async (_label, busy) => {
+  ['successful transport', false, 'Send the current draft'],
+  ['busy queue', true, 'Send the current draft'],
+  ['image-only follow-up', false, ''],
+] as const)('keeps a newer draft attachment through a pending %s', async (_label, busy, input) => {
   const submitted: Attachment = {
     id: -1,
     filename: 'submitted.png',
@@ -182,12 +361,16 @@ test.each([
     resetAttachments: result.current.resetAttachments,
     addExistingAttachment: result.current.addExistingAttachment,
     sendRuntimePaneMessage,
-    input: 'Send the current draft',
+    input,
   })
 
   let sending!: Promise<boolean>
   act(() => {
     sending = sendTemporaryChatMessage(context)
+  })
+  expect(sendRuntimePaneMessage.mock.calls[0]?.[0]).toMatchObject({
+    message: input,
+    attachments: [submitted],
   })
   act(() => result.current.addExistingAttachment(newer))
   await act(async () => {
@@ -385,6 +568,8 @@ test('sends an appshot image and hidden companion for a draft image comment', as
     addExistingAttachment: attachments.current.addExistingAttachment,
     sendRuntimePaneMessage: vi.fn(),
   })
+  context.onValidatedSubmit = vi.fn()
+  context.onValidSubmit = vi.fn()
   context.busy = true
   context.conversationQueue.enqueue = enqueue
   const send = (
@@ -427,6 +612,8 @@ test('sends an appshot image and hidden companion for a draft image comment', as
     ).resolves.toBe(true)
   })
 
+  expect(context.onValidatedSubmit).toHaveBeenCalledOnce()
+  expect(context.onValidSubmit).not.toHaveBeenCalled()
   const [queued] = enqueue.mock.calls[0]!
   expect(queued.content).toMatch(/Existing pin/)
   expect(queued.content).toMatch(/New pin/)
@@ -614,6 +801,216 @@ test.each([true, false])(
   }
 )
 
+test('strips revoked blob preview URLs when restoring attachments after a failed send', async () => {
+  const imageAttachment: Attachment = {
+    id: -1,
+    filename: 'draft.png',
+    file_size: 128,
+    mime_type: 'image/png',
+    file_extension: '.png',
+    created_at: '',
+    status: 'ready',
+    local_path: '/tmp/draft.png',
+    local_preview_url: 'blob:http://localhost/revoked-preview',
+  }
+  const addExistingAttachmentForScope = vi.fn()
+  const resetAttachments = vi.fn()
+  const context = {
+    frame: {
+      attachmentState: {
+        captureAttachments: () => [imageAttachment],
+      },
+      addExistingAttachmentForScope,
+      codeCommentContexts: [],
+      currentRuntimeTask: null,
+      goalDraftActive: false,
+      getInput: () => 'hello',
+      getInputForScope: () => '',
+      inputScopeKey: 'draft-scope',
+      getInputRevisionForScope: () => 0,
+      lifecycleStore: new RuntimeTaskLifecycleStore('restore-attachment-preview-test'),
+      resetAttachments,
+      sendCurrentInput: vi.fn().mockResolvedValue(false),
+    },
+    actions: { setPendingGoalState: vi.fn() },
+    commands: {
+      getDraftEditVersion: () => 0,
+      getRuntimeModelFields: () => ({}),
+      readCurrentPaneBusy: () => false,
+      setError: vi.fn(),
+      setErrorForScope: vi.fn(),
+      setGoalDraftActive: vi.fn(),
+      setInput: vi.fn(),
+      replaceInputForScope: vi.fn(),
+      clearCodeCommentsAfterCommit: vi.fn(),
+      appendLocalUserMessage: vi.fn(),
+      sendRuntimeMessage: vi.fn(),
+    },
+    live: { mounted: true, inputRevision: 0, draftEditVersions: new Map() },
+  } as unknown as Parameters<typeof createPaneSubmissionCommands>[0]
+
+  await expect(createPaneSubmissionCommands(context).send()).resolves.toBe(false)
+  expect(resetAttachments).toHaveBeenCalledOnce()
+  expect(addExistingAttachmentForScope).toHaveBeenCalledWith('draft-scope', {
+    ...imageAttachment,
+    local_preview_url: '/tmp/draft.png',
+  })
+})
+
+test('strips revoked blob preview URLs when restoring side-chat attachments after a failed send', async () => {
+  const imageAttachment: Attachment = {
+    id: -2,
+    filename: 'side-chat.png',
+    file_size: 128,
+    mime_type: 'image/png',
+    file_extension: '.png',
+    created_at: '',
+    status: 'ready',
+    local_path: '/tmp/side-chat.png',
+    local_preview_url: 'blob:http://localhost/revoked-side-chat',
+  }
+  const resetAttachments = vi.fn()
+  const addExistingAttachment = vi.fn()
+  const context = temporarySendContext({
+    instanceId: 'side-chat-1',
+    input: 'side chat question',
+    attachments: [imageAttachment],
+    captureAttachmentsForScope: () => [imageAttachment],
+    resetAttachments,
+    addExistingAttachment,
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.address = null
+  context.source = { deviceId: 'device-1', taskId: 'parent-task' }
+  context.createTask = vi.fn().mockResolvedValue(false)
+
+  await expect(sendTemporaryChatMessage(context, 'side chat question')).resolves.toBe(false)
+  expect(resetAttachments).toHaveBeenCalledOnce()
+  expect(addExistingAttachment).toHaveBeenCalledWith({
+    ...imageAttachment,
+    local_preview_url: '/tmp/side-chat.png',
+  })
+})
+
+test('preserves code and errorCode across rejected runtime create, send, and interrupt responses', async () => {
+  const readyModel: UnifiedModel = {
+    name: 'gpt-5.6-luna',
+    displayName: 'GPT-5.6 Luna',
+    type: 'runtime',
+    provider: 'openai',
+    localModelId: 'gpt-5.6-luna',
+    runtime: 'codex',
+  }
+  const createRuntimeTask = vi.fn().mockResolvedValue({
+    accepted: false,
+    error: 'storage write failed',
+    errorCode: 'runtime_task_save_failed',
+  })
+  const localDevice = {
+    ...device('local-device', 'local'),
+    executor_version: WEWORK_MIN_EXECUTOR_VERSION,
+  }
+  const { address, store, send, interruptAndSend, prepare, messaging } = messagingFixture(
+    { models: [readyModel], isSelectionReady: true },
+    {
+      selectionResolved: true,
+      selectionReady: true,
+      selectedModel: readyModel,
+      activeModel: readyModel,
+    },
+    {
+      devices: [localDevice],
+      standaloneDeviceId: 'local-device',
+      standaloneWorkspacePath: '/tmp/standalone',
+    }
+  )
+  prepare.mockResolvedValue(true)
+  // Verify sendRuntimePaneMessage preserves errorCode when accepted=false.
+  send.mockResolvedValueOnce({
+    accepted: false,
+    error: 'save failed',
+    errorCode: 'runtime_task_save_failed',
+  })
+  const sendError = vi.fn()
+  await expect(
+    messaging.sendRuntimePaneMessage({ address, message: 'Follow up' }, { onError: sendError })
+  ).resolves.toBe(false)
+  expect(sendError).toHaveBeenCalledWith(i18n.t('operation_errors.storage'))
+
+  // Verify interruptAndSendRuntimePaneMessage preserves code when accepted=false.
+  interruptAndSend.mockResolvedValueOnce({
+    accepted: false,
+    error: 'missing ref',
+    code: 'worktree_ref_not_found',
+  })
+  const interruptError = vi.fn()
+  await expect(
+    messaging.interruptAndSendRuntimePaneMessage(
+      { address, message: 'Interrupt now' },
+      { onError: interruptError }
+    )
+  ).resolves.toBe(false)
+  expect(interruptError).toHaveBeenCalledWith(i18n.t('operation_errors.worktree_ref'))
+
+  // Verify createRuntimeTask (via sendCurrentInput) preserves errorCode when accepted=false.
+  type Options = Parameters<typeof useWorkbenchRuntimeMessaging>[0]
+  const createStore = new RuntimeTaskLifecycleStore('create-rejection-code-test')
+  const { result: createHook } = renderHook(() =>
+    useWorkbenchRuntimeMessaging({
+      state: {
+        ...initialWorkbenchState,
+        devices: [localDevice],
+        standaloneDeviceId: 'local-device',
+        standaloneWorkspacePath: '/tmp/standalone',
+      },
+      dispatch: vi.fn(),
+      executorClient: {
+        runtime: {
+          createRuntimeTask,
+          prepareRuntimeModel: vi.fn().mockResolvedValue(true),
+        },
+      } as unknown as Options['executorClient'],
+      services: { taskApi: {} } as unknown as Options['services'],
+      runtimeTasks: {
+        openRuntimeTaskView: vi.fn(),
+        isCurrentRuntimeTask: () => false,
+        clearCurrentRuntimeTaskView: vi.fn(),
+      } as unknown as Options['runtimeTasks'],
+      lifecycleStore: createStore,
+      projectExecutionMode: 'default',
+      projectWorktreeBranch: null,
+      isOptionsLocked: false,
+      attachmentSelection: { attachments: [], resetAttachments: vi.fn() },
+      modelSelection: {
+        models: [readyModel],
+        selectedModel: readyModel,
+        selectedModelOptions: {},
+        isSelectionReady: true,
+      },
+      resolveRuntimeTaskModelSelection: () => ({
+        selectionResolved: true,
+        selectionReady: true,
+        taskSelection: null,
+        selectedModel: readyModel,
+        activeModel: readyModel,
+        selectedModelOptions: {},
+      }),
+      skillSelection: { selectedSkills: [] },
+      refreshWorkLists: vi.fn().mockResolvedValue(undefined),
+    })
+  )
+  const createError = vi.fn()
+  await expect(
+    createHook.current.sendCurrentInput('Start new task', {
+      forceNewTask: true,
+      onError: createError,
+    })
+  ).resolves.toBe(false)
+  expect(createRuntimeTask).toHaveBeenCalledOnce()
+  expect(createError).toHaveBeenCalledWith(i18n.t('operation_errors.storage'))
+  store.remove(address)
+})
+
 function messagingFixture(
   modelState: {
     models?: UnifiedModel[]
@@ -621,7 +1018,8 @@ function messagingFixture(
     isConfiguredModelUnavailable?: boolean
   } = {},
   taskSelectionState: Partial<RuntimeTaskModelSelectionControls> = {},
-  stateOverrides: Partial<typeof initialWorkbenchState> = {}
+  stateOverrides: Partial<typeof initialWorkbenchState> = {},
+  uploadLocalAttachmentToCloud?: (file: Attachment) => Promise<Attachment>
 ) {
   const address = { deviceId: 'cancel-device', taskId: 'cancel-task' }
   const store = new RuntimeTaskLifecycleStore('messaging-cancellation-test')
@@ -634,8 +1032,11 @@ function messagingFixture(
   })
   const cancel = vi.fn().mockResolvedValue({ accepted: true })
   const send = vi.fn().mockResolvedValue({ accepted: true })
+  const interruptAndSend = vi.fn().mockResolvedValue({ accepted: true })
   const compact = vi.fn().mockResolvedValue({ accepted: true })
   const prepare = vi.fn().mockResolvedValue(false)
+  const createRuntimeTask = vi.fn().mockResolvedValue({ accepted: true })
+  const listRuntimeWork = vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 })
   const refresh = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   type Options = Parameters<typeof useWorkbenchRuntimeMessaging>[0]
   const options: Options = {
@@ -645,12 +1046,18 @@ function messagingFixture(
       runtime: {
         cancelRuntimeTask: cancel,
         sendRuntimeMessage: send,
+        interruptAndSendRuntimeMessage: interruptAndSend,
         compactRuntimeTask: compact,
         prepareRuntimeModel: prepare,
+        createRuntimeTask,
+        listRuntimeWork,
       },
     } as unknown as Options['executorClient'],
-    services: { taskApi: {} } as unknown as Options['services'],
-    runtimeTasks: {} as Options['runtimeTasks'],
+    services: {
+      taskApi: {},
+      attachmentApi: { uploadLocalAttachmentToCloud },
+    } as unknown as Options['services'],
+    runtimeTasks: { isCurrentRuntimeTask: () => false } as Options['runtimeTasks'],
     lifecycleStore: store,
     projectExecutionMode: 'default',
     projectWorktreeBranch: null,
@@ -670,7 +1077,19 @@ function messagingFixture(
     refreshWorkLists: refresh,
   }
   const { result } = renderHook(() => useWorkbenchRuntimeMessaging(options))
-  return { address, store, cancel, compact, prepare, refresh, send, messaging: result.current }
+  return {
+    address,
+    store,
+    cancel,
+    compact,
+    interruptAndSend,
+    prepare,
+    createRuntimeTask,
+    listRuntimeWork,
+    refresh,
+    send,
+    messaging: result.current,
+  }
 }
 
 test('pairs model preparation cancellation with the new conversation submission', async () => {
@@ -766,6 +1185,57 @@ test('checks new conversation targets according to their submission entry point'
   } finally {
     unsubscribe()
   }
+})
+
+test('keeps a remote runner when the local catalog has only a same-name model on another tool', async () => {
+  const { messaging, prepare } = messagingFixture({
+    models: [{ name: 'shared', type: 'runtime', runtime: { family: 'claude_code' } }],
+  })
+  await messaging.createProjectRuntimeTask('Review', {
+    project: null,
+    taskRequest: {
+      schemaVersion: 2,
+      message: 'Review',
+      deviceId: 'remote-device',
+      workspacePath: '/work/project',
+    },
+    executionModel: {
+      modelId: 'shared',
+      modelType: 'runtime',
+      modelOptions: { runnerModelRuntime: 'codex' },
+    },
+  })
+  expect(prepare).toHaveBeenCalledWith(
+    expect.objectContaining({ deviceId: 'remote-device', runtime: 'codex', modelId: 'shared' })
+  )
+})
+
+test('infers acp runtime for project task creation when an Antigravity model is absent from the local catalog', async () => {
+  const { messaging, prepare } = messagingFixture()
+  await messaging.createProjectRuntimeTask('Use Antigravity on target device', {
+    project: null,
+    taskRequest: {
+      schemaVersion: 2,
+      message: 'Use Antigravity on target device',
+      deviceId: 'remote-device',
+      workspacePath: '/work/project',
+    },
+    executionModel: {
+      modelId: 'acp:["antigravity","gemini-4-hydrogen-thinking-high"]',
+      modelType: 'runtime',
+      modelOptions: {
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-hydrogen-thinking-high',
+      },
+    },
+  })
+  expect(prepare).toHaveBeenCalledWith(
+    expect.objectContaining({
+      deviceId: 'remote-device',
+      runtime: 'acp',
+      modelId: 'acp:["antigravity","gemini-4-hydrogen-thinking-high"]',
+    })
+  )
 })
 
 function cacheAsyncQuestion(
@@ -1022,33 +1492,39 @@ test.each(['accepted', 'queued'] as const)(
 )
 
 describe('runtime pane cancellation', () => {
-  test.each(['accepted', 'refresh-failed', 'rejected', 'transport-failed'] as const)(
-    'returns the executor cancellation outcome when %s',
-    async outcome => {
-      const { address, store, cancel, refresh, messaging } = messagingFixture()
-      const onError = vi.fn()
-      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-      const accepted = outcome === 'accepted' || outcome === 'refresh-failed'
-      if (outcome === 'refresh-failed') refresh.mockRejectedValue(new Error('Refresh unavailable'))
-      if (outcome === 'rejected') {
-        cancel.mockResolvedValue({ accepted: false, error: 'Cancellation rejected' })
-      }
-      if (outcome === 'transport-failed')
-        cancel.mockRejectedValue(new Error('Transport unavailable'))
-
-      try {
-        await expect(messaging.cancelRuntimePaneTask(address, { onError })).resolves.toBe(accepted)
-        expect(cancel).toHaveBeenCalledWith(address)
-        expect(store.getTask(address)?.execution.phase).toBe(accepted ? 'stopping' : 'running')
-        expect(refresh).toHaveBeenCalledTimes(accepted ? 1 : 0)
-        expect(onError).toHaveBeenCalledTimes(accepted ? 0 : 1)
-        expect(warning).toHaveBeenCalledTimes(outcome === 'refresh-failed' ? 1 : 0)
-      } finally {
-        warning.mockRestore()
-        store.remove(address)
-      }
+  test.each([
+    'accepted',
+    'cleanup-pending',
+    'refresh-failed',
+    'rejected',
+    'transport-failed',
+  ] as const)('returns the executor cancellation outcome when %s', async outcome => {
+    const { address, store, cancel, refresh, messaging } = messagingFixture()
+    const onError = vi.fn()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const pending = outcome === 'cleanup-pending'
+    const accepted = pending || outcome === 'accepted' || outcome === 'refresh-failed'
+    if (pending) cancel.mockResolvedValue({ accepted: true, cleanupPending: true })
+    if (outcome === 'refresh-failed') refresh.mockRejectedValue(new Error('Refresh unavailable'))
+    if (outcome === 'rejected') {
+      cancel.mockResolvedValue({ accepted: false, error: 'Cancellation rejected' })
     }
-  )
+    if (outcome === 'transport-failed') cancel.mockRejectedValue(new Error('Transport unavailable'))
+
+    try {
+      await expect(messaging.cancelRuntimePaneTask(address, { onError })).resolves.toBe(accepted)
+      expect(cancel).toHaveBeenCalledWith(address)
+      expect(store.getTask(address)?.execution.phase).toBe(accepted ? 'stopping' : 'running')
+      expect(refresh).toHaveBeenCalledTimes(accepted ? 1 : 0)
+      expect(onError).toHaveBeenCalledTimes(accepted && !pending ? 0 : 1)
+      if (pending)
+        expect(onError).toHaveBeenCalledWith(i18n.t('operation_errors.stop_cleanup_pending'))
+      expect(warning).toHaveBeenCalledTimes(outcome === 'refresh-failed' ? 1 : 0)
+    } finally {
+      warning.mockRestore()
+      store.remove(address)
+    }
+  })
 
   test('does not let a late cancelled send clear a newer send', async () => {
     const { address, store, send, messaging } = messagingFixture()
@@ -1354,6 +1830,57 @@ test('promotes an explicit request collaboration_mode alias over the task defaul
   }
 })
 
+test('checks the handoff target when the original Antigravity billing model is unavailable', async () => {
+  const model = { name: 'target', type: 'runtime' as const, provider: 'local' as const }
+  const { address, store, messaging, send } = messagingFixture(
+    {
+      models: [
+        model,
+        { ...model, name: 'disabled', compatibilityDisabled: true },
+        { ...model, runtime: { family: 'claude_code' }, compatibilityDisabled: true },
+      ],
+    },
+    { selectionResolved: true, billingModelUnavailable: true }
+  )
+  const input = {
+    address: {
+      ...address,
+      runtime: 'acp' as const,
+      runtimeHandle: { providerInstanceId: 'antigravity' },
+    },
+    message: 'Continue',
+  }
+  const handoff = (modelName: string) => ({
+    ...input,
+    handoffTarget: {
+      runtime: 'codex' as const,
+      modelSelection: { modelName, modelType: model.type, options: {} },
+    },
+  })
+  try {
+    expect(await messaging.sendRuntimePaneMessage(input)).toBe(false)
+    expect(await messaging.sendRuntimePaneMessage(handoff('disabled'))).toBe(false)
+    expect(
+      await messaging.sendRuntimePaneMessage({
+        ...input,
+        handoffTarget: {
+          runtime: 'claude_code',
+          modelSelection: {
+            modelName: model.name,
+            modelType: model.type,
+            options: { runnerModelRuntime: 'claude_code' },
+          },
+        },
+      })
+    ).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(await messaging.sendRuntimePaneMessage(handoff('target'))).toBe(true)
+    expect(send.mock.calls[0][0].handoffTarget).toEqual(handoff('target').handoffTarget)
+  } finally {
+    store.remove(address)
+  }
+})
+
 test('blocks a current-task send whose resolved model is compatibility-disabled', async () => {
   const disabled = {
     name: 'disabled-model',
@@ -1413,6 +1940,349 @@ test('keeps a current-task send with a stale catalog model sendable', async () =
   }
 })
 
+test.each([
+  { label: 'catalog-backed public replacement', includeInProviderCatalog: true },
+  { label: 'independent-catalog replacement', includeInProviderCatalog: false },
+])(
+  'allows a current-task send carrying an explicit $label when the saved task model is unavailable',
+  async ({ includeInProviderCatalog }) => {
+    const unavailableLocal = {
+      name: 'gpt-5.4',
+      type: 'runtime' as const,
+      provider: 'local' as const,
+      compatibilityDisabled: true,
+    }
+    const cloudReplacement = {
+      name: 'Huoshan-DS-V4.1-Flash',
+      type: 'public' as const,
+      provider: 'cloud' as const,
+      namespace: 'default',
+      resourceUserId: 0,
+    }
+    const { address, store, send, interruptAndSend, prepare, messaging } = messagingFixture(
+      {
+        models: includeInProviderCatalog
+          ? [unavailableLocal, cloudReplacement]
+          : [unavailableLocal],
+        isSelectionReady: false,
+        isConfiguredModelUnavailable: true,
+      },
+      {
+        selectionResolved: true,
+        selectionReady: false,
+        taskSelection: { modelName: 'gpt-5.4', modelType: 'runtime', options: {} },
+        selectedModel: unavailableLocal,
+        activeModel: unavailableLocal,
+      }
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    const request = {
+      address,
+      message: 'Continue with Huoshan',
+      modelId: 'Huoshan-DS-V4.1-Flash',
+      modelType: 'public' as const,
+      modelOptions: {
+        weworkCloudModelNamespace: 'default',
+        weworkCloudModelResourceUserId: '0',
+      },
+    }
+    try {
+      await expect(messaging.sendRuntimePaneMessage(request, { onError })).resolves.toBe(true)
+      expect(send).toHaveBeenCalledOnce()
+      expect(send.mock.calls[0][0]).toMatchObject({
+        modelId: 'Huoshan-DS-V4.1-Flash',
+        modelType: 'public',
+      })
+
+      await expect(
+        messaging.interruptAndSendRuntimePaneMessage(request, { onError })
+      ).resolves.toBe(true)
+      expect(interruptAndSend).toHaveBeenCalledOnce()
+      expect(onError).not.toHaveBeenCalled()
+    } finally {
+      store.remove(address)
+    }
+  }
+)
+
+test('blocks a current-task send that repeats the unavailable saved task model', async () => {
+  const cloudReplacement = {
+    name: 'Huoshan-DS-V4.1-Flash',
+    type: 'public' as const,
+    provider: 'cloud' as const,
+  }
+  const savedUnavailable = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+  }
+  const { address, store, send, messaging } = messagingFixture(
+    {
+      models: [cloudReplacement],
+      isSelectionReady: false,
+      isConfiguredModelUnavailable: true,
+    },
+    {
+      selectionResolved: true,
+      selectionReady: false,
+      taskSelection: { modelName: 'gpt-5.4', modelType: 'runtime', options: {} },
+      selectedModel: savedUnavailable,
+      activeModel: savedUnavailable,
+    }
+  )
+  const onError = vi.fn()
+  try {
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        { address, message: 'Continue', modelId: 'gpt-5.4', modelType: 'runtime' },
+        { onError }
+      )
+    ).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+  } finally {
+    store.remove(address)
+  }
+})
+
+test.each([
+  {
+    label: 'different provider across keys',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-b' },
+    expected: true,
+  },
+  {
+    label: 'same provider across keys',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-a' },
+    expected: false,
+  },
+  {
+    label: 'runnerModelProvider supersedes stale codexProviderId for a replacement',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-b', codexProviderId: 'provider-a' },
+    expected: true,
+  },
+  {
+    label:
+      'runnerModelProvider pointing to the unavailable provider still blocks despite codexProviderId',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    expected: false,
+  },
+  {
+    label: 'runnerModelProvider precedence also applies to the saved task selection',
+    taskOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    requestOptions: { codexProviderId: 'provider-b' },
+    expected: true,
+  },
+  {
+    label: 'runnerModelProvider conflict against selectedModel without saved taskSelection',
+    taskOptions: null,
+    requestOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    expected: false,
+  },
+])(
+  'follows execution provider precedence when comparing an explicit model to an unavailable saved task model ($label)',
+  async ({ taskOptions, requestOptions, expected }) => {
+    const savedUnavailable = {
+      name: 'gpt-5.4',
+      type: 'runtime' as const,
+      provider: 'local' as const,
+      config: { codexProviderId: 'provider-a' },
+      runtime: { family: 'codex' as const, provider: 'provider-a' },
+    }
+    const { address, store, send, prepare, messaging } = messagingFixture(
+      {
+        models: [],
+        isSelectionReady: false,
+        isConfiguredModelUnavailable: true,
+      },
+      {
+        selectionResolved: true,
+        selectionReady: false,
+        taskSelection: taskOptions
+          ? {
+              modelName: 'gpt-5.4',
+              modelType: 'runtime',
+              options: taskOptions,
+            }
+          : null,
+        selectedModel: savedUnavailable,
+        activeModel: savedUnavailable,
+      }
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    try {
+      await expect(
+        messaging.sendRuntimePaneMessage(
+          {
+            address,
+            message: 'Continue',
+            modelId: 'gpt-5.4',
+            modelType: 'runtime',
+            modelOptions: requestOptions,
+          },
+          { onError }
+        )
+      ).resolves.toBe(expected)
+      if (expected) {
+        expect(send).toHaveBeenCalledOnce()
+        expect(onError).not.toHaveBeenCalled()
+      } else {
+        expect(send).not.toHaveBeenCalled()
+        expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+      }
+    } finally {
+      store.remove(address)
+    }
+  }
+)
+
+test('resolves catalog compatibility using runnerModelProvider precedence and indexed lookup without scanning on send', async () => {
+  const disabledProvider = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    config: { codexProviderId: 'provider-a' },
+    runtime: { family: 'codex' as const, provider: 'provider-a' },
+    compatibilityDisabled: true,
+  }
+  const enabledProvider = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    config: { codexProviderId: 'provider-b' },
+    runtime: { family: 'codex' as const, provider: 'provider-b' },
+  }
+  let catalogReads = 0
+  const backingModels = [disabledProvider, enabledProvider]
+  const trackedModels = new Proxy(backingModels, {
+    get(target, prop, receiver) {
+      if (prop === '0' || prop === '1' || prop === Symbol.iterator) {
+        catalogReads += 1
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  const { address, store, send, prepare, messaging } = messagingFixture(
+    {
+      models: trackedModels,
+      isSelectionReady: false,
+      isConfiguredModelUnavailable: true,
+    },
+    {
+      selectionResolved: true,
+      selectionReady: false,
+      taskSelection: {
+        modelName: 'gpt-5.4',
+        modelType: 'runtime',
+        options: { codexProviderId: 'provider-a' },
+      },
+      selectedModel: disabledProvider,
+      activeModel: disabledProvider,
+    }
+  )
+  prepare.mockResolvedValue(true)
+  const onError = vi.fn()
+  const readsAfterMount = catalogReads
+  try {
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Blocked disabled provider',
+          modelId: 'gpt-5.4',
+          modelType: 'runtime',
+          modelOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+        },
+        { onError }
+      )
+    ).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+
+    onError.mockClear()
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Allowed enabled provider',
+          modelId: 'gpt-5.4',
+          modelType: 'runtime',
+          modelOptions: { runnerModelProvider: 'provider-b', codexProviderId: 'provider-a' },
+        },
+        { onError }
+      )
+    ).resolves.toBe(true)
+
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Allowed independent catalog miss',
+          modelId: 'Huoshan-DS-V4.1-Flash',
+          modelType: 'public',
+          modelOptions: {
+            weworkCloudModelNamespace: 'default',
+            weworkCloudModelResourceUserId: '0',
+          },
+        },
+        { onError }
+      )
+    ).resolves.toBe(true)
+
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(onError).not.toHaveBeenCalled()
+    expect(catalogReads).toBe(readsAfterMount)
+  } finally {
+    store.remove(address)
+  }
+})
+
+test('blocks a current-task send whose explicit request model is compatibility-disabled even when the pane selection is ready', async () => {
+  const readyModel = {
+    name: 'Huoshan-DS-V4.1-Flash',
+    type: 'public' as const,
+    provider: 'cloud' as const,
+  }
+  const disabledModel = {
+    name: 'disabled-model',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    compatibilityDisabled: true,
+  }
+  const { address, store, send, messaging } = messagingFixture(
+    {
+      models: [readyModel, disabledModel],
+      isSelectionReady: true,
+      isConfiguredModelUnavailable: false,
+    },
+    {
+      selectionResolved: true,
+      selectionReady: true,
+      selectedModel: readyModel,
+      activeModel: readyModel,
+    }
+  )
+  const onError = vi.fn()
+  try {
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        { address, message: 'Continue', modelId: 'disabled-model', modelType: 'runtime' },
+        { onError }
+      )
+    ).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+  } finally {
+    store.remove(address)
+  }
+})
+
 describe('runtimeSendError', () => {
   test('uses the localized send message for an unrecognized executor rejection', () => {
     const fallback = i18n.t('workbench.project_chat_send_failed')
@@ -1421,12 +2291,13 @@ describe('runtimeSendError', () => {
     )
   })
 
-  test('preserves model recovery guidance from a structured executor rejection', () => {
-    const error = Object.assign(new Error('model could not start'), {
-      code: 'RUNNER_MODEL_UNAVAILABLE',
-    })
+  test.each([
+    ['RUNNER_MODEL_UNAVAILABLE', 'operation_errors.model'],
+    ['background_terminals_clean_failed', 'operation_errors.stop_cleanup_pending'],
+  ] as const)('preserves recovery guidance for %s', (code, guidance) => {
+    const error = Object.assign(new Error('executor rejected the message'), { code })
     expect(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed'))).toBe(
-      i18n.t('operation_errors.model')
+      i18n.t(guidance)
     )
   })
 
@@ -1434,6 +2305,96 @@ describe('runtimeSendError', () => {
     expect(runtimeSendError(new Error('REMOTE_TEAM_BACKEND_UNSUPPORTED'), 'fallback')).toBe(
       i18n.t('workbench.remote_team_backend_unsupported')
     )
+  })
+
+  test('maps storage and worktree failure codes to actionable recovery guidance', () => {
+    const fallback = i18n.t('workbench.project_chat_send_failed')
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('save failed'), { errorCode: 'runtime_task_save_failed' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.storage'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('missing ref'), { code: 'worktree_ref_not_found' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_ref'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('not a git repo'), { code: 'worktree_source_not_git' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_source'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('prepare failed'), { code: 'worktree_prepare_failed' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_prepare'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('response too large'), {
+          code: 'runtime_rpc_response_too_large',
+        }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.response_too_large'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('response too large'), { code: 'app_ipc_response_too_large' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.response_too_large'))
+  })
+})
+
+describe('buildOptimisticRuntimeWorkspace', () => {
+  test('does not pollute a local device workspace with a synthetic frontend projectId', () => {
+    const baseWorkspace = {
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      workspaceKind: 'workspace' as const,
+      mapped: true,
+      available: true,
+      tasks: [],
+    }
+    const workspace = buildOptimisticRuntimeWorkspace({
+      baseWorkspace,
+      devices: [],
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      projectId: 900001,
+      hasProject: true,
+    })
+
+    expect(workspace.projectId).toBeUndefined()
+    expect(workspace.workspaceKind).toBe('workspace')
+    expect(workspace.mapped).toBe(true)
+  })
+
+  test('preserves backend projectId on backend project workspaces', () => {
+    const baseWorkspace = {
+      id: 7,
+      projectId: 42,
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      workspaceKind: 'workspace' as const,
+      mapped: true,
+      available: true,
+      tasks: [],
+    }
+    const workspace = buildOptimisticRuntimeWorkspace({
+      baseWorkspace,
+      devices: [],
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      projectId: 42,
+      hasProject: true,
+    })
+
+    expect(workspace.projectId).toBe(42)
   })
 })
 
@@ -1524,7 +2485,166 @@ describe('runtimeThreadId', () => {
   })
 })
 
+function peerAppDevice(): DeviceInfo {
+  return {
+    ...device('app', 'app'),
+    execution_target_id: 'peer-target',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+}
+
 describe('resolveTemporaryChatSource', () => {
+  test('rejects an unsupported peer App side source before uploading an image', async () => {
+    const upload = vi.fn().mockResolvedValue(attachment({ id: 42, local_path: undefined }))
+    const { messaging, prepare, createRuntimeTask } = messagingFixture(
+      {},
+      {},
+      { devices: [peerAppDevice()] },
+      upload
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    const result = await messaging.createTemporaryRuntimeTask('', {
+      source: {
+        deviceId: 'peer-target',
+        runtime: 'acp',
+        taskId: 'source',
+        workspacePath: '/project',
+      },
+      attachments: [attachment()],
+      onError,
+    })
+    expect(upload).not.toHaveBeenCalled()
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(result).toBe(false)
+    expect(onError).toHaveBeenCalledWith(i18n.t('operation_errors.remote_app_side_source'))
+  })
+
+  test.each(['local', 'uploaded'])('starts a side chat with only a %s image', async source => {
+    const { messaging, prepare, createRuntimeTask } = messagingFixture()
+    prepare.mockResolvedValue(true)
+    const image = source === 'local' ? attachment() : attachment({ id: 42, local_path: undefined })
+    const context = temporarySendContext({
+      instanceId: 'image-only-side-chat',
+      attachments: [image],
+      captureAttachmentsForScope: () => [image],
+      resetAttachments: vi.fn(),
+      addExistingAttachment: vi.fn(),
+      sendRuntimePaneMessage: messaging.sendRuntimePaneMessage,
+    })
+    context.address = null
+    context.source = {
+      deviceId: 'device',
+      taskId: 'source',
+      threadId: 'thread',
+      workspacePath: '/work/project',
+    }
+    context.createTask = undefined
+    context.createTemporaryRuntimeTask = messaging.createTemporaryRuntimeTask
+    context.conversationQueue = new RuntimeConversationQueue<number>()
+
+    context.goalDraftActive = true
+    await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(false)
+    expect(context.sideChatProjectChat.resetAttachments).not.toHaveBeenCalled()
+
+    context.goalDraftActive = false
+    await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(true)
+    expect(createRuntimeTask.mock.calls[0][0]).toMatchObject({
+      ephemeral: true,
+      message: image.local_path
+        ? expect.stringContaining(image.filename)
+        : i18n.t('workbench.message_sequence_attached_files'),
+      attachments: image.local_path ? [image] : [],
+      attachmentIds: image.local_path ? [] : [image.id],
+      sideSource: context.source,
+    })
+  })
+
+  test('starts and continues an App Key side chat without reloading the task list', async () => {
+    const { messaging, prepare, createRuntimeTask, listRuntimeWork, send, refresh } =
+      messagingFixture(
+        {},
+        {},
+        { devices: [device('local-device', 'local'), device('remote-device', 'remote')] }
+      )
+    prepare.mockResolvedValue(true)
+    const source = {
+      deviceId: 'remote-device',
+      taskId: 'main-task',
+      workspacePath: '/work/project',
+      runtime: 'acp',
+      runtimeHandle: {
+        providerInstanceId: 'antigravity_app',
+        executorSession: { sessionId: 'private-session' },
+      },
+    }
+    const executionModel = {
+      modelId: 'acp:["antigravity_app","gemini-4-neon-medium"]',
+      modelType: 'runtime' as const,
+      modelOptions: {
+        providerInstanceId: 'antigravity_app',
+        nativeModelId: 'gemini-4-neon-medium',
+      },
+    }
+    const side = await messaging.createTemporaryRuntimeTask('Side question', {
+      source,
+      executionModel,
+    })
+    expect(side).toMatchObject({ deviceId: source.deviceId, runtime: 'acp' })
+    expect(listRuntimeWork).not.toHaveBeenCalled()
+    const [request] = createRuntimeTask.mock.calls[0]
+    expect(request).toMatchObject({
+      ...executionModel,
+      runtime: 'acp',
+      providerInstanceId: 'antigravity_app',
+      deviceId: source.deviceId,
+      workspacePath: source.workspacePath,
+      ephemeral: true,
+    })
+    expect(request.taskId).not.toBe(source.taskId)
+    expect(request.sideSource).toEqual({
+      deviceId: source.deviceId,
+      taskId: source.taskId,
+      workspacePath: source.workspacePath,
+      runtime: 'acp',
+    })
+    expect(request.workspaceSourceTask).toBeUndefined()
+    expect(request.execution).toBeUndefined()
+    if (!side) throw new Error('Missing temporary task address')
+    expect(
+      await messaging.sendRuntimePaneMessage({
+        address: side,
+        message: 'Continue',
+        ephemeral: true,
+      })
+    ).toBe(true)
+    expect(send.mock.calls[0][0]).toMatchObject({
+      address: side,
+      ...executionModel,
+      ephemeral: true,
+    })
+    expect(listRuntimeWork).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  test('rejects incomplete sources instead of creating an unrelated temporary task', async () => {
+    const { messaging, prepare } = messagingFixture()
+    const address = { deviceId: 'source-device', taskId: 'main-task', workspacePath: '/work' }
+    for (const source of [
+      null,
+      { ...address, runtime: 'codex' },
+      { ...address, runtime: 'acp', workspacePath: ' ' },
+      { ...address, runtime: 'acp', taskId: '' },
+    ]) {
+      const onError = vi.fn()
+      expect(await messaging.createTemporaryRuntimeTask('Side question', { source, onError })).toBe(
+        false
+      )
+      expect(onError).toHaveBeenCalledWith('请先打开一个已有对话后再开始临时聊天')
+    }
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
   test('hydrates a stale source address from the runtime work list', () => {
     expect(
       resolveTemporaryChatSource(
@@ -1759,6 +2879,40 @@ describe('prepareRuntimeAttachmentsForDevice', () => {
       expect(upload).toHaveBeenCalledWith(localAttachment)
     }
   )
+
+  test('uploads to an enabled peer App but keeps local App attachments on the device', async () => {
+    const app = device('app', 'app')
+    const peer = peerAppDevice()
+    const image = attachment()
+    const uploaded = attachment({ id: 42, local_path: undefined })
+    const upload = vi.fn().mockResolvedValue(uploaded)
+    await expect(
+      prepareRuntimeAttachmentsForDevice('app', [app], [], [image], upload)
+    ).resolves.toEqual({ attachmentIds: [], attachments: [image] })
+    expect(upload).not.toHaveBeenCalled()
+    await expect(
+      prepareRuntimeAttachmentsForDevice('peer-target', [peer], [], [image], upload)
+    ).resolves.toEqual({ attachmentIds: [42], attachments: [uploaded] })
+    expect(upload).toHaveBeenCalledTimes(1)
+  })
+
+  test('resolves attachments by remote alias and rejects an ambiguous target before upload', async () => {
+    const remote = { ...device('primary', 'remote'), execution_target_id: 'target' }
+    const upload = vi.fn().mockResolvedValue(attachment({ id: 42, local_path: undefined }))
+    const local = attachment()
+    const result = await prepareRuntimeAttachmentsForDevice('target', [remote], [], [local], upload)
+    expect(result.attachmentIds).toEqual([42])
+    await expect(
+      prepareRuntimeAttachmentsForDevice(
+        'target',
+        [remote, { ...device('secondary', 'local'), execution_target_id: 'target' }],
+        [],
+        [local],
+        upload
+      )
+    ).rejects.toThrow(i18n.t('standIn.errors.executor_ambiguous'))
+    expect(upload).toHaveBeenCalledTimes(1)
+  })
 
   test('blocks cloud sending when local attachment upload is unavailable', async () => {
     await expect(

@@ -184,7 +184,15 @@ pub async fn task_member<M: Mysql>(
     task_id: i64,
     user_id: i64,
 ) -> MysqlResult<bool> {
-    let Some(task) = store.get_accessible_task(task_id).await? else {
+    // Membership follows the id's own table. Legacy ids must bypass the
+    // migration owner lookup. For native ids the labeled projection uses
+    // the same id routing and active-state predicate as the access store.
+    let task = if store.task_lookup(task_id).is_some() {
+        store.get_accessible_task(task_id).await?
+    } else {
+        store.get_active_task_any_owner(task_id).await?
+    };
+    let Some(task) = task else {
         return Ok(false);
     };
     if task_column::<i64>(&task, "user_id") == Some(user_id) {
@@ -335,6 +343,17 @@ fn bool_value(value: Option<&Value>, default: bool) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn membership_reads_the_labeled_task_and_denies_a_missing_parent() {
+        let mysql = wegent_backend_test_support::KindQueryCapture::default();
+        let store = wegent_task_store::task_store::DefaultTaskStore::new(mysql.clone());
+        assert!(!task_member(&mysql, &store, 42, 7).await.unwrap());
+        let reads = mysql.queries();
+        assert_eq!(reads.len(), 1);
+        assert!(reads[0].sql.contains("tasks.user_id AS tasks_user_id"));
+        assert!(reads[0].sql.contains("tasks.is_active IN (1, 2)"));
+    }
 
     #[test]
     fn scope_refs_match_the_normalized_source_shape() {

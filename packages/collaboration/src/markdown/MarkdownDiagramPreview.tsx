@@ -78,7 +78,7 @@ export function MarkdownDiagramPreview({
       data-scroll-anchor
       ref={containerRef}
       className={cn(
-        'relative max-w-full overflow-hidden bg-background',
+        'markdown-diagram relative max-w-full overflow-hidden bg-background',
         fullscreen ? 'h-full w-full' : 'mb-3 mt-2 rounded-lg border border-border'
       )}
       style={fullscreen ? undefined : { height: `${DIAGRAM_PREVIEW_HEIGHT_REM}rem` }}

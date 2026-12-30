@@ -1,0 +1,22 @@
+.icon {
+  position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
+  width: 16px;
+  height: 16px;
+  color: rgb(var(--color-reasoning-persistent));
+}
+
+.icon[data-sleeping='true'] {
+  color: rgb(var(--color-text-secondary));
+}
+
+.trace {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background-color: currentColor;
+  mask-repeat: no-repeat;
+  mask-size: 100% 100%;
+  will-change: transform;
+}

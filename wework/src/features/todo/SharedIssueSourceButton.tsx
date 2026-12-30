@@ -38,11 +38,9 @@ export function SharedIssueSourceButton({
   return (
     <Button
       variant="unstyled"
-      showTooltip={false}
       type="button"
       data-testid="independent-issue-open-source"
       aria-label={label}
-      title={label}
       className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 text-sm text-text-secondary hover:bg-muted md:min-h-8"
       onClick={() => {
         if (

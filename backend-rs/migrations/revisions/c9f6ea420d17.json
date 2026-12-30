@@ -1,0 +1,19 @@
+{
+  "revision": "c9f6ea420d17",
+  "parents": [
+    "b8ea6039f14c"
+  ],
+  "source": "20261214_c9f6ea420d17_index_subtask_message_order.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_task_id_message_id ON subtasks (task_id, message_id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM (SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='subtasks' AND SEQ_IN_INDEX IN (1,2) AND SUB_PART IS NULL AND IS_VISIBLE='YES' AND INDEX_TYPE='BTREE' GROUP BY INDEX_NAME HAVING SUM(SEQ_IN_INDEX=1 AND COLUMN_NAME='task_id')=1 AND SUM(SEQ_IN_INDEX=2 AND COLUMN_NAME='message_id')=1) AS equivalent_indexes",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": []
+}

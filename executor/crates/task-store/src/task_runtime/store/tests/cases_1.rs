@@ -57,6 +57,17 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
     let (directory, store, project) = chat_agent_store();
     let _ = directory;
     let agent = make_local_agent(&store, &project.id, "auto");
+    let agent = store
+        .update_chat_agent(
+            &project.id,
+            &agent.id,
+            serde_json::from_value(json!({
+                "version": agent.version,
+                "display_name": "Updated local assistant",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     let listed = store.list_chat_agents(&project.id).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "Local Bot");
@@ -69,17 +80,9 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Do the thing".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
                 priority: "high".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -88,20 +91,10 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
                 execution_payload: Some(json!({"message": "run it"})),
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -110,6 +103,10 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
         Some(agent.id.as_str())
     );
     assert_eq!(updated.status.as_deref(), Some("in_progress"));
+    assert_eq!(
+        updated.metadata["assignment_history"][0]["to_name"],
+        "Updated local assistant"
+    );
 
     let executions = store
         .list_executions(&project.id, None, None, false)
@@ -137,23 +134,28 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
 fn task_create_atomically_dispatches_to_agent() {
     let (directory, store, project) = chat_agent_store();
     let _ = directory;
-    let agent = make_local_agent(&store, &project.id, "auto");
+    let agent = store
+        .create_chat_agent(
+            &project.id,
+            serde_json::from_value(json!({
+                "name": "agent-mx7yi32k-58ix9s",
+                "display_name": "OpenCode workspace agent",
+                "runtime": "acp",
+                "execution_device_id": "local-device",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
 
     let task = store
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Run immediately".to_owned(),
                 description: "Do not require a second assignment update.".to_owned(),
-                status: "inbox".to_owned(),
                 priority: "high".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
                 assignee_agent_id: Some(agent.id.clone()),
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -164,6 +166,10 @@ fn task_create_atomically_dispatches_to_agent() {
     assert_eq!(
         task.metadata["assignment_history"][0]["to_id"],
         agent.id.as_str()
+    );
+    assert_eq!(
+        task.metadata["assignment_history"][0]["to_name"],
+        "OpenCode workspace agent"
     );
     let executions = store
         .list_executions(&project.id, None, None, false)
@@ -206,17 +212,11 @@ fn task_create_accepts_human_led_group_without_starting_manager_agent() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Coordinate manually".to_owned(),
                 description: "The human leader decides the next dispatch.".to_owned(),
-                status: "inbox".to_owned(),
                 priority: "medium".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
                 assignee_group_id: Some("human-led".to_owned()),
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -282,17 +282,10 @@ fn collaboration_group_resolves_agents_by_wegent_team_id() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Resolve manager".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
                 priority: "medium".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
                 assignee_group_id: Some("team-id-group".to_owned()),
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -399,17 +392,9 @@ fn local_comment_thread_and_enqueue_writeback() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Comment run".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
                 priority: "medium".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -483,20 +468,9 @@ fn local_comment_thread_and_enqueue_writeback() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
                 status: Some("in_review".to_owned()),
-                priority: None,
-                parent_id: None,
-                tags: None,
-                assignee_agent_id: None,
-                execution_payload: None,
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -610,6 +584,23 @@ fn local_comment_thread_and_enqueue_writeback() {
         .unwrap();
     assert_eq!(private.runtime_owner_user_id.as_deref(), Some("7"));
     assert!(!private.runtime_shared);
+
+    assert!(store
+        .delete_comment(&project.id, "another", &user_comment.message_id)
+        .is_err());
+    assert!(store
+        .delete_comment(&project.id, &task.id, &continuation.message_id)
+        .is_err());
+    store
+        .delete_comment(&project.id, &task.id, &user_comment.message_id)
+        .unwrap();
+    let remaining = store.list_comments(&project.id, &task.id, 0).unwrap();
+    assert!(!remaining
+        .iter()
+        .any(|row| row.message_id == user_comment.message_id));
+    assert!(remaining
+        .iter()
+        .any(|row| row.message_id == follow_up.message_id));
 }
 
 #[test]
@@ -620,17 +611,10 @@ fn collaboration_runtime_comment_does_not_move_parent_issue_to_review() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Coordinate work".to_owned(),
-                description: String::new(),
                 status: "in_progress".to_owned(),
                 priority: "medium".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -684,17 +668,10 @@ fn runtime_comment_keeps_issue_in_progress_while_followup_is_pending() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Continue work".to_owned(),
-                description: String::new(),
                 status: "in_progress".to_owned(),
                 priority: "medium".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -761,17 +738,8 @@ fn local_assignment_execution_writeback_stamps_runtime_address() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Assigned run".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -780,20 +748,9 @@ fn local_assignment_execution_writeback_stamps_runtime_address() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
-                execution_payload: None,
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();

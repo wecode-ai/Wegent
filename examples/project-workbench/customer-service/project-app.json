@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "name": "投诉处理台",
+  "version": "1.0.3",
+  "surface": "project",
+  "runtime": "web",
+  "entry": "dist/index.html",
+  "protocolMajor": 1,
+  "required": ["project.context", "data.read", "data.write", "agents.invoke"],
+  "optional": []
+}

@@ -1,9 +1,11 @@
+import { ChildIssueStatus } from './ChildIssueStatus'
 import { Button as ControlButton } from '../markdown/Button'
 import { ChevronRight, FileText, Link2, ListTodo } from 'lucide-react'
 import { taskDeviceLabel } from './taskBindingPresentation'
 import { cn } from './issueEditorSupport'
 import { TodoAttachmentSection } from './IssueEditorControls'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
+import { Tooltip } from '../controls/Tooltip'
 export function IssueDetailExecutionRail({ model }: { model: IssueDetailViewModel }) {
   const {
     props,
@@ -14,7 +16,7 @@ export function IssueDetailExecutionRail({ model }: { model: IssueDetailViewMode
     editProps,
     editable,
     item,
-    statusOptions,
+    project,
     deliveries,
     openDelivery,
     attachmentBusy,
@@ -99,7 +101,7 @@ export function IssueDetailExecutionRail({ model }: { model: IssueDetailViewMode
                         </span>
                         <span className="subtask-title">{child.title}</span>
                         <span className="who">
-                          {statusOptions.find(option => option.id === child.status)?.name}
+                          <ChildIssueStatus child={child} project={project} translate={t} />
                         </span>
                       </div>
                     ))}
@@ -170,12 +172,14 @@ export function IssueDetailExecutionRail({ model }: { model: IssueDetailViewMode
                         <Link2 className="icon" />
                       </span>
                       <span className="task-detail-rail-content">
-                        <span
-                          className="task-detail-rail-name"
-                          title={task.task_title || task.task_id}
+                        <Tooltip
+                          label={(task.task_title || task.task_id) ?? ''}
+                          onlyWhenTruncated="not-full"
                         >
-                          {task.task_title || task.task_id}
-                        </span>
+                          <span className="task-detail-rail-name">
+                            {task.task_title || task.task_id}
+                          </span>
+                        </Tooltip>
                         <span className="task-detail-rail-detail">
                           <span>{taskDeviceLabel(task, props.deviceNamesById)}</span>
                           <span>{t('todo.linked', '已关联')}</span>

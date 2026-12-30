@@ -267,15 +267,16 @@ export async function createDesktopScenario({
       await assertCompleted(testCase)
       await submit()
     } else {
+      // Both terminal writers lock the Issue before the execution and activity.
       const lock = await holdDatabaseLock(
         cloud,
-        'SELECT id FROM loop_item_executions WHERE id = %s FOR UPDATE',
-        [testCase.execution.id]
+        'SELECT id FROM loop_items WHERE id = %s FOR UPDATE',
+        [testCase.issue.id]
       )
       const submissions = Promise.all([submit(), proxy.release(testCase.terminal)])
       void submissions.catch(() => {})
       try {
-        const blocked = await lock.waitForBlockedQueries(2)
+        const blocked = await lock.waitForBlockedQueries(2, 'loop_items')
         evidence.push({ order: testCase.order, blockedTransactions: blocked.length })
       } finally {
         await lock.release()

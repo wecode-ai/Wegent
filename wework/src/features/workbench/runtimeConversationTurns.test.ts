@@ -143,11 +143,30 @@ describe('runtimeConversationTurns', () => {
     let turns: RuntimeConversationTurn[] = [
       {
         id: 'turn-streaming',
-        items: [],
+        items: [
+          {
+            type: 'block',
+            id: 'history',
+            position: 0,
+            block: requestBlock('history', 'turn-streaming'),
+          },
+        ],
         status: 'streaming',
       },
     ]
 
+    turns = reduceRuntimeConversationTurns(turns, {
+      type: 'block_created',
+      subtaskId: 'turn-streaming',
+      block: {
+        id: 'early-reply',
+        subtaskId: 'turn-streaming',
+        type: 'text',
+        content: 'Working',
+        status: 'done',
+        createdAt: 0,
+      },
+    })
     for (let index = 0; index < MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS + 20; index += 1) {
       turns = reduceRuntimeConversationTurns(turns, {
         type: 'block_created',
@@ -167,8 +186,8 @@ describe('runtimeConversationTurns', () => {
     const retainedBlockIds = turns[0].items.flatMap(item =>
       item.type === 'block' ? [item.id] : []
     )
-    expect(retainedBlockIds).toHaveLength(MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS)
-    expect(retainedBlockIds[0]).toBe('tool-20')
+    expect(retainedBlockIds).toHaveLength(MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS + 2)
+    expect(retainedBlockIds.slice(0, 3)).toEqual(['history', 'early-reply', 'tool-20'])
     expect(retainedBlockIds.at(-1)).toBe(`tool-${MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS + 19}`)
     expect(projectRuntimeConversationTurns(turns)[0]).toMatchObject({
       contentTruncated: true,

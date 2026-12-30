@@ -1,3 +1,4 @@
+import { PanelActionRow } from '@wegent/collaboration/controls/PanelActionRow'
 import { track } from '@/telemetry/client'
 import { useIntersectionEvent } from '@wegent/collaboration/dom-events'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -8,13 +9,15 @@ import type {
   EnvironmentHostService,
 } from '@/features/dsh-runtime/conversationHostServices'
 import { WEWORK_HOST_SERVICES } from '@/features/dsh-runtime/conversationHostServices'
-import { buildConversationOutputs } from '@/features/dsh-runtime/conversationOutputs'
+import { buildSummaryOutputs } from '@/features/dsh-runtime/conversationOutputs'
 import type { ConversationSummarySurfaceServices } from '@/features/dsh-runtime/conversationSummarySurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
 import { cn } from '@/lib/utils'
+import type { RuntimeHandoffIndex } from '@/features/workbench/runtimeHandoffIndex'
 import type { DeviceInfo, RuntimeSupervisorState } from '@/types/api'
+import { HandoffSegmentsList } from '@/components/chat/HandoffSegmentDivider'
 import type { EnvironmentInfo } from '@/types/environment'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
@@ -24,13 +27,13 @@ import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { GitBranch, Info, Link2 } from 'lucide-react'
 import { memo, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from './DesktopTopBar'
+import { PANE_HEADER_BUTTON_CLASS } from './paneHeaderStyles'
 import { EnvironmentSummaryOverview } from './EnvironmentSummaryOverview'
 import { TaskSupervisorStatusButton } from './TaskSupervisorControl'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 
 const EMPTY_MESSAGES: readonly WorkbenchMessage[] = []
-const EMPTY_OUTPUTS = buildConversationOutputs(EMPTY_MESSAGES)
+const EMPTY_OUTPUTS = buildSummaryOutputs(EMPTY_MESSAGES)
 const readEmptyOutputs = () => EMPTY_OUTPUTS
 const ignoreTranscript = () => () => {}
 const EnvironmentContribution = memo(DshContributionSlotSurface)
@@ -49,19 +52,17 @@ function DeliveryButton({ onDeliver, label }: { onDeliver: () => void; label: st
   const buttonRef = useRef<HTMLButtonElement>(null)
   useIntersectionEvent(buttonRef, observeDeliveryEntry, { threshold: 0.5 })
   return (
-    <ControlButton
-      variant="unstyled"
-      type="button"
+    <PanelActionRow
       data-testid="environment-delivery-button"
       ref={buttonRef}
       onClick={onDeliver}
-      className="flex h-9 w-full items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-muted"
+      className="hover:bg-muted"
     >
       <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary">
         <GitBranch className="h-[18px] w-[18px]" />
       </span>
       <span>{label}</span>
-    </ControlButton>
+    </PanelActionRow>
   )
 }
 
@@ -76,6 +77,7 @@ interface EnvironmentInfoPopoverProps {
   footer?: ReactNode
   devices?: DeviceInfo[]
   onRefresh?: () => Promise<void>
+  onRetry?: () => Promise<void>
   onCommitChanges?: (message: string) => Promise<void>
   onCommitAndPushChanges?: (message: string) => Promise<void>
   onPushChanges?: () => Promise<void>
@@ -92,6 +94,9 @@ interface EnvironmentInfoPopoverProps {
   supervisor?: RuntimeSupervisorState | null
   onConfigureSupervisor?: () => void
   onRunSupervisorNow?: () => Promise<RuntimeSupervisorState | null>
+  handoffSegments?: RuntimeHandoffIndex
+  loadHandoffSegments?: (segmentSeqs: readonly number[]) => Promise<boolean>
+  handoffTaskKey?: string
 }
 
 function commandStringArgument(args: unknown, key: string): string {
@@ -116,17 +121,16 @@ function gitRepositoryContextValue(
   return info.loading === true ? undefined : true
 }
 
-export function EnvironmentInfoPopover({
+function EnvironmentInfoContent({
   info,
+  onRetry,
   isGitRepository,
   transcript,
-  popoverContainer,
   docked = true,
   open,
   onOpenChange,
   footer,
   devices = [],
-  onRefresh,
   onCommitChanges,
   onCommitAndPushChanges,
   onPushChanges,
@@ -143,14 +147,11 @@ export function EnvironmentInfoPopover({
   supervisor,
   onConfigureSupervisor,
   onRunSupervisorNow,
+  handoffSegments,
+  loadHandoffSegments,
+  handoffTaskKey,
 }: EnvironmentInfoPopoverProps) {
   const { t } = useTranslation('common')
-  const theme = useCollaborationPortalTheme()
-  const taskSummaryToggleLabel = t('workbench.task_summary_toggle', '切换摘要')
-  function changeOpen(next: boolean) {
-    onOpenChange(next)
-    if (next) void onRefresh?.()
-  }
   const readOutputs = useMemo(() => {
     if (!open) return readEmptyOutputs
     let lastMessages: readonly WorkbenchMessage[] | undefined
@@ -158,7 +159,7 @@ export function EnvironmentInfoPopover({
     return () => {
       const messages = transcript.getSnapshot().messages
       if (messages !== lastMessages) {
-        currentOutputs = buildConversationOutputs(messages)
+        currentOutputs = buildSummaryOutputs(messages)
         lastMessages = messages
       }
       return currentOutputs
@@ -240,32 +241,33 @@ export function EnvironmentInfoPopover({
     workspaceIsGitRepository,
   ])
 
-  const content = (
+  return (
     <>
-      <EnvironmentSummaryOverview devices={devices} info={info} />
+      <EnvironmentSummaryOverview devices={devices} info={info} onRetry={onRetry} />
       <EnvironmentContribution
         attachedClassName="contents"
         props={contribution}
         slot={WEWORK_DSH_SLOTS.conversationSummary}
       />
 
-      {(onManageTodo || onDeliver || (supervisor && onConfigureSupervisor)) && (
+      {(onManageTodo ||
+        onDeliver ||
+        (supervisor && onConfigureSupervisor) ||
+        Boolean(handoffSegments && handoffSegments.length > 0)) && (
         <div className="mt-3 space-y-3">
           {(onManageTodo || onDeliver) && (
             <section className="border-t border-border pt-3">
               {onManageTodo && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
+                <PanelActionRow
                   data-testid="environment-todo-binding-button"
                   onClick={onManageTodo}
-                  className="flex h-9 w-full items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-muted"
+                  className="hover:bg-muted"
                 >
                   <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary">
                     <Link2 className="h-[18px] w-[18px]" />
                   </span>
                   <span className="min-w-0 flex-1 truncate">{todoLabel || '关联项目空间'}</span>
-                </ControlButton>
+                </PanelActionRow>
               )}
               {onDeliver && (
                 <DeliveryButton
@@ -287,20 +289,43 @@ export function EnvironmentInfoPopover({
               />
             </section>
           )}
+          {handoffSegments && handoffSegments.length > 0 && (
+            <section
+              data-testid="environment-handoff-segments-section"
+              className="border-t border-border pt-3"
+            >
+              <HandoffSegmentsList
+                key={handoffTaskKey}
+                segments={handoffSegments}
+                load={loadHandoffSegments}
+              />
+            </section>
+          )}
         </div>
       )}
       {footer && <div className="mt-3 border-t border-border pt-3">{footer}</div>}
     </>
   )
+}
 
+export function EnvironmentInfoPopover(props: EnvironmentInfoPopoverProps) {
+  const { docked = true, open, onOpenChange, onRefresh, popoverContainer } = props
+  const { t } = useTranslation('common')
+  const theme = useCollaborationPortalTheme()
+  const taskSummaryToggleLabel = t('workbench.task_summary_toggle', '切换摘要')
+  function changeOpen(next: boolean) {
+    onOpenChange(next)
+    if (next) void onRefresh?.()
+  }
+
+  const content = <EnvironmentInfoContent {...props} />
   const trigger = (
     <ControlButton
-      variant="ghost"
-      size="sm"
+      variant="unstyled"
       type="button"
       data-testid="environment-info-button"
       onClick={docked ? () => changeOpen(!open) : undefined}
-      className={cn(DESKTOP_TOP_BAR_BUTTON_CLASS, open && 'bg-muted text-text-primary')}
+      className={PANE_HEADER_BUTTON_CLASS}
       aria-expanded={open}
       aria-label={taskSummaryToggleLabel}
     >
@@ -333,7 +358,7 @@ export function EnvironmentInfoPopover({
             <div
               data-environment-info-popover
               data-testid="environment-info-popover"
-              className="pointer-events-auto mb-14 ml-2 mr-5 mt-3 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-5 text-text-primary shadow-lg"
+              className="pointer-events-auto absolute right-0 top-3 w-full max-h-[calc(100%-3.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3 text-text-primary shadow-lg"
             >
               {content}
             </div>,
@@ -344,11 +369,12 @@ export function EnvironmentInfoPopover({
             {...theme}
             aria-label={taskSummaryToggleLabel}
             align="end"
-            sideOffset={8}
-            collisionPadding={16}
+            anchor={popoverContainer}
+            sideOffset={12}
+            collisionPadding={12}
             data-environment-info-popover
             data-testid="environment-info-popover"
-            className={cn(theme.className, controlPopup, 'w-75 p-5')}
+            className={cn(theme.className, controlPopup, 'w-[300px] p-3')}
           >
             {content}
           </PopoverContent>

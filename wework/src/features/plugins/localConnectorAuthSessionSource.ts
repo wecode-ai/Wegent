@@ -9,14 +9,47 @@ import {
   type LocalConnectorAuthTransport,
 } from '@/api/local/localConnectorAuth'
 
-export function isBrowserAuthStatus(status: LocalConnectorAuthResult | null | undefined): boolean {
-  return status?.status === 'waiting_browser' || status?.status === 'verifying'
+function isBrowserAuthStatus(status: LocalConnectorAuthResult): boolean {
+  // Native browser flows own a sessionId as soon as preparation starts. QR flows use sid.
+  return (
+    Boolean(status.sessionId) ||
+    status.status === 'waiting_browser' ||
+    status.status === 'verifying'
+  )
+}
+
+// Only a poll for the same outstanding challenge may omit and reuse its image.
+function visibleAuthStatus(
+  next: LocalConnectorAuthResult,
+  previous: LocalConnectorAuthResult | null
+) {
+  if (
+    next.status !== 'waiting_scan' &&
+    next.status !== 'need_scan' &&
+    next.status !== 'need_login'
+  ) {
+    return next.qrImage || next.qrPath ? { ...next, qrImage: null, qrPath: null } : next
+  }
+  if (
+    next.qrImage ||
+    !previous?.qrImage ||
+    (next.sid && next.sid !== previous.sid) ||
+    (next.qrPath && next.qrPath !== previous.qrPath)
+  )
+    return next
+  return {
+    ...next,
+    sid: next.sid ?? previous.sid,
+    qrImage: previous.qrImage,
+    qrPath: previous.qrPath,
+  }
 }
 
 interface SessionSnapshot {
   status: LocalConnectorAuthResult | null
   error: string | null
   busy: boolean
+  usesBrowser: boolean
 }
 interface SessionObserver {
   t: TFunction
@@ -31,8 +64,12 @@ export function createLocalConnectorAuthSessionSource(
   intervalMs: number
 ) {
   const listeners = new Set<() => void>()
-  const cancelled = new Set<string>()
-  let snapshot: SessionSnapshot = { status: null, error: null, busy: false }
+  let snapshot: SessionSnapshot = {
+    status: null,
+    error: null,
+    busy: false,
+    usesBrowser: browserMode,
+  }
   let observer: SessionObserver | null = null
   let disposeAttempt: (() => void) | null = null
   let cancelAttempt: (() => void) | null = null
@@ -42,13 +79,12 @@ export function createLocalConnectorAuthSessionSource(
     listeners.forEach(listener => listener())
   }
   const cancelSession = (id: string) => {
-    if (cancelled.has(id)) return
-    cancelled.add(id)
     void transport.cancel(target, id).catch(() => undefined)
   }
   function begin() {
     if (!listeners.size) return
     const owner = ++revision
+    let usesBrowser = browserMode
     const attempt = beginOperation('plugin.authorize', {
       properties: pluginTelemetryIdentityFromParts({
         marketplace: 'local',
@@ -62,99 +98,69 @@ export function createLocalConnectorAuthSessionSource(
     const isCurrent = () => !disposed && revision === owner && listeners.size > 0
     const busyMessage = (error: unknown) =>
       isLocalConnectorAuthBusy(error) ? observer!.t('workbench.plugins_local_auth_busy') : null
-    const terminalError = (result: LocalConnectorAuthResult, usesBrowser: boolean) => {
+    const terminalError = (result: LocalConnectorAuthResult) => {
       if (result.status === 'cancelled') attempt.cancel()
       else attempt.fail('confirm')
-      return (
-        busyMessage(result.errorCode ?? result.hint) ||
-        result.hint ||
-        (usesBrowser
-          ? observer!.t(
-              'workbench.plugins_local_browser_failed',
-              '浏览器授权未完成，请重新开始登录'
-            )
-          : observer!.t('workbench.plugins_local_qr_expired', '二维码已失效，请重新开始登录'))
-      )
-    }
-    const terminal = (result: LocalConnectorAuthResult) =>
-      result.status === 'error' || result.status === 'expired' || result.status === 'cancelled'
-    const succeed = (result: LocalConnectorAuthResult) => {
-      authenticated = true
-      attempt.succeed()
-      if (isCurrent()) observer?.onSuccess(result)
-    }
-    const poll = async (startedAsBrowser: boolean) => {
-      if (!isCurrent()) return
-      try {
-        const next = await transport.poll(target, sessionId)
-        if (!isCurrent()) return
-        if (next.status === 'ok') authenticated = true
-        publish({
-          status: {
-            ...next,
-            qrImage: next.qrImage ?? snapshot.status?.qrImage ?? null,
-            qrPath: next.qrPath ?? snapshot.status?.qrPath ?? null,
-          },
-        })
-        if (!isCurrent()) return
-        if (next.status === 'ok') {
-          succeed(next)
-          return
-        }
-        if (terminal(next)) {
-          publish({ error: terminalError(next, startedAsBrowser || isBrowserAuthStatus(next)) })
-          return
-        }
-        pollTimer = setTimeout(() => void poll(startedAsBrowser), intervalMs)
-      } catch (error) {
-        if (!isCurrent()) return
-        attempt.fail('request')
-        publish({
-          error:
-            busyMessage(error) ||
-            formatOperationError(error, observer!.t('workbench.plugins_local_auth_poll_failed')),
-        })
+      if (result.retryable && result.actionScope === 'managed') {
+        return observer!.t(
+          'workbench.plugins_managed_login_pending_retry',
+          '云端连接尚未就绪。请重试连接。'
+        )
       }
+      const hint = busyMessage(result.errorCode ?? result.hint) || result.hint
+      if (hint) return hint
+      if (result.status === 'cancelled')
+        return observer!.t('workbench.plugins_local_auth_cancelled')
+      if (usesBrowser) return observer!.t('workbench.plugins_local_browser_failed')
+      return result.status === 'expired'
+        ? observer!.t('workbench.plugins_local_qr_expired')
+        : observer!.t('workbench.plugins_local_qr_failed')
     }
-    const start = async () => {
-      if (!isCurrent()) return
-      publish({ busy: true, error: null, status: null })
+    const receive = (result: LocalConnectorAuthResult) => {
+      usesBrowser ||= isBrowserAuthStatus(result)
+      const terminal =
+        result.status === 'error' || result.status === 'expired' || result.status === 'cancelled'
+      if (terminal && usesBrowser) sessionId = null
+      authenticated = result.status === 'ok'
+      const status = visibleAuthStatus(result, snapshot.status)
+      const error = terminal ? terminalError(result) : null
+      publish({ status, error, busy: false, usesBrowser })
+      if (!isCurrent() || terminal) return
+      if (authenticated) {
+        attempt.succeed()
+        observer?.onSuccess(result)
+        return
+      }
+      pollTimer = setTimeout(() => void request('poll'), intervalMs)
+    }
+    const request = async (action: 'start' | 'poll') => {
       if (!isCurrent()) return
       try {
-        const started = await transport.start(target)
+        const result =
+          action === 'start'
+            ? await transport.start(target)
+            : await transport.poll(target, sessionId)
         if (!isCurrent()) {
-          if (started.sessionId) cancelSession(started.sessionId)
+          if (action === 'start' && result.sessionId && result.status !== 'ok')
+            cancelSession(result.sessionId)
           return
         }
-        sessionId = started.sessionId ?? null
-        if (started.status === 'ok') authenticated = true
-        publish({ error: null, status: started })
-        if (!isCurrent()) return
-        if (started.status === 'ok') {
-          succeed(started)
-          return
-        }
-        const startedAsBrowser = browserMode || isBrowserAuthStatus(started)
-        if (terminal(started)) {
-          publish({ error: terminalError(started, startedAsBrowser) })
-          return
-        }
-        pollTimer = setTimeout(() => void poll(startedAsBrowser), intervalMs)
+        if (action === 'start') sessionId = result.sessionId ?? null
+        receive(result)
       } catch (error) {
         if (!isCurrent()) return
         attempt.fail('request')
+        const fallback =
+          action === 'poll'
+            ? observer!.t('workbench.plugins_local_auth_poll_failed')
+            : usesBrowser
+              ? observer!.t('workbench.plugins_local_browser_start_failed')
+              : observer!.t('workbench.plugins_local_qr_start_failed')
         publish({
-          error:
-            busyMessage(error) ||
-            formatOperationError(
-              error,
-              browserMode
-                ? observer!.t('workbench.plugins_local_browser_start_failed', '无法启动浏览器授权')
-                : observer!.t('workbench.plugins_local_qr_start_failed', '无法生成登录二维码')
-            ),
+          busy: false,
+          status: null,
+          error: busyMessage(error) || formatOperationError(error, fallback),
         })
-      } finally {
-        if (isCurrent()) publish({ busy: false })
       }
     }
     const dispose = () => {
@@ -169,10 +175,11 @@ export function createLocalConnectorAuthSessionSource(
     disposeAttempt = dispose
     cancelAttempt = () => {
       dispose()
-      publish({ busy: false })
+      publish({ busy: false, status: null, error: null })
     }
     // A discarded first subscription creates no native authorization window.
-    const startTimer = setTimeout(() => void start(), 0)
+    const startTimer = setTimeout(() => void request('start'), 0)
+    publish({ busy: true, error: null, status: null, usesBrowser })
   }
   return {
     getSnapshot: () => snapshot,

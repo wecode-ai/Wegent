@@ -64,6 +64,23 @@ export function inProjectCreateDialog(selector = '') {
   return selector ? `${dialog} ${selector}` : dialog
 }
 
+/** The first group combines the cloud personal group and existing local records. */
+export async function openPersonalProjectCreation(control, contentSelector) {
+  const trigger = inCollaborationSidebar(
+    '[data-testid="collaboration-project-tree"] > .collaboration-workspace-group:first-child .collaboration-workspace-action-trigger',
+    contentSelector
+  )
+  await revealCollaborationSidebarElement(control, trigger)
+  await control.command('clickWhenEnabled', trigger, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="collaboration-workspace-nav-create-project"]',
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+}
+
 export async function openDirectProjectCreation(
   control,
   contentSelector,
@@ -167,12 +184,12 @@ export async function waitForTestIdByText(
 }
 
 export async function selectWhenOptionAvailable(control, selector, value, timeoutMs) {
-  if ((await control.command('getAttribute', selector, { value: 'role' })) !== 'combobox') {
+  if (Number(await control.command('getElementCount', `select:is(${selector})`)) > 0) {
     await control.command('waitFor', `${selector} option[value=${JSON.stringify(value)}]`, {
       timeoutMs,
     })
   }
-  await control.command('select', selector, { value })
+  await control.command('select', selector, { value, timeoutMs })
 }
 
 export async function selectAgentEnvironment(
@@ -246,12 +263,17 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('clickWhenEnabled', firstDevice, { timeoutMs })
   const modelMenu = `[data-testid="${prefix}-model-menu"]`
   const nativeOption = `${modelMenu} [role="option"][data-value='${identity}']`
+  const openModelMenu = async () => {
+    await control.command('waitFor', model, { enabled: true, timeoutMs })
+    await control.command('scrollIntoView', model, { visible: true })
+    await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  }
   const revealNativeOption = async () => {
     await control.command('waitFor', nativeOption, { timeoutMs })
     await control.command('scrollIntoView', nativeOption, { visible: true })
     await control.command('waitFor', nativeOption, { timeoutMs, visible: true })
   }
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: identity, timeoutMs })
   await control.command('waitFor', `${model}[data-value='${identity}']`, { timeoutMs })
@@ -262,7 +284,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
     timeoutMs,
     true
   )
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await control.command('waitFor', modelMenu, { timeoutMs, visible: true })
   assert.equal(
     Number(await control.command('getElementCount', `${nativeOption}:not([aria-disabled="true"])`)),
@@ -272,7 +294,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('press', model, { key: 'Escape' })
   await control.command('waitFor', `${model}[aria-expanded="false"]`, { timeoutMs })
   await selectAgentEnvironment(control, `${prefix}-environment`, environmentId, timeoutMs)
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: 'user_select' })
   await control.command('waitFor', `${model}[data-value="user_select"]`, { timeoutMs })
@@ -303,72 +325,6 @@ export async function setAgentRuntimeExpanded(control, dialogId, expanded, timeo
   await control.command('waitFor', `${selector}[aria-expanded="${expanded}"]`, { timeoutMs })
 }
 
-/** Use a stable cloud resource identity and exercise the inline runtime disclosure. */
-export async function selectCloudAgentModel(
-  control,
-  request,
-  modelName,
-  timeoutMs,
-  environmentId = null
-) {
-  const dialog = 'wework-agent-resource-creator'
-  await control.command('waitFor', `[data-testid="${dialog}-tab-runtime"][aria-expanded="false"]`, {
-    timeoutMs,
-  })
-  const selector = '[data-testid="wework-agent-model"]'
-  await control.command(
-    'waitFor',
-    `${selector}[data-value]:not([data-value=""]):not([data-value="user_select"])`,
-    { timeoutMs }
-  )
-  const defaultModel = await control.command('getValue', selector)
-  await control.command('waitFor', '[data-testid="wework-agent-resource-create"]:not(:disabled)', {
-    timeoutMs,
-  })
-  await setAgentRuntimeExpanded(control, dialog, true, timeoutMs)
-  await control.command('clickWhenEnabled', selector)
-  const modelOptions =
-    '[data-testid="wework-agent-model-menu"] [role="option"]:not([data-value=""]):not([data-value="user_select"]):not([aria-disabled="true"])'
-  await control.command('waitFor', modelOptions, { timeoutMs })
-  assert.equal(
-    defaultModel,
-    await control.command('getAttribute', modelOptions, { value: 'data-value' }),
-    'The first listed cloud model must be selected before opening runtime settings'
-  )
-  await control.command('setExpanded', selector, { value: 'false', timeoutMs })
-  await control.command('waitFor', '[data-testid="wework-agent-model-menu"]', {
-    visible: false,
-    timeoutMs,
-  })
-  await selectAgentEnvironment(
-    control,
-    'wework-agent-environment',
-    environmentId === null ? 'policy:project_pool' : String(environmentId),
-    timeoutMs,
-    true
-  )
-  const models = await request(
-    '/api/models/unified?include_config=false&scope=all&model_category_type=llm&client_origin=wework'
-  )
-  const model = models.data.find(item => item.name === modelName && item.type === 'public')
-  assert.ok(model, `The cloud model ${modelName} must be available to the creating user`)
-  const identity = JSON.stringify([
-    'codex',
-    'cloud',
-    model.type,
-    model.namespace,
-    model.resourceUserId,
-    model.name,
-  ])
-  await selectWhenOptionAvailable(control, selector, identity, timeoutMs)
-  await setAgentRuntimeExpanded(control, dialog, false, timeoutMs)
-  const summary = await control.command('getText', `[data-testid="${dialog}-runtime-summary"]`)
-  assert.ok(
-    summary.includes(model.displayName || model.name),
-    'The collapsed runtime summary must show the selected model'
-  )
-}
-
 export async function openProjectAgentCreator(
   control,
   addSelector,
@@ -396,10 +352,11 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`
   )
+  const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
   if (deviceId) {
-    const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
     const candidate = `${contentSelector} [data-testid="collaboration-project-execution-environment-candidate-${deviceId}"]`
-    await control.command('click', pickerToggle)
+    await control.command('clickWhenEnabled', pickerToggle, { timeoutMs })
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
     await control.command('waitFor', candidate, { visible: true, timeoutMs })
     await control.command('click', pickerToggle)
     await control.command('clickThenMacrotask', pickerToggle, {
@@ -420,12 +377,11 @@ export async function configureFirstProjectExecutionEnvironment(
       0,
       'Reopening the device picker replaced candidates with a loading placeholder'
     )
-    await control.command('clickWhenEnabled', candidate, { timeoutMs })
-    await control.command(
-      'waitFor',
-      `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`,
-      { visible: true, timeoutMs }
-    )
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
+    await control.command('clickWhenEnabled', candidate, { visible: true, timeoutMs })
+    const assigned = `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`
+    await control.command('scrollIntoView', assigned, { visible: true, timeoutMs })
+    await control.command('waitFor', assigned, { visible: true, timeoutMs })
     assert.equal(
       Number(
         await control.command(
@@ -446,12 +402,23 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-project"]`
   )
-  // Reopening must expose cached runners and an enabled picker before refresh completes.
+  // Local projects get their devices from the desktop, without a project grant picker.
+  // Both paths must expose an enabled device action before the refresh completes.
+  const deviceAction = deviceId
+    ? pickerToggle
+    : `${contentSelector} button[data-testid^="collaboration-project-execution-environment-actions-toggle-"]`
   await control.command(
     'clickThenMacrotask',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`,
-    { target: `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]` }
+    { target: deviceAction }
   )
+  if (!deviceId) {
+    assert.equal(
+      Number(await control.command('getElementCount', pickerToggle)),
+      0,
+      'Local projects must not offer cloud device authorization'
+    )
+  }
   assert.equal(
     Number(
       await control.command(
@@ -470,10 +437,7 @@ export async function configureFirstProjectExecutionEnvironment(
     /在线/,
     'Reopening execution environments lost the configured device'
   )
-  await control.command(
-    'click',
-    `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
-  )
+  await control.command('click', deviceAction)
 }
 
 async function waitForNativeCollaborationPlatform(
@@ -548,7 +512,16 @@ async function prepareLocalProjectRepository(projectName) {
   return workspacePath
 }
 
-/** Seed an existing offline project through production Native APIs; project-first-navigation covers creation UI. */
+/** Recreate a legacy collaboration record independently of the code project catalog. */
+export function importLegacyCollaborationProject(control, projectKey, name, path) {
+  return requestExecutor(
+    control,
+    'projects.import_code_project',
+    { project_key: projectKey, name, roots: [path] },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+}
+
 export async function createLocalCollaborationProject(control, contentSelector, projectName) {
   const workspacePath = await prepareLocalProjectRepository(projectName)
   const projectKey = randomUUID()
@@ -558,11 +531,11 @@ export async function createLocalCollaborationProject(control, contentSelector, 
     { projectKey, name: projectName, roots: [workspacePath], runtime: 'codex' },
     DEFAULT_STEP_TIMEOUT_MS
   )
-  const project = await requestExecutor(
+  const project = await importLegacyCollaborationProject(
     control,
-    'projects.import_code_project',
-    { project_key: projectKey, name: projectName, roots: [workspacePath] },
-    DEFAULT_STEP_TIMEOUT_MS
+    projectKey,
+    projectName,
+    workspacePath
   )
   await reloadMainWindow(control, 'The existing offline project did not appear after native import')
   await waitForNativeCollaborationPlatform(control, contentSelector)
@@ -573,37 +546,7 @@ export async function createLocalCollaborationProject(control, contentSelector, 
   await revealCollaborationSidebarElement(control, selector)
   await control.command('click', selector)
   await waitForLocalProjectNavigation(control, contentSelector, projectName)
-}
-
-export async function completeLocalCollaborationFolderImport(control, projectName) {
-  const workspacePath = await prepareLocalProjectRepository(projectName)
-  await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForFolderPickerInitialized(control)
-  await control.command('fill', '[data-testid="device-folder-path-input"]', {
-    value: workspacePath,
-  })
-  await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-  await waitForFolderPathReady(control, workspacePath)
-  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('fill', '[data-testid="local-project-create-name-input"]', {
-    value: projectName,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="confirm-local-project-create-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
-    visible: false,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  return project
 }
 
 async function waitForFolderPathReady(control, expectedPath) {
@@ -739,6 +682,28 @@ async function waitForWorkbenchDebugState(
   throw new Error(`${message}: ${JSON.stringify(lastSnapshot)}`)
 }
 
+export async function stopRuntimeResponse(
+  control,
+  { button = '[data-testid="pause-response-button"]', timeoutMs = DEFAULT_STEP_TIMEOUT_MS } = {}
+) {
+  await control.command('clickWhenEnabled', button, { visible: true, timeoutMs })
+  await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', { timeoutMs })
+}
+
+export async function reopenRuntimeConversation(control, { taskId, row, timeoutMs }) {
+  await control.command('waitFor', row, { timeoutMs })
+  await control.command('clickWhenEnabled', row, { timeoutMs })
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.transcript?.loading === false,
+    `The restarted workbench did not restore conversation ${taskId}`,
+    timeoutMs
+  )
+}
+
 async function waitForStableSnapshot(control, predicate, message) {
   const startedAt = Date.now()
   let stableSince = null
@@ -860,7 +825,7 @@ async function capturePrimaryVerificationScreenshot(control, selector) {
 
 async function verifyWorkspaceDocumentTabs(control) {
   await ensureExperimentalFeaturesEnabled(control)
-  await control.command('waitFor', '[data-testid="workspace-tab-strip"]', {
+  await control.command('waitFor', '[data-testid="desktop-views"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('navigate', 'body', { value: '/' })
@@ -903,7 +868,17 @@ async function verifyWorkspaceDocumentTabs(control) {
   )
   const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
   const addedTab = `[data-testid="workspace-tab-select-board-${addedBoardTabSuffix}"]`
-  const firstTab = '[data-testid="workspace-tab-strip"] > :first-child [role="tab"]'
+  const [strip, addTab] = JSON.parse(
+    await control.command(
+      'getElementMetrics',
+      '[data-testid="workspace-tab-strip"], [data-testid="workspace-tab-add"]'
+    )
+  )
+  assert.ok(addTab.hitTestVisible, 'Keep New tab accessible after opening another tab')
+  assert.equal(addTab.left - strip.right, 4, 'Place New tab immediately after the tab strip')
+  assert.equal(addTab.top + addTab.height / 2, strip.top + strip.height / 2)
+  const firstTab =
+    '[data-testid="workspace-tab-strip"] > :first-child [data-testid="workspace-tab-select-main-workspace"]'
   for (const [from, key, to] of [
     [addedTab, '1', firstTab],
     [firstTab, '[', addedTab],
@@ -921,7 +896,7 @@ async function verifyWorkspaceDocumentTabs(control) {
     'workspace-tab-'.length
   )
   assert.ok(initialTaskTabId, 'The initial task tab could not be identified')
-  await control.command('click', `[data-testid="workspace-tab-select-${initialTaskTabId}"]`)
+  await control.command('click', firstTab)
   await control.command('waitFor', '[data-tab-kind="task"][aria-selected="true"]', {
     text: '任务',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -937,6 +912,86 @@ async function verifyWorkspaceDocumentTabs(control) {
       )
     },
     'Closing the added project-space document tab did not preserve the original tabs'
+  )
+
+  const initialTaskTabTestIds = workspaceTabIds(initialSnapshot, 'task')
+  await control.command('click', '[data-testid="workspace-tab-add"]')
+  await control.command('waitFor', '[data-testid="workspace-tab-add-menu"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="workspace-tab-add-task"]')
+  const openedTaskSnapshot = await waitForSnapshot(
+    control,
+    snapshot => workspaceTabIds(snapshot, 'task').length === initialTaskTabTestIds.length + 1,
+    'Adding a second task tab did not create a distinct tab'
+  )
+  const addedTaskTabTestId = workspaceTabIds(openedTaskSnapshot, 'task').find(
+    testId => !initialTaskTabTestIds.includes(testId)
+  )
+  assert.ok(addedTaskTabTestId, 'The newly added task tab could not be identified')
+  const addedTaskTabId = addedTaskTabTestId.slice('workspace-tab-'.length)
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-tab-select-${addedTaskTabId}"][aria-selected="true"]`,
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+  const secondTaskHeader = `[data-testid="chrome-titlebar"] [id="workbench-main-header-portal:${addedTaskTabId}"]`
+  const secondTaskRightPanelToggle = `${secondTaskHeader} [data-testid="toggle-right-workspace-panel-button"]`
+  await control.command(
+    'waitFor',
+    `${secondTaskHeader} [data-testid="workbench-split-actions"] [data-testid^="workbench-pane-menu-"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command(
+    'waitFor',
+    `${secondTaskHeader} [data-testid="toggle-bottom-workspace-panel-button"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command('waitFor', secondTaskRightPanelToggle, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', secondTaskRightPanelToggle)
+  const secondTaskChatOption = `[data-testid="workspace-tab-content-${addedTaskTabId}"] [data-testid="right-workspace-chat-option"]`
+  await control.command('waitFor', secondTaskChatOption, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', secondTaskChatOption)
+  const secondTaskRightPanelTabBar =
+    process.platform === 'win32'
+      ? `[data-testid="workspace-tab-content-${addedTaskTabId}"] [data-testid="right-workspace-tabbar"]`
+      : `${secondTaskHeader} [data-testid="titlebar-right-panel"] [data-testid="right-workspace-tabbar"]`
+  await control.command('waitFor', secondTaskRightPanelTabBar, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', firstTab)
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-tab-select-${initialTaskTabId}"][aria-selected="true"]`,
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+  await control.command(
+    'waitFor',
+    `[data-testid="chrome-titlebar"] [id="workbench-main-header-portal:${initialTaskTabId}"] [data-testid="toggle-right-workspace-panel-button"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command('click', `[data-testid="workspace-tab-close-${addedTaskTabId}"]`)
+  await waitForSnapshot(
+    control,
+    snapshot => {
+      const taskTabIds = workspaceTabIds(snapshot, 'task')
+      return (
+        !taskTabIds.includes(addedTaskTabTestId) &&
+        initialTaskTabTestIds.every(testId => taskTabIds.includes(testId))
+      )
+    },
+    'Closing the added task tab did not restore the original task tabs'
   )
   await captureVerificationScreenshot(control, 'workspace-tabs-02-task-restored.png')
 }
@@ -955,22 +1010,21 @@ async function reloadMainWindow(control, errorMessage) {
 
 async function verifyWorkspaceTabsWithoutExperiments(control) {
   await ensureExperimentalFeaturesDisabled(control)
-  await control.command('waitFor', '[data-testid="workspace-tab-strip"]', {
+  await control.command('waitFor', '[data-testid="desktop-views"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  const tabStripSnapshot = JSON.parse(
-    await control.command('snapshot', '[data-testid="workspace-tab-strip"]')
-  )
+  const workspaceSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.ok(
-    workspaceTabIds(tabStripSnapshot, 'task').length > 0,
+    workspaceTabIds(workspaceSnapshot, 'task').length > 0,
     'Disabling experiments removed the task tab'
   )
-  assert.ok(
-    workspaceTabIds(tabStripSnapshot, 'agent').length > 0,
-    'Disabling experiments removed the Agent tab'
+  assert.equal(
+    workspaceSnapshot.testIds.includes('workspace-tab-strip'),
+    false,
+    'The primary workspace must not display a redundant tab strip'
   )
   assert.ok(
-    workspaceTabIds(tabStripSnapshot, 'board').length > 0,
+    workspaceTabIds(workspaceSnapshot, 'board').length > 0,
     'Disabling experiments removed the project-space tab'
   )
 
@@ -985,6 +1039,11 @@ async function verifyWorkspaceTabsWithoutExperiments(control) {
     addMenuSnapshot.testIds.includes('workspace-tab-add-task'),
     'The new-tab menu removed task creation while experiments were disabled'
   )
+  await control.command('waitFor', '[data-testid="workspace-tab-add-agent"]', {
+    visible: true,
+    text: 'Wegent',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   assert.ok(
     addMenuSnapshot.testIds.includes('workspace-tab-add-agent'),
     'The new-tab menu removed Agent creation while experiments were disabled'
@@ -992,6 +1051,10 @@ async function verifyWorkspaceTabsWithoutExperiments(control) {
   assert.ok(
     addMenuSnapshot.testIds.includes('workspace-tab-add-board'),
     'Disabling experiments removed project-space creation from the new-tab menu'
+  )
+  assert.ok(
+    !addMenuSnapshot.testIds.some(id => id.startsWith('workspace-tab-add-smart-app')),
+    'Custom workbenches and management belong in the workbench menu'
   )
   await captureVerificationScreenshot(control, 'workspace-tabs-00-experiments-disabled.png')
   await control.command('click', '[data-testid="workspace-tab-add"]')
@@ -1011,9 +1074,7 @@ async function verifyDefaultTaskBoardAssociation(control) {
       '[data-testid="workspace-tab-select-fixed-task"][aria-selected="true"]',
       { timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
     )
-    const startupTabs = JSON.parse(
-      await control.command('snapshot', '[data-testid="workspace-tab-strip"]')
-    )
+    const startupTabs = JSON.parse(await control.command('snapshot', 'body'))
     assert.deepEqual(
       workspaceTabIds(startupTabs, 'board'),
       [FIXED_BOARD_TAB_ID],
@@ -1034,36 +1095,36 @@ async function verifyDefaultTaskBoardAssociation(control) {
       text: 'workspace',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    const taskTabTestId = await control.command(
+    const taskTabId = await control.command(
       'getAttribute',
-      '[data-tab-kind="task"][aria-selected="true"]',
-      { value: 'data-testid' }
+      '[data-tab-kind="task"][aria-selected="true"]:not([inert] *)',
+      { value: 'data-tab-id' }
     )
-    assert.ok(
-      taskTabTestId,
-      'The active task tab identity was unavailable before association setup'
-    )
+    assert.ok(taskTabId, 'The active task tab identity was unavailable before association setup')
+    // The same task can move between the sidebar and the tab strip after reload.
+    const taskTabSelector = `[data-tab-kind="task"][data-tab-id="${taskTabId}"]:not([inert] *)`
 
     await control.command('waitFor', '[data-testid="project-space-context-pill"]', {
       text: '我的任务',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
     await captureVerificationScreenshot(control, 'workspace-01-new-task.png')
-    return taskTabTestId
+    return taskTabSelector
   } finally {
     await ensureExperimentalFeaturesEnabled(control)
   }
 }
 
+const selectedDocumentBoard =
+  '[data-testid="workspace-tab-strip"] [data-tab-kind="board"][aria-selected="true"]'
+
 async function activeOrdinaryBoardContentSelector(control, message) {
-  await control.command('waitFor', '[data-tab-kind="board"][aria-selected="true"]', {
+  await control.command('waitFor', selectedDocumentBoard, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const activeBoardTabTestId = await control.command(
-    'getAttribute',
-    '[data-tab-kind="board"][aria-selected="true"]',
-    { value: 'data-testid' }
-  )
+  const activeBoardTabTestId = await control.command('getAttribute', selectedDocumentBoard, {
+    value: 'data-testid',
+  })
   assert.ok(
     activeBoardTabTestId?.startsWith('workspace-tab-select-board-'),
     `${message}: ${activeBoardTabTestId}`
@@ -1092,14 +1153,15 @@ async function requireActiveWorkItemsTab(control, message) {
 }
 
 async function requireActiveCollaborationTab(control, message, { fixed = false } = {}) {
-  await control.command('waitFor', '[data-tab-kind="board"][aria-selected="true"]', {
+  const selected = fixed
+    ? '[data-testid="workspace-tab-content-fixed-board"][aria-hidden="false"] [data-testid="workspace-tab-select-fixed-board"][aria-selected="true"]'
+    : selectedDocumentBoard
+  await control.command('waitFor', selected, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const activeBoardTabTestId = await control.command(
-    'getAttribute',
-    '[data-tab-kind="board"][aria-selected="true"]',
-    { value: 'data-testid' }
-  )
+  const activeBoardTabTestId = await control.command('getAttribute', selected, {
+    value: 'data-testid',
+  })
   const expectedPrefix = fixed ? 'workspace-tab-select-fixed-board' : 'workspace-tab-select-board-'
   assert.ok(activeBoardTabTestId?.startsWith(expectedPrefix), `${message}: ${activeBoardTabTestId}`)
   const activeBoardTabId = activeBoardTabTestId.slice('workspace-tab-select-'.length)
@@ -1166,7 +1228,7 @@ async function verifyTrackedTaskBoardRunningStatus(
   }
 }
 
-async function verifyTrackedTaskRunningStatus(control, taskTabTestId) {
+async function verifyTrackedTaskRunningStatus(control, taskTabSelector) {
   const { activeBoardContentSelector, reviewColumnSelector, runningColumnSelector } =
     await verifyTrackedTaskBoardRunningStatus(control)
   const boardCardSelector = [
@@ -1219,8 +1281,8 @@ async function verifyTrackedTaskRunningStatus(control, taskTabTestId) {
     'Reloading left the active task Issue in the review column'
   )
 
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
-  await control.command('waitFor', `[data-testid="${taskTabTestId}"][aria-selected="true"]`, {
+  await control.command('click', taskTabSelector)
+  await control.command('waitFor', `${taskTabSelector}[aria-selected="true"]`, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('waitFor', '[data-testid="message-user"]', {
@@ -1263,8 +1325,8 @@ async function openBoardTaskPageByText(control, activeBoardContentSelector, text
   )
 }
 
-async function enrichTrackedDefaultIssueTitle(control, taskTabTestId, title) {
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+async function enrichTrackedDefaultIssueTitle(control, taskTabSelector, title) {
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', '[data-testid="work-item-guide-summary-title"]', {
     text: 'WEWORK_DESKTOP_E2E_TASK',
     visible: true,
@@ -1297,14 +1359,14 @@ async function enrichTrackedDefaultIssueTitle(control, taskTabTestId, title) {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     }
   )
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
 }
 
-async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
+async function verifyExplicitlyTrackedTask(control, taskTabSelector) {
   const issuePanel =
     '[data-testid="right-workspace-panel-shell"][aria-hidden="false"] [data-testid="work-item-context-panel"]'
   const comment = '从任务页 Issue 详情发送的动态在协作页保持一致'
@@ -1419,15 +1481,15 @@ async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
     'workspace-07-independent-tab.png',
     activeBoardContentSelector
   )
-  await verifyExistingTaskBoardAssociation(control, taskTabTestId)
+  await verifyExistingTaskBoardAssociation(control, taskTabSelector)
 }
 
 async function verifyExistingTaskBoardAssociation(
   control,
-  taskTabTestId,
+  taskTabSelector,
   { captureScreenshots = true } = {}
 ) {
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1441,7 +1503,11 @@ async function verifyExistingTaskBoardAssociation(
     control,
     'The source work-item navigation did not open its My Tasks tab'
   )
-  await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+  await control.command('click', '[data-testid="workspace-tab-select-main-workspace"]')
+  await control.command(
+    'click',
+    '[data-workspace-tab-content][aria-hidden="false"] [data-testid="workspace-tab-select-fixed-board"]'
+  )
   const activeBoardContentSelector = await requireActiveCollaborationTab(
     control,
     'The fixed collaboration tab did not open the collaboration platform',
@@ -1492,7 +1558,7 @@ async function verifyExistingTaskBoardAssociation(
     }
   )
 
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1621,7 +1687,7 @@ async function verifyExistingTaskBoardAssociation(
       movedBoardContentSelector
     )
   }
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1693,14 +1759,18 @@ async function verifyExistingTaskBoardAssociation(
   // The final association displays a different Issue; finish its read before the draft baseline.
   await waitForViewedIssueRead(control, targetProjectName, existingTargetTitle)
   await verifyNewTaskBoardAssociation(control, targetProjectName, existingTargetTitle)
-  await control.command('click', `[data-testid="${taskTabTestId}"]`)
+  await control.command('click', taskTabSelector)
 }
 
 function workspaceTabIds(snapshot, kind) {
-  return snapshot.testIds.filter(
-    testId =>
-      testId === `workspace-tab-fixed-${kind}` || testId.startsWith(`workspace-tab-${kind}-`)
-  )
+  // Count each selectable workspace once, whether it lives in the rail or the document strip.
+  return snapshot.testIds
+    .filter(
+      id =>
+        id === `workspace-tab-select-fixed-${kind}` ||
+        id.startsWith(`workspace-tab-select-${kind}-`)
+    )
+    .map(id => id.replace('workspace-tab-select-', 'workspace-tab-'))
 }
 
 function allWorkspaceTabIds(snapshot) {

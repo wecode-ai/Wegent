@@ -1,7 +1,8 @@
-import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { deferRuntimeDiagnostic, logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload } from '@/types/api'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
+import { publishProjectSpaceTaskBindingChanged } from '@/features/todo/projectSpaceSelection'
 import { observeRuntimePluginInvocation } from '@/features/plugins/pluginInvocationTelemetry'
 import {
   isRuntimeChatStreamDebugEnabled,
@@ -62,6 +63,39 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           })
         }
       }
+    }
+    if (event.event === 'project.task.linked' || event.event === 'project.task.unlinked') {
+      const { deviceId, taskId, projectId, projectStore, itemId } = event.payload
+      if (
+        typeof deviceId === 'string' &&
+        typeof taskId === 'string' &&
+        typeof projectId === 'string' &&
+        (projectStore === 'local' || projectStore === 'backend') &&
+        typeof itemId === 'string'
+      ) {
+        const selected = asRecord(event.payload.selectedProject)
+        publishProjectSpaceTaskBindingChanged({
+          type: event.event === 'project.task.linked' ? 'bound' : 'unbound',
+          task: { deviceId, taskId },
+          project: { projectStore, projectId },
+          itemId,
+          ...(event.event === 'project.task.unlinked' &&
+          projectStore === 'backend' &&
+          event.payload.restorationFailed === true
+            ? { restorationFailed: true }
+            : {}),
+          ...(typeof selected.projectId === 'string' &&
+          (selected.projectStore === 'local' || selected.projectStore === 'backend')
+            ? {
+                selectedProject: {
+                  projectId: selected.projectId,
+                  projectStore: selected.projectStore,
+                },
+              }
+            : {}),
+        })
+      }
+      return
     }
     try {
       observeRuntimePluginInvocation(event)
@@ -171,9 +205,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           subscription.textDeltaCount
         )
       if (!handlesResponseApiEvent(subscription.handlers, event.event)) continue
-      const measureHandler =
-        import.meta.env.VITE_WEWORK_E2E === 'true' &&
-        (event.event === 'runtime.turn.updated' || event.event === 'response.created')
+      const measureHandler = import.meta.env.VITE_WEWORK_E2E === 'true'
       const startedAt = measureHandler ? performance.now() : 0
       try {
         measureRuntimeStreamEvent(event.event, () => {
@@ -195,11 +227,15 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         if (measureHandler) {
           const durationMs = performance.now() - startedAt
           if (durationMs >= 16) {
-            logRuntimeTaskCreateStage(
+            deferRuntimeDiagnostic(
               event.event === 'runtime.turn.updated'
                 ? 'runtime-slow-turn-handler'
-                : 'runtime-slow-response-created-handler',
+                : event.event === 'response.created'
+                  ? 'runtime-slow-response-created-handler'
+                  : 'runtime-slow-stream-handler',
               {
+                event: event.event,
+                startedAt,
                 sequence: event.sequence,
                 subscriptionId,
                 durationMs,
@@ -232,8 +268,24 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
 
   function queueNativeEvent(event: LocalExecutorEvent): void {
     if (!isBatchableRuntimeStreamEvent(event)) {
+      const measureTurn =
+        import.meta.env.VITE_WEWORK_E2E === 'true' && event.event === 'runtime.turn.updated'
+      const pendingEvent = measureTurn ? pendingStreamEvent?.event : undefined
+      const startedAt = measureTurn ? performance.now() : 0
       flushPendingStreamEvent()
+      const flushedAt = measureTurn ? performance.now() : 0
       processNativeEvent(event)
+      if (measureTurn) {
+        const endedAt = performance.now()
+        if (endedAt - startedAt >= 50) {
+          deferRuntimeDiagnostic('runtime-slow-native-turn', {
+            sequence: event.sequence,
+            pendingEvent,
+            flushMs: flushedAt - startedAt,
+            dispatchMs: endedAt - flushedAt,
+          })
+        }
+      }
       return
     }
 
@@ -584,6 +636,7 @@ function hasLocalExecutorResponseHandlers(handlers: ChatStreamHandlers): boolean
     handlers.onRuntimeGoalUpdated ||
     handlers.onRuntimeGoalCleared ||
     handlers.onRuntimeSupervisorUpdated ||
+    handlers.onRuntimeTaskHandoff ||
     handlers.onRuntimeTurnUpdated ||
     handlers.onRuntimePlanUpdated ||
     handlers.onGuidanceApplied ||

@@ -4,6 +4,14 @@
 import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import type { CollaborationView } from '@wegent/collaboration'
 
+export async function openIssueParticipants(page: Page): Promise<Locator> {
+  const trigger = page.getByTestId('issue-primary-metadata').getByTestId('cloud-todo-collaborators')
+  await trigger.click({ timeout: 10_000 })
+  const participants = page.getByRole('dialog', { name: /^(参与者|Participants)$/ })
+  await expect(participants).toBeVisible({ timeout: 10_000 })
+  return participants
+}
+
 /** The drawer can be visible while its entry transition still moves pointer targets. */
 export async function waitForIssueDrawerToSettle(page: Page): Promise<void> {
   const drawer = page.getByTestId('issue-conversation-drawers')

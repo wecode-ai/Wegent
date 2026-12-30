@@ -45,7 +45,7 @@ fn build_share_url(base_url: &str, share_token: &str) -> String {
 }
 
 /// `settings.TASK_SHARE_BASE_URL` through the source precedence.
-fn task_share_base_url() -> String {
+pub(crate) fn task_share_base_url() -> String {
     env_or_dotenv("TASK_SHARE_BASE_URL").unwrap_or_else(|| DEFAULT_TASK_SHARE_BASE_URL.to_string())
 }
 

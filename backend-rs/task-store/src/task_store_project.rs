@@ -70,11 +70,14 @@ pub fn task_project_update_statement(table: &str) -> String {
 
 /// `db.refresh(task)`: the task row re-read by primary key after the
 /// project-link write commits (`add_task_to_project_endpoint`). The source's
-/// PK lookup carries no kind/state filter and no `LIMIT`.
+/// PK lookup carries no kind/state filter and no `LIMIT`, and SQLAlchemy renders
+/// every column qualified with the physical table (`tasks_0878.id`).
 pub fn task_by_id_refresh_statement(table: &str) -> String {
     format!(
-        "SELECT id, user_id, kind, name, namespace, json, is_active, \
-         created_at, updated_at, project_id, client_origin, is_group_chat \
+        "SELECT {table}.id, {table}.user_id, {table}.kind, {table}.name, \
+         {table}.namespace, {table}.json, {table}.is_active, \
+         {table}.created_at, {table}.updated_at, {table}.project_id, \
+         {table}.client_origin, {table}.is_group_chat \
          \nFROM {table} \nWHERE {table}.id = ?"
     )
 }

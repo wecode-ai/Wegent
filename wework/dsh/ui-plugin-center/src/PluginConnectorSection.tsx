@@ -12,14 +12,15 @@ import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Link2 } from 'lucide-react'
 import { useRef, useState } from 'react'
+import type { PluginDetailAuthState } from '@/api/local/localConnectorAuth'
 
 type Connector = NonNullable<InstalledPluginComponents['connectors']>[number]
 type Props = {
   connectors: Connector[]
   installed: boolean
-  authBySlug?: Record<string, 'connected' | 'disconnected'>
+  authBySlug?: (slug: string) => PluginDetailAuthState | undefined
   busySlug?: string | null
-  onManage?: (slug: string) => void
+  onManage?: (slug: string, action?: 'logout') => void
 }
 
 type Group = { key: string; name: string; connectors: Connector[] }
@@ -50,17 +51,20 @@ function ConnectorSourceDialog({
   group: Group
   authBySlug: Props['authBySlug']
   onClose: () => void
-  onManage: (slug: string) => void
+  onManage: (slug: string, action?: 'logout') => void
 }) {
   const { t } = useTranslation()
   const dialog = useRef<HTMLDivElement>(null)
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
   const connector =
     group.connectors.find(item => item.slug === selectedSlug) ??
-    group.connectors.find(item => authBySlug?.[item.slug] === 'connected') ??
+    group.connectors.find(item => authBySlug?.(item.slug) === 'connected') ??
     group.connectors[0]
   const slug = connector.slug
-  const connected = authBySlug?.[slug] === 'connected'
+  const state = authBySlug?.(slug)
+  const connected = state === 'connected'
+  const progress = state === 'pending'
+  const managed = Boolean(connector.accountAuth)
 
   return (
     <DialogSurface
@@ -96,7 +100,7 @@ function ConnectorSourceDialog({
           {group.connectors.map(item => (
             <SelectItem key={item.slug} value={String(item.slug)}>
               {item.displayName || item.slug}
-              {authBySlug?.[item.slug] === 'connected'
+              {authBySlug?.(item.slug) === 'connected'
                 ? ` · ${t('workbench.plugin_connector_connected')}`
                 : ''}
             </SelectItem>
@@ -107,6 +111,20 @@ function ConnectorSourceDialog({
         {connector.description || t('workbench.plugin_connector_source_hint')}
       </p>
       <div className="mt-5 flex justify-end gap-2">
+        {managed && progress && (
+          <ControlButton
+            variant="outline"
+            size="sm"
+            type="button"
+            data-testid="plugin-connector-source-disconnect"
+            onClick={() => {
+              onClose()
+              onManage(slug, 'logout')
+            }}
+          >
+            {t('workbench.plugin_disconnect_connection')}
+          </ControlButton>
+        )}
         <ControlButton
           variant="outline"
           size="sm"
@@ -129,8 +147,10 @@ function ConnectorSourceDialog({
           className="h-11 rounded-lg bg-text-primary px-3 text-sm text-background md:h-9"
         >
           {connected
-            ? t('workbench.plugin_disconnect_connection', '退出登录')
-            : t('workbench.plugin_connect_login', '登录')}
+            ? t('workbench.plugin_disconnect_connection')
+            : progress
+              ? t('workbench.plugins_auth_check_again')
+              : t('workbench.plugin_connect_login')}
         </ControlButton>
       </div>
     </DialogSurface>
@@ -149,7 +169,8 @@ export function PluginConnectorSection({
   const groups = groupConnectors(connectors)
   const selectedGroup = groups.find(group => group.key === selectedGroupKey)
   if (selectedGroupKey && !selectedGroup) setSelectedGroupKey(null)
-  const manage = (slug: string) => (onManage ? onManage(slug) : navigateTo('/settings/connections'))
+  const manage = (slug: string, action?: 'logout') =>
+    onManage ? onManage(slug, action) : navigateTo('/settings/external-systems')
   if (!groups.length) return null
   return (
     <section className="mt-7 space-y-3" data-testid="plugin-connector-section">
@@ -163,8 +184,9 @@ export function PluginConnectorSection({
         {groups.map(group => {
           const connector = group.connectors[0]
           const grouped = Boolean(connector.authorizationGroup)
-          const connected = group.connectors.filter(item => authBySlug?.[item.slug] === 'connected')
-          const state = authBySlug?.[connector.slug]
+          const connected = group.connectors.filter(item => authBySlug?.(item.slug) === 'connected')
+          const state = authBySlug?.(connector.slug)
+          const progress = state === 'pending'
           return (
             <div
               key={group.key}
@@ -178,37 +200,57 @@ export function PluginConnectorSection({
                 <small className="block text-xs leading-4 text-text-secondary">
                   {connected.length
                     ? `${t('workbench.plugin_connector_connected')} · ${connected.map(item => item.displayName || item.slug).join(', ')}`
-                    : grouped
-                      ? t('workbench.plugin_connector_source_hint')
-                      : connector.description ||
-                        t(
-                          connector.authPolicy === 'on_install'
-                            ? 'workbench.plugin_connector_required'
-                            : 'workbench.plugin_connector_optional'
-                        )}
+                    : progress
+                      ? t('workbench.plugins_local_auth_pending')
+                      : grouped
+                        ? t('workbench.plugin_connector_source_hint')
+                        : connector.description ||
+                          t(
+                            connector.authPolicy === 'on_install'
+                              ? 'workbench.plugin_connector_required'
+                              : 'workbench.plugin_connector_optional'
+                          )}
                 </small>
               </span>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                disabled={!installed || Boolean(busySlug)}
-                aria-busy={group.connectors.some(item => item.slug === busySlug)}
-                data-testid={`plugin-connection-manage-${group.key}`}
-                className="h-11 rounded-lg bg-surface px-3 text-xs font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:h-8"
-                onClick={() => (grouped ? setSelectedGroupKey(group.key) : manage(connector.slug))}
-              >
-                {group.connectors.some(item => item.slug === busySlug)
-                  ? t('common.loading', '加载中…')
-                  : !installed
-                    ? t('workbench.plugin_connect_after_install', '安装后可连接')
-                    : grouped
-                      ? t('workbench.plugin_manage_connection', '管理连接')
-                      : state === 'connected'
-                        ? t('workbench.plugin_disconnect_connection', '退出登录')
-                        : state === 'disconnected'
-                          ? t('workbench.plugin_connect_login', '登录')
-                          : t('workbench.plugin_manage_connection', '管理连接')}
-              </ControlButton>
+              <div className="flex items-center gap-2">
+                {!grouped && connector.accountAuth && progress && (
+                  <ControlButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    disabled={!installed || Boolean(busySlug)}
+                    data-testid={`plugin-connection-disconnect-${group.key}`}
+                    onClick={() => manage(connector.slug, 'logout')}
+                  >
+                    {t('workbench.plugin_disconnect_connection')}
+                  </ControlButton>
+                )}
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  disabled={!installed || Boolean(busySlug)}
+                  aria-busy={group.connectors.some(item => item.slug === busySlug)}
+                  data-testid={`plugin-connection-manage-${group.key}`}
+                  className="h-11 rounded-lg bg-surface px-3 text-xs font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:h-8"
+                  onClick={() =>
+                    grouped ? setSelectedGroupKey(group.key) : manage(connector.slug)
+                  }
+                >
+                  {group.connectors.some(item => item.slug === busySlug)
+                    ? t('common.loading', '加载中…')
+                    : !installed
+                      ? t('workbench.plugin_connect_after_install', '安装后可连接')
+                      : grouped
+                        ? t('workbench.plugin_manage_connection', '管理连接')
+                        : state === 'connected'
+                          ? t('workbench.plugin_disconnect_connection')
+                          : progress
+                            ? t('workbench.plugins_auth_check_again')
+                            : state === 'disconnected' || state === 'disabled'
+                              ? t('workbench.plugin_connect_login')
+                              : t('workbench.plugin_manage_connection', '管理连接')}
+                </ControlButton>
+              </div>
             </div>
           )
         })}

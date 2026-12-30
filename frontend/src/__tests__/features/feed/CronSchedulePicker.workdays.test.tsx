@@ -12,9 +12,7 @@ import type { SubscriptionOptionsSectionProps } from '@/features/feed/components
 import { subscriptionApis } from '@/apis/subscription'
 import type { MarketSubscriptionDetail } from '@/types/subscription'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/tasks/components/selector', () => ({
   RepositorySelector: () => null,
@@ -148,5 +146,22 @@ describe('mainland China working day schedules', () => {
       rerender(<RentSubscriptionDialog {...props} />)
     })
     expect(screen.getByRole('checkbox', { name: 'workday_only' })).not.toBeChecked()
+  })
+})
+
+describe('cron expressions outside the preset schedules', () => {
+  test.each(['*/15 9 * * *', '30 9-17 * * 1-5', '0 9 1 1 *', '0 9 1,15 * *'])(
+    'keeps %s as a custom expression instead of rewriting it into a preset',
+    expression => {
+      render(<CronSchedulePicker value={expression} onChange={jest.fn()} timezone="UTC" />)
+
+      expect(screen.getByDisplayValue(expression)).toBeInTheDocument()
+    }
+  )
+
+  test('still opens weekday ranges in the weekly preset', () => {
+    render(<CronSchedulePicker value="0 9 * * 1-5" onChange={jest.fn()} timezone="UTC" />)
+
+    expect(screen.getByRole('radio', { name: 'frequency_weekly' })).toBeChecked()
   })
 })

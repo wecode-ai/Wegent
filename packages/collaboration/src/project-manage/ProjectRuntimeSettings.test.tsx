@@ -45,7 +45,7 @@ async function click(name: string) {
 }
 async function change(name: string, value: string) {
   const target = element<HTMLElement>(name)
-  if (target.getAttribute('role') === 'combobox') return sdkSelectValue(target, value)
+  if (target.matches('[role="combobox"], [data-model-field]')) return sdkSelectValue(target, value)
   if (!(target instanceof HTMLInputElement)) throw new Error(`Expected input ${name}`)
   await act(async () => {
     const target = element<HTMLInputElement | HTMLSelectElement>(name)

@@ -27,6 +27,7 @@ import type { SocketClientSocket } from '@wegent/chat-core'
 import {
   createResponseApiStreamState,
   emitResponseApiEvent,
+  handlesResponseApiEvent,
   RESPONSE_API_STREAM_EVENTS,
 } from './responseApiStream'
 import { measureRuntimeStreamEvent } from './runtimeStreamDiagnostics'
@@ -39,7 +40,10 @@ export function createChatStream(
   return {
     subscribe(handlers: ChatStreamHandlers): () => void {
       const responseState = createResponseApiStreamState()
-      const responseHandlers = RESPONSE_API_STREAM_EVENTS.map(eventName => {
+      const events = RESPONSE_API_STREAM_EVENTS.filter(name =>
+        handlesResponseApiEvent(handlers, name)
+      )
+      const responseHandlers = events.map(eventName => {
         const handler = (payload: unknown) => {
           measureRuntimeStreamEvent(eventName, () => {
             emitResponseApiEvent(handlers, eventName, payload, responseState)

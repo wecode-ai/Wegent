@@ -10,9 +10,20 @@ describe('ClaudeCode executor E2E fixture image', () => {
   it('keeps source files outside the executor volume mount path', () => {
     expect(dockerfile).toContain('COPY executor/src ./src')
     expect(dockerfile).toContain('COPY shared/assets /workspace/src/shared/assets')
-    expect(dockerfile).toContain(
-      'COPY --from=builder /workspace/src/executor/target/release/wegent-executor /app/executor'
-    )
+    const runtimeCopy = dockerfile
+      .split('\n')
+      .find(
+        line =>
+          line.startsWith('COPY ') &&
+          line.endsWith(' /app/executor') &&
+          line.includes(' --from=builder ')
+      )
+      ?.split(/\s+/)
+    expect(runtimeCopy).toContain('--chmod=0755')
+    expect(runtimeCopy?.slice(-2)).toEqual([
+      '/workspace/src/executor/target/release/wegent-executor',
+      '/app/executor',
+    ])
     expect(dockerfile).not.toContain('COPY executor /app/src/executor')
     expect(dockerfile).not.toContain('python -m executor.main')
   })

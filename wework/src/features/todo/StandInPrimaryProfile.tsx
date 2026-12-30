@@ -1,3 +1,4 @@
+import { AssistantInitiative, type AssistantPlanning } from './AssistantInitiative'
 import { useReferencedTeamPrompt } from './useReferencedTeamPrompt'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { editedReferencedTeam } from './standInRoleDraft'
@@ -26,6 +27,10 @@ import { StandInBackgroundModel } from './StandInBackgroundModel'
 import type { StandInConnectionNavigationHandle } from './StandInConnectionSettings'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
+import {
+  StandInGroupVisibilitySetting,
+  type GroupVisibilitySource,
+} from './StandInGroupVisibilitySetting'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
 import {
@@ -40,6 +45,7 @@ import {
 } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import {
+  ASSISTANT_MARKET_VIEW,
   connectionConfigurationChanges,
   hasConnectionDraft,
   rebaseConnectionDraft,
@@ -74,6 +80,8 @@ function rebasePrimaryDraft(
 
 interface StandInPrimaryProfileProps {
   settings: PersonalStandInSettings
+  groupVisibility?: GroupVisibilitySource
+  onVisibilitySaved(previous: string, revision: string): void
   executionDeviceId?: string
   saving: boolean
   loading?: boolean
@@ -96,6 +104,7 @@ interface StandInPrimaryProfileProps {
   onSelectDevice(deviceId: string): void
   deviceReadOnly?: boolean
   inDrawer?: boolean
+  planning?: AssistantPlanning
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   onReload?(): void
@@ -116,6 +125,8 @@ export function StandInPrimaryProfile(props: StandInPrimaryProfileProps) {
 
 function StandInPrimaryProfileEditor({
   settings: incomingSettings,
+  groupVisibility,
+  onVisibilitySaved,
   executionDeviceId = incomingSettings.executionDeviceId,
   saving,
   loading = false,
@@ -131,6 +142,7 @@ function StandInPrimaryProfileEditor({
   onSelectDevice,
   deviceReadOnly = false,
   inDrawer = false,
+  planning,
   initialCalendar = false,
   onCalendarViewChange,
   onReload,
@@ -154,6 +166,7 @@ function StandInPrimaryProfileEditor({
   const defaultCollaboration = defaultRole.collaboration
   const usesSeparatePrompt = (primary: StandInIdentity) =>
     settings.cloudDefinitionRevision !== undefined ||
+    primary.initiative !== undefined ||
     primary.selfLearningEnabled !== undefined ||
     Boolean(primary.teamRef?.startsWith('LA-'))
   const separatePrompt = usesSeparatePrompt(saved)
@@ -173,11 +186,13 @@ function StandInPrimaryProfileEditor({
   }
   const original = normalizePrimary(saved)
   const [draft, setDraft] = useState(original)
+  const showResponsibilities = separatePrompt || draft.initiative !== undefined
   const [baseline, setBaseline] = useState(original)
   const [permissionEdit, setPermissionEdit] = useState<{
     before: StandInIdentity['taskPermissions']
     revision: string | undefined
   }>()
+  const [visibilityPending, setVisibilityPending] = useState(false)
   if (!dequal(baseline, original)) {
     setBaseline(original)
     const rebased = rebasePrimaryDraft(baseline, draft, original)
@@ -237,11 +252,13 @@ function StandInPrimaryProfileEditor({
     tagDraft.getDirtySnapshot,
     tagDraft.getDirtySnapshot
   )
-  const scopeView = connections && connectionScopeTitle ? connectionView : null
+  const marketplace = connections && connectionView === ASSISTANT_MARKET_VIEW
+  const scopeView = marketplace || (connections && connectionScopeTitle) ? connectionView : null
   const profileDirty = teamPrompt.edited || !dequal(original, draft)
   const dirty = profileDirty || scheduleDirty || connectionDraftDirty
   const preserveLegacyInstructions =
     !separatePrompt &&
+    !draft.initiative &&
     (draft.selfLearningEnabled === true ||
       !dequal(draft.selfLearningModel, original.selfLearningModel)) &&
     draft.preferences === original.preferences
@@ -346,13 +363,16 @@ function StandInPrimaryProfileEditor({
           ? t('standIn.saving')
           : loading
             ? t('standIn.loading')
-            : scopeView
-              ? t('standIn.personal.save_receive_scope')
-              : undefined
+            : marketplace
+              ? t('standIn.market.saveWatches')
+              : scopeView
+                ? t('standIn.personal.save_receive_scope')
+                : undefined
       }
       disabled={blocked}
       saveDisabled={
         blocked ||
+        visibilityPending ||
         scheduleDirty ||
         connectionDraftDirty ||
         !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
@@ -388,7 +408,7 @@ function StandInPrimaryProfileEditor({
       onClose={requestEscape}
       suspended={discard}
       calendarOpen={calendarOpen}
-      actions={actions}
+      actions={marketplace && !hasConnectionDraft(draft, original, scopeView) ? null : actions}
     >
       <StandInSettingsHeader
         path={[
@@ -447,7 +467,7 @@ function StandInPrimaryProfileEditor({
               retry={{ testId: 'stand-in-primary-team-prompt-retry', onClick: teamPrompt.retry }}
             />
           )}
-          {separatePrompt && teamPrompt.ready && (
+          {showResponsibilities && teamPrompt.ready && (
             <label className="mb-4 grid gap-2">
               <span>{t('standIn.workspace.ghost_prompt')}</span>
               <ControlTextarea
@@ -463,10 +483,19 @@ function StandInPrimaryProfileEditor({
               />
             </label>
           )}
+          <div className="mb-4">
+            <AssistantInitiative
+              identity={draft}
+              prompt={teamPrompt.linked ? teamPrompt.prompt : draft.prompt}
+              planning={planning?.['@primary']}
+              disabled={blocked}
+              onChange={initiative => setDraft(current => ({ ...current, initiative }))}
+            />
+          </div>
           <label className="grid gap-2">
             <span>
               {t(
-                separatePrompt
+                showResponsibilities
                   ? 'standIn.workspace.ghost_private_preferences'
                   : 'standIn.workspace.profile_instructions'
               )}
@@ -477,7 +506,7 @@ function StandInPrimaryProfileEditor({
               disabled={blocked}
               onChange={event => setDraft({ ...draft, preferences: event.target.value })}
               placeholder={t(
-                separatePrompt
+                showResponsibilities
                   ? 'standIn.workspace.ghost_private_preferences_placeholder'
                   : 'standIn.workspace.profile_instructions_placeholder'
               )}
@@ -486,12 +515,26 @@ function StandInPrimaryProfileEditor({
             />
             <span className="text-xs text-text-secondary">
               {t(
-                separatePrompt
+                showResponsibilities
                   ? 'standIn.workspace.ghost_private_preferences_help'
                   : 'standIn.workspace.profile_instructions_help'
               )}
             </span>
           </label>
+          {groupVisibility && (
+            <StandInGroupVisibilitySetting
+              source={groupVisibility}
+              disabled={blocked || visibilityPending}
+              onPendingChange={setVisibilityPending}
+              onSaved={(previous, revision) => {
+                onVisibilitySaved(previous, revision)
+                setPermissionEdit(edit =>
+                  edit?.revision === previous ? { ...edit, revision } : edit
+                )
+              }}
+              onReload={onReload}
+            />
+          )}
           <div className="mt-6">
             <StandInSettingsEntry
               label={t('standIn.workspace.connections')}
@@ -594,34 +637,40 @@ function StandInPrimaryProfileEditor({
                 onChange={onSelectDevice}
               />
             }
-          />
-          <StandInBackgroundModel
-            kind="review"
-            role={role}
-            value={draft.reviewModel}
-            services={services}
-            disabled={blocked}
-            onChange={reviewModel => setDraft(current => ({ ...current, reviewModel }))}
-          />
-          <StandInTaskPermissionSettings
-            value={draft.taskPermissions}
-            channelPolicy={draft.channelTaskPolicy}
-            permissionsDisabled={blocked}
-            channelPolicyDisabled={blocked}
-            onChannelPolicyChange={channelTaskPolicy =>
-              setDraft(current => ({ ...current, channelTaskPolicy }))
-            }
-            onChange={taskPermissions => {
-              setPermissionEdit(
-                current =>
-                  current ?? {
-                    before: original.taskPermissions,
-                    revision: settings.cloudDefinitionRevision,
+          >
+            {model => (
+              <>
+                <StandInBackgroundModel
+                  kind="review"
+                  role={role}
+                  value={draft.reviewModel}
+                  services={services}
+                  disabled={blocked}
+                  onChange={reviewModel => setDraft(current => ({ ...current, reviewModel }))}
+                />
+                <StandInTaskPermissionSettings
+                  model={model}
+                  value={draft.taskPermissions}
+                  channelPolicy={draft.channelTaskPolicy}
+                  permissionsDisabled={blocked}
+                  channelPolicyDisabled={blocked}
+                  onChannelPolicyChange={channelTaskPolicy =>
+                    setDraft(current => ({ ...current, channelTaskPolicy }))
                   }
-              )
-              setDraft(current => ({ ...current, taskPermissions }))
-            }}
-          />
+                  onChange={taskPermissions => {
+                    setPermissionEdit(
+                      current =>
+                        current ?? {
+                          before: original.taskPermissions,
+                          revision: settings.cloudDefinitionRevision,
+                        }
+                    )
+                    setDraft(current => ({ ...current, taskPermissions }))
+                  }}
+                />
+              </>
+            )}
+          </StandInComposer>
           <p className="text-xs text-text-secondary">
             {t('standIn.workspace.execution_device_help')}
           </p>

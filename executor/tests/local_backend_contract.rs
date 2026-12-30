@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::{fs, os::unix::fs::PermissionsExt};
@@ -81,6 +82,7 @@ async fn local_backend_registers_device_with_python_compatible_payload() {
         .unwrap();
 
     assert!(registered.is_some());
+    assert_eq!(registered.unwrap().device_type, "local");
     let calls = transport.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].event, "device:register");
@@ -149,25 +151,36 @@ async fn standalone_runner_reports_actual_dynamic_gateway_port() {
 
 #[tokio::test]
 async fn local_backend_accepts_socketio_wrapped_registration_ack() {
-    let transport = RecordingTransport::with_responses(vec![json!([
-        {"success": true, "device_id": "device-1"}
-    ])]);
-    let client = LocalBackendClient::new(local_backend_config(), transport);
+    for (configured_type, effective_type) in [("local", Some("cloud")), ("remote", None)] {
+        let mut ack = json!({"success":true,"device_id":"device-1","device_route_id":"record-route-42","device_record_id":42});
+        if let Some(device_type) = effective_type {
+            ack["device_type"] = json!(device_type);
+        }
+        let transport = RecordingTransport::with_responses(vec![json!([ack])]);
+        let mut config = local_backend_config();
+        config.device_type = configured_type.to_owned();
+        let client = LocalBackendClient::new(config, transport);
 
-    let registered = client
-        .register_device(Duration::from_secs(2))
-        .await
-        .unwrap();
+        let registered = client
+            .register_device(Duration::from_secs(2))
+            .await
+            .unwrap()
+            .unwrap();
 
-    assert!(registered.is_some());
+        assert_eq!(registered.route_id, "record-route-42");
+        assert_eq!(registered.record_id, Some(42));
+        assert_eq!(
+            registered.device_type,
+            effective_type.unwrap_or(configured_type)
+        );
+    }
 }
 
 #[tokio::test]
 async fn local_backend_heartbeat_reports_running_tasks_capabilities_and_auth_files() {
     let _lock = ENV_LOCK.lock().await;
     let executor_home = temp_home("auth-report");
-    let _executor_home =
-        EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", "");
     let codex_home = executor_home.join("codex");
     std::fs::create_dir_all(&codex_home).unwrap();
@@ -279,7 +292,7 @@ async fn local_backend_task_execute_handler_runs_agent_and_emits_events() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -325,7 +338,7 @@ async fn local_backend_task_execute_streams_claude_stdout_before_completion() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -379,7 +392,7 @@ async fn local_backend_task_execute_streams_claude_thinking_deltas_before_text()
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -425,7 +438,7 @@ async fn local_backend_task_execute_preserves_claude_assistant_block_order() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"#,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -484,7 +497,7 @@ async fn local_backend_preserves_claude_content_order_around_tool_use() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"##,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -552,7 +565,7 @@ async fn local_backend_task_execute_streams_claude_tool_use_blocks() {
 	printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 	"##,
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -620,7 +633,7 @@ async fn local_backend_task_execute_streams_large_claude_assistant_message() {
             claude_event
         ),
     );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let _chunk_chars = EnvGuard::set("WEGENT_EXECUTOR_STREAM_CHUNK_CHARS", "20");
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
@@ -681,6 +694,14 @@ async fn local_backend_execute_command_handler_returns_backend_call_ack_payload(
 
 #[tokio::test]
 async fn local_backend_runtime_rpc_handler_uses_default_runtime_work_handler() {
+    // Keep the default handler's task list independent of the host's workbench.
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path());
+    let codex = home.path().join("codex");
+    let _codex = EnvGuard::set("CODEX_HOME", &codex);
+    let _sqlite = EnvGuard::set("CODEX_SQLITE_HOME", &codex);
+    let _managed = EnvGuard::set("WEGENT_CODEX_HOME", &codex);
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -808,26 +829,35 @@ async fn connected_executor_pulls_and_accepts_cloud_runtime_work() {
 
 #[tokio::test]
 async fn registration_pulls_runner_catalog_without_publishing_scheduler_capacity() {
-    let transport = RecordingTransport::with_responses(vec![
-        json!({"success": true}),
-        json!({"success": true, "task": null}),
-    ]);
-    let (_event_tx, event_rx) = broadcast::channel(8);
-    let runner = LocalBackendRunner::new_for_app_sidecar_with_shared_runtime_work_handler(
-        local_backend_config(),
-        transport.clone(),
-        Arc::new(QueueRuntimeWorkHandler),
-        event_rx,
-    );
+    for (auth_token, device_model_auth) in [("wg-device-key", true), ("session-token", false)] {
+        let transport = RecordingTransport::with_responses(vec![
+            json!({"success": true}),
+            json!({"success": true, "task": null}),
+        ]);
+        let (_event_tx, event_rx) = broadcast::channel(8);
+        let runner = LocalBackendRunner::new_for_app_sidecar_with_shared_runtime_work_handler(
+            LocalBackendConfig {
+                auth_token: auth_token.to_owned(),
+                ..local_backend_config()
+            },
+            transport.clone(),
+            Arc::new(QueueRuntimeWorkHandler),
+            event_rx,
+        );
 
-    runner.connect_and_register().await.unwrap();
+        runner.connect_and_register().await.unwrap();
 
-    let calls = transport.wait_for_calls(2).await;
-    assert_eq!(calls[1].event, "runtime.tasks.pull");
-    assert_eq!(
-        calls[1].payload,
-        json!({"runner_catalog": {"runtimes": ["codex"], "models": []}, "dispatch_protocol_version": 2})
-    );
+        let calls = transport.wait_for_calls(2).await;
+        assert_eq!(calls[1].event, "runtime.tasks.pull");
+        assert_eq!(
+            calls[1].payload,
+            json!({
+                "runner_catalog": {"runtimes": ["codex"], "models": []},
+                "dispatch_protocol_version": 2,
+                "device_model_auth": device_model_auth,
+            })
+        );
+    }
 }
 
 #[tokio::test]
@@ -853,6 +883,9 @@ async fn runtime_polling_does_not_block_initial_acknowledged_heartbeat() {
 
 #[tokio::test]
 async fn local_backend_relays_events_from_shared_app_runtime_handler() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::default();
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(
@@ -889,6 +922,9 @@ async fn local_backend_relays_events_from_shared_app_runtime_handler() {
 
 #[tokio::test]
 async fn local_backend_replays_runtime_events_after_reconnecting() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::with_connection_failure_on("runtime:event");
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(
@@ -1335,27 +1371,4 @@ fn write_fake_executable(name: &str, content: &str) -> std::path::PathBuf {
     permissions.set_mode(0o700);
     fs::set_permissions(&path, permissions).unwrap();
     path
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }

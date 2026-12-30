@@ -1,25 +1,26 @@
+import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { createWeworkProjectSession } from './weworkProjectSession'
+import { createWorkingMethodsRefresh } from './workingMethodsRefresh'
+import { RuntimeTaskLifecycleContext } from '@/features/workbench/runtimeTaskLifecycle/internalContext'
 
 import { DesktopProjectSettingsPages } from './DesktopProjectSettingsPages'
 
 import { prepareIssueRuntimeTask } from './prepareIssueRuntimeTask'
 
-import { IssueChangeRequestBadges } from '@/features/change-requests/IssueChangeRequestBadges'
-
 import { PersonalHomeIssuePanel } from './PersonalHomeIssuePanel'
 
 import { ProjectCoordinatorConversation } from './ProjectCoordinatorConversation'
+import { useProgramAccount } from './programAccount'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
 import { ArrowUpRight, Maximize2, Minimize2, MessageSquare } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
 import { StandInPopover } from './StandInPopover'
 
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   CollaborationApp,
-  collaborationTestIds,
   createCollaborationTranslator,
   IssueConversationDrawers,
   type CollaborationHostAdapter,
@@ -29,6 +30,7 @@ import {
   type WorkspaceTaskBinding,
 } from '@wegent/collaboration'
 
+import { ProjectWebActions } from './ProjectWebActions'
 import { type CloudLoopItem, type CloudProject } from '@/api/deliveries'
 import { loopItemLocalProject } from '@/api/localProjectAssociation'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -51,15 +53,17 @@ import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloud
 import { useCloudIssueApis } from './useCloudIssueApis'
 import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 
-import { getRuntimeWorkDeviceNamesById, getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
+import { getIssueExecutionDeviceNames } from '@/lib/workbench-device'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
-import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
 import { WORKSPACE_TAB_LIST_ID } from '@/features/workspace-tabs/workspaceTabs'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { AiChatModal } from './AiChatModal'
-import { CloudTodoBoardCard, type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
-import { runtimeTaskConversationStatusesByAddress } from './runtimeTaskConversationStatus'
-import { TodoEditor } from './TodoEditor'
+import { ProjectIssueCard } from './ProjectIssueCard'
+import {
+  useIssueTaskExecutionStates,
+  useIssueTaskLifecycleLookup,
+} from './issueTaskExecutionStates'
+import { TodoEditor } from './IssueEditorViews'
 
 import { workItemComposerReference } from './workItemTaskInput'
 import {
@@ -67,12 +71,7 @@ import {
   saveProjectSpaceCodeWorkspacePreference,
 } from './projectSpaceCodeWorkspacePreference'
 
-import {
-  issueTaskExecutionStates,
-  toWeworkIssueTaskBinding,
-  issueExecutionAddress,
-  workspaceExecutionAddress,
-} from './weworkCollaborationRuntime'
+import { toWeworkIssueTaskBinding, issueExecutionAddress } from './weworkCollaborationRuntime'
 import type { WeworkSharedProjectProps } from './weworkCollaborationTypes'
 export function WeworkSharedProject({
   workspaceActive,
@@ -92,7 +91,7 @@ export function WeworkSharedProject({
   onOpenRuntimeTask,
   onCancelRuntimeTask,
   project,
-  conversationRequestKey,
+  conversationRequest,
   onOpenProjectConversation,
   runtimeTaskLifecycle,
   runtimeWork,
@@ -102,6 +101,7 @@ export function WeworkSharedProject({
   userId,
   workspace,
   personalIssue,
+  workbenchSettings,
 }: WeworkSharedProjectProps) {
   const { t } = useTranslation('common')
   const preferences = useAppPreferencesState()
@@ -137,6 +137,7 @@ export function WeworkSharedProject({
     }))
   }, [])
   const [closedConversationRequestKey, setClosedConversationRequestKey] = useState<string>()
+  const conversationRequestKey = conversationRequest?.key
   const projectChatOpen = Boolean(
     conversationRequestKey && conversationRequestKey !== closedConversationRequestKey
   )
@@ -149,26 +150,27 @@ export function WeworkSharedProject({
   const setDetailExpanded = personalIssue?.onDetailExpandedChange ?? setLocalDetailExpanded
   const cloudConnection = useOptionalCloudConnection()
   const personalIssuesApi = useCloudIssueApis(cloudConnection)?.personal
+  const lifecycle = useContext(RuntimeTaskLifecycleContext)
   const sessionOwner = [
+    lifecycle,
     project.id,
     project.project_store,
     userId,
     cloudConnection.apiBaseUrl,
     cloudConnection.user?.id,
   ]
-  const [ownedSession, setOwnedSession] = useState(() => ({
+  const createSession = () => ({
     owner: sessionOwner,
     source: createWeworkProjectSession({ project, userId }),
-  }))
+    workingMethods: createWorkingMethodsRefresh(lifecycle),
+  })
+  const [ownedSession, setOwnedSession] = useState(createSession)
   let currentSession = ownedSession
   if (ownedSession.owner.some((value, index) => value !== sessionOwner[index])) {
-    currentSession = {
-      owner: sessionOwner,
-      source: createWeworkProjectSession({ project, userId }),
-    }
+    currentSession = createSession()
     setOwnedSession(currentSession)
   }
-  const session = currentSession.source
+  const { source: session, workingMethods } = currentSession
   const closeTaskConversation = session.closeConversation
   const notify = session.notify
   const clearNotice = session.clearNotice
@@ -181,6 +183,7 @@ export function WeworkSharedProject({
       ...api,
       projects: {
         ...api.projects,
+        listForIssueHierarchy: () => api.projects.list(),
         list: async () => {
           if (hasFullWorkspaceAccess && workspaceId) return api.projects.list(workspaceId)
           const accessibleProjects = await api.projects.list()
@@ -242,9 +245,26 @@ export function WeworkSharedProject({
       project.name,
     ]
   )
+  const account = useProgramAccount()
+  const integrationDevice = useMemo(() => {
+    if (!account) return
+    return async () => {
+      const { projectIntegrationDevice } = await import('./projectIntegrations')
+      account.throwIfAborted()
+      return projectIntegrationDevice({
+        project,
+        userId,
+        services,
+        account,
+        cloud: cloudConnection,
+      })
+    }
+  }, [account, project, userId, services, cloudConnection])
   const projectHost = useMemo<CollaborationHostAdapter>(
     () => ({
       settingsPages: DesktopProjectSettingsPages,
+      integrationDevice,
+      workbenchSettings,
       issueCreateDialog: {
         suspended: workspaceActive === false,
         persistentElements: [`#${WORKSPACE_TAB_LIST_ID}`],
@@ -252,7 +272,7 @@ export function WeworkSharedProject({
       onInvitedIssueViewed: reportInvitedIssueViewed,
       renderBoardToolbarAction: onOpenProjectConversation
         ? () => (
-            <Tooltip label={t('workbench.project_space_chat.open')} side="bottom">
+            <Tooltip label={t('workbench.project_space_chat.open')} side="bottom" onlyWhenTruncated>
               <ControlButton
                 variant="unstyled"
                 type="button"
@@ -275,6 +295,7 @@ export function WeworkSharedProject({
         : undefined,
       renderProjectHeaderAction: currentProject => (
         <div className="flex items-center gap-2">
+          <ProjectWebActions project={currentProject} />
           {experimentalFeaturesEnabled && (
             <ProjectCoordinatorConversation
               key={`${currentProject.project_store}:${currentProject.id}:${userId}`}
@@ -295,8 +316,13 @@ export function WeworkSharedProject({
                 session.closeConversation()
                 setLocation(current => ({
                   ...current,
-                  projectView: 'manage',
-                  projectSettingsSection: 'groups',
+                  projectView: 'board',
+                  projectId: null,
+                  workspaceId: null,
+                  workspaceView: 'home',
+                  projectSettingsSection: null,
+                  rootView: 'agents',
+                  agentTeamProjectId: currentProject.id,
                   issueId: null,
                 }))
                 if (focusedItemId) onFocusedItemHandled?.()
@@ -326,22 +352,23 @@ export function WeworkSharedProject({
         rootView: 'home',
         projectSettingsSection: location.projectSettingsSection,
       },
-      navigate: next => {
-        if (session.openPersonalIssue(next.issueId)) return
-        session.retainConversationForIssue(next.issueId)
-        if (next.issueId) recordIssueOpen(next.issueId)
-        setLocation(current => ({
-          ...current,
-          workspaceId,
-          workspaceView: 'projects',
-          projectId: next.projectId,
-          projectView: next.view,
-          projectSettingsSection:
-            next.view === 'manage' ? (next.projectSettingsSection ?? null) : null,
-          issueId: next.issueId,
-        }))
-        if (!next.issueId && focusedItemId) onFocusedItemHandled?.()
-      },
+      navigate: next =>
+        leaveWorkbench(String(project.id), () => {
+          if (session.openPersonalIssue(next.issueId)) return
+          session.retainConversationForIssue(next.issueId)
+          if (next.issueId) recordIssueOpen(next.issueId)
+          setLocation(current => ({
+            ...current,
+            workspaceId: next.projectId === project.id ? workspaceId : null,
+            workspaceView: 'projects',
+            projectId: next.projectId,
+            projectView: next.view,
+            projectSettingsSection:
+              next.view === 'manage' ? (next.projectSettingsSection ?? null) : null,
+            issueId: next.issueId,
+          }))
+          if (!next.issueId && focusedItemId) onFocusedItemHandled?.()
+        }),
       notify,
       ...(onOpenSettings
         ? {
@@ -356,12 +383,20 @@ export function WeworkSharedProject({
             },
           }
         : {}),
-      projectAgentConfiguration,
+      projectAgentConfiguration: {
+        ...projectAgentConfiguration,
+        subscribeWorkingMethods: workingMethods.subscribeWorkingMethods,
+        reviewWorkingMethods: onOpenProjectConversation
+          ? (agent, preview) => onOpenProjectConversation({ agent, preview })
+          : undefined,
+      },
     }),
     [
       session,
       workspaceActive,
       personalIssue,
+      workbenchSettings,
+      integrationDevice,
       focusedItemId,
       devices,
       experimentalFeaturesEnabled,
@@ -374,6 +409,7 @@ export function WeworkSharedProject({
       onFocusedItemHandled,
       services,
       projectAgentConfiguration,
+      workingMethods,
       userId,
       location.issueId,
       location.projectSettingsSection,
@@ -399,16 +435,16 @@ export function WeworkSharedProject({
   )
   const taskOwnerUserId = project.project_store === 'local' ? 0 : userId
   const deviceNamesById = useMemo(
-    () => ({
-      ...getWorkbenchDeviceNamesById(devices ?? []),
-      ...getRuntimeWorkDeviceNamesById(runtimeWork),
-    }),
-    [devices, runtimeWork]
+    () =>
+      getIssueExecutionDeviceNames(
+        devices ?? [],
+        runtimeWork,
+        t('workbench.runtime_config_current_device_source')
+      ),
+    [devices, runtimeWork, t]
   )
-  const runtimeExecutionStatusByAddress = useMemo(
-    () => runtimeTaskConversationStatusesByAddress(runtimeWork, runtimeTaskLifecycle),
-    [runtimeTaskLifecycle, runtimeWork]
-  )
+  const issueTaskExecutionStates = useIssueTaskExecutionStates(runtimeTaskLifecycle)
+  const getIssueTaskLifecycle = useIssueTaskLifecycleLookup(runtimeTaskLifecycle)
   const runtimeRunningByAddress = useMemo(() => {
     const running = new Map<string, boolean>()
     const workspaces = [
@@ -424,20 +460,22 @@ export function WeworkSharedProject({
         running.set(key, isRuntimeTaskExecutionRunning(task))
       }
     }
-    for (const lifecycle of runtimeTaskLifecycle?.tasks.values() ?? []) {
-      const key = runtimeConversationKey(lifecycle.address)
-      running.set(key, lifecycle.execution.running || lifecycle.turn.active)
-    }
     return running
-  }, [runtimeTaskLifecycle, runtimeWork])
+  }, [runtimeWork])
+  const isBoundTaskRunning = useCallback(
+    ({ deviceId, taskId }: WorkspaceTaskBinding) => {
+      const address = { deviceId, taskId }
+      const lifecycle = getIssueTaskLifecycle(address)
+      return lifecycle
+        ? lifecycle.execution.running || lifecycle.turn.active
+        : (runtimeRunningByAddress.get(runtimeConversationKey(address)) ?? false)
+    },
+    [getIssueTaskLifecycle, runtimeRunningByAddress]
+  )
   const isIssueRunning = useCallback(
     (_issue: CollaborationIssue, bindings: WorkspaceTaskBinding[]) =>
-      bindings.some(binding =>
-        runtimeRunningByAddress.get(
-          runtimeConversationKey({ deviceId: binding.deviceId, taskId: binding.taskId })
-        )
-      ),
-    [runtimeRunningByAddress]
+      bindings.some(isBoundTaskRunning),
+    [isBoundTaskRunning]
   )
   // Local archives require the Runtime to stop first. Cloud archives own the
   // tombstone and cancellation transaction in the Backend before stopping work.
@@ -445,19 +483,14 @@ export function WeworkSharedProject({
     async (issue: CollaborationIssue) => {
       if (!onCancelRuntimeTask) return
       const bindings = await scopedApi.taskBindings.list(issue.id)
-      const running = bindings.filter(
-        binding =>
-          runtimeRunningByAddress.get(
-            runtimeConversationKey({ deviceId: binding.deviceId, taskId: binding.taskId })
-          ) ?? false
-      )
+      const running = bindings.filter(isBoundTaskRunning)
       await Promise.all(
         running.map(binding =>
           onCancelRuntimeTask({ deviceId: binding.deviceId, taskId: binding.taskId })
         )
       )
     },
-    [onCancelRuntimeTask, runtimeRunningByAddress, scopedApi]
+    [isBoundTaskRunning, onCancelRuntimeTask, scopedApi]
   )
   const sessionInput = useMemo(
     () => ({
@@ -623,17 +656,12 @@ export function WeworkSharedProject({
                 onOpen={closeDrawers}
               />
             )}
-          {personalIssue?.presentation === 'drawer' ? (
+          {personalIssue?.onDetailExpandedChange || personalIssue?.presentation === 'drawer' ? (
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid="personal-issue-detail-expand"
               aria-label={t(
-                detailExpanded
-                  ? 'workbench.restore_right_workspace_panel'
-                  : 'workbench.expand_right_workspace_panel'
-              )}
-              title={t(
                 detailExpanded
                   ? 'workbench.restore_right_workspace_panel'
                   : 'workbench.expand_right_workspace_panel'
@@ -650,17 +678,18 @@ export function WeworkSharedProject({
             </ControlButton>
           ) : null}
           {personalIssue?.onOpenInProject ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="personal-home-open-in-project"
-              aria-label={t('personalHome.openInProject')}
-              title={t('personalHome.openInProject')}
-              onClick={personalIssue.onOpenInProject}
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md md:h-8 md:w-8 text-text-secondary hover:bg-muted hover:text-text-primary"
-            >
-              <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
-            </ControlButton>
+            <Tooltip label={t('personalHome.openInProject')} side="bottom">
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="personal-home-open-in-project"
+                aria-label={t('personalHome.openInProject')}
+                onClick={personalIssue.onOpenInProject}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md md:h-8 md:w-8 text-text-secondary hover:bg-muted hover:text-text-primary"
+              >
+                <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
+              </ControlButton>
+            </Tooltip>
           ) : null}
         </>
       }
@@ -682,7 +711,7 @@ export function WeworkSharedProject({
       }
       localProjects={localProjects}
       initialTaskBindings={taskBindings.map(toWeworkIssueTaskBinding)}
-      taskExecutionStates={issueTaskExecutionStates(taskBindings, runtimeExecutionStatusByAddress)}
+      taskExecutionStates={issueTaskExecutionStates(taskBindings)}
       deviceNamesById={deviceNamesById}
       selectedTaskId={
         taskComposer?.issue.id === issue.id ? (taskComposer.address?.taskId ?? null) : null
@@ -751,7 +780,21 @@ export function WeworkSharedProject({
             : undefined
       }
       onEscape={taskComposer?.issue.id === issue.id ? closeTaskConversation : closeDrawers}
-      onUpdated={updated => onChange(updated as unknown as CollaborationIssue)}
+      onUpdated={updated => {
+        if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+          console.info(
+            '[wework-board-refresh] ' +
+              JSON.stringify({
+                source: 'issue-replacement',
+                issueId: updated.id,
+                issueVersion: updated.version,
+                displayedVersion: issue.version,
+                timestampMs: Date.now(),
+              })
+          )
+        }
+        onChange(updated as unknown as CollaborationIssue)
+      }}
       onRead={updated => onRead(updated as unknown as CollaborationIssue)}
       onClose={closeDrawers}
     />
@@ -811,6 +854,10 @@ export function WeworkSharedProject({
                 {...personalIssue}
                 onClose={closeDrawers}
                 api={scopedApi}
+                locale={locale}
+                dialogOptions={projectHost.issueCreateDialog}
+                normalizePastedFiles={normalizeClipboardImageFiles}
+                onCreateError={message => notify(message, 'error')}
                 renderDetail={context => renderIssueEditor(context, closeDrawers)}
                 refreshKey={refreshProjectRequestKey}
                 onCreateTask={runtimePort ? issue => openNewTaskConversation(issue) : undefined}
@@ -853,79 +900,36 @@ export function WeworkSharedProject({
                 issue,
                 onOpen,
                 onDelete,
-                onMarkRead,
                 taskBindings,
-              }) => {
-                const boardTaskBindings = taskBindings.map(
-                  binding =>
-                    ({
-                      id: binding.id,
-                      device_id: binding.deviceId,
-                      task_id: binding.taskId,
-                      task_title: binding.taskTitle,
-                      running:
-                        runtimeRunningByAddress.get(
-                          runtimeConversationKey({
-                            deviceId: binding.deviceId,
-                            taskId: binding.taskId,
-                          })
-                        ) ?? false,
-                      modelSelection: binding.modelSelection,
-                      executionContext: binding.executionContext,
-                      runtimeAddress: workspaceExecutionAddress(
-                        binding,
-                        runtimeWork,
-                        issue.id,
-                        project.project_store
-                      ),
-                      runtimeTask: findRuntimeTask(runtimeWork, {
-                        deviceId: binding.deviceId,
-                        taskId: binding.taskId,
-                      }),
-                    }) as CloudTodoBoardTaskBinding
-                )
-                return (
-                  <div className="w-full" data-testid={collaborationTestIds.issue(issue.id)}>
-                    <CloudTodoBoardCard
-                      projectStore={project.project_store}
-                      metadata={metadata}
-                      childrenAction={childrenAction}
-                      item={
-                        {
-                          ...issue,
-                          project_store: project.project_store,
-                        } as unknown as CloudLoopItem
-                      }
-                      taskBindings={boardTaskBindings}
-                      getRuntimeTranscript={services.runtimeWorkApi?.getRuntimeTranscript}
-                      unread={false}
-                      onClick={onOpen}
-                      onArchive={onDelete ?? (() => undefined)}
-                      archiveLabel={t('todo.archive_issue', '归档任务')}
-                      onMarkRead={onMarkRead}
-                      issueDetailOnly
-                      onOpenRuntimeTask={
-                        runtimePort
-                          ? address => {
-                              void openBoundTaskConversation(issue, address)
-                            }
-                          : onOpenRuntimeTask
-                      }
-                      display={display}
-                      archiveDisabled={!onDelete}
-                      progressDisplay={focused ? 'focused' : 'compact'}
-                      renderBadges={badges => (
-                        <IssueChangeRequestBadges
-                          badges={badges}
-                          monitor={issueChangeRequestMonitor}
-                          compact
-                          testId={`cloud-todo-card-badges-${issue.id}`}
-                        />
-                      )}
-                    />
-                  </div>
-                )
-              }}
+              }) => (
+                <ProjectIssueCard
+                  issue={issue}
+                  projectStore={project.project_store}
+                  userId={userId}
+                  taskBindings={taskBindings.length ? taskBindings : undefined}
+                  runtimeWork={taskBindings.length ? runtimeWork : undefined}
+                  runtimeRunningByAddress={
+                    taskBindings.length ? runtimeRunningByAddress : undefined
+                  }
+                  metadata={metadata}
+                  childrenAction={childrenAction}
+                  display={display}
+                  focused={focused}
+                  projectChatClient={detailServices?.projectChatClient}
+                  getRuntimeTranscript={services.runtimeWorkApi?.getRuntimeTranscript}
+                  onOpen={onOpen}
+                  onDelete={onDelete}
+                  archiveLabel={t('todo.archive_issue', '归档任务')}
+                  onOpenRuntimeTask={
+                    runtimePort
+                      ? address => {
+                          void openBoundTaskConversation(issue, address)
+                        }
+                      : onOpenRuntimeTask
+                  }
+                  issueChangeRequestMonitor={issueChangeRequestMonitor}
+                />
+              )}
             />
           </>
         )}
@@ -937,6 +941,8 @@ export function WeworkSharedProject({
           localProjects={localProjects}
           localExecution
           startNew
+          review={conversationRequest?.review}
+          onReviewAddress={workingMethods.onReviewAddress}
           onClose={() => setClosedConversationRequestKey(conversationRequestKey)}
         />
       )}

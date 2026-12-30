@@ -17,9 +17,14 @@
 //!    `offset` matches, and collect `limit` items;
 //! 4. the page's derived `total` and `next_cursor`.
 //!
-//! Both recorded cases have empty upstream pages; the item projections mirror
-//! `site_application_types` for the non-empty path.
+//! The item projections mirror `site_application_types`; the sibling
+//! `GET /api/sites/:siteid/environment-variables` route lives in
+//! [`environment`].
+mod access;
+mod analytics;
 mod application_types;
+mod environment;
+mod metadata;
 mod response;
 mod upstream;
 
@@ -113,7 +118,7 @@ impl ListSitesQuery {
             &mut errors,
         );
         if !errors.is_empty() {
-            return Err(FastApiError::validation(Value::Array(errors)));
+            return Err(FastApiError::request_validation(Value::Array(errors)));
         }
         // `query=q.strip() if q and q.strip() else None`.
         let query = self
@@ -240,7 +245,12 @@ async fn list_platform_sites(
             search.push(("cursor", value.to_owned()));
         }
         let payload = client
-            .get_json("/api/v1/projects/search", &search, username)
+            .get_json(
+                upstream::PROJECT_SEARCH_PROFILE,
+                "/api/v1/projects/search",
+                &search,
+                username,
+            )
             .await?;
         for project in page_items(payload.as_ref())? {
             if !app_type.matches(project) {

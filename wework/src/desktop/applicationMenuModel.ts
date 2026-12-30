@@ -27,6 +27,7 @@ export const APPLICATION_MENU_ACTIONS = {
   newTaskTab: 'new-task-tab',
   newProjectSpaceTab: 'new-project-space-tab',
   closeTab: 'close-tab',
+  closeCurrent: 'close-current',
   openSearch: 'open-search',
   toggleSidebar: 'toggle-sidebar',
   toggleSidePanel: 'toggle-side-panel',

@@ -15,7 +15,14 @@ export interface ConversationShareSelectionContext extends MessageSelectionConte
   turns: RuntimeConversationTurn[]
 }
 
-interface MessageTextSelection extends MessageSelectionContext {
+export type MessageTextSelection = (
+  | MessageSelectionContext
+  | {
+      messageId: string
+      content?: never
+      start?: never
+    }
+) & {
   text: string
   left: number
   top: number
@@ -31,7 +38,8 @@ const SELECTION_ACTION_GAP = 8
 export function createMessageTextSelectionState(
   conversationKey: string | number | null | undefined,
   useContentVisibility: boolean,
-  hasSelectionActions: boolean
+  hasSelectionActions: boolean,
+  mode: 'message' | 'text' = 'message'
 ) {
   let element: HTMLDivElement | null = null
   let lease: symbol | null = null
@@ -95,6 +103,15 @@ export function createMessageTextSelectionState(
     if (!hasSelectionActions) return
 
     const range = selection.getRangeAt(0)
+    if (mode === 'text') {
+      const selected = selectedProse(root, range, selection)
+      publish({
+        textSelection: selected
+          ? { ...selected, ...selectionPosition(range), conversationKey }
+          : null,
+      })
+      return
+    }
     const selectedMessageBodies = selectableMessageBodiesForRange(root, range)
     const owner = selectedMessageBodies[0]?.closest<HTMLElement>('[data-message-id]')
     if (!owner || selectedMessageBodies.some(body => body.closest('[data-message-id]') !== owner)) {
@@ -129,26 +146,31 @@ export function createMessageTextSelectionState(
       selectionEnd = entry.start + offset + selected.length
     }
     const selectedText = projection.text.slice(selectionStart ?? 0, selectionEnd)
-    const text = selectedText.trim()
     const start = (selectionStart ?? 0) + selectedText.length - selectedText.trimStart().length
-    if (!text) {
+    if (!selectedText.trim()) {
       publish({ textSelection: null })
       return
     }
-    const rect = range.getBoundingClientRect()
     const nextSelection: MessageTextSelection = {
-      text,
+      text: selectedText,
       messageId: owner.dataset.messageId ?? '',
       content: projection.text,
       start,
-      left: Math.min(Math.max(rect.left + rect.width / 2, 120), window.innerWidth - 120),
-      top: Math.max(rect.top - SELECTION_ACTION_GAP, 44),
+      ...selectionPosition(range),
       conversationKey,
     }
     publish({ textSelection: nextSelection })
   }
+  function schedule() {
+    if (!attached() || frame !== null) return
+    frame = window.requestAnimationFrame(() => {
+      frame = null
+      update(true)
+    })
+  }
   return {
     getSnapshot: () => snapshot,
+    isActive: () => snapshot.isTextSelectionActive,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => {
@@ -171,25 +193,110 @@ export function createMessageTextSelectionState(
       }
     },
     update,
+    reposition() {
+      if (mode === 'message') return update(true)
+      const current = snapshot.textSelection
+      const selection = document.getSelection()
+      if (!current || !attached() || !selection?.rangeCount || selection.isCollapsed) return
+      const range = selection.getRangeAt(0)
+      if (!element?.contains(range.commonAncestorContainer)) return
+      publish({ textSelection: { ...current, ...selectionPosition(range) } })
+    },
+    copy(event: ClipboardEvent) {
+      if (!attached() || event.defaultPrevented || !event.clipboardData) return
+      if (
+        isEditableSelectionTarget(event.target) ||
+        isEditableSelectionTarget(document.activeElement)
+      )
+        return
+      // Native menu commands can target the document instead of the selected message.
+      const selection = document.getSelection()
+      if (
+        !element ||
+        !selection ||
+        selection.isCollapsed ||
+        !element.contains(selection.anchorNode) ||
+        !element.contains(selection.focusNode)
+      )
+        return
+      const text = selection.toString()
+      if (!text) return
+      event.clipboardData.setData('text/plain', text)
+      event.preventDefault()
+    },
     finalize(event: Event) {
       if (
         event.target instanceof Element &&
         event.target.closest('[data-testid="message-selection-actions"]')
       )
         return
+      // One gesture can emit selectionchange, pointerup and mouseup together.
+      if (
+        mode === 'text' &&
+        (event.type === 'pointerup' || event.type === 'mouseup') &&
+        !isEditableSelectionTarget(event.target) &&
+        document.getSelection()?.isCollapsed === false
+      )
+        return schedule()
       update(false, event.target)
     },
-    schedule() {
-      if (!attached() || frame !== null) return
-      frame = window.requestAnimationFrame(() => {
-        frame = null
-        update(true)
-      })
-    },
+    schedule,
     clearCapture() {
       publish({ textSelection: null })
     },
   }
+}
+
+function selectionPosition(range: Range) {
+  const rect = range.getBoundingClientRect()
+  return {
+    left: Math.min(Math.max(rect.left + rect.width / 2, 120), window.innerWidth - 120),
+    top: Math.max(rect.top - SELECTION_ACTION_GAP, 44),
+  }
+}
+
+// Draft insertion needs only the selected prose, never the surrounding message or its offsets.
+function selectedProse(root: HTMLElement, range: Range, selection: Selection) {
+  const bodyOf = (node: Node) =>
+    (node instanceof Element ? node : node.parentElement)?.closest('[data-message-selectable-text]')
+  const first = bodyOf(range.startContainer)
+  const last = bodyOf(range.endContainer)
+  const owner = first?.closest<HTMLElement>('[data-message-id]')
+  if (
+    !first ||
+    !last ||
+    !owner ||
+    !root.contains(owner) ||
+    last.closest('[data-message-id]') !== owner
+  )
+    return null
+  const text = first === last ? selection.toString() : selectedProseBlocks(owner, first, last, range)
+  return text.trim() ? { text, messageId: owner.dataset.messageId ?? '' } : null
+}
+
+// Process text and the final answer can live under different containers.
+function selectedProseBlocks(owner: Element, first: Element, last: Element, range: Range) {
+  const walker = document.createTreeWalker(owner, NodeFilter.SHOW_ELEMENT, {
+    acceptNode(node) {
+      const element = node as Element
+      if (element.hasAttribute('data-message-id')) return NodeFilter.FILTER_REJECT
+      return element.hasAttribute('data-message-selectable-text')
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP
+    },
+  })
+  // Skipped wrappers make prose blocks siblings in the filtered tree.
+  walker.currentNode = first
+  const parts: string[] = []
+  for (let block: Node | null = first; block; block = walker.nextSibling()) {
+    const slice = range.cloneRange()
+    if (block !== first) slice.setStart(block, 0)
+    if (block !== last) slice.setEnd(block, block.childNodes.length)
+    const part = readConversationSearchContent(slice.cloneContents()).text
+    if (part) parts.push(part)
+    if (block === last) return parts.join('\n\n')
+  }
+  return ''
 }
 
 function selectableMessageBodiesForRange(root: HTMLElement, range: Range): HTMLElement[] {

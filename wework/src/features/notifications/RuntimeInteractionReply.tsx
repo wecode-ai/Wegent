@@ -1,36 +1,40 @@
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/useTranslation'
+import type { RequestUserInputOption } from '@wegent/chat-core/runtime'
 import { isImeEnterEvent } from '@wegent/chat-core/ime'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
-import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowUp, ArrowUpRight, LoaderCircle } from 'lucide-react'
-import { useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import { ArrowUp, ArrowUpRight, LoaderCircle, PencilLine } from 'lucide-react'
+import { memo, useMemo, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import {
   canReplyToInteraction,
   interactionOriginalScheme,
   type RuntimeInteraction,
 } from './runtimeInteractions'
-import { useRuntimeInteractions } from './RuntimeInteractionsContext'
+import { useRuntimeInteractions, type RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import { openWeworkScheme } from './schemeEvents'
 
 /** Compact reminders share the owning request; full processing belongs to its entity. */
 export function RuntimeInteractionReply({
   item,
-  autoFocus = true,
+  detail = false,
   equalOptions = false,
 }: {
   item: RuntimeInteraction
-  autoFocus?: boolean
+  detail?: boolean
   equalOptions?: boolean
 }) {
   const { t } = useTranslation('common')
   const interactions = useRuntimeInteractions()
   const [custom, setCustom] = useState(false)
+  const question = item.payload.questions?.[0]
+  const options = useMemo(
+    () => question?.options?.filter(option => option.label || option.value) ?? [],
+    [question?.options]
+  )
   if (!interactions) return null
   const { drafts, setDraft, respond, errors, busy } = interactions
   const disabled = busy.has(item.id)
-  const question = item.payload.questions?.[0]
-  const options = question?.options?.filter(option => option.label || option.value) ?? []
   const draft = drafts[item.id] ?? ''
   if (!canReplyToInteraction(item))
     return (
@@ -43,28 +47,48 @@ export function RuntimeInteractionReply({
         <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
       </Button>
     )
+  const showInput = !options.length || custom || Boolean(draft)
+  const otherAnswer = !showInput && (question?.is_other || question?.isOther) && (
+    <Button
+      variant="unstyled"
+      type="button"
+      data-testid="interaction-other-answer"
+      className={cn(
+        'inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm font-normal text-text-secondary hover:text-text-primary',
+        detail ? 'md:min-h-8' : 'px-2 hover:bg-muted md:min-h-9'
+      )}
+      onClick={() => setCustom(true)}
+    >
+      {detail && <PencilLine aria-hidden="true" className="h-4 w-4" />}
+      {t('interactions.add_detail')}
+    </Button>
+  )
   return (
-    <div data-testid="interaction-reply" className="space-y-3">
-      {options.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {options.map((option, index) => (
-            <Button
-              key={`${index}:${option.value ?? option.label}`}
-              data-testid={`interaction-answer-${index}`}
-              variant={!equalOptions && index === 0 ? 'primary' : 'secondary'}
-              autoFocus={autoFocus && index === 0 && !custom && !draft}
-              disabled={disabled}
-              onClick={() => void respond(item, option.value ?? option.label!)}
-            >
-              {disabled && <LoaderCircle className="h-4 w-4 animate-spin" />}
-              {option.label ?? option.value}
-            </Button>
-          ))}
+    <div
+      data-testid="interaction-reply"
+      className={detail ? 'flex min-w-0 flex-col gap-2' : 'space-y-3'}
+    >
+      {detail && options.length > 0 && (
+        <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-2 text-xs text-text-secondary">
+          <span>{t('interactions.quick_reply_hint')}</span>
+          {otherAnswer}
         </div>
       )}
-      {!options.length || custom || draft ? (
+      {options.length > 0 && (
+        <ReplyOptions
+          item={item}
+          options={options}
+          detail={detail}
+          equalOptions={equalOptions}
+          disabled={disabled}
+          autoFocus={!detail && !custom && !draft}
+          respond={respond}
+        />
+      )}
+      {!detail && otherAnswer}
+      {showInput && (
         <form
-          className="flex items-center gap-2"
+          className="flex w-full items-center gap-2"
           onSubmit={event => {
             event.preventDefault()
             if (!disabled && draft.trim()) void respond(item, draft.trim())
@@ -74,7 +98,7 @@ export function RuntimeInteractionReply({
             data-testid="interaction-reply-input"
             aria-label={t('interactions.reply')}
             placeholder={t('interactions.reply_placeholder')}
-            autoFocus={autoFocus}
+            autoFocus={!detail || custom}
             value={draft}
             disabled={disabled}
             onChange={(event: ChangeEvent<HTMLInputElement>) =>
@@ -101,22 +125,61 @@ export function RuntimeInteractionReply({
             )}
           </Button>
         </form>
-      ) : question?.is_other || question?.isOther ? (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid="interaction-other-answer"
-          className="min-h-11 rounded-md text-sm text-text-secondary hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-7"
-          onClick={() => setCustom(true)}
-        >
-          {t('interactions.add_detail')}
-        </ControlButton>
-      ) : null}
+      )}
       {errors[item.id] && (
-        <p role="alert" className="text-sm text-status-error">
+        <p role="alert" className="w-full text-sm text-status-error">
           {errors[item.id]}
         </p>
       )}
     </div>
   )
 }
+
+const ReplyOptions = memo(function ReplyOptions({
+  item,
+  options,
+  detail,
+  equalOptions,
+  disabled,
+  autoFocus,
+  respond,
+}: {
+  item: RuntimeInteraction
+  options: RequestUserInputOption[]
+  detail: boolean
+  equalOptions: boolean
+  disabled: boolean
+  autoFocus: boolean
+  respond: RuntimeInteractionsValue['respond']
+}) {
+  const { t } = useTranslation('common')
+  const hint = detail ? t('interactions.quick_reply_hint') : undefined
+  return (
+    <div className={detail ? 'grid min-w-0 grid-cols-1 gap-2' : 'flex flex-wrap gap-2'}>
+      {options.map((option, index) => (
+        <Button
+          key={`${index}:${option.value ?? option.label}`}
+          data-testid={`interaction-answer-${index}`}
+          variant={detail ? 'outline' : !equalOptions && index === 0 ? 'primary' : 'secondary'}
+          aria-description={hint}
+          className={
+            detail
+              ? 'min-w-0 w-full justify-start whitespace-normal rounded-lg px-3 py-2 text-left text-base font-normal hover:border-text-secondary/40 hover:bg-muted'
+              : undefined
+          }
+          autoFocus={autoFocus && index === 0}
+          disabled={disabled}
+          onClick={() => void respond(item, option.value ?? option.label!)}
+        >
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {option.label || option.value}
+            {detail && option.description && (
+              <span className="mt-1 block text-sm text-text-secondary">{option.description}</span>
+            )}
+          </span>
+          {disabled && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
+        </Button>
+      ))}
+    </div>
+  )
+})

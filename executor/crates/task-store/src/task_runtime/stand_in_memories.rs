@@ -270,16 +270,6 @@ impl LocalTaskStore {
         self.save_memory_with_evidence(user, device, input, false)
     }
 
-    /// Store a case whose source, speaker, sequence and text the runtime verified.
-    pub fn save_verified_training_memory(
-        &self,
-        user: i64,
-        device: &str,
-        input: Value,
-    ) -> Result<Value, TaskRuntimeError> {
-        self.save_memory_with_evidence(user, device, input, true)
-    }
-
     fn save_memory_with_evidence(
         &self,
         user: i64,
@@ -288,41 +278,61 @@ impl LocalTaskStore {
         training: bool,
     ) -> Result<Value, TaskRuntimeError> {
         let content = validate_memory_content(input["content"].as_str())?;
-        let scope = &input["scope"];
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let settings = read_personal(&connection, user, device)?;
-        if !valid_scope(&settings, scope) {
+        if !valid_scope(&settings, &input["scope"]) {
             return Err(TaskRuntimeError::Invalid(
                 "Memory scope is not connected to this stand-in".into(),
             ));
         }
+        if training {
+            training_cases::verify_training_grant(&connection, &settings, device, &input)?;
+        }
+        let key = training.then(|| training_cases::training_memory_key(user, &input["evidence"]));
+        let (row, changed) = Self::save_memory_row(&connection, user, &input, content, key, false)?;
+        if changed {
+            connection.commit()?;
+        }
+        Ok(row)
+    }
+
+    fn save_memory_row(
+        connection: &Connection,
+        user: i64,
+        input: &Value,
+        content: &str,
+        training_key: Option<String>,
+        prepared_batch: bool,
+    ) -> Result<(Value, bool), TaskRuntimeError> {
+        let scope = &input["scope"];
         let case = &input["evidence"]["trainingCase"];
         let id = input["id"].as_str().unwrap_or_default();
-        let mut key = if training {
-            training_cases::verified_memory_key(&connection, &settings, user, device, &input)?
-        } else if id.is_empty() {
-            format!("stand-in-memory:{}", Uuid::new_v4())
-        } else {
-            id.to_owned()
+        let training = training_key.is_some();
+        let mut key = match training_key {
+            Some(key) => key,
+            None if id.is_empty() => format!("stand-in-memory:{}", Uuid::new_v4()),
+            None => id.to_owned(),
         };
         if training && training_cases::is_cloud_issue(&case["source"]) {
             // The remote ACL cannot be revalidated by synchronous memory recall or Ghost evaluation.
             // Retain only native references for the separately authorized rework comparison.
             super::stand_in_rework::link_owner_correction(
-                &connection,
+                connection,
                 user,
                 &json!({"id":key,"evidence":input["evidence"]}),
             )?;
-            connection.commit()?;
-            return Ok(json!({"saved":false,"status":"reviewed","textRetained":false}));
+            return Ok((
+                json!({"saved":false,"status":"reviewed","textRetained":false}),
+                true,
+            ));
         }
         let mut previous =
-            get_item_from(&connection, &key, "stand_in_memory")?.map(|row| row.metadata);
+            get_item_from(connection, &key, "stand_in_memory")?.map(|row| row.metadata);
         if training {
-            if let Some(saved) = &previous {
+            if let Some(saved) = previous {
                 return if saved["evidence"]["trainingCase"].is_object() {
-                    Ok(saved.clone())
+                    Ok((saved, false))
                 } else {
                     Err(TaskRuntimeError::MemorySuppressed)
                 };
@@ -355,7 +365,7 @@ impl LocalTaskStore {
         let forgotten = memory_forgotten_key(user, scope, content, case);
         if training
             && get_item_from(
-                &connection,
+                connection,
                 &forgotten_key(user, scope, content),
                 "stand_in_memory_tombstone",
             )?
@@ -365,21 +375,13 @@ impl LocalTaskStore {
         }
         if input["restoreForgotten"] == true {
             let id = forgotten.replace("stand-in-forgotten:", "stand-in-forgetting-rule:");
-            if let Some(rule) = get_item_from(&connection, &id, "stand_in_memory_rule")? {
-                rules::remove_rule(&connection, user, &rule.metadata)?;
+            if let Some(rule) = get_item_from(connection, &id, "stand_in_memory_rule")? {
+                rules::remove_rule(connection, user, &rule.metadata)?;
             }
         }
-        if get_item_from(&connection, &forgotten, "stand_in_memory_tombstone")?.is_some() {
-            if input["restoreForgotten"] != true {
-                return Err(TaskRuntimeError::MemorySuppressed);
-            }
-            connection.execute(
-                "DELETE FROM loop_items WHERE id=?1 AND resource_type='stand_in_memory_tombstone'",
-                params![forgotten],
-            )?;
-        }
-        for key in forgotten_evidence_key(user, &input["evidence"]).into_iter() {
-            if get_item_from(&connection, &key, "stand_in_memory_tombstone")?.is_some() {
+        let evidence_key = forgotten_evidence_key(user, &input["evidence"]);
+        for key in std::iter::once(forgotten).chain(evidence_key) {
+            if get_item_from(connection, &key, "stand_in_memory_tombstone")?.is_some() {
                 if input["restoreForgotten"] != true {
                     return Err(TaskRuntimeError::MemorySuppressed);
                 }
@@ -398,7 +400,7 @@ impl LocalTaskStore {
                 if existing["scope"] == *scope && !existing["evidence"]["trainingCase"].is_object()
                 {
                     if !existing["evidence"].is_null() || input["evidence"].is_null() {
-                        return Ok(existing);
+                        return Ok((existing, false));
                     }
                     // Enrich an existing fact without creating a duplicate or
                     // replacing an already recorded source during replay.
@@ -413,10 +415,8 @@ impl LocalTaskStore {
         let changed = previous
             .as_ref()
             .is_some_and(|row| row["content"] != content || row["scope"] != *scope);
-        if let Some(previous) = &previous {
-            if changed {
-                suppress_memory(&connection, user, previous)?;
-            }
+        if let Some(previous) = previous.as_ref().filter(|_| changed) {
+            suppress_memory(connection, user, previous)?;
         }
         let mut source = input["sourceTaskId"]
             .as_str()
@@ -436,25 +436,25 @@ impl LocalTaskStore {
         } else if changed && !input["evidence"].is_object() {
             evidence = None;
         }
-        validate_memory_evidence(evidence.as_ref())?;
         let case = evidence
             .as_ref()
             .map(|evidence| &evidence["trainingCase"])
             .filter(|case| case.is_object());
-        if previous
-            .as_ref()
-            .map(|row| row["evidence"]["trainingCase"].is_object())
-            != Some(case.is_some())
-        {
-            reserve_memory_slot(&connection, user, case)?;
+        if !prepared_batch {
+            validate_memory_evidence(evidence.as_ref())?;
+            let was_case = previous
+                .as_ref()
+                .map(|row| row["evidence"]["trainingCase"].is_object());
+            if was_case != Some(case.is_some()) {
+                reserve_memory_slot(connection, user, case)?;
+            }
         }
         let row = json!({"id":key,"userId":user,"scope":scope,"content":content,"version":version+1,"sourceTaskId":source,"evidence":evidence,"createdAt":previous.as_ref().map(|row|row["createdAt"].clone()).unwrap_or(json!(timestamp)),"updatedAt":timestamp});
         connection.execute("INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_memory',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at", params![key,row.to_string(),timestamp])?;
         if training {
-            super::stand_in_rework::link_owner_correction(&connection, user, &row)?;
+            super::stand_in_rework::link_owner_correction(connection, user, &row)?;
         }
-        connection.commit()?;
-        Ok(row)
+        Ok((row, true))
     }
 
     pub fn delete_stand_in_memory(

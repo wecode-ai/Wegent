@@ -1,0 +1,27 @@
+/*
+ * Default layout and surface for shared popup primitives (PopoverContent,
+ * HoverCardContent, MenuContent, MenuSubContent).
+ *
+ * Kept at specificity (0, 0, 2) via :where() so it beats Tailwind Preflight
+ * (* at 0,0,0 and ul/menu at 0,0,1) while yielding to any single-class caller
+ * style (0, 1, 0) — both Tailwind utilities and custom stylesheets imported
+ * before @tailwind utilities.
+ */
+html body :where(.control-popup-default) {
+  z-index: var(--z-system-popover, 1010);
+  max-height: min(360px, var(--available-height));
+  max-width: calc(100vw - 1rem);
+  overflow-y: auto;
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgb(var(--color-border));
+  border-radius: 0.75rem;
+  background-color: rgb(var(--color-popover));
+  padding: 0.25rem;
+  color: rgb(var(--color-text-primary));
+  box-shadow:
+    0 10px 15px -3px rgb(0 0 0 / 0.1),
+    0 4px 6px -4px rgb(0 0 0 / 0.1);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}

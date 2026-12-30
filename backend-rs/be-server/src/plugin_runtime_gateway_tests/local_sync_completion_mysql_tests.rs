@@ -64,6 +64,7 @@ pub(super) async fn verify(
         81001,
         &context.device,
         &dispatched["payload"],
+        None,
     )
     .await?;
     assert_eq!(
@@ -79,6 +80,7 @@ pub(super) async fn verify(
         81001,
         &context.device,
         &dispatched["payload"],
+        None,
     )
     .await?;
     assert_eq!(
@@ -329,6 +331,7 @@ async fn verify_alias_cleanup(
         81001,
         &context.device,
         &removal["payload"],
+        None,
     )
     .await?;
     // Dispatch already advanced the watermark, but only the alias row remains.
@@ -418,6 +421,7 @@ async fn verify_contention(
         81001,
         &context.device,
         &plan["payload"],
+        None,
     )
     .await?;
     let lease = PluginWriteLease::acquire_installed(

@@ -4,11 +4,10 @@
 
 /**
  * PDF Math Renderer Module
- * Handles rendering of LaTeX math formulas in PDF using KaTeX
+ * Handles rendering of LaTeX math formulas as formatted text in PDF
  */
 
 import type jsPDF from 'jspdf'
-import katex from 'katex'
 import { COLORS, LINE_HEIGHTS } from '../constants'
 import { RenderContext, checkNewPage } from './base'
 
@@ -143,38 +142,6 @@ function splitMathFormula(pdf: jsPDF, latex: string, maxWidth: number): string[]
   }
 
   return lines.length > 0 ? lines : [latex]
-}
-
-/**
- * Render math formula as SVG image in PDF (advanced option)
- * Uses KaTeX to generate HTML, then attempts to extract/approximate the formula
- *
- * Note: Full SVG rendering requires additional setup with jsPDF-svg plugin
- */
-export async function renderMathAsImage(
-  ctx: RenderContext,
-  latex: string,
-  startX: number,
-  maxWidth: number,
-  displayMode: boolean = false
-): Promise<void> {
-  try {
-    // Attempt to render with KaTeX for validation
-    // This validates the LaTeX syntax even though we fall back to text rendering
-    katex.renderToString(latex, {
-      displayMode,
-      throwOnError: false,
-      output: 'html',
-    })
-
-    // For now, fall back to text rendering
-    // Full SVG support would require additional libraries
-    renderMathFormula(ctx, latex, startX, maxWidth, displayMode)
-  } catch (error) {
-    // If KaTeX fails, render as plain text
-    console.warn('KaTeX rendering failed:', error)
-    renderMathFormula(ctx, latex, startX, maxWidth, displayMode)
-  }
 }
 
 /**

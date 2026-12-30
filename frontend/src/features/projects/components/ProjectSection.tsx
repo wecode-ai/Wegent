@@ -280,7 +280,7 @@ export function ProjectSection({ onTaskSelect }: ProjectSectionProps) {
           projectId={searchProject.id}
           projectName={searchProject.name}
           projectTaskList={{
-            tasks: searchProject.tasks,
+            tasks: searchProject.tasks.filter(task => !task.pending_cleanup),
             page: projectTaskPages[searchProject.id],
             loadTasks: loadSearchProjectTasks,
           }}
@@ -466,6 +466,17 @@ function ProjectItem({
       {isExpanded && (
         <div className="ml-6 space-y-0.5">
           {visibleTasks.map(projectTask => {
+            if (projectTask.pending_cleanup) {
+              return (
+                <div
+                  key={projectTask.task_id}
+                  className="flex items-center gap-2 px-2 py-1 text-sm text-text-muted"
+                >
+                  <span className="flex-1 truncate">{projectTask.task_title}</span>
+                  <span className="shrink-0 text-xs">{t('delete.pendingTask')}</span>
+                </div>
+              )
+            }
             const isSelected = selectedProjectTaskId === projectTask.task_id
             const isEditing = editingTaskId === projectTask.task_id
             return (

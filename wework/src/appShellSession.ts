@@ -33,6 +33,7 @@ import {
   isDshCommandEnabled,
   subscribeDshExtensions,
 } from '@/features/dsh-runtime/dshExtensions'
+import { reportRendererReady } from '@/desktop/rendererStartup'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import type { Context } from '@deepseek-ai/cordis'
 import { registerAppWorkbenchCommands } from './appWorkbenchCommands'
@@ -81,7 +82,10 @@ export function createAppShellSession() {
     listeners.forEach(listener => listener())
   }
   const synchronizeIdleMaintenance = () => {
-    if (input?.idleMaintenanceEligible && listeners.size) {
+    // Child readiness can arrive between React's unsubscribe and resubscribe.
+    // Only the deferred session teardown owns disposal during this gap.
+    if (!listeners.size) return
+    if (input?.idleMaintenanceEligible) {
       idleMaintenance ??= createWorkbenchIdleMaintenance()
       idleMaintenance.setReady(
         snapshot.ownershipKey === input.ownershipKey && snapshot.workbenchStartupReady
@@ -159,8 +163,8 @@ export function createAppShellSession() {
       eventKey === increaseFontSizeKey ||
       eventKey === decreaseFontSizeKey ||
       eventKey === resetFontSizeKey
-    // The page zoom guard prevents WebView zoom before this window-level
-    // handler runs. Keep application font-size shortcuts actionable.
+    // The page zoom guard only prevents Chromium page zoom. Application
+    // font-size shortcuts must still run after their default action is canceled.
     if (event.defaultPrevented && !matchesFontSizeShortcut) return
     const command = Object.entries(snapshot.bindings).find(
       ([, key]) => key !== null && key === eventKey
@@ -209,11 +213,10 @@ export function createAppShellSession() {
         idleMaintenance?.dispose()
         idleMaintenance = undefined
         generation += 1
-        publish({
-          ownershipKey: next.ownershipKey,
-          workbenchStartupReady: readiness.get(next.ownershipKey) ?? false,
-        })
       }
+      const workbenchStartupReady = readiness.get(next.ownershipKey) ?? false
+      if (ownershipChanged || snapshot.workbenchStartupReady !== workbenchStartupReady)
+        publish({ ownershipKey: next.ownershipKey, workbenchStartupReady })
       if (!started) {
         started = true
         document.title = getWeworkDocumentTitle()
@@ -253,9 +256,7 @@ export function createAppShellSession() {
           previous.isLoading !== next.isLoading ||
           previous.isMainWindow !== next.isMainWindow)
       ) {
-        void invokeDesktopHost<void>('renderer.startupReady').catch(error =>
-          console.error('[Wework] Failed to reveal the startup route', error)
-        )
+        reportRendererReady()
       }
       synchronizeIdleMaintenance()
       synchronizeAwayPresence()

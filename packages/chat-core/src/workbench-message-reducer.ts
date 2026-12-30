@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { commandExecutionPayload, mergeCommandExecutionPayload } from './command-execution'
+import { retainSubagentPath } from './workbench-subagent-activity'
+export { projectWorkbenchSubagentActivity } from './workbench-subagent-activity'
 
 export type WorkbenchMessageRole = 'user' | 'assistant' | 'system'
 export type WorkbenchMessageStatus = 'pending' | 'streaming' | 'done' | 'failed'
@@ -34,6 +36,8 @@ export interface BaseWorkbenchProcessingBlock {
 
 export interface WorkbenchToolBlock extends BaseWorkbenchProcessingBlock {
   type: 'tool'
+  /** A message or turn timestamp can order a question but cannot prove it predates closure. */
+  createdAtInferred?: true
   toolName: string
   mcpServer?: string
   toolInput?: Record<string, unknown>
@@ -65,6 +69,8 @@ export interface WorkbenchSubagentBlock<
 > extends BaseWorkbenchProcessingBlock {
   type: 'subagent'
   anchorBlockId?: string
+  assignmentIndex?: number
+  assignmentGroup?: string
   toolName?: string
   agentType?: string
   agentId?: string
@@ -102,9 +108,11 @@ export interface WorkbenchMessage<
   subtaskId?: string
   turnId?: string
   shellType?: string
+  questionReplies?: import('./runtime').RuntimeQuestionReply[]
   role: WorkbenchMessageRole
   content: string
   status: WorkbenchMessageStatus
+  connectorAuth?: import('./api-types').ConnectorAuthRequest
   error?: string
   errorType?: string
   errorInfo?: import('./api-types').ChatErrorInfo
@@ -156,6 +164,10 @@ const MAX_LIVE_BLOCK_CONTENT_CHARS = 120_000
 const MAX_LIVE_TOOL_OUTPUT_CHARS = 64 * 1024
 const MAX_LIVE_SUBAGENT_CHILDREN = 256
 
+// The original size can include unloaded output. Cache only the visible
+// code points, keyed by the immutable block so replay can branch safely.
+const visibleToolOutputChars = new WeakMap<WorkbenchToolBlock, number>()
+
 interface WorkbenchAssistantIdentity {
   messageId?: string
   taskId?: string
@@ -170,7 +182,11 @@ export type WorkbenchMessageAction<
   TFileChanges = unknown
 > =
   | { type: 'reset'; messages: WorkbenchMessage<TAttachment, TFileChanges>[] }
-  | { type: 'user_added'; message: WorkbenchMessage<TAttachment, TFileChanges> }
+  | {
+      type: 'user_added'
+      message: WorkbenchMessage<TAttachment, TFileChanges>
+      subtaskId?: string
+    }
   | ({ type: 'assistant_started' } & WorkbenchAssistantIdentity)
   | ({ type: 'assistant_bound' } & WorkbenchAssistantIdentity)
   | {
@@ -184,8 +200,10 @@ export type WorkbenchMessageAction<
       reasoningChunk?: string
       blocks?: WorkbenchProcessingBlock<TFileChanges>[]
     }
+  | { type: 'assistant_items_discarded'; subtaskId: string; itemIds: string[] }
   | {
       type: 'assistant_done'
+      connectorAuth?: import('./api-types').ConnectorAuthRequest
       messageId?: string
       subtaskId?: string
       turnId?: string
@@ -212,6 +230,7 @@ export type WorkbenchMessageAction<
     }
   | {
       type: 'assistant_error'
+      connectorAuth?: import('./api-types').ConnectorAuthRequest
       messageId?: string
       itemId?: string
       subtaskId?: string
@@ -370,6 +389,7 @@ export function reduceWorkbenchMessages<
               turnId: action.turnId,
               content: action.content ?? '',
               status: 'done',
+              connectorAuth: action.connectorAuth,
               blocks: finalizeProcessingBlocks(action.blocks, 'done'),
               fileChanges: action.fileChanges
             })
@@ -380,6 +400,7 @@ export function reduceWorkbenchMessages<
         index === messageIndex
           ? limitWorkbenchMessage({
               ...clearMessageError(message),
+              connectorAuth: action.connectorAuth,
               subtaskId: action.turnId ?? message.subtaskId,
               turnId: action.turnId ?? message.turnId,
               content: action.content ?? message.content,
@@ -464,6 +485,7 @@ export function reduceWorkbenchMessages<
               messageId: action.messageId,
               subtaskId: action.subtaskId,
               status: 'failed',
+              connectorAuth: action.connectorAuth,
               error: action.error,
               errorType: action.errorType,
               errorInfo: action.errorInfo,
@@ -477,6 +499,7 @@ export function reduceWorkbenchMessages<
           ? limitWorkbenchMessage({
               ...message,
               status: 'failed' as const,
+              connectorAuth: action.connectorAuth,
               streamingThinkingContent: undefined,
               error:
                 message.error && isGenericTaskStatusError(action.error)
@@ -561,6 +584,11 @@ export function mergeProcessingBlockUpdate<TFileChanges>(
   let nextBlock = withBlockCompletionTime(block, {
     ...block,
     ...directUpdates,
+    ...(typeof directUpdates.content === 'string' && {
+      contentOriginalChars: undefined,
+      contentTruncated: undefined,
+      contentLoadRef: undefined
+    }),
     ...(durationMs !== undefined && {
       durationMs: Math.max(0, durationMs),
       completedAt: block.createdAt + Math.max(0, durationMs)
@@ -600,32 +628,31 @@ export function mergeProcessingBlockUpdate<TFileChanges>(
     } as WorkbenchProcessingBlock<TFileChanges>
   }
 
-  if (typeof toolOutputDelta !== 'string' || block.type !== 'tool') {
+  if (block.type !== 'tool' || nextBlock.type !== 'tool') return nextBlock
+
+  const visibleChars =
+    'toolOutput' in directUpdates ? undefined : visibleToolOutputChars.get(block)
+  if (typeof toolOutputDelta !== 'string') {
+    if (visibleChars !== undefined) visibleToolOutputChars.set(nextBlock, visibleChars)
     return nextBlock
   }
 
-  const nextToolBlock = nextBlock as WorkbenchToolBlock
-  const previousOutput = nextToolBlock.toolOutput
-  const nextToolOutput = appendToolOutputDelta(previousOutput, toolOutputDelta)
-  const previousOutputChars =
-    typeof previousOutput === 'string'
-      ? textCodePointLength(previousOutput)
-      : previousOutput === undefined || previousOutput === null
-        ? 0
-        : textCodePointLength(String(previousOutput))
+  const previousOutput = String(nextBlock.toolOutput ?? '')
+  const previousOutputChars = visibleChars ?? textCodePointLength(previousOutput)
   const deltaChars = textCodePointLength(toolOutputDelta)
   const knownOriginalChars =
-    nextToolBlock.toolOutputOriginalChars ??
-    nextToolBlock.toolOutputOriginalBytes
+    nextBlock.toolOutputOriginalChars ?? nextBlock.toolOutputOriginalBytes
   const nextOriginalChars =
     knownOriginalChars !== undefined && knownOriginalChars > previousOutputChars
       ? knownOriginalChars + deltaChars
       : previousOutputChars + deltaChars
-  return {
-    ...nextToolBlock,
-    toolOutput: nextToolOutput,
+  const next = {
+    ...nextBlock,
+    toolOutput: previousOutput + toolOutputDelta,
     toolOutputOriginalChars: nextOriginalChars
   }
+  visibleToolOutputChars.set(next, previousOutputChars + deltaChars)
+  return next
 }
 
 function limitWorkbenchMessage<TAttachment, TFileChanges>(
@@ -733,7 +760,7 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
     blockMap.set(
       block.id,
       existing
-        ? ({
+        ? retainSubagentPath(existing, {
             ...existing,
             ...blockWithoutChildren
           } as WorkbenchProcessingBlock<TFileChanges>)
@@ -761,170 +788,33 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
     childIdsByParent.set(parentId, childIds)
   })
 
-  const build = (
-    blockId: string,
+  const buildSiblings = (
+    ids: string[],
     ancestors: ReadonlySet<string>
-  ): WorkbenchProcessingBlock<TFileChanges> => {
-    const block = blockMap.get(blockId)!
-    if (block.type !== 'subagent' || ancestors.has(blockId)) return block
-    const nextAncestors = new Set(ancestors)
-    nextAncestors.add(blockId)
-    return {
-      ...block,
-      children: (childIdsByParent.get(blockId) ?? []).map(childId =>
-        build(childId, nextAncestors)
-      )
-    }
-  }
-
-  return blockOrder
-    .filter(blockId => {
-      const parentId = parentIds.get(blockId)
-      return !parentId || blockMap.get(parentId)?.type !== 'subagent'
-    })
-    .map(blockId => build(blockId, new Set()))
-}
-
-export function projectWorkbenchSubagentActivity<TFileChanges>(
-  blocks: WorkbenchProcessingBlock<TFileChanges>[]
-): WorkbenchProcessingBlock<TFileChanges>[] {
-  const explicitSubagents = new Map<
-    string,
-    WorkbenchSubagentBlock<TFileChanges>
-  >()
-  const waitBlocks: WorkbenchToolBlock[] = []
-  const spawnBlocks = new Set<WorkbenchToolBlock>()
-  for (const block of blocks) {
-    if (block.type === 'subagent') explicitSubagents.set(subagentIdentity(block), block)
-    if (block.type !== 'tool') continue
-    const name = normalizedCoordinationToolName(block.toolName)
-    if (name === 'wait' || name.endsWith('waitagent')) waitBlocks.push(block)
-    else if (name.endsWith('spawnagent')) spawnBlocks.add(block)
-  }
-  if (!explicitSubagents.size && !waitBlocks.length && !spawnBlocks.size) return blocks
-  const waits = new Set(waitBlocks)
-  const projected: WorkbenchProcessingBlock<TFileChanges>[] = []
-  const consumedSubagents = new Set<string>()
-
-  for (const block of blocks) {
-    if (block.type === 'subagent') continue
-    if (block.type === 'tool' && waits.has(block)) continue
-    if (block.type !== 'tool' || !spawnBlocks.has(block)) {
-      projected.push(block)
-      continue
-    }
-
-    const agentId = subagentAgentId(block)
-    const identity = agentId ?? block.id
-    const explicit = explicitSubagents.get(identity)
-    if (explicit) consumedSubagents.add(identity)
-    const status = projectedSubagentStatus(block, waitBlocks, agentId)
-    projected.push({
-      id: explicit?.id ?? `subagent-${identity}`,
-      anchorBlockId: block.id,
-      subtaskId: block.subtaskId,
-      type: 'subagent',
-      toolName: block.toolName,
-      agentId: explicit?.agentId ?? agentId,
-      agentThreadId: explicit?.agentThreadId ?? agentId,
-      agentStatus:
-        explicit?.agentStatus ??
-        (status === 'done'
-          ? 'done'
-          : status === 'error'
-            ? 'interrupted'
-            : 'running'),
-      description: explicit?.description ?? subagentPrompt(block),
-      status: explicit?.status ?? status,
-      createdAt: explicit?.createdAt ?? block.createdAt,
-      completedAt:
-        explicit?.completedAt ??
-        (status === 'done' ? block.completedAt : undefined),
-      durationMs: explicit?.durationMs,
-      title: explicit?.title,
-      output: explicit?.output,
-      summary: explicit?.summary,
-      children: explicit?.children
+  ): WorkbenchProcessingBlock<TFileChanges>[] => {
+    // Keep sibling identities independent of nested work and later status grouping.
+    let assignmentIndex = 0
+    let assignmentGroup: string | undefined
+    return ids.map(blockId => {
+      const block = blockMap.get(blockId)!
+      if (block.type !== 'subagent' || ancestors.has(blockId)) return block
+      const nextAncestors = new Set(ancestors)
+      nextAncestors.add(blockId)
+      assignmentGroup ??= block.anchorBlockId ?? block.id
+      return {
+        ...block,
+        assignmentGroup,
+        assignmentIndex: assignmentIndex++,
+        children: buildSiblings(childIdsByParent.get(blockId) ?? [], nextAncestors)
+      }
     })
   }
 
-  for (const block of explicitSubagents.values()) {
-    if (!consumedSubagents.has(subagentIdentity(block))) projected.push(block)
-  }
-  return projected
-}
-
-function normalizedCoordinationToolName(toolName: string): string {
-  return toolName.toLowerCase().replace(/[^a-z0-9]/g, '')
-}
-
-function subagentIdentity<TFileChanges>(
-  block: WorkbenchSubagentBlock<TFileChanges>
-): string {
-  return (
-    block.agentThreadId ?? block.agentId ?? block.id.replace(/^subagent-/, '')
-  )
-}
-
-function subagentPrompt(block: WorkbenchToolBlock): string | undefined {
-  for (const key of ['message', 'prompt', 'task']) {
-    const value = block.toolInput?.[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return undefined
-}
-
-function subagentAgentId(block: WorkbenchToolBlock): string | undefined {
-  return findAgentId(block.toolOutput)
-}
-
-function findAgentId(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    try {
-      return findAgentId(JSON.parse(value))
-    } catch {
-      return undefined
-    }
-  }
-  if (!value || typeof value !== 'object') return undefined
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const agentId = findAgentId(item)
-      if (agentId) return agentId
-    }
-    return undefined
-  }
-  const record = value as Record<string, unknown>
-  for (const key of ['agent_id', 'agentId', 'thread_id', 'threadId']) {
-    const candidate = record[key]
-    if (typeof candidate === 'string' && candidate.trim())
-      return candidate.trim()
-  }
-  for (const candidate of Object.values(record)) {
-    const agentId = findAgentId(candidate)
-    if (agentId) return agentId
-  }
-  return undefined
-}
-
-function projectedSubagentStatus(
-  spawnBlock: WorkbenchToolBlock,
-  waitBlocks: WorkbenchToolBlock[],
-  agentId: string | undefined
-): WorkbenchToolBlockStatus {
-  if (spawnBlock.status === 'error') return 'error'
-  const matchingWaits = waitBlocks.filter(block => {
-    if (!agentId) return true
-    const targets = block.toolInput?.targets
-    return (
-      !Array.isArray(targets) ||
-      targets.length === 0 ||
-      targets.includes(agentId)
-    )
+  const roots = blockOrder.filter(blockId => {
+    const parentId = parentIds.get(blockId)
+    return !parentId || blockMap.get(parentId)?.type !== 'subagent'
   })
-  if (matchingWaits.some(block => block.status === 'error')) return 'error'
-  if (matchingWaits.some(block => block.status === 'done')) return 'done'
-  return 'streaming'
+  return buildSiblings(roots, new Set())
 }
 
 function sortProcessingBlocksByCreatedAt<TFileChanges>(
@@ -955,9 +845,10 @@ function limitToolBlock(block: WorkbenchToolBlock): WorkbenchToolBlock {
   const output = limitTextContent(
     block.toolOutput,
     MAX_LIVE_TOOL_OUTPUT_CHARS,
-    block.toolOutputOriginalChars ?? block.toolOutputOriginalBytes
+    block.toolOutputOriginalChars ?? block.toolOutputOriginalBytes,
+    visibleToolOutputChars.get(block)
   )
-  return {
+  const limited = {
     ...block,
     toolOutput: output.text,
     toolOutputTruncated:
@@ -972,28 +863,38 @@ function limitToolBlock(block: WorkbenchToolBlock): WorkbenchToolBlock {
       ? toolOutputLoadRef(block)
       : block.toolOutputLoadRef
   }
+  if (output.visibleChars !== undefined) {
+    visibleToolOutputChars.set(limited, output.visibleChars)
+  }
+  return limited
 }
 
 function limitTextContent(
   value: string,
   maxChars: number,
-  knownOriginalChars?: number
+  knownOriginalChars?: number,
+  visibleChars?: number
 ):
-  | { text: string; truncated: false }
-  | { text: string; truncated: true; originalChars: number } {
+  | { text: string; truncated: false; visibleChars?: number }
+  | { text: string; truncated: true; originalChars: number; visibleChars: number } {
   // UTF-16 length bounds the code-point count without reading the stream text.
   if (value.length <= maxChars && !((knownOriginalChars ?? 0) > maxChars)) {
-    return { text: value, truncated: false }
+    return { text: value, truncated: false, visibleChars }
   }
-  const currentChars = textCodePointLength(value)
+  const currentChars = visibleChars ?? textCodePointLength(value)
   const originalChars = Math.max(knownOriginalChars ?? currentChars, currentChars)
   if (currentChars > maxChars) {
-    return { text: tailTextCodePoints(value, maxChars), truncated: true, originalChars }
+    return {
+      text: tailTextCodePoints(value, maxChars, currentChars),
+      truncated: true,
+      originalChars,
+      visibleChars: maxChars
+    }
   }
   if (originalChars > maxChars) {
-    return { text: value, truncated: true, originalChars }
+    return { text: value, truncated: true, originalChars, visibleChars: currentChars }
   }
-  return { text: value, truncated: false }
+  return { text: value, truncated: false, visibleChars: currentChars }
 }
 
 function messageContentLoadRef<TAttachment, TFileChanges>(
@@ -1023,18 +924,6 @@ function toolOutputLoadRef(block: WorkbenchToolBlock): WorkbenchContentLoadRef {
     blockId: block.id,
     kind: 'tool_output'
   }
-}
-
-function appendToolOutputDelta(current: unknown, delta: string): unknown {
-  if (
-    typeof current === 'string' ||
-    typeof current === 'undefined' ||
-    current === null
-  ) {
-    return `${current ?? ''}${delta}`
-  }
-
-  return `${String(current)}${delta}`
 }
 
 function normalizeUniqueWorkbenchMessages<TAttachment, TFileChanges>(
@@ -1176,6 +1065,7 @@ function createAssistantMessage<TAttachment, TFileChanges>({
   status = 'streaming',
   blocks = [],
   fileChanges,
+  connectorAuth,
   error,
   errorType,
   errorInfo,
@@ -1192,6 +1082,7 @@ function createAssistantMessage<TAttachment, TFileChanges>({
   status?: WorkbenchMessageStatus
   blocks?: WorkbenchProcessingBlock<TFileChanges>[]
   fileChanges?: TFileChanges
+  connectorAuth?: import('./api-types').ConnectorAuthRequest
   error?: string
   errorType?: string
   errorInfo?: import('./api-types').ChatErrorInfo
@@ -1210,6 +1101,7 @@ function createAssistantMessage<TAttachment, TFileChanges>({
     status,
     blocks,
     fileChanges,
+    connectorAuth,
     error,
     errorType,
     errorInfo,
@@ -1469,9 +1361,10 @@ function nextMergedOriginalChars(
   incomingOffset: number | undefined,
   incomingLength: number
 ): number {
-  const knownChars = currentOriginalChars ?? 0
-  const visibleChars = knownChars >= currentContent.length ? 0 : textCodePointLength(currentContent)
-  const localOriginalChars = (knownChars > visibleChars ? knownChars : visibleChars) + appendedChars
+  // The stored count and the protocol offset are code points. Comparing them
+  // to UTF-16 length rescans the entire stream after the first non-BMP glyph.
+  const localOriginalChars =
+    (currentOriginalChars ?? textCodePointLength(currentContent)) + appendedChars
   const offsetOriginalChars =
     incomingOffset === undefined ? 0 : incomingOffset + incomingLength
   return Math.max(localOriginalChars, offsetOriginalChars)
@@ -1487,11 +1380,15 @@ function sliceTextCodePoints(value: string, start: number): string {
   return Array.from(value).slice(start).join('')
 }
 
-function tailTextCodePoints(value: string, maxChars: number): string {
+function tailTextCodePoints(value: string, maxChars: number, currentChars: number): string {
   if (maxChars <= 0) return ''
-  if (/^[\x00-\x7F]*$/.test(value)) return value.slice(-maxChars)
-  const chars = Array.from(value)
-  return chars.slice(Math.max(0, chars.length - maxChars)).join('')
+  if (currentChars === value.length) return value.slice(-maxChars)
+  // A full preview drops only the newly appended number of code points.
+  let start = 0
+  for (let skip = currentChars - maxChars; skip > 0; skip--) {
+    start += value.codePointAt(start)! > 0xffff ? 2 : 1
+  }
+  return value.slice(start)
 }
 
 function appendThinkingChunk<TFileChanges>(
@@ -1653,6 +1550,7 @@ function withBlockCompletionTime<TFileChanges>(
   previous: WorkbenchProcessingBlock<TFileChanges>,
   next: WorkbenchProcessingBlock<TFileChanges>
 ): WorkbenchProcessingBlock<TFileChanges> {
+  if (next.type === 'subagent') next = retainSubagentPath(previous, next)
   const wasActive = previous.status !== 'done' && previous.status !== 'error'
   const isComplete = next.status === 'done' || next.status === 'error'
   if (!wasActive || !isComplete || next.completedAt !== undefined) return next

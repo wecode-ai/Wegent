@@ -16,16 +16,17 @@ brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["time"] }
 tracing = { workspace = true }
 url = { workspace = true }
 wegent-backend-config = { workspace = true }
 wegent-backend-persistence = { workspace = true }
+wegent-connector-apps = { workspace = true }
 wegent-crypto = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-identity = { workspace = true }
-wegent-network-policy = { workspace = true }
 wegent-python-compat = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 wegent-backend-test-support = { workspace = true }

@@ -13,27 +13,30 @@ interface BoardTransferState {
   moving: TransferDraft | null
 }
 interface Options {
+  active: boolean
   readLists(): TransferLists
   onCommit(lists: TransferLists, details: Commit): boolean
   recover(itemId: string): HTMLElement | undefined
   onStart(draft: TransferDraft): void
-  onCancel(): void
+  onEnd(committed: boolean): void
 }
 
 export const boardTransferPrimitive = definePrimitive({
   name: 'issue-board-transfer',
   options: {
+    active: 'boolean',
     readLists: 'callback',
     onCommit: 'callback',
     onStart: 'callback',
     recover: 'action',
-    onCancel: 'callback',
+    onEnd: 'callback',
   },
-  state: (options: Options): BoardTransferState => ({
-    lists: options.readLists(),
+  state: (_options: Options): BoardTransferState => ({
+    lists: {},
     moving: null,
   }),
-  sync: options => ({ lists: options.readLists() }),
+  // prepareMove captures the initial DOM order. Only live drafts need rebasing.
+  sync: options => (options.active ? { lists: options.readLists() } : {}),
   api: context => {
     let committed = false
     let last: TransferDraft | null = null
@@ -50,7 +53,7 @@ export const boardTransferPrimitive = definePrimitive({
         const moving = context.store.get().moving
         if (moving && !last) context.options().onStart(moving)
         if (!moving && last) {
-          if (!committed) context.options().onCancel()
+          context.options().onEnd(committed)
           committed = false
         }
         last = moving

@@ -3,6 +3,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { LocalRuntimeNoticeContext } from './localRuntimeNoticeContext'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function LocalRuntimeNotice() {
   const failure = useContext(LocalRuntimeNoticeContext)
@@ -18,13 +19,14 @@ export function LocalRuntimeNotice() {
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium">{t('service_unavailable_title')}</p>
         <p className="text-xs text-text-secondary">{t('service_unavailable_description')}</p>
-        <p
-          data-testid="local-runtime-error"
-          className="line-clamp-2 break-words text-xs text-text-secondary"
-          title={failure.error}
-        >
-          {failure.error}
-        </p>
+        <Tooltip label={failure.error ?? ''} onlyWhenTruncated="not-full">
+          <p
+            data-testid="local-runtime-error"
+            className="line-clamp-2 break-words text-xs text-text-secondary"
+          >
+            {failure.error}
+          </p>
+        </Tooltip>
       </div>
       <Button
         type="button"

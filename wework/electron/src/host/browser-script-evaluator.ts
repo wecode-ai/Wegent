@@ -72,6 +72,53 @@ export class BrowserExpressionError extends Error {
   }
 }
 
+/** Evaluate a synchronous, host-owned helper outside the site's JS world. Hidden
+ * guests use the same Chromium reply channel as the main-world evaluator. */
+export async function evaluateIsolated<T>(
+  contents: WebContents,
+  expression: string,
+  valid: () => boolean,
+  signal?: AbortSignal
+): Promise<T | null> {
+  const deadline = performance.now() + 10000
+  const lease = acquireDebuggerSession(contents)
+  try {
+    const { session } = lease
+    const remaining = () => remainingEvaluationMs(deadline, signal)
+    const { frameTree } = await withTimeout(
+      session.sendCommand('Page.getFrameTree'),
+      remaining(),
+      EVALUATION_TIMEOUT_MESSAGE,
+      signal
+    )
+    if (!lease.isActive() || !valid()) return null
+    const { executionContextId } = await withTimeout(
+      session.sendCommand('Page.createIsolatedWorld', {
+        frameId: frameTree.frame.id,
+        worldName: 'wework.browser.document',
+      }),
+      remaining(),
+      EVALUATION_TIMEOUT_MESSAGE,
+      signal
+    )
+    if (!Number.isInteger(executionContextId) || !lease.isActive() || !valid()) return null
+    // Keep the mutation lease until Chromium actually completes or terminates the script.
+    const { result, exceptionDetails } = await session.sendCommand('Runtime.evaluate', {
+      expression,
+      contextId: executionContextId,
+      returnByValue: true,
+      awaitPromise: false,
+      userGesture: false,
+      timeout: remaining(),
+    })
+    if (exceptionDetails)
+      throw new BrowserExpressionError('javascript_exception', 'Browser document operation failed.')
+    return lease.isActive() && valid() ? (result.value as T) : null
+  } finally {
+    lease.release()
+  }
+}
+
 export class BrowserScriptEvaluator {
   private readonly actions = new Set<Promise<void>>()
   private approvalSlot?: string

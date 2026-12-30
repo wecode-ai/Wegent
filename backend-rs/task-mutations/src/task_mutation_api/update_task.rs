@@ -22,7 +22,29 @@ use wegent_http_compat::FastApiError;
 use wegent_python_compat::json_compat::python_json_value;
 use wegent_resource_store::crd::CrdDocument;
 use wegent_task_store::task_store::task_update_timestamp;
-use wegent_task_views::task_detail_api::repository::get_workspace_by_ref;
+use wegent_task_store::task_store_edit::edit_task_column;
+use wegent_task_views::task_detail_api::repository::TaskRow;
+
+async fn get_workspace_by_ref(
+    store: &dyn wegent_task_store::task_store::TaskStore,
+    user: i64,
+    name: &str,
+    namespace: &str,
+) -> brz_mysql::MysqlResult<Option<TaskRow>> {
+    store
+        .workspace_for_edit(user, name, namespace)
+        .await?
+        .map(|row| {
+            Ok(TaskRow {
+                id: edit_task_column(&row, "id")?,
+                user_id: edit_task_column(&row, "user_id")?,
+                json: edit_task_column::<brz_mysql::Json<Value>>(&row, "json")?.0,
+                project_id: edit_task_column(&row, "project_id")?,
+                client_origin: edit_task_column(&row, "client_origin")?,
+            })
+        })
+        .transpose()
+}
 
 /// `PROMPT_MAX_BYTES`: `update_task`'s UTF-8 prompt bound.
 const PROMPT_MAX_BYTES: usize = 60_000;
@@ -43,13 +65,12 @@ pub async fn update_task(
     let row = state
         .views
         .task_store
-        .get_owned_active_task(task_id, user_id, client_origin)
+        .owned_task_for_edit(task_id, user_id, client_origin)
         .await
         .map_err(|error| internal(&error))?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Task not found"))?;
 
-    let mut task_json = row
-        .get_required::<brz_mysql::Json<Value>>("json")
+    let mut task_json = edit_task_column::<brz_mysql::Json<Value>>(&row, "json")
         .map_err(|error| internal(&error))?
         .0;
 
@@ -73,21 +94,43 @@ pub async fn update_task(
     // `task_crd.status.updatedAt = datetime.now()` is a CRD `datetime`
     // rendered by `model_dump(mode="json")`; the row's `updated_at` onupdate
     // stamp is a separate clock.
-    let status_timestamp = crd_timestamp();
-    task_crd::apply_update(&mut task_json, update, &status_timestamp);
+    let status_timestamp = if task_json.get("status").is_some_and(Value::is_object) {
+        let now = chrono::Local::now();
+        crd_timestamp(now)
+    } else {
+        String::new()
+    };
+    let completed = if !status_timestamp.is_empty()
+        && matches!(
+            update.status.value().map(String::as_str),
+            Some("COMPLETED" | "FAILED" | "CANCELLED")
+        ) {
+        let now = chrono::Local::now();
+        Some(crd_timestamp(now))
+    } else {
+        None
+    };
+    task_crd::apply_update(
+        &mut task_json,
+        update,
+        &status_timestamp,
+        completed.as_deref(),
+    );
 
     let payload = task_crd::dump(&task_json);
-    let updated_at = task_update_timestamp();
-    state
-        .views
-        .task_store
-        .update_task_json(task_id, user_id, &payload, &updated_at)
-        .await
-        .map_err(|error| internal(&error))?;
+    let updated_at = chrono::Local::now()
+        .format("%Y-%m-%d %H:%M:%S%.6f")
+        .to_string();
     state
         .views
         .mysql
-        .execute("COMMIT", ())
+        .with_transaction(async |tx| {
+            state
+                .views
+                .task_store
+                .update_task_json_on(tx, task_id, user_id, &payload, &updated_at)
+                .await
+        })
         .await
         .map_err(|error| internal(&error))?;
 
@@ -113,9 +156,8 @@ pub async fn update_task(
 /// `datetime.now()` rendered for a CRD `datetime` field: the `mode="json"`
 /// serialization of a naive local datetime
 /// (`2026-10-10T14:21:49.917575`).
-pub(super) fn crd_timestamp() -> String {
-    chrono::Local::now()
-        .naive_local()
+pub(super) fn crd_timestamp(now: chrono::DateTime<chrono::Local>) -> String {
+    now.naive_local()
         .format("%Y-%m-%dT%H:%M:%S%.6f")
         .to_string()
 }

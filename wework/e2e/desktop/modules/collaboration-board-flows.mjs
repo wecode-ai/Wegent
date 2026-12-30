@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 
+export const inArchive = testId =>
+  `[data-testid="collaboration-issue-archive-drawer"] [data-testid="${testId}"]`
+
 export async function waitForBoardValue(load, expected, message, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   let actual

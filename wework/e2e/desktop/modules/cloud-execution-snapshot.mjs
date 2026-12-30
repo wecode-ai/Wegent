@@ -1,4 +1,5 @@
 import { createRequire, registerHooks } from 'node:module'
+import { loadMobileLocalPayloadBuilders } from './mobile-local-payload-builders.mjs'
 
 export async function connectExecutionSnapshotSocket(backendUrl, authToken, timeoutMs) {
   const { io } = createRequire(
@@ -27,6 +28,11 @@ export async function connectExecutionSnapshotSocket(backendUrl, authToken, time
 }
 
 export async function loadSnapshotProjector() {
+  // Isolated shards have the shared transcript bundle but no workspace dependencies.
+  if (process.env.WEWORK_E2E_SOCKET_IO_CLIENT) {
+    const { runtimeExecutionSnapshot } = await loadMobileLocalPayloadBuilders()
+    return runtimeExecutionSnapshot
+  }
   const source = new URL('../../../../packages/chat-core/src/', import.meta.url)
   // Node 24 strips TypeScript; only the package's extensionless imports need resolving.
   const hook = registerHooks({

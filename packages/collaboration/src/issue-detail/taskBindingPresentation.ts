@@ -1,5 +1,5 @@
 import type { CollaborationTranslate } from '../i18n'
-import { isExecutionActive } from './executionStatus'
+import { executionDisplayStatus, isExecutionActive } from './executionStatus'
 import type {
   SharedIssueDetailTaskBinding,
   SharedIssueDetailTaskExecutionState,
@@ -13,9 +13,12 @@ export function taskDeviceLabel(
 }
 
 export function taskExecutionStatusLabel(
-  status: SharedIssueDetailTaskExecutionState['status'],
+  status: string,
   translate: CollaborationTranslate
 ): string {
+  if (status === 'waiting_device') {
+    return translate('todo.execution_waiting_device', '等待执行设备')
+  }
   const labels: Record<SharedIssueDetailTaskExecutionState['status'], [string, string]> = {
     waiting_approval: ['todo.execution_waiting_approval', '等待审批'],
     queued: ['todo.execution_queued', '排队中'],
@@ -29,7 +32,7 @@ export function taskExecutionStatusLabel(
     skipped: ['todo.execution_skipped', '已跳过'],
     unknown: ['todo.execution_unknown', '状态待同步'],
   }
-  const [key, fallback] = labels[status]
+  const [key, fallback] = labels[executionDisplayStatus(status) ?? 'unknown']
   return translate(key, fallback)
 }
 

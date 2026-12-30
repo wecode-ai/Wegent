@@ -1,5 +1,61 @@
 use super::*;
 
+pub(crate) async fn verify_revoked_snapshot(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
+    use wegent_project_coordination::loop_item_executions::verify_revocation_request;
+
+    let devices = ["snapshot-device".to_owned()];
+    let turn = TurnSnapshot {
+        id: "confirmed-turn".into(),
+        user_message_ids: vec![],
+        status: "done".into(),
+        completed_at: None,
+    };
+    for user_cancelled in [false, true] {
+        let task = format!("snapshot-{user_cancelled}");
+        let execution_id = mysql.execute(
+            "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,executor_owner_user_id,status,observed_state,runtime_device_id,runtime_task_id,execution_payload,error_message)
+             VALUES (?,'snapshot-project','snapshot-agent',7,'running','running','snapshot-device',?,JSON_OBJECT('origin_context',JSON_OBJECT('comment_trigger_message_id',?)),'')",
+            (task.as_str(),task.as_str(),task.as_str()),
+        ).await?.last_insert_id as i64;
+        let message_id = mysql.execute(
+            "INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_device_id,runtime_task_id,trigger_message_id,runtime_activity_key,status)
+             VALUES (?,'snapshot-project',?,'agent','snapshot-agent','Agent','text','Partial answer',?,'snapshot-agent','snapshot-device',?,?,?,'streaming')",
+            (format!("message-{task}"),task.as_str(),Json(json!({"execution_id":execution_id})),task.as_str(),task.as_str(),task.as_str()),
+        ).await?.last_insert_id as i64;
+        verify_revocation_request(mysql, execution_id, user_cancelled).await?;
+        mysql
+            .with_transaction(async |tx| {
+                let message = reload_message(tx, message_id).await?.unwrap();
+                let mut effects = vec![];
+                let response =
+                    persist_outcome(tx, 7, &message, &turn, &devices, &mut effects).await?;
+                assert!(response.is_none());
+                assert_eq!(effects.len(), 1);
+                assert!(effects[0].detail.is_empty());
+                let row = reload_execution(tx, execution_id).await?.unwrap();
+                assert_eq!(row.status_or_empty(), "cancelled");
+                assert_eq!(row.observed_state.as_deref(), Some("succeeded"));
+                let activity = reload_message(tx, message_id).await?.unwrap();
+                assert_eq!(activity.status, "cancelled");
+                assert!(activity.content.is_empty());
+                assert!(activity.metadata.0["runtime_completed_at"].is_null());
+                assert!(
+                    persist_outcome(tx, 7, &message, &turn, &devices, &mut effects)
+                        .await?
+                        .is_none()
+                );
+                assert_eq!(
+                    effects.len(),
+                    1,
+                    "a replay cannot emit a second cancellation"
+                );
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn verify_snapshot_timestamp(
     mysql: &impl brz_mysql::Mysql,
     since: chrono::DateTime<Utc>,

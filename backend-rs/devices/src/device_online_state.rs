@@ -33,7 +33,7 @@ pub fn online_key(user_id: i64, device_id: &str) -> String {
 /// or an undecodable non-empty payload raises in the source, so the endpoint
 /// renders it as an unhandled 500 instead of an offline device.
 pub async fn read_online_state<T: DeserializeOwned>(
-    redis: Option<&brz_redis::RedisService>,
+    redis: Option<&impl Redis>,
     user_id: i64,
     device_id: &str,
 ) -> Result<Option<T>, FastApiError> {
@@ -151,6 +151,17 @@ async fn read_online_bytes<R: Redis + ?Sized>(
             Err(OnlineStateReadError)
         }
     }
+}
+
+/// Read the writer's current value when a replica may lag a preceding write.
+/// The Redis client routes EVAL to the primary even for a read-only script.
+pub async fn redis_primary_get(
+    redis: &brz_redis::RedisService,
+    key: &str,
+) -> brz_redis::RedisResult<Option<brz_redis::RedisBytes>> {
+    redis
+        .eval("return redis.call('GET', KEYS[1])", [key], [] as [&str; 0])
+        .await
 }
 
 /// Source `cache_manager.get`: read one key and decode its orjson payload;

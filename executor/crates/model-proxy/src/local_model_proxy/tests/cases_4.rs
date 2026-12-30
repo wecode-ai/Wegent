@@ -1,4 +1,62 @@
 use super::*;
+use axum::http::Request;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn text_only_lite_disables_parallel_calls_and_removes_discovered_tools_upstream() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let provider = Router::new().route(
+        "/backend-api/codex/responses",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                tx.try_send((headers, body)).unwrap();
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    "data: [DONE]\n\n",
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let mut upstream = upstream_from_model_config(&json!({
+        "base_url": format!("http://{address}/backend-api/codex")
+    }))
+    .unwrap()
+    .unwrap();
+    upstream.codex_request_mode = CodexRequestMode::OfficialSubscription;
+    let token = register("text-only-lite", upstream);
+    set_text_only(&token);
+    let body = json!({
+        "model": "example-model", "stream": true,
+        "parallel_tool_calls": false, "tool_choice": "auto",
+        "input": [
+            {"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]},
+            {"type":"tool_search_output","call_id":"search","tools":[{"type":"function","name":"private_tool"}]},
+            {"type":"message","role":"user","content":"Predict text only"}
+        ]
+    });
+    let request = Request::post(format!("/v1/codex-router/{token}/responses"))
+        .header("x-openai-internal-codex-responses-lite", "true")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = model_proxy_router().oneshot(request).await.unwrap();
+    unregister(&token);
+    server.abort();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (headers, sanitized) = rx.try_recv().expect("model received the request");
+    assert_eq!(headers["x-openai-internal-codex-responses-lite"], "true");
+    assert_eq!(sanitized["parallel_tool_calls"], false);
+    assert_eq!(sanitized["tools"], json!([]));
+    assert_eq!(sanitized["tool_choice"], "none");
+    assert_eq!(sanitized["input"][0]["tools"], json!([]));
+    assert_eq!(sanitized["input"][1]["content"], "Predict text only");
+    assert!(!sanitized.to_string().contains("private_tool"));
+    assert!(!sanitized.to_string().contains("additional_tools"));
+}
 
 #[tokio::test]
 async fn native_responses_tool_search_passes_through_end_to_end() {
@@ -69,18 +127,10 @@ async fn native_responses_tool_search_passes_through_end_to_end() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
             native_tool_search: true,
             native_namespace_tools: true,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 
@@ -267,17 +317,8 @@ async fn anthropic_bridge_loads_apps_on_demand_and_preserves_results_end_to_end(
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/messages")),
             api_format: "anthropic-messages".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
 
@@ -409,17 +450,8 @@ async fn anthropic_messages_bridge_preserves_mixed_assistant_tool_turns_end_to_e
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/messages")),
             api_format: "anthropic-messages".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     let response = handle(
@@ -498,18 +530,8 @@ async fn streams_native_responses_without_interpreting_content_type() {
         LocalModelProxyUpstream {
             base_url: format!("http://{address}"),
             request_url: Some(format!("http://{address}/responses")),
-            api_format: "openai-responses".to_owned(),
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key: "secret".to_owned(),
-            default_headers: Vec::new(),
-            proxy_url: None,
-            model_id: None,
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     let mut headers = HeaderMap::new();
@@ -562,17 +584,9 @@ async fn external_model_completes_a_codex_tool_loop() {
             base_url,
             request_url: Some(request_url),
             api_format,
-            convert_custom_tools: false,
-            native_tool_search: false,
-            native_namespace_tools: false,
             api_key,
-            default_headers: Vec::new(),
-            proxy_url: None,
             model_id: Some(model_id.clone()),
-            routing_model_id: None,
-            codex_request_mode: Default::default(),
-            max_output_tokens: None,
-            model_context_window: None,
+            ..test_upstream()
         },
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

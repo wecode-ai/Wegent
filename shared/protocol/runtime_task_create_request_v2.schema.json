@@ -61,8 +61,13 @@
     "runtime": {
       "enum": [
         "codex",
-        "claude_code"
+        "claude_code",
+        "acp"
       ]
+    },
+    "providerInstanceId": {
+      "type": "string",
+      "minLength": 1
     },
     "runtimeExecutablePath": {
       "type": "string"

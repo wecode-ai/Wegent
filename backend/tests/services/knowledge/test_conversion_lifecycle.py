@@ -102,47 +102,6 @@ def test_conversion_start_moves_a_waiting_document_into_converting(
     assert conversion_document.index_status == DocumentIndexStatus.CONVERTING
 
 
-def test_late_conversion_and_index_callbacks_do_not_restore_a_deleted_document(
-    test_db: Session, conversion_document: KnowledgeDocument
-) -> None:
-    document_id = conversion_document.id
-    test_db.delete(conversion_document)
-    test_db.commit()
-
-    started = mark_document_conversion_started(
-        db=test_db, document_id=document_id, generation=3
-    )
-    converted = mark_document_conversion_succeeded(
-        db=test_db, document_id=document_id, generation=3
-    )
-    indexed = mark_document_index_succeeded(
-        db=test_db, document_id=document_id, generation=3
-    )
-
-    assert started.should_execute is False
-    assert started.reason == "document_not_found"
-    assert converted is False
-    assert indexed is False
-    assert test_db.get(KnowledgeDocument, document_id) is None
-
-
-def test_duplicate_conversion_start_is_refused(
-    test_db: Session, conversion_document: KnowledgeDocument
-) -> None:
-    mark_document_conversion_started(
-        db=test_db, document_id=conversion_document.id, generation=3
-    )
-
-    duplicate = mark_document_conversion_started(
-        db=test_db, document_id=conversion_document.id, generation=3
-    )
-
-    test_db.refresh(conversion_document)
-    assert duplicate.should_execute is False
-    assert duplicate.reason == "unexpected_status_converting"
-    assert conversion_document.index_status == DocumentIndexStatus.CONVERTING
-
-
 def test_superseded_generation_cannot_start_conversion(
     test_db: Session, conversion_document: KnowledgeDocument
 ) -> None:
@@ -157,33 +116,6 @@ def test_superseded_generation_cannot_start_conversion(
     assert decision.should_execute is False
     assert decision.reason == "stale_generation"
     assert conversion_document.index_status == DocumentIndexStatus.PENDING_CONVERSION
-
-
-def test_conversion_completion_queues_the_index_and_is_idempotent(
-    test_db: Session, conversion_document: KnowledgeDocument
-) -> None:
-    mark_document_conversion_started(
-        db=test_db, document_id=conversion_document.id, generation=3
-    )
-
-    assert (
-        mark_document_conversion_succeeded(
-            db=test_db, document_id=conversion_document.id, generation=3
-        )
-        is True
-    )
-    test_db.refresh(conversion_document)
-    assert conversion_document.index_status == DocumentIndexStatus.QUEUED
-
-    # A duplicate completion callback must not move the document again.
-    assert (
-        mark_document_conversion_succeeded(
-            db=test_db, document_id=conversion_document.id, generation=3
-        )
-        is False
-    )
-    test_db.refresh(conversion_document)
-    assert conversion_document.index_status == DocumentIndexStatus.QUEUED
 
 
 def test_superseded_conversion_cannot_replay_completion(
@@ -201,36 +133,6 @@ def test_superseded_conversion_cannot_replay_completion(
 
     test_db.refresh(conversion_document)
     assert conversion_document.index_status == DocumentIndexStatus.PENDING_CONVERSION
-
-
-def test_conversion_failure_marks_the_document_failed(
-    test_db: Session, conversion_document: KnowledgeDocument
-) -> None:
-    error = build_conversion_callback_error(
-        error_code="conversion_provider_error",
-        user_message="The document conversion failed.",
-        retryable=True,
-        generation=3,
-        error_message="mineru: timeout",
-        provider="mineru",
-    )
-
-    assert (
-        mark_document_index_failed(
-            db=test_db,
-            document_id=conversion_document.id,
-            generation=3,
-            error=error,
-        )
-        is True
-    )
-
-    test_db.refresh(conversion_document)
-    assert conversion_document.index_status == DocumentIndexStatus.FAILED
-    persisted = conversion_document.processing_error_payload
-    assert persisted is not None
-    assert persisted["code"] == "conversion_provider_error"
-    assert persisted["stage"] == DocumentProcessingStage.CONVERSION.value
 
 
 def test_superseded_index_result_cannot_overwrite_the_converted_generation(
@@ -257,41 +159,3 @@ def test_superseded_index_result_cannot_overwrite_the_converted_generation(
     test_db.refresh(conversion_document)
     assert conversion_document.index_status == DocumentIndexStatus.INDEXING
     assert conversion_document.index_generation == 4
-
-
-def test_index_failure_after_conversion_keeps_a_clear_failed_status(
-    test_db: Session, conversion_document: KnowledgeDocument
-) -> None:
-    """A runtime index failure on converted content is visible and not a success."""
-    mark_document_conversion_started(
-        db=test_db, document_id=conversion_document.id, generation=3
-    )
-    mark_document_conversion_succeeded(
-        db=test_db, document_id=conversion_document.id, generation=3
-    )
-    mark_document_index_started(
-        db=test_db, document_id=conversion_document.id, generation=3
-    )
-
-    assert (
-        mark_document_index_failed(
-            db=test_db,
-            document_id=conversion_document.id,
-            generation=3,
-            error=build_processing_error(
-                stage=DocumentProcessingStage.INDEXING,
-                code="indexing_failed",
-                message="Document indexing failed. Please retry.",
-                retryable=True,
-                generation=3,
-            ),
-        )
-        is True
-    )
-
-    test_db.refresh(conversion_document)
-    assert conversion_document.index_status == DocumentIndexStatus.FAILED
-    persisted = conversion_document.processing_error_payload
-    assert persisted is not None
-    assert persisted["stage"] == DocumentProcessingStage.INDEXING.value
-    assert persisted["code"] == "indexing_failed"

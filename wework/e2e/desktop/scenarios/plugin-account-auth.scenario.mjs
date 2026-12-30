@@ -1,3 +1,4 @@
+import { verifyRemoteDeviceConnections } from '../modules/device-management.mjs'
 import {
   createAccountAuthFixture,
   seedHistoricalAccountAuth,
@@ -5,7 +6,10 @@ import {
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { verifyPluginAuthCoordination } from '../modules/plugin-auth-coordination.mjs'
-import { verifyPluginAuthDetailRefresh } from '../modules/plugin-auth-detail-refresh.mjs'
+import {
+  assertLocalLoginComplete,
+  verifyAccountConversationChecks,
+} from '../modules/plugin-auth-conversation-checks.mjs'
 import { createGithubAuthProtocol } from '../modules/github-auth-protocol.mjs'
 import { createGithubAuthBoundaries } from '../modules/github-auth-boundaries.mjs'
 import assert from 'node:assert/strict'
@@ -33,7 +37,6 @@ import { verifyResponsesApiGateway } from './responses-api-gateway.scenario.mjs'
 import {
   createConversationAuthModelFixture,
   sendOrdinaryChat,
-  verifyConversationQrAuthorization,
 } from '../modules/plugin-conversation-auth.mjs'
 import {
   createGithubManageConnectionFixture,
@@ -42,6 +45,7 @@ import {
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
   createSingleRootLocalProject,
@@ -137,10 +141,17 @@ export async function createDesktopScenario({
       oauthSecret,
       transferSecret,
       recordPythonRuntime: checkpoint === 'plugin-account-auth-password',
-      // The row-lock probe observes an installation, not a connector. Keep its
-      // sole account adapter identical to the mail recovery assertion.
+      recordQrScopes: [
+        'plugin-account-auth-conversation',
+        'plugin-account-auth-coordination',
+      ].includes(checkpoint),
+      recordManagedBrowser: checkpoint === 'plugin-account-auth-coordination',
+      // The same installation owns the held mail recovery and foreground QR
+      // enrollment; unrelated account adapters stay outside the row-lock probe.
       accountConnectorSlugs:
-        checkpoint === 'plugin-account-auth-coordination' ? ['mail'] : undefined,
+        checkpoint === 'plugin-account-auth-coordination'
+          ? ['mail', 'scoped-qr', 'isolated']
+          : undefined,
     })
 
   async function api(path, method = 'GET', body) {
@@ -300,11 +311,17 @@ export async function createDesktopScenario({
       const local = await cloud.waitForConnectedAppDevice()
       assert.equal((await api('/plugin-connections/automation')).enabled, true)
       await rm(sourceAuth)
+      const version = '1.0.0'
       const release = await cloud.publishPluginRelease({
         slug,
-        version: '1.0.0',
+        version,
         packageRoot: fixtureRoot,
       })
+      const extraSlug = 'cloud-market-account-install'
+      const extraRelease =
+        checkpoint === 'plugin-account-auth-dws'
+          ? await cloud.publishPluginRelease({ slug: extraSlug, version })
+          : null
       if (checkpoint === 'plugin-account-auth-password') {
         await seedHistoricalAccountAuth(cloud, 'scan', release.releaseId)
       }
@@ -407,6 +424,7 @@ export async function createDesktopScenario({
               control,
               slug,
               homePath,
+              executorHome,
               installedId,
               expectedDeviceId: local.execution_target_id,
               expectedDeviceBinding: {
@@ -419,6 +437,11 @@ export async function createDesktopScenario({
               reconcileMarker,
               resultDir,
               timeoutMs: workbenchReadyTimeoutMs,
+              secret,
+              invokeCloud: expected => {
+                command = `python3 ${quote(join(cloudRoot, 'scripts/cli.py'))} read`
+                return invokeCloud(expected)
+              },
             }),
         ],
         [
@@ -430,6 +453,10 @@ export async function createDesktopScenario({
             )
             await control.command('waitFor', '[data-testid="plugin-connection-manage-group:sites"]')
             await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
+            // The collapsed SDK select renders only the selected site's label.
+            await control.command('select', '[data-testid="plugin-connector-source-select"]', {
+              value: 'transfer',
+            })
             await control.command('waitFor', '[data-testid="plugin-connector-source-dialog"]', {
               text: 'git.three.example',
             })
@@ -574,8 +601,9 @@ export async function createDesktopScenario({
               'clickWhenEnabled',
               `[data-testid="plugins-installed-strip-item-${installedId}"]`
             )
-            await control.command('waitFor', '[data-testid="plugin-connection-manage-group:sites"]')
-            await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
+            const manageSites = '[data-testid="plugin-connection-manage-group:sites"]'
+            await control.command('waitFor', manageSites)
+            await control.command('click', manageSites)
             await control.command('select', '[data-testid="plugin-connector-source-select"]', {
               value: 'mail',
             })
@@ -585,10 +613,26 @@ export async function createDesktopScenario({
               10000,
               'Connector detail did not refresh the logged-out account'
             )
-            await control.command('click', '[data-testid="plugin-connector-source-continue"]')
-            await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
-              text: '已连接 · git.one.example',
-            })
+            const gate = join(homePath, 'account-auth-export-held')
+            await writeFile(gate, 'mail login')
+            try {
+              await control.command('click', '[data-testid="plugin-connector-source-continue"]')
+              await waitForValue(
+                () => marker(join(homePath, 'account-auth-export-inflight')),
+                value => value === 'mail login',
+                10_000,
+                'Mail login did not start background credential export'
+              )
+              await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
+                text: '已连接 · git.one.example',
+              })
+              await control.command('waitFor', manageSites, { enabled: true })
+              await assertLocalLoginComplete(control)
+              assert.equal((await localAuth('health')).status, 'ok')
+              assert.equal((await connectionFor('mail')).status, 'disconnected')
+            } finally {
+              await rm(gate, { force: true })
+            }
             await waitForValue(
               () => connectionFor('mail'),
               item => item?.status === 'connected' && item.device_ids.includes(CLOUD_DEVICE_ID),
@@ -753,70 +797,42 @@ export async function createDesktopScenario({
                 await invokeCloud(expected)
               },
             })
+            await verifyRemoteDeviceConnections(
+              control,
+              REMOTE_DOCKER_DEVICE_ID,
+              cloud.remoteDockerExecutorRuntimeLogPath,
+              {
+                slug,
+                pluginId: release.pluginId,
+                version,
+                local: local.app_device_id,
+                extraSlug,
+                extraRelease,
+                ordinaryMessage: ordinaryPrompt + ' #' + (ordinaryRequests + 1),
+                modelResponseTimeoutMs,
+                api,
+              }
+            )
           },
         ],
         [
           'plugin-account-auth-conversation',
           async () => {
-            await control.command('localConnectorAuth', 'body', {
-              value: JSON.stringify({
-                pluginKey: slug,
-                connectorSlug: 'conversation-qr',
-                action: 'logout',
-              }),
-            })
-            await control.command(
-              'click',
-              '[data-testid="plugin-connection-manage-connector:conversation-qr"]'
-            )
-            await control.command('waitFor', '[data-testid="local-connector-auth-qr"]')
-            const qrDetail = JSON.parse(await control.command('snapshot', 'body'))
-            assert.ok(
-              !qrDetail.testIds.includes('plugin-github-cli-auth-dialog'),
-              'Non-GitHub connector opened GitHub login'
-            )
-            assert.ok(
-              !qrDetail.text.includes('此插件通过对话授权 GitHub'),
-              'Non-GitHub connector used GitHub authorization copy'
-            )
-            await captureScreenshot(control, 'plugin-auth-detail-native-qr.png', 'body')
-            await control.command('click', '[data-testid="local-connector-auth-cancel"]')
-            await control.command(
-              'waitFor',
-              '[data-testid="plugin-connection-manage-connector:conversation-qr"]:not([disabled])'
-            )
-
-            await verifyPluginAuthDetailRefresh({
+            await verifyAccountConversationChecks({
               control,
               slug,
               homePath,
+              signalAutomaticRetry,
               captureScreenshot,
               waitForValue,
               uiTimeoutMs,
-            })
-            await verifyConversationQrAuthorization({
-              control,
-              slug,
               ordinaryPrompt,
               authModel,
               getOrdinaryRequests: () => ordinaryRequests,
               qrApproval,
-              captureScreenshot,
-              homePath,
-              waitForValue,
-              pluginRoots: await (async () => {
-                const manifest = JSON.parse(
-                  await readFile(join(executorHome, 'capabilities/manifest-v2.json'), 'utf8')
-                )
-                const item = Object.values(manifest.plugins).find(
-                  item => item.installed_plugin_id === installedId
-                )
-                assert.ok(item, 'Local installed plugin is missing')
-                return [
-                  await managedRoot(executorHome, installedId),
-                  resolve(executorHome, 'capabilities', item.store_path),
-                ]
-              })(),
+              executorHome,
+              installedId,
+              resultDir,
             })
           },
         ],
@@ -871,6 +887,14 @@ export async function createDesktopScenario({
                 'GitHub authorization blocked sending instead of responding to the runtime error'
               )
               assert.equal(await control.command('getValue', ACTIVE_COMPOSER_SELECTOR), '')
+              const reply = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`
+              const guidance = 'GitHub CLI login is required.'
+              await control.command('waitFor', reply, { text: guidance })
+              assert.equal(
+                (await control.command('getText', reply)).trim(),
+                guidance,
+                'The conversation must keep the guidance and omit the authorization protocol'
+              )
               const pendingGh = JSON.parse(await control.command('snapshot', 'body'))
               assert.ok(
                 !pendingGh.testIds.includes('github-cli-device-code'),
@@ -915,6 +939,7 @@ export async function createDesktopScenario({
       await check()
       if (checkpoint === 'plugin-account-auth-password') {
         await verifyPluginNativeAuth({
+          api,
           cloud,
           control,
           proxy: nativeProxy,

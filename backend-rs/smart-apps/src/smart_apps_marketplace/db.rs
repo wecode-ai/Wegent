@@ -9,10 +9,9 @@
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 
 use super::models::PublishedSmartAppRow;
-use crate::user_reader::USER_ENTITY_BY_ID_QUERY;
+use crate::user_reader::users_projection;
 
-/// `db.query(SmartApp).filter(SmartApp.status == "published").all()`.
-pub const FIND_PUBLISHED_SMART_APPS: &str = "SELECT smart_apps.id AS smart_apps_id, smart_apps.owner_user_id AS smart_apps_owner_user_id, \
+pub(crate) const SMART_APP_SELECT: &str = "SELECT smart_apps.id AS smart_apps_id, smart_apps.owner_user_id AS smart_apps_owner_user_id, \
      smart_apps.name AS smart_apps_name, smart_apps.display_name AS smart_apps_display_name, \
      smart_apps.summary AS smart_apps_summary, \
      smart_apps.description_md AS smart_apps_description_md, \
@@ -28,14 +27,36 @@ pub const FIND_PUBLISHED_SMART_APPS: &str = "SELECT smart_apps.id AS smart_apps_
      smart_apps.created_at AS smart_apps_created_at, \
      smart_apps.updated_at AS smart_apps_updated_at, \
      smart_apps.published_at AS smart_apps_published_at \n\
-     FROM smart_apps \nWHERE smart_apps.status = 'published'";
+     FROM smart_apps \nWHERE ";
 
-/// One `users` row projection for `db.get(User, app.owner_user_id)`.
+fn published_statement() -> String {
+    format!("{SMART_APP_SELECT}smart_apps.status = 'published'")
+}
+
+fn owned_statement(user_id: i64) -> String {
+    format!(
+        "{SMART_APP_SELECT}smart_apps.owner_user_id = {user_id} AND smart_apps.status = 'published' ORDER BY smart_apps.updated_at DESC"
+    )
+}
+
+pub async fn find_owned_apps<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+) -> MysqlResult<Vec<PublishedSmartAppRow>> {
+    mysql.fetch_all(owned_statement(user_id), ()).await
+}
+
 #[derive(FromMysqlRow)]
 struct UserNameRow {
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    id: i64,
+    #[mysql(rename = "users_user_name")]
     user_name: String,
+}
+
+fn owner_statement(user_id: i64) -> String {
+    format!(
+        "SELECT {} FROM users WHERE users.id = {user_id}",
+        users_projection()
+    )
 }
 
 /// `db.query(SmartApp).filter(SmartApp.status == "published").all()` in the
@@ -44,7 +65,7 @@ pub async fn find_published_apps<M>(mysql: &M) -> MysqlResult<Vec<PublishedSmart
 where
     M: Mysql,
 {
-    mysql.fetch_all(FIND_PUBLISHED_SMART_APPS, ()).await
+    mysql.fetch_all(published_statement(), ()).await
 }
 
 /// `db.get(User, owner_user_id)`: the owner's display name, or `None` when the
@@ -53,9 +74,7 @@ pub async fn find_user_name<M>(mysql: &M, user_id: i64) -> MysqlResult<Option<St
 where
     M: Mysql,
 {
-    let row: Option<UserNameRow> = mysql
-        .fetch_optional(USER_ENTITY_BY_ID_QUERY, (user_id,))
-        .await?;
+    let row: Option<UserNameRow> = mysql.fetch_optional(owner_statement(user_id), ()).await?;
     Ok(row.map(|row| row.user_name))
 }
 
@@ -67,17 +86,28 @@ mod tests {
     fn published_apps_query_matches_the_source_projection() {
         // Exact recorded statement (`sequence` 1734): every mapped column is
         // aliased `smart_apps_<column>` and the status filter is inlined.
-        assert!(FIND_PUBLISHED_SMART_APPS.contains("smart_apps.id AS smart_apps_id"));
-        assert!(FIND_PUBLISHED_SMART_APPS.contains(
+        assert!(published_statement().contains("smart_apps.id AS smart_apps_id"));
+        assert!(published_statement().contains(
             "smart_apps.published_at AS smart_apps_published_at \nFROM smart_apps \n\
              WHERE smart_apps.status = 'published'"
         ));
-        assert_eq!(FIND_PUBLISHED_SMART_APPS.matches('?').count(), 0);
+        assert_eq!(published_statement().matches('?').count(), 0);
     }
 
     #[test]
-    fn owner_lookup_reuses_the_session_get_statement() {
-        assert!(USER_ENTITY_BY_ID_QUERY.contains("WHERE users.id = ?"));
-        assert_eq!(USER_ENTITY_BY_ID_QUERY.matches('?').count(), 1);
+    fn owned_apps_include_unlisted_rows_in_update_order() {
+        assert_eq!(
+            owned_statement(17),
+            format!(
+                "{SMART_APP_SELECT}smart_apps.owner_user_id = 17 AND smart_apps.status = 'published' ORDER BY smart_apps.updated_at DESC"
+            )
+        );
+    }
+
+    #[test]
+    fn owner_lookup_uses_labeled_entity_columns_without_a_limit() {
+        let sql = owner_statement(17);
+        assert!(sql.contains("users.user_name AS users_user_name"));
+        assert!(sql.ends_with("FROM users WHERE users.id = 17"));
     }
 }

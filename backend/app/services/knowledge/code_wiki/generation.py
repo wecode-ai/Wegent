@@ -26,6 +26,7 @@ from typing import Callable, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
+from app.ipc import launch as task_ipc
 from app.models.kind import Kind
 from app.models.user import User
 from app.models.wiki import (
@@ -811,14 +812,7 @@ def _task_states(db: Session, task_ids: Sequence[int]) -> dict[int, str]:
     if not wanted:
         return {}
 
-    # Through the store rather than a query of its own: task rows belong to that
-    # layer, and a static check enforces it.
-    from app.stores.tasks import task_store
-
-    return {
-        task.id: str(((task.json or {}).get("status") or {}).get("status") or "")
-        for task in task_store.list_by_ids(db, task_ids=sorted(wanted))
-    }
+    return task_ipc.states(db, sorted(wanted))
 
 
 def _finished_at(generation: WikiGeneration) -> Optional[datetime]:

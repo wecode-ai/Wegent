@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict'
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
+import { commentDelegationStory } from '../modules/collaboration-comment-delegation.mjs'
+import { managerEventStory } from '../modules/collaboration-manager-event.mjs'
+import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'
+import { lastUserMessageBody } from '../modules/runtime-input-answer-model.mjs'
 
 import {
   assistantMessage,
   codexRequestKind,
   createSse,
-  handleEmptyReplyPrediction,
+  isReplyPredictionRequest,
   mcpToolRequestEvents,
   readRequestBody,
   responseCompleted,
@@ -23,15 +29,24 @@ import {
   openProjectAgentCreator,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
-  selectCloudAgentModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
+import {
+  checkCloudDefinition,
+  openSavedCloudDefinition,
+  saveCloudAgentEdit,
+  selectCloudAgentModel,
+} from '../modules/workspace-agent-setup.mjs'
 import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  returnFromProjectTeams,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
 import {
   assertManagerComment,
-  verifyRecordedMemberTranscript,
+  verifyRecordedMemberAccess,
   assignStoryGroup,
   issueExecution,
   runtimeDeviceId,
@@ -52,6 +67,8 @@ import {
 } from '../modules/collaboration-manager-resume-input.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
+const DIRECT_REPLY = '仅在本任务中告诉我核对结果，不要更新事项'
+const DIRECT_RESULT = '已在原采集会话中核对结果'
 const MODEL = 'desktop-e2e-cloud-responses'
 const WORKSPACE = `远程协作调度空间-${process.pid}`
 const PROJECT = `远程协作调度项目-${process.pid}`
@@ -73,7 +90,9 @@ const MEMBER_PROGRESS = '准备好了待复核的执行证据。'
 const INITIAL_MANAGER_OUTPUT = '第一轮两个任务已交给 Executor 并发执行，等待全部结果。'
 const MANAGER_ROOT_COMMENT = '负责人已收到两份交付，正在核对一致性。'
 const MANAGER_REQUEST_CONTEXT = 'You are the manager for one project Issue.'
-const GROUP_RULES = `${MARKER} 协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
+// Repeating these UTF-8 rules in the queued origin, request origin and
+// generated prompt used to overflow TEXT. The manager must see the last line.
+const GROUP_RULES = `${MARKER} ${'核对流程。'.repeat(1600)}协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
 const MANAGER_DECISION = '确认保持存量用户现状，限定本仓并新增隐私项。'
 const CALLS = {
   rootComment: `${MARKER}-root-comment`,
@@ -82,7 +101,14 @@ const CALLS = {
   updateStatus: `${MARKER}-update-status`,
   deliveryRequirements: `${MARKER}-delivery-requirements`,
   createDelivery: `${MARKER}-create-delivery`,
+  uploadDeliveryAsset: `${MARKER}-upload-delivery-asset`,
+  listDeliveriesDraft: `${MARKER}-list-deliveries-draft`,
   finalizeDelivery: `${MARKER}-finalize-delivery`,
+  readDelivery: `${MARKER}-read-delivery`,
+  downloadDeliveryAsset: `${MARKER}-download-delivery-asset`,
+  createDiscardDelivery: `${MARKER}-create-discard-delivery`,
+  discardDeliveryDraft: `${MARKER}-discard-delivery-draft`,
+  listDeliveriesFinal: `${MARKER}-list-deliveries-final`,
 }
 
 const { scoped, replyToActivity, replyToManagerConclusion } = createCollaborationIssueReplies(
@@ -104,7 +130,9 @@ function managerToolEvents(body, toolName, toolCallId, argumentsValue) {
   ) {
     const selection = selectToolSearch(body, toolName)
     selection.codeMode.input = [
-      'if (ALL_TOOLS.some(tool => /(^|__)wework_control__/.test(tool.name))) throw new Error("Project manager exposed personal event subscriptions through wework_control")',
+      'const SCOPED_CONTROL_EVENTS = new Set(["list_connection_event_providers", "list_connection_event_resources", "subscribe_connection_events", "list_connection_event_subscriptions", "cancel_connection_event_subscription"])',
+      'const forbiddenControlTools = ALL_TOOLS.filter(tool => /(^|__)wework_control__/.test(tool.name) && !SCOPED_CONTROL_EVENTS.has(tool.name.split("__").pop()))',
+      'if (forbiddenControlTools.length > 0) throw new Error(`Project manager exposed personal control tools through wework_control: ${forbiddenControlTools.map(tool => tool.name).join(",")}`)',
       selection.codeMode.input,
     ].join('\n')
     return { mode: 'search', events: toolSearchResponseEvents(searchCallId, selection) }
@@ -164,7 +192,16 @@ async function createWorkspaceAndProject(control, request, timeoutMs) {
   )
 }
 
-async function addAgent(control, request, projectId, name, prompt, timeoutMs, environmentId) {
+async function addAgent(
+  control,
+  request,
+  projectId,
+  name,
+  prompt,
+  timeoutMs,
+  environmentId,
+  routing
+) {
   // Native catalog initialization is a network prerequisite, not a UI step.
   // Establish it before the form starts its own catalog refresh and 10-second waits.
   const environments = await request(
@@ -174,7 +211,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     environments.some(environment => environment.id === String(environmentId)),
     'The remote execution environment must be authorized before creating its Agent'
   )
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await openProjectAgentCreator(
     control,
     scoped('[data-testid="project-agent-add"]'),
@@ -184,7 +221,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
   await control.command('fill', '[data-testid="wework-agent-display-name"]', {
     value: name,
   })
-  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
+  await checkCloudDefinition(control, timeoutMs)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
     value: prompt,
   })
@@ -205,15 +242,33 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     `Wework UI did not persist agent ${name}`,
     timeoutMs
   )
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: false,
+  // Leave one member exactly as created. Its first assignment must inherit the
+  // claimed manager environment and model without a second selection dialog.
+  if (routing === 'deferred') {
+    await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+      visible: false,
+      timeoutMs,
+    })
+    const team = await request('/api/teams/' + (agent.wegentTeamId ?? agent.team_id))
+    const bot = team.bots.find(entry => entry.role === 'leader')?.bot ?? team.bots[0]?.bot
+    assert.equal(bot.execution_policy.mode, 'user_select')
+    assert.equal(bot.model_policy.mode, 'user_select')
+    return agent
+  }
+  await openSavedCloudDefinition(control, request, CONTENT, agent, timeoutMs)
+  await selectCloudAgentModel(
+    control,
+    request,
+    MODEL,
     timeoutMs,
-  })
+    routing === 'model-only' ? 'policy:user_select' : environmentId
+  )
+  await saveCloudAgentEdit(control, timeoutMs)
   return agent
 }
 
 async function createCoordinateGroup(control, request, projectId, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
     timeoutMs,
@@ -246,11 +301,12 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
     REVIEWER,
     timeoutMs
   )
-  await control.command('click', `[data-testid="${leaderMemberTestId}"]`)
-  await control.command('click', `[data-testid="${collectorTestId}"]`)
-  await control.command('click', `[data-testid="${reviewerTestId}"]`)
-  await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
-  await control.command('click', scoped('[data-testid="collaboration-group-leader"]'))
+  const members = scoped('[data-testid="collaboration-group-create-add-members"]')
+  for (const id of [collectorTestId, leaderMemberTestId, reviewerTestId]) {
+    await control.command('setExpanded', members, { value: 'true', timeoutMs })
+    await control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs })
+  }
+  await control.command('setExpanded', members, { value: 'false', timeoutMs })
   const leaderId = leaderMemberTestId.slice('collaboration-group-create-member-agent-'.length)
   await control.command('click', `[data-testid="collaboration-group-leader-agent-${leaderId}"]`)
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-group-create"]'), {
@@ -286,16 +342,18 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
     'Wework UI did not persist the collaboration group and its rules',
     timeoutMs
   )
-  return {
-    id: persisted.id,
-    leaderId,
-    collectorId: collectorTestId.slice('collaboration-group-create-member-agent-'.length),
-    reviewerId: reviewerTestId.slice('collaboration-group-create-member-agent-'.length),
-  }
+  const collectorId = collectorTestId.slice('collaboration-group-create-member-agent-'.length)
+  const reviewerId = reviewerTestId.slice('collaboration-group-create-member-agent-'.length)
+  assert.equal(persisted.leader.kind, 'agent')
+  assert.equal(persisted.leader.id, leaderId)
+  assert.deepEqual(
+    persisted.members.map(member => `${member.kind}:${member.id}`).sort(),
+    [leaderId, collectorId, reviewerId].map(id => `agent:${id}`).sort()
+  )
+  return { id: persisted.id, leaderId, collectorId, reviewerId }
 }
 
 async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
     value: title,
@@ -318,10 +376,6 @@ async function createIssue(control, request, projectId, timeoutMs, title = ISSUE
   )
 }
 
-function collaborationGroupAgentId(agent) {
-  return agent.wegentTeamId ?? agent.wegent_team_id ?? agent.teamId ?? agent.team_id ?? agent.id
-}
-
 async function waitForActivityText(control, text, timeoutMs) {
   await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
     text,
@@ -333,6 +387,7 @@ export async function createDesktopScenario({
   captureScreenshot,
   modelResponseTimeoutMs,
   uiTimeoutMs,
+  workspacePath,
   workbenchReadyTimeoutMs,
   verifyManagerPlanning,
   verifyMemberActivity,
@@ -340,6 +395,7 @@ export async function createDesktopScenario({
   let active = false
   let backendUrl = ''
   let authToken = ''
+  let deviceKey = ''
   let cloudEnvironment = null
   let remoteDevice = null
   let project = null
@@ -350,6 +406,10 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  let pendingQuestion
+  let managerEvent
+  const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
+  const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
   const guidedReplies = createGuidedReplies({
     marker: MARKER,
@@ -359,6 +419,7 @@ export async function createDesktopScenario({
     secondAnswer: SECOND_MEMBER_REPLY_RESULT,
   })
   let childRequests = 0
+  let predictionSuggestion = null
   let childCompletions = 0
   let releaseFirstChild
   let releaseSecondChild
@@ -387,11 +448,22 @@ export async function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    handlesReplyPredictions: true,
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
       authToken = cloud.authToken
       await request('/api/admin/setup-complete', { method: 'POST' })
+      const credential = await request('/api/api-keys', {
+        method: 'POST',
+        body: JSON.stringify({ name: MARKER }),
+      })
+      assert.ok(credential.key?.startsWith('wg-'), 'Expected a device key for remote dispatch')
+      deviceKey = credential.key
+    },
+
+    prepareRemoteEnvironment({ dockerEnvironment }) {
+      dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
 
     setCloudEnvironment(environment) {
@@ -407,12 +479,22 @@ export async function createDesktopScenario({
         return false
       }
       const body = await readRequestBody(request)
-      if (handleEmptyReplyPrediction(body, response)) return true
-      const requestText = JSON.stringify(body)
       const responseId = `remote-group-coordinate-${Date.now()}-${childRequests}`
+      if (isReplyPredictionRequest(body)) {
+        writeEvents(response, responseId, [
+          assistantMessage(JSON.stringify({ suggestion: predictionSuggestion })),
+        ])
+        return true
+      }
+      const requestText = JSON.stringify(body)
       const kind = codexRequestKind(body)
       if (kind === 'prewarm' || kind === 'compaction') {
         writeEvents(response, responseId, [assistantMessage('Ready')])
+        return true
+      }
+      if (lastUserMessageBody(body).includes(DIRECT_REPLY)) {
+        assert.ok(requestText.includes(FIRST_TASK), 'Manual reply lost the member task history')
+        writeEvents(response, responseId, [assistantMessage(DIRECT_RESULT)])
         return true
       }
       if (!requestText.includes(MARKER)) {
@@ -422,6 +504,14 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (managerEvent) {
+        writeEvents(response, responseId, managerEvent.events(body, requestRole))
+        return true
+      }
+      if (pendingQuestion) {
+        writeEvents(response, responseId, await pendingQuestion.events(body, requestRole))
+        return true
+      }
       if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
         cancellation.hold(request, response)
         return true
@@ -457,29 +547,116 @@ export async function createDesktopScenario({
           if (childRequests === 2) resolveBothChildrenStarted()
           await (childOrdinal === 1 ? firstChildRelease : secondChildRelease)
         }
-        if (childOrdinal === 1 && !requestContainsToolOutput(body, CALLS.finalizeDelivery)) {
+        if (childOrdinal === 1 && !requestContainsToolOutput(body, CALLS.listDeliveriesFinal)) {
           const scope = { space_id: String(project.id), item_id: rootIssue.id }
-          const draft = toolOutputText(body, CALLS.createDelivery)
-          const requirements = toolOutputText(body, CALLS.deliveryRequirements)
-          const selection = draft
-            ? managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
+          const has = call => requestContainsToolOutput(body, call)
+          let selection
+          if (!has(CALLS.deliveryRequirements)) {
+            selection = managerToolEvents(
+              body,
+              'get_delivery_requirements',
+              CALLS.deliveryRequirements,
+              scope
+            )
+          } else if (!has(CALLS.createDelivery)) {
+            selection = managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
+              ...scope,
+              markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
+            })
+          } else if (!has(CALLS.uploadDeliveryAsset)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(
+              body,
+              'upload_delivery_asset',
+              CALLS.uploadDeliveryAsset,
+              {
                 ...scope,
-                delivery_id: JSON.parse(draft).id,
-                fulfillments: [],
-              })
-            : requirements
-              ? managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
-                  ...scope,
-                  markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
-                })
-              : managerToolEvents(
-                  body,
-                  'get_delivery_requirements',
-                  CALLS.deliveryRequirements,
-                  scope
-                )
+                delivery_id: draft.id,
+                file_path: deliveryEvidencePath,
+                relative_path: 'evidence.txt',
+                display_name: 'evidence.txt',
+                content_type: 'text/plain',
+              }
+            )
+          } else if (!has(CALLS.listDeliveriesDraft)) {
+            selection = managerToolEvents(body, 'list_deliveries', CALLS.listDeliveriesDraft, scope)
+          } else if (!has(CALLS.finalizeDelivery)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
+              ...scope,
+              delivery_id: draft.id,
+              fulfillments: [],
+            })
+          } else if (!has(CALLS.readDelivery)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(body, 'read_delivery', CALLS.readDelivery, {
+              ...scope,
+              delivery_id: draft.id,
+            })
+          } else if (!has(CALLS.downloadDeliveryAsset)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            const asset = JSON.parse(toolOutputText(body, CALLS.uploadDeliveryAsset))
+            selection = managerToolEvents(
+              body,
+              'download_delivery_asset',
+              CALLS.downloadDeliveryAsset,
+              {
+                ...scope,
+                delivery_id: draft.id,
+                asset_id: asset.id,
+              }
+            )
+          } else if (!has(CALLS.createDiscardDelivery)) {
+            selection = managerToolEvents(body, 'create_delivery', CALLS.createDiscardDelivery, {
+              ...scope,
+              markdown: `# ${FIRST_TASK}\n\n待丢弃草稿。`,
+            })
+          } else if (!has(CALLS.discardDeliveryDraft)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDiscardDelivery))
+            selection = managerToolEvents(
+              body,
+              'discard_delivery_draft',
+              CALLS.discardDeliveryDraft,
+              {
+                ...scope,
+                delivery_id: draft.id,
+              }
+            )
+          } else {
+            selection = managerToolEvents(body, 'list_deliveries', CALLS.listDeliveriesFinal, scope)
+          }
           writeEvents(response, responseId, selection.events)
           return true
+        }
+        if (childOrdinal === 1) {
+          assert.deepEqual(
+            JSON.parse(toolOutputText(body, CALLS.listDeliveriesDraft) ?? 'null'),
+            [],
+            '未 finalize 的交付草稿不应出现在交付列表'
+          )
+          const delivered = JSON.parse(toolOutputText(body, CALLS.readDelivery) ?? 'null')
+          assert.equal(delivered?.status, 'delivered', '成员应能读取刚完成的正式交付')
+          const asset = JSON.parse(toolOutputText(body, CALLS.uploadDeliveryAsset) ?? 'null')
+          assert.ok(
+            delivered?.assets?.some(entry => entry.id === asset?.id),
+            '正式交付应保留上传的资产'
+          )
+          const downloaded = JSON.parse(toolOutputText(body, CALLS.downloadDeliveryAsset) ?? 'null')
+          assert.ok(downloaded?.path, '成员应能下载交付资产到本地文件')
+          assert.equal(
+            await readFile(downloaded.path, 'utf8'),
+            deliveryEvidenceText,
+            '成员应能读取下载的交付资产内容'
+          )
+          assert.deepEqual(
+            JSON.parse(toolOutputText(body, CALLS.discardDeliveryDraft) ?? 'null'),
+            { discarded: true },
+            '成员应能丢弃自己的交付草稿'
+          )
+          const finalDeliveries = JSON.parse(
+            toolOutputText(body, CALLS.listDeliveriesFinal) ?? 'null'
+          )
+          assert.equal(finalDeliveries?.length, 1, '丢弃的草稿不应残留在交付列表中')
         }
         childCompletions += 1
         const progress = assistantMessage(MEMBER_PROGRESS)
@@ -609,6 +786,7 @@ export async function createDesktopScenario({
 
     async verify(control) {
       assert.ok(cloudEnvironment, 'The real cloud environment was not attached to the scenario')
+      await writeFile(deliveryEvidencePath, deliveryEvidenceText, 'utf8')
       remoteDevice = await cloudEnvironment.waitForDeviceType(REMOTE_DOCKER_DEVICE_ID, 'remote')
       assert.ok(remoteDevice?.id, 'The real remote Docker Executor device is unavailable')
       active = true
@@ -637,7 +815,8 @@ export async function createDesktopScenario({
         LEADER,
         `${MARKER}。你是负责人，通过 wework_space.submit_workflow_plan 分配独立任务，Executor 在本轮结果到齐后启动新的负责人运行，最终由你显式调用 update_issue_status。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'model-only'
       )
       const collector = await addAgent(
         control,
@@ -646,7 +825,8 @@ export async function createDesktopScenario({
         COLLECTOR,
         `${MARKER}。你是执行成员，只完成负责人分配的采集任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'deferred'
       )
       const reviewer = await addAgent(
         control,
@@ -655,17 +835,19 @@ export async function createDesktopScenario({
         REVIEWER,
         `${MARKER}。你是执行成员，只完成负责人分配的复核任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'fixed'
       )
       const group = await createCoordinateGroup(control, request, project.id, uiTimeoutMs)
-      assert.equal(String(group.leaderId), String(collaborationGroupAgentId(leader)))
-      assert.equal(String(group.collectorId), String(collaborationGroupAgentId(collector)))
-      assert.equal(String(group.reviewerId), String(collaborationGroupAgentId(reviewer)))
+      assert.equal(group.leaderId, leader.id)
+      assert.equal(group.collectorId, collector.id)
+      assert.equal(group.reviewerId, reviewer.id)
       collectorAgentId = group.collectorId
       reviewerAgentId = group.reviewerId
       const creationStartedAt = Date.now()
+      await returnFromProjectTeams(control, CONTENT, 'board', uiTimeoutMs)
       rootIssue = await createIssue(control, request, project.id, uiTimeoutMs)
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
 
       if (verifyManagerPlanning) {
         await waitForPromise(
@@ -846,12 +1028,36 @@ export async function createDesktopScenario({
       assert.equal(rootComment.publication_source, 'ai')
       assert.equal(rootComment.reply_to_comment_id, null)
       await waitForActivityText(control, MANAGER_ROOT_COMMENT, uiTimeoutMs)
-      const decisionCard = `cloud-task-activity-card-${decisionQuestion.root_comment_id}`
+      assert.equal(decisionQuestion.reply_to_comment_id, decisionQuestion.root_comment_id)
+      const decisionCard = `cloud-task-activity-card-${decisionQuestion.id}`
       await control.command('waitFor', scoped(`[data-testid="${decisionCard}"]`), {
         text: MANAGER_RESUME_QUESTION,
         timeoutMs: uiTimeoutMs,
       })
       await replyToActivity(control, decisionCard, MANAGER_DECISION)
+      const executionResponse = await waitForValue(
+        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
+        response => {
+          const related = response.items.filter(candidate =>
+            issueExecution(candidate, rootIssue.id)
+          )
+          const groupDispatches = related.filter(
+            candidate => candidate.executorType === 'collaboration_group_dispatch'
+          )
+          const failed = related.find(row => row.status === 'failed')
+          if (failed) {
+            const reason = failed.errorMessage?.match(/^(?:RUNNER|ISSUE)_[A-Z_]+/)?.[0]
+            assert.fail(`Group execution failed: ${reason ?? failed.executionNote ?? 'unknown'}`)
+          }
+          return groupDispatches.length === 1 &&
+            related.length >= 4 &&
+            related.every(terminalExecution)
+            ? related
+            : null
+        },
+        'The real remote Executor did not finish the single root group dispatch',
+        modelResponseTimeoutMs
+      )
       await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
       await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
       await waitForCondition(
@@ -878,22 +1084,14 @@ export async function createDesktopScenario({
         CONTENT
       )
 
-      const executionResponse = await waitForValue(
-        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
-        response => {
-          const related = response.items.filter(candidate =>
-            issueExecution(candidate, rootIssue.id)
-          )
-          const groupDispatches = related.filter(
-            candidate => candidate.executorType === 'collaboration_group_dispatch'
-          )
-          return groupDispatches.length === 1 && related.every(terminalExecution) ? related : null
-        },
-        'The real remote Executor did not finish the single root group dispatch',
-        modelResponseTimeoutMs
-      )
       const dispatch = executionResponse.find(row => row.id === runningDispatch.id)
       assert.ok(dispatch, 'The original manager execution must complete')
+      const leaderRoute = dispatch.runnerRouting.runner_routing
+      assert.deepEqual(leaderRoute.execution_policy, {
+        mode: 'project_pool',
+        environment_id: null,
+      })
+      assert.equal(leaderRoute.source, 'project_pool')
       const initialManagerTaskId = `${dispatch.runtimeTaskId}-manager-initial`
       const followups = executionResponse.filter(row => row.id !== dispatch.id)
       const managerReplies = followups.filter(row => row.runtimeTaskId === initialManagerTaskId)
@@ -901,6 +1099,12 @@ export async function createDesktopScenario({
       assert.equal(managerReplies[0].status, 'completed')
       const memberExecutions = followups.filter(row => row.runtimeTaskId !== initialManagerTaskId)
       assert.equal(memberExecutions.length, 2)
+      const delegated = memberExecutions.find(row => String(row.agentId) === String(collector.id))
+      assert.deepEqual(delegated.runnerRouting.runner_routing.model, leaderRoute.model)
+      assert.equal(
+        delegated.runnerRouting.resolved_environment_id,
+        dispatch.runnerRouting.resolved_environment_id
+      )
       assert.ok(memberExecutions.every(row => row.status === 'completed'))
       for (const row of followups) {
         assert.equal(runtimeDeviceId(row), REMOTE_DOCKER_DEVICE_ID)
@@ -938,15 +1142,105 @@ export async function createDesktopScenario({
       assert.equal(transcript.runtime, 'codex')
       assert.ok(Array.isArray(transcript.turns), 'Planning details must contain canonical turns')
       assert.ok(runtimeTask, `Runtime Task ${initialManagerTaskId} 未由真实 Executor 持久化`)
-      await withCloudRuntimeRequest(cloudEnvironment, async (_request, requestAck) => {
+      await withCloudRuntimeRequest(cloudEnvironment, async (rpc, requestAck) => {
+        const logPath = cloudEnvironment.remoteDockerExecutorRuntimeLogPath
+        const beforePrediction = (await stat(logPath)).size
+        // A completed member has already released its model authorization.
+        // A nonempty suggestion proves the fork reached the model independently.
+        predictionSuggestion = '请继续核对采集结果'
+        const prediction = await rpc(
+          'runtime.text.predict_reply',
+          { taskId: delegated.runtimeTaskId, requestId: `reply-prediction-${MARKER}` },
+          REMOTE_DOCKER_DEVICE_ID
+        )
+        assert.equal(prediction.suggestion, predictionSuggestion)
+        const runtimeLog = await readFile(logPath)
+        const log = runtimeLog.subarray(0, beforePrediction).toString()
+        const scopedRequests = log
+          .split('\n')
+          .filter(
+            line =>
+              line.includes('local model proxy request started') &&
+              line.includes('execution_bound=true')
+          )
+        assert.ok(
+          scopedRequests.length >= 3,
+          'Expected execution-bound manager and member inference'
+        )
+        assert.ok(
+          scopedRequests.every(line => line.includes('credential_source=device_connection'))
+        )
+        const predictionRequests = runtimeLog
+          .subarray(beforePrediction)
+          .toString()
+          .split('\n')
+          .filter(
+            line =>
+              line.includes('local model proxy request started') &&
+              line.includes('task_restricted=true')
+          )
+        assert.ok(predictionRequests.length > 0, 'Prediction must keep task permissions')
+        assert.ok(
+          predictionRequests.every(
+            line =>
+              line.includes('credential_source=device_connection') &&
+              !line.includes('execution_bound=true')
+          ),
+          'Prediction must use the personal device credential'
+        )
+        predictionSuggestion = null
+
+        const taskId = delegated.runtimeTaskId
+        const deviceId = REMOTE_DOCKER_DEVICE_ID
+        const { task } = await rpc('runtime.tasks.get', { taskId }, deviceId)
+        const { runtime, threadId, workspacePath, runtimeHandle } = task
+        const beforeSend = (await stat(logPath)).size
+        const sent = await request('/api/runtime-work/send', {
+          method: 'POST',
+          body: JSON.stringify({
+            address: { taskId, deviceId, runtime, threadId, workspacePath, runtimeHandle },
+            modelSelection: runtimeHandle.modelSelection,
+            cloudProjectId: String(project.id),
+            message: DIRECT_REPLY,
+          }),
+        })
+        assert.equal(sent.accepted, true)
+        await waitForValue(
+          () => rpc('runtime.tasks.transcript', { taskId, limit: 5 }, deviceId),
+          result =>
+            !result.running &&
+            result.threadId === threadId &&
+            result.messages.some(m => m.role === 'assistant' && m.content === DIRECT_RESULT),
+          'Manual member reply must finish in the original conversation',
+          modelResponseTimeoutMs
+        )
+        const requests = (await readFile(logPath))
+          .subarray(beforeSend)
+          .toString()
+          .split('\n')
+          .filter(
+            line =>
+              line.includes('local model proxy request started') &&
+              line.includes('task_restricted=true')
+          )
+        assert.ok(
+          requests.length > 0 &&
+            requests.every(
+              line =>
+                line.includes('credential_source=device_connection') &&
+                !line.includes('execution_bound=true')
+            ),
+          'Manual replies must use account authentication with task restrictions'
+        )
+
         const denied = await requestAck(
           'runtime.connections.subscriptions.cancel',
           { taskId: initialManagerTaskId, subscriptionKey: `${MARKER}_cancel` },
           REMOTE_DOCKER_DEVICE_ID
         )
-        assert.equal(denied.ok, false, 'Project manager accepted personal event control')
+        assert.equal(denied.ok, false, 'Cancelling an unknown manager subscription must fail')
         assert.equal(denied.error?.code, 'invalid_event_subscription')
-        assert.equal(denied.error?.message, 'Conversation no longer permits personal control')
+        assert.equal(denied.error?.message, 'Subscription not found in this conversation')
       })
 
       await captureScreenshot(
@@ -955,10 +1249,12 @@ export async function createDesktopScenario({
         'body'
       )
 
-      const managerConclusionCard = await waitForTestIdByText(
+      // A standalone reply can repeat the conclusion without owning its task link.
+      const summaryPrefix = 'cloud-task-activity-task-summary-'
+      const managerSummary = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-card-',
+        summaryPrefix,
         updateStatusArguments().comment,
         uiTimeoutMs
       )
@@ -970,7 +1266,7 @@ export async function createDesktopScenario({
       )
       await replyToManagerConclusion(
         control,
-        managerConclusionCard,
+        `cloud-task-activity-card-${managerSummary.slice(summaryPrefix.length)}`,
         MANAGER_REPLY,
         modelResponseTimeoutMs
       )
@@ -1008,10 +1304,11 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-05-manager-reply.png', 'body')
 
+      // Later turns reuse the task title. Locate the turn that received the first result.
       const memberTitle = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-task-title-',
+        `cloud-task-activity-task-title-${memberFinal.reply_to_comment_id}`,
         FIRST_TASK,
         uiTimeoutMs
       )
@@ -1022,17 +1319,23 @@ export async function createDesktopScenario({
       ).runtimeTaskId
       const memberBinding = bindingsAfterReply.find(binding => binding.task_id === memberTaskId)
       assert.ok(memberBinding, '成员动态没有绑定实际成员会话')
-      await verifyRecordedMemberTranscript({
+      await verifyRecordedMemberAccess({
         request,
         backendUrl,
         projectId: project.id,
         issueId: rootIssue.id,
         memberMessageId,
         memberBinding,
+        memberResult: `${FIRST_TASK} 已完成：证据完整。`,
         timeoutMs: uiTimeoutMs,
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
       await control.command('scrollIntoView', scoped(`[data-testid="${memberCard}"]`))
+      assert.doesNotMatch(
+        await control.command('getText', scoped(`[data-testid="${memberCard}"]`)),
+        /开始处理/,
+        '成员任务卡应保留回复和任务入口，不重复显示启动文案'
+      )
       await control.command('clickWhenEnabled', memberLink, { timeoutMs: uiTimeoutMs })
       const memberPanel = scoped('[data-testid="work-item-task-chat-panel"]')
       await control.command('waitFor', `${memberPanel} [data-testid="message-assistant"]`, {
@@ -1101,6 +1404,74 @@ export async function createDesktopScenario({
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
 
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const questionIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '执行成员向用户提问后继续原派工'
+      )
+      pendingQuestion = blockingQuestion({
+        request,
+        projectId: project.id,
+        issueId: questionIssue.id,
+        memberId: collectorAgentId,
+        user: await request('/api/users/me'),
+      })
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await pendingQuestion.verify(async (card, answer) => {
+        await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await replyToActivity(control, card, answer)
+      }, modelResponseTimeoutMs)
+      pendingQuestion = undefined
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const eventIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '负责人事件唤醒与新讨论续办'
+      )
+      managerEvent = managerEventStory(project.id, eventIssue.id, reviewerAgentId)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await managerEvent.verify(
+        control, scoped, request, modelResponseTimeoutMs,
+        { backendUrl, authToken, projectId: String(project.id) }, group.leaderId
+      )
+      managerEvent = undefined
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const retryIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '普通回复后继续派发验收'
+      )
+      managerEvent = commentDelegationStory(
+        project.id,
+        retryIssue.id,
+        collectorAgentId,
+        reviewerAgentId
+      )
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await managerEvent.verify(
+        request,
+        async (card, text) => {
+          await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+            timeoutMs: uiTimeoutMs,
+          })
+          await replyToActivity(control, card, text)
+        },
+        modelResponseTimeoutMs
+      )
+      managerEvent = undefined
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       const stopIssue = await createIssue(
         control,
         request,
@@ -1108,7 +1479,7 @@ export async function createDesktopScenario({
         uiTimeoutMs,
         cancellation.title
       )
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
       await cancellation.verify({
         control,
         scoped,

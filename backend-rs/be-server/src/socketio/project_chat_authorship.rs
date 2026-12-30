@@ -1,11 +1,11 @@
 //! Batch public authorship from the original message, trigger and project robot.
 
+use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use super::{MessageRow, ack_error, message_view};
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
 
 #[derive(brz_mysql::FromMysqlRow)]
 struct AuthorshipRow {
@@ -17,10 +17,23 @@ struct AuthorshipRow {
 }
 
 pub(crate) async fn message_views(
-    mysql: &impl brz_mysql::Mysql,
+    mut mysql: &impl brz_mysql::Mysql,
     viewer_user_id: i64,
     rows: &[MessageRow],
 ) -> Result<Vec<Value>, Value> {
+    message_views_on(&mut mysql, viewer_user_id, rows)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "project message authorship lookup failed");
+            ack_error("INVALID_MESSAGE", "database query failed")
+        })
+}
+
+pub(super) async fn message_views_on(
+    query: &mut impl brz_mysql::MysqlExecutor,
+    viewer_user_id: i64,
+    rows: &[MessageRow],
+) -> brz_mysql::MysqlResult<Vec<Value>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -59,10 +72,7 @@ pub(crate) async fn message_views(
         .iter()
         .map(|row| StatementArg::Str(row.message_id.clone()))
         .collect();
-    let authors: Vec<AuthorshipRow> = mysql.fetch_all(sql, args).await.map_err(|error| {
-        tracing::error!(%error, "project message authorship lookup failed");
-        ack_error("INVALID_MESSAGE", "database query failed")
-    })?;
+    let authors: Vec<AuthorshipRow> = query.fetch_all(sql, args).await?;
     let authors: HashMap<_, _> = authors
         .into_iter()
         .map(|row| (row.message_id.clone(), row))
@@ -89,11 +99,11 @@ pub(crate) async fn message_views(
 }
 
 pub(crate) async fn message_view_with_actor(
-    state: &AppState,
+    mysql: &MysqlService,
     viewer_user_id: i64,
     row: &MessageRow,
 ) -> Result<Value, Value> {
-    let views = message_views(&state.mysql, viewer_user_id, std::slice::from_ref(row)).await?;
+    let views = message_views(mysql, viewer_user_id, std::slice::from_ref(row)).await?;
     views
         .into_iter()
         .next()
@@ -110,7 +120,9 @@ fn apply_private_source_access(
     project_execution: bool,
 ) {
     let owner = runtime_owner_user_id == Some(viewer);
-    if !owner {
+    if owner {
+        row.restore_private_sender(viewer, view);
+    } else {
         view["metadata"] = json!(shared_metadata(&row.metadata(), project_execution));
         if private_execution_message(&row.message_type, &row.metadata()) {
             view["content"] = json!("");
@@ -123,11 +135,7 @@ fn apply_private_source_access(
     if device_id.is_empty() || task_id.is_empty() {
         return;
     }
-    view["traceState"] = json!(if owner || project_execution {
-        "available"
-    } else {
-        "restricted"
-    });
+    view["traceState"] = json!(if owner { "available" } else { "restricted" });
     if owner || project_execution {
         view["runtimeAddress"] = json!({
             "deviceId": device_id,
@@ -249,6 +257,8 @@ mod tests {
         let mut source = row();
         source.runtime_device_id.clear();
         source.runtime_task_id.clear();
+        source.sender_id = "stand-in:7:private-hash".into();
+        source.sender_name = "Private reviewer".into();
         source.metadata = Some(brz_mysql::Json(json!({"stand_in": {
             "binding_id":"binding", "user_id":7, "device_id":"bound-device", "task_id":"bound-task"
         }})));
@@ -266,6 +276,30 @@ mod tests {
         assert_eq!(observer["traceRef"], owner["traceRef"]);
         assert_eq!(observer["traceState"], "restricted");
         assert!(observer["metadata"].get("stand_in").is_none());
+        assert_eq!(owner["sender"]["name"], "Private reviewer");
+        assert_eq!(
+            observer["sender"],
+            json!({"type":"agent","id":"stand-in:7","name":"AI"})
+        );
+        assert_eq!(shared_message_payload(&owner)["sender"], observer["sender"]);
+        let mut reply = source.clone();
+        reply.sender_type = "user".into();
+        reply.sender_id = "8".into();
+        reply.sender_name = "Bob".into();
+        reply.metadata = Some(brz_mysql::Json(json!({
+            "stand_in_reply_to":{"user_id":7,"role_id":"private","name":"Private reviewer"},
+            "mentions":[{"type":"user", "id":"7","label":"Private reviewer"}]
+        })));
+        let reply_view = message_view(&reply);
+        assert_eq!(
+            reply_view["metadata"]["stand_in_reply_to"],
+            json!({"user_id":7})
+        );
+        assert!(!reply_view.to_string().contains("Private reviewer"));
+        assert_eq!(
+            shared_message_payload(&reply_view)["metadata"],
+            reply_view["metadata"]
+        );
         source.metadata.as_mut().unwrap().0["stand_in"]["task_id"] = json!("");
         assert!(message_view(&source)["traceRef"].is_null());
     }
@@ -304,7 +338,7 @@ mod tests {
         let mut view = message_view(&row());
         apply_private_source_access(&mut view, &row(), 8, Some(7), true);
         assert_eq!(view["runtimeAddress"]["taskId"], "task");
-        assert_eq!(view["traceState"], "available");
+        assert_eq!(view["traceState"], "restricted");
         assert!(view["metadata"].get("private_prompt").is_none());
     }
 

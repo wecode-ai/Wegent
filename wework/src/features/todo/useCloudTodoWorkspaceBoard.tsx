@@ -8,7 +8,6 @@ import {
 } from './cloudTodoWorkspaceSupport'
 import {
   collectProjectTags,
-  savedBoardColumns,
   useSavedBoardViews,
   saveProjectBoardViews,
   isBaseBoardStatusGroupingEnabled,
@@ -426,18 +425,19 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     ? (projectForItem(createTodoParent) ?? null)
     : selectedProject
   const createTodoApi = apiForProject(createTodoProject)
-  const boardItems =
-    boardItemsLoading || !selectedProject
-      ? []
-      : activeBoardSourceItems.filter(item =>
-          sameProjectSpace(
-            {
-              projectStore: item.project_store ?? selectedProject.project_store,
-              projectId: item.cloud_project_id,
-            },
-            projectSpaceRef(selectedProject)
-          )
-        )
+  const boardItems = useMemo(() => {
+    if (boardItemsLoading || !selectedProject) return []
+    const project = projectSpaceRef(selectedProject)
+    return activeBoardSourceItems.filter(item =>
+      sameProjectSpace(
+        {
+          projectStore: item.project_store ?? selectedProject.project_store,
+          projectId: item.cloud_project_id,
+        },
+        project
+      )
+    )
+  }, [activeBoardSourceItems, boardItemsLoading, selectedProject])
   const standardBoardExtensions = useMemo(
     () => ({
       getSearchText: (item: LocatedLoopItem) => `${item.title} ${item.description ?? ''}`,
@@ -503,6 +503,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     tags: availableTags,
     translate: boardTranslate,
   })
+  const nativeProjectBoard = !isExternalGitBoard && !isAITableProject && !isMyTasksBoard
   const standardBoardController = useStandardCloudBoardController({
     baseBoardStatusGrouping,
     currentUserId: taskOwnerUserId,
@@ -511,16 +512,15 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     view: savedViews.view,
     viewScope: `${selectedProjectKey}:${savedViews.view?.id ?? 'default'}`,
     defaultColumnSorts: savedViews.view?.sorts,
-    createColumns: groupBy =>
-      savedViews.view
-        ? savedBoardColumns(savedViews.view, nativeStatuses, createBoardColumns('status'))
-        : createBoardColumns(groupBy),
+    createColumns: createBoardColumns,
+    statuses: nativeStatuses,
     currentParentId: boardParentId,
     defaultGroupBy: selectedProject?.board_config?.group_by ?? 'status',
     extensions: standardBoardExtensions,
     focusStorageKey: focusExecutionColumnsKey,
     items: boardItems,
-    supportsOrder: !isExternalGitBoard && !isAITableProject && !isMyTasksBoard,
+    hierarchyComplete: nativeProjectBoard,
+    supportsOrder: nativeProjectBoard,
     onCurrentParentIdChange: setBoardParentId,
     onMove: async (item, column, beforeItemId, mutation) => {
       return performStandardBoardMove(item, column, beforeItemId, mutation)
@@ -550,8 +550,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
   const resetProjectViewState = workspaceSource.resetProjectView
   const parentIssueBoard = useParentIssueBoard({
     scope: `${user.id}:${selectedProjectKey}:${savedViews.view?.id ?? 'default'}`,
-    enabled:
-      Boolean(selectedProject) && !isMyTasksBoard && !isAITableProject && !isExternalGitBoard,
+    enabled: Boolean(selectedProject) && nativeProjectBoard,
     items: boardItems,
     columns: boardColumns,
     currentParentId: boardParentId,
@@ -559,17 +558,16 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     getColumnItems: standardBoardController.getColumnItems,
     translate: boardTranslate,
   })
-  const boardLayerCount = standardBoardController.filteredItems.filter(
-    item => item.parent_id === boardParentId
-  ).length
-  const rootBoardItems = boardItems.filter(item => item.parent_id === null)
+  const boardLayerCount = standardBoardController.layerCount
+  const { isRootItem } = standardBoardController
+  const rootBoardItems = useMemo(() => boardItems.filter(isRootItem), [boardItems, isRootItem])
   const firstRootBoardItem = rootBoardItems[0] ?? null
   const quickStartStorageKey = selectedProjectKey
     ? `wework-board-quick-start:v1:${user.id}:${selectedProjectKey}`
     : null
   const quickStartDetailOpened = Boolean(
     selectedItem &&
-    selectedItem.parent_id === null &&
+    isRootItem(selectedItem) &&
     selectedProject &&
     String(selectedItem.cloud_project_id) === String(selectedProject.id) &&
     selectedItem.project_store === selectedProject.project_store

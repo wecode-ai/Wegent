@@ -32,9 +32,23 @@ describe('resolveIssueReference', () => {
     }
   )
 
+  it('resolves an invited issue without loading project data', async () => {
+    const cloud = source('cloud')
+    const item = {
+      id: 'ABC-1',
+      cloud_project_id: 'private',
+      invited_only: true,
+      can_view_detail: true,
+    }
+    cloud.getIssue.mockResolvedValue(item)
+    const result = await resolveIssueReference(item.id, [cloud])
+    expect(result.matches).toEqual([{ item, project: null }])
+    expect(cloud.getProject).not.toHaveBeenCalled()
+  })
+
   it('retains both source identities when references collide', async () => {
     const { matches } = await resolveIssueReference('WEG-999', [source('local'), source('cloud')])
-    expect(matches.map(match => match.project.location)).toEqual(['local', 'cloud'])
+    expect(matches.map(match => match.project?.location)).toEqual(['local', 'cloud'])
   })
 
   it('does not query the project or fabricate details after denied access', async () => {
@@ -52,7 +66,7 @@ describe('resolveIssueReference', () => {
     cloud.getIssue.mockRejectedValue(new ApiError('Not found', 404))
     const { matches } = await resolveIssueReference('WEG-999', [source('local'), cloud])
     expect(matches).toHaveLength(1)
-    expect(matches[0].project.location).toBe('local')
+    expect(matches[0].project?.location).toBe('local')
   })
 })
 

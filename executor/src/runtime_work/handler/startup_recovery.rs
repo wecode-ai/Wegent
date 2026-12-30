@@ -31,16 +31,16 @@ impl RuntimeWorkRpcHandler {
             });
             return Box::pin(self.send_message_with_activity_checks(
                 payload,
-                matches!(input, TaskStartInput::Activity),
-                owner_message,
-                false,
-                None,
-                None,
+                MessageSendContext {
+                    activity: matches!(input, TaskStartInput::Activity),
+                    owner_message,
+                    ..Default::default()
+                },
             ))
             .await
             .map(Some);
         }
-        Box::pin(self.create_task_after_local_checks(payload, input, None, None))
+        Box::pin(self.create_task_after_local_checks(payload, input, None, None, None))
             .await
             .map(Some)
     }
@@ -55,7 +55,11 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         link.created_at = previous.created_at;
-        for key in ["startupFailure", "standInIssueWakeups"] {
+        for key in [
+            "startupFailure",
+            "standInIssueWakeups",
+            super::control::connection_events::ci::REPOSITORIES,
+        ] {
             if let Some(value) = previous.runtime_handle.get(key) {
                 link.runtime_handle[key] = value.clone();
             }

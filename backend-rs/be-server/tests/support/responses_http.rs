@@ -105,9 +105,10 @@ pub async fn assert_http_reads(
     assert_eq!(bootstrap, 0);
     let state = Arc::new(state);
     let application = Application::build(Arc::clone(&state)).await.unwrap();
+    let routes = Arc::new(application.routes);
     let server = wegent_backend_rs::http_server::Server::bind_with_authenticator(
         "127.0.0.1:0".parse().unwrap(),
-        application.routes,
+        Arc::clone(&routes),
         AppAuthenticator::new(state.authentication_services()),
     )
     .await
@@ -115,6 +116,8 @@ pub async fn assert_http_reads(
     let api_uri = format!("http://{}", server.local_addr().unwrap())
         .parse()
         .unwrap();
+    let mut config = config;
+    config.routes = RouteTable::from_router(routes, vec![]);
     for task_id in task_ids {
         assert!(config.selects_rust(
             &http::Method::GET,
@@ -291,7 +294,11 @@ pub async fn assert_terminal_callback_atomic(mysql: &MysqlService, task_id: i64,
         assert_eq!(next_callback(subscription).await, barrier);
     };
     let marker = format!("chat:task_streaming:{task_id}");
-    redis.set(marker.as_str(), "true").await.unwrap();
+    wegent_execution_runtime::session::set_task_streaming_status(
+        &redis, task_id, subtask_id, 0, "",
+    )
+    .await
+    .unwrap();
     mysql
         .execute(
             "ALTER TABLE tasks ADD CONSTRAINT reject_terminal_update \
@@ -303,14 +310,12 @@ pub async fn assert_terminal_callback_atomic(mysql: &MysqlService, task_id: i64,
 
     assert_eq!(send("response.completed", completed.clone()).await, 500);
     assert_eq!(statuses().await, ("RUNNING".into(), "RUNNING".into()));
-    assert_eq!(
-        redis
-            .get::<_, String>(marker.as_str())
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("true")
-    );
+    let still_present: Option<String> = redis.get(marker.as_str()).await.unwrap();
+    let still_present: Value = serde_json::from_str(
+        &still_present.expect("a rolled-back callback must keep the task marker"),
+    )
+    .unwrap();
+    assert_eq!(still_present["subtask_id"], subtask_id);
 
     assert_no_callback(&mut subscription).await;
 

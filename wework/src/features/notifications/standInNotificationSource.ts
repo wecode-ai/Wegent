@@ -18,6 +18,7 @@ interface NotificationObservation {
   userId: number | null
   trackedItems: StandInNotification[]
   source: TaskSource | null
+  inAppEnabled: boolean
   systemEnabled: boolean
   message(status: StandInNotificationState['status']): string
 }
@@ -43,7 +44,7 @@ export function createStandInNotificationSource(storageKey: string, accountKey: 
   const reconcile = () => {
     if (reconciling || !observation || !listeners.size || !store || !delivered) return
     reconciling = true
-    const { trackedItems, source, systemEnabled } = observation
+    const { trackedItems, source, inAppEnabled, systemEnabled } = observation
     try {
       const current = store.getSnapshot()
       const next = { ...current }
@@ -53,11 +54,9 @@ export function createStandInNotificationSource(storageKey: string, accountKey: 
         const state = item.payload.standIn
         const existing = next[item.runtimeItem.key]
         const version = standInVersion(state)
-        if (
-          existing &&
-          (existing.version === version || !matchesStandInVersion(existing.version, state))
-        )
-          continue
+        if (existing && (existing.version === version || state.status === 'running')) continue
+        // Muted results advance the receipt so re-enabling cannot replay them.
+        if (inAppEnabled && existing && !matchesStandInVersion(existing.version, state)) continue
         const liveSettlement =
           !existing && state.status !== 'running' && Date.parse(state.updatedAt) > startedAt!
         const unread =
@@ -65,7 +64,7 @@ export function createStandInNotificationSource(storageKey: string, accountKey: 
           state.status === 'waiting' ||
           liveSettlement
         next[item.runtimeItem.key] = {
-          version: !existing && unread ? '' : version,
+          version: inAppEnabled && !existing && unread ? '' : version,
           savedAt: Date.now(),
         }
         changed = true
@@ -89,7 +88,8 @@ export function createStandInNotificationSource(storageKey: string, accountKey: 
         const historical = firstObservation && Date.parse(state.updatedAt) <= startedAt!
         const version = standInVersion(state)
         const deliveredVersion = nextDelivered[item.runtimeItem.key]?.version
-        const readVersion = store.getSnapshot()[item.runtimeItem.key]?.version
+        // Evaluate system delivery before applying this observation's in-app receipt.
+        const readVersion = current[item.runtimeItem.key]?.version
         if (import.meta.env.VITE_WEWORK_E2E === 'true') {
           logRuntimeTaskCreateStage('stand-in-alert', {
             taskKey: item.runtimeItem.key,

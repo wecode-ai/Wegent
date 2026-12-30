@@ -11,7 +11,7 @@ export function desktopE2EApplicationName(
     !environment.WEWORK_E2E_CONTROL_URL?.trim() ||
     environment.WEWORK_E2E_REQUIRE_RELEASE_PACKAGE === '1' ||
     environment.WEWORK_E2E_REAL_MODEL_PROFILE?.trim() ||
-    !identifier?.match(/^io\.wecode\.wework\.e2e\.run\d+$/)
+    !identifier?.match(/^io\.wecode\.wework\.e2e\.run\d+(?:\.device[0-9a-f]{12})?$/)
   )
     return productName
 

@@ -26,12 +26,16 @@ const mockSyncWikispaceNodes = jest.fn()
 
 jest.mock('@/apis/dingtalk-doc', () => ({
   dingtalkDocApi: {
-    getSyncStatus: (...args: unknown[]) => mockGetSyncStatus(...args),
-    getDocs: (...args: unknown[]) => mockGetDocs(...args),
-    syncDocs: (...args: unknown[]) => mockSyncDocs(...args),
-    getWikispaceSyncStatus: (...args: unknown[]) => mockGetWikispaceSyncStatus(...args),
-    getWikispaceNodes: (...args: unknown[]) => mockGetWikispaceNodes(...args),
-    syncWikispaceNodes: (...args: unknown[]) => mockSyncWikispaceNodes(...args),
+    docs: {
+      getTree: (...args: unknown[]) => mockGetDocs(...args),
+      getSyncStatus: (...args: unknown[]) => mockGetSyncStatus(...args),
+      sync: (...args: unknown[]) => mockSyncDocs(...args),
+    },
+    wikispace: {
+      getTree: (...args: unknown[]) => mockGetWikispaceNodes(...args),
+      getSyncStatus: (...args: unknown[]) => mockGetWikispaceSyncStatus(...args),
+      sync: (...args: unknown[]) => mockSyncWikispaceNodes(...args),
+    },
   },
 }))
 
@@ -238,17 +242,21 @@ async function openDingtalkMode(
   }
 }
 
+function renderDocumentUpload(props: Partial<React.ComponentProps<typeof DocumentUpload>> = {}) {
+  return render(
+    <DocumentUpload
+      knowledgeBaseId={42}
+      open
+      onOpenChange={jest.fn()}
+      onUploadComplete={jest.fn()}
+      {...props}
+    />
+  )
+}
+
 describe('DocumentUpload dingtalk source', () => {
   it('expands and restores the external wiki page picker dialog', async () => {
-    render(
-      <DocumentUpload
-        knowledgeBaseId={42}
-        open={true}
-        onOpenChange={jest.fn()}
-        onUploadComplete={jest.fn()}
-        onWikiImport={jest.fn()}
-      />
-    )
+    renderDocumentUpload({ onWikiImport: jest.fn() })
 
     fireEvent.click(screen.getByTestId('document-source-wiki'))
     const dialog = screen.getByTestId('document-upload-dialog')
@@ -614,15 +622,7 @@ describe('DocumentUpload dingtalk source', () => {
     'explains invalid URL %s after blur and clears the error when corrected',
     invalidUrl => {
       const onWebAdd = jest.fn()
-      render(
-        <DocumentUpload
-          knowledgeBaseId={42}
-          open={true}
-          onOpenChange={jest.fn()}
-          onUploadComplete={jest.fn()}
-          onWebAdd={onWebAdd}
-        />
-      )
+      renderDocumentUpload({ onWebAdd })
       fireEvent.mouseDown(screen.getByTestId('document-source-web'), { button: 0, ctrlKey: false })
       const input = screen.getByTestId('document-web-url')
       fireEvent.blur(input)
@@ -641,26 +641,11 @@ describe('DocumentUpload dingtalk source', () => {
   )
 
   it('shows the dingtalk entry only when the handler is provided', () => {
-    render(
-      <DocumentUpload
-        knowledgeBaseId={42}
-        open={true}
-        onOpenChange={jest.fn()}
-        onUploadComplete={jest.fn()}
-      />
-    )
+    renderDocumentUpload()
 
     expect(screen.queryByTestId('dingtalk-source-button')).not.toBeInTheDocument()
 
-    render(
-      <DocumentUpload
-        knowledgeBaseId={42}
-        open={true}
-        onOpenChange={jest.fn()}
-        onUploadComplete={jest.fn()}
-        onDingtalkImport={jest.fn()}
-      />
-    )
+    renderDocumentUpload({ onDingtalkImport: jest.fn() })
 
     expect(screen.getByTestId('dingtalk-source-button')).toHaveClass('min-h-11')
   })
@@ -1202,15 +1187,7 @@ describe('DocumentUpload dingtalk source', () => {
       updatedCount: 1,
       processingCount: 1,
     })
-    render(
-      <DocumentUpload
-        knowledgeBaseId={42}
-        open={true}
-        onOpenChange={onOpenChange}
-        onUploadComplete={jest.fn()}
-        onDingtalkImport={onDingtalkImport}
-      />
-    )
+    renderDocumentUpload({ onOpenChange, onDingtalkImport })
     fireEvent.click(screen.getByTestId('dingtalk-source-button'))
     expect(await screen.findByTestId('dingtalk-import-search')).toHaveClass('h-11')
     await screen.findByTestId('dingtalk-document-list')
@@ -1285,15 +1262,7 @@ describe('DocumentUpload dingtalk source', () => {
       mockGetDocs.mockResolvedValue({ nodes: [docNode('doc-9', 'Failing Doc')], total_count: 1 })
       const onDingtalkImport = jest.fn().mockRejectedValue(error)
 
-      render(
-        <DocumentUpload
-          knowledgeBaseId={42}
-          open={true}
-          onOpenChange={jest.fn()}
-          onUploadComplete={jest.fn()}
-          onDingtalkImport={onDingtalkImport}
-        />
-      )
+      renderDocumentUpload({ onDingtalkImport })
       fireEvent.click(screen.getByTestId('dingtalk-source-button'))
       fireEvent.click(await screen.findByTestId('dingtalk-node-select-doc-9'))
       fireEvent.click(screen.getByTestId('dingtalk-import-submit'))
@@ -1310,15 +1279,7 @@ describe('DocumentUpload dingtalk source', () => {
     mockGetSyncStatus.mockResolvedValue({ is_configured: false, total_nodes: 0 })
     mockGetWikispaceSyncStatus.mockResolvedValue({ is_configured: false, total_nodes: 0 })
 
-    render(
-      <DocumentUpload
-        knowledgeBaseId={42}
-        open={true}
-        onOpenChange={jest.fn()}
-        onUploadComplete={jest.fn()}
-        onDingtalkImport={jest.fn()}
-      />
-    )
+    renderDocumentUpload({ onDingtalkImport: jest.fn() })
     fireEvent.click(screen.getByTestId('dingtalk-source-button'))
     if (source === 'wikispace') {
       fireEvent.click(await screen.findByTestId('dingtalk-import-tab-wikispace'))

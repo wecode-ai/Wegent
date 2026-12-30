@@ -11,6 +11,7 @@ import {
   runtimeProjectTargetKey,
   runtimeWorkspaceLocationKey,
 } from '@/lib/runtime-project-identity'
+import { getRuntimeProjectSidebarIdentity } from '@/lib/runtime-project-state'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import {
   getLocalRuntimeSourceIdentity,
@@ -113,18 +114,18 @@ function mergeRuntimeProjects(
   const targets = new Map<string, Set<ProjectGroup>>()
   for (const group of groups.values()) {
     for (const { work } of group.native) {
-      if (!work.project.key) continue
-      const owner = work.project.stateDeviceId ?? work.deviceWorkspaces[0]?.deviceId ?? ''
-      addGroupIndex(
-        targets,
-        runtimeProjectTargetKey(
-          owner,
-          work.project.key,
-          devices,
-          getLocalRuntimeSourceIdentity(work.project)
-        ),
-        group
-      )
+      const owner = nativeProjectDeviceId(work)
+      const localSource = getLocalRuntimeSourceIdentity(work.project)
+      const { key, ownerProjectKey } = work.project
+      if (key)
+        addGroupIndex(targets, runtimeProjectTargetKey(owner, key, devices, localSource), group)
+      if (ownerProjectKey && ownerProjectKey !== key) {
+        addGroupIndex(
+          targets,
+          runtimeProjectTargetKey(owner, ownerProjectKey, devices, localSource),
+          group
+        )
+      }
     }
   }
   for (const entry of references) {
@@ -149,13 +150,14 @@ function mergeRuntimeProjects(
     if (!target) groups.set(key, group)
   }
 
-  return [...groups.values()]
-    .map(group => ({
-      work: mergeProjectGroup(group, devices),
-      index: Math.min(
-        ...(group.references.length ? group.references : group.native).map(entry => entry.index)
-      ),
-    }))
+  return [...groups.entries()]
+    .map(([identity, group]) => {
+      const work = mergeProjectGroup(group, devices)
+      return {
+        work,
+        identity: group.references.length ? getRuntimeProjectSidebarIdentity(work) : identity,
+      }
+    })
     .sort((left, right) => {
       const leftOrder = left.work.project.sidebarOrder
       const rightOrder = right.work.project.sidebarOrder
@@ -163,7 +165,9 @@ function mergeRuntimeProjects(
         return leftOrder - rightOrder
       if (leftOrder != null && rightOrder == null) return -1
       if (leftOrder == null && rightOrder != null) return 1
-      return left.index - right.index
+      // Independent catalogs can report the same position or no position at all.
+      // Resolve those ties by identity, never by the order of incoming snapshots.
+      return left.identity < right.identity ? -1 : left.identity > right.identity ? 1 : 0
     })
     .map(entry => entry.work)
 }
@@ -181,8 +185,16 @@ function nativeProjectIdentity(work: RuntimeProjectWork, devices: WorkbenchDevic
   if (workspace && isRuntimeDirectoryProject(work)) {
     return `directory:${runtimeWorkspaceLocationKey(workspace, devices)}`
   }
-  const owner = work.project.stateDeviceId ?? workspace?.deviceId ?? ''
-  return `project:${runtimeProjectTargetKey(owner, work.project.key, devices, getLocalRuntimeSourceIdentity(work.project))}`
+  return `project:${runtimeProjectTargetKey(nativeProjectDeviceId(work), work.project.ownerProjectKey ?? work.project.key, devices, getLocalRuntimeSourceIdentity(work.project))}`
+}
+
+function nativeProjectDeviceId(work: RuntimeProjectWork): string {
+  return (
+    work.project.ownerDeviceId ??
+    work.project.stateDeviceId ??
+    work.deviceWorkspaces[0]?.deviceId ??
+    ''
+  )
 }
 
 function addGroupIndex(index: Map<string, Set<ProjectGroup>>, key: string, group: ProjectGroup) {
@@ -238,14 +250,16 @@ function mergeProjectGroup(
   }
   if (descriptor) {
     const reference = getRuntimeProjectReference(descriptor)!
-    const ownerProjectKey = reference.projectKey ?? (native.length ? first.project.key : null)
+    const ownerProjectKey =
+      first.project.ownerProjectKey ??
+      reference.projectKey ??
+      (native.length ? first.project.key : null)
     project = {
       ...project,
       id: descriptor.project.id ?? project.id ?? runtimeProjectUiId(project),
       ...(ownerProjectKey
         ? {
-            ownerDeviceId:
-              descriptor.project.ownerDeviceId ?? first.project.ownerDeviceId ?? reference.hostId,
+            ownerDeviceId: native.length ? nativeProjectDeviceId(first) : reference.hostId,
             ownerProjectKey,
           }
         : {}),

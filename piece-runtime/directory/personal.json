@@ -1,0 +1,216 @@
+[
+  {
+    "piece": "math-helper",
+    "version": "0.2.4",
+    "bundled": true,
+    "name": "Math",
+    "description": "Calculate a sum, difference or product locally.",
+    "tools": ["addition_math", "subtraction_math", "multiplication_math"]
+  },
+  {
+    "piece": "github",
+    "version": "0.12.6",
+    "bundled": true,
+    "name": "GitHub",
+    "description": "Read a repository, issue or pull request on GitHub.com.",
+    "tools": ["get_repository", "get_issue_ai", "get_pull_request"],
+    "fields": [
+      {
+        "key": "token",
+        "label": "GitHub personal access token",
+        "secret": true
+      }
+    ],
+    "changes": {
+      "get_issue_ai": {
+        "path": "/updated_at"
+      },
+      "get_pull_request": {
+        "path": "/updated_at"
+      }
+    }
+  },
+  {
+    "piece": "gitlab",
+    "version": "0.4.9",
+    "bundled": true,
+    "name": "GitLab",
+    "description": "Read a user profile, issue or merge request on GitLab.com.",
+    "tools": ["get_current_user", "get_issue", "get_merge_request"],
+    "fields": [
+      {
+        "key": "token",
+        "label": "GitLab access token",
+        "secret": true
+      }
+    ],
+    "changes": {
+      "get_issue": {
+        "path": "/updated_at"
+      },
+      "get_merge_request": {
+        "path": "/updated_at"
+      }
+    }
+  },
+  {
+    "piece": "slack",
+    "version": "0.24.4",
+    "bundled": true,
+    "name": "Slack",
+    "description": "Read channel details in Slack.",
+    "tools": ["slack_get_channel_info"],
+    "fields": [
+      {
+        "key": "token",
+        "label": "Slack bot token",
+        "secret": true
+      }
+    ]
+  },
+  {
+    "piece": "notion",
+    "version": "0.8.9",
+    "bundled": true,
+    "name": "Notion",
+    "description": "Read properties of a Notion page.",
+    "tools": ["notion_get_page"],
+    "fields": [
+      {
+        "key": "token",
+        "label": "Notion integration token",
+        "secret": true
+      }
+    ],
+    "changes": {
+      "notion_get_page": {
+        "path": "/last_edited_time"
+      }
+    }
+  },
+  {
+    "piece": "jira-cloud",
+    "version": "0.7.4",
+    "bundled": true,
+    "name": "Jira Cloud",
+    "description": "Read a Jira Cloud issue by ID or key.",
+    "tools": ["fetch_issue"],
+    "fields": [
+      {
+        "key": "instanceUrl",
+        "label": "Site URL (https://example.atlassian.net)",
+        "secret": false
+      },
+      {
+        "key": "email",
+        "label": "Atlassian email",
+        "secret": false
+      },
+      {
+        "key": "apiToken",
+        "label": "Jira Cloud API token",
+        "secret": true
+      }
+    ],
+    "changes": {
+      "fetch_issue": {
+        "path": "/fields/updated"
+      }
+    }
+  },
+  {
+    "piece": "google-sheets",
+    "version": "0.21.9",
+    "bundled": true,
+    "name": "Google Sheets",
+    "description": "Read spreadsheet and worksheet metadata.",
+    "tools": ["sheets_get_spreadsheet"],
+    "fields": [
+      {
+        "key": "token",
+        "label": "Google OAuth access token",
+        "secret": true
+      }
+    ]
+  },
+  {
+    "piece": "json",
+    "version": "0.2.3",
+    "integrity": "sha512-/Oj8ULKR1TgtusE8Nq7nJpAmxRllTEHyQjdRQo9R/+6/cRzy21LqqUmJihZhlicMk62U3I1/Od5kEZtAgYWudA==",
+    "bundleSha256": "c39db6fb55475bca6995245a0984ec0c83750ffe6ebb1aaec1831c3531e8e82a",
+    "tools": ["convert_text_to_json"]
+  },
+  {
+    "piece": "trello",
+    "version": "0.10.0",
+    "integrity": "sha512-yeYAXSYauMWETmyNEMrPkTlHlyqrygwohNFAX14I9k+T8tXaOzR44Ua7bKWW7ER9srToIkdzHxe8tr+GJaj++w==",
+    "bundleSha256": "9a289f2fd1387144a7e450565fe619b28a97650c4accdd61ef5873bc205df207",
+    "tools": ["get_card_ai"],
+    "host": "api.trello.com",
+    "auth": {
+      "type": "BASIC_AUTH"
+    },
+    "outputs": {
+      "get_card_ai": ["id", "name", "url", "closed", "due", "dateLastActivity"]
+    },
+    "changes": {
+      "get_card_ai": {
+        "path": "/dateLastActivity"
+      }
+    }
+  },
+  {
+    "piece": "pinterest",
+    "version": "0.3.1",
+    "integrity": "sha512-udvsfd2a8qxruXb6gY7esHrJCV3qlU2Jqx44ptQsLNIeyymMEZD4vBaoDFWfSOKmNkmM9LlRgaLud3z17WmODQ==",
+    "bundleSha256": "b603f9e1ef8821bddd4fa113739fe12c9e45e27b47f787ae3a5134a7f0f3df9a",
+    "tools": ["listPins"],
+    "host": "api.pinterest.com",
+    "auth": {
+      "type": "OAUTH2"
+    },
+    "outputs": {
+      "listPins": ["items", "count"]
+    },
+    "changes": {
+      "listPins": {
+        "path": "/items",
+        "id": "/id"
+      }
+    }
+  },
+  {
+    "piece": "discord",
+    "version": "0.9.5",
+    "integrity": "sha512-IYK0+Vni8TULtzvU71ylLDLl8UV/0z8CVtLqFjcxSvX+rjJAwZfVFQeuA6YTLXNd89KN95Yc/8JSnFx/H2Xyyg==",
+    "bundleSha256": "76d9fa1704e8052b1bb07f5dbd98f0be89338da6b2c2d298ced91ae336b69480",
+    "tools": ["discord_get_guild"],
+    "host": "discord.com",
+    "auth": {
+      "type": "SECRET_TEXT"
+    },
+    "outputs": {
+      "discord_get_guild": ["id", "name", "description"]
+    }
+  },
+  {
+    "piece": "mailer-lite",
+    "version": "0.10.7",
+    "bundleSha256": "7d7e4acfef68e5ba368d2b5c1e36de5924321c638d9ab6b47f918b04876b51d5",
+    "tools": ["list_groups"],
+    "auth": {
+      "type": "SECRET_TEXT"
+    },
+    "host": "connect.mailerlite.com",
+    "outputs": {
+      "list_groups": ["data"]
+    },
+    "integrity": "sha512-0xMnR6/oa7h0dxFvMGwWGoGjas+JDT/HH8y46gOMsovY6s/JYynKHJ/ACU3r53V6wvPjyKHOQ83SQueHPIf9kQ==",
+    "changes": {
+      "list_groups": {
+        "path": "/data",
+        "id": "/id"
+      }
+    }
+  }
+]

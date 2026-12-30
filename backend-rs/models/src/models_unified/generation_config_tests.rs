@@ -36,10 +36,15 @@ fn embedding_config_defaults_and_allows_extra_keys() {
         embedding(json!({
             "dimensions": null,
             "additional_input_modalities": null,
+            "send_dimensions": null,
             "custom": 7,
             "drop": null,
         })),
         json!({"encoding_format": "float", "custom": 7})
+    );
+    assert_eq!(
+        embedding(json!({"dimensions": 4096, "send_dimensions": false})),
+        json!({"dimensions": 4096, "encoding_format": "float", "send_dimensions": false})
     );
 }
 
@@ -51,6 +56,7 @@ fn embedding_config_rejects_non_mappings_and_bad_types() {
     assert!(embedding_config_dump(&json!({"dimensions": "abc"})).is_err());
     assert!(embedding_config_dump(&json!({"encoding_format": 5})).is_err());
     assert!(embedding_config_dump(&json!({"additional_input_modalities": [1]})).is_err());
+    assert!(embedding_config_dump(&json!({"send_dimensions": "abc"})).is_err());
 }
 
 #[test]

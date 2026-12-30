@@ -8,7 +8,7 @@ import type { CollaborationGroup } from '../types'
 import { useCollaborationTemplateStore } from './context'
 import { downloadTemplate, templateFromProject } from './document'
 import { templateFailureMessage, templateMessages } from './messages'
-import { TemplateSaveDialog } from './TemplateSaveDialog'
+import { TemplateSaveDialog, TemplateSaveResult } from './TemplateSaveDialog'
 import type { CollaborationTemplate } from './types'
 
 export function GroupTemplateActions({
@@ -28,8 +28,9 @@ export function GroupTemplateActions({
   const m = templateMessages[locale]
   const savedConfigurationHint =
     locale === 'zh-CN'
-      ? '此模板使用小组已保存的配置，不包含未保存的更改。'
-      : 'This template uses the group’s saved configuration and excludes unsaved changes.'
+      ? '模板使用上次保存的角色分工和流程。'
+      : 'The template uses the last saved role assignments and workflow.'
+  const [savedIdentity, setSavedIdentity] = useState<string>()
   const [saving, setSaving] = useState<CollaborationTemplate | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -44,7 +45,12 @@ export function GroupTemplateActions({
     )
   return (
     <section className="space-y-3 text-sm" data-testid="group-template-settings">
-      <p className="text-text-secondary">{savedConfigurationHint}</p>
+      <TemplateSaveResult
+        store={store}
+        identity={savedIdentity}
+        locale={locale}
+        hint={savedConfigurationHint}
+      />
       {hasUnsavedChanges ? (
         <p
           className="text-sm text-text-secondary"
@@ -52,8 +58,8 @@ export function GroupTemplateActions({
           data-testid="group-template-saved-version-hint"
         >
           {locale === 'zh-CN'
-            ? '当前有未保存的更改。此处使用上次保存的版本；若要包含这些更改，请先保存小组。'
-            : 'There are unsaved changes. Sharing uses the last saved version; save the group first to include these changes.'}
+            ? '模板使用上次保存的版本。如需包含本次更改，请先保存分工。'
+            : 'The template uses the last saved version. Save the assignments to include your changes.'}
         </p>
       ) : null}
       {error && <p role="alert">{error}</p>}
@@ -106,6 +112,10 @@ export function GroupTemplateActions({
           sourceDescription={savedConfigurationHint}
           store={store}
           locale={locale}
+          onSaved={identity => {
+            setSavedIdentity(identity)
+            setSaving(null)
+          }}
           onClose={() => setSaving(null)}
         />
       )}

@@ -1,6 +1,11 @@
-import type { RequestUserInputPayload, RequestUserInputResponse } from '@wegent/chat-core/runtime'
+import type {
+  RequestUserInputPayload,
+  RequestUserInputResponse,
+  RuntimeTranscriptResponse,
+} from '@wegent/chat-core/runtime'
 import {
   isAsyncRequestUserInputPayload,
+  isImplementationPlanRequestUserInput,
   isPendingRequestUserInputBlock,
   isRequestUserInputBlock,
   isSettledRequestUserInputBlock,
@@ -9,9 +14,12 @@ import {
   requestUserInputApprovalDescription,
 } from '@wegent/chat-core/runtime-user-input'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
+import type { TerminalIssueStatus } from '@wegent/collaboration'
 import { projectRuntimePaneTranscript } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { WorkbenchMessage } from '@/types/workbench'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
+import type { TaskSource } from './NotificationTaskSourceContext'
 import { parseWeworkScheme, weworkIssueScheme, weworkTaskScheme } from './scheme'
 import i18n from '@/i18n'
 
@@ -63,10 +71,13 @@ export interface RuntimeInteraction {
   payload: RequestUserInputPayload
   question: string
   createdAt: number
+  createdAtInferred?: true
   answered: boolean
   running?: boolean
   cached?: boolean
   replyUnavailable?: boolean
+  standInOwner?: { userId: number; roleId: string }
+  issueClosure?: { status: TerminalIssueStatus; at: number }
   originalUrl?: string
   sourceMessageIds?: string[]
   project?: {
@@ -84,8 +95,8 @@ export function interactionId(
   return JSON.stringify([task.address.deviceId, task.address.taskId, requestKey])
 }
 
-/** Only ordinary single-question business input is eligible for quick replies. */
-export function canQuickReply(payload: RequestUserInputPayload): boolean {
+/** Keep execution approvals, elicitation and tool confirmations on their native surfaces. */
+export function isBusinessQuestion(payload: RequestUserInputPayload): boolean {
   return Boolean(
     !payload.approvalKind &&
     !payload.approval_kind &&
@@ -94,10 +105,14 @@ export function canQuickReply(payload: RequestUserInputPayload): boolean {
     !payload.serverName &&
     (!payload.interactionKind || payload.interactionKind === 'question') &&
     (!payload.interaction_kind || payload.interaction_kind === 'question') &&
-    payload.questions?.length === 1 &&
-    payload.questions[0].id &&
-    !payload.questions[0].id.startsWith('mcp_tool_call_approval_')
+    payload.questions?.length &&
+    payload.questions.every(({ id }) => id && !id.startsWith('mcp_tool_call_approval_'))
   )
+}
+
+/** Only ordinary single-question business input is eligible for quick replies. */
+export function canQuickReply(payload: RequestUserInputPayload): boolean {
+  return payload.questions?.length === 1 && isBusinessQuestion(payload)
 }
 
 export function interactionResponse(
@@ -116,21 +131,69 @@ export function interactionAllowsNativeReply(payload: RequestUserInputPayload): 
   return canQuickReply(payload) && isAsyncRequestUserInputPayload(payload)
 }
 
-export function canReplyToInteraction(item: RuntimeInteraction): boolean {
-  if (item.replyUnavailable) return false
+/** Only the executor's current conversation binding can address a private owner answer. */
+function standInOwner(
+  origin: RuntimeTranscriptResponse['origin'],
+  task: RuntimeTaskReminderItem,
+  source: TaskSource
+): RuntimeInteraction['standInOwner'] {
+  const { userId, services, devices } = source
+  if (
+    origin?.type !== 'issue_dispatch' ||
+    origin.initiatedBy !== 'stand_in' ||
+    origin.publicConversation !== true ||
+    origin.runtimeTaskId !== task.address.taskId ||
+    task.address.projectSession ||
+    task.address.issueExecution ||
+    origin.rootCommentId != null ||
+    !origin.cloudProjectId ||
+    !origin.loopItemId ||
+    typeof origin.standInId !== 'string' ||
+    !origin.standInId ||
+    userId == null ||
+    origin.userId !== userId ||
+    typeof origin.deviceId !== 'string' ||
+    !origin.deviceId
+  )
+    return
+  if (origin.deviceId !== task.address.deviceId) {
+    const device = devices && findWorkbenchDevice(devices, task.address.deviceId)
+    if (!devices || !device || findWorkbenchDevice(devices, origin.deviceId) !== device) return
+  }
+  // The Issue request lookup must be available to distinguish a shared question.
+  if (
+    origin.projectStore === 'local'
+      ? !services?.localIssueHumanRequestsApi
+      : origin.projectStore !== 'cloud' || !services?.issueHumanRequestsApi
+  )
+    return
+  return { userId, roleId: origin.standInId }
+}
+
+/** The displayed audience and the transport must agree, including after a handoff. */
+export function interactionReplyTarget(
+  item: RuntimeInteraction
+): 'shared' | 'thread' | 'owner' | 'task' | null {
+  if (item.replyUnavailable || item.cached || item.answered || !canQuickReply(item.payload))
+    return null
   if (item.sharedRequest)
-    return (
-      !item.cached &&
-      canQuickReply(item.payload) &&
-      item.sharedRequest.can_reply !== false &&
+    return item.sharedRequest.can_reply !== false &&
       item.sharedRequest.status === 'pending' &&
       item.sharedRequest.recipient_user_id !== null
-    )
-  if (item.task.workspace.available === false) return false
-  if (!canQuickReply(item.payload)) return false
-  if (item.project)
-    return Boolean(item.project.rootCommentId && isAsyncRequestUserInputPayload(item.payload))
-  return !item.task.address.issueExecution && !item.task.address.projectSession
+      ? 'shared'
+      : null
+  if (item.task.workspace.available === false) return null
+  if (item.project) {
+    // Synchronous answers resume the existing turn without changing its audience.
+    if (!isAsyncRequestUserInputPayload(item.payload)) return null
+    if (item.project.rootCommentId) return 'thread'
+    return item.standInOwner && !isImplementationPlanRequestUserInput(item.payload) ? 'owner' : null
+  }
+  return item.task.address.issueExecution || item.task.address.projectSession ? null : 'task'
+}
+
+export function canReplyToInteraction(item: RuntimeInteraction): boolean {
+  return interactionReplyTarget(item) !== null
 }
 
 export function interactionOriginalScheme(item: RuntimeInteraction): string {
@@ -173,13 +236,14 @@ export function settledRuntimeInteractionKeys(messages: WorkbenchMessage[]): Set
 /** Read every history page: an async question may outlive several later turns. */
 export async function readRuntimeInteractions(
   task: RuntimeTaskReminderItem,
-  api: NonNullable<WorkbenchServices['runtimeWorkApi']>
+  api: NonNullable<WorkbenchServices['runtimeWorkApi']>,
+  source: TaskSource
 ): Promise<RuntimeInteraction[]> {
   const pages: WorkbenchMessage[][] = []
   const sourceMessageIdsByTurn = new Map<string, string[]>()
   const cursors = new Set<string>()
   let beforeCursor: string | undefined
-  let origin = task.task.runtimeHandle?.origin
+  let transcriptOrigin: RuntimeTranscriptResponse['origin']
   let running: boolean | undefined
   for (;;) {
     const response = await api.getRuntimeTranscript({
@@ -187,8 +251,9 @@ export async function readRuntimeInteractions(
       limit: 100,
       beforeCursor,
       includeFullContent: true,
+      interactionHistoryOnly: true,
     })
-    origin = response.origin ?? origin
+    if (!beforeCursor) transcriptOrigin = response.origin
     running ??= response.running
     if (response.historyUnavailable || response.parseError) {
       throw new Error(response.parseError || 'Runtime history is unavailable')
@@ -213,6 +278,7 @@ export async function readRuntimeInteractions(
   }
   const messages = resolveAsyncRequestUserInputAnswers(pages.flat())
   const requests = new Map<string, RuntimeInteraction>()
+  const origin = transcriptOrigin ?? task.task.runtimeHandle?.origin
   const project =
     origin &&
     typeof origin === 'object' &&
@@ -235,6 +301,8 @@ export async function readRuntimeInteractions(
               : ('backend' as const),
         }
       : undefined
+  const owner = standInOwner(transcriptOrigin, task, source)
+  const requestSource = interactionSource({ task, project }, origin)
   for (const message of messages) {
     for (const block of message.blocks ?? []) {
       if (!isRequestUserInputBlock(block)) continue
@@ -264,11 +332,19 @@ export async function readRuntimeInteractions(
               detail: approval.detail || i18n.t('chat:request_user_input.approval_no_detail'),
             })
           : question || payload.message || payload.reason || task.task.title,
-        createdAt: new Date(message.createdAt ?? task.task.createdAt ?? 0).getTime() || 0,
+        // A long-lived Issue conversation can contain questions from several assignments.
+        createdAt:
+          requestSource === 'stand_in'
+            ? Number.isFinite(block.createdAt)
+              ? block.createdAt
+              : 0
+            : new Date(message.createdAt ?? task.task.createdAt ?? 0).getTime() || 0,
+        createdAtInferred: block.createdAtInferred,
         answered,
         running,
         project,
-        source: interactionSource({ task, project }, origin),
+        standInOwner: owner,
+        source: requestSource,
         sourceMessageIds: [
           ...new Set([
             message.id,
@@ -280,3 +356,15 @@ export async function readRuntimeInteractions(
   }
   return [...requests.values()]
 }
+
+export const commandApprovalKey = (
+  address: RuntimeInteraction['task']['address'],
+  project?: RuntimeInteraction['project']
+) =>
+  JSON.stringify([
+    address.deviceId,
+    address.taskId,
+    project?.store,
+    project?.projectId,
+    project?.issueId,
+  ])

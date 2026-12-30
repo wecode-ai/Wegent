@@ -14,7 +14,6 @@ export {
   resolveRuntimeTranscriptPageSize,
   rollbackRejectedRuntimeConversationTurn,
   runtimeTranscriptHasMoreBefore,
-  scheduleRuntimeTurnNavigationLoad,
 } from './workbenchPaneSessionHelpers'
 
 export function useWorkbenchPaneSession({
@@ -24,10 +23,16 @@ export function useWorkbenchPaneSession({
   debugSnapshotEnabled = true,
   presentationActive = true,
   separateTranscript = false,
+  projectChatOverride,
 }: WorkbenchPaneSessionOptions) {
   const { t } = useTranslation('common')
   const [draftEditVersions] = useState(() => new Map<string, number>())
-  const workbench = useWorkbenchPaneContext()
+  const baseWorkbench = useWorkbenchPaneContext()
+  const workbench = useMemo(
+    () =>
+      projectChatOverride ? { ...baseWorkbench, projectChat: projectChatOverride } : baseWorkbench,
+    [baseWorkbench, projectChatOverride]
+  )
   const retainOwner = useContext(WorkbenchOwnerLeaseContext)
   const lifecycleStore = useRuntimeTaskLifecycleStore()
   const inputScopeKey = resolvePaneInputScopeKey(
@@ -82,6 +87,13 @@ export function useWorkbenchPaneSession({
     [external, retainOwner, source]
   )
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
-  return useMemo(() => ({ ...snapshot, transcript: source.transcript }), [snapshot, source])
+  return useMemo(
+    () => ({
+      ...snapshot,
+      transcript: source.transcript,
+      subscribeTaskSummary: source.subscribeTaskSummary,
+    }),
+    [snapshot, source]
+  )
 }
 export type WorkbenchPaneSession = ReturnType<typeof useWorkbenchPaneSession>

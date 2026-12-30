@@ -9,17 +9,20 @@ const ROUTE: &str = "stand_in_route";
 
 impl LocalTaskStore {
     pub fn split_stand_in_connection_intake(&self, user: i64) -> Result<(), TaskRuntimeError> {
-        let mut guard = self.connection()?;
-        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let claimed = claimed_event_ids(&connection, user)?;
-        let legacy = query_values(
-            &connection,
-            "SELECT metadata FROM loop_items WHERE resource_type=?1
-             AND json_extract(metadata,'$.userId')=?2
+        const LEGACY: &str =
+            "SELECT metadata FROM loop_items INDEXED BY ix_stand_in_unscoped_connections
+             WHERE resource_type='stand_in_event' AND json_valid(metadata)
+             AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.kind')='connection'
-             AND json_extract(metadata,'$.roleScoped') IS NOT 1 ORDER BY created_at,id",
-            params![EVENT, user],
-        )?;
+             AND json_extract(metadata,'$.roleScoped') IS NOT 1 ORDER BY created_at,id";
+        let mut guard = self.connection()?;
+        // Probe the first indexed row without reserving the writer on every snapshot.
+        if !guard.prepare_cached(LEGACY)?.exists([user])? {
+            return Ok(());
+        }
+        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let legacy = query_values(&connection, LEGACY, params![user])?;
+        let claimed = claimed_event_ids(&connection, user)?;
         for mut event in legacy {
             if event["id"].as_str().is_some_and(|id| claimed.contains(id)) {
                 continue;

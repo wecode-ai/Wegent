@@ -67,6 +67,8 @@ pub struct ExecutionsQuery {
     pub end_date: Option<String>,
     #[serde(default)]
     pub include_silent: Option<String>,
+    #[serde(default)]
+    pub preview_chars: Option<String>,
 }
 
 /// Validated pagination and filter parameters.
@@ -164,7 +166,7 @@ fn validation_error(field: &str, kind: &str, message: &str) -> FastApiError {
 /// column list; only the response-driving fields are consumed. The result
 /// columns carry the `background_executions_<column>` aliases.
 #[derive(Debug, FromMysqlRow)]
-struct ExecutionRow {
+pub struct ExecutionRow {
     #[mysql(rename = "background_executions_id")]
     id: i32,
     #[mysql(rename = "background_executions_user_id")]
@@ -303,6 +305,8 @@ struct ExecutionItem {
     team_name: Option<String>,
     task_type: Option<String>,
     can_delete: bool,
+    prompt_truncated: bool,
+    result_summary_truncated: bool,
 }
 
 /// pydantic naive-datetime serialization wrapper: `YYYY-MM-DDTHH:MM:SS`
@@ -363,7 +367,21 @@ async fn executions(
     current_user: &crate::auth::SessionUser,
     query: &ExecutionsQuery,
 ) -> Result<ExecutionListResponse, FastApiError> {
+    let preview = query
+        .preview_chars
+        .as_deref()
+        .map(|v| {
+            crate::users_me_subscription_invitations::parse_query_int(
+                Some(v),
+                "preview_chars",
+                0,
+                Some(200),
+                Some(20000),
+            )
+        })
+        .transpose()?;
     let params = ExecutionsQuery {
+        preview_chars: None,
         page: query.page.clone(),
         limit: query.limit.clone(),
         subscription_id: query.subscription_id.clone(),
@@ -478,6 +496,11 @@ async fn executions(
         ));
     }
 
+    if let Some(limit) = preview {
+        for item in &mut items {
+            item.apply_preview(user_id, limit as usize);
+        }
+    }
     Ok(ExecutionListResponse { total, items })
 }
 
@@ -552,7 +575,11 @@ fn parse_subscription(crd: &SubscriptionCrd) -> SubscriptionInfo {
     SubscriptionInfo {
         name: String::new(),
         display_name: spec.display_name.clone(),
-        task_type: spec.task_type.clone(),
+        task_type: Some(
+            spec.task_type
+                .clone()
+                .unwrap_or_else(|| "collection".into()),
+        ),
         team_ref,
         owner_user_id: 0,
     }
@@ -581,18 +608,16 @@ fn build_team_map(teams: &[KindRow]) -> HashMap<(String, String), String> {
     map
 }
 
-/// Collect distinct subscription_ids from the execution rows, preserving
-/// first-seen order (the source uses `list(set(...))` which is unordered,
-/// but the IN-list order does not affect results).
+mod detail;
+pub use detail::render_execution_detail;
+
+/// Match the order of Python list(set(...)) when rendering the IN clause.
 fn distinct_subscription_ids(executions: &[ExecutionRow]) -> Vec<i32> {
-    let mut seen = std::collections::HashSet::new();
-    let mut result = Vec::new();
+    let mut seen = wegent_python_compat::py_set_order::SetOrder::new();
     for exec in executions {
-        if seen.insert(exec.subscription_id) {
-            result.push(exec.subscription_id);
-        }
+        seen.add(exec.subscription_id.into());
     }
-    result
+    seen.order().into_iter().map(|v| v as i32).collect()
 }
 
 /// Build the WHERE clause fragment for the execution queries. The source
@@ -669,11 +694,11 @@ async fn followed_subscription_ids<M: Mysql>(
 ) -> Result<Vec<i32>, brz_mysql::MysqlError> {
     let rows: Vec<FollowRow> = mysql
         .fetch_all(
-            "SELECT subscription_follows.subscription_id AS subscription_follows_subscription_id \n\
+            format!("SELECT subscription_follows.subscription_id AS subscription_follows_subscription_id \n\
              FROM subscription_follows \n\
-             WHERE subscription_follows.follower_user_id = ? \
-             AND subscription_follows.invitation_status = 'accepted'",
-            (user_id,),
+             WHERE subscription_follows.follower_user_id = {user_id} \
+             AND subscription_follows.invitation_status = 'accepted'"),
+            (),
         )
         .await?;
     Ok(rows.into_iter().map(|r| r.subscription_id).collect())
@@ -843,6 +868,8 @@ fn execution_item(
         team_name,
         task_type,
         can_delete,
+        prompt_truncated: false,
+        result_summary_truncated: false,
     }
 }
 

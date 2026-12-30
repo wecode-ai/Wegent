@@ -62,17 +62,17 @@ fn deduplicate_bot_servers(bot: &mut Value) -> HashSet<String> {
 }
 
 pub(super) async fn members(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     runtime_model: Option<&Map<String, Value>>,
     leader_shell: &str,
 ) -> Result<Vec<Value>, FastApiError> {
     let mut configs = Vec::new();
     let cache = KindCacheStore::new(
-        state.mysql,
+        &state.mysql,
         state.redis.as_ref(),
-        state.erp,
-        state.entity_resolvers,
+        state.erp.as_ref(),
+        &state.entity_resolvers,
     );
     for member in input.team.json.0["spec"]["members"]
         .as_array()
@@ -87,7 +87,7 @@ pub(super) async fn members(
         if name == input.bot.name && namespace == input.bot.namespace {
             continue;
         }
-        let Some(bot) = resolve_bot(state.mysql, input.team.user_id, namespace, name)
+        let Some(bot) = resolve_bot(&state.mysql, input.team.user_id, namespace, name)
             .await
             .map_err(dependency)?
         else {
@@ -120,7 +120,7 @@ pub(super) async fn members(
 }
 
 async fn build_member(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     cache: &KindCacheStore<'_, impl brz_mysql::Mysql, impl brz_redis::Redis>,
     runtime_model: Option<&Map<String, Value>>,
@@ -128,7 +128,7 @@ async fn build_member(
 ) -> Result<Value, FastApiError> {
     let spec = &input.bot.json.0["spec"];
     let capability_mode = spec["capability_mode"].as_str().unwrap_or("manual");
-    let (shell_type, base_image) = resolve_shell_type(state, input).await?;
+    let (shell_type, base_image) = resolve_shell_type(state, input, input.team.user_id).await?;
     let ghost_ref = &spec["ghostRef"];
     let ghost_namespace = ghost_ref["namespace"].as_str().unwrap_or("default");
     let ghost_name = ghost_ref["name"].as_str().unwrap_or("");
@@ -144,7 +144,7 @@ async fn build_member(
         MergedGhostCapabilities::default()
     };
     let system_prompt = bot_system_prompt(
-        state.mysql,
+        &state.mysql,
         input.team.user_id,
         ghost_namespace,
         ghost_name,
@@ -179,7 +179,7 @@ async fn build_member(
 }
 
 async fn member_model(
-    state: &RequestServices<'_>,
+    state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     spec: &Value,
     runtime_model: Option<&Map<String, Value>>,
@@ -199,8 +199,8 @@ async fn member_model(
         .filter(|_| !inline_agent_config_ready(raw, force_override, override_name))
     {
         Some(name) => resolve_model_for_bot_with_override(
-            state.mysql,
-            state.entity_resolvers,
+            &state.mysql,
+            &state.entity_resolvers,
             state.redis.as_ref(),
             input.user_id,
             &name,
@@ -227,6 +227,7 @@ async fn member_model(
             let resolved = state
                 .llm_proxy_credentials
                 .provider_api_key(CredentialRequest {
+                    http: None,
                     api_key,
                     api_key_template: env.get("_api_key_template").and_then(Value::as_str),
                     user_id: input.user_id,

@@ -257,7 +257,11 @@ def is_restricted_analyst(db: Session, user_id: int, group_name: str) -> bool:
 
 
 def get_effective_roles_in_groups(
-    db: Session, user_id: int, group_names: list[str]
+    db: Session,
+    user_id: int,
+    group_names: list[str],
+    *,
+    memberships: list[tuple[str, str, Optional[str], Optional[str]]] | None = None,
 ) -> dict[str, GroupRole]:
     """Get effective roles for multiple groups with a single membership fetch.
 
@@ -271,7 +275,11 @@ def get_effective_roles_in_groups(
     from app.schemas.base_role import get_highest_role
 
     # Batch fetch all user memberships (direct + entity)
-    all_memberships = iter_user_groups_with_roles(db, user_id)
+    all_memberships = (
+        memberships
+        if memberships is not None
+        else iter_user_groups_with_roles(db, user_id)
+    )
 
     # group_name -> list of role strings
     role_map: dict[str, list[str]] = {}
@@ -389,16 +397,13 @@ def check_knowledge_base_access_for_restricted_analyst_by_ids(
         .all()
     )
 
-    for kb in kbs:
-        # Personal knowledge bases (namespace='default') are always accessible
-        if kb.namespace == "default":
-            continue
+    from app.services.knowledge import group_permissions
 
-        # Check if user is a Restricted Analyst in this group
-        has_access, reason = check_knowledge_base_access_for_restricted_analyst(
-            db, user_id, kb.namespace
+    names = sorted({kb.namespace for kb in kbs if kb.namespace != "default"})
+    if group_permissions.get_restricted_analyst_groups(db, user_id, names):
+        return False, (
+            "Restricted Analysts cannot access knowledge base content. "
+            "You can view conversations but cannot retrieve document content, "
+            "structure, or summaries from group knowledge bases."
         )
-        if not has_access:
-            return has_access, reason
-
     return True, ""

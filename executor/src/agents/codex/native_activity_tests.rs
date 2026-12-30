@@ -28,6 +28,57 @@ fn loaded_activity() -> CodexNativeActivity {
 }
 
 #[test]
+fn only_an_unexposed_completed_shell_can_follow_its_thread() {
+    for (method, item, reusable) in [
+        ("item/completed", "agentMessage", true),
+        ("item/started", "commandExecution", false),
+        ("item/completed", "collabAgentToolCall", false),
+        ("item/commandExecution/outputDelta", "", false),
+        ("hook/started", "", false),
+        ("item/started", "unknown", false),
+    ] {
+        let mut activity = loaded_activity();
+        activity.watch_chat_shell("thread", Arc::default());
+        activity.observe(&turn("turn/started", "thread", "first", "inProgress"));
+        activity.observe(&json!({"method":method,"params":{
+            "threadId":"thread","turnId":"first","item":{"type":item}
+        }}));
+        activity.observe(&turn("turn/completed", "thread", "first", "completed"));
+        assert_eq!(
+            activity.take_unused_shell("thread").is_some(),
+            reusable,
+            "{method} {item}"
+        );
+        assert!(activity.take_unused_shell("thread").is_none());
+    }
+}
+
+#[test]
+fn activating_a_goal_retires_a_previous_plain_turn_before_native_work_starts() {
+    let mut activity = loaded_activity();
+    activity.watch_chat_shell("thread", Arc::default());
+    activity.observe(&turn("turn/started", "thread", "chat", "inProgress"));
+    activity.observe(&turn("turn/completed", "thread", "chat", "completed"));
+    activity.observe(&goal("active"));
+    activity.observe(&goal("complete"));
+    assert!(activity.take_unused_shell("thread").is_none());
+}
+
+#[test]
+fn early_goal_command_prevents_reuse_even_before_its_first_broker_request() {
+    let mut activity = loaded_activity();
+    activity.observe(&turn("turn/started", "thread", "goal", "inProgress"));
+    activity.observe(&json!({"method":"item/started","params":{
+        "threadId":"thread","turnId":"goal","item":{"type":"commandExecution"}
+    }}));
+    activity.observe(&turn("turn/completed", "thread", "goal", "completed"));
+    activity.watch_chat_shell("thread", Arc::default());
+    activity.observe(&turn("turn/started", "thread", "chat", "inProgress"));
+    activity.observe(&turn("turn/completed", "thread", "chat", "completed"));
+    assert!(activity.take_unused_shell("thread").is_none());
+}
+
+#[test]
 fn native_thread_notifications_supply_models_for_direct_turns() {
     let mut activity = CodexNativeActivity::default();
     activity.observe(&json!({"method":"thread/started","params":{"thread":{

@@ -7,7 +7,12 @@ import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 're
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import type { CollaborationAgent, CollaborationGroup, CollaborationMember } from '../types'
+import type {
+  CollaborationAgent,
+  CollaborationGroup,
+  CollaborationMember,
+  CollaborationProject,
+} from '../types'
 import { WorkspaceCollaborationGroupsConfiguration } from '../platform/WorkspaceResourceConfiguration'
 import { createSharedAgentBindingInput } from '../project-agent-config/model'
 import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
@@ -22,34 +27,32 @@ import {
 
 function ScopedProjectCollaborationGroups({
   api,
-  projectId,
-  workspaceId,
+  project,
   members,
   agents,
   locale,
   currentUserId,
   canManage,
-  location = 'cloud',
   agentConfiguration,
   agentResourceContext,
   onProjectChanged,
 }: {
   api: SharedWorkspaceApi
-  projectId: string
-  workspaceId?: string | null
+  project: CollaborationProject
   members: CollaborationMember[]
   agents: CollaborationAgent[]
   locale: 'zh-CN' | 'en'
   currentUserId?: number
   canManage: boolean
-  onProjectChanged?(project: import('../types').CollaborationProject): void
-  location?: 'local' | 'cloud'
+  onProjectChanged?(project: CollaborationProject): void
   agentConfiguration?: ProjectAgentConfigurationHost
   agentResourceContext?: {
     name: string
     namespace: string
   }
 }) {
+  const { id: projectId, workspace_id: workspaceId } = project
+  const location = project.project_store === 'local' ? 'local' : 'cloud'
   const collectionResource = useMemo(
     () =>
       createAsyncResource(
@@ -59,7 +62,13 @@ function ScopedProjectCollaborationGroups({
             throw new Error('Project collaboration group API is unavailable')
           const [workspaceGroups, groups, agents] = await Promise.all([
             workspaceId && api.workspaces?.listCollaborationGroups
-              ? api.workspaces.listCollaborationGroups(workspaceId)
+              ? api.workspaces.listCollaborationGroups(workspaceId).catch((error: unknown) => {
+                  // A direct project member may have no access to the parent workspace.
+                  const status =
+                    error && typeof error === 'object' && 'status' in error ? error.status : null
+                  if (status === 403 || status === 404) return []
+                  throw error
+                })
               : Promise.resolve([]),
             api.projects.listCollaborationGroups(projectId),
             api.agents.list(projectId),
@@ -140,7 +149,10 @@ function ScopedProjectCollaborationGroups({
     if (collectionResource.hasSubscribers()) await reload()
   }
 
-  const projectGroupIds = new Set(groups.map(group => group.id))
+  const availableGroups = useMemo(() => {
+    const projectGroupIds = new Set(groups.map(group => group.id))
+    return workspaceGroups.filter(group => !projectGroupIds.has(group.id))
+  }, [groups, workspaceGroups])
   const agentActions =
     canManage && agentConfiguration
       ? {
@@ -225,7 +237,7 @@ function ScopedProjectCollaborationGroups({
       />
       {groupsFailed ? (
         <div className="collaboration-alert" role="alert" data-testid="project-groups-load-error">
-          {locale === 'zh-CN' ? '加载协作小组失败：' : 'Failed to load collaboration groups: '}
+          {translate('todo.project_team_roles_load_failed', '无法加载团队分工。')}{' '}
           {translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')}
           <ControlButton variant="unstyled"
             type="button"
@@ -262,9 +274,10 @@ function ScopedProjectCollaborationGroups({
           },
         })}
       <WorkspaceCollaborationGroupsConfiguration
+        projectRoles
         groups={groups}
         collectionState={collectionState}
-        availableGroups={workspaceGroups.filter(group => !projectGroupIds.has(group.id))}
+        availableGroups={availableGroups}
         members={availableMembers}
         agents={availableAgents}
         locale={locale}
@@ -289,7 +302,8 @@ function ScopedProjectCollaborationGroups({
               drafts,
               locale,
               templateMessages[locale].partial,
-              templateRoutingResolver()
+              templateRoutingResolver(),
+              project
             )
             await reloadAfterMutation()
             return created
@@ -360,15 +374,22 @@ function ScopedProjectCollaborationGroups({
 export function ProjectCollaborationGroups(
   props: Parameters<typeof ScopedProjectCollaborationGroups>[0]
 ) {
-  const { api, projectId, workspaceId } = props
+  const { api, project } = props
+  const { id: projectId, workspace_id: workspaceId, project_store: projectStore } = project
   const [scope, setScope] = useState({
     api,
     projectId,
     workspaceId,
+    projectStore,
     revision: 0,
   })
-  if (scope.api !== api || scope.projectId !== projectId || scope.workspaceId !== workspaceId) {
-    setScope({ api, projectId, workspaceId, revision: scope.revision + 1 })
+  if (
+    scope.api !== api ||
+    scope.projectId !== projectId ||
+    scope.workspaceId !== workspaceId ||
+    scope.projectStore !== projectStore
+  ) {
+    setScope({ api, projectId, workspaceId, projectStore, revision: scope.revision + 1 })
   }
   return <ScopedProjectCollaborationGroups key={scope.revision} {...props} />
 }

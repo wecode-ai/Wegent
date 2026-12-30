@@ -1,7 +1,7 @@
 import type { SharedWorkspaceApi, WorkspaceProjectAgent } from '@wegent/collaboration'
 
 import { projectChatAgentFromRecord } from '@/api/local/localDelivery'
-import type { RunnerCatalogApi } from './useAgentRouting'
+import type { RunnerCatalogApi } from '@wegent/collaboration'
 import type { ProjectChatAgentEditorApi } from '@/features/todo/ProjectChatAgentEditor'
 
 const editorApis = new WeakMap<

@@ -94,7 +94,11 @@ from knowledge_remote_index_support import (
     _upload_conversion_attachment,
     _wait_for_index_status,
 )
-from knowledge_retrieval_parameters import run_qa_retrieval, run_retrieval_parameters
+from knowledge_retrieval_parameters import (
+    run_fixed_dimension_retrieval,
+    run_qa_retrieval,
+    run_retrieval_parameters,
+)
 
 
 def _assert_stale_generation_stands_down(
@@ -918,6 +922,7 @@ def run() -> None:
         token, owner_user_id = _login(client)
         run_public_retrieval_scenario(client, token, owner_user_id)
         run_retrieval_parameters(client, token, owner_user_id)
+        run_fixed_dimension_retrieval(client, token, owner_user_id)
         run_qa_retrieval(client, token, owner_user_id)
         run_contract_scenarios(client, token, owner_user_id)
         _run_plain_document_scenario(client, token, owner_user_id)

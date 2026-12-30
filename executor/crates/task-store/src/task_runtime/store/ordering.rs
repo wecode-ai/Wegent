@@ -169,6 +169,17 @@ mod tests {
                 store.list_tasks(&project.id).unwrap()
             });
             assert_eq!(items.len(), size);
+            let candidates = check(&store, "hierarchy candidates", 2, 0, || {
+                store.hierarchy_candidates(&project.id).unwrap()
+            });
+            let candidates = candidates.as_array().unwrap();
+            assert_eq!(candidates.len(), size);
+            for (summary, issue) in candidates.iter().zip(&items) {
+                assert_eq!(summary["id"], issue.id);
+                assert_eq!(summary["can_edit"], true);
+                assert!(summary.get("description").is_none());
+                assert!(summary.get("metadata").is_none());
+            }
             let reversed: Vec<_> = items.into_iter().rev().map(|item| item.id).collect();
             let result = check(&store, "reorder tasks", 6, 1, || {
                 store

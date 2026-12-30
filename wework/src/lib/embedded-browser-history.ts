@@ -1,8 +1,10 @@
+import type { BrowserHistoryActor } from '../../electron/src/shared/browser-profile'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 
 export const EMBEDDED_BROWSER_HISTORY_PAGE_SIZE = 100
 
 export interface EmbeddedBrowserHistoryEntry {
+  actor?: BrowserHistoryActor
   id: string
   url: string
   title: string | null
@@ -37,6 +39,7 @@ export async function searchEmbeddedBrowserHistory(
   options: Partial<EmbeddedBrowserHistoryCursor> & {
     maxResults?: number
     distinctUrls?: boolean
+    actor?: BrowserHistoryActor
   } = {}
 ): Promise<EmbeddedBrowserHistoryEntry[]> {
   return invokeDesktopHost<EmbeddedBrowserHistoryEntry[]>('browser.historySearch', {
@@ -44,6 +47,7 @@ export async function searchEmbeddedBrowserHistory(
     endTimeMs: options.endTimeMs ?? null,
     offset: options.offset ?? 0,
     maxResults: options.maxResults ?? EMBEDDED_BROWSER_HISTORY_PAGE_SIZE,
+    ...(options.actor && { actor: options.actor }),
     ...(options.distinctUrls && { distinctUrls: true }),
   })
 }

@@ -40,7 +40,7 @@
 
 use async_trait::async_trait;
 use brz_mysql::{
-    FromMysqlRow, Mysql, MysqlExecution, MysqlResult, MysqlRow, MysqlService, MysqlTransaction,
+    FromMysqlRow, Mysql, MysqlExecution, MysqlResult, MysqlRow, MysqlTransaction,
     MysqlTransactionService,
 };
 
@@ -113,15 +113,87 @@ pub trait RequestSql: Send {
     ) -> MysqlResult<Vec<MysqlRow>>;
 }
 
+// An interrupted COM_STMT_PREPARE can leave column definitions for SQLx's
+// release ping. Capture identifiers before polling, never at drop time.
+struct PendingStatement {
+    operation: &'static str,
+    context: brz_ctx::Context,
+    request_id: Option<std::sync::Arc<str>>,
+    pending: bool,
+}
+
+impl PendingStatement {
+    fn new(operation: &'static str, transaction: Option<&MysqlTransactionService>) -> Self {
+        let (context, request_id) = wegent_http_compat::fallback::request_log_context()
+            .unwrap_or_else(|| {
+                let context = transaction
+                    .map(|tx| tx.context().clone())
+                    .unwrap_or_else(brz_ctx::Context::current);
+                (context, None)
+            });
+        Self {
+            operation,
+            context,
+            request_id,
+            pending: true,
+        }
+    }
+
+    fn finish<T>(mut self, result: MysqlResult<T>) -> MysqlResult<T> {
+        self.pending = false;
+        // The SDK drops the inner SQLx future on timeout, but the outer
+        // statement completes normally with a typed error.
+        if matches!(result, Err(brz_mysql::MysqlError::QueryTimedOut)) {
+            self.warn("query_timeout");
+        }
+        result
+    }
+
+    fn warn(&self, reason: &'static str) {
+        use std::sync::Mutex;
+        use tokio::time::Instant;
+        static LAST_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
+        let Ok(mut last) = LAST_WARNING.try_lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if last.is_some_and(|time| now.duration_since(time).as_secs() < 10) {
+            return;
+        }
+        *last = Some(now);
+        drop(last);
+        let context = &self.context;
+        tracing::warn!(
+            operation = self.operation,
+            reason,
+            request_id = self.request_id.as_deref().or_else(|| context
+                .get::<crate::transaction_outcome::ApiRequestId>()
+                .map(|id| id.0.as_str())),
+            context_request_id = context.request_id().map(tracing::field::display),
+            task_id = context.task_id().map(tracing::field::display),
+            "MySQL statement interrupted"
+        );
+    }
+}
+
+impl Drop for PendingStatement {
+    fn drop(&mut self) {
+        if self.pending {
+            self.warn("cancelled");
+        }
+    }
+}
+
 #[async_trait]
-impl RequestSql for &MysqlService {
+impl<M: Mysql> RequestSql for &M {
     async fn execute_statement(
         &mut self,
         route: RouteKey,
         sql: &str,
         arguments: StatementArgs,
     ) -> MysqlResult<MysqlExecution> {
-        match route {
+        let pending = PendingStatement::new("execute_statement", None);
+        let result = match route {
             RouteKey::None => Mysql::execute(*self, sql, arguments).await,
             RouteKey::User(user_id) => {
                 Mysql::execute(
@@ -134,7 +206,8 @@ impl RequestSql for &MysqlService {
             RouteKey::Task(task_id) => {
                 Mysql::execute(&self.route(ByTaskId(task_id)), sql, arguments).await
             }
-        }
+        };
+        pending.finish(result)
     }
 
     async fn fetch_optional_row(
@@ -143,7 +216,8 @@ impl RequestSql for &MysqlService {
         sql: &str,
         arguments: StatementArgs,
     ) -> MysqlResult<Option<MysqlRow>> {
-        match route {
+        let pending = PendingStatement::new("fetch_optional_row", None);
+        let result = match route {
             RouteKey::None => Mysql::fetch_optional(*self, sql, arguments).await,
             RouteKey::User(user_id) => {
                 Mysql::fetch_optional(
@@ -156,7 +230,8 @@ impl RequestSql for &MysqlService {
             RouteKey::Task(task_id) => {
                 Mysql::fetch_optional(&self.route(ByTaskId(task_id)), sql, arguments).await
             }
-        }
+        };
+        pending.finish(result)
     }
 
     async fn fetch_all_rows(
@@ -165,7 +240,8 @@ impl RequestSql for &MysqlService {
         sql: &str,
         arguments: StatementArgs,
     ) -> MysqlResult<Vec<MysqlRow>> {
-        match route {
+        let pending = PendingStatement::new("fetch_all_rows", None);
+        let result = match route {
             RouteKey::None => Mysql::fetch_all(*self, sql, arguments).await,
             RouteKey::User(user_id) => {
                 Mysql::fetch_all(
@@ -178,7 +254,8 @@ impl RequestSql for &MysqlService {
             RouteKey::Task(task_id) => {
                 Mysql::fetch_all(&self.route(ByTaskId(task_id)), sql, arguments).await
             }
-        }
+        };
+        pending.finish(result)
     }
 }
 
@@ -192,11 +269,13 @@ impl RequestSql for MysqlTransactionService {
         sql: &str,
         arguments: StatementArgs,
     ) -> MysqlResult<MysqlExecution> {
+        let pending = PendingStatement::new("execute_statement", Some(self));
         let mut routed = route_transaction(self, route);
-        match routed.as_mut() {
+        let result = match routed.as_mut() {
             Some(transaction) => MysqlTransaction::execute(transaction, sql, arguments).await,
             None => MysqlTransaction::execute(self, sql, arguments).await,
-        }
+        };
+        pending.finish(result)
     }
 
     async fn fetch_optional_row(
@@ -205,13 +284,15 @@ impl RequestSql for MysqlTransactionService {
         sql: &str,
         arguments: StatementArgs,
     ) -> MysqlResult<Option<MysqlRow>> {
+        let pending = PendingStatement::new("fetch_optional_row", Some(self));
         let mut routed = route_transaction(self, route);
-        match routed.as_mut() {
+        let result = match routed.as_mut() {
             Some(transaction) => {
                 MysqlTransaction::fetch_optional(transaction, sql, arguments).await
             }
             None => MysqlTransaction::fetch_optional(self, sql, arguments).await,
-        }
+        };
+        pending.finish(result)
     }
 
     async fn fetch_all_rows(
@@ -220,11 +301,13 @@ impl RequestSql for MysqlTransactionService {
         sql: &str,
         arguments: StatementArgs,
     ) -> MysqlResult<Vec<MysqlRow>> {
+        let pending = PendingStatement::new("fetch_all_rows", Some(self));
         let mut routed = route_transaction(self, route);
-        match routed.as_mut() {
+        let result = match routed.as_mut() {
             Some(transaction) => MysqlTransaction::fetch_all(transaction, sql, arguments).await,
             None => MysqlTransaction::fetch_all(self, sql, arguments).await,
-        }
+        };
+        pending.finish(result)
     }
 }
 
@@ -302,6 +385,63 @@ pub async fn fetch_all_as<T: FromMysqlRow>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn interruptions_keep_request_ids_outside_scope_and_share_one_warning_budget() {
+        use std::sync::{Arc, Mutex};
+        use tokio::time::{Duration, advance};
+        use wegent_http_compat::fallback::with_request_log_context;
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let _logs = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        let context = brz_ctx::Context::request();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let db = crate::connection::connect(&format!(
+            "mysql://test:test@{}/test",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let mut handle = &db;
+        let mut pending = handle.fetch_optional_row(RouteKey::None, "SELECT 1", vec![]);
+        with_request_log_context(&context, Some(b"api-47"), async {
+            assert!(futures_util::poll!(pending.as_mut()).is_pending());
+        })
+        .await;
+        assert!(wegent_http_compat::fallback::request_log_context().is_none());
+        drop(pending);
+        advance(Duration::from_secs(9)).await;
+        drop(PendingStatement::new("suppressed", None));
+        advance(Duration::from_secs(1)).await;
+        let timeout = PendingStatement::new("execute_statement", None)
+            .finish::<()>(Err(brz_mysql::MysqlError::QueryTimedOut));
+        assert!(matches!(timeout, Err(brz_mysql::MysqlError::QueryTimedOut)));
+
+        let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(logs.matches("MySQL statement interrupted").count(), 2);
+        assert!(logs.contains("api-47"));
+        assert!(logs.contains(&context.request_id().unwrap().to_string()));
+        assert!(logs.contains("cancelled"));
+        assert!(!logs.contains("suppressed"));
+        assert!(logs.contains("query_timeout"));
+    }
 
     #[test]
     fn user_route_binds_the_owner_key() {

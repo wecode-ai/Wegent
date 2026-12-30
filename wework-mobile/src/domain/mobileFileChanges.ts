@@ -1,4 +1,19 @@
-import type { ChatFileChangeItem, ChatFileChangesSummary } from '@/types/runtime'
+import type {
+  ChatFileChangeItem,
+  ChatFileChangesSummary,
+  ChatProcessingBlock,
+} from '@/types/runtime'
+import { rootProcessingBlocks } from './mobileSubagents'
+
+export function fileChangesFromBlocks(
+  blocks: ChatProcessingBlock[] | undefined
+): ChatFileChangesSummary | undefined {
+  if (!blocks?.some(block => block.type === 'file_changes')) return undefined
+  const summaries = (rootProcessingBlocks(blocks) ?? []).flatMap(block =>
+    block.type === 'file_changes' ? [block.fileChanges] : []
+  )
+  return summaries.length ? mergeFileChangesSummaries(summaries) : undefined
+}
 
 export function fileChangesSourceKey(summary: ChatFileChangesSummary | undefined): string {
   const source = summary?.source

@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -35,29 +36,6 @@ async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
         .await
 }
 
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 #[tokio::test]
 async fn default_docker_router_runs_claude_subprocess_and_sends_callbacks() {
     let fixture = tempfile::tempdir().unwrap();
@@ -76,11 +54,8 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reaso
     );
     let callback = CallbackCapture::start().await;
     let _lock = env_lock().await;
-    let _workspace = EnvGuard::set(
-        "WORKSPACE_ROOT",
-        &fixture.path().join("workspace").display().to_string(),
-    );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", fixture.path().join("workspace"));
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let _callback = EnvGuard::set("CALLBACK_URL", &callback.url);
     let _executor_name = EnvGuard::set("EXECUTOR_NAME", "pod-from-env");
     let _executor_namespace = EnvGuard::set("EXECUTOR_NAMESPACE", "namespace-from-env");
@@ -140,11 +115,8 @@ exec sleep 30
     );
     let callback = CallbackCapture::start().await;
     let _lock = env_lock().await;
-    let _workspace = EnvGuard::set(
-        "WORKSPACE_ROOT",
-        &fixture.path().join("workspace").display().to_string(),
-    );
-    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", fixture.path().join("workspace"));
+    let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude);
     let _callback = EnvGuard::set("CALLBACK_URL", &callback.url);
     let app = create_docker_router_from_env().unwrap();
     let response = app

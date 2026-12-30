@@ -32,7 +32,15 @@ export interface RuntimeMessagePresentationReference {
   href: string;
 }
 
+export interface RuntimeQuestionReply {
+  questionItemId: string
+  questionId: string
+  interactionScope?: string
+  answer: string
+}
+
 export interface NormalizedRuntimeMessage {
+  questionReplies?: RuntimeQuestionReply[]
   id: string;
   clientUserMessageId?: string | null;
   client_user_message_id?: string | null;
@@ -53,8 +61,8 @@ export interface NormalizedRuntimeMessage {
   error?: string | null;
   errorType?: string | null;
   errorCode?: string | null;
-  errorInfo?: import('./api-types').ChatErrorInfo | null;
-  error_info?: import('./api-types').ChatErrorInfo | null;
+  errorInfo?: import("./api-types").ChatErrorInfo | null;
+  error_info?: import("./api-types").ChatErrorInfo | null;
   error_type?: string | null;
   createdAt?: string | number | null;
   completedAt?: string | number | null;
@@ -117,10 +125,13 @@ export interface CodexMemoryCitation {
 export interface RuntimeTranscriptResponse {
   /** Explicit executor receipts for the client IDs queried by a recovery read. */
   acceptedClientUserMessageIds?: string[];
+  handoffSegments?: import("./runtime-task-api-types").HandoffSegmentRecord[];
   runtimeTurns?: RuntimeTranscriptTurn[] | null;
   supersededTurnIds?: string[];
   origin?: import("./runtime-task-api-types").RuntimeTaskOrigin;
   historyUnavailable?: boolean;
+  /** Close time of the last reclaimed assistant session, in milliseconds. */
+  historyPrunedThrough?: number | null;
   taskId?: string;
   threadId?: string | null;
   workspacePath: string;
@@ -142,7 +153,12 @@ export interface RuntimeTranscriptResponse {
 }
 
 export interface RuntimeTranscriptTurn {
+  /** Zero for the active session, negative for preceding sessions. */
+  sessionOffset?: number;
+  /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
+  orderOnly?: boolean;
   id: string;
+  source?: import("./workbench-message-reducer").MessageSource;
   position?: number;
   items: RuntimeTranscriptTurnItem[];
   itemMerge?: "prepend";
@@ -154,7 +170,7 @@ export interface RuntimeTranscriptTurn {
   completedAt?: string | number | null;
   error?: string | null;
   errorType?: string | null;
-  errorInfo?: import('./api-types').ChatErrorInfo | null;
+  errorInfo?: import("./api-types").ChatErrorInfo | null;
   stoppedNotice?: boolean | null;
   fileChanges?: TurnFileChangesSummary | null;
   references?: CodexReference[] | null;
@@ -181,8 +197,14 @@ export type RuntimeTranscriptTurnItem = { position?: number | null } & (
 );
 
 export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
+  /** Complete cached history ending in this completed segment. */
+  knownCompletedHandoffSegmentId?: string;
+  /** Claude edits keep the segment ID but fork the native session. */
+  knownCompletedHandoffSessionId?: string;
   /** Query acceptance independently of which history bodies are loaded. */
   reconcileClientUserMessageIds?: string[];
+  /** Scope superseded turn IDs to the cached turns of a paginating viewer. */
+  reconcileSupersededTurnIds?: string[];
   limit?: number;
   beforeCursor?: string | null;
   afterCursor?: string | null;
@@ -190,11 +212,13 @@ export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
   includeFullContent?: boolean;
   conversationContextOnly?: boolean;
   navigationOnly?: boolean;
+  interactionHistoryOnly?: boolean;
 }
 
 export interface RuntimeTranscriptSearchRequest extends RuntimeTaskAddress {
   query: string;
   limit?: number;
+  outcomeOnly?: boolean
 }
 
 export interface RuntimeTranscriptSearchMatch {
@@ -348,10 +372,13 @@ export interface Attachment {
   ui_kind?: "appshot" | "pasted-text";
 }
 
-type RuntimeTranscriptAttachment = Omit<Attachment, 'mime_type' | 'file_extension'> & {
-  mime_type?: string | null
-  file_extension?: string | null
-}
+type RuntimeTranscriptAttachment = Omit<
+  Attachment,
+  "mime_type" | "file_extension"
+> & {
+  mime_type?: string | null;
+  file_extension?: string | null;
+};
 
 export interface ImageMarkupComment {
   x: number;
@@ -365,6 +392,7 @@ export interface RequestUserInputResponseAnswer {
 }
 
 export interface RequestUserInputResponse {
+  questionTargets?: Record<string, Omit<RuntimeQuestionReply, 'answer'>>
   delivery?: "async";
   requestId?: number | string;
   request_id?: number | string;
@@ -409,9 +437,11 @@ export interface RequestUserInputPayload {
   message?: string;
   approvalKind?: string;
   approval_kind?: string;
-  /** Arguments supplied by the native MCP tool approval, bound to this request. */
+  /** Arguments supplied by the native tool approval, bound to this request. */
   toolArguments?: Record<string, unknown>;
   toolTitle?: string;
+  /** ACP tool-call kind supplied by the provider. */
+  toolKind?: string;
   /** Tool identity correlated by the host with the current native MCP call. */
   toolName?: string;
   /** Exact current native call correlated with this approval. */

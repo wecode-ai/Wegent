@@ -15,13 +15,12 @@ function fixtureName(prefix: string) {
   return `${prefix}-${randomUUID().replaceAll('-', '').slice(0, 16)}`
 }
 
-async function selectKnowledgeTeam(page: Page, groupId: string) {
+async function selectKnowledgeLevel(page: Page, level: 'personal' | 'organization' | 'company') {
   await page.getByTestId('knowledge-team-filter').click()
-  await page.getByTestId('knowledge-team-search').fill(groupId.replace(/^group-/, ''))
-  await page.getByTestId('knowledge-team-option-' + groupId).click()
+  await page.getByTestId('knowledge-space-option-' + level).click()
 }
 
-test('relationship navigation deduplicates libraries and filters by owning space instead of receiving teams', async ({
+test('relationship navigation deduplicates libraries and filters authoritative levels', async ({
   page,
   request,
   baseURL,
@@ -87,18 +86,42 @@ test('relationship navigation deduplicates libraries and filters by owning space
     await expect(page.getByTestId(`kb-row-${shared}`)).toHaveCount(1)
     await expect(page.getByTestId(`kb-row-${native}`)).toHaveCount(1)
     await expect(page.getByTestId(`kb-row-${unrelated}`)).toHaveCount(1)
+    await page.getByTestId('knowledge-organization-link-' + native).click()
+    await expect(page).toHaveURL(
+      url => url.pathname === '/settings' && url.searchParams.get('group') === names[0]
+    )
+    await expect(page.getByRole('dialog')).toContainText('Navigation team')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page).toHaveURL(
+      url => url.searchParams.get('tab') === 'group-manager' && !url.searchParams.has('group')
+    )
+    await page.reload()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.goBack()
+    await expect(page.getByTestId(`kb-row-${native}`)).toBeVisible()
     const count = await page.getByTestId('nav-personal-item').innerText()
-    for (const [index, name] of names.slice(0, 2).entries()) {
-      await selectKnowledgeTeam(page, `group-${name}`)
-      await expect(page.getByTestId(`kb-row-${shared}`)).toHaveCount(0)
-      await expect(page.getByTestId(`kb-row-${native}`)).toHaveCount(index === 0 ? 1 : 0)
-      await expect(page.getByTestId(`kb-row-${unrelated}`)).toHaveCount(0)
-      await expect(page.getByTestId('nav-personal-item')).toHaveText(count, {
-        useInnerText: true,
-      })
-    }
-    await selectKnowledgeTeam(page, `group-${names[2]}`)
+    await selectKnowledgeLevel(page, 'organization')
+    await expect(page.getByTestId(`kb-row-${shared}`)).toHaveCount(1)
+    await expect(page.getByTestId(`kb-row-${native}`)).toContainText('Navigation team')
+    await expect(page.getByTestId(`kb-row-${unrelated}`)).toHaveCount(0)
+    await expect(page.getByTestId('nav-personal-item')).toHaveText(count, { useInnerText: true })
+    await selectKnowledgeLevel(page, 'personal')
     await expect(page.getByTestId(`kb-row-${shared}`)).toHaveCount(0)
+    await expect(page.getByTestId(`kb-row-${native}`)).toHaveCount(0)
+    await expect(page.getByTestId(`kb-row-${unrelated}`)).toHaveCount(1)
+    const memberships = await api.get<{ members: Array<{ id: number }> }>(
+      `/api/share/KnowledgeBase/${shared}/members`
+    )
+    expect(memberships.status).toBe(200)
+    for (const member of memberships.data!.members) {
+      expect(
+        (await api.delete(`/api/share/KnowledgeBase/${shared}/members/${member.id}`)).status
+      ).toBe(200)
+    }
+    await page.reload()
+    await selectKnowledgeLevel(page, 'personal')
+    await expect(page.getByTestId(`kb-row-${shared}`)).toHaveCount(1)
     await page.getByTestId('nav-all-item').click()
     await page.getByTestId('knowledge-team-filter').click()
     await expect(page.getByTestId('knowledge-team-option-all')).toHaveAttribute(
@@ -620,14 +643,17 @@ creationTest(
 )
 
 creationTest(
-  'defaults to an authorized team and requires an explicit personal choice for a read-only teammate',
+  'chooses an authorized creation space independently of the organization level',
   async ({ page, request, browser, baseURL, creation }) => {
     const name = fixtureName('e2e-create-team')
     creation.groups.add(name)
     expect((await creation.api.createGroup({ name, display_name: name })).status).toBe(201)
     await page.goto('/knowledge?type=document')
-    await selectKnowledgeTeam(page, 'group-' + name)
+    await selectKnowledgeLevel(page, 'organization')
     await page.getByTestId('create-kb-button').click()
+    await page.getByTestId('group-selector').click()
+    await page.getByTestId('create-space-search').fill(name)
+    await page.getByTestId('create-space-option-group-' + name).click()
     await expect(page.getByTestId('group-selector')).toBeVisible()
     await expect(page.getByTestId('group-selector')).toContainText(name)
     const teamLibrary = await createLibraryInDialog(page, creation)
@@ -652,11 +678,38 @@ creationTest(
     })
     creation.contexts.add(context)
     const teammate = await context.newPage()
-    await teammate.goto('/knowledge?type=document')
-    await selectKnowledgeTeam(teammate, 'group-' + name)
+    await creationTest.step('Load teammate namespace roles from GET /api/groups', async () => {
+      const [roles] = await Promise.all([
+        teammate.waitForResponse(
+          response => {
+            const url = new URL(response.url())
+            return (
+              url.pathname === '/api/groups' &&
+              url.searchParams.get('limit') === '100' &&
+              response.request().method() === 'GET'
+            )
+          },
+          { timeout: 10_000 }
+        ),
+        teammate.goto('/knowledge?type=document'),
+      ])
+      expect(roles.ok(), `Teammate namespace roles returned HTTP ${roles.status()}`).toBeTruthy()
+    })
+    await selectKnowledgeLevel(teammate, 'organization')
     await teammate.getByTestId('create-kb-button').click()
-    await expect(teammate.getByTestId('submit-create-kb')).toBeDisabled()
-    await teammate.getByTestId('create-in-personal-space').click()
+    const dialog = teammate.getByTestId('create-kb-dialog')
+    await expect(dialog, 'Teammate creation dialog opens').toBeVisible({ timeout: 5_000 })
+    await expect(dialog.getByRole('status'), 'Creation locations finish loading').toHaveCount(0, {
+      timeout: 5_000,
+    })
+    await expect(
+      dialog.getByTestId('retry-creation-locations'),
+      'Creation locations load without a retry'
+    ).toHaveCount(0, { timeout: 3_000 })
+    await teammate.getByTestId('group-selector').click()
+    await teammate.getByTestId('create-space-search').fill(name)
+    await expect(teammate.getByTestId('create-space-option-group-' + name)).toHaveCount(0)
+    await teammate.keyboard.press('Escape')
     expect((await createLibraryInDialog(teammate, creation, recipient)).namespace).toBe('default')
   }
 )

@@ -1,15 +1,37 @@
+import { IssueAgentConversation } from './IssueAgentConversation'
+import type { IssueRunHost } from './IssueBindingFields'
+import type { InitialIssueAssignee } from './types'
 import { Button as ControlButton } from '../markdown/Button'
 import type { SharedWorkspaceApi, SharedWorkspaceAttachmentsApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject } from '../types'
 import { IndependentIssueProjectPicker } from './IndependentIssueProjectPicker'
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEscapeKey, useFocusRequest } from '../dom-events'
+import {
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { createIndependentIssueDialogState } from './independentIssueDialogState'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { ChevronLeft, X } from 'lucide-react'
 import { usePersonalIssueTranslation } from './personalIssueMessages'
-import { DialogSurface } from '../controls/DialogSurface'
+import { DialogSurface, useDialogOpener } from '../controls/DialogSurface'
 import { ConfirmDialog } from './ConfirmDialog'
-import type { IndependentIssue, PersonalIssuesApi, TaskIssueShareDraft } from './personalIssuesApi'
+import type {
+  IndependentIssue,
+  IssueCreationInput,
+  IssueResourceParticipant,
+  PersonalIssuesApi,
+  TaskIssueShareDraft,
+} from './personalIssuesApi'
+import type { CollaborationLocale } from '../i18n'
+import type { IssueCreationStash } from './independentIssueDraft'
+import { issueDelegationMessages } from './issueDelegationMessages'
 import { IndependentIssueEditor, type IssueShareFiles } from './IndependentIssueEditor'
 import { groupIssueTimelineThreads, IssueActivityThread } from '../issue-detail/IssueActivityThread'
 import { IssueChatMessage } from '../issue-detail/IssueChatMessage'
@@ -26,26 +48,45 @@ import type { TodoEditorProps } from '../issue-detail/issueEditorSupport'
 import type { SharedIssueDetailExtensions } from '../SharedIssueDetailEditor'
 import { useCollaborationPortalTheme } from '../theme'
 import { SharedIssueDetailEditor } from '../SharedIssueDetailEditor'
+import { scrollActivityToLatest } from '../issue-detail/issueActivityScrollController'
 import { IssueActivityFeed } from '../issue-detail/IssueActivityFeed'
 import { IssueActivityTimelineRows } from '../issue-detail/IssueActivityTimelineRows'
 import { IssueConversationDrawers } from '../issue-detail/IssueConversationDrawers'
 import { createIndependentIssueDetailPort } from './independentIssueDetailPort'
+import { Tooltip } from '../controls/Tooltip'
 
 const newIssueFocus = {
   fallbackSelector: '[data-testid="collaboration-primary-create-issue"]',
 }
 
+// A single explicit draft per signed-in API session. Never persist attachments or invitees to disk.
+const savedDrafts = new WeakMap<PersonalIssuesApi, IssueCreationStash & { userId: number }>()
+
 const action =
   'min-h-11 rounded-md border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 md:min-h-8'
 
+interface IssueObserver {
+  onIssueViewed(): void
+  onCommentPersisted(): void
+}
+
 export type IndependentIssueDialogProps = {
+  runHost?: IssueRunHost
+  bindings?: IssueCreationInput['bindings']
+  clearBindings?(): void
   collaborationApi?: SharedWorkspaceApi
   attachments?: SharedWorkspaceAttachmentsApi
+  issueObserver?(viewer: number, creator: number): IssueObserver | undefined
   commentSendKey?: 'enter' | 'cmd_enter'
   api: PersonalIssuesApi<CollaborationProject>
   userId: number
   issueId: string | null
   shareDraft?: TaskIssueShareDraft
+  initialAssignee?: InitialIssueAssignee
+  initialProjectId?: string
+  locale?: CollaborationLocale
+  delegation?: boolean
+  leaveRef?: Ref<(proceed: () => void) => void>
   onClose(): void
   onSaved(issue: IndependentIssue | null): void
   onOpenChildTask?: TodoEditorProps['onOpenChildTask']
@@ -62,7 +103,13 @@ export type IndependentIssueDialogProps = {
     options?: Record<string, string | number>
   ): string
   ShareFiles?: IssueShareFiles
-  renderExecutionSettings?(projectId: string, busy: boolean): ReactNode
+  renderExecutionSettings?(
+    projectId: string,
+    busy: boolean,
+    assignee?: IssueResourceParticipant,
+    fixedRouting?: boolean,
+    bindingIssueId?: string
+  ): ReactNode
   taskActions?: {
     list?: SharedWorkspaceApi['taskBindings']['list']
     link(issue: IndependentIssue, refresh: () => void): TodoEditorProps['linkedTaskAction']
@@ -87,13 +134,22 @@ export function IndependentIssueDialog(props: IndependentIssueDialogProps) {
 
 function IndependentIssueDialogContent({
   state,
+  runHost,
+  bindings,
+  clearBindings,
   api,
   collaborationApi,
   attachments,
+  issueObserver,
   commentSendKey,
   userId,
   issueId,
   shareDraft,
+  initialAssignee,
+  initialProjectId,
+  locale = 'en',
+  delegation,
+  leaveRef,
   onClose,
   onSaved,
   onOpenChildTask,
@@ -136,15 +192,27 @@ function IndependentIssueDialogContent({
     busy,
     associationPending,
   } = useSyncExternalStore(subscribe, state.getSnapshot, state.getSnapshot)
+  const observer = issue ? issueObserver?.(userId, issue.creator_id) : undefined
   const conflicted = errorKind === 'conflict'
   const saveUnconfirmed = errorKind === 'unconfirmed'
   const [associating, setAssociating] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [dirty, setDirty] = useState(Boolean(shareDraft?.selectedExcerpt))
+  const [formDirty, setDirty] = useState(Boolean(shareDraft?.selectedExcerpt))
+  const dirty = formDirty || Boolean(bindings?.size)
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null)
-  const [discarding, setDiscarding] = useState<'close' | 'edit' | 'reload' | null>(null)
+  const [discarding, setDiscarding] = useState<'close' | 'edit' | 'reload' | 'replace' | null>(null)
+  const [saved] = useState(() => savedDrafts.get(api))
+  const [resumed, setResumed] = useState(false)
+  const stored = saved?.userId === userId && !resumed ? saved : undefined
+  const savingDraft = useRef<IssueCreationStash | null>(null)
+  const messages = issueDelegationMessages[locale]
+  const saveDraft = (stash: IssueCreationStash) => {
+    savedDrafts.set(api, { ...stash, userId })
+    onClose()
+  }
   const refreshSavedIssue = state.refreshSavedIssue
   const reloadLatest = () => {
+    clearBindings?.()
     state.reloadLatest()
     setDirty(false)
   }
@@ -162,19 +230,48 @@ function IndependentIssueDialogContent({
     if (canClose()) finishClose()
   }
   const ref = useRef<HTMLDivElement>(null)
-  const opener = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const activityList = useRef<HTMLDivElement>(null)
+  // Closing with a comment commits a second timeline row after the comment has rendered.
+  const followLocalActivity = (list: HTMLDivElement | null) => {
+    if (!list) return
+    requestAnimationFrame(() => {
+      if (activityList.current === list) scrollActivityToLatest(list)
+    })
+  }
+  const getOpener = useDialogOpener()
   const discardClosesEditor = useRef(false)
   const attachmentRequestId = useRef<string | undefined>(undefined)
   const restoreCreateFocus = !issueId && !shareDraft
   const getCreateOpener = () =>
-    opener.current instanceof HTMLElement &&
-    opener.current !== document.body &&
-    opener.current.isConnected
-      ? opener.current
-      : document.querySelector<HTMLElement>(newIssueFocus.fallbackSelector)
+    getOpener() ?? document.querySelector<HTMLElement>(newIssueFocus.fallbackSelector)
   const overlayDrawer =
     presentation === 'dialog' && Boolean(issueId || (issue && !associationPending))
   const modal = presentation === 'dialog' && !overlayDrawer
+  const delegating = Boolean(
+    !issueId &&
+    !issue &&
+    !shareDraft &&
+    editing &&
+    (delegation || initialAssignee || initialProjectId)
+  )
+  const inlineCreation = presentation === 'embedded' && !issueId
+  const afterClose = useRef<(() => void) | null>(null)
+  useImperativeHandle(leaveRef, () => proceed => {
+    if (busy || discarding) return
+    if (canClose()) {
+      finishClose()
+      proceed()
+    } else afterClose.current = proceed
+  })
+  useEscapeKey(requestClose, inlineCreation && !discarding, ref)
+  useFocusRequest(ref, state, {
+    enabled: inlineCreation && delegating,
+    selector: '[data-testid="independent-issue-title"]',
+    restoreFocus: true,
+  })
+  const createSize = delegating
+    ? 'max-w-[min(680px,92vw)] rounded-[20px] max-h-[calc(100dvh-2rem)]'
+    : 'max-h-[calc(100dvh-2rem)] max-w-[800px] rounded-[20px]'
   const [taskRevision, setTaskRevision] = useState(0)
   const [expandedActivity, setExpandedActivity] = useState(false)
   const [conversation, setConversation] = useState<{
@@ -232,6 +329,13 @@ function IndependentIssueDialogContent({
       : id === userId
         ? t('personalHome.me')
         : (issue?.people[id] ?? `#${id}`)
+  const people = issue?.people
+  const memberNames = useMemo(
+    () => ({
+      get: (id: string) => (people && Object.hasOwn(people, id) ? people[id] : undefined),
+    }),
+    [people]
+  )
   const panelActions = (
     <div className="flex shrink-0 gap-1">
       <ControlButton
@@ -285,7 +389,7 @@ function IndependentIssueDialogContent({
           initialFocus={
             reading
               ? '[data-testid="independent-issue-close"]'
-              : editing && !issue
+              : editing && !issue && !delegating
                 ? '[data-testid="independent-issue-search-people"]'
                 : '[data-testid="independent-issue-title"]'
           }
@@ -299,11 +403,26 @@ function IndependentIssueDialogContent({
               aria-labelledby={reading ? undefined : 'independent-issue-dialog-title'}
               inert={deleting}
               data-testid="independent-issue-dialog"
-              className={`flex w-full flex-col overflow-hidden border border-border bg-popover text-text-primary shadow-lg ${modal ? 'max-h-[calc(100dvh-2rem)] max-w-[800px] rounded-[20px]' : 'h-full max-w-none rounded-none border-0 shadow-none'} ${modal && !issueId && !issue ? 'min-h-[min(480px,calc(100dvh-2rem))]' : ''}`}
+              className={`independent-issue-dialog flex w-full flex-col overflow-hidden border border-border bg-popover text-text-primary shadow-lg ${modal ? createSize : 'h-full max-w-none rounded-none border-0 shadow-none'} ${modal && !issueId && !issue && !delegating ? 'min-h-[min(480px,calc(100dvh-2rem))]' : ''}`}
             />
           }
         >
-          {!reading && (
+          {inlineCreation && initialAssignee && (
+            <header className="flex shrink-0 items-center border-b border-border px-4 py-3">
+              <ControlButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                data-testid="independent-issue-close"
+                onClick={requestClose}
+              >
+                <ChevronLeft aria-hidden="true" />
+                {messages.backToAgents}
+              </ControlButton>
+            </header>
+          )}
+          {!reading && !delegating && (
             <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border px-5 py-3">
               <div className="min-w-0 flex-1">
                 {editing && !issue && !loading ? (
@@ -313,13 +432,14 @@ function IndependentIssueDialogContent({
                     </h2>
                   </div>
                 ) : (
-                  <h2
-                    id="independent-issue-dialog-title"
-                    className="break-words text-heading-sm font-medium md:truncate"
-                    title={issue?.title}
-                  >
-                    {issue?.title ?? t('independentIssues.create')}
-                  </h2>
+                  <Tooltip label={issue?.title ?? ''} onlyWhenTruncated="not-full">
+                    <h2
+                      id="independent-issue-dialog-title"
+                      className="break-words text-heading-sm font-medium md:truncate"
+                    >
+                      {issue?.title ?? t('independentIssues.create')}
+                    </h2>
+                  </Tooltip>
                 )}
                 {(issueId || (shareDraft && issue)) && (
                   <p className="mt-1 text-sm text-text-secondary">
@@ -354,7 +474,9 @@ function IndependentIssueDialogContent({
                       ? t('issue_creation.saved_detail_unavailable')
                       : saveUnconfirmed
                         ? t('issue_creation.save_unconfirmed')
-                        : error}
+                        : errorKind === 'missing-project'
+                          ? t('issue_creation.project_unavailable')
+                          : error}
                 </span>
                 {!editing ? (
                   <ControlButton
@@ -383,8 +505,45 @@ function IndependentIssueDialogContent({
               <p role="status">{t('independentIssues.loading')}</p>
             ) : editing ? (
               <IndependentIssueEditor
+                key={resumed ? 'resumed' : 'current'}
                 api={api}
                 ShareFiles={ShareFiles}
+                delegation={delegating}
+                embedded={inlineCreation}
+                initialAssignee={initialAssignee}
+                initialProjectId={initialProjectId}
+                locale={locale}
+                closeButton={inlineCreation && initialAssignee ? null : panelActions}
+                resumedDraft={delegating && resumed ? saved : undefined}
+                draftAction={
+                  delegating && stored && !dirty ? (
+                    <ControlButton
+                      variant="ghost"
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      data-testid="independent-issue-resume-draft"
+                      className="mb-2 max-w-full text-text-secondary"
+                      onClick={() => {
+                        savedDrafts.delete(api)
+                        setResumed(true)
+                      }}
+                    >
+                      {messages.resumeDraft}
+                      <span className="truncate">{stored.model.getSnapshot().draft.title}</span>
+                    </ControlButton>
+                  ) : undefined
+                }
+                onStash={
+                  delegating && !saveUnconfirmed
+                    ? stash => {
+                        if (stored) {
+                          savingDraft.current = stash
+                          setDiscarding('replace')
+                        } else saveDraft(stash)
+                      }
+                    : undefined
+                }
                 renderExecutionSettings={renderExecutionSettings}
                 collaborationApi={collaborationApi}
                 allowProjectSelection={!issueId && !(shareDraft && issue)}
@@ -394,6 +553,7 @@ function IndependentIssueDialogContent({
                 busy={busy}
                 titleSlot={titleSlot}
                 onDirtyChange={setDirty}
+                onProjectChange={state.projectChanged}
                 onCancel={cancelEditing}
                 onSave={(input, shareFiles, fileIds) => {
                   if (!issue && !shareDraft && shareFiles.length && !attachmentRequestId.current) {
@@ -401,7 +561,7 @@ function IndependentIssueDialogContent({
                   }
                   const requestId = shareDraft?.requestId ?? attachmentRequestId.current
                   return state.save(
-                    input,
+                    bindings ? { ...input, bindings } : input,
                     !issue && requestId
                       ? async (body, projectId, projectStatus) =>
                           api.createShared(
@@ -416,11 +576,16 @@ function IndependentIssueDialogContent({
                                   .map(file =>
                                     file.load().catch(() => {
                                       throw new Error(
-                                        t('taskIssueShare.fileUnavailable', { name: file.name })
+                                        t('taskIssueShare.fileUnavailable', {
+                                          name: file.name,
+                                        })
                                       )
                                     })
                                   )
-                              )),
+                              ).catch(error => {
+                                shareDraft?.onAttachmentReadFailure?.()
+                                throw error
+                              })),
                             ],
                             projectId,
                             projectStatus
@@ -444,6 +609,11 @@ function IndependentIssueDialogContent({
                 workspacePanelFill
                 readFirst
                 showChildren={false}
+                createTaskLabel={
+                  issue.metadata.resource_participants?.some(resource => resource.team_id != null)
+                    ? t('independentIssues.agentRunAction')
+                    : undefined
+                }
                 linkedTaskAction={taskActions?.link(issue, refreshTaskBindings)}
                 onCreateTask={taskActions ? () => openTaskConversation(null) : undefined}
                 onOpenTaskConversation={taskActions ? openTaskConversation : undefined}
@@ -516,6 +686,16 @@ function IndependentIssueDialogContent({
                 ]}
                 detailActions={
                   <>
+                    {runHost && (
+                      <IssueAgentConversation
+                        key={issue.id}
+                        issue={issue}
+                        api={api}
+                        locale={locale}
+                        host={runHost}
+                        initial={initialAssignee}
+                      />
+                    )}
                     {associating && onOpenProjectIssue ? (
                       <IndependentIssueProjectPicker
                         api={api}
@@ -528,10 +708,12 @@ function IndependentIssueDialogContent({
                   </>
                 }
                 extensions={{
+                  onIssueViewed: observer?.onIssueViewed,
                   renderDescriptionEditor,
                   renderActivity: ({ commentActions, commentAssignment, members, agents }) => (
                     <IssueActivityFeed
                       testId="independent-issue-activity"
+                      listRef={activityList}
                       listTestId="independent-issue-activity-list"
                       translate={translateDetail}
                       count={activity.length}
@@ -556,7 +738,16 @@ function IndependentIssueDialogContent({
                       composer={
                         <IssueWebCommentComposer
                           issueId={issue.id}
-                          issueActions={commentActions}
+                          issueActions={
+                            commentActions && {
+                              ...commentActions,
+                              async toggle(closed) {
+                                const list = activityList.current
+                                await commentActions.toggle(closed)
+                                if (closed) followLocalActivity(list)
+                              },
+                            }
+                          }
                           assignment={commentAssignment}
                           attachmentApi={attachmentApi}
                           canComment={!busy}
@@ -567,15 +758,22 @@ function IndependentIssueDialogContent({
                           translate={translateDetail}
                           sendKey={commentSendKey}
                           send={async (message, mentions) => {
+                            const list = activityList.current
                             const users = (mentions ?? [])
                               .filter(mention => mention.type === 'user')
                               .map(mention => Number(mention.id))
-                            if (!(await state.sendComment(message, users))) {
+                            const sent = await state.sendComment(
+                              message,
+                              users,
+                              observer?.onCommentPersisted
+                            )
+                            if (!sent) {
                               throw new Error(
                                 state.getSnapshot().error || translateDetail('todo.send_failed')
                               )
                             }
                             refreshTaskBindings()
+                            followLocalActivity(list)
                           }}
                           onSent={() => {}}
                           onError={() => {}}
@@ -605,6 +803,8 @@ function IndependentIssueDialogContent({
                               <IssueChatMessage
                                 key={message.messageId}
                                 message={message}
+                                viewerUserId={userId}
+                                memberNames={memberNames}
                                 mine={
                                   message.sender.type === 'user' &&
                                   message.sender.id === String(userId)
@@ -631,26 +831,38 @@ function IndependentIssueDialogContent({
       </div>
       <ConfirmDialog
         open={Boolean(discarding)}
-        title={t(
-          discarding === 'reload'
-            ? 'issue_creation.reload_latest'
-            : saveUnconfirmed
-              ? 'issue_creation.unconfirmed_discard_title'
-              : 'issue_creation.discard_title'
-        )}
-        description={t(
-          discarding === 'reload'
-            ? 'issue_creation.reload_hint'
-            : associationPending
-              ? 'issue_creation.saved_issue_discard_hint'
-              : saveUnconfirmed
-                ? 'issue_creation.unconfirmed_discard_hint'
-                : 'issue_creation.discard_hint'
-        )}
+        title={
+          discarding === 'replace'
+            ? messages.replacePrompt
+            : t(
+                discarding === 'reload'
+                  ? 'issue_creation.reload_latest'
+                  : saveUnconfirmed
+                    ? 'issue_creation.unconfirmed_discard_title'
+                    : 'issue_creation.discard_title'
+              )
+        }
+        description={
+          discarding === 'replace'
+            ? messages.replaceHint
+            : t(
+                discarding === 'reload'
+                  ? 'issue_creation.reload_hint'
+                  : associationPending
+                    ? 'issue_creation.saved_issue_discard_hint'
+                    : saveUnconfirmed
+                      ? 'issue_creation.unconfirmed_discard_hint'
+                      : 'issue_creation.discard_hint'
+              )
+        }
         cancelLabel={t('issue_creation.keep_editing')}
-        confirmLabel={t(
-          discarding === 'reload' ? 'issue_creation.reload_confirm' : 'issue_creation.discard'
-        )}
+        confirmLabel={
+          discarding === 'replace'
+            ? messages.replaceDraft
+            : t(
+                discarding === 'reload' ? 'issue_creation.reload_confirm' : 'issue_creation.discard'
+              )
+        }
         confirmTestId="independent-issue-discard-confirm"
         dialogTestId="independent-issue-discard-dialog"
         destructive
@@ -659,19 +871,30 @@ function IndependentIssueDialogContent({
             ? () => (discardClosesEditor.current ? getCreateOpener() : null)
             : undefined
         }
-        onClose={() => setDiscarding(null)}
+        onClose={() => {
+          savingDraft.current = null
+          afterClose.current = null
+          setDiscarding(null)
+        }}
         onConfirm={() => {
           const action = discarding
-          discardClosesEditor.current = action === 'close'
+          discardClosesEditor.current = action === 'close' || action === 'replace'
           setDiscarding(null)
+          if (action === 'replace') {
+            if (savingDraft.current) saveDraft(savingDraft.current)
+            return
+          }
           if (action === 'reload') {
             reloadLatest()
             return
           }
           refreshSavedIssue()
-          if (action === 'edit') state.cancelEdit()
-          else {
+          if (action === 'edit') {
+            clearBindings?.()
+            state.cancelEdit()
+          } else {
             onClose()
+            afterClose.current?.()
           }
         }}
       />
@@ -695,6 +918,7 @@ function IndependentIssueDialogContent({
       />
     </>
   )
+  if (inlineCreation) return content
   if (modal) return createPortal(content, document.body)
   const drawer = (
     <div className="issue-drawer-workspace h-full min-h-0 w-full">

@@ -317,3 +317,72 @@ test.describe('Issue recipient visibility (CP14)', () => {
     }
   }
 })
+
+test('keeps staged comment actions together across compact toolbar widths', async ({
+  page,
+  mentions,
+}) => {
+  await mentions.grant('workspace', 'Developer')
+  await page.goto(`${mentions.projectPath}/issues/${mentions.issue.id}`)
+  const id = 'collaboration-issue-comment-form'
+  const form = page.getByTestId(id)
+  const assignee = form.getByTestId(`${id}-assignee`)
+  const move = form.getByTestId(`${id}-move`)
+  const clearAssignee = form.getByTestId(`${id}-assignee-clear`)
+  const clearMove = form.getByTestId(`${id}-move-clear`)
+  const send = form.getByTestId('collaboration-issue-comment-submit')
+
+  await assignee.click()
+  await page.getByTestId(`${id}-assignee-option-${mentions.recipient.id}`).click()
+  await move.click()
+  await page
+    .getByTestId(/^collaboration-issue-comment-form-move-option-\[/)
+    .first()
+    .click()
+  await expect(clearMove).toBeVisible()
+  await expect(clearAssignee).toBeVisible()
+
+  for (const width of [476, 475, 360, 359, 187]) {
+    // Container queries measure the content box, independent of the host panel padding.
+    await form.evaluate((element, pixels) => {
+      element.style.boxSizing = 'content-box'
+      element.style.width = `${pixels}px`
+    }, width)
+    await expect(assignee.locator('.task-detail-comment-action-prefix')).toBeVisible({
+      visible: width > 475,
+    })
+    const [frame, ...controls] = await form
+      .or(assignee)
+      .or(clearAssignee)
+      .or(move)
+      .or(clearMove)
+      .or(send)
+      .evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()))
+    expect(controls).toHaveLength(5)
+    for (const box of controls) {
+      expect(box.width).toBeGreaterThan(0)
+      expect(box.height).toBeGreaterThan(0)
+      expect(box.left).toBeGreaterThanOrEqual(frame.left)
+      expect(box.right).toBeLessThanOrEqual(frame.right)
+      expect(box.top).toBeGreaterThanOrEqual(frame.top)
+      expect(box.bottom).toBeLessThanOrEqual(frame.bottom)
+    }
+    const submit = controls[4]
+    for (const [index, box] of controls.slice(0, 4).entries()) {
+      expect(box.top).toBe(controls[0].top)
+      if (index < 3) expect(box.right).toBeLessThanOrEqual(controls[index + 1].left)
+      if (width < 360) {
+        expect(box.bottom).toBeLessThanOrEqual(submit.top)
+      } else {
+        expect(box.top).toBe(submit.top)
+        expect(box.right).toBeLessThanOrEqual(submit.left)
+      }
+    }
+  }
+
+  await clearAssignee.click()
+  await expect(assignee).toHaveAttribute('data-value', '')
+  await expect(clearMove).toBeVisible()
+  await clearMove.click()
+  await expect(move).toHaveAttribute('data-value', '')
+})

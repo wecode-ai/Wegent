@@ -79,10 +79,26 @@ async fn assigned_issue_event_is_durable_before_cursor_advances() {
     assert!(pending[0].1["lastAttemptAt"].is_number());
     let source = json!({"providerId":"wework/issue-events","profile":"52","kind":"issue_inbox","id":backend});
     assert_eq!(store.stand_in_source(52, &source).unwrap()["cursor"], 7);
+    let inbox = IssueInbox {
+        connection: handler.backend_connection_snapshot().unwrap().unwrap(),
+        user: 52,
+        cursor: 7,
+        source: source.clone(),
+    };
 
     // Reopening the durable store must resume at the checkpoint without losing intent.
     handler.collect_stand_in_issue_events().await.unwrap();
     assert_eq!(*cursors.lock().unwrap(), vec![0, 7]);
+    // A delayed empty page must neither compete with thread binding nor rewind the cursor.
+    let mut writer = rusqlite::Connection::open(store.path()).unwrap();
+    let binding = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    handler
+        .commit_issue_inbox_page(&store, &inbox, &json!({"events":[],"cursor":7}))
+        .unwrap();
+    binding.rollback().unwrap();
+    assert_eq!(store.stand_in_source(52, &source).unwrap()["cursor"], 8);
     assert!(
         unexpected.lock().unwrap().is_empty(),
         "Legacy cloud mention-only intake must not discover or poll additional sources"

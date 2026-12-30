@@ -85,21 +85,23 @@ export function IssueActivityContent({
         </div>
       </div>
       {overflowing ? (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          className="task-activity-content-toggle"
-          data-testid={`task-activity-content-toggle-${messageId}`}
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          onClick={() => {
-            collapsingRef.current = expanded
-            setExpanded(value => !value)
-          }}
-        >
-          {expanded ? collapseLabel : expandLabel}
-          {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-        </ControlButton>
+        <div className="task-activity-content-toggle-bar">
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            className="task-activity-content-toggle"
+            data-testid={`task-activity-content-toggle-${messageId}`}
+            aria-expanded={expanded}
+            aria-controls={contentId}
+            onClick={() => {
+              collapsingRef.current = expanded
+              setExpanded(value => !value)
+            }}
+          >
+            {expanded ? collapseLabel : expandLabel}
+            {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </ControlButton>
+        </div>
       ) : null}
     </div>
   )

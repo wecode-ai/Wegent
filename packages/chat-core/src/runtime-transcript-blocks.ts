@@ -11,10 +11,13 @@ export function normalizeProcessingBlock(
 ): ProcessingBlock | null {
   if (!isRecord(block)) return null;
 
-  const timestamp = getBlockTimestamp(
+  const explicitTimestamp = getBlockTimestamp(
     block.timestamp ?? block.created_at ?? block.createdAt,
-    fallbackTimestamp,
+    Number.NaN,
   );
+  const timestamp = Number.isFinite(explicitTimestamp)
+    ? explicitTimestamp
+    : (fallbackTimestamp ?? Date.now());
   const explicitCompletedAt = block.completedAt ?? block.completed_at;
   const durationMs =
     typeof block.durationMs === "number" && Number.isFinite(block.durationMs)
@@ -54,6 +57,7 @@ export function normalizeProcessingBlock(
             ? block.toolUseId
             : null;
     if (!id) return warnAndDropRuntimeTranscriptBlock(subtaskId, block, index);
+    const renderPayload = normalizeToolRenderPayload(block);
     return {
       id,
       subtaskId,
@@ -88,7 +92,10 @@ export function normalizeProcessingBlock(
           : typeof block.tool_output_original_bytes === "number"
             ? block.tool_output_original_bytes
             : undefined,
-      renderPayload: normalizeToolRenderPayload(block),
+      renderPayload,
+      ...((!Number.isFinite(explicitTimestamp) || block.createdAtInferred === true) &&
+        isRecord(renderPayload) &&
+        renderPayload.kind === "request_user_input" && { createdAtInferred: true as const }),
       ...(parentToolUseId && { parentToolUseId }),
       ...timing,
     };

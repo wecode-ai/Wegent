@@ -32,7 +32,10 @@ import type {
 
 import { type LocatedProjectSpace } from './projectSpaceSelection'
 
+import type { WorkingMethodsReview } from './workingMethodsReview'
+
 export interface WeworkCollaborationPlatformProps {
+  projectContentRoute?: string
   user: User
   devices?: DeviceInfo[]
   localProjects: ProjectWithTasks[]
@@ -61,20 +64,12 @@ export interface WeworkCollaborationPlatformProps {
   sendRuntimePaneMessage?: WorkbenchContextValue['sendRuntimePaneMessage']
   onOpenSettings?: (options?: DesktopSidebarAccountSettingsOptions) => void
   onLogout?: () => void
-  renderLocalProjectImporter?: (input: {
-    mode: 'folder' | 'existing'
-    projects: ProjectWithTasks[]
-    onClose: () => void
-    onCreated: (
-      runtimeProjectKey: string,
-      projectName: string,
-      workspaceRoots: string[]
-    ) => Promise<void>
-  }) => ReactNode
 }
 export interface WeworkSharedProjectProps {
+  projectContentRoute?: string
   workspaceActive?: boolean
   personalIssue?: PersonalHomeIssueDetailContext
+  workbenchSettings?: { label: string; content: ReactNode }
   api: SharedWorkspaceApi
   projectCatalogApi?: SharedWorkspaceApi['projects']
   detailServices?: ProjectSpaceDetailServices
@@ -93,8 +88,8 @@ export interface WeworkSharedProjectProps {
   onCancelRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void>
   sendRuntimePaneMessage?: WorkbenchContextValue['sendRuntimePaneMessage']
   project: CollaborationProject
-  conversationRequestKey?: string
-  onOpenProjectConversation?(): void
+  conversationRequest?: { key: string; review?: WorkingMethodsReview }
+  onOpenProjectConversation?(review?: WorkingMethodsReview): void
   runtimeTaskLifecycle?: RuntimeTaskLifecycleStoreSnapshot
   runtimeWork?: RuntimeWorkListResponse | null
   runtimePort?: IssueRuntimeBindingPort

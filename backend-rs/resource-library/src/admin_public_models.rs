@@ -11,8 +11,9 @@
 //! Flow: the session user must be an admin
 //! (`app.core.security.get_admin_user`, `403 {"detail": ...}` for a non-admin
 //! role); then FastAPI validates `page` (`ge=1`, default 1) and `limit`
-//! (`ge=1, le=1000`, default 20); the source counts and loads every `kinds`
-//! row with `user_id = 0 AND kind = 'Model' AND namespace = 'default'`, sorts
+//! (`ge=1, le=1000`, default 20); the source loads every `kinds`
+//! row with `user_id = 0 AND kind = 'Model' AND namespace = 'default'`, filters
+//! by name or display name, sorts
 //! them by the lowercased display name (a stable Python `sorted`), applies the
 //! page window, and renders each row as a `PublicModelResponse`.
 //!
@@ -32,7 +33,7 @@ use crate::http_compat::FastApiError;
 use brz_json::OpaqueJson;
 
 /// `kinds` columns as rendered by `db.query(Kind)`.
-const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+pub(super) const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
      kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
      kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
      kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
@@ -67,12 +68,6 @@ struct KindRow {
     created_at: chrono::NaiveDateTime,
     #[mysql(rename = "kinds_updated_at")]
     updated_at: chrono::NaiveDateTime,
-}
-
-/// `count(*) AS count_1` row of the source `query.count()`.
-#[derive(Debug, FromMysqlRow)]
-struct CountRow {
-    count_1: i64,
 }
 
 /// A lenient projection of one stored `kinds.json` document: only the fields
@@ -164,13 +159,14 @@ async fn list_public_models(
     #[auth] current_user: SessionUser,
     page: Option<String>,
     limit: Option<String>,
+    search: Option<String>,
 ) -> Result<PublicModelListResponse, FastApiError> {
     // `get_admin_user` runs as a dependency before query validation.
     if current_user.role != "admin" {
         return Err(FastApiError::forbidden(ADMIN_REQUIRED));
     }
     let (page, limit) = parse_paging(page.as_deref(), limit.as_deref())?;
-    public_models(state, page, limit).await
+    public_models(state, page, limit, search.as_deref()).await
 }
 
 /// Handler body for `GET /api/admin/public-models`.
@@ -178,21 +174,8 @@ async fn public_models(
     state: &ResourceLibraryState,
     page: i64,
     limit: i64,
+    search: Option<&str>,
 ) -> Result<PublicModelListResponse, FastApiError> {
-    // `query.count()` renders the subquery count.
-    let count: Option<CountRow> = state
-        .mysql
-        .fetch_optional(
-            &format!(
-                "SELECT count(*) AS count_1 \nFROM (SELECT {KIND_COLUMNS} \n\
-                 FROM kinds \nWHERE {MODEL_FILTER}) AS anon_1"
-            ),
-            (),
-        )
-        .await
-        .map_err(internal)?;
-    let total = count.map(|row| row.count_1).unwrap_or(0);
-
     // `query.all()`: the unordered row set SQLAlchemy returns.
     let rows: Vec<KindRow> = state
         .mysql
@@ -203,6 +186,16 @@ async fn public_models(
         .await
         .map_err(internal)?;
 
+    Ok(model_page(rows, page, limit, search))
+}
+
+fn model_page(
+    rows: Vec<KindRow>,
+    page: i64,
+    limit: i64,
+    search: Option<&str>,
+) -> PublicModelListResponse {
+    let term = search.unwrap_or_default().trim().to_lowercase();
     let mut models: Vec<SortedRow> = rows
         .into_iter()
         .map(|row| {
@@ -213,14 +206,20 @@ async fn public_models(
                 row,
             }
         })
+        .filter(|model| {
+            term.is_empty()
+                || model.sort_key.contains(&term)
+                || model.row.name.to_lowercase().contains(&term)
+        })
         .collect();
+    let total = models.len() as i64;
 
     // `sorted(models, key=lambda m: _get_display_name(m).lower())`: a stable
     // sort, so equal keys keep the database row order.
-    models.sort_by_cached_key(|model| model.sort_key.clone());
+    models.sort_by(|left, right| left.sort_key.cmp(&right.sort_key));
 
     // `sorted_models[start_idx:end_idx]`.
-    let start = usize::try_from((page - 1) * limit).unwrap_or(usize::MAX);
+    let start = usize::try_from((page - 1).saturating_mul(limit)).unwrap_or(usize::MAX);
     let take = usize::try_from(limit).unwrap_or(usize::MAX);
     let items = models
         .into_iter()
@@ -229,7 +228,7 @@ async fn public_models(
         .map(|model| item(model.view, model.row))
         .collect();
 
-    Ok(PublicModelListResponse { total, items })
+    PublicModelListResponse { total, items }
 }
 
 /// `_model_to_response`: project one row and its document view into the item.
@@ -433,6 +432,26 @@ fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     FastApiError::unhandled()
 }
 
+pub(super) async fn refresh(
+    state: &ResourceLibraryState,
+    id: i64,
+) -> Result<serde_json::Value, FastApiError> {
+    let raw = crate::admin_public_writes::refresh_row(state, id).await?;
+    let row = (|| -> brz_mysql::MysqlResult<KindRow> {
+        Ok(KindRow {
+            id: raw.get_required("id")?,
+            name: raw.get_required("name")?,
+            namespace: raw.get_required("namespace")?,
+            json: raw.get_required("json")?,
+            is_active: raw.get_required("is_active")?,
+            created_at: raw.get_required("created_at")?,
+            updated_at: raw.get_required("updated_at")?,
+        })
+    })()
+    .map_err(|_| FastApiError::internal())?;
+    serde_json::to_value(item(model_view(&row), row)).map_err(|_| FastApiError::internal())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,6 +479,32 @@ mod tests {
             created_at: chrono::NaiveDateTime::default(),
             updated_at: chrono::NaiveDateTime::default(),
         }
+    }
+
+    #[test]
+    fn filtered_total_precedes_stable_pagination() {
+        let named = document(
+            Some(object(vec![(
+                "displayName",
+                LooseJson::String("Beta".into()),
+            )])),
+            None,
+        );
+        let plain = document(None, None);
+        let rows = || {
+            vec![
+                row(1, "other", &named),
+                row(2, "beta", &plain),
+                row(3, "alpha", &plain),
+            ]
+        };
+        let result = model_page(rows(), 2, 1, Some("  BeTA "));
+        assert_eq!(result.total, 2);
+        assert_eq!(result.items[0].id, 2);
+        assert_eq!(model_page(rows(), 1, 1, Some("other")).total, 1);
+        let result = model_page(rows(), 1, 1, None);
+        assert_eq!(result.total, 3);
+        assert_eq!(result.items[0].id, 3);
     }
 
     #[test]

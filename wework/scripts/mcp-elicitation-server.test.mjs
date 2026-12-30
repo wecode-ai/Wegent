@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { unwatchFile, watchFile } from 'node:fs'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,14 @@ for (const action of ['accept', 'cancel']) {
       const directory = await mkdtemp(join(tmpdir(), 'wework-mcp-concurrent-'))
       const evidencePath = join(directory, 'evidence.jsonl')
       const scenario = `concurrent_${action}`
+      // tools/list may reply before the independent tools/call finishes writing its marker.
+      const enteredPath = `${evidencePath}.concurrent.${scenario}.entered`
+      const entered = new Promise(resolve => {
+        watchFile(enteredPath, { interval: 10 }, stats => {
+          if (stats.size >= 'entered'.length) resolve()
+        })
+      })
+      t.after(() => unwatchFile(enteredPath))
       const server = spawn(
         process.execPath,
         [
@@ -48,6 +57,8 @@ for (const action of ['accept', 'cancel']) {
       // An unrelated request is serviced while the original tools/call is held.
       send({ id: 2, method: 'tools/list' })
       assert.equal((await receive()).id, 2)
+      await entered
+      assert.equal(await readFile(enteredPath, 'utf8'), 'entered')
       await assert.rejects(stat(`${evidencePath}.concurrent`), { code: 'ENOENT' })
       await writeFile(`${evidencePath}.concurrent.${scenario}.ready`, 'ready')
       const elicitation = await receive()

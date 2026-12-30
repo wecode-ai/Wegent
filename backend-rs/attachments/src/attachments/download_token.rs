@@ -18,16 +18,11 @@
 //! rotation. Every decode, claim, and user failure is one indistinguishable
 //! outcome that the caller renders as `401 {"detail": "Invalid download
 //! token"}`; a database failure is not an authentication failure.
-//!
-//! Re-opened 2026-10-12 (round 5): after merging canonical 140f28ffd (which
-//! applied the smart-apps download response_jwt rule), the download-token
-//! port was re-verified with no behavior change; this note only changes the
-//! target fingerprint for a fresh handoff.
 
 use super::auth::UserRow;
 use crate::config::AuthConfig;
 use brz_mysql::MysqlResult;
-use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use jsonwebtoken::{DecodingKey, Validation, decode};
 use serde::Deserialize;
 
 /// `DOWNLOAD_TOKEN_SCOPE`.
@@ -58,25 +53,28 @@ struct IssuedDownloadTokenClaims<'a> {
 /// scope, the attachment id, the issuing user (`user_id`/`sub`), a purpose,
 /// and an `exp` `DOWNLOAD_TOKEN_EXPIRE_SECONDS` in the future. `None` when
 /// signing fails (the caller renders the source's unhandled 500).
-pub fn create_download_token(
+pub async fn create_download_token(
     config: &AuthConfig,
     attachment_id: i64,
     user_id: i32,
     user_name: &str,
     purpose: &str,
 ) -> Option<String> {
+    let issued = chrono::Utc::now();
     let claims = IssuedDownloadTokenClaims {
         scope: DOWNLOAD_TOKEN_SCOPE,
         attachment_id,
         user_id,
         sub: user_name,
         purpose,
-        exp: chrono::Utc::now().timestamp() + DOWNLOAD_TOKEN_EXPIRE_SECONDS,
+        exp: issued.timestamp() + DOWNLOAD_TOKEN_EXPIRE_SECONDS,
     };
-    encode(
-        &Header::new(super::auth::algorithm(config)),
-        &claims,
-        &EncodingKey::from_secret(config.jwt_key.as_bytes()),
+    let payload =
+        wegent_python_compat::json_compat::python_json_compact(&serde_json::to_value(claims).ok()?);
+    wegent_identity::wework_auth_tokens::sign_ordered_jwt(
+        &config.jwt_key,
+        &config.algorithm,
+        &payload,
     )
     .ok()
 }
@@ -87,6 +85,8 @@ pub fn create_download_token(
 /// both otherwise share `Download`'s policy probe but stream inline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownloadPurpose {
+    /// Only the API-key route can select this purpose.
+    Open,
     Download,
     Playback,
     Share,
@@ -206,6 +206,21 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn signature_input_preserves_python_jose_key_order_and_escaping() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let token = create_download_token(&config(), 10, 12, "李", PLAYBACK_PURPOSE)
+            .await
+            .unwrap();
+        let mut parts = token.split('.');
+        let header = URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap();
+        assert_eq!(header, br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload =
+            String::from_utf8(URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap()).unwrap();
+        assert!(payload.starts_with(r#"{"scope":"attachment_download","attachment_id":10,"user_id":12,"sub":"\u674e","purpose":"playback","exp":"#));
+        assert!(decode_download_token(&config(), &token).is_some());
+    }
+
     fn token_for(claims: serde_json::Value, key: &str) -> String {
         jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
@@ -294,10 +309,11 @@ mod tests {
     /// The minted token carries exactly the source claim set, signs with the
     /// active key, and expires `DOWNLOAD_TOKEN_EXPIRE_SECONDS` from now; the
     /// existing decoder accepts it.
-    #[test]
-    fn mints_a_token_the_decoder_accepts() {
+    #[tokio::test]
+    async fn mints_a_token_the_decoder_accepts() {
         let before = chrono::Utc::now().timestamp();
         let token = create_download_token(&config(), 1373657, 626, "hanlin10", DOWNLOAD_PURPOSE)
+            .await
             .expect("signs");
         let decoded = decode_download_token(&config(), &token).expect("decodes");
         assert_eq!(decoded.scope.as_deref(), Some(DOWNLOAD_TOKEN_SCOPE));

@@ -1,0 +1,21 @@
+{
+  "revision": "d72be4c081af",
+  "parents": [
+    "c9f6ea420d17"
+  ],
+  "source": "20261216_d72be4c081af_agent_project_agreements.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_agent_projects ON loop_items (resource_type, (CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24))), status, id, cloud_project_id)"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX idx_agent_projects ON loop_items"
+      ]
+    }
+  ]
+}

@@ -21,6 +21,11 @@ commands. `auth-overlay/` adds a function inside the upstream auth package to us
 its existing refresh lock and exact-account deletion. Shared framing lives in
 `../plugin-auth-go`.
 
+`chat-overlay/` shares the DWS resource download URL policy with source image
+reads. Public OSS links signed for HTTP are upgraded to HTTPS before the request.
+The adapter allows only same-origin redirects and validates up to 8 MiB in
+memory. Download URLs and headers stay inside the adapter.
+
 ```bash
 uv run --project backend python sdk/dws-auth/build.py \
   --output executor/target/dws-auth/dws-account-auth --test

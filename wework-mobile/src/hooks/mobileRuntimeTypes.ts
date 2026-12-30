@@ -1,7 +1,12 @@
+import type { ReplyPredictionTarget } from '@/services/replyPredictions'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
-import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
+import type {
+  RuntimeCommandApprovalMode,
+  RuntimePermissionMode,
+} from '@/services/runtimePermissionPreference'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
+import type { conversationPinTarget } from '@/domain/conversationActions'
 import type {
   Attachment,
   ChatMessage,
@@ -21,11 +26,17 @@ import type {
 } from '@/types/runtime'
 
 export interface MobileRuntimeState {
+  pendingSignals: import('@/domain/pendingSignals').PendingSignals
+  captureReceipt: import('@/domain/followUpQueue').CaptureReceipt
+  issueTasks: ReadonlyMap<string, import('@/types/runtime').RuntimeTaskSummary>
+  subscribeRevocations: import('@/services/runtimeSessionCache').RuntimeSessionCache['subscribeRevocations']
   api: RuntimeApi
+  replyPrediction?: ReplyPredictionTarget | null
   fileTarget: MobileWorkspaceFileTarget | null
   work: RuntimeWorkListResponse
   taskRunningByKey: ReadonlyMap<string, boolean>
   devices: DeviceInfo[]
+  cloudModels: UnifiedModel[]
   cloudConnected: boolean
   failures: RuntimeFailureAction[]
   retryFailure: (failure: RuntimeFailureAction) => Promise<void>
@@ -33,6 +44,7 @@ export interface MobileRuntimeState {
   conversations: ConversationItem[]
   messages: ChatMessage[]
   currentAddress: RuntimeTaskAddress | null
+  currentPinTarget: ReturnType<typeof conversationPinTarget>
   currentTitle: string
   setConversationPinned: (address: RuntimeTaskAddress, pinned: boolean) => Promise<void>
   renameConversation: (address: RuntimeTaskAddress, title: string) => Promise<void>
@@ -48,19 +60,24 @@ export interface MobileRuntimeState {
   selectedModel: UnifiedModel | null
   selectedModelOptions: ModelOptions
   permissionMode: RuntimePermissionMode
+  commandApproval?: RuntimeCommandApprovalMode
   loading: boolean
   listSnapshotReady: boolean
   conversationLoading: boolean
   historyLoaded: boolean
+  historyFailure?: Pick<RuntimeFailureAction, 'error' | 'retrying' | 'retry'>
   beforeCursor: string | null
+  historyPrunedThrough?: number | null
   loadingMoreMessagesBefore: boolean
   refreshing: boolean
+  refreshingConversation: boolean
   sending: boolean
   running: boolean
   stopping: boolean
   error: string | null
   connectionError: string | null
   refresh: () => Promise<void>
+  refreshConversation: () => Promise<void>
   loadMoreMessagesBefore: () => Promise<void>
   openConversation: (item: ConversationItem) => Promise<void>
   startNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
@@ -68,7 +85,12 @@ export interface MobileRuntimeState {
   selectAllDevices: () => void
   selectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
   selectModel: (model: UnifiedModel, options?: ModelOptions) => void
-  selectPermissionMode: (mode: RuntimePermissionMode) => void
+  selectPermissionMode: (
+    mode: RuntimePermissionMode,
+    commandApproval?: RuntimeCommandApprovalMode
+  ) => void
+  selectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void
+  followUp?: import('./mobileFollowUp').MobileFollowUp
   send: (message: string, options?: NewConversationOptions) => Promise<boolean>
   stop: () => Promise<boolean>
   respondToUserInput: (response: RequestUserInputResponse) => Promise<boolean>

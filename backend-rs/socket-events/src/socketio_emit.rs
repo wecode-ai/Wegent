@@ -13,6 +13,42 @@
 
 use std::{sync::OnceLock, time::Duration};
 
+static MANAGER: ManagerIdentity = ManagerIdentity(OnceLock::new());
+
+struct ManagerIdentity(OnceLock<String>);
+
+impl ManagerIdentity {
+    fn id(&self) -> &str {
+        self.0.get_or_init(uuid4_hex)
+    }
+
+    fn matches(&self, host: &str) -> bool {
+        self.0.get().is_some_and(|id| id == host)
+    }
+
+    fn bind(&self, id: String) -> std::io::Result<()> {
+        if let Err(id) = self.0.set(id)
+            && !self.matches(&id)
+        {
+            return Err(std::io::Error::other(
+                "Socket.IO identity already initialized before ACK worker",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn initialize_manager_id() -> std::io::Result<()> {
+    let id = MANAGER.0.get().cloned().unwrap_or_else(uuid4_hex);
+    MANAGER.bind(id)
+}
+
+/// Subscription traffic can arrive before the ACK worker binds the manager
+/// identity. Until this process has an identity, no received frame is its echo.
+pub fn is_local_host(host: &str) -> bool {
+    MANAGER.matches(host)
+}
+
 /// The manager's channel (`AsyncRedisManager` default).
 pub const SOCKETIO_CHANNEL: &str = "socketio";
 /// The device capability API's acknowledgement budget.
@@ -22,18 +58,36 @@ pub const CAPABILITY_SYNC_ACK_TIMEOUT: Duration = Duration::from_secs(180);
 ///
 /// `uuid4()` draws 16 random bytes and forces the UUID v4 version and RFC 4122
 /// variant bits; `.hex` renders them as 32 lowercase hex characters. The value
-/// is random per process, so it cannot match a recorded value; the message
-/// shape and channel are what a publish preserves. It is shared by every
-/// migrated emit so one process keeps a single manager identity.
+/// is random per process. The server manager shares
+/// this identity across its emits. Write-only managers own separate identities.
 pub fn host_id() -> &'static str {
-    static HOST_ID: OnceLock<String> = OnceLock::new();
-    HOST_ID.get_or_init(|| {
-        let mut bytes = [0u8; 16];
-        getrandom::getrandom(&mut bytes).expect("OS randomness is available");
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    })
+    MANAGER.id()
+}
+
+enum Origin<'a> {
+    Server,
+    LocalDispatch,
+    WriteOnly(&'a str),
+}
+
+/// A separate Redis publisher has no local sockets. The subscribed server
+/// must receive this frame even when both managers run in the same process.
+pub fn emit_from_writer(
+    writer_id: &str,
+    event: &str,
+    data: &str,
+    namespace: &str,
+    room: &str,
+) -> String {
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        room,
+        "null",
+        "null",
+        Origin::WriteOnly(writer_id),
+    )
 }
 
 /// `AsyncPubSubManager.emit`'s queued message, serialized exactly like
@@ -56,7 +110,15 @@ pub fn emit_message_with_callback(
         Some((sid, id)) => format!("[\"{sid}\", \"{namespace}\", {id}]"),
         None => "null".to_string(),
     };
-    emit_message_envelope(event, data, namespace, room, "null", &callback, false)
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        room,
+        "null",
+        &callback,
+        Origin::Server,
+    )
 }
 
 /// Publish a call that the sender already dispatches through its own socket.
@@ -68,7 +130,15 @@ pub fn emit_message_after_local_dispatch(
     callback_id: u64,
 ) -> String {
     let callback = format!("[\"{socket_id}\", \"{namespace}\", {callback_id}]");
-    emit_message_envelope(event, data, namespace, socket_id, "null", &callback, true)
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        socket_id,
+        "null",
+        &callback,
+        Origin::LocalDispatch,
+    )
 }
 
 /// `AsyncPubSubManager.emit` with `skip_sid` set to one connection id.
@@ -87,7 +157,15 @@ pub fn emit_message_skipping(
         Some(sid) => format!("\"{sid}\""),
         None => "null".to_string(),
     };
-    emit_message_envelope(event, data, namespace, room, &skip_sid, "null", false)
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        room,
+        &skip_sid,
+        "null",
+        Origin::Server,
+    )
 }
 
 /// The shared message envelope with the rendered `skip_sid` and `callback`.
@@ -98,18 +176,18 @@ fn emit_message_envelope(
     room: &str,
     skip_sid: &str,
     callback: &str,
-    local_dispatch: bool,
+    origin: Origin<'_>,
 ) -> String {
-    let dispatch = if local_dispatch {
-        ", \"local_dispatch\": true"
-    } else {
-        ""
+    let (sender, dispatch) = match origin {
+        Origin::Server => (host_id(), ""),
+        Origin::LocalDispatch => (host_id(), ", \"local_dispatch\": true"),
+        Origin::WriteOnly(writer_id) => (writer_id, ""),
     };
     format!(
         "{{\"method\": \"emit\", \"event\": \"{event}\", \"data\": {data}, \"binary\": false, \
          \"namespace\": \"{namespace}\", \"room\": \"{room}\", \"skip_sid\": {skip_sid}, \
          \"callback\": {callback}, \"host_id\": \"{}\"{dispatch}}}",
-        host_id()
+        sender
     )
 }
 
@@ -126,6 +204,16 @@ pub fn device_execution_message(
     namespace: &str,
     room: &str,
 ) -> String {
+    device_execution_message_with_host(event, payload, namespace, room, &fresh_host_id())
+}
+
+pub fn device_execution_message_with_host(
+    event: &str,
+    payload: &serde_json::Value,
+    namespace: &str,
+    room: &str,
+    host: &str,
+) -> String {
     let data =
         wegent_python_compat::json_compat::python_json_value(&serde_json::Value::Array(vec![
             payload.clone(),
@@ -133,12 +221,22 @@ pub fn device_execution_message(
     format!(
         "{{\"method\": \"emit\", \"event\": {event:?}, \"data\": {data}, \
          \"namespace\": {namespace:?}, \"room\": {room:?}, \"host_id\": {:?}}}",
-        fresh_host_id()
+        host
     )
 }
 
 /// `uuid.uuid4().hex`, freshly generated for one direct publish.
 fn fresh_host_id() -> String {
+    uuid4_hex()
+}
+
+/// `uuid.uuid4().hex`: 16 random bytes with the v4 version and RFC 4122
+/// variant bits forced, rendered as 32 lowercase hex characters.
+///
+/// The source stamps a fresh `request_id = uuid4().hex` on every
+/// `runtime_rpc_service.call` request envelope, so the target needs the same
+/// generator for that field.
+pub fn uuid4_hex() -> String {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).expect("OS randomness is available");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -149,6 +247,19 @@ fn fresh_host_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_frames_before_the_ack_worker_do_not_allocate_a_local_identity() {
+        let manager = ManagerIdentity(OnceLock::new());
+        assert!(!manager.matches("remote"));
+        let local = uuid4_hex();
+        manager.bind(local.clone()).unwrap();
+        assert_eq!(manager.id(), local);
+        assert!(manager.matches(&local));
+        assert!(!manager.matches("remote"));
+        manager.bind(local).unwrap();
+        assert!(manager.bind("conflicting".to_owned()).is_err());
+    }
 
     #[test]
     fn host_id_is_a_stable_uuid4_hex_identity() {
@@ -179,6 +290,29 @@ mod tests {
             assert!(!first.contains(absent), "unexpected {absent}");
         }
         assert_ne!(first, second, "each publish gets a fresh identity");
+    }
+
+    #[test]
+    fn device_execution_message_preserves_compact_host_and_request_ids() {
+        let host = "0123456789ab4def8123456789abcdef";
+        let payload = serde_json::json!({"request_id": "89abcdef"});
+        let message = device_execution_message_with_host(
+            "task:execute",
+            &payload,
+            "/local-executor",
+            "device:1:local",
+            host,
+        );
+        let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message["host_id"], host);
+        assert_eq!(message["data"][0]["request_id"], "89abcdef");
+        let generated = uuid4_hex();
+        assert_eq!(generated.len(), 32);
+        assert!(
+            generated
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
     }
 
     #[test]

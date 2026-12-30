@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isIssueVersionConflict } from '../issue-detail/issueVersionConflict'
-import { newestIssue, mergeIssueReadConfirmation } from './issueReadState'
+import { indexedIssue, isNewerIssue, newestIssue, mergeIssueReadConfirmation } from './issueReadState'
 import { resolveLoadedIssue } from './workspaceControllerState'
 import {
   isExternalGitProject,
@@ -30,6 +30,7 @@ export interface CommandEnvironment {
   messages: CollaborationWorkspaceControllerMessages
   myWorkEnabled: boolean
   preloadHomeSnapshots: boolean
+  loadDefaultIssueCollections?: boolean
   dispatch(action: CollaborationWorkspaceControllerAction): void
   getProjects(): CollaborationProject[]
   getProjectSnapshot(projectId: string): WorkspaceBoardSnapshot | null
@@ -60,6 +61,7 @@ export function createCollaborationWorkspaceControllerCommands(
     messages,
     myWorkEnabled,
     preloadHomeSnapshots = true,
+    loadDefaultIssueCollections = true,
     getProjects,
     getProjectSnapshot,
     getSelectedIssue,
@@ -76,7 +78,6 @@ export function createCollaborationWorkspaceControllerCommands(
   let catalogProjects = getProjects()
   let projectLoadRevision = 0
   let selectedIssueLoadRevision = 0
-  const selectedIssueAttachmentsRevisions = new Map<string, number>()
   const selectedIssueCommentsRevisions = new Map<string, number>()
   const selectedIssueAssignmentsRevisions = new Map<string, number>()
   const projectMutationGenerations = new Map<string, number>()
@@ -546,22 +547,29 @@ export function createCollaborationWorkspaceControllerCommands(
     },
     markIssueRead,
     confirmIssueRead,
-    async loadSelectedIssue(issueId) {
+    async loadSelectedIssue(issueId, projectId) {
       if (!ownerIsCurrent()) return null
       const revision = ++selectedIssueLoadRevision
-      const attachmentsRevision = collectionRevision(selectedIssueAttachmentsRevisions, issueId)
       const commentsRevision = collectionRevision(selectedIssueCommentsRevisions, issueId)
       const assignmentsRevision = collectionRevision(selectedIssueAssignmentsRevisions, issueId)
       const snapshot = getExternalBoardState()
-      const summary = snapshot.issues.find(issue => issue.id === issueId) ?? null
+      const summary =
+        !projectId || snapshot.project?.id === projectId
+          ? (indexedIssue(snapshot.issues, issueId) ?? null)
+          : null
       dispatch({ type: 'issue-load-started', issueId, summary })
 
       const isCurrent = () => ownerIsCurrent() && revision === selectedIssueLoadRevision
-      const activity = Promise.allSettled([api.attachments.list(issueId), api.comments.list(issueId)])
+      const loadActivity = () => Promise.allSettled([api.comments.list(issueId)])
+      const activity = loadDefaultIssueCollections || summary?.invited_only ? loadActivity() : null
       let issue: CollaborationIssue
       try {
         const detail = await api.issues.get(issueId)
         if (!isCurrent()) return null
+        if (detail.id !== issueId || (projectId && detail.cloud_project_id !== projectId)) {
+          dispatch({ type: 'issue-load-failed', issueId, unavailable: true })
+          return null
+        }
         issue = resolveLoadedIssue(
           { issues: getExternalBoardState().issues, selectedIssue: getSelectedIssue() },
           detail
@@ -570,34 +578,35 @@ export function createCollaborationWorkspaceControllerCommands(
           throw new Error(messages.loadFailed)
         }
         dispatch({ type: 'issue-detail-loaded', issue })
-      } catch {
-        if (isCurrent()) dispatch({ type: 'issue-load-failed', issueId })
+      } catch (error) {
+        if (!isCurrent()) return null
+        const status = error && typeof error === 'object' && 'status' in error ? error.status : null
+        dispatch({
+          type: 'issue-load-failed',
+          issueId,
+          unavailable: status === 403 || status === 404,
+        })
         return null
       }
 
       try {
-        const [attachments, comments] = await activity
+        const needsCollections = loadDefaultIssueCollections || issue.invited_only === true
+        const [comments] = needsCollections ? await (activity ?? loadActivity()) : []
         if (!isCurrent()) return null
-        if (attachments.status === 'rejected') throw attachments.reason
-        if (comments.status === 'rejected') throw comments.reason
+        if (comments?.status === 'rejected') throw comments.reason
         const [loadedAssignments, executions] = await Promise.all([
           api.assignments ? api.assignments.list(issueId) : Promise.resolve([]),
-          api.executions && !issue.invited_only
-            ? api.executions
-                .list(issue.cloud_project_id, { includeTerminal: true })
-                .then(items => items.filter(execution => execution.loop_item_id === issueId))
+          needsCollections && api.executions && !issue.invited_only
+            ? api.executions.list(issue.cloud_project_id, { includeTerminal: true, issueId })
             : Promise.resolve([]),
         ])
         if (!isCurrent()) return null
         dispatch({
           type: 'issue-collections-loaded',
           issueId,
-          attachments: attachments.value,
-          comments: comments.value,
+          comments: comments?.value ?? [],
           assignments: loadedAssignments,
           executions,
-          preserveAttachments:
-            attachmentsRevision !== collectionRevision(selectedIssueAttachmentsRevisions, issueId),
           preserveComments:
             commentsRevision !== collectionRevision(selectedIssueCommentsRevisions, issueId),
           preserveAssignments:
@@ -711,12 +720,10 @@ export function createCollaborationWorkspaceControllerCommands(
     async archiveIssue(issueId, options) {
       if (!ownerIsCurrent()) return false
       try {
-        const archivedIssue = getExternalBoardState().issues.find(
-          candidate => candidate.id === issueId
-        )
+        const archivedIssue = indexedIssue(getExternalBoardState().issues, issueId)
         await api.issues.archive(issueId)
         if (archivedIssue) markProjectMutated(archivedIssue.cloud_project_id)
-        dispatch({ type: 'remove-issue', issueId })
+        dispatch({ type: 'remove-issue', issueId, projectId: archivedIssue?.cloud_project_id })
         return true
       } catch (error) {
         reportError(messages.saveFailed)
@@ -738,13 +745,16 @@ export function createCollaborationWorkspaceControllerCommands(
         reportError(messages.loadFailed, 'load')
       }
     },
-    async refreshProjectAgents(projectId) {
+    async refreshProjectAgents(projectId, roster) {
       if (!ownerIsCurrent()) return
       try {
         dispatch({
           type: 'replace-project-agents',
           projectId,
-          agents: await api.agents.list(projectId),
+          // The management list includes archived agents. Only active rows can be assigned.
+          agents: roster
+            ? roster.filter(agent => agent.status === 'active' || agent.status == null)
+            : await api.agents.list(projectId),
         })
       } catch {
         reportError(messages.loadFailed, 'load')
@@ -762,6 +772,13 @@ export function createCollaborationWorkspaceControllerCommands(
       catalogProjects = catalogProjects.map(item => (item.id === project.id ? project : item))
       dispatch({ type: 'replace-project', project })
     },
+    mergeIssues: issues => {
+      if (!ownerIsCurrent() || !issues.length) return
+      const projectId = issues[0].cloud_project_id
+      if (!issues.every(issue => issue.cloud_project_id === projectId)) return
+      markProjectMutated(projectId)
+      dispatch({ type: 'merge-issues', projectId, issues })
+    },
     appendIssue: issue => {
       if (!ownerIsCurrent()) return
       markProjectMutated(issue.cloud_project_id)
@@ -769,19 +786,22 @@ export function createCollaborationWorkspaceControllerCommands(
     },
     replaceIssue: issue => {
       if (!ownerIsCurrent()) return
+      const selected = getSelectedIssue()
+      // Activity reads can repeat an already displayed revision while a push is loading.
+      const invalidates =
+        !selected ||
+        selected.id !== issue.id ||
+        selected.cloud_project_id !== issue.cloud_project_id ||
+        isNewerIssue(issue, selected)
       console.debug('[collaboration-workspace] received issue replacement', {
         issueId: issue.id,
         version: issue.version,
-        selectedIssueId: getSelectedIssue()?.id ?? null,
+        selectedIssueId: selected?.id ?? null,
+        selectedVersion: selected?.version,
+        invalidates,
       })
-      markProjectMutated(issue.cloud_project_id)
+      if (invalidates) markProjectMutated(issue.cloud_project_id)
       dispatch({ type: 'replace-issue', issue })
-    },
-    replaceAttachments: (issueId, attachments) => {
-      if (!ownerIsCurrent()) return
-      if (getSelectedIssue()?.id !== issueId) return
-      incrementCollectionRevision(selectedIssueAttachmentsRevisions, issueId)
-      dispatch({ type: 'replace-attachments', attachments })
     },
     replaceComments: (issueId, comments) => {
       if (!ownerIsCurrent()) return

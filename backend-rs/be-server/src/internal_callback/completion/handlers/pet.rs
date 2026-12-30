@@ -7,12 +7,13 @@
 //! A completed task grants the owner one chat of experience: the Pet Kind row
 //! is read (and created when absent), its spec advanced, and the Socket.IO
 //! `pet:experience_gained` frame published to the owner's room.
-use brz_mysql::{Json, Mysql, MysqlRow};
+use brz_mysql::{Json, Mysql, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 use brz_redis::Redis;
 use serde_json::{Map, Value, json};
 
-use super::{local_datetime, now_local};
 use crate::internal_callback::py_json::python_dumps;
+use crate::sql_support::{StatementArg, render_source_text};
+use chrono::{Datelike, Local, NaiveDate};
 
 use crate::internal_callback::completion::Completion;
 use crate::internal_callback::completion::TaskCompletedEvent;
@@ -33,90 +34,22 @@ pub(crate) async fn handle_task_completed_for_pet<M: Mysql, R: Redis>(
         return;
     }
     let user_id = event.user_id;
-    let (pet_id, mut resource) = match load_pet(ctx, user_id).await {
-        Some(pet) => pet,
-        None => match create_pet(ctx, user_id).await {
-            Some(pet) => pet,
-            None => return,
-        },
-    };
-
-    let Some(Value::Object(spec)) = resource.get("spec").cloned() else {
-        return;
-    };
-    let mut spec = spec;
-    let today = now_local().date();
-    let today_text = today.format("%Y-%m-%d").to_string();
-
-    // `_update_streak`
-    let last_active = spec
-        .get("lastActiveDate")
-        .and_then(Value::as_str)
-        .and_then(|value| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok());
-    let current_streak = spec
-        .get("currentStreak")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let (new_streak, is_new_day) = match last_active {
-        None => (1, true),
-        Some(last) => match (today - last).num_days() {
-            0 => (current_streak, false),
-            1 => (current_streak + 1, true),
-            _ => (1, true),
-        },
-    };
-    if is_new_day {
-        spec.insert("currentStreak".into(), json!(new_streak));
-        spec.insert("lastActiveDate".into(), Value::String(today_text));
-        let longest = spec
-            .get("longestStreak")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        if new_streak > longest {
-            spec.insert("longestStreak".into(), json!(new_streak));
-        }
-    }
-
-    // `multiplier` and the gained experience.
-    let multiplier = streak_multiplier(
-        spec.get("currentStreak")
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-    );
-    let exp_gained = (EXP_PER_CHAT as f64 * multiplier).ceil() as i64;
-    let total_chats = spec.get("totalChats").and_then(Value::as_i64).unwrap_or(0) + 1;
-    let old_stage = spec.get("stage").and_then(Value::as_i64).unwrap_or(1);
-    let experience = spec.get("experience").and_then(Value::as_i64).unwrap_or(0) + exp_gained;
-    spec.insert("totalChats".into(), json!(total_chats));
-    spec.insert("experience".into(), json!(experience));
-    spec.insert("stage".into(), json!(calculate_stage(experience)));
-    let evolved = spec.get("stage").and_then(Value::as_i64).unwrap_or(1) > old_stage;
-
-    if let Value::Object(root) = &mut resource {
-        root.insert("spec".into(), Value::Object(spec.clone()));
-    }
-
-    let payload = python_dumps(&resource);
-    let sql = sql::update_kind_json();
-    let updated_at = local_datetime(now_local());
     let mysql = ctx
         .mysql
-        .route(crate::task_routing::ByTaskId(pet_id as u64));
-    // A single statement runs on the pooled connection's autocommit; no
-    // explicit transaction or COMMIT is needed.
-    if let Err(error) = mysql.execute(sql, (payload, updated_at, pet_id)).await {
-        tracing::warn!(%error, "pet experience update failed");
-        return;
-    }
-    // `add_chat_experience` (`app/services/pet/manager.py:659-660`):
-    // `db.commit()` then `db.refresh(pet)`, whose ORM primary-key load re-reads
-    // the row the frame's values were computed from. The refreshed document only
-    // reaches the handler's logging, so the frame below keeps the values above.
-    let _refreshed: Option<MysqlRow> = mysql
-        .fetch_optional(sql::kind_refresh_by_id(), (pet_id,))
-        .await
-        .ok()
-        .flatten();
+        .route(crate::task_routing::ByTaskId(user_id as u64));
+    let ChatReward {
+        exp_gained,
+        experience,
+        multiplier,
+        new_stage,
+        evolved,
+    } = match add_chat_experience(&mysql, user_id).await {
+        Ok(reward) => reward,
+        Err(error) => {
+            tracing::warn!(%error, "pet experience update failed");
+            return;
+        }
+    };
 
     // `emit_pet_experience_gained`
     let room = format!("user:{user_id}");
@@ -135,7 +68,6 @@ pub(crate) async fn handle_task_completed_for_pet<M: Mysql, R: Redis>(
     if evolved {
         // `emit_pet_stage_evolved`: the stage-evolution frame published when a
         // threshold is crossed.
-        let new_stage = spec.get("stage").and_then(Value::as_i64).unwrap_or(1);
         let old_stage = new_stage - 1;
         let mut payload = Map::new();
         payload.insert("old_stage".into(), json!(old_stage));
@@ -159,6 +91,139 @@ pub(crate) async fn handle_task_completed_for_pet<M: Mysql, R: Redis>(
         {
             tracing::warn!(%error, "pet stage evolved emit failed");
         }
+    }
+}
+
+struct ChatReward {
+    exp_gained: i64,
+    experience: i64,
+    multiplier: f64,
+    new_stage: i64,
+    evolved: bool,
+}
+
+fn clock_error(error: impl std::fmt::Display) -> MysqlError {
+    MysqlError::Database {
+        code: None,
+        sql_state: None,
+        message: error.to_string(),
+    }
+}
+
+/// The owner lookup and update share the source session. A new pet is
+/// committed first, then refreshed before applying its initial reward.
+async fn add_chat_experience(mysql: &impl Mysql, user_id: i64) -> MysqlResult<ChatReward> {
+    let lookup = sql::pet_kind().replacen('?', &user_id.to_string(), 1);
+    let (pet_id, reward) = mysql
+        .with_transaction(async |tx| {
+            let row: Option<MysqlRow> = tx.fetch_optional(lookup.as_str(), ()).await?;
+            if let Some(row) = row {
+                let id = row.get_required("kinds_id")?;
+                let resource = row.get_required::<Json<Value>>("kinds_json")?.0;
+                return Ok((id, Some(update_pet(tx, id, resource).await?)));
+            }
+            Ok((create_pet(tx, user_id).await?, None))
+        })
+        .await?;
+    let refresh = sql::kind_refresh_by_id().replace('?', &pet_id.to_string());
+    let reward = match reward {
+        Some(reward) => reward,
+        None => {
+            mysql
+                .with_transaction(async |tx| {
+                    let row: MysqlRow = tx.fetch_one(refresh.as_str(), ()).await?;
+                    update_pet(tx, pet_id, row.get_required::<Json<Value>>("json")?.0).await
+                })
+                .await?
+        }
+    };
+    let _: MysqlRow = mysql.fetch_one(refresh, ()).await?;
+    Ok(reward)
+}
+
+async fn update_pet(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    mut resource: Value,
+) -> MysqlResult<ChatReward> {
+    // Python date.today() has day precision, independent of the later audit clock.
+    let ordinal = i64::from(Local::now().date_naive().num_days_from_ce());
+    let today = i32::try_from(ordinal)
+        .ok()
+        .and_then(NaiveDate::from_num_days_from_ce_opt)
+        .ok_or_else(|| clock_error("invalid pet activity day"))?;
+    let spec = resource
+        .get_mut("spec")
+        .and_then(Value::as_object_mut)
+        .ok_or(MysqlError::RowNotFound)?;
+    let reward = apply_chat(spec, today);
+    let updated = Local::now();
+    let statement = pet_update(id, &resource, updated.naive_local())?;
+    tx.execute(statement, ()).await?;
+    Ok(reward)
+}
+
+fn pet_update(id: i64, resource: &Value, updated: chrono::NaiveDateTime) -> MysqlResult<String> {
+    render_source_text(
+        sql::update_kind_json(),
+        &[
+            StatementArg::Str(python_dumps(resource)),
+            StatementArg::DateTime(updated),
+            StatementArg::Int(id),
+        ],
+    )
+}
+
+fn apply_chat(spec: &mut Map<String, Value>, today: NaiveDate) -> ChatReward {
+    // `_update_streak`
+    let last_active = spec
+        .get("lastActiveDate")
+        .and_then(Value::as_str)
+        .and_then(|value| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok());
+    let current_streak = spec
+        .get("currentStreak")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let (new_streak, is_new_day) = match last_active {
+        None => (1, true),
+        Some(last) => match (today - last).num_days() {
+            0 => (current_streak, false),
+            1 => (current_streak + 1, true),
+            _ => (1, true),
+        },
+    };
+    if is_new_day {
+        spec.insert("currentStreak".into(), json!(new_streak));
+        spec.insert("lastActiveDate".into(), json!(today.to_string()));
+        let longest = spec
+            .get("longestStreak")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if new_streak > longest {
+            spec.insert("longestStreak".into(), json!(new_streak));
+        }
+    }
+
+    // `multiplier` and the gained experience.
+    let multiplier = streak_multiplier(
+        spec.get("currentStreak")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+    );
+    let exp_gained = (EXP_PER_CHAT as f64 * multiplier).ceil() as i64;
+    let total_chats = spec.get("totalChats").and_then(Value::as_i64).unwrap_or(0) + 1;
+    let old_stage = spec.get("stage").and_then(Value::as_i64).unwrap_or(1);
+    let experience = spec.get("experience").and_then(Value::as_i64).unwrap_or(0) + exp_gained;
+    spec.insert("totalChats".into(), json!(total_chats));
+    spec.insert("experience".into(), json!(experience));
+    let new_stage = calculate_stage(experience);
+    spec.insert("stage".into(), json!(new_stage));
+    ChatReward {
+        exp_gained,
+        experience,
+        multiplier,
+        new_stage,
+        evolved: new_stage > old_stage,
     }
 }
 
@@ -196,29 +261,8 @@ fn calculate_stage(experience: i64) -> i64 {
     }
 }
 
-/// `_get_pet_kind`: the owner's Pet Kind row and its CRD document.
-async fn load_pet<M: Mysql, R: Redis>(
-    ctx: &Completion<'_, M, R>,
-    user_id: i64,
-) -> Option<(i64, Value)> {
-    let mysql = ctx
-        .mysql
-        .route(crate::task_routing::ByTaskId(user_id as u64));
-    let row: MysqlRow = mysql
-        .fetch_optional(sql::pet_kind(), (user_id,))
-        .await
-        .ok()
-        .flatten()?;
-    let id = row.get::<i64>("kinds_id").ok().flatten()?;
-    let json = row.get::<Json<Value>>("kinds_json").ok().flatten()?.0;
-    Some((id, json))
-}
-
-/// `create_pet`: insert the default Pet CRD for an owner, then read it back.
-async fn create_pet<M: Mysql, R: Redis>(
-    ctx: &Completion<'_, M, R>,
-    user_id: i64,
-) -> Option<(i64, Value)> {
+/// Insert the default Pet CRD and return the primary key for db.refresh().
+async fn create_pet(tx: &mut impl MysqlTransaction, user_id: i64) -> MysqlResult<i64> {
     let resource = json!({
         "apiVersion": "agent.wecode.io/v1",
         "kind": "Pet",
@@ -242,18 +286,20 @@ async fn create_pet<M: Mysql, R: Redis>(
         },
         "status": {"state": "Available"},
     });
-    let text = python_dumps(&resource);
-    let mysql = ctx
-        .mysql
-        .route(crate::task_routing::ByTaskId(user_id as u64));
-    mysql
+    let inserted = tx
         .execute(
             sql::insert_pet_kind(),
-            (user_id, "Pet", "my-pet", "default", text, true),
+            (
+                user_id,
+                "Pet",
+                "my-pet",
+                "default",
+                python_dumps(&resource),
+                true,
+            ),
         )
-        .await
-        .ok()?;
-    load_pet(ctx, user_id).await
+        .await?;
+    i64::try_from(inserted.last_insert_id).map_err(|_| MysqlError::RowNotFound)
 }
 
 /// `_generate_svg_seed`: 32 random bytes as hex.
@@ -266,6 +312,28 @@ fn svg_seed() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_day_is_independent_of_the_sql_update_time() {
+        let mut pet = json!({"spec":{"lastActiveDate":"2025-02-28","currentStreak":6,
+            "longestStreak":6,"experience":998,"totalChats":20,"stage":1}});
+        let day = NaiveDate::from_ymd_opt(2025, 2, 28).unwrap();
+        let reward = apply_chat(pet["spec"].as_object_mut().unwrap(), day);
+        assert_eq!(reward.exp_gained, 2);
+        assert!(reward.evolved);
+        assert_eq!(pet["spec"]["currentStreak"], 6);
+        assert_eq!(pet["spec"]["longestStreak"], 6);
+        assert_eq!(pet["spec"]["totalChats"], 21);
+        let next = day.succ_opt().unwrap();
+        let sql = pet_update(7, &pet, next.and_hms_micro_opt(0, 0, 0, 12).unwrap()).unwrap();
+        assert!(sql.contains(r#""lastActiveDate": "2025-02-28""#));
+        assert!(sql.ends_with("updated_at='2025-03-01 00:00:00.000012' WHERE kinds.id = 7"));
+        let reward = apply_chat(pet["spec"].as_object_mut().unwrap(), next);
+        assert_eq!(reward.multiplier, 1.2);
+        assert_eq!(pet["spec"]["currentStreak"], 7);
+        assert_eq!(pet["spec"]["longestStreak"], 7);
+        assert_eq!(pet["spec"]["lastActiveDate"], "2025-03-01");
+    }
 
     #[test]
     fn streak_multipliers_match_the_source_thresholds() {

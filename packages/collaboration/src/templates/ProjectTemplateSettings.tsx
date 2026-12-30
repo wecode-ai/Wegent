@@ -13,7 +13,7 @@ import { templateFailureMessage, templateMessages } from './messages'
 import { TemplateDialog } from './TemplateDialog'
 import { CollaborationTemplatePage } from './CollaborationTemplatePage'
 import { ProjectTemplateApplyDialog } from './ProjectTemplateApplyDialog'
-import { TemplateSaveDialog } from './TemplateSaveDialog'
+import { TemplateSaveDialog, TemplateSaveResult } from './TemplateSaveDialog'
 import type { CollaborationTemplate } from './types'
 import { readTemplateAgents } from './agents'
 import { ProjectSettingsPage } from '../project-manage/ProjectSettingsPage'
@@ -49,7 +49,10 @@ export function ProjectTemplateSettings({
             api.projects.get(projectId),
             api.automations?.list(projectId) ?? Promise.resolve([]),
           ])
-          return { groups, project: { ...latest, automatic_processing_rules: rules } }
+          return {
+            groups,
+            project: { ...latest, automatic_processing_rules: rules },
+          }
         },
         { refreshOnSubscribe: true }
       ),
@@ -60,6 +63,7 @@ export function ProjectTemplateSettings({
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [selected, setSelected] = useState<CollaborationTemplate | null>(null)
+  const [savedIdentity, setSavedIdentity] = useState<string>()
   const [saving, setSaving] = useState<CollaborationTemplate | null>(null)
   const [selectionScope, setSelectionScope] = useState(resource)
   if (selectionScope !== resource) {
@@ -69,6 +73,7 @@ export function ProjectTemplateSettings({
     setChoosing(false)
     setSelected(null)
     setSaving(null)
+    setSavedIdentity(undefined)
   }
   const groups = state.data?.groups ?? []
   const configurationProject = state.data?.project ?? project
@@ -97,14 +102,19 @@ export function ProjectTemplateSettings({
     )
   return (
     <ProjectSettingsPage
-      title={m.configuration}
+      title={m.projectTemplates}
       description={m.configurationHint}
       testId="project-template-settings"
     >
       {error && (
         <p role="alert">
           {error}{' '}
-          <ControlButton variant="unstyled" type="button" data-testid="project-template-retry" onClick={() => void reload()}>
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="project-template-retry"
+            onClick={() => void reload()}
+          >
             {m.retry}
           </ControlButton>
         </p>
@@ -115,9 +125,10 @@ export function ProjectTemplateSettings({
             <h2 className="text-base font-medium">{m.importProject}</h2>
             <p className="mt-1 text-sm text-text-secondary">{m.importProjectHint}</p>
           </div>
-          <ControlButton variant="unstyled"
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
-            className="collaboration-template-choice"
             data-testid="project-template-import"
             disabled={loading || !!error}
             onClick={() => setChoosing(true)}
@@ -129,11 +140,17 @@ export function ProjectTemplateSettings({
       <section className="flex flex-wrap items-start justify-between gap-4 border-b border-border py-5">
         <div className="min-w-0 flex-1">
           <h2 className="text-base font-medium">{m.saveTitle}</h2>
-          <p className="mt-1 text-sm text-text-secondary">{m.saveHint}</p>
+          <TemplateSaveResult
+            store={store}
+            identity={savedIdentity}
+            locale={locale}
+            hint={m.saveHint}
+          />
         </div>
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="outline"
+          size="sm"
           type="button"
-          className="collaboration-template-choice"
           data-testid="project-template-save"
           disabled={loading || !!error}
           onClick={async () => {
@@ -157,9 +174,10 @@ export function ProjectTemplateSettings({
           <h2 className="text-base font-medium">{m.export}</h2>
           <p className="mt-1 text-sm text-text-secondary">{m.exportHint}</p>
         </div>
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="outline"
+          size="sm"
           type="button"
-          className="collaboration-template-choice"
           data-testid="project-template-export"
           disabled={loading || !!error}
           onClick={async () => {
@@ -220,6 +238,11 @@ export function ProjectTemplateSettings({
           document={saving}
           store={store}
           locale={locale}
+          onSaved={identity => {
+            if (!resource.hasSubscribers()) return
+            setSavedIdentity(identity)
+            setSaving(null)
+          }}
           onClose={() => setSaving(null)}
         />
       )}

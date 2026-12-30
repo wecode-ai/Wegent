@@ -53,12 +53,12 @@ describe('conversation changes summary', () => {
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
   })
-  const pill = () => renderer.root.findByType('GlassButton' as never)
+  const pill = () => renderer.root.findByProps({ testID: 'conversation-changes' })
   it('shows real counts, opens changes, and does not refetch for unrelated rerenders', async () => {
     await act(() => {
       renderer = create(tree())
     })
-    expect(pill().props.accessibilityLabel).toBe('9 个文件，新增 1004 行，删除 383 行')
+    expect(pill().props.accessibilityLabel).toBe('分支变更，9 个文件，新增 1004 行，删除 383 行')
     await act(() => renderer.update(tree()))
     expect(loadChanges).toHaveBeenCalledTimes(1)
     await act(() => pill().props.onPress())
@@ -102,7 +102,7 @@ describe('conversation changes summary', () => {
     await act(() => {
       renderer = create(tree())
     })
-    expect(renderer.root.findAllByType('GlassButton' as never)).toHaveLength(0)
+    expect(renderer.root.findAllByProps({ testID: 'conversation-changes' })).toHaveLength(0)
   })
   it.each(['empty', 'not-git', 'changes'])(
     'preserves the resolved %s layout while a turn refresh is pending',
@@ -132,7 +132,7 @@ describe('conversation changes summary', () => {
     await act(() => {
       renderer = create(tree())
     })
-    expect(renderer.root.findAllByType('GlassButton' as never)).toHaveLength(0)
+    expect(renderer.root.findAllByProps({ testID: 'conversation-changes' })).toHaveLength(0)
     await act(() => events.active?.('active'))
     expect(pill().props.accessibilityLabel).toContain('9 个文件')
     expect(loadChanges).toHaveBeenCalledTimes(2)

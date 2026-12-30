@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
 
@@ -24,7 +24,7 @@ use super::{
 };
 
 const PREFIX: &str = "wework-rollout-items:";
-const ITEM_LIMIT: usize = 100;
+pub(super) const ITEM_LIMIT: usize = 100;
 const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const INDEX_LIMIT: usize = 8;
 
@@ -44,14 +44,14 @@ struct IndexedTurn {
 #[derive(Default)]
 struct Index {
     length: u64,
+    invalid_event: bool,
     items: Vec<ItemOffset>,
     turns: Vec<IndexedTurn>,
     turn_ids: HashMap<String, usize>,
     context_usage: Option<Value>,
     item_ids: HashMap<(usize, String), usize>,
     identity: Option<FileIdentity>,
-    modified: Option<SystemTime>,
-    observed_length: u64,
+    observed: Option<RolloutObservation>,
     content_hash: Sha256,
     versions: Vec<SourceVersion>,
 }
@@ -114,9 +114,44 @@ fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
     }
 }
 
-fn indexes() -> &'static Mutex<HashMap<PathBuf, Index>> {
-    static INDEXES: OnceLock<Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
+type RolloutIndexes = Mutex<HashMap<PathBuf, Arc<Mutex<Index>>>>;
+
+fn indexes() -> &'static RolloutIndexes {
+    static INDEXES: OnceLock<RolloutIndexes> = OnceLock::new();
     INDEXES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn rollout_index(
+    path: PathBuf,
+    registry: &RolloutIndexes,
+    admit: impl FnOnce() -> Result<bool, AppIpcError>,
+) -> Result<Option<Arc<Mutex<Index>>>, AppIpcError> {
+    let poisoned = || failed("Rollout index registry lock is poisoned");
+    if let Some(index) = registry.lock().map_err(|_| poisoned())?.get(&path) {
+        return Ok(Some(Arc::clone(index)));
+    }
+    if !admit()? {
+        return Ok(None);
+    }
+    let mut indexes = registry.lock().map_err(|_| poisoned())?;
+    if let Some(index) = indexes.get(&path) {
+        return Ok(Some(Arc::clone(index)));
+    }
+    let evicted = if indexes.len() >= INDEX_LIMIT {
+        // Keep in-flight and queued readers on the same source index.
+        indexes
+            .extract_if(|_, index| Arc::strong_count(index) == 1)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let index = Arc::new(Mutex::new(Index::default()));
+    if indexes.len() < INDEX_LIMIT {
+        indexes.insert(path, Arc::clone(&index));
+    }
+    drop(indexes);
+    drop(evicted);
+    Ok(Some(index))
 }
 
 pub(super) fn is_cursor(cursor: &str) -> bool {
@@ -127,6 +162,7 @@ pub(super) async fn load(
     thread: Value,
     cursor: Option<String>,
     direction: CodexTranscriptDirection,
+    require_complete: bool,
 ) -> Result<Option<CodexTranscriptPage>, CodexTranscriptError> {
     let Some(path) = string_field(&thread, "path") else {
         return Ok(None);
@@ -137,6 +173,7 @@ pub(super) async fn load(
             PathBuf::from(path),
             cursor.as_deref(),
             direction,
+            require_complete,
             cancellation,
         )
     })
@@ -144,43 +181,98 @@ pub(super) async fn load(
     .map_err(Into::into)
 }
 
-fn read_page(
-    mut thread: Value,
-    path: PathBuf,
-    cursor: Option<&str>,
-    direction: CodexTranscriptDirection,
-    cancellation: &Cancellation,
-) -> Result<Option<CodexTranscriptPage>, AppIpcError> {
-    let file = match File::open(&path) {
+struct OpenRollout {
+    file: File,
+    identity: FileIdentity,
+    observed: RolloutObservation,
+    source: String,
+}
+
+#[derive(PartialEq)]
+struct RolloutObservation {
+    length: u64,
+    modified: Option<SystemTime>,
+    changed: Option<(i64, i64)>,
+}
+
+impl RolloutObservation {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let changed = {
+            use std::os::unix::fs::MetadataExt;
+            Some((metadata.ctime(), metadata.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let changed = None;
+        Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+            changed,
+        }
+    }
+}
+
+fn open_rollout(
+    path: &std::path::Path,
+    cursor: Option<&RolloutCursor>,
+) -> Result<Option<OpenRollout>, AppIpcError> {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(failed(error)),
     };
     let metadata = file.metadata().map_err(failed)?;
-    let length = metadata.len();
     let identity = file_identity(&metadata);
-    let modified = metadata.modified().ok();
     let source = format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&identity).map_err(failed)?)
     );
-    let cursor = cursor.map(decode_cursor).transpose()?;
-    if cursor
-        .as_ref()
-        .is_some_and(|cursor| cursor.version.source != source)
-    {
+    if cursor.is_some_and(|cursor| cursor.version.source != source) {
         return Err(failed("Invalid or expired rollout item cursor"));
     }
-    let mut indexes = indexes()
+    Ok(Some(OpenRollout {
+        file,
+        identity,
+        observed: RolloutObservation::from_metadata(&metadata),
+        source,
+    }))
+}
+
+fn read_page(
+    mut thread: Value,
+    path: PathBuf,
+    cursor: Option<&str>,
+    direction: CodexTranscriptDirection,
+    require_complete: bool,
+    cancellation: &Cancellation,
+) -> Result<Option<CodexTranscriptPage>, AppIpcError> {
+    cancellation.check()?;
+    let cursor = cursor.map(decode_cursor).transpose()?;
+    let Some(index) = rollout_index(path.clone(), indexes(), || {
+        Ok(open_rollout(&path, cursor.as_ref())?.is_some())
+    })?
+    else {
+        return Ok(None);
+    };
+    let mut index = index
         .lock()
         .map_err(|_| failed("Rollout index lock is poisoned"))?;
-    if !indexes.contains_key(&path) && indexes.len() >= INDEX_LIMIT {
-        indexes.clear();
-    }
-    let index = indexes.entry(path).or_default();
+    cancellation.check()?;
+    let Some(OpenRollout {
+        file,
+        identity,
+        observed,
+        source,
+    }) = open_rollout(&path, cursor.as_ref())?
+    else {
+        return Ok(None);
+    };
     if index.identity.as_ref() != Some(&identity)
-        || length < index.length
-        || (length == index.observed_length && modified != index.modified)
+        || observed.length < index.length
+        || index
+            .observed
+            .as_ref()
+            .is_some_and(|previous| observed.length == previous.length && observed != *previous)
         || cursor.as_ref().is_some_and(|cursor| {
             !index.versions.contains(&cursor.version)
                 && (cursor.version.length != index.length
@@ -190,16 +282,17 @@ fn read_page(
         *index = Index::default();
         index.identity = Some(identity);
     }
-    index.modified = modified;
-    index.observed_length = length;
     let mut reader = BufReader::new(file);
     let validation = cursor
         .as_ref()
         .map(|cursor| &cursor.version)
         .filter(|version| !index.versions.contains(version));
-    if let Err(error) = update_index(index, &mut reader, validation, cancellation) {
-        *index = Index::default();
-        return Err(error);
+    let expected_length = observed.length;
+    refresh_index(&mut index, &mut reader, observed, validation, cancellation)?;
+    // Live pages can display the last complete prefix. An immutable export
+    // must not discard a partial record, including on a warm index hit.
+    if require_complete && (index.invalid_event || index.length != expected_length) {
+        return Err(failed("Incomplete rollout record"));
     }
     let version = SourceVersion {
         source,
@@ -207,9 +300,9 @@ fn read_page(
         digest: content_digest(&index.content_hash),
     };
     if let Some(cursor) = &cursor {
-        remember_version(index, &cursor.version);
+        remember_version(&mut index, &cursor.version);
     }
-    remember_version(index, &version);
+    remember_version(&mut index, &version);
     let ascending = direction == CodexTranscriptDirection::Ascending;
     let boundary = cursor
         .map(|cursor| {
@@ -239,7 +332,7 @@ fn read_page(
         reader.read_line(&mut line).map_err(failed)?;
         let mut record: Value = serde_json::from_str(&line).map_err(failed)?;
         let mut item = record["payload"]["item"].take();
-        let size = serde_json::to_vec(&item).map_err(failed)?.len();
+        let size = crate::json_size::try_encoded_len(&item).map_err(failed)?;
         if !entries.is_empty() && bytes + size > PAGE_BYTES {
             break;
         }
@@ -293,6 +386,126 @@ fn read_page(
     }))
 }
 
+fn refresh_index(
+    index: &mut Index,
+    reader: &mut BufReader<File>,
+    observed: RolloutObservation,
+    validation: Option<&SourceVersion>,
+    cancellation: &Cancellation,
+) -> Result<(), AppIpcError> {
+    // An unchanged incomplete record will still be incomplete. Re-read the
+    // tail when the file changes or when a cursor prefix needs verification.
+    if validation.is_none()
+        && observed.modified.is_some()
+        && (observed.changed.is_some() || index.length == observed.length)
+        && index.observed.as_ref() == Some(&observed)
+    {
+        return Ok(());
+    }
+    if let Err(error) = update_index(index, reader, validation, cancellation) {
+        *index = Index::default();
+        return Err(error);
+    }
+    index.observed = Some(observed);
+    Ok(())
+}
+
+// Validate the fields consumed by transcript projection before it can skip malformed text.
+pub(super) fn valid_export_item(item: &Value) -> bool {
+    let payload = super::util::codex_wrapped_item_payload(item).unwrap_or(item);
+    let body = if item_type(payload) == "itemcompleted" {
+        &payload["item"]
+    } else {
+        payload
+    };
+    if body["type"]
+        .as_str()
+        .is_none_or(|name| name.trim().is_empty())
+    {
+        return false;
+    }
+    match item_type(body).as_str() {
+        "" => return false,
+        "usermessage" | "agentmessage" | "agentmessageevent" => {}
+        "message"
+            if string_field(body, "role").is_some_and(|role| {
+                role.eq_ignore_ascii_case("user") || role.eq_ignore_ascii_case("assistant")
+            }) => {}
+        _ => return true,
+    }
+    let valid_source = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    for field in ["images", "localImages", "local_images"] {
+        if !body[field].is_null()
+            && !body[field]
+                .as_array()
+                .is_some_and(|a| a.iter().all(valid_source))
+        {
+            return false;
+        }
+    }
+    let text_field = |v: &Value| v.is_null() || v.is_string();
+    if !text_field(&body["text"]) || !text_field(&body["message"]) {
+        return false;
+    }
+    match &body["content"] {
+        Value::Array(parts) => parts.iter().all(|part| {
+            part.is_string()
+                || (part.is_object()
+                    && text_field(&part["text"])
+                    && text_field(&part["content"])
+                    && match item_type(part).as_str() {
+                        "" | "text" | "inputtext" | "outputtext" => {
+                            super::util::transcript_part_text(part).is_some()
+                        }
+                        "image" => valid_source(&part["url"]) || valid_source(&part["fileId"]),
+                        "localimage" => valid_source(&part["path"]),
+                        "inputimage" => valid_source(&part["image_url"]),
+                        _ => true,
+                    })
+        }),
+        Value::String(_) => true,
+        Value::Null => {
+            body["text"].is_string()
+                || body["message"].is_string()
+                || [
+                    "questions",
+                    "images",
+                    "localImages",
+                    "local_images",
+                    "attachments",
+                ]
+                .iter()
+                .any(|key| body[*key].is_array())
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn valid_export_record(record: &Value, legacy: bool) -> bool {
+    match record["type"].as_str() {
+        None => return false,
+        Some("event_msg") => {}
+        Some(_) => return true,
+    }
+    let event = &record["payload"];
+    match event["type"].as_str() {
+        Some("item_completed") => {
+            let item = &event["item"];
+            valid_export_item(item)
+                && if legacy {
+                    string_field(item, "id").is_some()
+                } else {
+                    string_field(event, "turn_id")
+                        .or_else(|| string_field(event, "turnId"))
+                        .is_some()
+                }
+        }
+        Some("thread_rolled_back") => event["num_turns"].is_u64(),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 fn update_index(
     index: &mut Index,
     reader: &mut BufReader<File>,
@@ -340,6 +553,7 @@ fn update_index(
         if let Some(usage) = super::codex_rollout::record_context_usage(&record) {
             index.context_usage = Some(usage);
         }
+        index.invalid_event |= !valid_export_record(&record, false);
         if record["type"] == "event_msg" {
             let payload = &mut record["payload"];
             if let Some(turn_id) =
@@ -465,6 +679,7 @@ mod tests {
             path,
             cursor.as_deref(),
             direction,
+            false,
             &Cancellation::new(),
         )
     }
@@ -742,6 +957,28 @@ mod tests {
                 .len(),
             1
         );
+        assert!(read_page(
+            thread.clone(),
+            path.clone(),
+            None,
+            CodexTranscriptDirection::Descending,
+            true,
+            &Cancellation::new()
+        )
+        .is_err());
+        let mut reader = BufReader::new(File::open(&path).unwrap());
+        let observed = || RolloutObservation::from_metadata(&std::fs::metadata(&path).unwrap());
+        let mut index = Index::default();
+        let cancellation = Cancellation::new();
+        refresh_index(&mut index, &mut reader, observed(), None, &cancellation).unwrap();
+        assert!(index.length < observed().length);
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        refresh_index(&mut index, &mut reader, observed(), None, &cancellation).unwrap();
+        if observed().changed.is_some() {
+            assert_eq!(reader.stream_position().unwrap(), 0);
+        } else {
+            assert_eq!(reader.stream_position().unwrap(), observed().length);
+        }
         writer
             .write_all(format!("{}\n", &next[30..]).as_bytes())
             .unwrap();
@@ -756,6 +993,35 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn export_rejects_invalid_completed_items_even_after_live_indexing() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, invalid) in [
+            Value::Null,
+            json!({"id":"reply","type":"agentMessage","text":{}}),
+            json!({"id":"missing","type":"userMessage","content":[{}]}),
+            json!({"id":"missing","type":"message","role":" USER ","content":123}),
+            json!({"id":"picture","type":"userMessage","content":[{"type":"image","url":123}]}),
+            json!({"id":"prompt","type":"userMessage","content":[{"type":"text","text":123}]}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("history-{index}.jsonl"));
+            let mut file = File::create(&path).unwrap();
+            write_item(&mut file, 1, "Start");
+            writeln!(file,"{}",json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"long-turn","item":invalid}})).unwrap();
+            write_item(&mut file, 2, "End");
+            drop(file);
+            let thread = json!({"id":"thread","path":path});
+            let direction = CodexTranscriptDirection::Descending;
+            assert!(read_fixture_page(thread.clone(), None, direction)
+                .unwrap()
+                .is_some());
+            assert!(read_page(thread, path, None, direction, true, &Cancellation::new()).is_err());
+        }
     }
 
     #[test]
@@ -799,6 +1065,46 @@ mod tests {
                 .unwrap()["id"],
             "item-150"
         );
+    }
+
+    #[test]
+    fn index_pressure_keeps_active_sources_shared_and_other_sources_independent() {
+        let indexes = RolloutIndexes::default();
+        let active_path = PathBuf::from("active.jsonl");
+        let active = rollout_index(active_path.clone(), &indexes, || Ok(true))
+            .unwrap()
+            .unwrap();
+        let _reader = active.lock().unwrap();
+        for source in 1..INDEX_LIMIT {
+            rollout_index(
+                PathBuf::from(format!("idle-{source}.jsonl")),
+                &indexes,
+                || Ok(true),
+            )
+            .unwrap();
+        }
+        let missing =
+            rollout_index(PathBuf::from("missing.jsonl"), &indexes, || Ok(false)).unwrap();
+        assert!(missing.is_none());
+        assert_eq!(indexes.lock().unwrap().len(), INDEX_LIMIT);
+        for source in 0..INDEX_LIMIT {
+            let other = rollout_index(
+                PathBuf::from(format!("other-{source}.jsonl")),
+                &indexes,
+                || Ok(true),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(other.try_lock().is_ok());
+        }
+        let same_source = rollout_index(active_path, &indexes, || {
+            panic!("active source must already be registered")
+        })
+        .unwrap()
+        .unwrap();
+        assert!(Arc::ptr_eq(&active, &same_source));
+        assert!(same_source.try_lock().is_err());
+        assert!(indexes.lock().unwrap().len() <= INDEX_LIMIT);
     }
 
     #[test]

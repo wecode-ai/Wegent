@@ -1,5 +1,12 @@
 //! Coordinator decisions admit real group executions; their execution rows are receipts.
 use super::*;
+use crate::background_jobs::robot::QueueContext;
+use crate::config::AuthConfig;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+
 use crate::background_jobs::project::{authority, issues, queue};
 
 fn bad_request(message: &str) -> FastApiError {
@@ -52,8 +59,12 @@ fn command_input(
 #[brz_http_server::get(
     "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/commands/:command_id/authorization"
 )]
+#[expect(clippy::too_many_arguments, reason = "Breeze route parameters")]
 async fn authorize_command(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(auth_config)] auth_config: &AuthConfig,
     #[auth] actor: crate::loop_tasks::auth::FlexibleUser,
     project_id: &str,
     group_id: &str,
@@ -61,7 +72,12 @@ async fn authorize_command(
 ) -> Result<Value, FastApiError> {
     let scope = command_scope(project_id, group_id, command_id)?;
     let context = crate::background_jobs::robot::coordination_context(
-        state,
+        ResourceLookup {
+            mysql,
+            redis: redis.as_ref(),
+            entity_resolvers: resolvers,
+        },
+        auth_config,
         project_id,
         &scope,
         i64::from(actor.id),
@@ -126,16 +142,15 @@ impl Receipt {
     "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/commands/:command_id"
 )]
 async fn get_command(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
     command_id: &str,
 ) -> Result<Value, FastApiError> {
     let scope = command_scope(project_id, group_id, command_id)?;
-    access(state, project_id, actor.id).await?;
-    let receipt: Option<Receipt> = state
-        .mysql
+    access(mysql, project_id, actor.id).await?;
+    let receipt: Option<Receipt> = mysql
         .fetch_optional(RECEIPT_SQL, (scope.as_str(),))
         .await
         .map_err(crate::cloud_projects::internal_error)?;
@@ -148,20 +163,20 @@ async fn get_command(
     "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/commands/:command_id"
 )]
 async fn put_command(
-    #[inject(state)] state: &AppState,
+    #[inject(execution_queue)] queue: &QueueContext,
     #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
     command_id: &str,
     body: Value,
 ) -> Result<Value, FastApiError> {
+    let mysql = &queue.mysql;
     let scope = command_scope(project_id, group_id, command_id)?;
-    let role = access(state, project_id, actor.id).await?;
+    let role = access(mysql, project_id, actor.id).await?;
     let actor_id = i64::from(actor.id);
     let mut context = command_input(actor_id, project_id, group_id, command_id, &body)?;
     let digest = crate::hex_sha256(context.to_string().as_bytes());
-    let receipt: Option<Receipt> = state
-        .mysql
+    let receipt: Option<Receipt> = mysql
         .fetch_optional(RECEIPT_SQL, (scope.as_str(),))
         .await
         .map_err(crate::cloud_projects::internal_error)?;
@@ -175,7 +190,7 @@ async fn put_command(
         ));
     }
     require_execution_binding(
-        state,
+        mysql,
         project_id,
         actor_id,
         &json!({"project_coordination":context}),
@@ -183,7 +198,7 @@ async fn put_command(
     .await
     .map_err(group_error)?;
     context["inputDigest"] = json!(digest);
-    let project = store::get(&state.mysql, "project", project_id)
+    let project = store::get(mysql, "project", project_id)
         .await
         .map_err(crate::cloud_projects::internal_error)?
         .ok_or_else(not_found)?;
@@ -191,7 +206,10 @@ async fn put_command(
         return Err(conflict("Project changed before coordination dispatch"));
     }
     let issue = issues::load(
-        &state.project_issues(),
+        &wegent_project_coordination::project_issues::IssueStore {
+            mysql,
+            credential_key: &queue.auth.jwt_key,
+        },
         &project,
         body["issueId"].as_str().unwrap(),
         actor_id,
@@ -200,12 +218,14 @@ async fn put_command(
     .map_err(group_error)?;
     validate_unassigned_issue(&issue, &body)?;
     let assignment = groups::prepare_assignment(
-        state,
+        queue.resource_lookup(),
+        &queue.erp,
         &project,
         issue,
         group_id,
         actor_id,
         json!({"project_coordination":context}),
+        groups::AdmissionPolicy::Independent,
     )
     .await
     .map_err(group_error)?;
@@ -215,7 +235,7 @@ async fn put_command(
         ));
     }
     let result = commit_command(
-        &state.mysql,
+        mysql,
         &project,
         &assignment,
         &context,
@@ -224,12 +244,22 @@ async fn put_command(
         command_id,
     )
     .await?;
-    if result["execution"]["status"] == "queued"
-        && let Some(execution_id) = result["execution"]["id"].as_i64()
-    {
-        crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
+    if result.newly_admitted {
+        crate::socketio::project_chat_snapshot::publish_committed_item_change(
+            mysql,
+            queue.redis.as_ref(),
+            &assignment.issue.id,
+            actor_id,
+            "project_coordination_dispatch",
+        )
+        .await;
     }
-    Ok(result)
+    if result.response["execution"]["status"] == "queued"
+        && let Some(execution_id) = result.response["execution"]["id"].as_i64()
+    {
+        crate::background_jobs::robot::wake_after_enqueue(queue, execution_id).await;
+    }
+    Ok(result.response)
 }
 
 fn validate_unassigned_issue(issue: &store::Node, input: &Value) -> Result<(), FastApiError> {
@@ -252,21 +282,30 @@ fn validate_unassigned_issue(issue: &store::Node, input: &Value) -> Result<(), F
     Ok(())
 }
 
+#[derive(Debug)]
+struct CommandResult {
+    response: Value,
+    newly_admitted: bool,
+}
+
 async fn commit_command(
-    mysql: &brz_mysql::MysqlService,
+    mysql: &MysqlService,
     project: &store::Node,
     assignment: &groups::GroupAssignment,
     context: &Value,
     scope: &str,
     digest: &str,
     command: &str,
-) -> Result<Value, FastApiError> {
+) -> Result<CommandResult, FastApiError> {
     mysql
         .with_transaction(async |tx| {
             if let std::ops::ControlFlow::Break(result) =
                 fence_command_on(tx, project, assignment, context, scope, digest, command).await?
             {
-                return Ok(result);
+                return Ok(result.map(|response| CommandResult {
+                    response,
+                    newly_admitted: false,
+                }));
             }
             if let Err(error) = revalidate_command_on(tx, project, assignment, context).await {
                 return Ok(Err(error));
@@ -354,19 +393,21 @@ async fn admit_command_on(
     assignment: &groups::GroupAssignment,
     scope: &str,
     command: &str,
-) -> brz_mysql::MysqlResult<Result<Value, FastApiError>> {
+) -> brz_mysql::MysqlResult<Result<CommandResult, FastApiError>> {
     groups::apply_assignment_on(tx, project, assignment).await?;
     let plan = assignment.admission.as_ref().unwrap();
-    let execution = queue::enqueue_intent_on(tx, &assignment.issue, None, scope, plan).await?;
-    let payload = json!({"schema_version":2,"runtime_selection":plan.runtime_selection,"origin_context":plan.context,"dispatch_request":{"kind":"collaboration_group"}});
-    tx.execute(
-        "UPDATE loop_item_executions SET execution_payload=? WHERE id=?",
-        (payload.to_string(), execution.id),
+    let execution = queue::enqueue_intent_on(
+        tx,
+        &assignment.issue,
+        None,
+        queue::IntentScope::Reusable(scope),
+        plan,
     )
     .await?;
-    Ok(Ok(
-        json!({"commandId":command,"accepted":true,"execution":{"id":execution.id,"issueId":assignment.issue.id,"status":execution.status}}),
-    ))
+    Ok(Ok(CommandResult {
+        response: json!({"commandId":command,"accepted":true,"execution":{"id":execution.id,"issueId":assignment.issue.id,"status":execution.status}}),
+        newly_admitted: true,
+    }))
 }
 
 #[cfg(test)]

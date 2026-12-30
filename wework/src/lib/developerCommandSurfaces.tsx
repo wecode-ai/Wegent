@@ -138,7 +138,7 @@ export function DebugPanel({
           type="button"
           data-testid="debug-panel-collapsed"
           aria-label="Expand debug panel"
-          title={'Debug Panel - ' + formatRunningStateLabel(snapshot)}
+          tooltip={'Debug Panel - ' + formatRunningStateLabel(snapshot)}
           className="cursor-grab gap-2"
           onPointerDown={event => {
             if (event.button !== 0) return

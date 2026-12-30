@@ -11,6 +11,7 @@ interface DirectoryState {
   scope: string
   roles: StandInRoleLocation[]
   failure?: { cause: unknown }
+  failureForDevice?: (deviceId: string) => unknown
   rootUnavailable?: boolean
 }
 export interface DirectoryRequest {
@@ -49,7 +50,7 @@ export function createStandInRoleDirectoryResource(
       const discovered = new Set(pending)
       const roles = new Map<string, StandInRoleLocation>()
       const loadedRoles = new Map<string, Set<string>>()
-      let failure: DirectoryState['failure']
+      const failures = new Map<string, unknown>()
       let loaded = false
       let rootUnavailable = data?.rootUnavailable
       while (pending.length) {
@@ -89,14 +90,14 @@ export function createStandInRoleDirectoryResource(
               }
             } catch (cause) {
               if (signal.aborted) return
-              failure = { cause }
+              failures.set(device, cause)
               if (device === rootDevice) rootUnavailable = isStandInDeviceUnreachable(cause)
             }
             if (!signal.aborted)
               publish({
                 scope,
                 roles: roles.size || loaded ? [...roles.values()] : (data?.roles ?? []),
-                failure,
+                failureForDevice: id => failures.get(id),
                 rootUnavailable,
               })
           })

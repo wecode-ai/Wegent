@@ -25,6 +25,9 @@ import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 const PROMPT = 'WEWORK_STREAMING_GUIDANCE_ORDER'
 const QUESTION = 'Where should the new agent run?'
 const ANSWER = 'Create a cloud environment'
+const FOLLOW_UP = 'Show the environment details'
+const FOLLOW_UP_DONE = 'ENVIRONMENT_DETAILS_READY'
+const REPLY = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="user-message-question-reply"]`
 const PREFIX = 'The environment provider will create a server. Code'
 const PROGRESS = 'STREAMING_GUIDANCE_PROGRESS: connecting the creation entry points.'
 const COMPLETE = 'STREAMING_GUIDANCE_COMPLETE: the cloud environment is connected.'
@@ -101,6 +104,7 @@ export function createStreamingGuidanceOrderChecks({ resultDir, uiTimeoutMs }) {
         .some(message => message.blocks?.some(block => block.content?.includes(PROGRESS))),
       'The renderer lost the progress following the answer'
     )
+    await control.command('waitFor', REPLY, { text: ANSWER, visible: true })
     return transcript
   }
 
@@ -147,6 +151,13 @@ export function createStreamingGuidanceOrderChecks({ resultDir, uiTimeoutMs }) {
       const input = JSON.stringify(body.input)
       const stopped = input.includes(stoppedPrompt)
       if (!stopped && !input.includes(PROMPT)) return false
+      if (input.includes(FOLLOW_UP)) {
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(id), assistantMessage(FOLLOW_UP_DONE), responseCompleted(id)])
+        )
+        return true
+      }
       if (!stopped) {
         requests += 1
         assert.ok(requests <= 3, 'Async guidance invoked a duplicate model request')
@@ -247,6 +258,19 @@ export function createStreamingGuidanceOrderChecks({ resultDir, uiTimeoutMs }) {
         await control.command('waitFor', ASSISTANT_CONTENT_SELECTOR, { text: COMPLETE })
         await readAndAssertOrder(control, address, 'completed-restored')
         assert.equal(requests, 3)
+        await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+        await control.command('fill', COMPOSER_SELECTOR, { value: FOLLOW_UP })
+        await control.command(
+          'clickWhenEnabled',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+        )
+        await control.command('waitFor', ASSISTANT_CONTENT_SELECTOR, { text: FOLLOW_UP_DONE })
+        await control.command('waitFor', REPLY, { text: ANSWER, visible: true })
+        const plain = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="user-message-content"]:not(:has([data-testid="user-message-question-reply"]))`
+        await control.command('waitFor', plain, {
+          text: FOLLOW_UP,
+          visible: true,
+        })
       } finally {
         this.cleanup()
       }

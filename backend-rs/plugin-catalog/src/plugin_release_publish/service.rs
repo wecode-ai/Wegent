@@ -25,6 +25,7 @@ use super::artifact;
 use super::gitlab::{self, ProvenanceFailure};
 use super::marketplace::{self, PublishedRelease};
 use super::metadata::PluginReleaseMetadata;
+use super::statements::{document, literal, stamp};
 
 /// `TERMINAL_PUBLICATION_STATUSES`
 const TERMINAL_PUBLICATION_STATUSES: [&str; 3] = ["published", "withdrawn", "closed"];
@@ -72,34 +73,49 @@ pub(crate) async fn publish_enterprise_release(
         "release": release_envelope,
     });
     let request_sha256 = artifact::release_envelope_sha256(&envelope);
-    let (binding_id, cached) = claim_idempotency(
-        state,
-        idempotency_key,
-        &request_sha256,
-        &metadata.artifact.sha256,
-        &envelope,
-    )
-    .await?;
-    if let Some(cached) = cached {
-        return Ok(cached);
-    }
-
-    let context = PublishContext {
+    let mut context = PublishContext {
         package,
         metadata: metadata.clone(),
         idempotency_key: idempotency_key.to_owned(),
         release_key_id,
-        binding_id,
+        binding_id: 0,
     };
-    let outcome = transaction_outcome::run(
-        &state.mysql,
-        async |transaction| {
-            let outcome = publish(transaction, &context).await?;
-            Ok(Completion::Commit(outcome))
-        },
-        FastApiError::unhandled,
-    )
-    .await;
+    let mut claimed = false;
+    let mut duplicate = false;
+    let mut retry = false;
+    let outcome = loop {
+        let attempt = transaction_outcome::run(
+            &state.mysql,
+            async |transaction| {
+                let (binding_id, cached) = context
+                    .claim(
+                        transaction,
+                        &request_sha256,
+                        &envelope,
+                        retry,
+                        &mut duplicate,
+                    )
+                    .await?;
+                if let Some(response) = cached {
+                    return Ok(Completion::Rollback(PublishOutcome {
+                        response,
+                        created: false,
+                    }));
+                }
+                context.binding_id = binding_id;
+                claimed = true;
+                let outcome = publish(transaction, &context).await?;
+                Ok(Completion::Commit(outcome))
+            },
+            FastApiError::unhandled,
+        )
+        .await;
+        if duplicate && !retry {
+            retry = true;
+            continue;
+        }
+        break attempt;
+    };
     match outcome {
         Ok(outcome) => {
             if outcome.created {
@@ -120,6 +136,9 @@ pub(crate) async fn publish_enterprise_release(
             Ok(outcome.response)
         }
         Err(error) => {
+            if !claimed {
+                return Err(error);
+            }
             persist_release_failure(
                 state,
                 idempotency_key,
@@ -142,6 +161,63 @@ struct PublishContext {
     idempotency_key: String,
     release_key_id: i64,
     binding_id: i64,
+}
+
+impl PublishContext {
+    /// Reserve the key and publish in one transaction. A duplicate insert must
+    /// roll back before the winning binding can be read on a new snapshot.
+    async fn claim(
+        &self,
+        transaction: &mut impl MysqlTransaction,
+        request_sha256: &str,
+        envelope: &Value,
+        retry: bool,
+        duplicate: &mut bool,
+    ) -> Result<(i64, Option<PluginReleasePublishResponse>), FastApiError> {
+        let metadata = &self.metadata;
+        let release_key_id = self.release_key_id;
+        let idempotency_key = &self.idempotency_key;
+        if !retry {
+            let columns = super::RELEASE_KEY_QUERY.split_once("WHERE").unwrap().0;
+            let _: super::ReleaseKeyRow = transaction
+                .fetch_one(format!("{columns}WHERE api_keys.id = {release_key_id}"), ())
+                .await
+                .map_err(database_error)?;
+        }
+        let existing: Option<IdempotencyRow> = transaction
+            .fetch_optional(
+                format!(
+                    "{} FOR UPDATE",
+                    IDEMPOTENCY_QUERY.replacen('?', &literal(idempotency_key), 1)
+                ),
+                (),
+            )
+            .await
+            .map_err(database_error)?;
+        let (binding_id, cached) = if let Some(existing) = existing {
+            let reused = reuse_idempotency(existing, request_sha256, &metadata.artifact.sha256)?;
+            if reused.1.is_none() {
+                transaction.execute("UPDATE plugin_release_idempotency SET status='processing', last_error='' WHERE plugin_release_idempotency.id = ?",(reused.0,)).await.map_err(database_error)?;
+            }
+            reused
+        } else {
+            let created = stamp("plugin.release.claim_created").await?;
+            let updated = stamp("plugin.release.claim_updated").await?;
+            let sql = format!(
+                "INSERT INTO plugin_release_idempotency (idempotency_key, request_sha256, artifact_sha256, envelope_json, status, response_json, plugin_id, release_id, last_error, created_at, updated_at) VALUES ({}, {}, {}, {}, 'processing', '{{}}', 0, 0, '', '{created}', '{updated}')",
+                literal(idempotency_key),
+                literal(request_sha256),
+                literal(&metadata.artifact.sha256),
+                document(envelope)
+            );
+            let inserted = transaction.execute(sql, ()).await.map_err(|error| {
+                *duplicate = error.database_code() == Some(1062);
+                database_error(error)
+            })?;
+            (inserted.last_insert_id as i64, None)
+        };
+        Ok((binding_id, cached))
+    }
 }
 
 /// The transactional part of `publish_enterprise_release`.
@@ -252,18 +328,8 @@ async fn update_completed_binding<T: MysqlTransaction>(
     response: &PluginReleasePublishResponse,
     release: &PublishedRelease,
 ) -> Result<(), FastApiError> {
-    transaction
-        .execute(
-            "UPDATE plugin_release_idempotency SET status = 'completed', response_json = ?, \
-             plugin_id = ?, release_id = ?, last_error = '' \
-             WHERE plugin_release_idempotency.id = ?",
-            (
-                Json(response.to_json()),
-                release.plugin_id,
-                release.release_id,
-                binding_id,
-            ),
-        )
+    let updated = stamp("plugin.release.completed").await?;
+    transaction.execute(format!("UPDATE plugin_release_idempotency SET status='completed', response_json={}, plugin_id={}, release_id={}, updated_at='{updated}' WHERE plugin_release_idempotency.id = {binding_id}",document(&response.to_json()),release.plugin_id,release.release_id),())
         .await
         .map_err(database_error)?;
     Ok(())
@@ -272,70 +338,6 @@ async fn update_completed_binding<T: MysqlTransaction>(
 fn database_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "plugin release database dependency failure");
     FastApiError::unhandled()
-}
-
-/// `_claim_release_idempotency` plus `_reuse_release_idempotency`.
-async fn claim_idempotency(
-    state: &CatalogState,
-    idempotency_key: &str,
-    request_sha256: &str,
-    artifact_sha256: &str,
-    envelope: &Value,
-) -> Result<(i64, Option<PluginReleasePublishResponse>), FastApiError> {
-    let existing = lock_binding(state, idempotency_key).await?;
-    if let Some(existing) = existing {
-        return reuse_idempotency(existing, request_sha256, artifact_sha256);
-    }
-    let insert = state
-        .mysql
-        .with_transaction(async |transaction| {
-            let inserted = transaction
-                .execute(
-                    "INSERT INTO plugin_release_idempotency \
-                     (idempotency_key, request_sha256, artifact_sha256, envelope_json, status, \
-                     response_json, plugin_id, release_id, last_error) \
-                     VALUES (?, ?, ?, ?, 'processing', '{}', 0, 0, '')",
-                    (
-                        idempotency_key,
-                        request_sha256,
-                        artifact_sha256,
-                        Json(envelope),
-                    ),
-                )
-                .await?;
-            Ok(inserted.last_insert_id as i64)
-        })
-        .await;
-    match insert {
-        Ok(binding_id) => Ok((binding_id, None)),
-        Err(error) if error.database_code() == Some(1062) => {
-            // `except IntegrityError`: roll back and reuse the winning row.
-            let concurrent = lock_binding(state, idempotency_key)
-                .await?
-                .ok_or_else(|| database_error(error))?;
-            reuse_idempotency(concurrent, request_sha256, artifact_sha256)
-        }
-        Err(error) => Err(database_error(error)),
-    }
-}
-
-/// The `with_for_update()` idempotency read.
-async fn lock_binding(
-    state: &CatalogState,
-    idempotency_key: &str,
-) -> Result<Option<IdempotencyRow>, FastApiError> {
-    state
-        .mysql
-        .with_transaction(async |transaction| {
-            transaction
-                .fetch_optional(
-                    format!("{IDEMPOTENCY_QUERY} FOR UPDATE"),
-                    (idempotency_key,),
-                )
-                .await
-        })
-        .await
-        .map_err(database_error)
 }
 
 /// `_reuse_release_idempotency`.
@@ -497,7 +499,10 @@ async fn authorize_release_provenance<T: MysqlTransaction>(
         });
     }
     let active: Option<(i64,)> = transaction
-        .fetch_optional(ACTIVE_REQUEST_QUERY, (metadata.plugin.slug.as_str(),))
+        .fetch_optional(
+            ACTIVE_REQUEST_QUERY.replacen('?', &literal(&metadata.plugin.slug), 1),
+            (),
+        )
         .await
         .map_err(database_error)?;
     if active.is_some() {
@@ -584,11 +589,11 @@ struct PublicationRequestRow {
 /// controlled request in any code-review or publishing state cannot release
 /// without its own `requestId`/`revision`.
 const ACTIVE_REQUEST_QUERY: &str = "SELECT plugin_publication_requests.id AS plugin_publication_requests_id \
-     FROM plugin_publication_requests JOIN plugins \
+     FROM plugin_publication_requests INNER JOIN plugins \
      ON plugins.id = plugin_publication_requests.source_plugin_id \
      WHERE plugins.slug = ? AND plugin_publication_requests.aggregate_status IN \
-     ('admin_accepted', 'materializing', 'draft_mr_open', 'ci_running', \
-     'code_changes_requested', 'merge_ready', 'merged', 'publishing', 'publish_failed') \
+     ('admin_accepted', 'merge_ready', 'code_changes_requested', 'publish_failed', \
+     'materializing', 'ci_running', 'merged', 'draft_mr_open', 'publishing') \
      LIMIT 1";
 
 #[derive(Debug, FromMysqlRow)]

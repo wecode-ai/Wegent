@@ -32,12 +32,10 @@ export function ComposerModePill({
   ariaChecked,
   disabled = false,
   className = '',
-  title,
   icon: Icon,
 }: ComposerModePillProps) {
   const interactive = Boolean(onClick)
-  const resolvedCancelLabel =
-    cancelLabel ?? t('workbench.cancel_mode', '取消模式')
+  const resolvedCancelLabel = cancelLabel ?? t('workbench.cancel_mode', '取消模式')
 
   const content = (
     <>
@@ -65,7 +63,6 @@ export function ComposerModePill({
         'group relative flex min-h-11 max-w-full shrink items-center rounded-xl border border-border/70 bg-muted text-text-secondary transition-colors hover:bg-muted/80 hover:text-text-primary md:min-h-7',
         className,
       ].join(' ')}
-      title={title}
     >
       {interactive ? (
         role === 'switch' ? (
@@ -75,9 +72,7 @@ export function ComposerModePill({
             disabled={disabled}
             onCheckedChange={() => onClick?.()}
             aria-label={label}
-            className={[actionClass, onCancel && 'pl-11 md:pl-2.5']
-              .filter(Boolean)
-              .join(' ')}
+            className={[actionClass, onCancel && 'pl-11 md:pl-2.5'].filter(Boolean).join(' ')}
           >
             {content}
           </UiSwitch>
@@ -89,19 +84,13 @@ export function ComposerModePill({
             data-testid={testId}
             disabled={disabled}
             onClick={onClick}
-            className={[actionClass, onCancel && 'pl-11 md:pl-2.5']
-              .filter(Boolean)
-              .join(' ')}
+            className={[actionClass, onCancel && 'pl-11 md:pl-2.5'].filter(Boolean).join(' ')}
           >
             {content}
           </ControlButton>
         )
       ) : (
-        <span
-          className={[actionClass, onCancel && 'pl-11 md:pl-2.5']
-            .filter(Boolean)
-            .join(' ')}
-        >
+        <span className={[actionClass, onCancel && 'pl-11 md:pl-2.5'].filter(Boolean).join(' ')}>
           {content}
         </span>
       )}
@@ -111,7 +100,7 @@ export function ComposerModePill({
           size="icon"
           type="button"
           data-testid={cancelTestId}
-          onClick={(event) => {
+          onClick={event => {
             event.stopPropagation()
             onCancel()
           }}
@@ -132,11 +121,7 @@ export interface GoalDraftPillProps {
   className?: string
 }
 
-export function GoalDraftPill({
-  translate: t,
-  onCancel,
-  className = '',
-}: GoalDraftPillProps) {
+export function GoalDraftPill({ translate: t, onCancel, className = '' }: GoalDraftPillProps) {
   return (
     <ComposerModePill
       translate={t}

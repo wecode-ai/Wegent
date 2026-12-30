@@ -1,24 +1,28 @@
-import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgreementBadge } from './AgreementCenter'
 import {
   Bot,
   ChevronRight,
-  CircleUserRound,
   FilePlus2,
+  Folder,
+  Inbox,
   LayoutTemplate,
-  MessageSquare,
   Monitor,
+  Plus,
   Settings,
-  SquarePen,
   UsersRound,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useMemo, useState } from 'react'
+import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
+import { Button } from '../markdown/Button'
+import { isMyWorkView } from './MyWorkControls'
 import type { PlatformMessages } from './platformMessages'
 import type {
   CollaborationDomain,
   CollaborationPlatformHostAdapter,
+  CollaborationPlatformLocation,
   CollaborationPlatformRootView,
 } from './types'
 
@@ -28,155 +32,179 @@ type NavigationProps = {
   messages: PlatformMessages
 }
 
+export function rootLocation(
+  collaborationDomain: CollaborationDomain,
+  rootView: CollaborationPlatformRootView
+): CollaborationPlatformLocation {
+  return {
+    platformView: 'spaces',
+    collaborationDomain,
+    rootView,
+    workspaceId: null,
+    workspaceView: 'home',
+    projectId: null,
+    projectView: 'board',
+    issueId: null,
+  }
+}
+
+export function ProjectWorkbench({
+  host: { capabilities, navigate },
+  domain,
+  projectsLabel,
+  projectSurface = false,
+  children,
+}: {
+  host: Pick<CollaborationPlatformHostAdapter, 'capabilities' | 'navigate'>
+  domain: CollaborationDomain
+  projectsLabel: string
+  projectSurface?: boolean
+  children: React.ReactNode
+}) {
+  const enabled =
+    capabilities.projectNavigation === 'projects' &&
+    (projectSurface || capabilities.workspaceLocations?.includes('local'))
+  const navigation = useMemo(
+    () =>
+      enabled
+        ? {
+            projectsLabel,
+            openProjects: () => navigate(rootLocation(domain, 'projects')),
+          }
+        : null,
+    [enabled, projectsLabel, navigate, domain]
+  )
+  return (
+    <ProjectWorkbenchContext.Provider value={navigation}>
+      {children}
+    </ProjectWorkbenchContext.Provider>
+  )
+}
+
+export function currentRootView({
+  workspaceId,
+  projectId,
+  rootView,
+}: CollaborationPlatformLocation) {
+  return workspaceId || projectId ? null : (rootView ?? 'home')
+}
+
 function NavigationLink({
   domain,
   host,
   view,
   label,
   icon: Icon,
-  testId,
-}: Omit<NavigationProps, 'messages'> & {
+}: Pick<NavigationProps, 'domain' | 'host'> & {
   view: CollaborationPlatformRootView
   label: string
   icon: typeof Bot
-  testId: string
 }) {
-  const selected =
-    !host.location.workspaceId &&
-    !host.location.projectId &&
-    (host.location.rootView ?? 'home') === view
+  const active = currentRootView(host.location)
+  const selected = view === 'home' ? isMyWorkView(active) : active === view
   return (
-    <ControlButton
+    <Button
       variant="unstyled"
       type="button"
       className={selected ? 'active' : undefined}
       aria-current={selected ? 'page' : undefined}
-      data-testid={testId}
-      onClick={() =>
-        host.navigate({
-          platformView: 'spaces',
-          collaborationDomain: domain,
-          rootView: view,
-          workspaceId: null,
-          workspaceView: 'home',
-          projectId: null,
-          projectView: 'board',
-          issueId: null,
-        })
-      }
+      data-testid={`collaboration-primary-${view}`}
+      onClick={() => host.navigate(rootLocation(domain, view))}
     >
       <Icon aria-hidden="true" />
-      <span>{label}</span>
-    </ControlButton>
+      <span className="truncate">{label}</span>
+      {view === 'agents' && <AgreementBadge />}
+    </Button>
   )
 }
 
-export function CollaborationPrimaryNavigation({ domain, host, messages }: NavigationProps) {
-  const link = (
-    view: CollaborationPlatformRootView,
-    label: string,
-    icon: typeof Bot,
-    testId: string
-  ) => (
-    <NavigationLink
-      key={view}
-      domain={domain}
-      host={host}
-      view={view}
-      label={label}
-      icon={icon}
-      testId={testId}
-    />
+export function CollaborationPrimaryNavigation({
+  domain,
+  host,
+  messages,
+  homeLabel,
+}: NavigationProps & { homeLabel: string }) {
+  const personal = Boolean(
+    host.renderPersonalHome || host.createIndependentIssue || host.renderIssueList
   )
   return (
     <nav className="collaboration-primary-navigation" aria-label={messages.collaborationHome}>
-      {link(
-        'home',
-        host.renderPersonalHome || host.createIndependentIssue ? messages.personalHome : messages.home,
-        host.renderPersonalHome || host.createIndependentIssue ? CircleUserRound : FilePlus2,
-        'collaboration-primary-home'
+      {host.createIndependentIssue && !host.SidebarHeader && (
+        <Button
+          variant="primary"
+          size="sm"
+          type="button"
+          className="collaboration-create-issue"
+          onClick={host.createIndependentIssue}
+          data-testid="collaboration-primary-create-issue"
+        >
+          <Plus aria-hidden="true" />
+          <span className="truncate">{messages.createIndependentIssue}</span>
+        </Button>
       )}
-      {host.renderIssueList || host.createIndependentIssue ? (
+      <NavigationLink
+        domain={domain}
+        host={host}
+        view="home"
+        label={personal ? homeLabel : messages.home}
+        icon={personal ? Inbox : FilePlus2}
+      />
+      {host.capabilities.projectNavigation === 'projects' && (
         <>
-          {host.createIndependentIssue ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              onClick={host.createIndependentIssue}
-              data-testid="collaboration-primary-create-issue"
-            >
-              <FilePlus2 aria-hidden="true" />
-              <span>{messages.createIndependentIssue}</span>
-            </ControlButton>
-          ) : null}
-          {host.renderIssueList ? (
-            <>
-              {link(
-                'issues-assigned',
-                messages.assignedIssues,
-                CircleUserRound,
-                'collaboration-primary-issues-assigned'
-              )}
-              {link(
-                'issues-created',
-                messages.createdIssues,
-                SquarePen,
-                'collaboration-primary-issues-created'
-              )}
-              {link(
-                'issues-participating',
-                messages.participatingIssues,
-                MessageSquare,
-                'collaboration-primary-issues-participating'
-              )}
-            </>
-          ) : null}
+          <NavigationLink
+            domain={domain}
+            host={host}
+            view="projects"
+            label={messages.projects}
+            icon={Folder}
+          />
+          <NavigationLink
+            domain={domain}
+            host={host}
+            view="agents"
+            label={messages.agents}
+            icon={Bot}
+          />
         </>
-      ) : null}
+      )}
     </nav>
   )
 }
 
-export function CollaborationManagementNavigation({ domain, host, messages }: NavigationProps) {
+export function CollaborationManagementNavigation({
+  domain,
+  host,
+  messages,
+  includeAgents,
+}: NavigationProps & { includeAgents: boolean }) {
   const [expanded, setExpanded] = useState(false)
+  const menuId = useId()
   const link = (view: CollaborationPlatformRootView, label: string, icon: typeof Bot) => (
-    <NavigationLink
-      key={view}
-      domain={domain}
-      host={host}
-      view={view}
-      label={label}
-      icon={icon}
-      testId={`collaboration-primary-${view}`}
-    />
+    <NavigationLink domain={domain} host={host} view={view} label={label} icon={icon} />
   )
   return (
     <nav
       className="collaboration-primary-navigation collaboration-management"
       aria-label={messages.collaborationManagement}
     >
-      <ControlButton
+      <Button
         variant="unstyled"
         type="button"
         data-testid="collaboration-management-toggle"
         aria-expanded={expanded}
-        aria-controls="collaboration-management-navigation"
+        aria-controls={menuId}
         onClick={() => setExpanded(value => !value)}
       >
         <Settings aria-hidden="true" />
-        <span>{messages.collaborationManagement}</span>
+        <span className="truncate">{messages.collaborationManagement}</span>
         <ChevronRight aria-hidden="true" className={expanded ? 'rotate-90' : undefined} />
-      </ControlButton>
-      <div
-        id="collaboration-management-navigation"
-        className="collaboration-management-navigation"
-        hidden={!expanded}
-      >
+      </Button>
+      <div id={menuId} className="collaboration-management-navigation" hidden={!expanded}>
         {link('devices', messages.devices, Monitor)}
         {host.templateStore && host.templateNavigation
           ? link('templates', messages.templates, LayoutTemplate)
           : null}
-        {link('agents', messages.agents, Bot)}
+        {includeAgents && link('agents', messages.agents, Bot)}
         {link('teams', messages.teams, UsersRound)}
       </div>
     </nav>

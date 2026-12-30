@@ -9,8 +9,12 @@
   "paths": [
     "wework/e2e/desktop/modules/plugin-configuration.mjs",
     "wework/e2e/desktop/modules/plugin-configuration-interactive.mjs",
+    "wework/e2e/desktop/modules/plugin-custom-mcp.mjs",
     "wework/e2e/desktop/modules/plugin-source-protection.mjs",
     "wework/e2e/desktop/modules/plugin-git-marketplace-versions.mjs",
+    "wework/dsh/ui-plugin-center/src/mcp/*",
+    "wework/src/providers/codex/plugins/customMcp.ts",
+    "executor/src/runtime_work/handler/runtime_rpc/custom_mcp_projection.rs",
     "executor/src/runtime_work/handler/plugin_marketplace.rs"
   ]
 }

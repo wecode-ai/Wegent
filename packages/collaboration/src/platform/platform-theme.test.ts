@@ -80,7 +80,7 @@ describe("collaboration surface theme", () => {
     expect(getComputedStyle(main).minHeight).toBe("0px");
 
     main.innerHTML = '<div class="collaboration-app"></div>';
-    expect(getComputedStyle(main).overflow).toBe("hidden");
+    expect(getComputedStyle(main).overflow).toBe("clip");
     expect(getComputedStyle(main).overflowY).not.toBe("auto");
     expect(getComputedStyle(main.firstElementChild!).height).toBe("100%");
   });

@@ -179,6 +179,7 @@ const baseKb: KnowledgeBase = {
   description: null,
   user_id: 1,
   namespace: 'default',
+  knowledge_level: 'personal',
   document_count: 0,
   is_active: true,
   summary_enabled: false,
@@ -196,6 +197,13 @@ function row(kb = baseKb, level = 'personal'): KnowledgeBaseWithGroupInfo {
     group_name: 'Destination',
     group_type:
       level === 'organization' ? 'organization' : level === 'group' ? 'group' : 'personal',
+    knowledge_level:
+      level === 'organization'
+        ? 'company'
+        : level === 'group'
+          ? 'organization'
+          : kb.knowledge_level,
+    organization_name: level === 'group' ? 'Team' : null,
     my_role: 'Owner',
   }
 }
@@ -256,7 +264,7 @@ it('renders the shared relationship list as readable mobile rows and keeps migra
   render(<KnowledgeDocumentPageMobile />)
   expect(await screen.findByTestId('knowledge-mobile-list')).toBeInTheDocument()
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
-  expect(screen.getByTestId('kb-row-7')).toHaveTextContent('document.navigation.personalSpace')
+  expect(screen.getByTestId('kb-row-7')).toHaveTextContent('document.navigation.personalOwnership')
   expect(screen.getByTestId('kb-row-7')).not.toHaveTextContent('document.permission.role.Owner')
   expect(screen.queryByTestId('migrate-kb-7')).not.toBeInTheDocument()
   const user = userEvent.setup()
@@ -389,7 +397,13 @@ it('keeps team filtering within each relationship and clears it when opening com
     { ...baseKb, id: 32, name: 'Shared team library', namespace: 'team', user_id: 2 },
     'group'
   )
-  const personal = row({ ...baseKb, id: 33, name: 'Personal shared library', user_id: 2 })
+  const personal = row({
+    ...baseKb,
+    id: 33,
+    name: 'Personal shared library',
+    user_id: 2,
+    knowledge_level: 'organization',
+  })
   const company = row(
     { ...baseKb, id: 34, name: 'Company guide', namespace: 'company', user_id: 2 },
     'organization'
@@ -413,22 +427,22 @@ it('keeps team filtering within each relationship and clears it when opening com
   }
   await openEntry('nav-personal-item')
   await user.click(screen.getByTestId('knowledge-team-filter'))
-  expect(screen.getByTestId('knowledge-team-count-group-team')).toHaveTextContent('1')
-  await user.click(screen.getByTestId('knowledge-team-option-group-team'))
+  expect(screen.getByTestId('knowledge-space-count-organization')).toHaveTextContent('1')
+  await user.click(screen.getByTestId('knowledge-space-option-organization'))
   expect(screen.getByTestId('kb-row-31')).toBeInTheDocument()
   expect(screen.queryByTestId('kb-row-32')).not.toBeInTheDocument()
   expect(screen.queryByTestId('kb-row-7')).not.toBeInTheDocument()
   await openEntry('nav-shared-item')
   expect(screen.getByTestId('knowledge-team-filter')).toHaveTextContent(
-    'document.navigation.filters'
+    'document.navigation.libraryFilter'
   )
   expect(screen.getByTestId('kb-row-33')).toBeInTheDocument()
   await user.click(screen.getByTestId('knowledge-team-filter'))
-  expect(screen.getByTestId('knowledge-team-count-group-team')).toHaveTextContent('1')
-  await user.click(screen.getByTestId('knowledge-team-option-group-team'))
+  expect(screen.getByTestId('knowledge-space-count-organization')).toHaveTextContent('2')
+  await user.click(screen.getByTestId('knowledge-space-option-organization'))
   expect(screen.getByTestId('kb-row-32')).toBeInTheDocument()
   expect(screen.queryByTestId('kb-row-31')).not.toBeInTheDocument()
-  expect(screen.queryByTestId('kb-row-33')).not.toBeInTheDocument()
+  expect(screen.getByTestId('kb-row-33')).toBeInTheDocument()
   await openEntry('nav-organization-item')
   expect(screen.queryByTestId('knowledge-team-filter')).not.toBeInTheDocument()
   expect(screen.getByTestId('kb-row-34')).toBeInTheDocument()
@@ -438,7 +452,7 @@ it('keeps team filtering within each relationship and clears it when opening com
   await user.keyboard('{Escape}')
   await openEntry('nav-personal-item')
   expect(screen.getByTestId('knowledge-team-filter')).toHaveTextContent(
-    'document.navigation.filters'
+    'document.navigation.libraryFilter'
   )
   expect(screen.getByTestId('kb-row-7')).toBeInTheDocument()
   expect(screen.getByTestId('kb-row-31')).toBeInTheDocument()
@@ -477,7 +491,6 @@ it('keeps company libraries only in all and company entries and filters the dedu
   expect(screen.getAllByTestId('kb-row-41')).toHaveLength(1)
   await user.click(screen.getByTestId('knowledge-team-filter'))
   expect(screen.getByTestId('knowledge-space-count-company')).toHaveTextContent('2')
-  await user.type(screen.getByTestId('knowledge-team-search'), 'companySpace')
   await user.click(screen.getByTestId('knowledge-space-option-company'))
   expect(screen.getByTestId('knowledge-result-count')).toHaveTextContent('2')
   expect(screen.queryByTestId('kb-row-7')).not.toBeInTheDocument()
@@ -492,13 +505,13 @@ it('keeps company libraries only in all and company entries and filters the dedu
   expect(screen.queryByTestId('kb-row-41')).not.toBeInTheDocument()
   expect(screen.queryByTestId('kb-row-42')).not.toBeInTheDocument()
   await user.click(screen.getByTestId('knowledge-team-filter'))
-  expect(screen.queryByTestId('knowledge-space-option-company')).not.toBeInTheDocument()
+  expect(screen.getByTestId('knowledge-space-count-company')).toHaveTextContent('0')
   await user.keyboard('{Escape}')
   await openEntry('nav-shared-item')
   expect(screen.getByTestId('kb-row-43')).toBeInTheDocument()
   expect(screen.queryByTestId('kb-row-42')).not.toBeInTheDocument()
   await user.click(screen.getByTestId('knowledge-team-filter'))
-  expect(screen.queryByTestId('knowledge-space-option-company')).not.toBeInTheDocument()
+  expect(screen.getByTestId('knowledge-space-count-company')).toHaveTextContent('0')
   await user.keyboard('{Escape}')
   await openEntry('nav-organization-item')
   expect(screen.getByTestId('kb-row-41')).toBeInTheDocument()
@@ -608,6 +621,7 @@ it.each(
 )(
   'refreshes a closed-dialog write only for its current page resource (switch=%s, operation=%s)',
   async (mode, operation) => {
+    data.personal.created_by_me[0].knowledge_level = 'organization'
     const next = { ...baseKb, id: 88, name: 'Next library' }
     data.personal.created_by_me.push(row(next))
     jest.mocked(getKnowledgeBase).mockImplementation(async id => (id === 88 ? next : baseKb))
@@ -662,6 +676,8 @@ it.each(
     }
     if (mode === 'unmount') unmount()
     const reads = jest.mocked(knowledgeBaseApi.getAllGrouped).mock.calls.length
+    data.personal.created_by_me[0].knowledge_level =
+      operation === 'delete' ? 'personal' : 'organization'
     await act(async () =>
       finish({
         id: 91,
@@ -676,8 +692,16 @@ it.each(
       })
     )
     if (mode !== 'same') expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(reads)
-    else
+    else {
       await waitFor(() => expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(reads + 1))
+      await waitFor(() =>
+        expect(screen.getByTestId('kb-row-7')).toHaveTextContent(
+          operation === 'delete'
+            ? 'document.navigation.personalOwnership'
+            : 'document.navigation.organizationLevel'
+        )
+      )
+    }
   }
 )
 

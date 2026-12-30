@@ -6,6 +6,76 @@
 
 use super::*;
 
+pub(in crate::loop_tasks) fn coordination_header(
+    root: &Value,
+    dispatch: &str,
+    can_coordinate: bool,
+) -> Value {
+    let group = &root["group"];
+    json!({
+        "dispatchId":dispatch, "roundId":root["round"].as_i64().unwrap_or(1).to_string(),
+        "leader":group["leader"], "members":group["members"], "stages":group["stages"],
+        "canCoordinate":can_coordinate
+    })
+}
+
+// Project only public comment references and the verified recipients. The
+// coordination root also holds execution and delivery data private to the run.
+pub(super) fn pending_reply(root: &Value) -> Option<Value> {
+    let pending = root.get("pending_reply")?;
+    let question_id = pending["question_id"].as_u64().filter(|id| *id > 0)?;
+    // A follow-up still belongs to the original dispatch execution. Compare
+    // the monotonic comment boundary, not the continuation's execution ID.
+    if root["group"]["leader"]["kind"] != "agent"
+        || root["manager_reply_comment_id"]
+            .as_u64()
+            .is_some_and(|id| id >= question_id)
+    {
+        return None;
+    }
+    question_view(pending)
+}
+
+fn question_view(pending: &Value) -> Option<Value> {
+    let thread = pending["thread"].as_str().filter(|id| !id.is_empty())?;
+    let question = pending["message_id"].as_str().filter(|id| !id.is_empty())?;
+    let since = pending["waiting_since"].as_str()?;
+    chrono::DateTime::parse_from_rfc3339(since).ok()?;
+    let recipients = pending["recipients"]
+        .as_array()?
+        .iter()
+        .map(|id| {
+            let id = id.as_u64().filter(|id| *id > 0)?;
+            let name = pending["recipient_names"].get(id.to_string())?.as_str()?;
+            Some(json!({"id":id,"name":name}))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!recipients.is_empty()).then(|| {
+        json!({
+            "threadId":thread, "questionId":question, "recipients":recipients, "waitingSince":since
+        })
+    })
+}
+
+pub(in crate::loop_tasks) fn project_questions(
+    view: &mut Value,
+    root: &Value,
+    members: &[Value],
+) -> bool {
+    let manager = pending_reply(root);
+    let replies = members.iter().filter_map(question_view).collect::<Vec<_>>();
+    if manager.is_none() && replies.is_empty() {
+        return false;
+    }
+    if let Some(reply) = manager {
+        view["pendingReply"] = reply;
+    }
+    if !replies.is_empty() {
+        view["pendingMemberReplies"] = Value::Array(replies);
+    }
+    true
+}
+
 /// `normalize_tags`: trim, dedupe, and cap a metadata tag list.
 pub(super) fn normalize_tags(value: Option<&Value>) -> Vec<String> {
     let Some(Value::Array(items)) = value else {
@@ -71,29 +141,47 @@ pub(super) fn workspace_binding_alias_view(binding: &Value) -> Value {
     })
 }
 
-/// `execution_config`: the stored metadata object with the nested
-/// `workspace_binding` re-serialized through its alias-generating schema.
+/// Apply the response defaults and workspace binding aliases from
+/// `WorkflowExecutionConfig`.
 pub(super) fn execution_config_view(value: Option<&Value>) -> Option<Value> {
-    let config = json_object(value)?;
-    let Some(map) = config.as_object() else {
-        return Some(config);
-    };
-    let mut map = map.clone();
+    let mut map = value?.as_object()?.clone();
     if let Some(binding) = map.get("workspace_binding") {
         map.insert(
             "workspace_binding".to_string(),
             workspace_binding_alias_view(binding),
         );
     }
+    for field in [
+        "agent_id",
+        "runtime",
+        "runtime_profile_id",
+        "execution_device_id",
+        "model",
+        "model_type",
+        "system_prompt",
+        "workspace_binding",
+        "runtime_permission_mode",
+        "execution",
+        "initial_goal",
+        "initial_supervisor",
+        "additional_skills",
+        "mcp_servers",
+        "attachment_ids",
+        "attachments",
+        "project_plugins",
+        "additional_context",
+        "ephemeral",
+    ] {
+        map.entry(field.to_owned()).or_insert(Value::Null);
+    }
+    map.entry("model_options".to_owned())
+        .or_insert_with(|| serde_json::json!({}));
     Some(Value::Object(map))
 }
 
 /// `IssueWorkflowInstance`: the stored `metadata_json["workflow"]` object
-/// re-serialized through its pydantic schema. Only the observable differences
-/// from the stored shape are applied here: the nested `execution_config` uses
-/// the camel-case `ProjectChatWorkspaceBinding` aliases, and each node carries
-/// its defaulted `execution_error`. The stored object already holds every other
-/// schema field, so the remaining keys pass through unchanged.
+/// re-serialized through its Pydantic schema. Project the execution config and
+/// materialize each node's defaulted `execution_error`.
 pub(super) fn workflow_view(workflow: &Value) -> Value {
     let Some(map) = workflow.as_object() else {
         return workflow.clone();
@@ -155,30 +243,4 @@ fn history_target_user_id(row: &Value) -> Option<i32> {
         return None;
     }
     row.get("to_id")?.as_str()?.parse().ok()
-}
-
-pub(super) fn enrich_history_names(
-    rows: &mut [Value],
-    names: &std::collections::HashMap<i32, String>,
-) {
-    for row in rows {
-        let Some(name) = row
-            .get("by_user_id")
-            .and_then(Value::as_i64)
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(|id| names.get(&id))
-        else {
-            continue;
-        };
-        row["by_user_name"] = json!(name);
-        if row.get("to_type").and_then(Value::as_str) == Some("user")
-            && row
-                .get("to_name")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            && let Some(target_name) = history_target_user_id(row).and_then(|id| names.get(&id))
-        {
-            row["to_name"] = json!(target_name);
-        }
-    }
 }

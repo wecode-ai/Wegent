@@ -120,7 +120,7 @@ describe('KanbanColumn', () => {
       getColumnDragHint: () => undefined,
       getColumnEmptyState: () => ({
         action: {
-          ariaLabel: '在收集箱中新建 Issue',
+          ariaLabel: '在收集箱中新建事项',
           label: '创建第一个 Issue',
           onClick: onCreate,
         },
@@ -153,7 +153,7 @@ describe('KanbanColumn', () => {
     expect(shell.firstElementChild?.tagName).toBe('HEADER')
     expect(node('cloud-todo-column-dropzone-inbox')).toBeDefined()
     const empty = node('cloud-todo-column-empty-add-inbox')
-    expect(empty.getAttribute('aria-label')).toBe('在收集箱中新建 Issue')
+    expect(empty.getAttribute('aria-label')).toBe('在收集箱中新建事项')
     expect(empty.className).toContain(
       'flex min-h-24 w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed',
     )

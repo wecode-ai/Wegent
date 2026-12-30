@@ -62,7 +62,10 @@ fn binding(identity: &StandInMcpIdentity, target: &RuntimeTaskLink) -> String {
                 identity.memory_review,
                 target.local_task_id,
                 if super::super::conversation_sessions::is_identity_conversation(target) {
-                    None
+                    target.runtime_handle
+                        [super::super::conversation_sessions::HISTORY_PRUNED_THROUGH]
+                        .as_i64()
+                        .map(|time| time.to_string())
                 } else {
                     target.thread_id.clone()
                 }
@@ -197,6 +200,17 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             let snapshot = load(directory(self, link), cursor).await?;
+            if !self
+                .store
+                .read_task(&link.local_task_id, |current| {
+                    binding(identity, current) == bound
+                })
+                .unwrap_or(false)
+            {
+                return Err(invalid(
+                    "History changed; refresh read_task without a cursor",
+                ));
+            }
             if snapshot.binding != bound || snapshot.task != link.local_task_id {
                 return Err(invalid("History snapshot binding changed"));
             }

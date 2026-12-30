@@ -4,7 +4,7 @@ import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import type { ProjectWithTasks } from '@/types/api'
 import type { EnvironmentInfo } from '@/types/environment'
 import type { WorkspaceTarget } from '@/types/workspace-files'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '../DesktopTopBar'
+import { PANE_HEADER_BUTTON_CLASS } from '../paneHeaderStyles'
 
 interface WorkspaceToolbarExtensionsProps {
   currentProject: ProjectWithTasks | null
@@ -19,7 +19,7 @@ export function WorkspaceToolbarExtensions({
 }: WorkspaceToolbarExtensionsProps) {
   return (
     <>
-      <DshMenuActions buttonClassName={DESKTOP_TOP_BAR_BUTTON_CLASS} location="workspace.toolbar" />
+      <DshMenuActions buttonClassName={PANE_HEADER_BUTTON_CLASS} location="workspace.toolbar" />
       <div className="contents" data-testid="workspace-toolbar-extension-actions">
         <DshContributionSlotSurface
           attachedClassName="contents"

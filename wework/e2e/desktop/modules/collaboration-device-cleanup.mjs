@@ -1,4 +1,4 @@
-import { revealCollaborationSidebarElement } from './collaboration-sidebar-navigation.mjs'
+import { openCollaborationCatalog } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { REMOTE_DOCKER_DEVICE_ID } from './shared.mjs'
 import { verifyCloudRegistrationDeletionRace } from './collaboration-device-registration-race.mjs'
@@ -77,11 +77,7 @@ export async function verifyCollaborationDeviceCleanup({
       .workspace_ids.includes(String(space.id))
   )
   await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-  await revealCollaborationSidebarElement(
-    control,
-    scoped('[data-testid="collaboration-primary-devices"]')
-  )
-  await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+  await openCollaborationCatalog(control, 'devices')
   await control.command(
     'waitFor',
     scoped(`[data-testid="collaboration-devices-row-${original.id}"]`),
@@ -107,9 +103,33 @@ export async function verifyCollaborationDeviceCleanup({
     }
   )
   assert.equal(onlineDelete.status, 409, 'The server accepted deletion of a live runner')
-  // Retention expiry is covered through the real MySQL/Redis job tests. Exercise the
-  // existing record removal contract directly because offline rows have no UI actions.
-  await request(`/api/devices/records/${historyId}?offline_only=true`, { method: 'DELETE' })
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
+  await control.command('navigate', 'body', { value: '/cloud-work' })
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-work-filter-offline"]'))
+  const historyCard = scoped(`[data-testid="connection-device-app-record-${historyId}"]`)
+  const otherCard = scoped(`[data-testid="connection-device-app-record-${unknownId}"]`)
+  const deleteButton = scoped(`[data-testid="connection-delete-button-app-record-${historyId}"]`)
+  const dialog = '[data-testid="confirm-delete-device-dialog"]'
+  await control.command('waitFor', historyCard)
+  await control.command('waitFor', otherCard)
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="cloud-work-select-app-record-' + historyId + '"]')
+  )
+  await control.command('clickWhenEnabled', deleteButton)
+  await control.command('waitFor', dialog)
+  await control.command('clickWhenEnabled', '[data-testid="cancel-delete-device-button"]')
+  await control.command('waitFor', dialog, { visible: false })
+  await control.command('waitFor', historyCard)
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="cloud-work-select-app-record-' + historyId + '"]')
+  )
+  await control.command('clickWhenEnabled', deleteButton)
+  await control.command('clickWhenEnabled', '[data-testid="confirm-delete-device-button"]')
+  await control.command('waitFor', historyCard, { visible: false })
+  await control.command('waitFor', otherCard)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
   assert.equal(
     (await cloud.queryDatabase('SELECT is_active FROM kinds WHERE id = %s', [historyId]))[0]
       .is_active,
@@ -151,11 +171,7 @@ export async function verifyCollaborationDeviceCleanup({
   )
   await verifyCloudRegistrationDeletionRace(cloud, ownerId)
   await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-  await revealCollaborationSidebarElement(
-    control,
-    scoped('[data-testid="collaboration-primary-devices"]')
-  )
-  await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+  await openCollaborationCatalog(control, 'devices')
   await control.command(
     'waitFor',
     scoped(`[data-testid="collaboration-devices-row-${original.id}"]`),

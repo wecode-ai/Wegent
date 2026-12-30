@@ -1,4 +1,8 @@
-import type { ProjectChatClient, ProjectChatMessage } from '@wegent/chat-core'
+import {
+  mergeVerifiedProjectChatSource,
+  type ProjectChatClient,
+  type ProjectChatMessage,
+} from '@wegent/chat-core'
 import type { Attachment, RuntimeTaskAddress } from '@wegent/chat-core/runtime'
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
 import type {
@@ -20,6 +24,9 @@ import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { selectedModelExecutionFields } from '../controls/runtimeModelSelection'
 import { isExecutionTerminal } from '../issue-detail/executionStatus'
 import { compareIssueTimestamps } from '../issue-detail/issueTimestamp'
+import { isCommentOnly, refreshTaskAfterComment } from './projectComment'
+
+export { isCommentOnly, refreshTaskAfterComment }
 
 export interface CommentExecutionTask {
   id: string
@@ -28,28 +35,6 @@ export interface CommentExecutionTask {
   status: string
 }
 
-export async function refreshTaskAfterComment<Task>({
-  projectId,
-  taskId,
-  getTask,
-  onTaskUpdated,
-}: {
-  projectId: string | number
-  taskId: string
-  getTask?: (taskId: string) => Promise<Task>
-  onTaskUpdated?: (task: Task) => void
-}): Promise<void> {
-  if (!getTask || !onTaskUpdated) return
-  try {
-    onTaskUpdated(await getTask(taskId))
-  } catch (error) {
-    console.warn('[collaboration] Failed to refresh Issue after saving comment', {
-      projectId,
-      issueId: taskId,
-      error,
-    })
-  }
-}
 export interface CommentRuntimeCreateOptions<ExecutionProject> {
   project?: ExecutionProject | null
   optimisticUserMessage?: WorkbenchMessage & { role: 'user' }
@@ -176,6 +161,33 @@ export function formatThreadHistory(
   ].join('\n')
 }
 
+function mergeOlderVerifiedSource(previous: ProjectChatMessage, page: ProjectChatMessage) {
+  // A resubscription can replace the exact read after a redacted room completion.
+  // SQL stores whole seconds, so identify the same completion by its event sequence.
+  const { runtime_event_sequence: sequence, public_execution_reply: published } = previous.metadata
+  if (
+    previous.sender.type === 'agent' &&
+    page.sender.type === 'agent' &&
+    previous.status === 'completed' &&
+    page.status === 'completed' &&
+    typeof sequence === 'string' &&
+    sequence.length > 0 &&
+    sequence === page.metadata.runtime_event_sequence &&
+    previous.metadata.externalReplyRevision === page.metadata.externalReplyRevision
+  ) {
+    return mergeVerifiedProjectChatSource(
+      previous,
+      page,
+      typeof published === 'string' ? published : undefined
+    )
+  }
+  return {
+    ...previous,
+    traceState: page.traceState,
+    runtimeAddress: page.traceState === 'available' ? page.runtimeAddress : null,
+  }
+}
+
 export function mergeProjectChatMessages(
   current: ProjectChatMessage[],
   incoming: ProjectChatMessage[],
@@ -205,11 +217,7 @@ export function mergeProjectChatMessages(
         message.traceRef === previous.traceRef &&
         message.traceState
       ) {
-        byId.set(message.messageId, {
-          ...previous,
-          traceState: message.traceState,
-          runtimeAddress: message.traceState === 'available' ? message.runtimeAddress : null,
-        })
+        byId.set(message.messageId, mergeOlderVerifiedSource(previous, message))
       }
       continue
     }
@@ -259,16 +267,21 @@ export async function startTaskAiRun<ExecutionProject, Task extends CommentExecu
           model: null,
         }))
       onMessages([comment])
-      const responses = await client.executeTaskComment({
+      if (!isCommentOnly(comment)) {
+        const responses = await client.executeTaskComment({
+          projectId: project.id,
+          taskId: task.id,
+          triggerMessageId: comment.messageId,
+          attachmentIds: remoteAttachmentIds(attachments ?? []),
+        })
+        onMessages(responses)
+      }
+      await refreshTaskAfterComment({
         projectId: project.id,
         taskId: task.id,
-        triggerMessageId: comment.messageId,
-        attachmentIds: remoteAttachmentIds(attachments ?? []),
+        getTask: services.deliveryApi?.getLoopItem,
+        onTaskUpdated,
       })
-      onMessages(responses)
-      if (services.deliveryApi && onTaskUpdated) {
-        onTaskUpdated(await services.deliveryApi.getLoopItem(task.id))
-      }
       return true
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : startFailedText)

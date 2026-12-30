@@ -38,6 +38,12 @@ pub struct ResponseCreateInput {
     pub omit_mcp_binary_output: bool,
     #[serde(default)]
     pub previous_response_id: Option<String>,
+    /// `ResponseCreateInput.project_id`: the project group the created task is
+    /// filed under (`task_manager.py:create_new_task` validates ownership;
+    /// absent falls back to the default API source group). Pydantic's
+    /// `Optional[int]` coerces numeric strings, so the parse is lenient here.
+    #[serde(default, deserialize_with = "brz_json::adapters::optional_integer")]
+    pub project_id: Option<i64>,
     /// The Wegent tool declarations (`parse_wegent_tools`). Only the
     /// `wegent_chat_bot` / `skill` shapes the recorded create cases carry are
     /// projected.
@@ -59,6 +65,12 @@ pub struct ResponseCreateInput {
 pub struct WegentOptions {
     #[serde(default, deserialize_with = "generation_options")]
     pub generation: Option<serde_json::Value>,
+    /// `action=pipeline:confirm` advances the `previous_response_id` pipeline
+    /// Task to its next stage. Kept as a raw string here so an unsupported
+    /// value is the endpoint's `400` (see `pipeline_confirm::requested`)
+    /// rather than a body-parse `422`.
+    #[serde(default)]
+    pub action: Option<String>,
 }
 
 fn generation_options<'de, D: serde::Deserializer<'de>>(
@@ -773,5 +785,66 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn parses_the_wegent_options_action() {
+        let request: ResponseCreateInput = serde_json::from_value(json!({
+            "model": "m",
+            "previous_response_id": "resp_12",
+            "wegent_options": {"action": "pipeline:confirm"},
+        }))
+        .unwrap();
+        assert_eq!(
+            request.wegent_options.unwrap().action.as_deref(),
+            Some("pipeline:confirm")
+        );
+
+        // No action keeps the original create body untouched.
+        let request: ResponseCreateInput = serde_json::from_value(json!({"model": "m"})).unwrap();
+        assert!(request.wegent_options.is_none());
+    }
+
+    #[test]
+    fn parses_the_top_level_project_id() {
+        let body: ResponseCreateInput = serde_json::from_value(json!({
+            "model": "m",
+            "project_id": 2584,
+        }))
+        .expect("parse");
+        assert_eq!(body.project_id, Some(2584));
+
+        // Absent and null keep the default-group path; a non-integer value
+        // fails the parse like Pydantic's `Optional[int]` validation.
+        assert_eq!(
+            serde_json::from_value::<ResponseCreateInput>(json!({"model": "m"}))
+                .unwrap()
+                .project_id,
+            None
+        );
+        assert_eq!(
+            serde_json::from_value::<ResponseCreateInput>(
+                json!({"model": "m", "project_id": null})
+            )
+            .unwrap()
+            .project_id,
+            None
+        );
+        // Pydantic's `Optional[int]` coerces numeric strings.
+        assert_eq!(
+            serde_json::from_value::<ResponseCreateInput>(json!({
+                "model": "m",
+                "project_id": "2584",
+            }))
+            .unwrap()
+            .project_id,
+            Some(2584)
+        );
+        assert!(
+            serde_json::from_value::<ResponseCreateInput>(
+                json!({"model": "m", "project_id": "not-a-number"})
+            )
+            .is_err()
+        );
     }
 }

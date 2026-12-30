@@ -8,53 +8,43 @@ impl LocalTaskStore {
         status_filter: Option<&str>,
         include_terminal: bool,
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
+        self.list_executions_with_issue(project_id, None, agent_id, status_filter, include_terminal)
+    }
+
+    pub fn list_executions_with_issue(
+        &self,
+        project_id: &str,
+        issue_id: Option<&str>,
+        agent_id: Option<&str>,
+        status_filter: Option<&str>,
+        include_terminal: bool,
+    ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
         let connection = self.connection()?;
-        let mut sql = String::from(
-            "SELECT e.id, e.loop_item_id, e.cloud_project_id, e.agent_id,
-                    e.assigner_user_id, e.execution_environment, e.execution_device_id,
-                    e.status, e.priority_weight, e.queued_at, e.started_at, e.completed_at,
-                    e.lease_expires_at, e.heartbeat_at, e.retry_attempt, e.error_message,
-                    e.execution_note, e.approval_status, e.approved_by_user_id,
-                    e.rejected_reason, e.runtime_device_id, e.runtime_task_id,
-                    e.execution_payload, e.max_retries, e.version, e.created_at,
-                    e.updated_at, e.attempt_no, e.previous_execution_id,
-                    e.execution_scope, e.observed_state, e.sync_state,
-                    e.claimed_at, e.start_requested_at, e.observed_at,
-                    e.cancel_requested_at, e.last_event_seq, e.termination_reason,
-                    COALESCE(t.title, t.name, ''), t.status, t.priority,
-                    a.name, a.title, a.metadata, e.runtime_instance_id
-             FROM loop_item_executions e
-             LEFT JOIN loop_items t ON t.id = e.loop_item_id
-             LEFT JOIN loop_items a ON a.id = e.agent_id
-             WHERE e.cloud_project_id = ?1",
+        let mut sql = format!(
+            "{} WHERE e.cloud_project_id = ?",
+            *record_rows::EXECUTION_SELECT
         );
-        if agent_id.is_some() {
-            sql.push_str(" AND e.agent_id = ?2");
+        let mut parameters = vec![project_id];
+        if let Some(issue_id) = issue_id {
+            sql.push_str(" AND e.loop_item_id = ?");
+            parameters.push(issue_id);
         }
-        if status_filter.is_some() {
-            sql.push_str(" AND e.status = ?3");
+        if let Some(agent_id) = agent_id {
+            sql.push_str(" AND e.agent_id = ?");
+            parameters.push(agent_id);
+        }
+        if let Some(status) = status_filter {
+            sql.push_str(" AND e.status = ?");
+            parameters.push(status);
         } else if !include_terminal {
             sql.push_str(
                 " AND e.status IN ('pending_approval', 'queued', 'claimed', 'running',
                                    'cancel_requested')",
             );
         }
-        sql.push_str(" ORDER BY e.priority_weight DESC, e.queued_at ASC, e.id ASC");
+        sql.push_str(" ORDER BY effective_weight DESC, e.queued_at ASC, e.id ASC");
         let mut statement = connection.prepare(&sql)?;
-        let rows = match (agent_id, status_filter) {
-            (Some(agent_id), Some(status)) => {
-                statement.query_map(params![project_id, agent_id, status], map_execution)?
-            }
-            (Some(agent_id), None) => {
-                statement.query_map(params![project_id, agent_id], map_execution)?
-            }
-            (None, Some(status)) => {
-                // The SQL always references ?3 for the status filter; bind an
-                // explicit NULL agent so the placeholder count stays aligned.
-                statement.query_map(params![project_id, None::<String>, status], map_execution)?
-            }
-            (None, None) => statement.query_map(params![project_id], map_execution)?,
-        };
+        let rows = statement.query_map(params_from_iter(parameters), map_execution)?;
         let mut executions = Vec::new();
         for execution in rows {
             executions.push(execution?);
@@ -156,10 +146,10 @@ impl LocalTaskStore {
              SET status = 'cancelled', approval_status = 'rejected',
                  rejected_reason = ?1, execution_note = ?1, completed_at = ?2,
                  observed_state = 'cancelled', sync_state = 'in_sync', observed_at = ?2,
-                 termination_reason = 'approval_rejected',
+                 termination_reason = 'approval_rejected', priority_weight = ?4,
                  version = version + 1, updated_at = ?2
              WHERE id = ?3",
-            params![reason, now, execution_id],
+            params![reason, now, execution_id, current.priority_weight],
         )?;
         update_agent_comment(&connection, execution_id, "cancelled", &reason, &now)?;
         execution_row(&connection, execution_id)
@@ -194,7 +184,7 @@ impl LocalTaskStore {
                  SET status = 'cancelled', completed_at = ?1, lease_expires_at = NULL,
                      observed_state = 'cancelled', sync_state = 'in_sync', observed_at = ?1,
                      cancel_requested_at = ?1, execution_note = ?2,
-                     termination_reason = 'cancelled_before_start',
+                     termination_reason = 'cancelled_before_start', priority_weight = ?6,
                      version = version + 1, updated_at = ?1
                  WHERE id = ?3 AND status = ?4 AND version = ?5",
                 params![
@@ -202,7 +192,8 @@ impl LocalTaskStore {
                     message,
                     execution_id,
                     current.status,
-                    current.version
+                    current.version,
+                    current.priority_weight,
                 ],
             )?;
             if changed != 1 {

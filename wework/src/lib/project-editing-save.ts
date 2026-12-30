@@ -8,7 +8,7 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type { ExecutorRuntimeClient } from '@/api/executorAccess'
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
 import {
   projectEditingCapabilities,
   type ProjectEditingCapabilities,
@@ -22,6 +22,11 @@ import {
 import type { RuntimeProjectUpdate } from './runtime-project-update'
 
 export interface ProjectEditingSave {
+  expectedProject?: {
+    name: string
+    roots: string[]
+    defaultProjectSpace?: RuntimeProjectSpaceRef | null
+  }
   deviceId: string
   projectKey: string
   name: string
@@ -60,15 +65,34 @@ export function projectRoots(project: RuntimeProjectRef): string[] {
   return project.roots?.map(root => root.path) ?? []
 }
 
+// Share candidate lookup across confirmation and save for the same immutable snapshot.
+// Device aliases are resolved again on every access, including after reconnects.
+const candidatesBySnapshot = new WeakMap<RuntimeProjectWork[], Map<string, RuntimeProjectWork[]>>()
+function projectCandidates(projects: RuntimeProjectWork[], key: string) {
+  let index = candidatesBySnapshot.get(projects)
+  if (!index) {
+    index = new Map()
+    for (const project of projects) {
+      const { projectKey } = getRuntimeProjectOwner(project)
+      const candidates = index.get(projectKey)
+      if (candidates) candidates.push(project)
+      else index.set(projectKey, [project])
+    }
+    candidatesBySnapshot.set(projects, index)
+  }
+  return index.get(key)
+}
+
 export function findOwnedRuntimeProject(
   work: RuntimeWorkListResponse | null | undefined,
   device: DeviceInfo,
   projectKey: string,
   devices: DeviceInfo[]
 ) {
+  if (!work) return undefined
   const owners = createWorkbenchDeviceResolver(devices)
   const target = runtimeProjectTargetKey(device.device_id, projectKey, owners)
-  const matches = work?.projects.filter(projectWork => {
+  const matches = projectCandidates(work.projects, projectKey)?.filter(projectWork => {
     const owner = getRuntimeProjectOwner(projectWork)
     return (
       owner.projectKey === projectKey &&
@@ -122,6 +146,7 @@ function supportedProjectRequest(
     projectKey: data.projectKey,
     name: data.name.trim(),
     roots: data.roots,
+    ...(data.expectedProject && { expectedProject: data.expectedProject }),
     ...(capabilities.aiSettings && data.aiSettings !== undefined
       ? { aiSettings: data.aiSettings }
       : {}),
@@ -176,7 +201,9 @@ function confirmedProjectUpdate(
     context.messages.mismatch
   )
   return {
-    ...request,
+    deviceId: request.deviceId,
+    projectKey: request.projectKey,
+    name: project.name,
     ...(context.projectWork.project.source === 'legacy_root' && project.source === 'local_project'
       ? { source: 'local_project' as const }
       : {}),
@@ -201,12 +228,11 @@ export async function saveProjectOnOwningRuntime(
   const supportsUpsert =
     capabilities.multiRoots || capabilities.aiSettings || capabilities.defaultProjectSpace
   const response = supportsUpsert
-    ? await context.runtime.upsertLocalRuntimeProject({ ...request, runtime: 'codex' })
+    ? await context.runtime.upsertLocalRuntimeProject(request)
     : await context.runtime.renameRuntimeWorkspace({
         deviceId: request.deviceId,
         projectKey: request.projectKey,
         workspacePath: request.roots[0],
-        runtime: 'codex',
         name: request.name,
       })
   if (!response.accepted) {

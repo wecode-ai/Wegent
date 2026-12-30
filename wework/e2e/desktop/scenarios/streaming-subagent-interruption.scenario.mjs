@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { createDesktopScenario as createStreamingScenario } from './streaming-text.scenario.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
@@ -9,7 +10,9 @@ import {
 
 export function createDesktopScenario(options) {
   const { uiTimeoutMs, restartDesktopApp, cloud } = options
+  const { promise: subagentToolRelease, resolve: releaseTool } = Promise.withResolvers()
   return createStreamingScenario({
+    subagentToolRelease,
     ...options,
     async verifyInterruptedSubagent(control) {
       await control.command('fill', COMPOSER_SELECTOR, { value: SUBAGENT_PROMPT })
@@ -22,6 +25,11 @@ export function createDesktopScenario(options) {
       } else {
         await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
       }
+      // Both parent responses report the same usage. Hold the child until the ring renders.
+      const ring = '[data-testid="context-usage-indicator"]'
+      await control.command('waitFor', ring, { timeoutMs: uiTimeoutMs })
+      const rootUsage = await control.command('getAttribute', ring, { value: 'aria-label' })
+      releaseTool()
       const chip = '[data-testid="subagent-activity-chip"]'
       await control.command('waitFor', chip, { timeoutMs: uiTimeoutMs })
       await control.command('click', chip)
@@ -30,6 +38,11 @@ export function createDesktopScenario(options) {
         text: SUBAGENT_CHILD_PARTIAL,
         timeoutMs: uiTimeoutMs,
       })
+      assert.equal(
+        await control.command('getAttribute', ring, { value: 'aria-label' }),
+        rootUsage,
+        'The child tool response overwrote the main conversation context usage'
+      )
       const address = await cloud?.readTask()
       if (cloud) {
         await cloud.interrupt(address)

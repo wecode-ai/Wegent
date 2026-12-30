@@ -10,6 +10,8 @@ interface AnchorPopoverProps {
   anchor: HTMLElement | null
   title: string
   testId: string
+  id?: string
+  side?: 'top' | 'bottom'
   onClose: () => void
   children: ReactNode
   header?: ReactNode
@@ -23,6 +25,8 @@ export function AnchorPopover({
   anchor,
   title,
   testId,
+  id,
+  side = 'top',
   onClose,
   children,
   header,
@@ -69,11 +73,12 @@ export function AnchorPopover({
         {...theme}
         ref={attachPopover}
         anchor={anchor}
-        side="top"
+        side={side}
         sideOffset={8}
         collisionPadding={16}
         initialFocus={() => popoverRef.current}
         finalFocus={() => (anchor.isConnected ? anchor : null)}
+        id={id}
         data-testid={testId}
         aria-label={title}
         className={

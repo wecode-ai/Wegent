@@ -1,15 +1,15 @@
 //! Indexed retention facts are recorded with new writes; legacy payloads are not backfilled.
 use super::*;
 
-pub(super) const SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 17 FROM sqlite_master WHERE
+pub(super) const SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 19 FROM sqlite_master WHERE
          (type='table' AND name IN ('stand_in_history','stand_in_history_refs','stand_in_retention_cursor'))
          OR (type='index' AND name IN (
-           'ix_stand_in_history_status','ix_stand_in_history_batch',
+           'ix_stand_in_history_status','ix_stand_in_history_batch','ix_stand_in_unscoped_connections',
            'ix_stand_in_history_router_batch','ix_stand_in_history_error',
            'ix_stand_in_history_event_ref','ix_stand_in_history_retention',
            'ix_loop_items_loop_item_id','ix_loop_items_delivery_id','ix_stand_in_live_work',
            'ix_stand_in_recent_actions','ix_stand_in_recent_suggestions',
-           'ix_stand_in_work_messages','ix_stand_in_pending_messages','ix_stand_in_sending_work'))";
+           'ix_stand_in_report_scope','ix_stand_in_work_messages','ix_stand_in_pending_messages','ix_stand_in_sending_work'))";
 
 #[cfg(test)]
 pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
@@ -45,6 +45,11 @@ pub(super) fn ensure_schema(connection: &Connection) -> Result<(), rusqlite::Err
            WHERE resource_type IN ('stand_in_event','stand_in_action','stand_in_route');
          CREATE INDEX IF NOT EXISTS ix_loop_items_loop_item_id ON loop_items(loop_item_id);
          CREATE INDEX IF NOT EXISTS ix_loop_items_delivery_id ON loop_items(delivery_id);
+         CREATE INDEX IF NOT EXISTS ix_stand_in_unscoped_connections
+           ON loop_items(json_extract(metadata,'$.userId'),created_at,id)
+           WHERE resource_type='stand_in_event' AND json_valid(metadata)
+             AND json_extract(metadata,'$.kind')='connection'
+             AND json_extract(metadata,'$.roleScoped') IS NOT 1;
          CREATE INDEX IF NOT EXISTS ix_stand_in_live_work
            ON loop_items(resource_type, json_extract(metadata,'$.status'),
                           json_extract(metadata,'$.userId'))
@@ -77,7 +82,8 @@ pub(super) fn ensure_schema(connection: &Connection) -> Result<(), rusqlite::Err
            resource_type TEXT PRIMARY KEY, updated_jd REAL NOT NULL,
            item_id TEXT NOT NULL, checked_at TEXT NOT NULL
          );",
-    )
+    )?;
+    stand_in_report::ensure_index(connection)
 }
 
 pub(super) fn record(

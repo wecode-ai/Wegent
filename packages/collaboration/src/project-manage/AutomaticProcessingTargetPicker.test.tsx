@@ -3,23 +3,12 @@ import { DialogSurface } from '../controls/DialogSurface'
 // @vitest-environment jsdom
 import { Bot } from 'lucide-react'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { AutomaticProcessingTargetPicker } from './AutomaticProcessingTargetPicker'
 
-let container: HTMLDivElement
-let root: Root
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 it('navigates multiple options, contains Escape in the picker and restores its trigger', async () => {
   const select = vi.fn()
@@ -29,36 +18,40 @@ it('navigates multiple options, contains Escape in the picker and restores its t
     return (
       <DialogSurface onClose={closeDialog} render={<div role="dialog" ref={ref} />}>
         <AutomaticProcessingTargetPicker
-          kind="agent"
           kindLabel="Agent"
           icon={Bot}
           options={[
-            { id: 'a', name: 'Alpha' },
-            { id: 'b', name: 'Beta' },
+            { targetKind: 'agent', targetId: 'a', name: 'Alpha' },
+            { targetKind: 'collaboration_group', targetId: 'b', name: 'Beta' },
           ]}
-          selectedId="a"
+          selectedId="agent:a"
+          selectedName="Alpha"
           onSelect={select}
           translate={createCollaborationTranslator('en')}
         />
       </DialogSurface>
     )
   }
-  await act(async () => root.render(<Dialog />))
-  const trigger = container.querySelector<HTMLButtonElement>(
+  await act(async () => view.root.render(<Dialog />))
+  const trigger = view.container.querySelector<HTMLButtonElement>(
     '[data-testid="automatic-processing-target"]'
   )!
   const option = (id: string) =>
-    container.querySelector<HTMLButtonElement>(
-      `[data-testid="automatic-processing-target-option-agent-${id}"]`
+    view.container.querySelector<HTMLButtonElement>(
+      `[data-testid="automatic-processing-target-option-${id === 'a' ? 'agent' : 'collaboration_group'}-${id}"]`
     )!
   const key = async (value: string) =>
     act(async () => {
       document.activeElement!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true })
+        new KeyboardEvent('keydown', {
+          key: value,
+          bubbles: true,
+          cancelable: true,
+        })
       )
     })
   await act(async () => trigger.click())
-  const input = container.querySelector('input')!
+  const input = view.container.querySelector('input')!
   const highlighted = (id: string) => {
     expect(document.activeElement).toBe(input)
     expect(input.getAttribute('aria-activedescendant')).toBe(option(id).id)
@@ -78,12 +71,12 @@ it('navigates multiple options, contains Escape in the picker and restores its t
   highlighted('a')
   expect(select).not.toHaveBeenCalled()
   await key('Escape')
-  expect(container.querySelector('[role="listbox"]')).toBeNull()
+  expect(view.container.querySelector('[role="listbox"]')).toBeNull()
   expect(document.activeElement).toBe(trigger)
   expect(closeDialog).not.toHaveBeenCalled()
   await act(async () => trigger.click())
   await act(async () => option('b').click())
-  expect(select).toHaveBeenCalledExactlyOnceWith('b')
+  expect(select).toHaveBeenCalledExactlyOnceWith('collaboration_group:b')
   expect(document.activeElement).toBe(trigger)
   await key('Escape')
   expect(closeDialog).toHaveBeenCalledOnce()

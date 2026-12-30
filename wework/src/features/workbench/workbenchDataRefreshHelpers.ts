@@ -36,14 +36,17 @@ import { getRuntimeTaskRouteKey, removeRuntimeTasks } from './workbenchRuntimeHe
 
 export interface CloudBackgroundRequest {
   controller: AbortController
-  refreshDevices: boolean
+  coordinatesInventory: boolean
+  pendingRecovery?: AbortController
   workRefreshQueued: boolean
+  acceptsWork: boolean
 }
 
 export interface CloudBackgroundRefreshOptions {
   projects: ProjectWithTasks[]
   trigger?: 'bootstrap' | 'manual-refresh' | 'device-event'
   refreshDevices?: boolean
+  recoveredInventory?: AbortController
   localWorkReady?: Promise<void>
   isCancelled?: () => boolean
 }
@@ -95,7 +98,8 @@ export function queueWorkRefreshAfterInventory(
   request: CloudBackgroundRequest | null,
   refreshDevices: boolean
 ): boolean {
-  if (refreshDevices || !request?.refreshDevices || request.controller.signal.aborted) return false
+  if (refreshDevices || !request || request.controller.signal.aborted) return false
+  if (!request.coordinatesInventory && !request.pendingRecovery) return false
   // Finish inventory discovery, then coalesce work events into one fresh read.
   request.workRefreshQueued = true
   return true
@@ -166,7 +170,23 @@ export function resolveStandaloneDeviceIdForRefresh(
 }
 
 export function localDeviceSnapshot(devices: DeviceInfo[]): DeviceInfo[] {
-  return devices.filter(device => !isRemoteTaskDevice(device))
+  const local: DeviceInfo[] = []
+  for (const device of devices) {
+    if (isRemoteTaskDevice(device)) continue
+    if (device.device_type !== 'local' || device.id !== 0 || !device.runtime_routes?.length) {
+      local.push(device)
+      continue
+    }
+    // The native executor has no registration. Rebuild routes and relay aliases
+    // from the incoming inventory so a removed App record cannot survive a refresh.
+    const native = { ...device }
+    delete native.runtime_routes
+    delete native.app_device_id
+    delete native.socket_device_id
+    delete native.execution_target_id
+    local.push(native)
+  }
+  return local
 }
 
 export function createCloudRuntimeStateWithCache(
@@ -232,13 +252,21 @@ export function removeRuntimeProjectFromCloudState(
   })
 }
 
-export function mergeRuntimeTaskAddresses(
-  current: RuntimeTaskAddress[],
-  incoming: RuntimeTaskAddress[]
-): RuntimeTaskAddress[] {
-  const addresses = new Map(current.map(address => [getRuntimeTaskRouteKey(address), address]))
-  incoming.forEach(address => addresses.set(getRuntimeTaskRouteKey(address), address))
-  return [...addresses.values()]
+export function createArchivedTaskIndex() {
+  const addresses = new Map<string, RuntimeTaskAddress>()
+  let snapshot: RuntimeTaskAddress[] | undefined
+  return {
+    get items() {
+      return (snapshot ??= [...addresses.values()])
+    },
+    add(incoming: RuntimeTaskAddress[]) {
+      for (const address of incoming) addresses.set(getRuntimeTaskRouteKey(address), address)
+      snapshot = undefined
+    },
+    release(address: RuntimeTaskAddress) {
+      if (addresses.delete(getRuntimeTaskRouteKey(address))) snapshot = undefined
+    },
+  }
 }
 
 function matchesRemovalIdentity(candidateKey: () => string, removedKey: string | null): boolean {

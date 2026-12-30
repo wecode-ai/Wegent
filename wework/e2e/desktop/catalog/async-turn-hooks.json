@@ -14,7 +14,9 @@
     "executor/examples/hooks/turn-diff-logger/**",
     "executor/src/runtime_work/handler/hooks.rs",
     "executor/src/runtime_work/handler/turns.rs",
-    "executor/src/runtime_work/handler/claude_turns.rs",
+    "executor/src/runtime_work/handler/providers/claude/claude_turns.rs",
+    "executor/src/runtime_work/handler/response_blocks.rs",
+    "executor/src/runtime_work/handler/providers/codex/session.rs",
     "wework/dsh/ui-core-settings/src/[Hh]ook*"
   ],
   "ci": {

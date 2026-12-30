@@ -5,7 +5,7 @@ import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import type { LocatedProjectSpace } from './projectSpaceSelection'
 
 export interface IssueReferenceResult {
-  project: LocatedProjectSpace
+  project: LocatedProjectSpace | null
   item: CloudLoopItem
 }
 
@@ -35,6 +35,10 @@ export async function resolveIssueReference(
       } catch (error) {
         if (isMissingIssue(error)) return null
         throw error
+      }
+      if (location === 'cloud' && item.invited_only) {
+        if (item.can_view_detail !== true) return null
+        return { item: item as CloudLoopItem, project: null }
       }
       const project = await api.projects.get(item.cloud_project_id)
       return {

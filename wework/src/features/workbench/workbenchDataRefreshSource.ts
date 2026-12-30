@@ -9,24 +9,49 @@ import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-di
 import type {
   DeviceInfo,
   RuntimeSupervisorState,
+  RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
+import {
+  findWorkbenchDevice,
+  isWorkbenchDeviceOnline,
+  readRegisteredDeviceNames,
+} from '@/lib/workbench-device'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
-import type { CloudRuntimeState, CloudWorkCheckKey, CloudWorkCheckStatus } from '@/types/workbench'
+import type {
+  CloudRuntimeState,
+  CloudWorkCheckKey,
+  CloudWorkCheckStatus,
+  CloudWorkStatus,
+} from '@/types/workbench'
 import {
   EMPTY_CLOUD_RUNTIME_STATE,
   EMPTY_RUNTIME_WORK,
+  type RemoteDeviceInventoryIndex,
+  type RemoteHostRetentionPlan,
   abandonCloudRuntimeSync,
   applyCloudDeviceInventory,
+  canPruneUnknownRemoteHosts,
   clearCloudRuntimeSync,
   filterDisconnectedRemoteRuntimeWork,
+  filterForeignAccountRemoteRuntimeWork,
+  filterUnknownCloudStateRuntimeWork,
+  filterUnknownRemoteRuntimeWork,
   finishCloudRuntimeSync,
+  getPrunableRemoteHostRetention,
+  getRemoteDeviceInventoryIndex,
+  getRuntimeWorkRemoteHostIndex,
+  hasUnknownRemoteRuntimeWork,
+  haveDevicesChangedForRuntimeWork,
   nowMs,
+  readCachedDeviceList,
   resolveDeviceListWithCache,
+  selectAuthoritativeCloudDevices,
+  selectCloudRuntimeSnapshot,
   selectCloudWorkStatus,
   selectRuntimeWorkView,
   selectVisibleDevices,
@@ -39,15 +64,21 @@ import {
   findRuntimeTask,
   findRuntimeTaskForPinRequest,
   getRememberedStandaloneDeviceId,
-  getRuntimeTaskRouteKey,
+  ordinaryStandaloneDeviceId,
+  getRuntimeTaskThreadId,
   isSameRuntimeTaskAddress,
   removeRuntimeTasks,
+  runtimeTaskPinPatch,
   runtimeWorkContainsTask,
   updateRuntimeWorkTask,
   updateRuntimeWorkTaskPinned,
   updateRuntimeWorkTaskTitle,
 } from './workbenchRuntimeHelpers'
 
+import type { RuntimeTaskLifecycleSnapshot } from './runtimeTaskLifecycle'
+import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
+import { taskSnapshotReader } from './runtimeTaskLifecycle/projectTaskSnapshot'
+import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
 import type { RefreshWorkLists } from './workbenchContextTypes'
 import { RuntimeSupervisorSnapshots } from './runtimeSupervisorSnapshots'
 import {
@@ -61,9 +92,10 @@ import {
   type CloudBackgroundRefreshOptions,
   queueWorkRefreshAfterInventory,
   createCloudRuntimeStateWithCache,
+  createRuntimeWorkRefreshQueue,
   createRuntimeProjectRemoval,
   localDeviceSnapshot,
-  mergeRuntimeTaskAddresses,
+  createArchivedTaskIndex,
   loadDevicesForRefresh,
   removeRuntimeProject,
   removeRuntimeProjectFromCloudState,
@@ -76,6 +108,85 @@ type CloudBackgroundApi = NonNullable<WorkbenchDataRefreshOptions['services']['c
 type ListCloudDevices = NonNullable<CloudBackgroundApi['listDevices']>
 
 const CLOUD_BACKGROUND_REQUEST_TIMEOUT_MS = 30_000
+
+/**
+ * A point update changes only summaries already present in this source's inventory.
+ * Keep its projection separate from cloud work and materialize it at list boundaries.
+ */
+function createLocalRuntimeWorkProjection() {
+  type Projection = { workspace: RuntimeDeviceWorkspace; current: RuntimeTaskSummary }
+  const byAddress = new Map<string, Projection[]>()
+  const byWorkspace = new Map<RuntimeDeviceWorkspace, Projection[]>()
+  const changedWorkspaces = new Set<RuntimeDeviceWorkspace>()
+  let inventory: RuntimeWorkListResponse | null = null
+  let projected: RuntimeWorkListResponse | null = null
+
+  const replace = (work: RuntimeWorkListResponse | null) => {
+    inventory = projected = work
+    byAddress.clear()
+    byWorkspace.clear()
+    changedWorkspaces.clear()
+    const index = (workspace: RuntimeDeviceWorkspace) => {
+      if (byWorkspace.has(workspace)) return
+      const deviceIds = new Set([workspace.deviceId, workspace.remoteHostId])
+      const tasks = workspace.tasks.map(current => {
+        const entry = { workspace, current }
+        for (const deviceId of deviceIds) {
+          if (deviceId == null) continue
+          const key = getRuntimeTaskLifecycleKey({ deviceId, taskId: current.taskId })
+          const entries = byAddress.get(key)
+          if (entries) entries.push(entry)
+          else byAddress.set(key, [entry])
+        }
+        return entry
+      })
+      byWorkspace.set(workspace, tasks)
+    }
+    if (!work) return
+    for (const project of work.projects) {
+      for (const workspace of project.deviceWorkspaces) index(workspace)
+    }
+    for (const workspace of work.chats) index(workspace)
+  }
+
+  const get = () => {
+    if (projected || !inventory) return projected
+    const projectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
+      if (!changedWorkspaces.has(workspace)) return workspace
+      return { ...workspace, tasks: byWorkspace.get(workspace)!.map(({ current }) => current) }
+    }
+    projected = {
+      ...inventory,
+      projects: inventory.projects.map(project => {
+        const deviceWorkspaces = project.deviceWorkspaces.map(projectWorkspace)
+        return deviceWorkspaces.every(
+          (workspace, index) => workspace === project.deviceWorkspaces[index]
+        )
+          ? project
+          : { ...project, deviceWorkspaces }
+      }),
+      chats: inventory.chats.map(projectWorkspace),
+    }
+    return projected
+  }
+
+  const apply = (address: RuntimeTaskAddress, task: RuntimeTaskSummary) => {
+    const entries = byAddress.get(getRuntimeTaskLifecycleKey(address))
+    if (!entries) return
+    for (const entry of entries) {
+      entry.current = normalizeRuntimeTaskSummary({ ...entry.current, ...task })
+      changedWorkspaces.add(entry.workspace)
+    }
+    projected = null
+  }
+  return {
+    replace,
+    get,
+    getInventory: () => inventory,
+    apply,
+    hasInventory: () => inventory !== null,
+  }
+}
 
 /** Local inventory and cloud synchronization share an owner, not a bootstrap dependency. */
 export function createWorkbenchDataRefreshSource(
@@ -94,7 +205,7 @@ export function createWorkbenchDataRefreshSource(
   let started = false
   let projectionInitialized = false
   let needsReset = resetScope
-  const isActive = () => started || listeners.size > 0
+  const isActive = () => started
   const captureOwner = () => {
     const revision = ownerRevision
     return () => isActive() && revision === ownerRevision
@@ -102,8 +213,12 @@ export function createWorkbenchDataRefreshSource(
   const readState = () => stateSource.getSnapshot().state
   const readUser = () => observation.user
   const resolveCurrentStandaloneDeviceId = (devices: DeviceInfo[]) => {
-    const { standaloneDeviceId, standaloneWorkspacePath } = readState()
-    return resolveStandaloneDeviceIdForRefresh(devices, standaloneDeviceId, standaloneWorkspacePath)
+    const state = readState()
+    return resolveStandaloneDeviceIdForRefresh(
+      devices,
+      ordinaryStandaloneDeviceId(state),
+      state.standaloneWorkspacePath
+    )
   }
   const dispatch = (action: WorkbenchAction) => {
     if (isActive()) stateSource.dispatch(action)
@@ -112,29 +227,267 @@ export function createWorkbenchDataRefreshSource(
     ownershipKey: cacheScope,
     runtimeWork: readCachedRemoteRuntimeWork(cacheScope),
   }
+  let rawLocalDevices: DeviceInfo[] | null = null
+  const updateRawLocalDevices = (devices: DeviceInfo[]) => {
+    rawLocalDevices = localDeviceSnapshot(devices)
+  }
+  const currentLocalDevices = (fallbackDevices: DeviceInfo[]) =>
+    rawLocalDevices ?? localDeviceSnapshot(fallbackDevices)
+  const EMPTY_HOST_SET: ReadonlySet<string> = new Set()
+  let latestCloudDeviceIndex = getRemoteDeviceInventoryIndex(readCachedDeviceList(cacheScope))
+  let latestKnownCloudHostIds: ReadonlySet<string> = latestCloudDeviceIndex.knownDeviceIds
+  let latestAuthoritativeDeviceSignature: string | null = null
+  let latestAuthoritativeDeletedSignature: string | null = null
+  let liveCloudWorkGeneration = 0
+  let latestLiveCloudRuntimeWork: RuntimeWorkListResponse | null = null
+  const confirmedRemovedCloudHostIds = new Set<string>()
+  let confirmedRemovedCloudHostIdsRevision = 0
+  const checkedUnscopedBootstrapHostIds = new Set<string>()
+  let localWorkLoadedAtLeastOnce = false
+  let pendingBootstrapDeviceIndex: {
+    deviceIndex: RemoteDeviceInventoryIndex
+    liveCloudWorkGeneration: number
+    checkedDeletedCandidateIds: ReadonlySet<string>
+  } | null = null
+
+  const collectScopedLocalRemoteHosts = (
+    work: RuntimeWorkListResponse | null
+  ): ReadonlySet<string> => {
+    if (!work) return EMPTY_HOST_SET
+    return (
+      getRuntimeWorkRemoteHostIndex(work).remoteHostIdsByScope.get(cacheScope) ?? EMPTY_HOST_SET
+    )
+  }
+
+  const collectCandidateDeletedDeviceIds = (work: RuntimeWorkListResponse | null): string[] => {
+    if (!work) return []
+    const unscopedHosts = getRuntimeWorkRemoteHostIndex(work).unscopedRemoteHostIds
+    if (unscopedHosts.size === 0) return []
+    const candidates: string[] = []
+    for (const hostId of unscopedHosts) {
+      if (!confirmedRemovedCloudHostIds.has(hostId)) {
+        candidates.push(hostId)
+      }
+    }
+    return candidates
+  }
+
+  const pruneConfirmedRemovedHostsToLocalWork = (work: RuntimeWorkListResponse | null) => {
+    if (!work) return
+    const presentLocalRemoteHosts = getRuntimeWorkRemoteHostIndex(work).allRemoteHostIds
+    if (confirmedRemovedCloudHostIds.size > 0) {
+      let changed = false
+      for (const hostId of [...confirmedRemovedCloudHostIds]) {
+        if (!presentLocalRemoteHosts.has(hostId)) {
+          confirmedRemovedCloudHostIds.delete(hostId)
+          changed = true
+        }
+      }
+      if (changed) confirmedRemovedCloudHostIdsRevision++
+    }
+    if (checkedUnscopedBootstrapHostIds.size > 0) {
+      for (const hostId of [...checkedUnscopedBootstrapHostIds]) {
+        if (!presentLocalRemoteHosts.has(hostId)) {
+          checkedUnscopedBootstrapHostIds.delete(hostId)
+        }
+      }
+    }
+  }
+
+  const scheduleUncheckedUnscopedHostRefresh = (
+    work: RuntimeWorkListResponse | null,
+    authoritativeIds: ReadonlySet<string>,
+    newerLiveCloudHosts: ReadonlySet<string>,
+    checkedDeletedCandidateIds: ReadonlySet<string>
+  ) => {
+    const listCloudDevices = transport.cloudBackgroundApi?.listDevices
+    if (!work || !listCloudDevices) return
+    const unscopedHosts = getRuntimeWorkRemoteHostIndex(work).unscopedRemoteHostIds
+    if (unscopedHosts.size === 0) return
+    const unchecked: string[] = []
+    for (const hostId of unscopedHosts) {
+      if (
+        !authoritativeIds.has(hostId) &&
+        !newerLiveCloudHosts.has(hostId) &&
+        !confirmedRemovedCloudHostIds.has(hostId) &&
+        !checkedDeletedCandidateIds.has(hostId) &&
+        !checkedUnscopedBootstrapHostIds.has(hostId)
+      ) {
+        unchecked.push(hostId)
+      }
+    }
+    if (unchecked.length === 0) return
+    for (const hostId of unchecked) {
+      checkedUnscopedBootstrapHostIds.add(hostId)
+    }
+    const isCurrent = captureOwner()
+    queueMicrotask(() => {
+      if (!isCurrent()) return
+      const currentList = transport.cloudBackgroundApi?.listDevices
+      if (!currentList) return
+      void refreshCloudDeviceInventory(currentList).catch(error =>
+        console.error('[Wework] Follow-up deleted device check failed', error)
+      )
+    })
+  }
+
+  const captureDeviceFetchBaseline = (
+    isBootstrap: boolean,
+    checkedDeletedCandidateIds: readonly string[] = []
+  ) => ({
+    knownHosts: latestKnownCloudHostIds,
+    scopedLocalHosts: collectScopedLocalRemoteHosts(localRuntimeWork.getInventory()),
+    localWorkWasLoaded: localWorkLoadedAtLeastOnce,
+    isBootstrap,
+    liveCloudWorkGeneration,
+    checkedDeletedCandidateIds: new Set(checkedDeletedCandidateIds),
+  })
+
+  const recordAuthoritativeCloudDevices = (
+    cloudDevices: DeviceInfo[],
+    baseline: ReturnType<typeof captureDeviceFetchBaseline>
+  ) => {
+    const nextDeviceIndex = getRemoteDeviceInventoryIndex(cloudDevices)
+    const nextKnownIds = nextDeviceIndex.knownDeviceIds
+    const newerLiveCloudHosts =
+      liveCloudWorkGeneration > baseline.liveCloudWorkGeneration && latestLiveCloudRuntimeWork
+        ? getRuntimeWorkRemoteHostIndex(latestLiveCloudRuntimeWork).allRemoteHostIds
+        : EMPTY_HOST_SET
+    const currentLocalInventory = localWorkLoadedAtLeastOnce
+      ? localRuntimeWork.getInventory()
+      : null
+    const presentLocalRemoteHosts = currentLocalInventory
+      ? getRuntimeWorkRemoteHostIndex(currentLocalInventory).allRemoteHostIds
+      : null
+    let removedChanged = false
+    const checkCandidate = (id: string) => {
+      if (
+        !nextKnownIds.has(id) &&
+        !newerLiveCloudHosts.has(id) &&
+        (!presentLocalRemoteHosts || presentLocalRemoteHosts.has(id)) &&
+        !confirmedRemovedCloudHostIds.has(id)
+      ) {
+        confirmedRemovedCloudHostIds.add(id)
+        removedChanged = true
+      }
+    }
+    for (const id of baseline.knownHosts) checkCandidate(id)
+    for (const id of baseline.scopedLocalHosts) checkCandidate(id)
+    if (!baseline.localWorkWasLoaded && currentLocalInventory) {
+      for (const id of collectScopedLocalRemoteHosts(currentLocalInventory)) checkCandidate(id)
+    }
+    for (const id of nextDeviceIndex.deletedDeviceIds) checkCandidate(id)
+    if (baseline.isBootstrap && !localWorkLoadedAtLeastOnce) {
+      pendingBootstrapDeviceIndex = {
+        deviceIndex: nextDeviceIndex,
+        liveCloudWorkGeneration: baseline.liveCloudWorkGeneration,
+        checkedDeletedCandidateIds: baseline.checkedDeletedCandidateIds,
+      }
+    } else {
+      pendingBootstrapDeviceIndex = null
+    }
+    for (const id of nextKnownIds) {
+      if (confirmedRemovedCloudHostIds.delete(id)) removedChanged = true
+    }
+    for (const id of newerLiveCloudHosts) {
+      if (confirmedRemovedCloudHostIds.delete(id)) removedChanged = true
+    }
+    // Replace rather than accumulate so known host aliases remain bounded to current devices.
+    latestCloudDeviceIndex = nextDeviceIndex
+    latestKnownCloudHostIds = nextKnownIds
+    latestAuthoritativeDeviceSignature = nextDeviceIndex.signature
+    latestAuthoritativeDeletedSignature = nextDeviceIndex.deletedSignature
+    if (removedChanged) confirmedRemovedCloudHostIdsRevision++
+    if (currentLocalInventory) {
+      pruneConfirmedRemovedHostsToLocalWork(currentLocalInventory)
+      scheduleUncheckedUnscopedHostRefresh(
+        currentLocalInventory,
+        nextKnownIds,
+        newerLiveCloudHosts,
+        baseline.checkedDeletedCandidateIds
+      )
+    }
+    return { nextDeviceIndex, removedChanged }
+  }
+
+  const reconcileLocalWorkWithPendingBootstrapDevices = (work: RuntimeWorkListResponse) => {
+    localWorkLoadedAtLeastOnce = true
+    if (pendingBootstrapDeviceIndex) {
+      const {
+        deviceIndex,
+        liveCloudWorkGeneration: baselineGeneration,
+        checkedDeletedCandidateIds,
+      } = pendingBootstrapDeviceIndex
+      pendingBootstrapDeviceIndex = null
+      const authoritativeIds = deviceIndex.knownDeviceIds
+      const newerLiveCloudHosts =
+        liveCloudWorkGeneration > baselineGeneration && latestLiveCloudRuntimeWork
+          ? getRuntimeWorkRemoteHostIndex(latestLiveCloudRuntimeWork).allRemoteHostIds
+          : EMPTY_HOST_SET
+      const presentLocalRemoteHosts = getRuntimeWorkRemoteHostIndex(work).allRemoteHostIds
+      let removedChanged = false
+      const checkCandidate = (id: string) => {
+        if (
+          !authoritativeIds.has(id) &&
+          !newerLiveCloudHosts.has(id) &&
+          presentLocalRemoteHosts.has(id) &&
+          !confirmedRemovedCloudHostIds.has(id)
+        ) {
+          confirmedRemovedCloudHostIds.add(id)
+          removedChanged = true
+        }
+      }
+      for (const id of collectScopedLocalRemoteHosts(work)) checkCandidate(id)
+      for (const id of deviceIndex.deletedDeviceIds) checkCandidate(id)
+      if (removedChanged) confirmedRemovedCloudHostIdsRevision++
+      scheduleUncheckedUnscopedHostRefresh(
+        work,
+        authoritativeIds,
+        newerLiveCloudHosts,
+        checkedDeletedCandidateIds
+      )
+    }
+    pruneConfirmedRemovedHostsToLocalWork(work)
+  }
   let cloudRuntimeState: CloudRuntimeState = transport.cloudBackgroundApi
     ? createCloudRuntimeStateWithCache(cachedRemoteRuntimeWork.runtimeWork)
     : EMPTY_CLOUD_RUNTIME_STATE
   let deviceInventory: CloudWorkCheckStatus = 'idle'
   let lastSettledDeviceInventory: CloudWorkCheckStatus = 'idle'
   let cloudWorkStatus = selectCloudWorkStatus(cloudRuntimeState, deviceInventory)
+  const sameCloudWorkStatus = (left: CloudWorkStatus, right: CloudWorkStatus) =>
+    left.availability === right.availability &&
+    left.deviceInventory === right.deviceInventory &&
+    left.error === right.error &&
+    left.updatedAt === right.updatedAt &&
+    left.checks.teams === right.checks.teams &&
+    left.checks.devices === right.checks.devices &&
+    left.checks.runtimeWork === right.checks.runtimeWork
   const publishCloudWorkStatus = () => {
-    cloudWorkStatus = selectCloudWorkStatus(cloudRuntimeState, deviceInventory)
+    const next = selectCloudWorkStatus(cloudRuntimeState, deviceInventory)
+    if (sameCloudWorkStatus(cloudWorkStatus, next)) return
+    cloudWorkStatus = next
     listeners.forEach(listener => listener())
   }
   const updateCloudRuntimeState = (next: CloudRuntimeState) => {
     cloudRuntimeState = next
     publishCloudWorkStatus()
   }
-  const setDeviceInventory = (status: CloudWorkCheckStatus) => {
+  const setDeviceInventory = (status: CloudWorkCheckStatus, publish = true) => {
     if (deviceInventory === status) return
     deviceInventory = status
     if (status !== 'syncing') lastSettledDeviceInventory = status
-    publishCloudWorkStatus()
+    if (publish) publishCloudWorkStatus()
   }
-  const settleDeviceInventory = (result: PromiseSettledResult<DeviceInfo[]>) =>
+  const startDeviceInventorySync = () => {
+    if (deviceInventory === 'idle' || deviceInventory === 'unavailable') {
+      setDeviceInventory('syncing')
+    }
+  }
+  const settleDeviceInventory = (result: PromiseSettledResult<DeviceInfo[]>, publish = true) =>
     setDeviceInventory(
-      result.status === 'rejected' ? 'unavailable' : result.value.length ? 'available' : 'empty'
+      result.status === 'rejected' ? 'unavailable' : result.value.length ? 'available' : 'empty',
+      publish
     )
   let cloudBackgroundRequest: CloudBackgroundRequest | null = null
   let workListRefreshRevision = 0
@@ -145,15 +498,16 @@ export function createWorkbenchDataRefreshSource(
     const request = cloudBackgroundRequest
     cloudBackgroundRequest = null
     request?.controller.abort()
-    if (request?.refreshDevices && !cloudDeviceRefresh && deviceInventory === 'syncing') {
+    if (request?.coordinatesInventory && !cloudDeviceRefresh && deviceInventory === 'syncing') {
       setDeviceInventory(
         lastSettledDeviceInventory === 'idle' ? 'unavailable' : lastSettledDeviceInventory
       )
     }
   }
   let runtimeLoadGeneration = 0
+  let invalidatedThrough = 0
   let lastProjectMutationRevision = 0
-  let localRuntimeWork: RuntimeWorkListResponse | null = null
+  const localRuntimeWork = createLocalRuntimeWorkProjection()
   const runtimeTaskTitleOverrides = new Map<
     string,
     { address: RuntimeTaskAddress; title: string }
@@ -164,7 +518,7 @@ export function createWorkbenchDataRefreshSource(
   >()
   let runtimeTaskPinRequestId = 0
   const supervisorSnapshots = new RuntimeSupervisorSnapshots()
-  let archivedRuntimeTaskAddresses: RuntimeTaskAddress[] = []
+  const archivedTasks = createArchivedTaskIndex()
   const applyRuntimeTaskOverrides = (
     runtimeWork: RuntimeWorkListResponse,
     confirmExecutorState = false,
@@ -194,8 +548,8 @@ export function createWorkbenchDataRefreshSource(
     if (!isActive()) return
 
     if (cachedRemoteRuntimeWork.ownershipKey !== cacheScope || addresses.length === 0) return
-    const archivedAddresses = mergeRuntimeTaskAddresses(archivedRuntimeTaskAddresses, addresses)
-    archivedRuntimeTaskAddresses = archivedAddresses
+    archivedTasks.add(addresses)
+    const archivedAddresses = archivedTasks.items
     const runtimeWork = writeCachedRemoteRuntimeWork(
       cacheScope,
       removeRuntimeTasks(cachedRemoteRuntimeWork.runtimeWork, archivedAddresses),
@@ -207,21 +561,91 @@ export function createWorkbenchDataRefreshSource(
   }
 
   const releaseConfirmedArchivedRuntimeTasks = (runtimeWork: RuntimeWorkListResponse) => {
-    archivedRuntimeTaskAddresses = archivedRuntimeTaskAddresses.filter(address =>
-      runtimeWorkContainsTask(runtimeWork, address)
-    )
+    for (const address of archivedTasks.items)
+      if (!runtimeWorkContainsTask(runtimeWork, address)) archivedTasks.release(address)
   }
 
+  const pruneStaleCloudRuntimeWorkCache = (
+    cloudDevices: DeviceInfo[],
+    nextCloudState: CloudRuntimeState
+  ): CloudRuntimeState => {
+    const prunedCache = filterUnknownRemoteRuntimeWork(
+      cachedRemoteRuntimeWork.runtimeWork,
+      cloudDevices
+    )
+    if (prunedCache !== cachedRemoteRuntimeWork.runtimeWork) {
+      cachedRemoteRuntimeWork = {
+        ownershipKey: cacheScope,
+        runtimeWork: writeCachedRemoteRuntimeWork(cacheScope, prunedCache, cloudDevices),
+      }
+    }
+    return filterUnknownCloudStateRuntimeWork(nextCloudState, cloudDevices)
+  }
+
+  let visibleRuntimeWorkCache: {
+    localRuntimeWork: RuntimeWorkListResponse
+    cloudSnapshotWork: RuntimeWorkListResponse | null
+    hasCloudApi: boolean
+    canPrune: boolean
+    authoritativeDeviceSignature: string
+    devices: DeviceInfo[] | undefined
+    archivedAddresses: RuntimeTaskAddress[]
+    result: RuntimeWorkListResponse
+  } | null = null
+
   const selectVisibleRuntimeWork = (
-    localRuntimeWork: RuntimeWorkListResponse,
+    localWork: RuntimeWorkListResponse,
     nextCloudState: CloudRuntimeState,
     devices?: DeviceInfo[]
   ) => {
-    const runtimeWork = selectRuntimeWorkView(localRuntimeWork, nextCloudState, devices)
-    const visibleRuntimeWork = transport.cloudBackgroundApi
-      ? runtimeWork
-      : filterDisconnectedRemoteRuntimeWork(runtimeWork)
-    return removeRuntimeTasks(visibleRuntimeWork, archivedRuntimeTaskAddresses)
+    const cloudSnapshotWork = selectCloudRuntimeSnapshot(nextCloudState)?.runtimeWork ?? null
+    const hasCloudApi = Boolean(transport.cloudBackgroundApi)
+    const canPrune = hasCloudApi && canPruneUnknownRemoteHosts(nextCloudState)
+    const authoritativeDevices = canPrune
+      ? selectAuthoritativeCloudDevices(nextCloudState)
+      : undefined
+    const authoritativeDeviceSignature = authoritativeDevices
+      ? getRemoteDeviceInventoryIndex(authoritativeDevices).signature
+      : ''
+    if (
+      visibleRuntimeWorkCache &&
+      visibleRuntimeWorkCache.localRuntimeWork === localWork &&
+      visibleRuntimeWorkCache.cloudSnapshotWork === cloudSnapshotWork &&
+      visibleRuntimeWorkCache.hasCloudApi === hasCloudApi &&
+      visibleRuntimeWorkCache.canPrune === canPrune &&
+      visibleRuntimeWorkCache.authoritativeDeviceSignature === authoritativeDeviceSignature &&
+      visibleRuntimeWorkCache.archivedAddresses === archivedTasks.items &&
+      (visibleRuntimeWorkCache.devices === devices ||
+        (Boolean(visibleRuntimeWorkCache.devices) &&
+          Boolean(devices) &&
+          !haveDevicesChangedForRuntimeWork(visibleRuntimeWorkCache.devices!, devices!)))
+    ) {
+      return visibleRuntimeWorkCache.result
+    }
+    const scopedLocalWork = hasCloudApi
+      ? filterForeignAccountRemoteRuntimeWork(localWork, cacheScope)
+      : localWork
+    const runtimeWork = selectRuntimeWorkView(scopedLocalWork, nextCloudState, devices)
+    const visibleRuntimeWork = !hasCloudApi
+      ? filterDisconnectedRemoteRuntimeWork(runtimeWork)
+      : canPrune && authoritativeDevices
+        ? filterUnknownRemoteRuntimeWork(runtimeWork, authoritativeDevices)
+        : runtimeWork
+    const result =
+      archivedTasks.items.length > 0
+        ? removeRuntimeTasks(visibleRuntimeWork, archivedTasks.items)
+        : visibleRuntimeWork
+    visibleRuntimeWorkCache = {
+      localRuntimeWork: localWork,
+      cloudSnapshotWork,
+      hasCloudApi,
+      canPrune,
+      authoritativeDeviceSignature,
+      devices,
+      archivedAddresses: archivedTasks.items,
+      result,
+    }
+    return result
   }
 
   const refreshCloudBackgroundData = async function refreshCloudBackgroundData(
@@ -232,14 +656,20 @@ export function createWorkbenchDataRefreshSource(
     if (!isActive()) return
     const ownerIsCurrent = captureOwner()
     const backgroundApi = transport.cloudBackgroundApi
+    if (!backgroundApi) return
     const previousRequest = cloudBackgroundRequest
     if (queueWorkRefreshAfterInventory(previousRequest, options.refreshDevices !== false)) return
     const supervisorRequestRevision = supervisorSnapshots.capture()
     const activeChecks: CloudWorkCheckKey[] = []
-    if (options?.refreshDevices !== false && backgroundApi?.listTeams) activeChecks.push('teams')
-    if (options?.refreshDevices !== false && backgroundApi?.listDevices)
-      activeChecks.push('devices')
-    if (backgroundApi?.listRuntimeWork) activeChecks.push('runtimeWork')
+    const refreshTeams =
+      options.refreshDevices !== false ||
+      (options.recoveredInventory && cloudWorkStatus.checks.teams === 'unavailable')
+    const refreshWork =
+      options.trigger !== 'device-event' || cloudWorkStatus.checks.runtimeWork === 'unavailable'
+    if (refreshTeams && backgroundApi.listTeams) activeChecks.push('teams')
+    const listCloudDevices = options.refreshDevices !== false && backgroundApi.listDevices
+    if (listCloudDevices) activeChecks.push('devices')
+    if (refreshWork && backgroundApi.listRuntimeWork) activeChecks.push('runtimeWork')
 
     if (activeChecks.length === 0) return
     const inFlightRevision = cloudRuntimeState.inFlightRevision
@@ -247,11 +677,13 @@ export function createWorkbenchDataRefreshSource(
     if (inFlightRevision != null) {
       updateCloudRuntimeState(abandonCloudRuntimeSync(cloudRuntimeState, inFlightRevision))
     }
-    const controller = new AbortController()
-    const request = {
+    // The hybrid API shares the device discovery result within this signal.
+    const controller = options.recoveredInventory ?? new AbortController()
+    const request: CloudBackgroundRequest = {
       controller,
-      refreshDevices: options?.refreshDevices !== false,
+      coordinatesInventory: options.refreshDevices !== false || !!options.recoveredInventory,
       workRefreshQueued: false,
+      acceptsWork: activeChecks.includes('runtimeWork'),
     }
     cloudBackgroundRequest = request
     const isCurrentRefresh = () =>
@@ -268,7 +700,7 @@ export function createWorkbenchDataRefreshSource(
 
       const localWorkReady = options.localWorkReady ?? Promise.resolve()
       const teamsRequest = localWorkReady.then(() =>
-        isCurrentRefresh() && options.refreshDevices !== false && backgroundApi?.listTeams
+        isCurrentRefresh() && activeChecks.includes('teams')
           ? timedWorkbenchBootstrapRequest(
               'cloudTeams',
               () => backgroundApi.listTeams?.({ signal: controller.signal }) ?? Promise.resolve([]),
@@ -277,19 +709,24 @@ export function createWorkbenchDataRefreshSource(
             )
           : undefined
       )
-      const listCloudDevices = options.refreshDevices !== false && backgroundApi?.listDevices
       if (listCloudDevices) {
         cloudDeviceRefresh?.abort()
         cloudDeviceRefresh = null
         cloudDeviceRevision++
-        setDeviceInventory('syncing')
+        startDeviceInventorySync()
       }
       const inventoryRevision = cloudDeviceRevision
+      const candidateDeletedDeviceIds = listCloudDevices
+        ? collectCandidateDeletedDeviceIds(localRuntimeWork.getInventory())
+        : []
+      const deviceFetchBaseline = listCloudDevices
+        ? captureDeviceFetchBaseline(options?.trigger === 'bootstrap', candidateDeletedDeviceIds)
+        : null
       const devicesRequest = listCloudDevices
-        ? readCloudDevices(listCloudDevices, controller.signal)
+        ? readCloudDevices(listCloudDevices, controller.signal, candidateDeletedDeviceIds)
         : Promise.resolve(undefined)
       const runtimeWorkRequest = localWorkReady.then(() =>
-        isCurrentRefresh() && backgroundApi?.listRuntimeWork
+        isCurrentRefresh() && activeChecks.includes('runtimeWork')
           ? timedWorkbenchBootstrapRequest(
               'cloudRuntimeWork',
               () =>
@@ -302,35 +739,75 @@ export function createWorkbenchDataRefreshSource(
       )
       const loadedDevices = await devicesRequest
       const ownsDeviceResult = () => inventoryRevision === cloudDeviceRevision
-      if (loadedDevices && ownsDeviceResult() && isCurrentRefresh() && !options.isCancelled?.())
-        settleDeviceInventory(loadedDevices)
-
-      if (
+      const canApplyLoadedDevices = Boolean(
         isCurrentRefresh() &&
         !options?.isCancelled?.() &&
         revision != null &&
         cloudRuntimeState.inFlightRevision === revision &&
         transport.cloudBackgroundApi === backgroundApi &&
         ownsDeviceResult() &&
-        loadedDevices?.status === 'fulfilled'
-      ) {
-        updateCloudRuntimeState(
-          updateCloudRuntimeDevices(cloudRuntimeState, revision, loadedDevices.value)
-        )
-        const devices = resolveDeviceListWithCache(
-          cacheScope,
-          selectVisibleDevices(localDeviceSnapshot(baseDevices), cloudRuntimeState),
-          { useCacheFallback: false }
-        )
-        dispatch({
-          type: 'devices_refreshed',
-          authoritative: true,
-          devices,
-          standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
-        })
+        loadedDevices
+      )
+      if (loadedDevices && ownsDeviceResult() && isCurrentRefresh() && !options.isCancelled?.())
+        settleDeviceInventory(loadedDevices, !canApplyLoadedDevices)
+
+      if (canApplyLoadedDevices && loadedDevices && revision != null) {
+        if (loadedDevices.status === 'rejected') {
+          updateCloudRuntimeState(
+            updateCloudRuntimeDevices(cloudRuntimeState, revision, loadedDevices)
+          )
+        } else {
+          const previousHadAuthoritative = canPruneUnknownRemoteHosts(cloudRuntimeState)
+          const previousSignature = latestAuthoritativeDeviceSignature
+          const previousDeletedSignature = latestAuthoritativeDeletedSignature
+          const { nextDeviceIndex, removedChanged } = recordAuthoritativeCloudDevices(
+            loadedDevices.value,
+            deviceFetchBaseline ?? captureDeviceFetchBaseline(options?.trigger === 'bootstrap')
+          )
+          const inventoryUnchanged =
+            previousHadAuthoritative &&
+            previousSignature === nextDeviceIndex.signature &&
+            previousDeletedSignature === nextDeviceIndex.deletedSignature
+          const needsUnknownPrune = !inventoryUnchanged || removedChanged
+          let nextCloudState = updateCloudRuntimeDevices(cloudRuntimeState, revision, loadedDevices)
+          if (needsUnknownPrune) {
+            nextCloudState = pruneStaleCloudRuntimeWorkCache(loadedDevices.value, nextCloudState)
+          }
+          updateCloudRuntimeState(nextCloudState)
+          const previousVisibleDevices = readState().devices
+          const devices = resolveDeviceListWithCache(
+            cacheScope,
+            selectVisibleDevices(currentLocalDevices(baseDevices), nextCloudState),
+            { useCacheFallback: false }
+          )
+          dispatch({
+            type: 'devices_refreshed',
+            authoritative: true,
+            devices,
+            registeredDeviceNames: readRegisteredDeviceNames(loadedDevices.value),
+            standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
+          })
+          const currentWork = readState().runtimeWork
+          if (
+            localRuntimeWork.hasInventory() &&
+            currentWork &&
+            ((needsUnknownPrune && hasUnknownRemoteRuntimeWork(currentWork, loadedDevices.value)) ||
+              haveDevicesChangedForRuntimeWork(previousVisibleDevices, devices))
+          ) {
+            const localWork = localRuntimeWork.get()
+            if (localWork) {
+              dispatch({
+                type: 'runtime_work_refreshed',
+                projectionOnly: true,
+                runtimeWork: selectVisibleRuntimeWork(localWork, nextCloudState, devices),
+              })
+            }
+          }
+        }
       }
 
-      const [teamsResult, runtimeWorkResult] = await Promise.all([teamsRequest, runtimeWorkRequest])
+      const [teamsResult, workResult] = await Promise.all([teamsRequest, runtimeWorkRequest])
+      const runtimeWorkResult = request.acceptsWork ? workResult : undefined
 
       if (
         !isCurrentRefresh() ||
@@ -346,7 +823,9 @@ export function createWorkbenchDataRefreshSource(
       }
 
       const devicesResult = ownsDeviceResult() ? loadedDevices : undefined
-      const latestLocalRuntimeWork = applyRuntimeTaskOverrides(localRuntimeWork ?? baseRuntimeWork)
+      const latestLocalRuntimeWork = applyRuntimeTaskOverrides(
+        localRuntimeWork.get() ?? baseRuntimeWork
+      )
       const filteredRuntimeWorkResult =
         runtimeWorkResult?.status === 'fulfilled'
           ? {
@@ -369,24 +848,32 @@ export function createWorkbenchDataRefreshSource(
         )
       }
 
+      const authoritativeDevicesForCache =
+        devicesResult?.status === 'fulfilled'
+          ? devicesResult.value
+          : canPruneUnknownRemoteHosts(cloudRuntimeState)
+            ? selectAuthoritativeCloudDevices(cloudRuntimeState)
+            : undefined
       const reconciledRuntimeWorkResult =
         filteredRuntimeWorkResult?.status === 'fulfilled'
           ? {
               status: 'fulfilled' as const,
               value: reconcileCachedRemoteRuntimeWork(
                 cachedRemoteRuntimeWork.runtimeWork,
-                removeRuntimeTasks(filteredRuntimeWorkResult.value, archivedRuntimeTaskAddresses),
-                devicesResult?.status === 'fulfilled' ? devicesResult.value : undefined
+                removeRuntimeTasks(filteredRuntimeWorkResult.value, archivedTasks.items),
+                authoritativeDevicesForCache
               ),
             }
           : runtimeWorkResult
       if (reconciledRuntimeWorkResult?.status === 'fulfilled') {
+        liveCloudWorkGeneration++
+        latestLiveCloudRuntimeWork = reconciledRuntimeWorkResult.value
         cachedRemoteRuntimeWork = {
           ownershipKey: cacheScope,
           runtimeWork: writeCachedRemoteRuntimeWork(
             cacheScope,
             reconciledRuntimeWorkResult.value,
-            devicesResult?.status === 'fulfilled' ? devicesResult.value : undefined
+            authoritativeDevicesForCache
           ),
         }
       }
@@ -402,7 +889,7 @@ export function createWorkbenchDataRefreshSource(
         cacheScope,
         selectVisibleDevices(
           devicesResult?.status === 'fulfilled' || !ownsDeviceResult()
-            ? localDeviceSnapshot(readState().devices)
+            ? currentLocalDevices(readState().devices)
             : baseDevices,
           nextCloudState
         ),
@@ -412,22 +899,35 @@ export function createWorkbenchDataRefreshSource(
 
       dispatch({
         type: 'lists_refreshed',
+        projectionOnly: runtimeWorkResult?.status !== 'fulfilled',
         projects: options?.projects ?? [],
         devices,
         runtimeWork,
         standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
       })
+      if (
+        !devicesResult &&
+        reconciledRuntimeWorkResult?.status === 'fulfilled' &&
+        backgroundApi?.listDevices &&
+        hasUnknownRemoteRuntimeWork(reconciledRuntimeWorkResult.value, devices)
+      ) {
+        void refreshCloudDeviceInventory(backgroundApi.listDevices)
+      }
     } finally {
       if (cloudBackgroundRequest === request) {
-        const followUp =
-          isCurrentRefresh() && request.workRefreshQueued && !options?.isCancelled?.()
+        const followUp = isCurrentRefresh() && !options.isCancelled?.()
         cloudBackgroundRequest = null
         controller.abort()
-        if (followUp) {
+        if (followUp && (request.workRefreshQueued || request.pendingRecovery)) {
           await refreshCloudBackgroundData(
             readState().devices,
-            localRuntimeWork ?? baseRuntimeWork,
-            { ...options, refreshDevices: false, trigger: 'manual-refresh' }
+            localRuntimeWork.get() ?? baseRuntimeWork,
+            {
+              ...options,
+              refreshDevices: false,
+              recoveredInventory: request.pendingRecovery,
+              trigger: request.workRefreshQueued ? 'manual-refresh' : 'device-event',
+            }
           )
         }
       }
@@ -436,7 +936,8 @@ export function createWorkbenchDataRefreshSource(
 
   const loadLocalRuntimeWork = async function loadLocalRuntimeWork(
     preferCached: boolean,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    onPublished?: () => void
   ): Promise<RuntimeWorkListResponse | undefined> {
     const executorClient = transport.executorClient
     const revision = ++workListRefreshRevision
@@ -459,7 +960,7 @@ export function createWorkbenchDataRefreshSource(
         status: result.status,
       })
     }
-    if (!isCurrent()) return
+    if (!isCurrent() || generation <= invalidatedThrough) return
     const latest = revision === workListRefreshRevision
     // Publish the first usable inventory while a newer refresh is in flight.
     // A project mutation or a result already on screen still supersedes it.
@@ -467,10 +968,11 @@ export function createWorkbenchDataRefreshSource(
       !latest &&
       (!preferCached ||
         result.status !== 'fulfilled' ||
-        localRuntimeWork !== null ||
+        localRuntimeWork.hasInventory() ||
         lastProjectMutationRevision > revision)
     ) {
-      if (generation === runtimeLoadGeneration) return loadLocalRuntimeWork(false, isCurrent)
+      if (generation === runtimeLoadGeneration)
+        return loadLocalRuntimeWork(false, isCurrent, onPublished)
       return
     }
     if (result.status === 'rejected') {
@@ -481,23 +983,32 @@ export function createWorkbenchDataRefreshSource(
       return
     }
     const runtimeWork = applyRuntimeTaskOverrides(result.value, latest, supervisorRevision)
-    localRuntimeWork = runtimeWork
+    localRuntimeWork.replace(runtimeWork)
+    reconcileLocalWorkWithPendingBootstrapDevices(runtimeWork)
     if (latest && !transport.cloudBackgroundApi?.listRuntimeWork)
       releaseConfirmedArchivedRuntimeTasks(runtimeWork)
+    const { devices, runtimeWorkLoad } = readState()
     dispatch({
       type: 'runtime_work_refreshed',
-      runtimeWork: selectVisibleRuntimeWork(runtimeWork, cloudRuntimeState, readState().devices),
+      runtimeWork: selectVisibleRuntimeWork(runtimeWork, cloudRuntimeState, devices),
+      loadPhase: latest ? 'ready' : runtimeWorkLoad.phase === 'loading' ? 'refreshing' : undefined,
     })
-    if (latest) dispatch({ type: 'runtime_work_load_succeeded' })
-    else if (readState().runtimeWorkLoad.phase === 'loading')
-      dispatch({ type: 'runtime_work_load_started' })
+    onPublished?.()
     return runtimeWork
   }
 
-  const readCloudDevices = (list: ListCloudDevices, signal?: AbortSignal) =>
+  const readCloudDevices = (
+    list: ListCloudDevices,
+    signal?: AbortSignal,
+    deletedDeviceIds?: readonly string[]
+  ) =>
     timedWorkbenchBootstrapRequest(
       'cloudDevices',
-      () => list({ signal }),
+      () =>
+        list({
+          signal,
+          ...(deletedDeviceIds && deletedDeviceIds.length > 0 ? { deletedDeviceIds } : {}),
+        }),
       CLOUD_BACKGROUND_REQUEST_TIMEOUT_MS,
       signal
     )
@@ -525,6 +1036,7 @@ export function createWorkbenchDataRefreshSource(
     ).then(result => {
       if (!isCurrent() || deviceRevision !== deviceListRevision) return
       if (!transport.cloudBackgroundApi?.listDevices) settleDeviceInventory(result)
+      if (result.status === 'fulfilled') updateRawLocalDevices(result.value)
       const devices = resolveDeviceListWithCache(
         cacheScope,
         result.status === 'fulfilled' ? result.value : [],
@@ -542,10 +1054,12 @@ export function createWorkbenchDataRefreshSource(
           ? resolveCurrentStandaloneDeviceId(devices)
           : getRememberedStandaloneDeviceId(readUser(), devices),
       })
-      if (localRuntimeWork) {
+      const localWork = localRuntimeWork.get()
+      if (localWork) {
         dispatch({
           type: 'runtime_work_refreshed',
-          runtimeWork: selectVisibleRuntimeWork(localRuntimeWork, cloudRuntimeState, devices),
+          projectionOnly: true,
+          runtimeWork: selectVisibleRuntimeWork(localWork, cloudRuntimeState, devices),
         })
       }
       logModelLoading(traceId, 'bootstrap.devices_finished', {
@@ -559,7 +1073,7 @@ export function createWorkbenchDataRefreshSource(
     void devicesRequest
       .then(devices => {
         if (!isCurrent() || !devices || deviceRevision !== deviceListRevision) return
-        return refreshCloudBackgroundData(devices, localRuntimeWork ?? EMPTY_RUNTIME_WORK, {
+        return refreshCloudBackgroundData(devices, localRuntimeWork.get() ?? EMPTY_RUNTIME_WORK, {
           projects: [],
           trigger: 'bootstrap',
           localWorkReady,
@@ -575,13 +1089,13 @@ export function createWorkbenchDataRefreshSource(
     const state = readState()
     const user = readUser()
     const isCurrent = captureOwner()
-    if (options?.unarchivedTasks?.length) {
-      const unarchivedTaskKeys = new Set(options.unarchivedTasks.map(getRuntimeTaskRouteKey))
-      archivedRuntimeTaskAddresses = archivedRuntimeTaskAddresses.filter(
-        address => !unarchivedTaskKeys.has(getRuntimeTaskRouteKey(address))
-      )
-    }
-    const refreshDeviceList = options?.refreshDevices !== false
+    options?.unarchivedTasks?.forEach(archivedTasks.release)
+    // A send may span device updates. Decide against the current inventory.
+    const policy = options?.refreshDevices
+    const refreshDeviceList =
+      typeof policy === 'object'
+        ? !isWorkbenchDeviceOnline(findWorkbenchDevice(state.devices, policy.unlessOnline))
+        : policy !== false
     const deviceRevision = refreshDeviceList ? ++deviceListRevision : deviceListRevision
     const ownsDeviceRead = () => isCurrent() && deviceRevision === deviceListRevision
     const reportsDeviceInventory = !transport.cloudBackgroundApi?.listDevices
@@ -592,6 +1106,7 @@ export function createWorkbenchDataRefreshSource(
             if (!ownsDeviceRead()) return
             if (reportsDeviceInventory)
               settleDeviceInventory({ status: 'fulfilled', value: rawDevices })
+            updateRawLocalDevices(rawDevices)
             const devices = resolveDeviceListWithCache(cacheScope, rawDevices, {
               useCacheFallback: false,
             })
@@ -610,7 +1125,7 @@ export function createWorkbenchDataRefreshSource(
             if (reportsDeviceInventory) settleDeviceInventory({ status: 'rejected', reason: error })
             throw error
           })
-    const runtimeRequest = loadLocalRuntimeWork(false, isCurrent)
+    const runtimeRequest = loadLocalRuntimeWork(false, isCurrent, options?.onRuntimeWorkRefreshed)
     const refreshRevision = workListRefreshRevision
     const results = await Promise.allSettled([devicesRequest, runtimeRequest])
     if (!isCurrent() || refreshRevision !== workListRefreshRevision) return
@@ -622,7 +1137,7 @@ export function createWorkbenchDataRefreshSource(
     ) {
       void refreshCloudBackgroundData(
         refreshDeviceList ? devicesResult.value : readState().devices,
-        localRuntimeWork ?? EMPTY_RUNTIME_WORK,
+        localRuntimeWork.get() ?? EMPTY_RUNTIME_WORK,
         {
           projects: state.projects,
           trigger: 'manual-refresh',
@@ -632,6 +1147,26 @@ export function createWorkbenchDataRefreshSource(
       ).catch(error => console.error('[Wework] Workbench cloud refresh failed', error))
     }
     if (devicesResult.status === 'rejected') throw devicesResult.reason
+  }
+
+  // Hidden tabs retain accepted reads, but changes need only one fresh read on return.
+  let viewActive = false
+  let workInvalidated = false
+  const refreshQueue = createRuntimeWorkRefreshQueue(async () => {
+    if (!started) return
+    if (!viewActive) {
+      workInvalidated = true
+      return
+    }
+    await refreshWorkLists({ refreshDevices: false })
+  })
+  const invalidateWork = (restored?: RuntimeTaskAddress) => {
+    if (restored) archivedTasks.release(restored)
+    if (viewActive) return refreshQueue.refresh()
+    invalidatedThrough = runtimeLoadGeneration
+    workListRefreshRevision++
+    workInvalidated = true
+    return Promise.resolve()
   }
 
   const markRuntimeProjectRemoved = (
@@ -654,7 +1189,8 @@ export function createWorkbenchDataRefreshSource(
       normalizedWorkspace,
       { devices: selection.devices }
     )
-    const nextLocal = localRuntimeWork ? removeRuntimeProject(localRuntimeWork, removal) : null
+    const localWork = localRuntimeWork.get()
+    const nextLocal = localWork ? removeRuntimeProject(localWork, removal) : null
     const cached = removeRuntimeProject(cachedRemoteRuntimeWork.runtimeWork, removal)
     const nextCloud = removeRuntimeProjectFromCloudState(cloudRuntimeState, removal)
     const visible = selection.runtimeWork
@@ -663,7 +1199,7 @@ export function createWorkbenchDataRefreshSource(
     const removesSelection = isRuntimeProjectSelectionRemoved(selection, projectId, visible)
     cancelCloudBackground()
     lastProjectMutationRevision = ++workListRefreshRevision
-    localRuntimeWork = nextLocal
+    localRuntimeWork.replace(nextLocal)
     cachedRemoteRuntimeWork = {
       ...cachedRemoteRuntimeWork,
       runtimeWork: writeCachedRemoteRuntimeWork(cacheScope, cached, removal.devices),
@@ -689,24 +1225,79 @@ export function createWorkbenchDataRefreshSource(
     cloudDeviceRefresh?.abort()
     const controller = new AbortController()
     cloudDeviceRefresh = controller
-    setDeviceInventory('syncing')
-    const result = await readCloudDevices(list, controller.signal)
+    startDeviceInventorySync()
+    const candidateDeletedDeviceIds = collectCandidateDeletedDeviceIds(
+      localRuntimeWork.getInventory()
+    )
+    const deviceFetchBaseline = captureDeviceFetchBaseline(false, candidateDeletedDeviceIds)
+    const result = await readCloudDevices(list, controller.signal, candidateDeletedDeviceIds)
     if (cloudDeviceRefresh === controller) cloudDeviceRefresh = null
     if (!isCurrent() || revision !== cloudDeviceRevision) return
-    settleDeviceInventory(result)
-    updateCloudRuntimeState(applyCloudDeviceInventory(cloudRuntimeState, result))
+    const recovering = lastSettledDeviceInventory === 'unavailable'
+    // A pre-outage read may finish after several device retries. Only recover
+    // its failures with the latest successful inventory, never a superseded one.
+    if (cloudBackgroundRequest && (recovering || cloudBackgroundRequest.pendingRecovery)) {
+      cloudBackgroundRequest.pendingRecovery =
+        result.status === 'fulfilled' ? controller : undefined
+    }
+    settleDeviceInventory(result, false)
+    const previousHadAuthoritative = canPruneUnknownRemoteHosts(cloudRuntimeState)
+    const previousSignature = latestAuthoritativeDeviceSignature
+    const previousDeletedSignature = latestAuthoritativeDeletedSignature
+    const previousVisibleDevices = readState().devices
+    let nextCloudState = applyCloudDeviceInventory(cloudRuntimeState, result)
+    let needsUnknownPrune = false
+    if (result.status === 'fulfilled') {
+      const { nextDeviceIndex, removedChanged } = recordAuthoritativeCloudDevices(
+        result.value,
+        deviceFetchBaseline
+      )
+      const inventoryUnchanged =
+        previousHadAuthoritative &&
+        previousSignature === nextDeviceIndex.signature &&
+        previousDeletedSignature === nextDeviceIndex.deletedSignature
+      needsUnknownPrune = !inventoryUnchanged || removedChanged
+      if (needsUnknownPrune) {
+        nextCloudState = pruneStaleCloudRuntimeWorkCache(result.value, nextCloudState)
+      }
+    }
+    updateCloudRuntimeState(nextCloudState)
     if (result.status === 'rejected') return
     const devices = resolveDeviceListWithCache(
       cacheScope,
-      selectVisibleDevices(localDeviceSnapshot(readState().devices), cloudRuntimeState),
+      selectVisibleDevices(currentLocalDevices(previousVisibleDevices), nextCloudState),
       { useCacheFallback: false }
     )
     dispatch({
       type: 'devices_refreshed',
       authoritative: true,
       devices,
+      registeredDeviceNames: readRegisteredDeviceNames(result.value),
       standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
     })
+    if (
+      localRuntimeWork.hasInventory() &&
+      (needsUnknownPrune || haveDevicesChangedForRuntimeWork(previousVisibleDevices, devices))
+    ) {
+      const localWork = localRuntimeWork.get()
+      if (localWork) {
+        dispatch({
+          type: 'runtime_work_refreshed',
+          projectionOnly: true,
+          runtimeWork: selectVisibleRuntimeWork(localWork, nextCloudState, devices),
+        })
+      }
+    }
+    // A successful device-only retry is the first sign the gateway is back.
+    // Publish devices immediately and recover failed reads without reloading local work.
+    if (recovering && !cloudBackgroundRequest && isCurrent() && revision === cloudDeviceRevision) {
+      void refreshCloudBackgroundData(devices, localRuntimeWork.get() ?? EMPTY_RUNTIME_WORK, {
+        projects: readState().projects,
+        trigger: 'device-event',
+        refreshDevices: false,
+        recoveredInventory: controller,
+      }).catch(error => console.error('[Wework] Workbench cloud recovery failed', error))
+    }
   }
 
   const refreshDevices = async (options?: { useCacheFallback?: boolean; cloudOnly?: boolean }) => {
@@ -718,7 +1309,7 @@ export function createWorkbenchDataRefreshSource(
     const user = readUser()
     const isCurrent = captureOwner()
     const revision = ++deviceListRevision
-    if (!listCloudDevices) setDeviceInventory('syncing')
+    if (!listCloudDevices) startDeviceInventorySync()
     let devices: DeviceInfo[]
     try {
       devices = await loadDevicesForRefresh(
@@ -734,6 +1325,7 @@ export function createWorkbenchDataRefreshSource(
     }
     if (!isCurrent() || revision !== deviceListRevision) return
     if (!listCloudDevices) settleDeviceInventory({ status: 'fulfilled', value: devices })
+    updateRawLocalDevices(devices)
     const visibleDevices = resolveDeviceListWithCache(
       cacheScope,
       selectVisibleDevices(devices, cloudRuntimeState),
@@ -756,17 +1348,17 @@ export function createWorkbenchDataRefreshSource(
   const updateLocalRuntimeTaskTitle = (address: RuntimeTaskAddress, title: string) => {
     if (!isActive()) return
 
-    runtimeTaskTitleOverrides.set(getRuntimeTaskRouteKey(address), {
+    runtimeTaskTitleOverrides.set(getRuntimeTaskLifecycleKey(address), {
       address,
       title,
     })
-    localRuntimeWork = updateRuntimeWorkTaskTitle(localRuntimeWork, address, title)
+    localRuntimeWork.replace(updateRuntimeWorkTaskTitle(localRuntimeWork.get(), address, title))
   }
 
   const updateLocalRuntimeTaskPinned = (request: RuntimeTaskPinRequest): number | null => {
     if (!isActive()) return null
 
-    const currentRuntimeWork = localRuntimeWork ?? readState().runtimeWork
+    const currentRuntimeWork = localRuntimeWork.get() ?? readState().runtimeWork
     const task = findRuntimeTaskForPinRequest(currentRuntimeWork, request)
     if (!task) return null
 
@@ -777,7 +1369,7 @@ export function createWorkbenchDataRefreshSource(
       base: Boolean(task.pinned),
       requestId,
     })
-    localRuntimeWork = updateRuntimeWorkTaskPinned(localRuntimeWork, request)
+    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), request))
 
     dispatch({ type: 'runtime_task_pin_changed', ...request })
     return requestId
@@ -797,7 +1389,7 @@ export function createWorkbenchDataRefreshSource(
 
     runtimeTaskPinOverrides.delete(key)
     const rollbackRequest = { ...request, pinned: override.base }
-    localRuntimeWork = updateRuntimeWorkTaskPinned(localRuntimeWork, rollbackRequest)
+    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), rollbackRequest))
 
     dispatch({ type: 'runtime_task_pin_changed', ...rollbackRequest })
   }
@@ -809,9 +1401,7 @@ export function createWorkbenchDataRefreshSource(
     if (!isActive()) return
 
     supervisorSnapshots.update(address, supervisor)
-    localRuntimeWork = updateRuntimeWorkTask(localRuntimeWork, address, {
-      supervisor,
-    })
+    localRuntimeWork.replace(updateRuntimeWorkTask(localRuntimeWork.get(), address, { supervisor }))
     dispatch({
       type: 'runtime_task_supervisor_updated',
       address,
@@ -819,36 +1409,72 @@ export function createWorkbenchDataRefreshSource(
     })
   }
 
-  const refreshRuntimeTask = async (address: RuntimeTaskAddress) => {
+  const applyPointTaskOverrides = (
+    address: RuntimeTaskAddress,
+    task: RuntimeTaskSummary,
+    supervisorRequestRevision: number
+  ): RuntimeTaskSummary => {
+    const identity = { deviceId: address.deviceId, taskId: task.taskId }
+    const taskKey = getRuntimeTaskLifecycleKey(identity)
+    const supervisor = supervisorSnapshots.getNewerUpdate(identity, supervisorRequestRevision)
+    const title = runtimeTaskTitleOverrides.get(taskKey)
+    const threadId = getRuntimeTaskThreadId(task)
+    const pinKey = threadId
+      ? getRuntimeTaskLifecycleKey({ deviceId: address.deviceId, taskId: threadId })
+      : null
+    const pin = pinKey ? runtimeTaskPinOverrides.get(pinKey) : undefined
+    const updates: Partial<RuntimeTaskSummary> = {}
+    if (supervisor) updates.supervisor = supervisor.supervisor
+    if (title?.title === task.title) runtimeTaskTitleOverrides.delete(taskKey)
+    else if (title) updates.title = title.title
+    if (pinKey && pin) {
+      if (Boolean(task.pinned) === pin.request.pinned) runtimeTaskPinOverrides.delete(pinKey)
+      else Object.assign(updates, runtimeTaskPinPatch(pin.request.pinned))
+    }
+    const next = Object.keys(updates).length
+      ? normalizeRuntimeTaskSummary({ ...task, ...updates })
+      : task
+    return { ...next, optimistic: false }
+  }
+
+  const refreshRuntimeTask = async (address: RuntimeTaskAddress, settledTurnId?: string) => {
     if (!isActive()) return null
     const isCurrent = captureOwner()
     const executorClient = transport.executorClient
     const backgroundApi = transport.cloudBackgroundApi
     try {
       const supervisorRequestRevision = supervisorSnapshots.capture()
-      // Goal updates and settlement checks concern one execution, not its device catalog.
-      // Project sessions retain their project-authorized list read path.
-      if (executorClient.runtime.getRuntimeTask && !address.projectSession) {
-        const task = await executorClient.runtime.getRuntimeTask(address)
-        if (!isCurrent() || !task) return null
-        const work = applyRuntimeTaskOverrides(
-          {
-            projects: [],
-            chats: [
-              {
-                deviceId: address.deviceId,
-                workspacePath: task.workspacePath,
-                available: true,
-                tasks: [task],
-              },
-            ],
-            totalTasks: 1,
-          },
-          true,
-          supervisorRequestRevision
-        )
-        return { ...work.chats[0].tasks[0], optimistic: false }
+      // A native completion already carries the owning executor's snapshot.
+      // Goal refreshes and project sessions must use their own authority.
+      if (settledTurnId && !address.projectSession) {
+        const current = stateSource.lifecycleStore.getTask(address)
+        const task = current?.task
+        if (
+          current?.execution.phase === 'idle' &&
+          task?.executionState?.phase === 'idle' &&
+          task.executionState.latestTurnId === settledTurnId &&
+          !task.optimistic &&
+          !task.cachedProjection &&
+          // Supervisor events update inventory independently of the native turn.
+          !supervisorSnapshots.getNewerUpdate(address, 0)
+        ) {
+          return applyPointTaskOverrides(address, task, supervisorRequestRevision)
+        }
       }
+      const readTask = taskSnapshotReader(
+        address,
+        stateSource.lifecycleStore,
+        executorClient.runtime.getRuntimeTask,
+        observation.services.readProjectRuntimeTaskSnapshot
+      )
+      if (readTask) {
+        const task = await readTask()
+        if (!isCurrent() || !task) return null
+        return address.projectSession
+          ? task
+          : applyPointTaskOverrides(address, task, supervisorRequestRevision)
+      }
+      if (address.projectSession) return null
       const device = readState().devices.find(item => item.device_id === address.deviceId)
       const listCloudRuntimeWork =
         device && isRemoteTaskDevice(device) ? backgroundApi?.listRuntimeWork : undefined
@@ -871,16 +1497,13 @@ export function createWorkbenchDataRefreshSource(
 
   const updateLocalRuntimeTaskSnapshot = (
     address: RuntimeTaskAddress,
-    task: RuntimeTaskSummary
+    task: RuntimeTaskSummary,
+    expectedLifecycle: RuntimeTaskLifecycleSnapshot | null
   ) => {
-    if (!isActive()) return
+    if (!isActive() || !stateSource.applyRuntimeTaskSnapshot(address, task, expectedLifecycle))
+      return
 
-    localRuntimeWork = updateRuntimeWorkTask(localRuntimeWork, address, task)
-    dispatch({
-      type: 'runtime_task_snapshot_updated',
-      address,
-      task,
-    })
+    localRuntimeWork.apply(address, task)
   }
 
   const updateRuntimeProject = (update: RuntimeProjectUpdate) => {
@@ -891,7 +1514,8 @@ export function createWorkbenchDataRefreshSource(
     cancelCloudBackground()
     const projectUpdate = (work: RuntimeWorkListResponse) =>
       updateRuntimeWorkProject(work, update, readState().devices)
-    if (localRuntimeWork) localRuntimeWork = projectUpdate(localRuntimeWork)
+    const localWork = localRuntimeWork.get()
+    if (localWork) localRuntimeWork.replace(projectUpdate(localWork))
 
     cachedRemoteRuntimeWork = {
       ownershipKey: cacheScope,
@@ -914,8 +1538,59 @@ export function createWorkbenchDataRefreshSource(
   }
 
   const getRuntimeWorkSnapshot = () => (isActive() ? readState().runtimeWork : null)
+  let remoteHostRetentionCache: {
+    localRuntimeWork: RuntimeWorkListResponse | null
+    deviceSignature: string
+    canPrune: boolean
+    removedRevision: number
+    result: RemoteHostRetentionPlan | undefined
+  } | null = null
+  const getRemoteHostRetention = (): RemoteHostRetentionPlan | undefined => {
+    const canPrune =
+      isActive() &&
+      Boolean(transport.cloudBackgroundApi) &&
+      canPruneUnknownRemoteHosts(cloudRuntimeState)
+    const localWorkInventory = localRuntimeWork.getInventory()
+    if (!canPrune || !localWorkInventory) {
+      return undefined
+    }
+    const cloudDevices = selectAuthoritativeCloudDevices(cloudRuntimeState)
+    const deviceSignature = getRemoteDeviceInventoryIndex(cloudDevices).signature
+    if (
+      remoteHostRetentionCache &&
+      remoteHostRetentionCache.canPrune === canPrune &&
+      remoteHostRetentionCache.localRuntimeWork === localWorkInventory &&
+      remoteHostRetentionCache.deviceSignature === deviceSignature &&
+      remoteHostRetentionCache.removedRevision === confirmedRemovedCloudHostIdsRevision
+    ) {
+      return remoteHostRetentionCache.result
+    }
+    const result = getPrunableRemoteHostRetention(localWorkInventory, cloudDevices, {
+      accountScope: cacheScope,
+      confirmedRemovedHostIds: confirmedRemovedCloudHostIds,
+    })
+    remoteHostRetentionCache = {
+      localRuntimeWork: localWorkInventory,
+      deviceSignature,
+      canPrune,
+      removedRevision: confirmedRemovedCloudHostIdsRevision,
+      result,
+    }
+    return result
+  }
+  const getRemoteAccountScope = (): string | undefined =>
+    transport.cloudBackgroundApi ? cacheScope : undefined
+  const getAuthorizedRemoteHostIds = (): ReadonlySet<string> | undefined =>
+    isActive() &&
+    Boolean(transport.cloudBackgroundApi) &&
+    canPruneUnknownRemoteHosts(cloudRuntimeState)
+      ? latestKnownCloudHostIds
+      : undefined
   const commands = {
     getRuntimeWorkSnapshot,
+    getRemoteHostRetention,
+    getRemoteAccountScope,
+    getAuthorizedRemoteHostIds,
     updateRuntimeProject,
     markRuntimeTasksArchived,
     markRuntimeProjectRemoved,
@@ -944,14 +1619,49 @@ export function createWorkbenchDataRefreshSource(
     cacheScope,
     stateSource,
     commands,
+    invalidateWork,
     getSnapshot: () => cloudWorkStatus,
-    subscribe(next: WorkbenchDataRefreshOptions, listener: () => void) {
+    get cloudReadPending() {
+      return cloudBackgroundRequest?.acceptsWork === true
+    },
+    setViewActive(active: boolean, staleInventory: boolean) {
+      if (active === viewActive && !staleInventory) return
+      // A request issued by the previous owner may settle after this activation.
+      if (staleInventory) {
+        invalidatedThrough = runtimeLoadGeneration
+        // Keep device discovery and recovery alive while replacing only the stale work.
+        if (cloudBackgroundRequest) cloudBackgroundRequest.acceptsWork = false
+      }
+      viewActive = active
+      if (
+        active &&
+        started &&
+        (staleInventory || workInvalidated || readState().runtimeWorkLoad.phase === 'error')
+      ) {
+        workInvalidated = false
+        void refreshQueue
+          .refresh()
+          .catch(error => console.warn('[Wework] Failed to refresh changed runtime work', error))
+      }
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    stop() {
+      if (!started) return
+      started = false
+      workInvalidated = false
+      invalidateRequests()
+    },
+    observe(next: WorkbenchDataRefreshOptions) {
       const previousHasCloud = Boolean(transport.cloudBackgroundApi)
       const changed =
         transport.executorClient !== next.executorClient ||
         transport.cloudBackgroundApi !== next.services.cloudBackgroundApi
       observation = next
-      listeners.add(listener)
       transport = {
         executorClient: next.executorClient,
         cloudBackgroundApi: next.services.cloudBackgroundApi,
@@ -974,19 +1684,16 @@ export function createWorkbenchDataRefreshSource(
             dispatch({
               type: 'runtime_work_refreshed',
               runtimeWork: transport.cloudBackgroundApi
-                ? selectRuntimeWorkView(work, cloud, readState().devices)
+                ? selectRuntimeWorkView(
+                    filterForeignAccountRemoteRuntimeWork(work, cacheScope),
+                    cloud,
+                    readState().devices
+                  )
                 : filterDisconnectedRemoteRuntimeWork(work),
             })
         }
+        workInvalidated = false
         startBootstrap(changed)
-      }
-      return () => {
-        listeners.delete(listener)
-        queueMicrotask(() => {
-          if (listeners.size) return
-          invalidateRequests()
-          started = false
-        })
       }
     },
   }

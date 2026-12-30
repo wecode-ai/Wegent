@@ -332,6 +332,7 @@ fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
             {
                 "id": "turn-1",
                 "startedAt": 1_780_000_000,
+                "completedAt": 1_780_000_001,
                 "status": "completed",
                 "items": [
                     {
@@ -348,6 +349,8 @@ fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
                         "payload": {
                             "type": "function_call_output",
                             "call_id": "call-1",
+                            "timestamp": 1_780_000_000_500_i64,
+                            "completedAt": 1_780_000_000_550_i64,
                             "output": "{\"accepted\":true}"
                         }
                     }
@@ -364,6 +367,8 @@ fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
         .expect("async question block");
 
     assert_eq!(block["type"], "tool");
+    assert_eq!(block["timestamp"], 1_780_000_000_000_i64);
+    assert_eq!(block["createdAtInferred"], true);
     // The async tool call itself returns immediately, so only the render payload
     // marks the interaction; it stays unanswered until the next user message.
     assert_eq!(block["render_payload"]["kind"], "request_user_input");
@@ -394,6 +399,8 @@ fn transcript_restores_async_question_recorded_as_agent_message() {
                     {
                         "type": "AgentMessage",
                         "id": "call-question",
+                        "startedAtMs": 1_780_000_000_300_i64,
+                        "completedAtMs": 1_780_000_000_500_i64,
                         "content": [{"type": "Text", "text": "Which state jitters?\n- Following\n- Reading"}],
                         "phase": "final_answer",
                         "delivery": "async",
@@ -417,6 +424,8 @@ fn transcript_restores_async_question_recorded_as_agent_message() {
     assert_eq!(block["render_payload"]["kind"], "request_user_input");
     assert_eq!(block["render_payload"]["delivery"], "async");
     assert_eq!(block["render_payload"]["itemId"], "call-question");
+    assert_eq!(block["timestamp"], 1_780_000_000_500_i64);
+    assert!(block.get("createdAtInferred").is_none());
     assert_eq!(
         block["render_payload"]["questions"][0]["question"],
         "Which state jitters?"
@@ -449,6 +458,130 @@ fn transcript_restores_async_question_recorded_as_agent_message() {
         runtime_block.is_some(),
         "runtimeItems must carry the question block"
     );
+}
+
+#[test]
+fn turn_completion_preserves_async_question_block_timestamp() {
+    let items = json!([
+        {
+            "type": "AgentMessage",
+            "id": "commentary-1",
+            "content": [{"type": "Text", "text": "Checking existing rules."}],
+            "phase": "commentary"
+        },
+        {
+            "type": "AgentMessage",
+            "id": "call-question",
+            "content": [{"type": "Text", "text": "Keep legacy rules?"}],
+            "phase": "final_answer",
+            "delivery": "async",
+            "questions": [
+                {"title": "Keep legacy rules?", "options": ["Yes", "No"]}
+            ]
+        }
+    ]);
+    let in_progress = json!({
+        "id": "thread-1",
+        "turns": [{
+            "id": "turn-1",
+            "startedAt": 1_780_000_015_i64,
+            "status": "inProgress",
+            "items": items
+        }]
+    });
+    let completed = json!({
+        "id": "thread-1",
+        "turns": [{
+            "id": "turn-1",
+            "startedAt": 1_780_000_015_i64,
+            "completedAt": 1_780_000_017_i64,
+            "status": "completed",
+            "items": items
+        }]
+    });
+
+    let find_question_timestamp = |thread: &Value| {
+        transcript_messages(thread, "device-1")
+            .into_iter()
+            .flat_map(|message| {
+                message["blocks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .find(|block| block["tool_name"] == "request_user_input")
+            .and_then(|block| {
+                assert_eq!(block["createdAtInferred"], true);
+                block["timestamp"].as_i64()
+            })
+    };
+    assert_eq!(
+        find_question_timestamp(&in_progress),
+        Some(1_780_000_015_000)
+    );
+    assert_eq!(find_question_timestamp(&completed), Some(1_780_000_015_000));
+    // Process blocks before the question card still record turn completion time.
+    let completed_messages = transcript_messages(&completed, "device-1");
+    let process_timestamp = completed_messages[0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["tool_name"] != "request_user_input")
+        .and_then(|block| block["timestamp"].as_i64());
+    assert_eq!(process_timestamp, Some(1_780_000_017_000));
+}
+
+#[test]
+fn turn_completion_preserves_preceding_completed_tool_timestamp_before_async_question() {
+    let thread = json!({
+        "id": "thread-1",
+        "cwd": "/tmp/project",
+        "turns": [{
+            "id": "turn-1",
+            "startedAt": 1_780_000_000_i64,
+            "completedAt": 1_780_000_030_i64,
+            "status": "completed",
+            "items": [
+                {
+                    "id": "call-1",
+                    "type": "commandExecution",
+                    "command": "echo ok",
+                    "cwd": "/tmp/project",
+                    "status": "completed",
+                    "timestamp": 1_780_000_001_250_i64,
+                    "completedAt": 1_780_000_006_250_i64,
+                    "durationMs": 5_000_i64
+                },
+                {
+                    "type": "AgentMessage",
+                    "id": "call-question",
+                    "content": [{"type": "Text", "text": "Proceed with deploy?"}],
+                    "phase": "final_answer",
+                    "delivery": "async",
+                    "questions": [
+                        {"title": "Proceed with deploy?", "options": ["Yes", "No"]}
+                    ]
+                }
+            ]
+        }]
+    });
+
+    let messages = transcript_messages(&thread, "device-1");
+    let blocks = messages[0]["blocks"].as_array().expect("assistant blocks");
+    let command = blocks
+        .iter()
+        .find(|block| block["tool_use_id"] == "call-1")
+        .expect("preceding command block");
+    let question = blocks
+        .iter()
+        .find(|block| block["tool_name"] == "request_user_input")
+        .expect("async question block");
+
+    assert_eq!(command["timestamp"], 1_780_000_001_250_i64);
+    assert_eq!(command["completedAt"], 1_780_000_006_250_i64);
+    assert_eq!(question["timestamp"], 1_780_000_000_000_i64);
 }
 
 #[test]
@@ -590,6 +723,7 @@ fn transcript_keeps_channel_commentary_out_of_final_content() {
                     "type": "userMessage",
                     "content": [{"type": "inputText", "text": "Continue"}]
                 },
+                {"id": "internal", "type": "agentMessage", "phase": "analysis", "text": "Internal"},
                 {
                     "id": "progress",
                     "type": "agentMessage",
@@ -614,6 +748,10 @@ fn transcript_keeps_channel_commentary_out_of_final_content() {
         .expect("commentary process block");
 
     assert_eq!(progress["type"], "text");
+    assert!(messages
+        .iter()
+        .flat_map(|message| message["blocks"].as_array().into_iter().flatten())
+        .any(|block| block["id"] == "internal" && block["type"] == "thinking"));
     assert!(messages.iter().all(|message| !message["content"]
         .as_str()
         .unwrap_or_default()

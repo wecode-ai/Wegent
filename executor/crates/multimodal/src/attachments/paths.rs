@@ -15,7 +15,14 @@ pub fn device_runtime_attachment_dir(task_id: &str, turn_id: &str) -> PathBuf {
 }
 
 pub fn device_runtime_attachment_task_dir(task_id: &str) -> PathBuf {
-    wegent_runtime_config::workspace_paths::workspace_root()
+    device_runtime_attachment_task_dir_at(
+        wegent_runtime_config::workspace_paths::workspace_root(),
+        task_id,
+    )
+}
+
+pub fn device_runtime_attachment_task_dir_at(workspace_root: PathBuf, task_id: &str) -> PathBuf {
+    workspace_root
         .join(safe_identity_segment(task_id))
         .join("attachments")
 }
@@ -34,9 +41,7 @@ pub fn device_runtime_attachment_dir_at(
     task_id: &str,
     turn_id: &str,
 ) -> PathBuf {
-    workspace_root
-        .join(safe_identity_segment(task_id))
-        .join("attachments")
+    device_runtime_attachment_task_dir_at(workspace_root, task_id)
         .join(safe_identity_segment(turn_id))
 }
 

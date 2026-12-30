@@ -9,6 +9,8 @@
 //!
 //! Kind identity reads use SQL in production. Shared-team lists, groups and
 //! group memberships use their own Redis documents when a client is available.
+mod shared_candidates;
+
 use crate::json_compat::python_json_value;
 use crate::kind_store::{KindRecord, KindStore};
 use crate::read_error::{ApiError, database_query_failed};
@@ -20,15 +22,6 @@ use super::repository as repo;
 use super::repository::KindRow;
 use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
-
-/// The cached kind-reader failure mapping: a MySQL failure keeps the driver
-/// error (callers with their own mapping reuse it); the read itself has no
-/// other failure mode.
-fn kind_read_failed(error: ApiError) -> brz_mysql::MysqlError {
-    brz_mysql::MysqlError::InvalidQuery {
-        reason: format!("kind read failed: {}", error.detail()),
-    }
-}
 
 /// Cache TTL of the deployment's cached-reader contract.
 const CACHE_TTL_SECONDS: u64 = 300;
@@ -195,43 +188,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             return self.group_team(user_id, namespace, name).await;
         }
 
-        let kinds = self.kind_store();
-
-        // 1. The user's own Team.
-        if user_id != 0 {
-            if let Some(team) = kinds.get_personal_team(user_id, namespace, name).await? {
-                return Ok(Some(kind_row(team)));
-            }
-
-            // 2. Teams shared directly to the user (the cached list, then
-            //    the shared-id row query).
-            let shared_ids = self.shared_team_list(user_id).await?;
-            if !shared_ids.is_empty()
-                && let Some(team) =
-                    repo::team_by_shared_ids(self.mysql, &shared_ids, namespace, name).await?
-            {
-                return Ok(Some(team));
-            }
-
-            // 3. Entity-derived sharing: every other owner's active Team
-            //    with the name, newest first, each checked with
-            //    `team_share_service.check_permission` (direct member row,
-            //    entity bindings through the registered resolvers, then the
-            //    native group-role pass).
-            let candidates =
-                repo::shared_team_candidates(self.mysql, user_id, namespace, name).await?;
-            for candidate in &candidates {
-                if self
-                    .team_share_permission(candidate.kinds_id, user_id)
-                    .await?
-                {
-                    return Ok(Some(candidate.clone()));
-                }
-            }
-        }
-
-        // 4. Public team (user_id = 0).
-        Ok(kinds.get_public_team(namespace, name).await?.map(kind_row))
+        self.resolve_default_team_on(&mut &*self.mysql, user_id, name)
+            .await
     }
 
     /// [`resolve_team`](Self::resolve_team) on the caller's request SQL
@@ -242,8 +200,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
     /// The non-`default` group branch runs the same chain on `sql`: the group
     /// Team read, the namespace visibility fallback and the membership reads
     /// keep the source's transaction membership instead of splitting onto the
-    /// pool. Its native group-role pass stays on the pool (see
-    /// [`Self::team_share_permission_on`]).
+    /// pool. Use a transaction view for the store's entity and group-role
+    /// reads when the caller also owns the request transaction.
     pub async fn resolve_team_on(
         &self,
         sql: &mut dyn RequestSql,
@@ -254,7 +212,17 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         if namespace != "default" {
             return self.group_team_on(sql, user_id, namespace, name).await;
         }
+        self.resolve_default_team_on(sql, user_id, name).await
+    }
 
+    // Only the default namespace shares a lookup path between pool and transaction reads.
+    async fn resolve_default_team_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        user_id: i64,
+        name: &str,
+    ) -> MysqlResult<Option<KindRow>> {
+        let namespace = "default";
         let kinds = self.kind_store();
 
         // 1. The user's own Team.
@@ -276,17 +244,9 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
                 return Ok(Some(team));
             }
 
-            // 3. Entity-derived sharing: every other owner's active Team
-            //    with the name, newest first, each checked with
-            //    `team_share_service.check_permission`.
-            let candidates = repo::shared_team_candidates_on(sql, user_id, namespace, name).await?;
-            for candidate in &candidates {
-                if self
-                    .team_share_permission_on(sql, candidate.kinds_id, user_id)
-                    .await?
-                {
-                    return Ok(Some(candidate.clone()));
-                }
+            // 3. Check all matching owners' grants before loading one Team document.
+            if let Some(team) = self.shared_candidate_on(sql, user_id, name).await? {
+                return Ok(Some(team));
             }
         }
 
@@ -295,6 +255,42 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             .get_public_team_on(sql, namespace, name)
             .await?
             .map(kind_row))
+    }
+
+    /// Resolve a conversation's bound Team without considering same-name Teams.
+    pub async fn resolve_bound_team_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        user_id: i64,
+        team_id: i64,
+    ) -> MysqlResult<Option<KindRow>> {
+        let Some(team) = repo::team_share_active_team_on(sql, team_id).await? else {
+            return Ok(None);
+        };
+        if team.kinds_user_id == user_id || team.kinds_user_id == 0 {
+            return Ok(Some(team));
+        }
+        if team.kinds_namespace != "default"
+            && (self.group_is_public_on(sql, &team.kinds_namespace).await?
+                || self
+                    .group_member_role_on(sql, &team.kinds_namespace, user_id)
+                    .await?
+                    .is_some())
+        {
+            return Ok(Some(team));
+        }
+        if self
+            .team_share_permission_in_namespace_on(
+                sql,
+                team_id,
+                user_id,
+                Some(&team.kinds_namespace),
+            )
+            .await?
+        {
+            return Ok(Some(team));
+        }
+        Ok(None)
     }
 
     /// `kindReader.get_by_name_and_namespace`'s Team branch for the
@@ -326,9 +322,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         name: &str,
     ) -> MysqlResult<Option<KindRow>> {
         self.kind_store()
-            .get_by_name_and_namespace(user_id, kind, namespace, name)
+            .get_by_name_and_namespace_mysql(user_id, kind, namespace, name)
             .await
-            .map_err(kind_read_failed)
             .map(|record| record.map(kind_row))
     }
 
@@ -344,9 +339,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         name: &str,
     ) -> MysqlResult<Option<KindRow>> {
         self.kind_store()
-            .get_by_name_and_namespace_on(sql, user_id, kind, namespace, name)
+            .get_by_name_and_namespace_mysql_on(sql, user_id, kind, namespace, name)
             .await
-            .map_err(kind_read_failed)
             .map(|record| record.map(kind_row))
     }
 
@@ -361,30 +355,6 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
     /// `sharedTeamReader.get_shared_team_ids`: the cached user-team list
     /// (`__NULL__` caches an empty list), falling back to the SQL reader and
     /// writing the list back with `SETEX` like `CachedSharedTeamReader`.
-    async fn shared_team_list(&self, user_id: i64) -> MysqlResult<Vec<i64>> {
-        let key = shared_team_list_key(user_id);
-        match cached_entry(self.redis, &key).await {
-            CachedEntry::Hit(text) => {
-                if let Ok(ids) = serde_json::from_str::<Vec<i64>>(&text) {
-                    return Ok(ids);
-                }
-            }
-            CachedEntry::Negative => return Ok(Vec::new()),
-            // A missing or undecodable list falls through to the SQL reader.
-            CachedEntry::Miss => {}
-        }
-        let ids = repo::shared_team_ids(self.mysql, user_id).await?;
-        if let Some(redis) = self.redis {
-            let payload = shared_team_list_payload(&ids);
-            if let Err(error) = redis.set_ex(key.as_str(), CACHE_TTL_SECONDS, payload).await {
-                tracing::warn!(%error, key = %key, "[team_resolution] shared team list write failed");
-            }
-        }
-        Ok(ids)
-    }
-
-    /// [`shared_team_list`](Self::shared_team_list) on the caller's request
-    /// SQL handle: only a cache miss reads, and that read runs on `sql`.
     async fn shared_team_list_on(
         &self,
         sql: &mut dyn RequestSql,
@@ -423,6 +393,40 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         team_id: i64,
         user_id: i64,
     ) -> Result<bool, brz_mysql::MysqlError> {
+        self.team_share_check(team_id, user_id, "Reporter").await
+    }
+
+    /// [`team_share_permission`](Self::team_share_permission) against an
+    /// arbitrary required role. `_ensure_can_manage_members` runs the same
+    /// three-source check with `Maintainer`.
+    pub async fn team_share_check(
+        &self,
+        team_id: i64,
+        user_id: i64,
+        required_role: &str,
+    ) -> Result<bool, brz_mysql::MysqlError> {
+        self.team_granted(team_id, user_id, required_role, required_role)
+            .await
+    }
+
+    /// Execution accepts group guests, but direct and entity shares still require Reporter.
+    pub async fn team_use_permission(&self, team_id: i64, user_id: i64) -> MysqlResult<bool> {
+        self.team_granted(
+            team_id,
+            user_id,
+            "Reporter",
+            wegent_access::group_membership::TEAM_USE_ROLE,
+        )
+        .await
+    }
+
+    async fn team_granted(
+        &self,
+        team_id: i64,
+        user_id: i64,
+        required_role: &str,
+        group_role: &str,
+    ) -> MysqlResult<bool> {
         // `UnifiedShareService.check_permission`: direct member row first.
         if let Some(role) = repo::team_share_member_row(self.mysql, team_id, user_id).await? {
             let effective = if role.is_empty() {
@@ -430,54 +434,56 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             } else {
                 role.as_str()
             };
-            // A matched member row decides the whole check in the source
+            // A matched member row decides the direct share check
             // (`if member: return has_permission(...)`); the entity fallback
             // only runs when no member row matched.
-            return Ok(reporter_or_above(effective));
-        }
-
-        // `check_entity_permission`: the entity bindings, matched through
-        // the registered resolvers in first-appearance order.
-        let entity_rows = repo::team_share_entity_rows(self.mysql, team_id).await?;
-        if self.entity_permission(user_id, &entity_rows).await? {
-            return Ok(true);
-        }
-
-        // The native group-role pass only applies to non-default namespaces.
-        if let Some(team) = repo::team_share_active_team(self.mysql, team_id).await?
-            && team.kinds_namespace != "default"
-            && let Some(erp) = self.erp
-        {
-            let role = crate::skills_unified::effective_role_in_group(
-                self.mysql,
-                &wegent_access::group_membership::ErpContext {
-                    erp,
-                    redis: self.redis,
-                },
-                i32::try_from(user_id).unwrap_or(i32::MAX),
-                &team.kinds_namespace,
-            )
-            .await;
-            if let Ok(Some(role)) = role
-                && reporter_or_above(&role)
+            if wegent_access::group_membership::has_permission(effective, required_role) {
+                return Ok(true);
+            }
+        } else {
+            // `check_entity_permission`: the entity bindings, matched through
+            // the registered resolvers in first-appearance order.
+            let entity_rows = repo::team_share_entity_rows(self.mysql, team_id).await?;
+            if self
+                .entity_permission(user_id, &entity_rows, required_role)
+                .await?
             {
                 return Ok(true);
             }
+        }
+        // The native group-role pass only applies to non-default namespaces.
+        if let Some(team) = repo::team_share_active_team(self.mysql, team_id).await?
+            && team.kinds_namespace != "default"
+            && (self.resolvers.is_some() || self.erp.is_some())
+        {
+            return self
+                .has_group_role(&team.kinds_namespace, user_id, group_role)
+                .await;
         }
         Ok(false)
     }
 
     /// [`team_share_permission`](Self::team_share_permission) on the caller's
     /// request SQL handle: the member row, the entity bindings and the active
-    /// Team read all run on `sql`. The native group-role pass keeps its pool
-    /// path; it only runs for non-`default` namespaces, which the create flow
-    /// does not resolve through this entry.
+    /// Team read all run on `sql`. Entity and group-role reads use the store's
+    /// MySQL handle, which can be a view of the same transaction.
     pub async fn team_share_permission_on(
         &self,
         sql: &mut dyn RequestSql,
         team_id: i64,
         user_id: i64,
     ) -> Result<bool, brz_mysql::MysqlError> {
+        self.team_share_permission_in_namespace_on(sql, team_id, user_id, None)
+            .await
+    }
+
+    async fn team_share_permission_in_namespace_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        team_id: i64,
+        user_id: i64,
+        known_namespace: Option<&str>,
+    ) -> MysqlResult<bool> {
         // `UnifiedShareService.check_permission`: direct member row first.
         if let Some(role) = repo::team_share_member_row_on(sql, team_id, user_id).await? {
             let effective = if role.is_empty() {
@@ -491,30 +497,29 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         // `check_entity_permission`: the entity bindings, matched through
         // the registered resolvers in first-appearance order.
         let entity_rows = repo::team_share_entity_rows_on(sql, team_id).await?;
-        if self.entity_permission(user_id, &entity_rows).await? {
+        if self
+            .entity_permission(user_id, &entity_rows, "Reporter")
+            .await?
+        {
             return Ok(true);
         }
 
         // The native group-role pass only applies to non-default namespaces.
-        if let Some(team) = repo::team_share_active_team_on(sql, team_id).await?
-            && team.kinds_namespace != "default"
-            && let Some(erp) = self.erp
-        {
-            let role = crate::skills_unified::effective_role_in_group(
-                self.mysql,
-                &wegent_access::group_membership::ErpContext {
-                    erp,
-                    redis: self.redis,
-                },
-                i32::try_from(user_id).unwrap_or(i32::MAX),
-                &team.kinds_namespace,
-            )
-            .await;
-            if let Ok(Some(role)) = role
-                && reporter_or_above(&role)
-            {
-                return Ok(true);
+        let loaded_team;
+        let namespace = match known_namespace {
+            Some(namespace) => Some(namespace),
+            None => {
+                loaded_team = repo::team_share_active_team_on(sql, team_id).await?;
+                loaded_team
+                    .as_ref()
+                    .map(|team| team.kinds_namespace.as_str())
             }
+        };
+        if let Some(namespace) = namespace
+            && namespace != "default"
+            && (self.resolvers.is_some() || self.erp.is_some())
+        {
+            return self.has_group_role(namespace, user_id, "Reporter").await;
         }
         Ok(false)
     }
@@ -527,6 +532,7 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         &self,
         user_id: i64,
         rows: &[(String, String, Option<String>)],
+        required_role: &str,
     ) -> Result<bool, brz_mysql::MysqlError> {
         let Some(resolvers) = self.resolvers else {
             return Ok(false);
@@ -553,7 +559,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             let entries = &groups[entity_type.as_str()];
             let ids = entries.iter().map(|row| row.1.clone()).collect::<Vec<_>>();
             let matched = resolvers
-                .match_bindings(
+                .match_bindings_on(
+                    &mut &*self.mysql,
                     self.redis,
                     user_id,
                     &entity_type,
@@ -567,7 +574,7 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
                 if matched_set.contains(entity_id.as_str())
                     && let Some(role) = role
                     && !role.is_empty()
-                    && reporter_or_above(role)
+                    && wegent_access::group_membership::has_permission(role, required_role)
                 {
                     return Ok(true);
                 }
@@ -849,16 +856,40 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
     }
 
     /// `has_permission(role, GroupRole.Reporter)` over the effective role.
-    async fn has_group_reporter_role(
+    pub(super) async fn has_group_reporter_role(
         &self,
         group_namespace: &str,
         user_id: i64,
     ) -> Result<bool, brz_mysql::MysqlError> {
+        self.has_group_role(group_namespace, user_id, "Reporter")
+            .await
+    }
+
+    async fn has_group_role(
+        &self,
+        group_namespace: &str,
+        user_id: i64,
+        required_role: &str,
+    ) -> MysqlResult<bool> {
+        if let Some(resolvers) = self.resolvers {
+            let permissions = crate::permissions::check_group_permission_for_names(
+                self.mysql,
+                resolvers,
+                self.redis,
+                user_id,
+                &[group_namespace.to_owned()],
+                required_role,
+            )
+            .await?;
+            return Ok(permissions.get(group_namespace).copied().unwrap_or(false));
+        }
         Ok(self
             .effective_role_in_group(user_id, group_namespace)
             .await?
             .as_deref()
-            .is_some_and(reporter_or_above))
+            .is_some_and(|role| {
+                wegent_access::group_membership::has_permission(role, required_role)
+            }))
     }
 
     /// The ERP context for the group-role passes. `runtime-check` builds its

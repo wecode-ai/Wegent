@@ -40,6 +40,46 @@ describe('registerRuntimeConversationStream', () => {
     }
   })
 
+  test('forwards generation-start resets for a multi-call turn', () => {
+    let streamHandlers: ChatStreamHandlers = {}
+    const chatStream = {
+      subscribe: vi.fn((handlers: ChatStreamHandlers) => {
+        streamHandlers = handlers
+        return vi.fn()
+      }),
+    } as unknown as WorkbenchServices['chatStream']
+    const onAssistantGenerationStarted = vi.fn()
+    const unregister = registerRuntimeConversationStream(
+      chatStream,
+      { onMessageAction: vi.fn(), onAssistantGenerationStarted },
+      true
+    )
+    try {
+      const turn = { taskId: 'task-1', subtaskId: 'turn-1', deviceId: 'device-1' }
+      streamHandlers.onBlockCreated?.({
+        ...turn,
+        block: { id: 'text-1', type: 'text', status: 'streaming', content: '' },
+      })
+      streamHandlers.onBlockUpdated?.({
+        ...turn,
+        blockId: 'tool-1',
+        toolInputDelta: '{}',
+        status: 'done',
+      })
+      streamHandlers.onBlockCreated?.({
+        ...turn,
+        block: { id: 'text-2', type: 'text', status: 'streaming', content: '' },
+      })
+
+      expect(onAssistantGenerationStarted.mock.calls).toEqual([
+        [{ deviceId: 'device-1', taskId: 'task-1' }, 'turn-1'],
+        [{ deviceId: 'device-1', taskId: 'task-1' }, 'turn-1'],
+      ])
+    } finally {
+      unregister()
+    }
+  })
+
   test('keeps the subscription when active ownership moves within the same service graph', () => {
     const unsubscribe = vi.fn()
     const subscribe = vi.fn(() => unsubscribe)

@@ -48,12 +48,16 @@ pub(super) fn is_write(operation: &str, payload: &Value) -> bool {
         | "session" => false,
         "plugin.auth.automatic" => payload["prepare_only"] != true,
         "plugin.auth.local_lifecycle" => payload["action"] != "status",
+        "plugin.auth.recovery" => payload["action"] != "pending",
         _ => true,
     }
 }
 
 // Retain the released Socket protocol for cloud and legacy runtimes.
 impl<T: LocalBackendTransport> PluginAuthTransport for T {
+    fn account_scope(&self) -> Option<Value> {
+        self.plugin_auth_account_scope()
+    }
     fn exchange<'a>(
         &'a self,
         operation: &'a str,

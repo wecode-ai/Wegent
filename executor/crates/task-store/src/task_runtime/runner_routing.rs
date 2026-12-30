@@ -40,7 +40,7 @@ enum ModelPolicy {
     UserSelect,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ModelIdentity {
     runtime: String,
@@ -52,7 +52,7 @@ struct ModelIdentity {
     cloud_model: Option<CloudModelReference>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CloudModelReference {
     name: String,
@@ -60,6 +60,55 @@ struct CloudModelReference {
     model_type: String,
     namespace: String,
     resource_user_id: u64,
+}
+
+impl CloudModelReference {
+    fn is_valid(&self) -> bool {
+        !self.name.trim().is_empty()
+            && !self.namespace.trim().is_empty()
+            && matches!(self.model_type.as_str(), "public" | "user" | "group")
+    }
+}
+
+/// Validate and normalize the identity of a cloud model without retaining execution options.
+pub fn cloud_model_reference(value: &Value) -> Option<Value> {
+    let reference = CloudModelReference::deserialize(value).ok()?;
+    reference.is_valid().then(|| json!(reference))
+}
+
+impl super::LocalTaskStore {
+    /// Only an explicit model selection on this Issue's latest execution may seed a new thread.
+    pub fn comment_model(
+        &self,
+        task: &super::LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        use rusqlite::{params, OptionalExtension};
+        let (Some(id), Some(project), Some(device)) = (
+            task.execution_id,
+            task.cloud_project_id.as_deref(),
+            task.metadata
+                .pointer("/runner_binding/environment_id")
+                .and_then(Value::as_str),
+        ) else {
+            return Ok(None);
+        };
+        if task.assignee_agent_id.as_deref() != Some(agent_id) || device.is_empty() {
+            return Ok(None);
+        }
+        let model = self.connection()?.query_row(
+            "SELECT json_extract(execution_payload, '$.runnerRouting.model')
+             FROM loop_item_executions WHERE id=?1 AND cloud_project_id=?2 AND loop_item_id=?3
+             AND agent_id=?4 AND runtime_device_id=?5 AND status IN ('running','completed')
+             AND json_extract(execution_payload,'$.runnerRouting.model_source')='execution_selection'",
+            params![id, project, task.id, agent_id, device],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten();
+        // Never return account settings or the execution payload to the renderer.
+        Ok(model
+            .and_then(|raw| serde_json::from_str::<ModelIdentity>(&raw).ok())
+            .map(|identity| json!(identity)))
+    }
 }
 
 fn invalid(message: &str) -> TaskRuntimeError {
@@ -87,12 +136,14 @@ pub fn validate_policies(
         return Err(invalid("RUNNER_ENVIRONMENT_REQUIRED: choose a runner"));
     }
     if let ModelPolicy::Fixed { model } = model {
-        if model.source.as_deref() == Some("native") && !fixed_environment {
+        if (model.source.as_deref() == Some("native") || model.runtime == "acp")
+            && !fixed_environment
+        {
             return Err(invalid(
                 "RUNNER_MODEL_UNAVAILABLE: local models require a fixed environment",
             ));
         }
-        if !["codex", "claude_code"].contains(&model.runtime.as_str())
+        if !["codex", "claude_code", "acp"].contains(&model.runtime.as_str())
             || model.provider.trim().is_empty()
             || model.model_id.trim().is_empty()
         {
@@ -101,10 +152,7 @@ pub fn validate_policies(
             ));
         }
         match (model.source.as_deref(), model.cloud_model.as_ref()) {
-            (Some("cloud"), Some(reference))
-                if !reference.name.trim().is_empty()
-                    && !reference.namespace.trim().is_empty()
-                    && ["public", "user", "group"].contains(&reference.model_type.as_str()) => {}
+            (Some("cloud"), Some(reference)) if model.runtime != "acp" && reference.is_valid() => {}
             (None | Some("native"), None) => {}
             _ => return Err(invalid("RUNNER_MODEL_REQUIRED: invalid model source")),
         }
@@ -140,6 +188,11 @@ pub(crate) fn validate_claim(
         }
     }
     let available = if model["source"] == "cloud" {
+        if model["runtime"] == "acp" {
+            return Err(invalid(
+                "RUNNER_MODEL_UNAVAILABLE: ACP instances resolve models on the execution device",
+            ));
+        }
         catalog.is_some_and(|catalog| {
             catalog["runtimes"]
                 .as_array()
@@ -282,6 +335,15 @@ pub fn resolve_pending(
 ) -> Result<(), TaskRuntimeError> {
     use serde_json::json;
     if payload.get("runnerRouting").is_none() {
+        // A policy-free local member gets its device from the queue claim.
+        let member_model = &payload["human_coordination_member"]["model_override"];
+        if payload.get("runnerPolicy").is_none() && member_model.is_object() {
+            payload["runnerPolicy"] = json!({
+                "runtime": payload["runtime"],
+                "execution_policy": {"mode":"fixed","environment_id":device},
+                "model_policy": {"mode":"fixed","model":member_model}
+            });
+        }
         let Some(config) = payload.get("runnerPolicy") else {
             if payload["teamRef"].is_string()
                 && payload["bot"]
@@ -326,7 +388,7 @@ pub fn resolve_pending(
     }
     if let Some(config) = payload.get("runnerPolicy") {
         let model = &payload["runnerRouting"]["model"];
-        if model["source"] == "native"
+        if (model["source"] == "native" || model["runtime"] == "acp")
             && (payload["runnerRouting"]["execution_policy"]["mode"] != "fixed"
                 || config["execution_policy"]["mode"] == "project_pool")
         {
@@ -383,7 +445,12 @@ pub fn resolve_pending(
             model_config["runtime_config"] =
                 json!({"codex":{"use_user_config":true,"configured":true}});
         }
-        let (options, reasoning) = native_model_options(payload, selected);
+        let (mut options, reasoning) = native_model_options(payload, selected);
+        if selected["runtime"] == "acp" {
+            let instance_id = selected["provider"].clone();
+            options.insert("providerInstanceId".into(), instance_id.clone());
+            payload["providerInstanceId"] = instance_id;
+        }
         if !reasoning.is_empty() {
             model_config["reasoning"] = Value::Object(reasoning);
         }

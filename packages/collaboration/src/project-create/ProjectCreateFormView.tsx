@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { useId, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { DialogForm } from '../controls/DialogForm'
+import { TemplateModelFields } from '../templates/TemplateModelSelection'
 import { TemplateCreateSection } from '../templates/TemplateCreateSection'
 import type { TemplatePageNavigation } from '../templates/templatePageNavigation'
 import { TemplateEnvironmentSelection } from '../templates/TemplateEnvironmentSelection'
@@ -333,6 +334,7 @@ export function ProjectCreateFormView({
               commands.clearError()
               commands.setTemplateDocument(document)
               if (document) {
+                resourceSetup.onCreationStep?.(state.location, 'template_selected')
                 if (!state.name.trim())
                   commands.setName(document.spec.resources.collaboration.project.name)
                 if (!state.description.trim())
@@ -353,7 +355,7 @@ export function ProjectCreateFormView({
             aria-label={labels.collaborators}
             disabled={collaboratorsLocked}
           >
-            <h3>{labels.collaborators}</h3>
+            <h3 className="mb-2">{labels.collaborators}</h3>
             {state.collaborationGroupDraft ? (
               <div
                 className="collaboration-project-create-group-summary"
@@ -362,7 +364,13 @@ export function ProjectCreateFormView({
                 <div className="collaboration-project-create-group-summary-header">
                   <span>
                     <UsersRound aria-hidden="true" />
-                    <strong>{state.collaborationGroupDraft.name}</strong>
+                    <strong>
+                      {participantName(
+                        state.collaborationGroupDraft.leader.kind,
+                        state.collaborationGroupDraft.leader.id
+                      )}{' '}
+                      · {state.collaborationGroupDraft.name}
+                    </strong>
                   </span>
                   <ControlButton
                     variant="unstyled"
@@ -559,6 +567,14 @@ export function ProjectCreateFormView({
           />
         )}
 
+        {state.templateModels && (
+          <TemplateModelFields
+            scope={state.templateModels}
+            targets={state.templateModels.targets}
+            locale={labels.locale}
+            disabled={state.saving || Boolean(state.createdProject)}
+          />
+        )}
         <section className="collaboration-project-create-advanced">
           <ControlButton
             variant="unstyled"

@@ -1,12 +1,19 @@
+import { connectorAuthText, omitAuthRecords, type AuthText } from './connectorAuth'
+import { countSubagent, createSubagentCounts, type SubagentCounts } from './blocks/subagentPresentation'
 import {
-  getAssistantContentPresentation,
+  getAssistantContentPresentation as runtimeContent,
   isCancelledAssistantMessage,
   projectRuntimeAssistantDisplay,
   nestWorkbenchProcessingBlocks,
-  type AssistantProseRegion,
+  type AssistantProseRegion as ProseRegion,
   projectWorkbenchSubagentActivity,
   settleWorkbenchProcessingBlock,
 } from "@wegent/chat-core";
+import {
+  isRequestUserInputBlock,
+  hasRequestUserInputResponse,
+  type RequestUserInputBlock,
+} from "@wegent/chat-core/runtime-user-input";
 import type {
   WorkbenchMessage,
   ProcessingBlock,
@@ -205,6 +212,40 @@ export function hasSameAssistantRenderInputs(
   );
 }
 
+export function getAssistantContentPresentation(message: Parameters<typeof runtimeContent>[0]) {
+  const presentation = runtimeContent(message)
+  const auth = connectorAuthText(message, presentation.content)
+  return auth ? { ...presentation, content: auth.content } : presentation
+}
+
+type DisplaySegment = ReturnType<typeof projectRuntimeAssistantDisplay<ProcessingBlock>>['segments'][number]
+
+// Runtime prose is the joined text of the content segments. Use its one Markdown
+// parse even when a tool separates a marker from the rest of its fields.
+function projectAuthSegments(segments: DisplaySegment[], auth: AuthText, search: boolean) {
+  let offset = 0
+  let index = 0
+  return segments.map(segment => {
+    if (segment.kind !== 'content') return segment
+    const start = offset
+    const end = start + segment.content.length
+    offset = end + 2 // The runtime joins prose with two newlines.
+    const hidden: { start: number; end: number }[] = []
+    while (auth.records[index]?.start < end) {
+      const record = auth.records[index]
+      if (record.end > start) {
+        hidden.push({ start: Math.max(0, record.start - start), end: Math.min(end, record.end) - start })
+      }
+      if (record.end > end) break
+      index++
+    }
+    if (!hidden.length) return segment
+    return search
+      ? { ...segment, hidden }
+      : { ...segment, content: omitAuthRecords(segment.content, hidden) }
+  })
+}
+
 export function getAssistantRenderProjection(
   message: WorkbenchMessage,
   includeSearchSources = false,
@@ -214,7 +255,7 @@ export function getAssistantRenderProjection(
     blocks: ProcessingBlock[];
   },
 ) {
-  const presentation = getAssistantContentPresentation(message);
+  const presentation = runtimeContent(message);
   const processingInput = visibleProcessingBlocks(
     message.blocks,
     presentation.content,
@@ -230,8 +271,15 @@ export function getAssistantRenderProjection(
     )
       ? previous.blocks
       : projectProcessingBlocks(processingInput, cancelled);
+  const display = projectRuntimeAssistantDisplay(message, blocks, includeSearchSources)
+  const auth = connectorAuthText(message, display.content)
   return {
-    ...projectRuntimeAssistantDisplay(message, blocks, includeSearchSources),
+    ...display,
+    content: auth?.content ?? display.content,
+    segments: auth && (display.interleaved || includeSearchSources)
+      ? projectAuthSegments(display.segments, auth, includeSearchSources)
+      : display.segments,
+    auth,
     processingInput,
     cancelled,
   };
@@ -240,6 +288,10 @@ export function getAssistantRenderProjection(
 export type RuntimeDisplaySegment = ReturnType<
   typeof getAssistantRenderProjection
 >["segments"][number];
+
+export type AssistantProseRegion = ProseRegion & {
+  hidden?: { start: number; end: number }[]
+}
 
 export function getAssistantSearchRegions(message: WorkbenchMessage) {
   return getAssistantRenderProjection(
@@ -254,6 +306,7 @@ export function getAssistantSearchRegions(message: WorkbenchMessage) {
                 {
                   id: block.id,
                   content: block.content,
+                  hidden: connectorAuthText(block, block.content)?.records,
                   sources: [
                     {
                       itemId: block.id,
@@ -290,10 +343,18 @@ export function getMessageDisplayStateKey(
   return `${conversationPart}:${message.id}`;
 }
 
-export function hasRunningProcessingBlocks(blocks: ProcessingBlock[]): boolean {
-  return blocks.some(
-    (block) => block.status !== "done" && block.status !== "error",
-  );
+export function collectProcessingActivity(blocks: ProcessingBlock[]) {
+  let hasRunningBlocks = false
+  let hasPlanResponse = false
+  const mcpBlocks: Extract<ProcessingBlock, { type: 'tool' }>[] = []
+  let subagents: SubagentCounts | undefined
+  for (const block of blocks) {
+    if (block.status !== 'done' && block.status !== 'error') hasRunningBlocks = true
+    if (block.type === 'plan' && block.content.trim()) hasPlanResponse = true
+    if (block.type === 'tool' && block.mcpServer) mcpBlocks.push(block)
+    if (block.type === 'subagent') countSubagent(subagents ??= createSubagentCounts(), block)
+  }
+  return { hasRunningBlocks, hasPlanResponse, mcpBlocks, subagents }
 }
 
 type ProcessingSegment = {
@@ -321,10 +382,24 @@ export function splitProcessingBlocks(
   return segments;
 }
 
+export function isAnsweredQuestion(block: ProcessingBlock): block is RequestUserInputBlock {
+  if (!isRequestUserInputBlock(block)) return false;
+  const payload = block.renderPayload;
+  const kind = payload.interactionKind ?? payload.interaction_kind;
+  return (
+    hasRequestUserInputResponse(payload) &&
+    block.status !== "error" &&
+    (!kind || kind === "question") &&
+    payload.interactionStatus !== "cancelled" &&
+    payload.interactionStatus !== "expired"
+  );
+}
+
 export function isCollapsibleToolBlock(block: ProcessingBlock): boolean {
   if (block.type === "file_changes") return true;
   if (block.type !== "tool") return false;
   return (
+    !isAnsweredQuestion(block) &&
     !isGuidanceToolName(block.toolName) &&
     !isContextCompactionToolName(block.toolName)
   );
@@ -356,8 +431,6 @@ export function shouldShowAssistantThinkingIndicator({
 }
 
 export {
-  getAssistantContentPresentation,
   isCancelledAssistantMessage,
   shouldHideFailedAssistantContent,
-  type AssistantProseRegion,
 } from "@wegent/chat-core";

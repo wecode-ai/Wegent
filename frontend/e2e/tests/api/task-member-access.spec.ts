@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process'
-import { resolve } from 'path'
+import { delimiter, resolve } from 'path'
 
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { expect, test } from '../../fixtures/test-fixtures'
@@ -44,7 +44,8 @@ function setTaskMemberState(fixture: MemberFixture, state: MemberState): void {
   }
 
   const result = JSON.parse(
-    execFileSync('uv', ['run', 'python', '-m', 'tests.e2e_set_task_member_state'], {
+    execFileSync('uv', ['run', 'python', '-m', 'e2e.e2e_set_task_member_state'], {
+      env: { ...process.env, PYTHONPATH: ['.', '..', '../backend-rs/tests'].join(delimiter) },
       cwd: resolve(process.cwd(), '../backend'),
       encoding: 'utf8',
       timeout: 30_000,
@@ -231,5 +232,187 @@ test.describe('Task member access through Rust routes', () => {
 
     setTaskMemberState(memberFixture, 'copied')
     await expectTaskHidden(memberApi, taskId)
+  })
+
+  test('reconciles a committed project task deletion only for the project owner', async ({
+    testPrefix,
+  }) => {
+    const created = await ownerApi.post<{ id: number }>('/api/projects', {
+      name: `${testPrefix}-delete-status`,
+      client_origin: 'frontend',
+    })
+    expect(created.status).toBe(201)
+    const projectId = created.data!.id
+    const projectPath = `/api/projects/${projectId}`
+    try {
+      const reserved = await ownerApi.post<{ task_id: number | string }>('/api/tasks')
+      expect(reserved.status).toBe(200)
+      const taskId = String(reserved.data!.task_id)
+      const task = await ownerApi.post(`/api/tasks/${taskId}`, {
+        prompt: 'Project deletion status fixture',
+        team_id: teamId,
+        type: 'offline',
+        task_type: 'code',
+        project_id: projectId,
+        source: 'web',
+      })
+      expect(task.status).toBe(201)
+      const statusPath = `${projectPath}/tasks?deletion_scope=status&task_id=${taskId}`
+      try {
+        expect((await memberApi.get(statusPath)).status).toBe(404)
+        const before = await ownerApi.get(statusPath)
+        expect(before.status).toBe(200)
+        expect(before.data).toEqual({ deleted_task_ids: [] })
+
+        const deleted = await ownerApi.delete('/api/tasks/bulk', {
+          project_id: projectId,
+          task_ids: [taskId],
+        })
+        expect(deleted.status).toBe(200)
+        expect(deleted.data).toMatchObject({ deleted_task_ids: [taskId] })
+        const after = await ownerApi.get(statusPath)
+        expect(after.status).toBe(200)
+        expect(after.data).toEqual({ deleted_task_ids: [taskId] })
+      } finally {
+        await ownerApi.deleteTask(taskId)
+      }
+    } finally {
+      await ownerApi.delete(projectPath)
+    }
+  })
+
+  test('deletes only the confirmed tasks still in the owned project', async ({ testPrefix }) => {
+    const created = await ownerApi.post<{ id: number }>('/api/projects', {
+      name: `${testPrefix}-bulk-delete`,
+      client_origin: 'frontend',
+    })
+    expect(created.status, 'Create the deletion target project').toBe(201)
+    const projectId = created.data!.id
+    const projectPath = `/api/projects/${projectId}`
+    const scopePath = `${projectPath}/tasks?deletion_scope=ids`
+    const tasks: string[] = []
+    const createTaskInProject = async (title: string): Promise<string> => {
+      const reserved = await ownerApi.post<{ task_id: number }>('/api/tasks')
+      expect(reserved.status, `Reserve task ID for ${title}`).toBe(200)
+      const taskId = String(reserved.data!.task_id)
+      tasks.push(taskId)
+      const task = await ownerApi.post(`/api/tasks/${taskId}`, {
+        prompt: title,
+        team_id: teamId,
+        type: 'offline',
+        task_type: 'code',
+        project_id: projectId,
+        source: 'web',
+      })
+      expect(task.status, `Create ${title}`).toBe(201)
+      return taskId
+    }
+    const deleteBatch = (taskIds: string[]) =>
+      ownerApi.delete('/api/tasks/bulk', { project_id: projectId, task_ids: taskIds })
+
+    try {
+      const archived = await createTaskInProject('Archived project task')
+      const moved = await createTaskInProject('Task moved out of project')
+      expect((await ownerApi.post(`/api/tasks/${archived}/archive`)).status).toBe(200)
+      expect((await memberApi.get(scopePath)).status).toBe(404)
+      const scope = await ownerApi.get<{
+        task_ids: string[]
+        count: number
+      }>(scopePath)
+      expect(scope.status).toBe(200)
+      expect(scope.data?.task_ids.slice().sort()).toEqual([archived, moved].sort())
+      expect(scope.data?.count).toBe(2)
+
+      expect((await ownerApi.delete(`${projectPath}/tasks/${moved}`)).status).toBe(200)
+      const added = await createTaskInProject('Task added after confirmation')
+      const deleted = await deleteBatch(scope.data!.task_ids)
+      expect(deleted.status, 'Delete the confirmed batch').toBe(200)
+      expect(deleted.data).toMatchObject({
+        count: 1,
+        deleted_task_ids: [archived],
+        failed_task_ids: [],
+      })
+      expect((await ownerApi.get(`/api/tasks/${moved}`)).status).toBe(200)
+      expect((await ownerApi.delete(`${projectPath}?require_empty=true`)).status).toBe(409)
+      expect((await ownerApi.get(scopePath)).data).toEqual({
+        task_ids: [added],
+        count: 1,
+      })
+
+      expect((await deleteBatch([added])).status).toBe(200)
+      expect((await ownerApi.delete(`${projectPath}?require_empty=true`)).status).toBe(204)
+      expect((await ownerApi.get(scopePath)).status).toBe(404)
+    } finally {
+      for (const taskId of tasks) await ownerApi.deleteTask(taskId)
+      await ownerApi.delete(projectPath)
+    }
+  })
+  test('only members can add users and only the owner can convert or remove', async () => {
+    const owner = await ownerApi.get<CurrentUserResponse>('/api/users/me')
+    const member = await memberApi.get<CurrentUserResponse>('/api/users/me')
+    expect(owner.status).toBe(200)
+    expect(member.status).toBe(200)
+    const reserved = await ownerApi.post<{ task_id: number }>('/api/tasks')
+    expect(reserved.status).toBe(200)
+    const taskId = reserved.data!.task_id
+    createdTaskId = taskId
+    const path = `/api/tasks/${taskId}`
+    const task = await ownerApi.post(path, {
+      prompt: 'Task membership permissions',
+      team_id: teamId,
+      type: 'offline',
+      task_type: 'code',
+      source: 'web',
+    })
+    expect(task.status).toBe(201)
+    const ownerId = owner.data!.id
+    const memberId = member.data!.id
+    memberFixture = {
+      taskId,
+      ownerUsername: owner.data!.user_name,
+      memberUserId: memberId,
+      memberUsername: member.data!.user_name,
+    }
+    const convert = path + '/convert-to-group-chat'
+    const members = path + '/members'
+    const add = (api: ApiClient, id: number) => api.post(members, { user_id: id })
+    const remove = (api: ApiClient, id: number) => api.delete(members + '/' + id)
+    expect((await memberApi.post(convert)).status).toBe(403)
+    expect((await add(ownerApi, memberId)).status).toBe(400)
+    expect((await ownerApi.post(convert)).status).toBe(200)
+    expect((await add(memberApi, memberId)).status).toBe(403)
+    expect((await add(ownerApi, -1)).status).toBe(404)
+    expect((await add(ownerApi, ownerId)).status).toBe(400)
+    expect((await remove(ownerApi, ownerId)).status).toBe(400)
+    expect((await remove(ownerApi, memberId)).status).toBe(404)
+    await expectTaskHidden(memberApi, taskId)
+
+    const added = await add(ownerApi, memberId)
+    expect(added.status).toBe(200)
+    expect(added.data).toEqual({
+      id: expect.any(Number),
+      task_id: taskId,
+      user_id: memberId,
+      username: member.data!.user_name,
+      avatar: null,
+      invited_by: ownerId,
+      inviter_name: owner.data!.user_name,
+      status: 'ACTIVE',
+      joined_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/),
+      is_owner: false,
+    })
+    expect((await add(ownerApi, memberId)).status).toBe(400)
+    expect((await remove(memberApi, memberId)).status).toBe(403)
+    const detail = await memberApi.get<TaskDetailResponse>(path)
+    expect(detail.status).toBe(200)
+    expect(detail.data).toMatchObject({
+      id: taskId,
+      is_group_chat: true,
+      is_group_owner: false,
+      member_count: 1,
+    })
+    expect((await remove(ownerApi, memberId)).status).toBe(200)
+    await expectTaskHidden(memberApi, taskId)
+    expect((await ownerApi.get<TaskDetailResponse>(path)).data?.member_count).toBe(0)
   })
 })

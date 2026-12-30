@@ -9,9 +9,7 @@
 import type { ContentDeletionOutcome, BatchDocumentDeletionOutcome } from './knowledge-deletion'
 import { apiClient } from './client'
 import type {
-  AccessibleKnowledgeResponse,
   ChunkListResponse,
-  ChunkResponse,
   KnowledgeBaseRetrievalProfile,
   DocumentDetailResponse,
   DocumentProtection,
@@ -30,7 +28,6 @@ import type {
   KnowledgeFolderUpdate,
   KnowledgeContentOrigin,
   KnowledgeResourceScope,
-  WebScrapeResponse,
 } from '@/types/knowledge'
 
 // ============== Knowledge Base APIs ==============
@@ -396,26 +393,7 @@ export async function batchDeleteDocuments(
   )
 }
 
-// ============== Accessible Knowledge API ==============
-
-/**
- * Get all accessible knowledge bases for the current user
- * (For AI chat integration)
- */
-export async function getAccessibleKnowledge(): Promise<AccessibleKnowledgeResponse> {
-  return apiClient.get<AccessibleKnowledgeResponse>('/knowledge-bases/accessible')
-}
-
 // ============== Web Scraper APIs ==============
-
-/**
- * Scrape a web page and convert to Markdown
- * @param url The URL to scrape
- * @returns Scraped content with title, markdown content, and metadata
- */
-export async function scrapeWebPage(url: string): Promise<WebScrapeResponse> {
-  return apiClient.post<WebScrapeResponse>('/web-scraper/scrape', { url })
-}
 
 /**
  * Response for web document creation
@@ -569,18 +547,6 @@ export async function listDocumentChunks(
     endpoint += `&search=${encodeURIComponent(search)}`
   }
   return apiClient.get<ChunkListResponse>(endpoint)
-}
-
-/**
- * Get a single chunk by index
- * @param documentId The document ID
- * @param chunkIndex The chunk index (0-based)
- */
-export async function getDocumentChunk(
-  documentId: number,
-  chunkIndex: number
-): Promise<ChunkResponse> {
-  return apiClient.get<ChunkResponse>(`/knowledge-documents/${documentId}/chunks/${chunkIndex}`)
 }
 
 /**

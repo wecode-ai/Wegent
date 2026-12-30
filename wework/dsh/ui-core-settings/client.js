@@ -150,7 +150,6 @@ window.__ModuleLoader__.load({
         icon: 'code-2',
         labelKey: 'settings_nav_harnesses',
         label: '编码工具',
-        experimental: true,
         ...coding,
       },
       {

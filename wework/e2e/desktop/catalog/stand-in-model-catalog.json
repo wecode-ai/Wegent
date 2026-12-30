@@ -18,5 +18,9 @@
   "order": 36000,
   "scenario": "./scenarios/stand-in-delegation-context.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/stand-in-instance-flows.mjs"]
+  "paths": [
+    "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
+    "wework/e2e/desktop/modules/stand-in-collaboration-model-switch.mjs",
+    "wework/e2e/desktop/scenarios/stand-in-model-interface.scenario.mjs"
+  ]
 }

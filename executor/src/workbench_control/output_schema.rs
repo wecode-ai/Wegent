@@ -228,7 +228,8 @@ pub(super) fn capability(name: &str) -> Value {
         "resolve_model" => object(
             json!({"device_id":string(),"name":string(),
             "resolution":{"enum":["unique","missing","ambiguous"]},
-            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"}))}),
+            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"})),
+            "next_cursor":nullable(string())}),
             &["device_id", "name", "resolution", "model", "candidates"],
         ),
         "list_conversations" | "search_conversations" => conversation_page(),
@@ -263,15 +264,16 @@ pub(super) fn capability(name: &str) -> Value {
         | "unarchive_conversation"
         | "cancel_conversation"
         | "guide_conversation" => action(),
-        "get_conversation_goal" => action_with(
+        "get_conversation_goal" | "set_conversation_goal" => action_with(
             "goal",
             json!({"type":["object","null"],"properties":{
             "objective":string(),"status":string(),"tokenBudget":{"type":["integer","null"]}}}),
         ),
         "clear_conversation_goal" => action_with("cleared", json!({"type":"boolean"})),
-        "get_conversation_supervisor" | "clear_conversation_supervisor" => {
-            action_with("supervisor", supervisor())
-        }
+        "get_conversation_supervisor"
+        | "set_conversation_supervisor"
+        | "run_conversation_supervisor_now"
+        | "clear_conversation_supervisor" => action_with("supervisor", supervisor()),
         "present_interaction" => object(json!({"title":string()}), &["title"]),
         "list_automations" => object(json!({"items":array(automation())}), &["items"]),
         "get_automation" | "create_automation" | "update_automation" | "toggle_automation" => {
@@ -284,9 +286,15 @@ pub(super) fn capability(name: &str) -> Value {
         "run_automation" => object(json!({"run":nullable(run())}), &["run"]),
         "list_automation_runs" => object(json!({"items":array(run())}), &["items"]),
         "get_runtime_settings" => settings(),
+        "get_workbench_settings" | "update_workbench_settings" => object(
+            json!({"settings":{"type":"object"},"schema":{"type":"object"}}),
+            &["settings", "schema"],
+        ),
         "get_runtime_capacity" => capacity(),
         "list_models" => model_catalog(),
-        _ => unreachable!("Missing public output contract for {name}"),
+        _ => super::catalog::assistants::output(name)
+            .or_else(|| super::catalog::assistant_calendar::output(name))
+            .unwrap_or_else(|| unreachable!("Missing public output contract for {name}")),
     }
 }
 

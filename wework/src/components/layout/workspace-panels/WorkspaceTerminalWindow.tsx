@@ -3,8 +3,7 @@ import { cn } from '@/lib/utils'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SquareTerminal, X } from 'lucide-react'
-import { EmbeddedLocalTerminal } from './EmbeddedLocalTerminal'
-import { RemoteTerminal } from './RemoteTerminal'
+import { EmbeddedLocalTerminal, RemoteTerminal } from './WorkspacePanelViews'
 import { WorkspaceAddMenu, type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
 import { getTerminalSessionLabel, type WorkspaceTerminalSession } from './workspace-panel-tools'
 
@@ -65,12 +64,12 @@ export function WorkspaceTerminalWindow({
                       ? 'border-border bg-background text-text-primary shadow-sm'
                       : 'text-text-secondary hover:border-border hover:bg-surface hover:text-text-primary'
                   }`}
-                  title={sessionLabel}
                 >
                   <ControlButton
                     variant="unstyled"
                     type="button"
                     data-testid={testId('workspace-terminal-tab')}
+                    aria-label={sessionLabel}
                     onClick={() => onSelectTerminalSession(session.session_id)}
                     className="flex min-w-0 flex-1 items-center gap-2 px-2.5 text-left text-sm leading-[18px]"
                   >

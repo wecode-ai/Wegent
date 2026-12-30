@@ -3,9 +3,30 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": [
+    "**/*.css",
+    "**/*.worker.ts",
+    "./src/templates/templatePersistence.ts",
+    "./src/test/setup.ts"
+  ],
   "exports": {
+    "./issue-detail/issueMessageIndex": "./src/issue-detail/issueMessageIndex.ts",
+    "./issue-detail/localIssueMessage": {
+      "types": "./src/issue-detail/localIssueMessage.ts",
+      "import": "./src/issue-detail/localIssueMessage.ts"
+    },
+    "./issue-detail/issueDiscussionIndex": {
+      "types": "./src/issue-detail/issueDiscussionIndex.ts",
+      "import": "./src/issue-detail/issueDiscussionIndex.ts"
+    },
+    "./localCollaborationRecords": "./src/localCollaborationRecords.ts",
+    "./localProjectTags": "./src/localProjectTags.ts",
+    "./runner-selection": "./src/runner-selection.ts",
+    "./project-integrations/connector": "./src/project-integrations/connector.ts",
+    "./project-integrations/protocol": "./src/project-integrations/protocol.ts",
+    "./project-integrations": "./src/project-integrations/index.ts",
+    "./project-workbench": "./src/project-workbench/index.ts",
     "./weworkLinks": "./src/weworkLinks.ts",
-    "./platform-task-continuation": "./src/platform-task-continuation.ts",
     "./workbench-layout": "./src/workbench-layout.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {
@@ -41,6 +62,7 @@
       "import": "./src/platform/index.ts"
     },
     "./styles.css": "./src/styles.css",
+    "./connector-auth": "./src/conversation/connectorAuth.ts",
     "./markdown": {
       "types": "./src/markdown/index.ts",
       "import": "./src/markdown/index.ts"
@@ -144,6 +166,14 @@
     "./conversation": {
       "types": "./src/conversation/index.ts",
       "import": "./src/conversation/index.ts"
+    },
+    "./conversation/avatar-theme-package": {
+      "types": "./src/conversation/avatars/themePackage.ts",
+      "import": "./src/conversation/avatars/themePackage.ts"
+    },
+    "./conversation/avatars": {
+      "types": "./src/conversation/avatars/SubagentAvatar.tsx",
+      "import": "./src/conversation/avatars/SubagentAvatar.tsx"
     },
     "./conversation/conversationDiagnostics": {
       "types": "./src/conversation/conversationDiagnostics.ts",
@@ -257,6 +287,10 @@
       "types": "./src/controls/project-work-bar-utils.ts",
       "import": "./src/controls/project-work-bar-utils.ts"
     },
+    "./controls/persistentLoop": {
+      "types": "./src/controls/persistentLoop.ts",
+      "import": "./src/controls/persistentLoop.ts"
+    },
     "./controls/ProjectFolderIcon": {
       "types": "./src/controls/ProjectFolderIcon.tsx",
       "import": "./src/controls/ProjectFolderIcon.tsx"
@@ -365,6 +399,10 @@
       "types": "./src/composer/ContextUsageIndicator.tsx",
       "import": "./src/composer/ContextUsageIndicator.tsx"
     },
+    "./composer/RuntimeTokenMetricsIndicator": {
+      "types": "./src/composer/RuntimeTokenMetricsIndicator.tsx",
+      "import": "./src/composer/RuntimeTokenMetricsIndicator.tsx"
+    },
     "./composer/QuickPhraseMenu": {
       "types": "./src/composer/QuickPhraseMenu.tsx",
       "import": "./src/composer/QuickPhraseMenu.tsx"
@@ -417,6 +455,10 @@
       "types": "./src/issue-detail/IssueActivityTools.tsx",
       "import": "./src/issue-detail/IssueActivityTools.tsx"
     },
+    "./issue-detail/activityDisplayBody": {
+      "types": "./src/issue-detail/activityDisplayBody.ts",
+      "import": "./src/issue-detail/activityDisplayBody.ts"
+    },
     "./issue-detail/activityApproval": {
       "types": "./src/issue-detail/activityApproval.ts",
       "import": "./src/issue-detail/activityApproval.ts"
@@ -433,6 +475,7 @@
       "types": "./src/controls/Textarea.tsx",
       "import": "./src/controls/Textarea.tsx"
     },
+    "./templates/persistence": "./src/templates/templatePersistence.ts",
     "./templates": {
       "types": "./src/templates/index.ts",
       "import": "./src/templates/index.ts"
@@ -477,6 +520,7 @@
       "types": "./src/controls/RangeSlider.tsx",
       "import": "./src/controls/RangeSlider.tsx"
     },
+    "./controls/ListPagination": "./src/controls/ListPagination.tsx",
     "./controls/SegmentedControl": {
       "types": "./src/controls/SegmentedControl.tsx",
       "import": "./src/controls/SegmentedControl.tsx"
@@ -544,6 +588,10 @@
     "./controls/DeleteIconButton": {
       "types": "./src/controls/DeleteIconButton.tsx",
       "import": "./src/controls/DeleteIconButton.tsx"
+    },
+    "./controls/PanelActionRow": {
+      "types": "./src/controls/PanelActionRow.tsx",
+      "import": "./src/controls/PanelActionRow.tsx"
     },
     "./controls/IconButton": {
       "types": "./src/controls/IconButton.tsx",
@@ -632,6 +680,8 @@
   },
   "dependencies": {
     "@chenglou/pretext": "0.0.8",
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "@noble/hashes": "2.0.1",
     "@panzoom/panzoom": "4.6.2",
     "@pierre/highlights": "0.4.0",
     "@streamdown/math": "1.0.3",
@@ -641,6 +691,9 @@
     "@wegent/chat-core": "workspace:*",
     "class-variance-authority": "^0.7.1",
     "dompurify": "3.4.13",
+    "es-module-lexer": "2.1.0",
+    "fflate": "0.8.3",
+    "github-slugger": "2.0.0",
     "jszip": "3.10.1",
     "katex": "0.16.47",
     "mermaid": "11.15.0",
@@ -653,6 +706,7 @@
     "prosemirror-state": "^1.4.4",
     "prosemirror-tables": "^1.8.5",
     "prosemirror-view": "^1.42.0",
+    "quickjs-emscripten-core": "0.32.0",
     "react-markdown": "^10.1.0",
     "rehype-sanitize": "6.0.0",
     "remark-breaks": "^4.0.0",

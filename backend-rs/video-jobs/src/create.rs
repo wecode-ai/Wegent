@@ -7,6 +7,9 @@
 mod intent;
 #[path = "create_media.rs"]
 mod media;
+pub use media::normalize_prompt;
+mod tool;
+pub use tool::{VideoInput, start_tool};
 #[path = "create_research.rs"]
 mod research;
 #[path = "create_seedance.rs"]
@@ -114,6 +117,8 @@ async fn video(
         intent_result: None,
         poll_count: 0,
         last_progress: 0,
+        provider_failures: 0,
+        result_pending: false,
         card_context: None,
         request_id: Some(request.request_id.clone()),
         scheduled_token: None,
@@ -184,40 +189,50 @@ async fn video(
     if !persist(state, &poll, "polling").await? {
         return Ok(());
     }
+    enqueue(state, &poll).await
+}
+
+async fn enqueue(state: &VideoJobs, poll: &Poll) -> Result<()> {
     if state.background_jobs.is_enabled(super::POLL) {
         state
             .background_jobs
             .submit(
                 super::POLL,
-                &poll,
+                poll,
                 Some(chrono::Utc::now() + chrono::Duration::seconds(super::interval())),
                 Some(format!("video_poll_{}:{}", poll.subtask_id, poll.job_id)),
             )
             .await?;
     } else {
-        let payload = serde_json::to_value(&poll)?;
+        let payload = legacy_celery_payload(poll)?;
         let kwargs = payload.as_object().expect("serialized poll");
         let task_id = format!("video_poll_{}", poll.subtask_id);
         let queue = wegent_backend_config::env_or_dotenv("CELERY_TASK_DEFAULT_QUEUE")
             .unwrap_or_else(|| "wegent_online".into());
         state
             .celery
-            .dispatch(
-                state
-                    .redis
-                    .as_ref()
-                    .context("Video polling requires Redis")?,
-                &wegent_celery::CeleryTask {
-                    task_name: super::POLL,
-                    queue: &queue,
-                    task_id: &task_id,
-                    kwargs,
-                    expires_at: None,
-                },
-            )
+            .dispatch(&wegent_celery::CeleryTask {
+                task_name: super::POLL,
+                queue: &queue,
+                task_id: &task_id,
+                kwargs,
+                expires_at: None,
+            })
             .await?;
     }
     Ok(())
+}
+
+/// The pinned Legacy worker's `poll_video_job` does not accept the Rust-only
+/// retry/phase fields, so strip them from Celery kwargs while Rust continuations
+/// keep serializing the full Poll.
+fn legacy_celery_payload(poll: &Poll) -> Result<Value> {
+    let mut payload = serde_json::to_value(poll)?;
+    if let Some(kwargs) = payload.as_object_mut() {
+        kwargs.remove("provider_failures");
+        kwargs.remove("result_pending");
+    }
+    Ok(payload)
 }
 
 async fn persist(state: &VideoJobs, poll: &Poll, status: &str) -> Result<bool> {
@@ -289,4 +304,30 @@ pub(super) async fn cancelled(state: &VideoJobs, request: &ExecutionRequest) -> 
         .get(format!("chat:cancel:{}", request.subtask_id))
         .await?;
     Ok(flag.as_deref() == Some("true"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_celery_payload_omits_rust_only_poll_fields() {
+        let poll: Poll = serde_json::from_value(json!({
+            "subtask_id":42,"task_id":7,"user_id":3,"job_id":"generation-1",
+            "provider_protocol":"seedance","video_block_id":"block-1",
+            "model_config":{},"message_id":null,"poll_count":8,"last_progress":60,
+            "provider_failures":2,"result_pending":true,
+            "intent_result":{"generation_mode_id":"text_to_video"}
+        }))
+        .unwrap();
+
+        let payload = legacy_celery_payload(&poll).unwrap();
+        assert!(payload.get("provider_failures").is_none());
+        assert!(payload.get("result_pending").is_none());
+        assert_eq!(payload["job_id"], "generation-1");
+
+        let rust_payload = serde_json::to_value(&poll).unwrap();
+        assert_eq!(rust_payload["provider_failures"], 2);
+        assert_eq!(rust_payload["result_pending"], true);
+    }
 }

@@ -2,9 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Knowledge access and deployment policy contracts.
+//! Shared namespace resolution and attachment authentication.
 
-pub mod auth;
-pub mod download_policy;
 pub mod namespace;
 pub mod open_auth;

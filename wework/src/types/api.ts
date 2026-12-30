@@ -61,6 +61,11 @@ import type {
   RuntimeSendRequest,
 } from '@wegent/chat-core/runtime-task-api-types'
 export type {
+  HandoffContextMetadata,
+  HandoffSegmentRecord,
+  HandoffTargetPayload,
+  RuntimeHandoffRetryRequest,
+  RuntimeHandoffSegmentsResponse,
   RuntimeAdditionalContextKind,
   RuntimeAdditionalContextEntry,
   RuntimeAdditionalContext,
@@ -87,6 +92,9 @@ export type {
 import type {
   RuntimeGoal,
   RuntimeSupervisorState,
+  RuntimeSupervisorReviewMode,
+  RuntimeSupervisorTriggerMode,
+  RuntimeSupervisorReviewTargets,
   RuntimeGoalStatus,
   RuntimeSupervisorMode,
   ModelSelectionConfig,
@@ -95,6 +103,9 @@ export type {
   RuntimeGoal,
   RuntimeTurnUpdatedPayload,
   RuntimeSupervisorState,
+  RuntimeSupervisorReviewMode,
+  RuntimeSupervisorTriggerMode,
+  RuntimeSupervisorReviewTargets,
   RuntimeTaskTitleUpdatedPayload,
   ChatChunkPayload,
   ChatDonePayload,
@@ -126,10 +137,8 @@ export type {
 import type {
   RuntimeName,
   RuntimeTaskAddress,
-  RuntimeMessageSource,
   RuntimeTranscriptResponse,
   TurnFileChangesSummary,
-  ChatBlock,
   Attachment,
 } from '@wegent/chat-core/runtime'
 export type {
@@ -164,6 +173,7 @@ export type {
 import type { DeviceSessionTransport, DeviceSessionType } from './device-sessions'
 
 export interface User {
+  has_managed_plugins?: boolean
   id: number
   user_name: string
   email: string
@@ -225,7 +235,7 @@ export interface GitBranch {
   default?: boolean
 }
 
-import type { ModelType, ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
+import type { ModelType, UnifiedModel } from '@wegent/chat-core/models'
 export type {
   ModelType,
   ModelOptions,
@@ -467,13 +477,28 @@ export interface RuntimeSupervisorGetRequest {
   address: RuntimeTaskAddress
 }
 
+interface SupervisorTargetBinding {
+  sessionId: string | null
+  taskId: string
+  runtime: string
+  threadId: string | null
+  workspacePath: string
+  expiresAt: number
+}
+
 export interface RuntimeSupervisorSetRequest {
+  expectedSupervisorTarget?: SupervisorTargetBinding
   address: RuntimeTaskAddress
   mode: RuntimeSupervisorMode
   instructions?: string
   modelSelection?: ModelSelectionConfig | null
   modelConfig?: Record<string, unknown> | null
   intervalSeconds: number
+  reviewMode?: RuntimeSupervisorReviewMode
+  triggerMode?: RuntimeSupervisorTriggerMode
+  reviewTargets?: RuntimeSupervisorReviewTargets | null
+  maxAutoCorrectionsPerUserTurn?: number
+  dataEgressAcknowledged?: boolean
 }
 
 export type RuntimeSupervisorCreateInput = Omit<RuntimeSupervisorSetRequest, 'address'>
@@ -483,26 +508,32 @@ export interface RuntimeSupervisorClearRequest {
 }
 
 export interface RuntimeSupervisorRunNowRequest {
+  expectedSupervisorTarget?: SupervisorTargetBinding
   address: RuntimeTaskAddress
+  reviewMode?: RuntimeSupervisorReviewMode
+  reviewTargets?: RuntimeSupervisorReviewTargets | null
 }
 
 export interface RuntimeSupervisorResolveRequest {
   address: RuntimeTaskAddress
   suggestionId: string
-  status: 'accepted' | 'dismissed'
+  status: 'accept_and_send' | 'dismissed'
+  clientUserMessageId?: string
 }
 
 export interface RuntimeSupervisorResponse {
   accepted: boolean
   taskId: string
   supervisor: RuntimeSupervisorState | null
+  sendReceipt?: Record<string, unknown>
+  replayed?: boolean
   error?: string | null
+  code?: string | null
 }
 
 export interface RuntimeWorkspaceOpenRequest {
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
   label?: string | null
 }
 
@@ -510,7 +541,7 @@ export interface RuntimeWorkspaceOpenResponse {
   accepted: boolean
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
+  runtime?: RuntimeName | null
   threadId?: string | null
   error?: string | null
 }
@@ -543,11 +574,17 @@ export interface RuntimeRemoteProjectRegistration {
   roots?: string[]
   defaultProjectSpace?: RuntimeProjectSpaceRef | null
   aiSettings?: RuntimeProjectAiSettings | null
+  accountScope?: string | null
 }
 
 export interface RuntimeRemoteProjectsSyncRequest {
   deviceId: string
   projects: RuntimeRemoteProjectRegistration[]
+  incremental?: boolean
+  removedProjectIds?: string[]
+  accountScope?: string
+  retainedHostIds?: string[]
+  removedHostIds?: string[]
 }
 
 export interface RuntimeProjectActivateRequest {
@@ -627,6 +664,10 @@ export interface RuntimeTaskIMNotificationSubscriptionResponse {
 
 export interface RuntimeTaskArchiveResponse {
   accepted: boolean
+  cleaned?: boolean
+  source?: 'local' | 'cloud'
+  projectKey?: string
+  projectName?: string
   taskId: string
   workspacePath?: string | null
   cleanupError?: string | null
@@ -821,6 +862,7 @@ export interface RuntimeTaskMaterializeResponse {
 
 export interface RuntimeModelPrepareRequest {
   deviceId: string
+  runtime?: RuntimeName
   modelId?: string
 }
 
@@ -845,6 +887,8 @@ export interface RuntimeTaskForkResponse {
   transcript?: RuntimeTranscriptResponse | null
   setupError?: string | null
   error?: string | null
+  code?: string | null
+  errorCode?: string | null
 }
 
 export interface UpdateProjectRequest {
@@ -875,11 +919,6 @@ export interface Task {
   requested_skills?: SkillRef[]
 }
 
-export interface TaskListResponse {
-  total: number
-  items: Task[]
-}
-
 export interface IMStandInBinding {
   deviceId: string
   roleId: string | null
@@ -903,39 +942,11 @@ export interface IMPrivateSessionListResponse {
   items: IMPrivateSession[]
 }
 
-export interface ArchivedTask {
-  id: number
-  title: string
-  status: string
-  task_type: string
-  type: string
-  created_at: string
-  updated_at: string
-  completed_at?: string | null
-  project_id: number
-  client_origin?: string
-  project_name?: string | null
-}
-
-export interface ArchivedTaskListResponse {
-  total: number
-  items: ArchivedTask[]
-}
-
-export interface TaskArchiveBatchResponse {
-  message: string
-  count: number
-}
-
-export interface TaskArchiveResponse {
-  message: string
-  task_id: string
-}
-
 export interface DeviceCommandRequest {
   command_key: string
   path?: string
   cwd?: string
+  task_id?: string
   args?: string[]
   env?: Record<string, unknown>
   timeout_seconds?: number
@@ -1036,36 +1047,6 @@ export interface TaskDetail extends Task {
   subtasks?: Subtask[]
 }
 
-export type TaskForkTarget =
-  | {
-      type: 'managed'
-    }
-  | {
-      type: 'device'
-      device_id: string
-    }
-
-export interface TaskForkRequest {
-  target: TaskForkTarget
-}
-
-export interface TaskForkResponse {
-  task_id: string
-  task: TaskDetail
-}
-
-export interface CreateProjectConversationRequest {
-  prompt: string
-  title?: string
-  new_session?: boolean
-}
-
-export interface CreateProjectConversationResponse {
-  task_id: string
-  project_id: number
-  task: unknown
-}
-
 export interface ProjectDeviceSessionResponse {
   session_id: string
   project_id: number
@@ -1075,36 +1056,6 @@ export interface ProjectDeviceSessionResponse {
   url: string
   transport?: DeviceSessionTransport
   expires_at?: string | null
-}
-
-export interface ChatSendPayload {
-  task_id?: string
-  team_id: number
-  message: string
-  title?: string
-  task_type?: 'chat' | 'code' | 'task' | 'knowledge' | 'video' | 'image'
-  project_id?: number
-  client_origin?: string
-  device_id?: string
-  model_id?: string
-  force_override_bot_model?: string
-  force_override_bot_model_type?: ModelType
-  model_options?: ModelOptions
-  attachment_ids?: number[]
-  attachments?: Attachment[]
-  additional_skills?: SkillRef[]
-  execution?: {
-    workspace?: {
-      source: string
-      branch?: string
-    }
-  }
-}
-
-export interface ChatSendAck {
-  success?: boolean
-  task_id?: string
-  error?: string
 }
 
 export interface ChatGuidePayload {
@@ -1133,289 +1084,6 @@ export interface ChatCancelAck {
   error?: string
 }
 
-export interface ChatMessagePayload {
-  task_id?: string
-  subtask_id: string
-  role: string
-  content: string
-  sender?: Record<string, unknown>
-  created_at: string
-  attachments?: Attachment[]
-  source?: RuntimeMessageSource | null
-  device_id?: string
-  runtime?: RuntimeName
-}
-
-export interface TaskJoinResponse {
-  streaming?: {
-    subtask_id: string
-    offset: number
-    cached_content: string
-    blocks?: ChatBlock[]
-  }
-  subtasks?: Array<Record<string, unknown>>
-  error?: string
-}
-
-export type SystemSkillInstallState =
-  | 'not_installed'
-  | 'installed'
-  | 'update_available'
-  | 'unavailable'
-  | 'failed'
-
-export interface SystemSkillProviderInfo {
-  key: string
-  name: string
-  description: string
-  requiresToken: boolean
-  hasToken: boolean
-  priority: number
-}
-
-export interface SystemSkillProviderListResponse {
-  providers: SystemSkillProviderInfo[]
-}
-
-export interface SystemSkillCatalogItem {
-  id: string
-  providerKey: string
-  providerName: string
-  name: string
-  displayName: string
-  description: string
-  iconUrl?: string | null
-  tags: string[]
-  version?: string | null
-  author?: string | null
-  category: 'system'
-  capabilities: string[]
-  detailUrl?: string | null
-  installState: SystemSkillInstallState
-  installedSkillId?: number | null
-  enabled: boolean
-  requiresPermission: boolean
-  permissionUrl?: string | null
-  updatedAt?: string | null
-}
-
-export interface SystemSkillInstallRequest {
-  providerKey: string
-  skillKey: string
-  catalogItemId?: string | null
-  displayName: string
-  description: string
-  version?: string | null
-  author?: string | null
-  tags: string[]
-}
-
-export interface InstalledSkillSource {
-  type: 'system' | 'personal' | 'git' | 'market'
-  providerKey?: string | null
-  skillKey: string
-  catalogItemId?: string | null
-}
-
-export interface InstalledSkillRef {
-  kind: string
-  name: string
-  namespace: string
-  user_id?: number | null
-}
-
-export interface InstalledSkill {
-  apiVersion: string
-  kind: 'InstalledSkill'
-  metadata: Record<string, unknown>
-  spec: {
-    source: InstalledSkillSource
-    skillRef?: InstalledSkillRef | null
-    displayName: string
-    description: string
-    version?: string | null
-    installState: SystemSkillInstallState
-    enabled: boolean
-    sourcePayload?: Record<string, unknown> | null
-  }
-  status: {
-    state: string
-  }
-}
-
-export interface InstalledSkillListResponse {
-  items: InstalledSkill[]
-}
-
-export interface SystemSkillProviderError {
-  providerKey: string
-  code:
-    | 'token_required'
-    | 'unauthorized'
-    | 'timeout'
-    | 'connect_error'
-    | 'provider_error'
-    | 'mapping_error'
-  message: string
-}
-
-export interface SystemSkillListResponse {
-  total: number
-  page: number
-  pageSize: number
-  items: SystemSkillCatalogItem[]
-  providerErrors: SystemSkillProviderError[]
-}
-
-export interface PersonalSkill {
-  apiVersion: string
-  kind: 'Skill'
-  metadata: {
-    name: string
-    namespace: string
-    labels?: Record<string, unknown>
-    annotations?: Record<string, unknown>
-  }
-  spec: {
-    description: string
-    enabled?: boolean
-    displayName?: string | null
-    version?: string | null
-    author?: string | null
-    tags?: string[] | null
-    prompt?: string | null
-  }
-  status?: Record<string, unknown>
-}
-
-export interface PersonalSkillListResponse {
-  items: PersonalSkill[]
-}
-
-export interface MCPProviderInfo {
-  key: string
-  name: string
-  name_en?: string | null
-  description: string
-  discover_url: string
-  api_key_url: string
-  token_field_name: string
-  requires_token: boolean
-  has_token: boolean
-}
-
-export interface MCPProviderListResponse {
-  providers: MCPProviderInfo[]
-}
-
-export interface MCPServer {
-  id: string
-  name: string
-  description?: string | null
-  type: 'streamable-http' | 'sse' | 'stdio' | 'http'
-  base_url?: string | null
-  command?: string | null
-  args?: string[] | null
-  env?: Record<string, string> | null
-  headers?: Record<string, string> | null
-  is_active: boolean
-  provider: string
-  provider_url?: string | null
-  logo_url?: string | null
-  tags?: string[] | null
-  installState: MCPInstallState
-  installedMcpId?: number | null
-  enabled: boolean
-}
-
-export interface MCPServerListResponse {
-  success: boolean
-  message: string
-  servers: MCPServer[]
-  error_details?: string | null
-}
-
-export interface MCPProviderKeysRequest {
-  [key: string]: string | null | undefined
-}
-
-export interface MCPProviderKeysResponse {
-  success: boolean
-  message: string
-}
-
-export type MCPInstallState =
-  | 'not_installed'
-  | 'installed'
-  | 'update_available'
-  | 'unavailable'
-  | 'failed'
-  | 'uninstalled'
-
-export interface InstalledMCPServerConfig {
-  type: 'streamable-http' | 'sse' | 'stdio' | 'http'
-  url?: string | null
-  base_url?: string | null
-  command?: string | null
-  args?: string[] | null
-  env?: Record<string, string> | null
-  headers?: Record<string, string> | null
-}
-
-export interface InstalledMCPSource {
-  type: 'custom' | 'provider'
-  providerKey?: string | null
-  serverKey: string
-  catalogItemId?: string | null
-}
-
-export interface InstalledMCP {
-  apiVersion: string
-  kind: 'InstalledMCP'
-  metadata: Record<string, unknown>
-  spec: {
-    source: InstalledMCPSource
-    displayName: string
-    description: string
-    server: InstalledMCPServerConfig
-    installState: MCPInstallState
-    enabled: boolean
-    sourcePayload?: Record<string, unknown> | null
-  }
-  status: {
-    state: string
-  }
-}
-
-export interface InstalledMCPListResponse {
-  items: InstalledMCP[]
-}
-
-export interface InstalledMCPUpdateRequest {
-  enabled?: boolean
-  displayName?: string
-  description?: string
-  server?: InstalledMCPServerConfig
-}
-
-export interface InstalledMCPCustomCreateRequest {
-  name: string
-  displayName: string
-  description?: string
-  server: InstalledMCPServerConfig
-  enabled?: boolean
-}
-
-export interface InstalledMCPInstallRequest {
-  providerKey: string
-  serverKey: string
-  catalogItemId?: string | null
-  displayName: string
-  description?: string
-  server: InstalledMCPServerConfig
-  sourcePayload?: Record<string, unknown> | null
-}
-
 export interface InstalledPluginListResponse {
   items: InstalledPlugin[]
 }
@@ -1429,11 +1097,15 @@ export interface PluginMarketplaceItem {
   version?: string | null
   /** Cloud release version when an owner card displays its editable local version. */
   sharedVersion?: string | null
+  /** Renderer only. The owner's local source can override the displayed install state. */
+  accountInstalled?: boolean
   author?: string | null
   visibility: 'personal' | 'workspace' | 'public'
   featured: boolean
   installed: boolean
   installedPluginId?: string | number | null
+  /** Server-owned cloud default; this desktop uses its bundled copy. */
+  builtinCloud?: boolean
   installedLocally?: boolean
   /** Materialized package version on this device (may lag catalog `version`). */
   installedVersion?: string | null
@@ -1582,6 +1254,7 @@ export interface PluginSubmissionInitRequest {
   sha256: string
   sizeBytes: number
   listingType?: 'plugin' | 'skill'
+  reuseExistingListingType?: boolean
   purpose?: 'marketplace_publish' | 'restricted_share'
   visibility?: 'personal' | 'workspace' | 'public'
   targets?: PluginAccessTarget[]
@@ -1784,18 +1457,20 @@ export interface PluginPublicationInitResponse {
 }
 
 export interface PluginAccessTarget {
-  entityType: 'user' | 'namespace'
+  entityType: 'user' | 'namespace' | 'org_department'
   entityId: string
   displayName: string
 }
 
 export interface PluginAccessUpdateRequest {
+  expectedAccessRevision?: string
   scope: 'private' | 'restricted'
   targets: PluginAccessTarget[]
   allowCopy: boolean
 }
 
 export interface PluginAccessResponse extends PluginAccessUpdateRequest {
+  accessRevision: string
   pluginId: number
   revocationPendingCount: number
 }
@@ -1828,34 +1503,27 @@ export interface PluginCopyResponse {
   expiresAt: string
 }
 
-export interface ChatGuidanceQueuedPayload {
-  task_id: string
-  subtask_id: string
-  team_id?: number
-  user_id?: number
-  guidance_id: string
-  client_guidance_id?: string
-  message?: string
-  content?: string
-  created_at?: string
-}
-
-export interface ChatGuidanceAppliedPayload {
-  task_id: string
-  subtask_id: string
-  guidance_id: string
-  client_guidance_id?: string
-  applied_at: string
-}
-
-export interface ChatGuidanceExpiredPayload {
-  task_id: string
-  subtask_id: string
-  guidance_ids: string[]
+export interface DeviceModelCatalogError {
+  code?: string
+  message: string
 }
 
 export interface UnifiedModelListResponse {
   data: UnifiedModel[]
+  /** Provider instances reported by a remote/cloud device catalog when device-scoped. */
+  providerInstances?: Array<{
+    id: string
+    label: string
+    runtime: 'codex' | 'claude_code' | 'acp'
+    available?: boolean
+    managed_model_available?: boolean
+    use_for_new_chats?: boolean
+    error?: string
+  }>
+  /** True while the target remote/cloud device catalog read is still in flight. */
+  deviceCatalogLoading?: boolean
+  /** Non-fatal device catalog discovery error when reading a remote/cloud device. */
+  deviceCatalogError?: DeviceModelCatalogError | null
 }
 
 export interface UnifiedSkill {

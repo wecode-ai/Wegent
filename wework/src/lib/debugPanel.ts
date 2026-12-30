@@ -65,6 +65,7 @@ export interface WorkbenchDebugSnapshot {
     visibleUnreadTaskCount: number
     devices: WorkbenchState['devices']
     standaloneDeviceId: string | null
+    standaloneDevicePinned?: boolean
     standaloneWorkspacePath: string | null
     selectedDeviceWorkspaceId: number | null
     composer: WorkbenchComposerDebugSnapshot | null
@@ -344,6 +345,7 @@ function buildWorkbenchDebugSnapshot({
       runtime_routes: device.runtime_routes,
     })),
     standaloneDeviceId: state.standaloneDeviceId,
+    standaloneDevicePinned: Boolean(state.standaloneDevicePin),
     standaloneWorkspacePath: state.standaloneWorkspacePath,
     selectedDeviceWorkspaceId: state.selectedDeviceWorkspaceId,
     composer,

@@ -53,17 +53,30 @@ fn has_owner(db: &Connection) -> rusqlite::Result<bool> {
 }
 
 // Queue entries may share the same subtask (including an empty subtask ID).
-pub(super) fn queue_entries(
-    turns: &VecDeque<SpawnTurnRequest>,
-) -> impl Iterator<Item = (String, &SpawnTurnRequest)> {
+#[cfg(test)]
+pub(super) fn queue_entries<'a>(
+    turns: impl IntoIterator<Item = &'a SpawnTurnRequest>,
+) -> impl Iterator<Item = (String, &'a SpawnTurnRequest)> {
+    queue_entries_with_seq(
+        turns
+            .into_iter()
+            .enumerate()
+            .map(|(pos, turn)| (pos as i64, turn)),
+    )
+    .map(|(key, _, turn)| (key, turn))
+}
+
+pub(super) fn queue_entries_with_seq<'a>(
+    turns: impl IntoIterator<Item = (i64, &'a SpawnTurnRequest)>,
+) -> impl Iterator<Item = (String, i64, &'a SpawnTurnRequest)> {
     let mut occurrences = HashMap::new();
-    turns.iter().map(move |turn| {
+    turns.into_iter().map(move |(seq, turn)| {
         let task = turn.local_task_id.as_str();
         let subtask = turn.request.subtask_id.as_str();
         let ordinal = occurrences.entry((task, subtask)).or_insert(0usize);
         let key = json!([task, subtask, *ordinal]).to_string();
         *ordinal += 1;
-        (key, turn)
+        (key, seq, turn)
     })
 }
 
@@ -327,7 +340,8 @@ pub(super) fn read(path: &Path) -> StoreResult<turns::RuntimeTurnQueueState> {
     if !path.try_exists()? {
         return Ok(state);
     }
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // An interrupted writer may leave a rollback journal that SQLite must recover on open.
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction()?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == 0

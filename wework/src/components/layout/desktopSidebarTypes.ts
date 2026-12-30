@@ -1,6 +1,7 @@
 import type { MouseEventHandler, PointerEvent, PointerEventHandler } from 'react'
 
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
+import type { RuntimeTaskUnreadKeySource } from '@/features/workbench/runtimeTaskReminderSource'
 
 import {
   type StandaloneRemoteDialogIntent,
@@ -13,7 +14,6 @@ import type {
   RuntimeTaskSummary,
   ProjectWithTasks,
   RuntimeDeviceWorkspace,
-  RuntimeIMNotificationSettingsResponse,
   RuntimeProjectAppearanceRequest,
   RuntimeProjectAiSettings,
   RuntimeProjectSpaceRef,
@@ -26,7 +26,7 @@ import type {
   UnifiedModel,
   User as UserProfile,
 } from '@/types/api'
-import type { CloudWorkStatus, RuntimeWorkLoadState } from '@/types/workbench'
+import type { CloudWorkStatus, RuntimeWorkLoadState, WorkbenchState } from '@/types/workbench'
 
 import type {
   ArchiveRuntimeConversationsResult,
@@ -44,6 +44,7 @@ export interface DesktopSidebarProps {
   user: UserProfile | null
   projects: ProjectWithTasks[]
   devices: DeviceInfo[]
+  registeredDeviceNames: WorkbenchState['registeredDeviceNames']
   cloudWorkStatus?: CloudWorkStatus
   runtimeWork?: RuntimeWorkListResponse | null
   runtimeWorkLoad?: RuntimeWorkLoadState
@@ -52,11 +53,10 @@ export interface DesktopSidebarProps {
   splitGroupMemberships?: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   standaloneDeviceId?: string | null
   standaloneWorkspacePath?: string | null
-  imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   unreadRuntimeTaskKeys?: ReadonlySet<string>
-  standInUnreadCount?: number
+  unreadKeySource?: RuntimeTaskUnreadKeySource
   preferredDeviceId?: string | null
-  activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in'
+  activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in' | 'app'
   taskView?: 'workbench' | 'default-work-items'
   localHarnessSessions?: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId?: string | null
@@ -73,7 +73,7 @@ export interface DesktopSidebarProps {
   onToggleSidebar?: () => void
   onNewChat: () => void
   onOpenStandIn?: MouseEventHandler<HTMLButtonElement>
-  onStartStandaloneChat: () => void
+  onStartStandaloneChat: (deviceId?: string) => void
   onOpenLocalHarnessSession?: (sessionId: string) => void
   onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>
   onOpenSearch?: () => void
@@ -99,10 +99,6 @@ export interface DesktopSidebarProps {
     addresses: RuntimeTaskAddress[],
     options?: ArchiveRuntimeTaskOptions
   ) => Promise<ArchiveRuntimeConversationsResult | void> | ArchiveRuntimeConversationsResult | void
-  onToggleRuntimeTaskNotification?: (
-    address: RuntimeTaskAddress,
-    subscribed: boolean
-  ) => Promise<void> | void
   onRefreshDevices?: () => Promise<void>
   onOpenStandaloneFolderProject?: (
     mode: StandaloneWorkspaceDialogMode,

@@ -27,11 +27,10 @@ fn admin_count_renders_the_captured_statement_shape() {
         submitted_before: None,
     };
     let conditions = admin_conditions_for_test(&params);
-    let (statement, args) = crate::plugin_publications::sql::count_sql(&conditions);
-    let expected_suffix = "FROM plugin_publication_requests WHERE \
+    let statement = crate::plugin_publications::sql::count_sql(&conditions);
+    let expected_suffix = "FROM plugin_publication_requests \nWHERE \
          plugin_publication_requests.aggregate_status = 'awaiting_admin') AS anon_1";
-    assert!(statement.replace('\n', " ").contains(expected_suffix));
-    assert!(args.is_empty());
+    assert!(statement.ends_with(expected_suffix));
 }
 
 /// Expose the admin `WHERE` chain for the statement-shape test.

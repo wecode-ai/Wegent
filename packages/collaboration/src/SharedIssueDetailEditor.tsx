@@ -7,7 +7,6 @@ import './issue-detail/issue-detail.css'
 export type {
   SharedEditorIssue,
   SharedEditorProject,
-  SharedEditorTeam,
   SharedIssueDetailExtensionContext,
   SharedIssueDetailExtensions,
   TodoEditorCreateProps,

@@ -36,6 +36,7 @@ fn turn(task: &str, id: Value, prompt: &str) -> SpawnTurnRequest {
     request.extra.insert("user_id".to_owned(), json!(7));
     apply_runtime_payload_metadata(&mut request, &payload);
     SpawnTurnRequest {
+        claude_edit: None,
         scoped_followup: None,
         platform_command: None,
         task_kind: None,
@@ -196,6 +197,31 @@ fn dequeue_keeps_the_complete_request_in_the_dispatch_journal() {
 }
 
 #[test]
+fn internal_recovery_only_journals_dispatch_and_preserves_interrupted_ownership() {
+    let mut input = turn("task", json!("command"), "keep this input");
+    input.request.extra.remove("runtime_command_id");
+    input.request.extra.remove("runtime_command_input");
+    bind_recovery_command(&mut input);
+    let mut journal = CommandJournal::default();
+    project_queue(&mut journal, &VecDeque::from([input.clone()]), &[]).unwrap();
+    assert!(journal.is_empty());
+    project_queue(&mut journal, &VecDeque::new(), &[input.clone()]).unwrap();
+    assert_eq!(journal.len(), 1);
+    input.prepare_native_continuation("thread".into());
+    input
+        .request
+        .extra
+        .insert(INTERRUPTED_TURN.into(), json!("native"));
+    let mut reopened = CommandJournal::default();
+    project_queue(&mut reopened, &VecDeque::from([input.clone()]), &[]).unwrap();
+    assert!(reopened.is_empty());
+    project_queue(&mut reopened, &VecDeque::new(), &[input]).unwrap();
+    let restored = reopened.values().next().unwrap();
+    assert_eq!(restored.state, CommandState::Dispatching);
+    assert_eq!(restored.native.as_ref().unwrap().2, "native");
+}
+
+#[test]
 fn cancellation_is_retained_after_queue_removal() {
     let input = turn("task", json!("command"), "cancel me");
     let mut journal = CommandJournal::default();
@@ -266,4 +292,22 @@ fn cancelled_commands_cannot_be_resurrected_by_stale_queue_or_goal_records() {
         journal[&key("task", "command")].state,
         CommandState::Cancelled
     );
+}
+
+#[test]
+fn shell_command_recovery_requires_a_terminal_receipt() {
+    assert!(shell_terminal_outcome(&json!({"status":"not_committed"})).is_none());
+    assert!(shell_terminal_outcome(&json!({"status":"completed"})).is_none());
+    let outcome = shell_terminal_outcome(&json!({"status":"completed","text":"handoff"}));
+    assert!(
+        matches!(outcome, Some(ExecutionOutcome::Completed { content }) if content == "handoff")
+    );
+    assert!(matches!(
+        shell_terminal_outcome(&json!({"status":"failed","text":""})),
+        Some(ExecutionOutcome::Failed { .. })
+    ));
+    assert!(matches!(
+        shell_terminal_outcome(&json!({"status":"cancelled","text":""})),
+        Some(ExecutionOutcome::Cancelled { .. })
+    ));
 }

@@ -17,21 +17,18 @@ describe('typed management transport uses the selected runtime', () => {
         projectKey: 'project',
         name: 'Project',
         roots: ['/repo'],
-        runtime: 'codex',
       })
       await api.renameWorkspace({
         deviceId,
         projectKey: 'project',
         workspacePath: '/repo',
         name: 'Renamed',
-        runtime: 'codex',
       })
       await api.setProjectPinned({ deviceId, projectKey: 'project', pinned: true })
       await api.removeWorkspace({
         deviceId,
         projectKey: 'project',
         workspacePath: '/repo',
-        runtime: 'codex',
       })
       await api.setRuntimeTaskPinned({ deviceId, threadId: 'thread', pinned: true })
       await api.renameRuntimeTask({ address, title: 'Renamed' })

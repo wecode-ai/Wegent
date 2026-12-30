@@ -22,8 +22,6 @@ import { getPlatform } from '@/lib/platform'
 
 import { isWorkspaceFileTab } from './workspaceFileTabs'
 
-import type { BackgroundTerminal } from '../backgroundTerminals'
-
 import {
   resolveRightWorkspaceExtensionDescriptor,
   isRightWorkspaceExtensionTab,
@@ -104,16 +102,12 @@ export function getRightWorkspaceTabLabel(
   browserStates: Partial<Record<RightWorkspaceBrowserTab, RightWorkspaceBrowserState>>,
   harnessSessionsById: Map<string, LocalHarnessWorkbenchSession>,
   extensionTabs: Partial<Record<RightWorkspaceExtensionTab, RightWorkspaceExtensionTabState>>,
-  backgroundTerminals: BackgroundTerminal[]
+  terminalCommand?: string
 ) {
   if (isMcpAppPanelTab(tab)) return getMcpAppPanel(tab)?.title ?? t('mcp_apps.title')
   if (isQuestionDiscussionTab(tab)) return t('question_discussion.title')
   if (tab.startsWith('background-terminal:')) {
-    return (
-      unwrapShellCommand(
-        backgroundTerminals.find(terminal => terminal.tabId === tab)?.command ?? ''
-      ) || t('workbench.background_terminal')
-    )
+    return unwrapShellCommand(terminalCommand ?? '') || t('workbench.background_terminal')
   }
   if (isRightWorkspaceExtensionTab(tab)) {
     const descriptor = resolveRightWorkspaceExtensionDescriptor(extensionTabs[tab])
@@ -131,6 +125,7 @@ export function getRightWorkspaceTabLabel(
     const browserState = browserStates[tab]
     return (
       browserState?.developmentPreview?.displayName ||
+      browserState?.customTitle ||
       browserState?.title ||
       t('workbench.browser_new_tab', '新选项卡')
     )

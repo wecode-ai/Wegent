@@ -26,6 +26,7 @@ import {
 } from '@/features/harness-apps/smartAppOperations'
 import { queueSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import type { useHarnessAppManagement } from '@/features/harness-apps/useHarnessAppManagement'
+import { smartAppBuilder } from '@/features/harness-apps/smartAppBuilder'
 import { queuePluginReferenceTrial } from '@/features/plugins/pluginTrial'
 import type { useTranslation } from '@/hooks/useTranslation'
 import { getLocalExecutorDeviceId, revealLocalFile } from '@/lib/local-terminal'
@@ -206,11 +207,10 @@ export function createMarketplaceOperations({
               'workbench.smart_apps_builder_intent_develop',
               '请在现有工作台上继续增量开发；先读取已有 manifest、依赖和 cordis.patch.yml。'
             )
-      await ensureBundledPluginInstalled('smart-app-builder')
+      await ensureBundledPluginInstalled(smartAppBuilder.pluginName)
       if (!isCurrent()) return
       const queued = queuePluginReferenceTrial({
-        pluginName: 'smart-app-builder',
-        marketplaceName: 'wework-personal',
+        ...smartAppBuilder,
         displayName: t('workbench.smart_apps_builder_name', '智能工作台开发助手'),
         prompt: [
           `${t('workbench.smart_apps_builder_directory_prefix', '智能工作台目录：')}${installation.packagePath}`,

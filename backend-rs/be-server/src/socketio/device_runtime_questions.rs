@@ -3,6 +3,8 @@
 
 //! Question delivery shares its durable Redis document and lock with Python IM ingress.
 
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -11,7 +13,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::background_jobs::project::notifications::send_text;
-use crate::state::AppState;
+
 use wegent_runtime_work::{
     PrivateSession, decode_json, parse_private_session, private_session_key,
     runtime_question_sessions, unix_seconds,
@@ -89,12 +91,13 @@ fn request_id(question: &Value) -> Option<&Value> {
 }
 
 pub(super) async fn deliver(
-    state: &AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
     user_id: i64,
     device_id: &str,
     payload: &Map<String, Value>,
 ) -> Result<()> {
-    retry_delivery(|| deliver_once(state, user_id, device_id, payload)).await
+    retry_delivery(|| deliver_once(mysql, redis, user_id, device_id, payload)).await
 }
 
 async fn retry_delivery<F, Fut>(mut attempt: F) -> Result<()>
@@ -116,7 +119,8 @@ where
 }
 
 async fn deliver_once(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
     user_id: i64,
     device_id: &str,
     payload: &Map<String, Value>,
@@ -131,11 +135,11 @@ async fn deliver_once(
         .filter(|v| !v.is_empty())
         .context("Question has no task")?;
     let address = json!({"deviceId":device_id,"taskId":task});
-    let sessions = recipients(state, user_id, &address, payload.get("source")).await?;
+    let sessions = recipients(optional_redis, user_id, &address, payload.get("source")).await?;
     if sessions.is_empty() {
         return Ok(());
     }
-    let redis = state.redis.as_ref().context("Redis is unavailable")?;
+    let redis = optional_redis.context("Redis is unavailable")?;
     let key = format!("channel:runtime_questions:{user_id}");
     let lock = format!("{key}:lock");
     let token = crate::device_identity_lock::lock_token();
@@ -159,7 +163,7 @@ async fn deliver_once(
     };
     let result = tokio::time::timeout(
         Duration::from_secs(240),
-        deliver_locked(state, redis, &lease, &address, payload, question, &sessions),
+        deliver_locked(mysql, redis, &lease, &address, payload, question, &sessions),
     )
     .await
     .context("IM question delivery timed out")
@@ -175,13 +179,13 @@ async fn deliver_once(
 }
 
 async fn recipients(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     user_id: i64,
     address: &Value,
     source: Option<&Value>,
 ) -> Result<Vec<PrivateSession>> {
     let Some(source) = source.filter(|source| source["source"] == "im") else {
-        return Ok(runtime_question_sessions(state.redis.as_ref(), user_id, address).await?);
+        return Ok(runtime_question_sessions(optional_redis, user_id, address).await?);
     };
     let key = source["external_id"]
         .as_str()
@@ -190,9 +194,9 @@ async fn recipients(
     // Group-channel tasks have no private-session address. Owner questions use
     // the configured personal recipient rather than exposing them to the group.
     if key.is_empty() {
-        return Ok(runtime_question_sessions(state.redis.as_ref(), user_id, address).await?);
+        return Ok(runtime_question_sessions(optional_redis, user_id, address).await?);
     }
-    let redis = state.redis.as_ref().context("Redis is unavailable")?;
+    let redis = optional_redis.context("Redis is unavailable")?;
     let cached: Option<String> = redis.get(private_session_key(key)).await?;
     let cached = cached
         .map(|value| decode_json(value.as_bytes()).context("Invalid private IM session cache"))
@@ -267,7 +271,7 @@ fn question_text(title: &str, question: &Value, asynchronous: bool) -> String {
 }
 
 async fn deliver_locked(
-    state: &AppState,
+    mysql: &MysqlService,
     redis: &impl Redis,
     lease: &QuestionStateLease<'_>,
     address: &Value,
@@ -327,7 +331,7 @@ async fn deliver_locked(
         {
             continue;
         }
-        match send_text(&state.mysql, &serde_json::to_value(session)?, &text).await {
+        match send_text(mysql, &serde_json::to_value(session)?, &text).await {
             Ok(sent) => {
                 let entry = document.get_mut(&id).expect("Question entry was inserted");
                 if !entry["deliveries"][&session.session_key].is_object() {

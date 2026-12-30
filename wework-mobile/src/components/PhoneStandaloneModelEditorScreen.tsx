@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native'
+import { ActivityIndicator, View } from 'react-native'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
-import { Text, useTheme } from 'react-native-paper'
+import { Text } from 'react-native-paper'
+import { ProviderField, useProviderDraftGuard } from './PhoneProviderForms'
+import { Action, Hint, useLocalColors } from './LocalSettingsUI'
 import type { LocalRuntime } from '@/services/localRuntime'
 import {
   phoneLocalModels,
@@ -35,13 +37,20 @@ export function PhoneStandaloneModelEditorScreen({
   onChanged: () => Promise<void>
   onPrivacy: () => void
 }) {
-  const theme = useTheme()
+  const c = useLocalColors()
   const [draft, setDraft] = useState<PhoneLocalModelInput>(emptyModel)
   const [loading, setLoading] = useState(Boolean(modelId))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [tested, setTested] = useState(false)
   const mounted = useRef(true)
+  const initial = useRef(emptyModel)
+  const dirty =
+    draft.displayName !== initial.current.displayName ||
+    draft.modelId !== initial.current.modelId ||
+    draft.apiKey !== initial.current.apiKey ||
+    draft.baseUrl !== initial.current.baseUrl
+  const finish = useProviderDraftGuard(dirty, busy, onBack)
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -57,6 +66,7 @@ export function PhoneStandaloneModelEditorScreen({
         if (!active) return
         const model = models.find(row => row.id === modelId)
         if (!model) throw new Error('模型已被删除')
+        initial.current = model
         setDraft(model)
       })
       .catch(cause => {
@@ -96,7 +106,7 @@ export function PhoneStandaloneModelEditorScreen({
       const saved = await phoneLocalModels.save(draft)
       setDraft(saved)
       await synchronize()
-      if (mounted.current) onBack()
+      if (mounted.current) finish()
     })
   const test = () =>
     act(async () => {
@@ -119,7 +129,7 @@ export function PhoneStandaloneModelEditorScreen({
           if (!draft.id) return
           await phoneLocalModels.remove(draft.id)
           await synchronize()
-          if (mounted.current) onBack()
+          if (mounted.current) finish()
         }),
     })
   let endpoint = ''
@@ -133,29 +143,32 @@ export function PhoneStandaloneModelEditorScreen({
     label: string,
     placeholder: string
   ) => (
-    <View style={settingsStyles.field}>
-      <Text variant="labelLarge">{label}</Text>
-      <TextInput
-        accessibilityLabel={label}
-        testID={`local-model-${key}`}
-        value={draft[key]}
-        onChangeText={value => update(key, value)}
-        editable={!loading && !busy}
-        autoCapitalize="none"
-        autoCorrect={false}
-        secureTextEntry={key === 'apiKey'}
-        placeholder={placeholder}
-        placeholderTextColor={theme.colors.onSurfaceVariant}
-        style={[
-          styles.input,
-          { color: theme.colors.onSurface, backgroundColor: theme.colors.surfaceVariant },
-        ]}
-      />
-    </View>
+    <ProviderField
+      id={'local-model-' + key}
+      label={label}
+      value={draft[key]}
+      onChange={value => update(key, value)}
+      disabled={loading || busy}
+      secure={key === 'apiKey'}
+      placeholder={placeholder}
+    />
   )
   return (
-    <SettingsPage title={modelId ? '编辑模型' : '添加模型'} onBack={onBack} keyboard>
-      <ModelPrivacyNotice testID="local-model-privacy" onReadPolicy={onPrivacy} />
+    <SettingsPage
+      title={modelId ? '编辑模型' : '添加模型'}
+      onBack={onBack}
+      keyboard
+      actions={
+        <Action
+          id="local-model-save"
+          label="保存"
+          color={c.link}
+          disabled={busy || loading}
+          onPress={() => confirmModelDataSharing(save)}
+        />
+      }
+    >
+      <Hint>通过 Responses API 单独连接一个模型。</Hint>
       {loading && <ActivityIndicator />}
       <View style={settingsStyles.form}>
         {field('displayName', '显示名称', '我的模型（可选）')}
@@ -170,7 +183,7 @@ export function PhoneStandaloneModelEditorScreen({
         </Text>
         {field('apiKey', 'API Key', '服务无需鉴权时可留空')}
         {field('modelId', '模型 ID', '服务提供的模型 ID')}
-        <Text variant="bodyMedium">协议：Responses API</Text>
+
         {error != null && (
           <ErrorNotice error={error} title="模型配置未完成" testID="local-model-error" />
         )}
@@ -183,19 +196,13 @@ export function PhoneStandaloneModelEditorScreen({
         >
           测试连接
         </SettingsAction>
-        <SettingsAction
-          testID="local-model-save"
-          onPress={() => confirmModelDataSharing(save)}
-          disabled={busy || loading}
-        >
-          保存模型
-        </SettingsAction>
+        <ModelPrivacyNotice testID="local-model-privacy" onReadPolicy={onPrivacy} />
         {draft.id && (
           <SettingsAction
             testID="local-model-delete"
             onPress={remove}
             disabled={busy || loading}
-            secondary
+            destructive
           >
             删除模型
           </SettingsAction>
@@ -204,13 +211,3 @@ export function PhoneStandaloneModelEditorScreen({
     </SettingsPage>
   )
 }
-
-const styles = StyleSheet.create({
-  input: {
-    minHeight: 52,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 16,
-  },
-})

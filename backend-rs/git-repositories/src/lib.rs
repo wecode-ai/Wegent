@@ -10,7 +10,6 @@ pub mod git_repositories;
 pub mod repository_tokens;
 pub use wegent_http_compat as http_compat;
 pub use wegent_identity::auth;
-pub use wegent_network_policy::http_trust;
 
 use std::sync::Arc;
 
@@ -34,14 +33,4 @@ pub fn routes(
 #[cfg(test)]
 pub use wegent_backend_test_support as json_contract_tests;
 
-/// Registered paths and HTTP method bits used to verify the active gateway route table.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

@@ -6,7 +6,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     let mut payload = json!({
         "message":internal,"clientUserMessageId":"activity-1",
         "executionRequest":{"prompt":internal,"origin":{"type":"stand_in_identity","userId":7}},
-        "userMessagePresentation":{"content":"每日简报已完成","source":{"type":"stand_in_activity"}}
+        "userMessagePresentation":{"content":"    每日简报已完成  \n","source":{"type":"stand_in_activity"}}
     });
     let execution = payload["executionRequest"].clone();
     normalize_user_message_presentation(&mut payload).unwrap();
@@ -15,7 +15,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     let request = ExecutionRequest::default();
     assert_eq!(
         cached_user_message("chat", &request, &payload).unwrap()["content"],
-        "每日简报已完成"
+        "    每日简报已完成  \n"
     );
     let mut handle = json!({});
     append_runtime_handle_user_message_presentation(
@@ -26,6 +26,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
         &mut handle,
         "activity-1",
         "turn-activity",
+        None,
     );
     let mut link = RuntimeTaskLink::new_pending("chat".into(), "/work".into(), "Chat".into());
     link.runtime_handle = handle;
@@ -40,10 +41,31 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0]["content"], "请整理简报");
     assert_eq!(messages[1]["clientUserMessageId"], "activity-1");
-    assert_eq!(messages[1]["content"], "每日简报已完成");
+    assert_eq!(messages[1]["content"], "    每日简报已完成  \n");
     assert_eq!(messages[1]["source"]["type"], "stand_in_activity");
     assert_eq!(messages[2]["content"], "今天最重要的三件事……");
     assert!(!serde_json::to_string(&messages).unwrap().contains(internal));
+}
+
+#[test]
+fn native_refresh_preserves_explicit_ids_and_rejects_ambiguous_turn_bindings() {
+    let presentations = [
+        json!({"turnId":"many-inputs","clientUserMessageId":"one"}),
+        json!({"turnId":"many-owners","clientUserMessageId":"two"}),
+        json!({"turnId":"many-owners","clientUserMessageId":"three"}),
+        json!({"turnId":"bound","clientUserMessageId":"four"}),
+        json!({"clientUserMessageId":"pending"}),
+    ];
+    let mut users = [
+        json!({"role":"user","turnId":"many-inputs"}),
+        json!({"role":"user","turnId":"many-inputs"}),
+        json!({"role":"user","turnId":"many-owners"}),
+        json!({"role":"user","turnId":"bound","clientUserMessageId":"existing"}),
+        json!({"role":"user"}),
+    ];
+    let expected = users.clone();
+    bind_native_user_presentations(&mut users, &presentations);
+    assert_eq!(users, expected);
 }
 
 #[test]
@@ -69,12 +91,17 @@ fn guidance_correction_updates_the_guidance_row_without_adding_a_prompt_row() {
         }))
         .expect("guidance presentation"),
     );
-    bind_runtime_handle_user_message_presentation_to_turn(&mut handle, "guidance-1", "turn-1");
+    bind_runtime_handle_user_message_presentation_to_turn(
+        &mut handle,
+        "guidance-1",
+        "turn-1",
+        None,
+    );
 
     let payload = json!({
         "message": "Wrapped correction prompt",
         "clientUserMessageId": "correction-1",
-        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": "Revised guidance"}
+        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": "    Revised guidance  \n"}
     });
     apply_guidance_correction_presentation(&mut handle, &payload);
     let presentations = user_message_presentations(&RuntimeTaskLink {
@@ -85,7 +112,7 @@ fn guidance_correction_updates_the_guidance_row_without_adding_a_prompt_row() {
         .iter()
         .find(|presentation| presentation["clientUserMessageId"] == "guidance-1")
         .expect("guidance presentation");
-    assert_eq!(guidance["content"], "Revised guidance");
+    assert_eq!(guidance["content"], "    Revised guidance  \n");
     assert_eq!(guidance["turnId"], "turn-1");
     assert_eq!(guidance["runtimeGuidance"], true);
 
@@ -688,6 +715,9 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
         }]
     }))
     .expect("saved attachment message");
+    let mut presentation = presentation;
+    presentation["createdAt"] = json!(1234);
+    presentation["attachments"][0]["created_at"] = json!(567);
     let mut messages = vec![json!({
         "id": "provider-user",
         "clientUserMessageId": "client-user",
@@ -703,6 +733,30 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
     assert_eq!(attachment["filename"], "abc.pdf");
     assert_eq!(attachment["mime_type"], "application/octet-stream");
     assert_eq!(attachment["file_extension"], ".pdf");
+    assert_eq!(attachment["created_at"], 567);
+}
+
+#[test]
+fn a_legacy_attachment_without_a_timestamp_stays_after_dated_turns() {
+    let presentation = json!({
+        "clientUserMessageId": "legacy-user",
+        "ensureVisible": true,
+        "attachments": [{"filename": "notes.txt"}]
+    });
+    let mut messages = vec![json!({
+        "id": "previous-message",
+        "role": "assistant",
+        "content": "Previous reply",
+        "createdAt": 1000,
+        "turnId": "previous-turn",
+    })];
+
+    attach_user_message_presentations(&mut messages, vec![presentation]);
+
+    assert_eq!(messages[0]["id"], "previous-message");
+    assert_eq!(messages[1]["id"], "legacy-user");
+    assert!(messages[1].get("turnId").is_none());
+    assert_eq!(messages[1]["attachments"][0]["created_at"], 0);
 }
 
 #[tokio::test]
@@ -804,4 +858,105 @@ async fn goal_continuation_events_do_not_reuse_initial_user_presentation() {
             .is_none());
     }
     let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn interaction_history_keeps_replies_and_runtime_approval_overlays() {
+    let user = json!({"id":"reply","role":"user","content":"Use the second option"});
+    let question = json!({"id":"question","render_payload":{"kind":"request_user_input"}});
+    let tool = json!({"id":"large-tool","tool_output":"unrelated command output"});
+    let mut response = json!({
+        "beforeCursor": "older",
+        "hasMoreBefore": true,
+        "messages": [
+            {"id":"assistant","role":"assistant","blocks":[question,tool]},
+            user,
+        ],
+        "turns": [{"id":"turn","items":[{"type":"block","block":tool}]}],
+        "runtimeTurns": [{"id":"turn","items":[{"type":"block","block":question}]}],
+    });
+
+    project_interaction_history(&mut response);
+
+    assert_eq!(response["beforeCursor"], "older");
+    assert_eq!(response["hasMoreBefore"], true);
+    assert_eq!(response["messages"][1], user);
+    assert_eq!(response["messages"][0]["blocks"], json!([question]));
+    assert_eq!(response["turns"][0]["items"], json!([]));
+    assert_eq!(response["runtimeTurns"][0]["items"][0]["block"], question);
+}
+
+#[test]
+fn codex_thread_presentation_filtering_preserves_mid_turn_guidance_and_isolates_other_threads() {
+    let mut link = RuntimeTaskLink::new_pending("task-1".into(), "/work".into(), "Chat".into());
+    link.thread_id = Some("thread-1".into());
+    link.runtime_handle["userMessagePresentations"] = json!([
+        {
+            "clientUserMessageId": "prompt-1",
+            "sessionThreadId": "thread-1",
+            "turnId": "turn-1",
+            "content": "Initial prompt",
+            "ensureVisible": true
+        },
+        {
+            "clientUserMessageId": "guidance-scoped",
+            "sessionThreadId": "thread-1",
+            "turnId": "turn-1",
+            "content": "Scoped guidance",
+            "attachments": [{"id": "att-1", "filename": "note.txt", "mime_type": "text/plain"}],
+            "guidance": true,
+            "ensureVisible": false
+        },
+        {
+            "clientUserMessageId": "guidance-legacy",
+            "turnId": "turn-1",
+            "content": "Legacy reply",
+            "questionReplies": [{"question": "Q1", "answer": "A1"}],
+            "runtimeGuidance": true,
+            "ensureVisible": false
+        },
+        {
+            "clientUserMessageId": "prompt-other-thread",
+            "sessionThreadId": "thread-2",
+            "turnId": "turn-1",
+            "content": "Other thread prompt",
+            "ensureVisible": true
+        }
+    ]);
+
+    let index = crate::runtime_work::store::PresentationIndex::build(&link);
+    let matched: Vec<Value> = index
+        .matching(Some("thread-1"), &["turn-1"].into(), &HashSet::new())
+        .into_iter()
+        .map(|i| link.runtime_handle["userMessagePresentations"][i].clone())
+        .collect();
+    let filtered = super::handoff::filter_presentations_for_codex_thread(matched, "thread-1");
+    let ids: Vec<&str> = filtered
+        .iter()
+        .filter_map(|p| p["clientUserMessageId"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["prompt-1", "guidance-scoped", "guidance-legacy"]);
+
+    let mut messages = vec![
+        json!({"id": "native-prompt", "role": "user", "turnId": "turn-1", "clientUserMessageId": "prompt-1", "content": "Initial prompt"}),
+        json!({"id": "native-g1", "role": "user", "turnId": "turn-1", "clientUserMessageId": "guidance-scoped", "content": "Scoped guidance"}),
+        json!({"id": "native-g2", "role": "user", "turnId": "turn-1", "clientUserMessageId": "guidance-legacy", "content": "Legacy reply"}),
+    ];
+    attach_user_message_presentations(&mut messages, filtered);
+    assert_eq!(messages[1]["attachments"][0]["filename"], "note.txt");
+    assert_eq!(messages[2]["questionReplies"][0]["answer"], "A1");
+    assert_eq!(messages[2]["runtimeGuidance"], true);
+
+    // On thread-2, a legacy untagged guidance from an earlier turn must not break
+    // 1-to-1 opening-prompt binding for thread-2's sole user message on turn-1.
+    let matched_t2: Vec<Value> = index
+        .matching(Some("thread-2"), &["turn-1"].into(), &HashSet::new())
+        .into_iter()
+        .map(|i| link.runtime_handle["userMessagePresentations"][i].clone())
+        .collect();
+    let filtered_t2 = super::handoff::filter_presentations_for_codex_thread(matched_t2, "thread-2");
+    let mut t2_messages =
+        vec![json!({"id": "t2-user", "role": "user", "turnId": "turn-1", "content": "Other"})];
+    bind_native_user_presentations(&mut t2_messages, &filtered_t2);
+    assert_eq!(t2_messages[0]["clientUserMessageId"], "prompt-other-thread");
 }

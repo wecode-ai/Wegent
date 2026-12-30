@@ -42,6 +42,28 @@ function workList(
 }
 
 describe('runtime continuation model routing', () => {
+  it('applies the opt-in to restored and queued requests without rewriting the saved turn', async () => {
+    const options = {
+      reasoning: 'persistent',
+      reasoningBeforePersistent: 'ultra',
+      permissionMode: 'read-only',
+    }
+    const saved = { modelName: 'gpt-6.3-astra', options }
+    const restored = {
+      ...request,
+      address: { ...request.address, runtimeHandle: { modelSelection: saved } },
+    }
+    const fixed = { reasoning: 'ultra', permissionMode: 'read-only' }
+    const queued = await prepareRuntimeContinuationModel(restored, null, vi.fn(), true)
+    expect(queued.modelOptions?.reasoning).toBe('persistent')
+    for (const input of [restored, queued]) {
+      const result = await prepareRuntimeContinuationModel(input, null, vi.fn())
+      expect(result.modelOptions).toEqual(fixed)
+      expect(result.modelSelection?.options).toEqual(fixed)
+    }
+    expect(saved.options.reasoning).toBe('persistent')
+  })
+
   it('uses persisted handle configuration without requiring a model catalog', async () => {
     const list = vi.fn()
     const result = await prepareRuntimeContinuationModel(

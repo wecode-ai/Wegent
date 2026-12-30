@@ -1,7 +1,7 @@
 {
   "resourceBudget": "local",
   "order": 174000,
-  "scenario": "./scenarios/mobile-worktrees.scenario.mjs",
+  "scenario": "./scenarios/mobile-settings.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
     "wework-mobile/src/hooks/useDeviceModels*",
@@ -11,11 +11,19 @@
     "wework-mobile/src/domain/work*",
     "wework-mobile/src/domain/chatReducer*",
     "wework-mobile/src/domain/mobileMessageOrdering*",
+    "wework-mobile/src/domain/transcriptRows.ts",
     "wework-mobile/src/domain/modelSelection*",
     "packages/chat-core/src/runtime-model-selection*",
     "wework/e2e/desktop/scenarios/mobile-local-payload.scenario.mjs",
     "wework-mobile/src/services/localRuntimeApi*",
+    "wework-mobile/src/services/phoneSkill*",
+    "wework-mobile/src/services/phoneMcp*",
+    "wework-mobile/src/services/phoneEnvironment*",
+    "wework/e2e/desktop/scenarios/mobile-settings.scenario.mjs",
     "wework-mobile/src/hooks/useWorkspaceWorktree*",
+    "wework-mobile/src/hooks/useProjectWorkPreference*",
+    "wework-mobile/src/services/projectWorkPreferences*",
+    "packages/chat-core/src/project-work-preferences*",
     "wework-mobile/src/components/WorktreeBranchSheet*",
     "wework/e2e/desktop/scenarios/mobile-worktrees.scenario.mjs"
   ],

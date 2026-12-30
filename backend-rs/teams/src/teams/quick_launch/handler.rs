@@ -19,74 +19,21 @@
 //!    `QuickLaunchFavoriteAgent` (missing teams are skipped).
 use crate::json_compat::OptionalOpaqueJsonExt;
 use brz_json::{JsonProjection, OpaqueJson};
-#[cfg(test)]
 use serde_json::Value;
+use wegent_quick_launch::{
+    FunctionConfig, InputPreset, MAX_QUICK_PHRASES, function_config_from_value,
+    presets_from_phrases,
+};
 
 use super::super::auth::TeamsUser;
 use super::super::http_error::HttpError;
 use super::repository as repo;
 use crate::TeamsState;
 
-/// `MAX_QUICK_PHRASES` (`app.schemas.quick_launch`).
-const MAX_QUICK_PHRASES: usize = 6;
-/// `MAX_QUICK_PHRASE_LENGTH` (Python counts `str` characters).
-#[cfg_attr(not(test), allow(dead_code))]
-const MAX_QUICK_PHRASE_LENGTH: usize = 120;
-/// `MAX_INPUT_PRESETS`.
-const MAX_INPUT_PRESETS: usize = 6;
-/// `MAX_INPUT_PRESET_PROMPT_LENGTH`.
-const MAX_INPUT_PRESET_PROMPT_LENGTH: usize = 2000;
-/// `MAX_INPUT_PRESET_ATTACHMENTS`.
-const MAX_INPUT_PRESET_ATTACHMENTS: usize = 10;
-
-/// One validated `QuickLaunchInputPreset`.
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(serde::Serialize))]
-struct InputPreset {
-    id: String,
-    title: String,
-    prompt: Option<String>,
-    enable_deep_thinking: Option<bool>,
-    enable_clarification: Option<bool>,
-    force_override: Option<bool>,
-    selected_skill_names: Vec<String>,
-    source_attachment_ids: Vec<i64>,
-}
-
-/// One validated `QuickLaunchFunctionConfig`.
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(serde::Serialize))]
-struct FunctionConfig {
-    input_presets: Vec<InputPreset>,
-    id: String,
-    title: String,
-    description: Option<String>,
-    icon: Option<String>,
-    cover: Option<String>,
-    team_id: i64,
-    enabled: bool,
-    order: i64,
-}
-
 /// API projections retain explicit nulls; raw team extension values remain JSON.
 #[derive(serde::Serialize)]
-struct PresetOptionsResponse {
-    enable_deep_thinking: Option<bool>,
-    enable_clarification: Option<bool>,
-    force_override: Option<bool>,
-    selected_skill_names: Vec<String>,
-}
-#[derive(serde::Serialize)]
-struct InputPresetResponse {
-    id: String,
-    title: String,
-    prompt: Option<String>,
-    options: PresetOptionsResponse,
-    source_attachment_ids: Vec<i64>,
-}
-#[derive(serde::Serialize)]
 struct SystemFunctionResponse {
-    input_presets: Vec<InputPresetResponse>,
+    input_presets: Vec<InputPreset>,
     id: String,
     title: String,
     description: Option<String>,
@@ -104,7 +51,7 @@ struct SystemFunctionResponse {
 #[derive(serde::Serialize)]
 struct FavoriteAgentResponse {
     quick_phrases: Vec<String>,
-    input_presets: Vec<InputPresetResponse>,
+    input_presets: Vec<InputPreset>,
     #[serde(rename = "type")]
     kind: &'static str,
     id: i64,
@@ -138,39 +85,8 @@ struct QuickAccessInput {
 }
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
-struct PresetOptionsInput {
-    enable_deep_thinking: Option<bool>,
-    enable_clarification: Option<bool>,
-    force_override: Option<bool>,
-    selected_skill_names: Option<Vec<String>>,
-}
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-struct PresetInput {
-    id: String,
-    title: String,
-    prompt: Option<String>,
-    options: Option<PresetOptionsInput>,
-    source_attachment_ids: Option<Vec<i64>>,
-}
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-struct FunctionInput {
-    id: String,
-    title: String,
-    team_id: Option<i64>,
-    input_presets: Option<Vec<PresetInput>>,
-    quick_phrases: Option<Vec<Option<String>>>,
-    description: Option<String>,
-    icon: Option<String>,
-    cover: Option<String>,
-    enabled: Option<bool>,
-    order: Option<i64>,
-}
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
 struct SystemFunctionsInput {
-    functions: Option<Vec<Option<FunctionInput>>>,
+    functions: Option<Vec<Option<Value>>>,
 }
 
 fn user_quick_access_team_ids(preferences: &str) -> Vec<i64> {
@@ -194,153 +110,6 @@ fn normalized_phrases(items: &[Option<String>]) -> Vec<String> {
         .take(MAX_QUICK_PHRASES)
         .map(str::to_owned)
         .collect()
-}
-
-#[cfg(test)]
-fn validate_quick_phrases(value: Option<&Value>) -> Option<Vec<String>> {
-    let items = JsonProjection::<Vec<String>>::from_json(value?).value?;
-    let phrases: Vec<String> = items
-        .iter()
-        .map(|item| item.trim())
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if phrases.len() > MAX_QUICK_PHRASES
-        || phrases
-            .iter()
-            .any(|text| text.chars().count() > MAX_QUICK_PHRASE_LENGTH)
-    {
-        return None;
-    }
-    Some(phrases)
-}
-
-fn presets_from_phrases(phrases: Vec<String>) -> Vec<InputPreset> {
-    phrases
-        .into_iter()
-        .enumerate()
-        .map(|(index, phrase)| InputPreset {
-            id: format!("preset_{}", index + 1),
-            title: phrase.clone(),
-            prompt: Some(phrase),
-            enable_deep_thinking: None,
-            enable_clarification: None,
-            force_override: None,
-            selected_skill_names: Vec::new(),
-            source_attachment_ids: Vec::new(),
-        })
-        .collect()
-}
-
-fn normalized_skill_names(items: Vec<String>) -> Vec<String> {
-    let mut names = Vec::new();
-    for item in items {
-        let name = item.trim();
-        if !name.is_empty() && !names.iter().any(|seen| seen == name) {
-            names.push(name.to_owned());
-        }
-    }
-    names
-}
-
-impl PresetInput {
-    fn validate(self) -> Option<InputPreset> {
-        let id = self.id.trim().to_owned();
-        let title = self.title.trim().to_owned();
-        if id.is_empty() || title.is_empty() {
-            return None;
-        }
-        let prompt = self.prompt.map(|text| text.trim().to_owned());
-        if prompt
-            .as_ref()
-            .is_some_and(|text| text.chars().count() > MAX_INPUT_PRESET_PROMPT_LENGTH)
-        {
-            return None;
-        }
-        let prompt = prompt.filter(|text| !text.is_empty());
-        let (enable_deep_thinking, enable_clarification, force_override, names) = match self.options
-        {
-            Some(options) => (
-                options.enable_deep_thinking,
-                options.enable_clarification,
-                options.force_override,
-                normalized_skill_names(options.selected_skill_names.unwrap_or_default()),
-            ),
-            None => (None, None, None, Vec::new()),
-        };
-        let source_attachment_ids = self.source_attachment_ids.unwrap_or_default();
-        if source_attachment_ids.len() > MAX_INPUT_PRESET_ATTACHMENTS {
-            return None;
-        }
-        for (index, id) in source_attachment_ids.iter().enumerate() {
-            if *id <= 0 || source_attachment_ids[..index].contains(id) {
-                return None;
-            }
-        }
-        Some(InputPreset {
-            id,
-            title,
-            prompt,
-            enable_deep_thinking,
-            enable_clarification,
-            force_override,
-            selected_skill_names: names,
-            source_attachment_ids,
-        })
-    }
-}
-
-#[cfg(test)]
-fn parse_function_config(item: &Value) -> Option<FunctionConfig> {
-    let input = JsonProjection::<FunctionInput>::from_json(item).value?;
-    validate_function_config(input)
-}
-
-fn validate_function_config(input: FunctionInput) -> Option<FunctionConfig> {
-    let id = input.id.trim().to_owned();
-    let title = input.title.trim().to_owned();
-    if id.is_empty() || title.is_empty() {
-        return None;
-    }
-    let presets = input.input_presets.unwrap_or_default();
-    if presets.len() > MAX_INPUT_PRESETS {
-        return None;
-    }
-    let mut input_presets = presets
-        .into_iter()
-        .map(PresetInput::validate)
-        .collect::<Option<Vec<_>>>()?;
-    if input_presets.is_empty() {
-        input_presets =
-            presets_from_phrases(normalized_phrases(&input.quick_phrases.unwrap_or_default()));
-    }
-    Some(FunctionConfig {
-        input_presets,
-        id,
-        title,
-        team_id: input.team_id?,
-        description: input.description,
-        icon: input.icon,
-        cover: input.cover,
-        enabled: input.enabled.unwrap_or(true),
-        order: input.order.unwrap_or(0),
-    })
-}
-
-/// Serialize one `QuickLaunchInputPreset` in model field order.
-fn preset_response(preset: &InputPreset) -> InputPresetResponse {
-    InputPresetResponse {
-        id: preset.id.clone(),
-        title: preset.title.clone(),
-        prompt: preset.prompt.clone(),
-        options: PresetOptionsResponse {
-            enable_deep_thinking: preset.enable_deep_thinking,
-            enable_clarification: preset.enable_clarification,
-            force_override: preset.force_override,
-            selected_skill_names: preset.selected_skill_names.clone(),
-        },
-        source_attachment_ids: preset.source_attachment_ids.clone(),
-    }
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -453,7 +222,7 @@ fn system_function_response(
         .and_then(|metadata| metadata.name.clone())
         .unwrap_or_else(|| format!("team-{}", config.team_id));
     SystemFunctionResponse {
-        input_presets: config.input_presets.iter().map(preset_response).collect(),
+        input_presets: config.input_presets.clone(),
         id: config.id.clone(),
         title: config.title.clone(),
         description,
@@ -492,10 +261,10 @@ fn favorite_agent_response(team: &repo::TeamKindRow) -> FavoriteAgentResponse {
         spec.and_then(|spec| spec.quick_phrases.as_deref())
             .unwrap_or(&[]),
     );
-    let input_presets = presets_from_phrases(quick_phrases.clone());
+    let input_presets = presets_from_phrases(&quick_phrases);
     FavoriteAgentResponse {
         quick_phrases,
-        input_presets: input_presets.iter().map(preset_response).collect(),
+        input_presets,
         kind: "favorite_agent",
         id: team.kinds_id,
         team_id: team.kinds_id,
@@ -553,7 +322,7 @@ async fn quick_launch_response(
     let mut function_configs: Vec<FunctionConfig> = raw_functions
         .into_iter()
         .flatten()
-        .filter_map(validate_function_config)
+        .filter_map(|value| function_config_from_value(&value))
         .collect();
     function_configs.sort_by_key(|config| config.order);
 
@@ -619,7 +388,7 @@ mod tests {
             "id": "f1", "title": "T", "team_id": 7,
             "quick_phrases": [" a ", "", "b"],
         });
-        let config = parse_function_config(&raw).expect("valid config");
+        let config = function_config_from_value(&raw).expect("valid config");
         assert_eq!(config.team_id, 7);
         assert!(config.enabled);
         assert_eq!(config.order, 0);
@@ -630,9 +399,11 @@ mod tests {
 
     #[test]
     fn function_config_rejects_missing_required_fields() {
-        assert!(parse_function_config(&json!({"id": "", "title": "t", "team_id": 1})).is_none());
-        assert!(parse_function_config(&json!({"id": "f", "team_id": 1})).is_none());
-        assert!(parse_function_config(&json!("not an object")).is_none());
+        assert!(
+            function_config_from_value(&json!({"id": "", "title": "t", "team_id": 1})).is_none()
+        );
+        assert!(function_config_from_value(&json!({"id": "f", "team_id": 1})).is_none());
+        assert!(function_config_from_value(&json!("not an object")).is_none());
     }
 
     #[test]
@@ -641,13 +412,15 @@ mod tests {
             id: "preset_1".to_string(),
             title: "t".to_string(),
             prompt: None,
-            enable_deep_thinking: None,
-            enable_clarification: Some(true),
-            force_override: None,
-            selected_skill_names: vec!["a".to_string()],
+            options: wegent_quick_launch::PresetOptions {
+                enable_deep_thinking: None,
+                enable_clarification: Some(true),
+                force_override: None,
+                selected_skill_names: vec!["a".to_string()],
+            },
             source_attachment_ids: vec![5],
         };
-        let value = serde_json::to_value(preset_response(&preset)).unwrap();
+        let value = serde_json::to_value(preset).unwrap();
         let keys: Vec<&str> = value
             .as_object()
             .unwrap()
@@ -675,18 +448,5 @@ mod tests {
         let team = json!({"spec": {"recommended_mode": "weird"}});
         assert_eq!(team_recommended_mode(&team), "both");
         assert_eq!(team_recommended_mode(&json!({})), "both");
-    }
-
-    #[test]
-    fn quick_phrases_validation_bounds() {
-        assert_eq!(
-            validate_quick_phrases(Some(&json!([" a ", "b"]))),
-            Some(vec!["a".to_string(), "b".to_string()])
-        );
-        let long = vec!["x"; 7];
-        assert_eq!(validate_quick_phrases(Some(&json!(long))), None);
-        assert_eq!(validate_quick_phrases(Some(&json!(["n", 7]))), None);
-        assert_eq!(validate_quick_phrases(Some(&json!("text"))), None);
-        assert_eq!(validate_quick_phrases(None), None);
     }
 }

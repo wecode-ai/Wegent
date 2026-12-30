@@ -9,6 +9,8 @@ use tokio::sync::Notify;
 use super::*;
 
 mod coalescing;
+mod periodic;
+use periodic::record_applied_snapshot;
 mod pipeline;
 
 #[derive(Debug)]
@@ -127,6 +129,7 @@ pub(super) struct ConnectionBinding {
     active: Arc<Mutex<String>>,
     identity: String,
     instance: String,
+    probe: std::sync::atomic::AtomicUsize,
 }
 
 impl ConnectionBinding {
@@ -151,6 +154,7 @@ impl ConnectionBinding {
             active,
             identity,
             instance,
+            probe: Default::default(),
         }
     }
 

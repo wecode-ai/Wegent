@@ -60,7 +60,7 @@ export function createTurnNavigationGeometrySource() {
     const scroller = scrollRef.current
     const content = contentRef.current
     const userTurns = turns.current
-    if (!scroller || !content || userTurns.length < 2) {
+    if (!scroller || !content || userTurns.length === 0) {
       snapshot = { markers: [], activeMarkerIds: [] }
       measured = null
       publish()

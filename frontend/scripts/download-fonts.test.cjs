@@ -97,17 +97,20 @@ function runDownloadScript(scriptPath, cssUrl, extraEnv = {}) {
   })
 }
 
-test('regular install does not rewrite existing tracked Google Sans CSS', async () => {
+test('Google Sans CSS is generated on demand and preserved until refreshed', async () => {
   const fixture = createFixture()
   const server = await createFontServer()
-  const trackedCss = '/* tracked css */\n'
+  const existingCss = '/* existing css */\n'
 
   try {
-    fs.writeFileSync(fixture.cssPath, trackedCss, 'utf8')
+    await runDownloadScript(fixture.scriptPath, '', { REFRESH_UI_FONT_CSS: '0' })
+    assert.strictEqual(fs.existsSync(fixture.cssPath), false)
+
+    fs.writeFileSync(fixture.cssPath, existingCss, 'utf8')
 
     await runDownloadScript(fixture.scriptPath, server.cssUrl)
 
-    assert.strictEqual(fs.readFileSync(fixture.cssPath, 'utf8'), trackedCss)
+    assert.strictEqual(fs.readFileSync(fixture.cssPath, 'utf8'), existingCss)
 
     await runDownloadScript(fixture.scriptPath, server.cssUrl, {
       REFRESH_UI_FONT_CSS: '1',

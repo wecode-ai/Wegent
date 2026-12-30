@@ -350,9 +350,10 @@ impl RuntimeWorkRpcHandler {
                             .map_err(settings_error)?;
                         for (key, task) in pending {
                             let profile = source["profile"].as_str().ok_or_else(invalid)?;
-                            let status =
-                                crate::runtime_work::dingtalk::reply_send_status(profile, &task)
-                                    .await?;
+                            let status = crate::runtime_work::dingtalk::reply_send_status(
+                                user, profile, &task,
+                            )
+                            .await?;
                             if !crate::runtime_work::dingtalk::status_matches_reply(
                                 &status, thread, id,
                             ) {

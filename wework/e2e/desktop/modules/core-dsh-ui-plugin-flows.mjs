@@ -1,7 +1,10 @@
+import { openSidebarTools, withSidebarTools } from './sidebar-tools.mjs'
+import { ACTIVE_WORKSPACE, selectDesktopView } from './workbench-navigation.mjs'
 import { waitForSnapshot as waitForProcessExplorer } from './process-explorer-observation.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
 import { withNativePluginDecision } from './native-plugin-approval.mjs'
 import assert from 'node:assert/strict'
+import { createZipFixture } from './zip-fixtures.mjs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -98,7 +101,7 @@ const UI_PLUGINS = [
     directory: 'wework-ui-applications',
     slot: 'wework.route',
     contributions: ['applications.sites'],
-    navigation: { id: 'applications.navigation', testId: 'sites-button' },
+    navigation: { id: 'applications.navigation', testId: 'sites-button', overflow: true },
     route: '/sites',
     testId: 'sites-workspace',
   },
@@ -107,7 +110,7 @@ const UI_PLUGINS = [
     directory: 'wework-ui-automations',
     slot: 'wework.route',
     contributions: ['automations.root'],
-    navigation: { id: 'automations.navigation', testId: 'automation-button' },
+    navigation: { id: 'automations.navigation', testId: 'automation-button', view: 'assistant' },
     route: '/automations',
     testId: 'create-automation-button',
   },
@@ -120,6 +123,7 @@ const UI_PLUGINS = [
     navigation: {
       id: 'cloud-work.navigation',
       testId: 'sidebar-cloud-connection-button',
+      overflow: true,
     },
     route: '/cloud-work',
     testId: 'cloud-work-page',
@@ -251,6 +255,7 @@ export async function verifyCoreDshUiPluginComposition({
     )
     await assertInstalledFeatureVisible(control, plugin)
     if (plugin.name === '@wegent/dsh-ui-core-settings') {
+      await verifyAnimatedAvatarImport(control, resultDir)
       await assertInstalledFeatureVisible(control, {
         route: '/settings/browser',
         testId: 'browser-settings-page',
@@ -750,6 +755,7 @@ async function assertDemoPluginVisible(control) {
     'Demo shell-after component was not mounted'
   )
 
+  await openSidebarTools(control)
   await control.command('clickWhenEnabled', '[data-testid="dsh-extension-demo-navigation"]')
   await control.command('waitFor', '[data-testid="dsh-extension-demo-route"]')
   await control.command('click', '[data-testid="dsh-extension-demo-open-settings"]')
@@ -790,16 +796,45 @@ async function assertDemoPluginAbsent(control) {
   await control.command('navigate', 'body', { value: '/' })
 }
 
-async function assertFeatureAbsent(control, plugin) {
-  if (plugin.navigation) {
+async function checkSidebarEntry(control, plugin, installed) {
+  const { navigation } = plugin
+  if (!navigation) return
+  const options = { visible: true, timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
+  // The empty profile also lacks the app that supplies the sidebar.
+  const slots = await readSlots(control)
+  const hasSidebar = slots['wework.app']?.includes('wework')
+  if (hasSidebar) {
+    await control.command('navigate', 'body', { value: '/' })
+    await control.command('waitFor', `${ACTIVE_WORKSPACE} [data-testid="new-chat-button"]`, options)
+    if (navigation.view) await selectDesktopView(control, navigation.view, options.timeoutMs)
+  }
+  const selector = `[data-testid="${navigation.testId}"]`
+  const check = async (target = selector) => {
+    if (installed) return control.command('waitFor', target, options)
     assert.equal(
-      Number(
-        await control.command('getElementCount', `[data-testid="${plugin.navigation.testId}"]`)
-      ),
+      Number(await control.command('getElementCount', target)),
       0,
-      `${plugin.name} sidebar navigation was visible before the plugin was installed`
+      `${plugin.name} sidebar navigation was visible without the plugin`
     )
   }
+  if (navigation.overflow) {
+    const hasOverflow = UI_PLUGINS.some(
+      entry =>
+        entry.navigation?.overflow &&
+        slots['wework.sidebar.navigation']?.includes(entry.navigation.id)
+    )
+    return withSidebarTools(control, check, hasOverflow)
+  }
+  await check()
+  if (navigation.view) {
+    const checkMenu = () => check(`[data-testid="sidebar-more-${navigation.testId}"]`)
+    if (hasSidebar) await withSidebarTools(control, checkMenu, true)
+    else await checkMenu()
+  }
+}
+
+async function assertFeatureAbsent(control, plugin) {
+  await checkSidebarEntry(control, plugin, false)
   if (!plugin.route || !plugin.testId) return
   await control.command('navigate', 'body', { value: plugin.route })
   assert.equal(
@@ -810,16 +845,54 @@ async function assertFeatureAbsent(control, plugin) {
 }
 
 async function assertInstalledFeatureVisible(control, plugin) {
-  if (plugin.navigation) {
-    await control.command('waitFor', `[data-testid="${plugin.navigation.testId}"]`, {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-  }
+  await checkSidebarEntry(control, plugin, true)
   if (!plugin.route || !plugin.testId) return
   await control.command('navigate', 'body', { value: plugin.route })
   await control.command('waitFor', `[data-testid="${plugin.testId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+}
+
+async function verifyAnimatedAvatarImport(control, resultDir) {
+  const archive = join(resultDir, 'motion.zip')
+  const name = 'Motion Test'
+  const clip = { row: 0, frames: 2, fps: 4 }
+  await createZipFixture(archive, {
+    'manifest.json': JSON.stringify({
+      version: 2,
+      name,
+      spritesheet: 'test.png',
+      columns: 2,
+      rows: 1,
+      animations: { idle: clip, working: clip },
+    }),
+    // Two opaque pixels, one orange and one blue.
+    'test.png': Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAARSURBVAiZY/g/k+G/krHLfwAT0wQwHoqrgwAAAABJRU5ErkJggg==',
+      'base64'
+    ),
+  })
+  const id = key => `[data-testid="${key}"]`
+  const click = key =>
+    control.command('clickWhenEnabled', id(key), { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  const wait = selector =>
+    control.command('waitFor', selector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  const select = 'appearance-subagent-avatar-select'
+  await wait(id('avatar-theme-zip-input'))
+  await control.command('selectFile', id('avatar-theme-zip-input'), {
+    filename: 'motion.zip',
+    mimeType: 'application/zip',
+    value: await readFile(archive, 'base64'),
+  })
+  await wait(id('avatar-theme-preview') + ' .subagent-sprite[data-animated]')
+  await click('avatar-theme-confirm')
+  await click(select)
+  await click('appearance-subagent-avatar-custom-' + name)
+  await wait(id(select) + ' .subagent-sprite[data-animated] img[src^="blob:"]')
+  await click('avatar-theme-packs')
+  await click('avatar-theme-remove')
+  await click('avatar-theme-confirm')
+  await wait(id('appearance-subagent-avatar-duck'))
 }
 
 async function assertAssistantOpensFromSidebar(control, plugin) {

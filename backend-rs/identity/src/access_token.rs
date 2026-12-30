@@ -9,7 +9,8 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 struct AccessClaims<'a> {
     sub: &'a str,
-    user_id: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_id: Option<i32>,
     exp: i64,
 }
 
@@ -20,8 +21,32 @@ pub fn create_access_token(
     sub: &str,
     user_id: i32,
 ) -> Result<String, FastApiError> {
+    create_access_token_at(config, sub, user_id, chrono::Utc::now())
+}
+
+/// Sign a token using the caller-provided issuance time.
+pub fn create_access_token_at(
+    config: &AuthConfig,
+    sub: &str,
+    user_id: i32,
+    issued: chrono::DateTime<chrono::Utc>,
+) -> Result<String, FastApiError> {
+    sign(config, sub, Some(user_id), issued)
+}
+
+/// DingTalk passes only the account name to create_access_token.
+pub fn subject_access_token(config: &AuthConfig, sub: &str) -> Result<String, FastApiError> {
+    sign(config, sub, None, chrono::Utc::now())
+}
+
+fn sign(
+    config: &AuthConfig,
+    sub: &str,
+    user_id: Option<i32>,
+    issued: chrono::DateTime<chrono::Utc>,
+) -> Result<String, FastApiError> {
     let expire_minutes = crate::config::env_access_token_expire_minutes();
-    let exp = (chrono::Utc::now() + chrono::Duration::minutes(expire_minutes)).timestamp();
+    let exp = (issued + chrono::Duration::minutes(expire_minutes)).timestamp();
     let claims = AccessClaims { sub, user_id, exp };
     let header = jsonwebtoken::Header::new(signing_algorithm(config));
     jsonwebtoken::encode(&header, &claims, &encoding_key(config))

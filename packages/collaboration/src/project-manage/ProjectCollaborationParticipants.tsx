@@ -9,6 +9,8 @@ export type ParticipantTab = 'members' | 'agents' | 'groups'
 
 export function CollaborationParticipantsTabs({
   className,
+  appearance = 'underline',
+  hint,
   agentsContent,
   agentsLabel,
   ariaLabel,
@@ -22,6 +24,8 @@ export function CollaborationParticipantsTabs({
   onTabChange,
 }: {
   className?: string
+  appearance?: 'underline' | 'surface'
+  hint?: string
   agentsContent: ReactNode
   agentsLabel: string
   ariaLabel: string
@@ -71,19 +75,33 @@ export function CollaborationParticipantsTabs({
         }
       }}
     >
-      <TabsList aria-label={ariaLabel} className="mb-6">
+      <TabsList
+        appearance={appearance}
+        aria-label={ariaLabel}
+        className={
+          appearance === 'surface'
+            ? 'w-fit max-w-full overflow-x-auto rounded-lg bg-muted p-1'
+            : 'mb-6'
+        }
+      >
         {tabs.map(tab => (
           <TabsTab
             key={tab.id}
             value={tab.id}
             id={`${testIdPrefix}-tab-${tab.id}`}
             data-testid={`${testIdPrefix}-tab-${tab.id}`}
-            className="-mb-px"
+            appearance={appearance}
+            className={
+              appearance === 'surface'
+                ? 'min-h-9 rounded-md aria-selected:bg-background aria-selected:shadow-sm keyboard:focus-visible:ring-inset'
+                : '-mb-px'
+            }
           >
             {tab.label}
           </TabsTab>
         ))}
       </TabsList>
+      {hint && <p className="mt-3 mb-5 text-sm text-text-secondary">{hint}</p>}
       {tabs.map(tab => (
         <TabsPanel
           key={tab.id}

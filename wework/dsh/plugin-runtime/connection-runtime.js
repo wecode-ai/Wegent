@@ -94,15 +94,34 @@ export function createConnectionRuntime({ dependencies, request, satisfies, befo
       providerGuidance: [...registry.entries.values()]
         .filter(entry => entry.provider.assistance)
         .map(entry => ({ providerId: entry.id, assistance: entry.provider.assistance })),
+      providers: [...registry.entries.values()].map(entry => ({
+        providerId: entry.id,
+        ...(entry.provider.channel ? { channel: entry.provider.channel } : {}),
+        ...(entry.provider.activationMode ? { activationMode: entry.provider.activationMode } : {}),
+        ...(entry.provider.resourceSelection
+          ? { resourceSelection: entry.provider.resourceSelection }
+          : {}),
+        actions: (entry.provider.actions ?? []).map(action => ({
+          id: action.id,
+          resourceKinds: action.resourceKinds,
+        })),
+      })),
       dependencyReferences: [...registry.entries.values()].flatMap(entry =>
         entry.provider.uses.flatMap(alias =>
           dependencySources(entry.definition.dependencies[alias]).map(source => ({
             providerId: entry.id,
             alias,
-            ...source,
+            marketplaceId: source.marketplaceId,
+            pluginId: source.pluginId,
             version: entry.definition.dependencies[alias].version,
+            mcpRead:
+              !!entry.provider.mcpReadTools?.[alias] ||
+              (!entry.provider.cliReadTools?.[alias] && !entry.provider.cliActionTools?.[alias]),
             readTools: entry.provider.mcpReadTools?.[alias] ?? [],
             cliReadTools: entry.provider.cliReadTools?.[alias] ?? null,
+            ...(entry.provider.cliActionTools?.[alias]
+              ? { cliActionTools: entry.provider.cliActionTools[alias] }
+              : {}),
           }))
         )
       ),

@@ -11,10 +11,12 @@ function formatDeviceVersion(version?: string | null): string {
 }
 
 export function DeviceVersionBadge({
+  compact,
   device,
   disabled,
   onRestart,
 }: {
+  compact: boolean
   device: DeviceInfo
   disabled: boolean
   onRestart: () => void
@@ -29,9 +31,17 @@ export function DeviceVersionBadge({
 
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-text-secondary">
-        {currentVersion}
-      </span>
+      {(!compact || device.executor_version) && (
+        <span
+          className={
+            compact
+              ? 'text-xs tabular-nums text-text-secondary'
+              : 'rounded-full bg-muted px-2 py-0.5 text-xs text-text-secondary'
+          }
+        >
+          {currentVersion}
+        </span>
+      )}
       {device.update_available === true && supportsCloudLifecycleActions(device) ? (
         <Tooltip
           label={updateLabel}

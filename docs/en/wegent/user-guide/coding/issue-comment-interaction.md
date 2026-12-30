@@ -83,7 +83,7 @@ In short panels, constrain composer height to the visible height minus the botto
 4. Dynamic input, attachment and settings heights must participate in layout; never position using only the initial measured height.
 5. Respect the configured send shortcut, Shift+Enter and IME confirmation; preserve drafts and attachments after failure.
 6. Web and desktop share the main composer, attachment cards and image preview. Hosts provide file storage and download services. Show image thumbnails during upload, then use the shared lightbox with zoom, download and close controls.
-7. The main toolbar contains execution settings, attachments and send. Typing `@` reveals available member or agent candidates; inserting a mention changes only the comment body and never implicitly reassigns the Issue.
+7. The main toolbar shows available actions such as execution settings, attachments, mentions, assignment, lane changes and sending. In a narrow desktop sidebar, some controls switch to icons. When space is limited, the selected assignee and destination lane move together above the toolbar. Each selection can be cleared independently. Typing `@` reveals available member or agent candidates; inserting a mention changes only the comment body and never implicitly reassigns the Issue.
 8. Execution settings apply to the current comment's execution context; never substitute a project-wide configuration action. Keep the draft while sending and clear it only on success. Results from an old Issue must not update the new Issue's composer.
 
 ## Acceptance evidence

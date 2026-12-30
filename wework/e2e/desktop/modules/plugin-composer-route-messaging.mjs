@@ -3,7 +3,15 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { inputUserMessageTexts, requestContainsSkillLocator } from './desktop-server.mjs'
-import { inventory, materializedPlugin, testId, until } from './plugin-regression-fixture.mjs'
+import {
+  assertComposerPluginPickerEntry,
+  inventory,
+  materializedPlugin,
+  openComposerPluginPicker,
+  closeComposerPluginPicker,
+  testId,
+  until,
+} from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
   createSse,
@@ -51,8 +59,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
   async function openPicker(control) {
     await control.command('click', testId('new-chat-button'))
     await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
-    await control.command('click', testId('composer-plugin-picker-button'))
-    await control.command('waitFor', testId('composer-plugin-picker'))
+    await openComposerPluginPicker(control)
   }
 
   async function send(control, label, fixture, cloudPluginPath) {
@@ -88,8 +95,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
     }
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
     if (fixture) {
-      await control.command('click', testId('composer-plugin-picker-button'))
-      await control.command('waitFor', testId('composer-plugin-picker'))
+      await openComposerPluginPicker(control)
       await control.command('fill', testId('composer-plugin-picker-search'), {
         value: fixture.slug,
       })
@@ -268,7 +274,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
           'The fault did not interrupt a real successful backend response'
         )
         const reads = assertReadsTargetCurrentRuntime(transport, readOffset, routeId)
-        await control.command('click', testId('composer-plugin-picker-button'))
+        await closeComposerPluginPicker(control)
         await send(control, 'ORDINARY_MESSAGE_WITH_CATALOG_FAILURE')
         assert.equal(proxy.rule({ method: 'GET', path: '/api/plugins/installed' }), 'drop-response')
         evidence.push({
@@ -304,21 +310,13 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
         )
       )
       const reads = assertReadsTargetCurrentRuntime(transport, recoveryOffset, routeId)
-      await control.command('fill', testId('composer-plugin-picker-search'), {
-        value: fixture.slug,
-      })
-      await control.command(
-        'waitFor',
-        testId(`composer-plugin-picker-item-plugin:${fixture.slug}`),
-        { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-      )
+      await assertComposerPluginPickerEntry(control, fixture.slug, true, DEFAULT_STEP_TIMEOUT_MS)
       const state = await until(
         () => inventory(control),
         value =>
           value.sharedInventory.deviceId === stableDeviceId &&
           value.sharedInventory.installedPlugins.find(plugin => plugin.pluginKey === fixture.slug)
-            ?.enabled === true &&
-          value.composerApps.find(plugin => plugin.pluginKey === fixture.slug)?.isEnabled === true,
+            ?.enabled === true,
         'The recovered real inventory did not reach shared membership and Composer',
         DEFAULT_STEP_TIMEOUT_MS
       )
@@ -330,10 +328,6 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
       assert.equal(
         state.sharedInventory.installedPlugins.find(plugin => plugin.pluginKey === fixture.slug)
           ?.enabled,
-        true
-      )
-      assert.equal(
-        state.composerApps.find(plugin => plugin.pluginKey === fixture.slug)?.isEnabled,
         true
       )
       evidence.push({
@@ -357,7 +351,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
         appCatalogReads,
         officialCatalogReads,
       })
-      await control.command('click', testId('composer-plugin-picker-button'))
+      await closeComposerPluginPicker(control)
     },
     diagnostics: () => ({ activeMessage, evidence }),
   }

@@ -493,17 +493,8 @@ fn creates_nested_tasks_and_rejects_cycles() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Parent".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -515,17 +506,12 @@ fn creates_nested_tasks_and_rejects_cycles() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Child".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
                 priority: "high".to_owned(),
                 parent_id: Some(parent.id.clone()),
                 tags: vec!["nested".to_owned()],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -555,17 +541,8 @@ fn reorders_one_local_board_lane() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "First".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -573,17 +550,8 @@ fn reorders_one_local_board_lane() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Second".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -666,17 +634,8 @@ fn binds_and_unbinds_a_runtime_task() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Bound task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -749,17 +708,9 @@ fn projects_runtime_status_to_bound_issue_without_renderer_writeback() {
         .create_task(
             DEFAULT_WORK_ITEM_PROJECT_ID,
             TaskCreate {
-                milestone_id: None,
                 title: "Runtime-owned status".to_owned(),
-                description: String::new(),
                 status: "in_review".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -943,6 +894,47 @@ fn creates_and_reuses_default_work_item_binding_atomically() {
 }
 
 #[test]
+fn generated_title_tracks_the_technical_source_and_preserves_an_issue_rename() {
+    let (_directory, store) = store();
+    let binding = store
+        .ensure_default_work_item_binding("mac", "task-1", "Prompt", "Original description")
+        .unwrap();
+    let item_id = binding.loop_item_id.unwrap();
+    store
+        .rename_derived_work_item("mac", "task-1", "Prompt", "Generated title")
+        .unwrap();
+    let item = store
+        .get_task(DEFAULT_WORK_ITEM_PROJECT_ID, &item_id)
+        .unwrap();
+    assert_eq!(item.title.as_deref(), Some("Generated title"));
+    assert_eq!(
+        item.metadata[RUNTIME_PROJECTION_METADATA_KEY]["source_title"],
+        "Generated title"
+    );
+    assert_eq!(item.metadata["has_additional_context"], false);
+    assert_eq!(item.description, "Original description");
+    store
+        .update_task(
+            DEFAULT_WORK_ITEM_PROJECT_ID,
+            &item_id,
+            serde_json::from_value(json!({"version":item.version,"title":"Renamed by user"}))
+                .unwrap(),
+        )
+        .unwrap();
+    store
+        .rename_derived_work_item("mac", "task-1", "Generated title", "Later title")
+        .unwrap();
+    let item = store
+        .get_task(DEFAULT_WORK_ITEM_PROJECT_ID, &item_id)
+        .unwrap();
+    assert_eq!(item.title.as_deref(), Some("Renamed by user"));
+    assert_eq!(
+        item.metadata[RUNTIME_PROJECTION_METADATA_KEY]["source_title"],
+        "Generated title"
+    );
+}
+
+#[test]
 fn startup_reads_do_not_acquire_database_or_initialization_write_locks() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tasks.sqlite");
@@ -995,6 +987,13 @@ fn opening_repairs_missing_history_indexes_before_using_the_read_path() {
         .execute_batch("DROP INDEX ix_loop_items_git_sent_event")
         .unwrap();
     assert!(stand_in_history_index::schema_is_current(&connection).unwrap());
+    assert!(!store_is_current(&connection).unwrap());
+    drop(store);
+    let store = LocalTaskStore::open(&path).unwrap();
+    assert!(store_is_current(&connection).unwrap());
+    connection
+        .execute_batch("DROP INDEX ix_project_coordination_legacy_issues")
+        .unwrap();
     assert!(!store_is_current(&connection).unwrap());
     drop(store);
     let store = LocalTaskStore::open(&path).unwrap();

@@ -1,14 +1,13 @@
 //! Recipient-owned durable Issue wakeups are independent of human notifications.
+use brz_mysql::MysqlExecutor;
+use brz_mysql::MysqlService;
 use brz_mysql::{
     FromMysqlRow, Json, MysqlIsolationLevel, MysqlResult, MysqlTransaction, MysqlTransactionOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
-use crate::{
-    http_compat::FastApiError, stand_in_comment_events::CommentEventRequest, state::AppState,
-};
+use crate::{http_compat::FastApiError, stand_in_comment_events::CommentEventRequest};
 
 #[cfg(test)]
 #[path = "stand_in_issue_events_mention_tests.rs"]
@@ -41,25 +40,31 @@ pub(crate) async fn enqueue_assignment_on(
     issue: &str,
     assignment: &str,
 ) -> MysqlResult<()> {
-    let payload = if project.is_empty() {
+    enqueue_on(tx, user, assignment_payload(project, issue, assignment)).await
+}
+
+pub(crate) fn assignment_payload(project: &str, issue: &str, assignment: &str) -> Value {
+    if project.is_empty() {
         json!({"assignmentId":assignment,"personalIssueId":issue})
     } else {
         json!({"assignmentId":assignment,"itemId":issue,"projectId":project})
-    };
-    enqueue_on(tx, user, payload).await
+    }
+}
+
+pub(crate) fn event_id(user: i64, payload: &Value) -> String {
+    crate::hex_sha256(
+        format!(
+            "stand-in:{user}:{}",
+            wegent_python_compat::py_json::python_dumps(payload)
+        )
+        .as_bytes(),
+    )
 }
 
 async fn enqueue_on(tx: &mut impl MysqlTransaction, user: i64, payload: Value) -> MysqlResult<()> {
     use crate::background_jobs::project::store;
 
-    // Keep sorted keys and Python's default JSON spacing for cross-writer dedupe.
-    let id = crate::hex_sha256(
-        format!(
-            "stand-in:{user}:{}",
-            wegent_python_compat::py_json::python_dumps(&payload)
-        )
-        .as_bytes(),
-    );
+    let id = event_id(user, &payload);
     let _: (i64,) = tx
         .fetch_optional("SELECT id FROM users WHERE id=? FOR UPDATE", (user,))
         .await?
@@ -142,7 +147,7 @@ fn page(rows: Vec<EventRow>, after: i64) -> Value {
 
 #[brz_http_server::get("/api/v1/stand-in-issue-events")]
 async fn list_stand_in_issue_events(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mut mysql: &MysqlService,
     #[auth] user: crate::auth::RuntimeAccount,
     query: brz_http_server::Query<EventQuery>,
 ) -> Result<Value, FastApiError> {
@@ -151,7 +156,7 @@ async fn list_stand_in_issue_events(
             json!([{"loc":["query","after"],"type":"greater_than_equal","msg":"after must be non-negative"}]),
         ));
     }
-    read_inbox_on(&mut &state.mysql, user.id, query.after)
+    read_inbox_on(&mut mysql, user.id, query.after)
         .await
         .map_err(|error| {
             tracing::error!(%error, "Stand-in Issue event read failed");
@@ -160,7 +165,7 @@ async fn list_stand_in_issue_events(
 }
 
 async fn read_inbox_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user_id: i32,
     after: i64,
 ) -> MysqlResult<Value> {
@@ -199,7 +204,7 @@ struct EventPoll {
 }
 
 async fn poll_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user_id: i32,
     body: &EventPoll,
 ) -> MysqlResult<Value> {
@@ -225,8 +230,16 @@ async fn poll_on(
 
 #[brz_http_server::post("/api/v1/stand-in-issue-events")]
 async fn poll_stand_in_issue_events(
-    #[inject(state)] state: &AppState,
-    #[auth] user: crate::auth::SessionUser,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[auth] user: crate::auth::ReadOnlyRuntimeAccount,
+    body: EventPoll,
+) -> Result<Value, FastApiError> {
+    poll_for_account(mysql, user.id, body).await
+}
+
+async fn poll_for_account(
+    mut mysql: &MysqlService,
+    user_id: i32,
     body: EventPoll,
 ) -> Result<Value, FastApiError> {
     if body.after.is_some_and(|after| after < 0) {
@@ -242,14 +255,13 @@ async fn poll_stand_in_issue_events(
     let result = if body.comments.is_empty() {
         // The legacy path has exactly one indexed inbox read. Empty comment
         // requests likewise need no transaction or extra queries.
-        poll_on(&mut &state.mysql, user.id, &body).await
+        poll_on(&mut mysql, user_id, &body).await
     } else {
-        state
-            .mysql
+        mysql
             .with_transaction_options(
                 MysqlTransactionOptions::default()
                     .with_isolation_level(MysqlIsolationLevel::RepeatableRead),
-                async |mut tx| poll_on(&mut tx, user.id, &body).await,
+                async |mut tx| poll_on(&mut tx, user_id, &body).await,
             )
             .await
     };
@@ -263,29 +275,16 @@ async fn poll_stand_in_issue_events(
 
 #[cfg(test)]
 pub(crate) async fn test_poll(
-    state: &AppState,
+    state: &crate::AppState,
     user: crate::auth::SessionUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    poll_stand_in_issue_events(state, user, serde_json::from_value(body).unwrap()).await
+    poll_for_account(&state.mysql, user.id, serde_json::from_value(body).unwrap()).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn both_poll_methods_use_the_existing_rust_route() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table =
-            crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
-        assert!(table.matches(&http::Method::GET, "/api/v1/stand-in-issue-events"));
-        assert!(table.matches(&http::Method::POST, "/api/v1/stand-in-issue-events"));
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/v1/stand-in-issue-comment-events/query"
-        ));
-    }
 
     #[test]
     fn recipient_and_sequence_are_exact_and_bounded() {

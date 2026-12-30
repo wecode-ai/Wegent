@@ -85,7 +85,7 @@ fn isolated_runtime(home: PathBuf, api_base_url: String) -> ConnectorRuntimeFixt
             connector_token: "fixture-token".to_owned(),
             expires_at_ms: now_ms() + 900_000,
         }))),
-        synced_apps: Arc::new(RwLock::new(Vec::new())),
+        synced_apps: Default::default(),
         mutation: Arc::new(Mutex::new(())),
         revision: Arc::new(AtomicU64::new(0)),
         sync_generation: Arc::new(AtomicU64::new(0)),
@@ -191,6 +191,11 @@ fn skill_materialization_is_scoped_and_removes_only_managed_stale_dirs() {
         skill_path.display().to_string()
     );
 
+    let other = json!({"slug":"other","name":"Other","authorizationRequired":true});
+    write_skills(&skills_root, &[other], &[], &mut false, Some("other")).unwrap();
+    assert!(skills_root
+        .join("wegent-connector-tickets/SKILL.md")
+        .is_file());
     materialize_skills(&skills_root, &[], &[], &mut false)
         .expect("stale managed connector skill should be removed");
     assert!(!skill_path.exists());
@@ -741,6 +746,50 @@ async fn waiting_skill_activation_does_not_block_token_refresh() {
     drop(token_refresh);
     drop(execution);
     assert_eq!(sync.await.unwrap()["changed"], false);
+}
+
+#[tokio::test]
+async fn connector_authorization_and_projection_work_without_codex() {
+    let temp = tempfile::tempdir().unwrap();
+    let gateway = tools_gateway(json!({"tools": []})).await;
+    let runtime = isolated_runtime(temp.path().join("codex"), gateway.api_base_url.clone());
+    let path = runtime.codex_home.join("config.toml");
+    fs::write(
+        &path,
+        "# keep user settings\n[mcp_servers.private]\ncommand = 'private'\n",
+    )
+    .unwrap();
+    let expires_at_ms = now_ms() + 900_000;
+
+    let result = runtime
+        .configure(json!({
+            "apiBaseUrl": gateway.api_base_url,
+            "connectorToken": "fixture-token",
+            "expiresAtMs": expires_at_ms,
+            "syncRevision": 1,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(result["configured"], true);
+    assert_eq!(runtime.tools().await.unwrap(), json!({"tools": []}));
+    let expected = connector_mcp_server_config(
+        &env::current_exe().unwrap(),
+        env::var_os("WEGENT_EXECUTOR_HOME"),
+    );
+    let published = fs::read_to_string(&path).unwrap();
+    assert!(published.contains("# keep user settings"));
+    assert!(!published.contains("fixture-token"));
+    assert!(connector_mcp_config_matches(&path, &expected).unwrap());
+
+    assert_eq!(
+        runtime.clear(json!({"syncRevision": 2})).await.unwrap()["configured"],
+        false
+    );
+    assert!(connector_mcp_config_matches(&path, &Value::Null).unwrap());
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains("[mcp_servers.private]"));
+    assert!(crate::connector_gateway::load_connector_gateway_config().is_err());
 }
 
 #[tokio::test]

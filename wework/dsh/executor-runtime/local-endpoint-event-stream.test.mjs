@@ -4,10 +4,28 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { ExecutorFrames } from './executor-frames.js'
 import {
   LocalEndpointEventByteStream,
   LocalEndpointEventStream,
 } from './local-endpoint-event-stream.js'
+
+test('limits executor frames by wire bytes across arbitrary read boundaries', () => {
+  const text = '😀'.repeat(2050)
+  const bytes = Buffer.from(text)
+  for (const group of [false, true]) {
+    const frames = new ExecutorFrames('frame', bytes.length)
+    const lines = []
+    const accept = buffer => lines.push(...buffer.toString('utf8').split('\n'))
+    for (const byte of bytes) frames.read(Buffer.from([byte]), accept, group)
+    assert.deepEqual(lines, [])
+    frames.read(Buffer.from('\n一\n二\n'), accept, group)
+    assert.deepEqual(lines, [text, '一', '二'])
+    frames.read(bytes, accept, group)
+    assert.throws(() => frames.read(Buffer.from('x\n'), accept, group), /exceeds size limit/)
+    assert.equal(lines.length, 3)
+  }
+})
 
 test('subscribes to executor events from the requested sequence', async () => {
   const fixture = await eventServerFixture()

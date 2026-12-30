@@ -4,6 +4,15 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+const UNCERTAIN_GIT_OPERATION: &str = "SELECT EXISTS(
+    SELECT 1 FROM loop_items
+    WHERE resource_type='stand_in_git_operation'
+      AND json_extract(metadata,'$.status')='sending'
+      AND json_extract(metadata,'$.userId')=?1
+      AND json_extract(metadata,'$.workId')=?2
+      AND json_extract(metadata,'$.actionKey')=?3
+)";
+
 fn stand_in_source_key(user: i64, source: &Value) -> String {
     stand_in_record_key(
         "stand-in-source",
@@ -159,7 +168,8 @@ mod git_operation_tests {
     #[test]
     fn uncertain_git_writes_cannot_be_replayed_under_a_new_request_id() {
         let root = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let path = root.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
         let source = json!({"providerId":"@wegent/dsh-connection-git/github","profile":"account","id":"repo","kind":"repository","name":"org/repo"});
         let work = store
             .ingest_stand_in_message(
@@ -180,6 +190,36 @@ mod git_operation_tests {
         assert!(store
             .begin_git_operation(7, work, "request", &action)
             .is_err());
+        // Simulate a database written before the partial index was introduced.
+        store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP INDEX ix_loop_items_git_uncertain_operation")
+            .unwrap();
+        drop(store);
+        let store = LocalTaskStore::open(&path).unwrap();
+        {
+            let connection = store.connection().unwrap();
+            let row = read_record(&connection, &id, "stand_in_git_operation")
+                .unwrap()
+                .unwrap();
+            let mut statement = connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {UNCERTAIN_GIT_OPERATION}"))
+                .unwrap();
+            let plan = statement
+                .query_map(params![7, work, row["actionKey"].as_str()], |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(
+                plan.iter().any(|step| step.contains(
+                    "SEARCH loop_items USING INDEX ix_loop_items_git_uncertain_operation"
+                )),
+                "{plan:?}"
+            );
+        }
         assert!(store
             .begin_git_operation(7, work, "new-request", &action)
             .is_err());
@@ -661,7 +701,11 @@ impl LocalTaskStore {
             events.sort_by_key(Value::to_string);
         }
         let action_key = stand_in_record_key("git-action", &contents);
-        let uncertain:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM loop_items WHERE resource_type='stand_in_git_operation' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 AND json_extract(metadata,'$.actionKey')=?3 AND json_extract(metadata,'$.status')='sending')",params![user,work,action_key],|row|row.get(0))?;
+        let uncertain: bool = tx.query_row(
+            UNCERTAIN_GIT_OPERATION,
+            params![user, work, action_key],
+            |row| row.get(0),
+        )?;
         if uncertain {
             return Err(TaskRuntimeError::Invalid("An identical Git write has an uncertain outcome; changing requestId cannot retry it".into()));
         }
@@ -825,6 +869,55 @@ impl LocalTaskStore {
         Ok(messages)
     }
 
+    /// Load the immutable records selected for a work in the caller's order.
+    pub fn stand_in_bound_messages(
+        &self,
+        user: i64,
+        work: &str,
+        record_ids: &[&str],
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let snapshot = connection.unchecked_transaction()?;
+        let record = read_record(&snapshot, work, "stand_in_work")?
+            .filter(|record| record["userId"] == user)
+            .ok_or(TaskRuntimeError::TaskNotFound)?;
+        if record["status"] == "sending" {
+            let count = snapshot.query_row(
+                "SELECT COUNT(*) FROM loop_items INDEXED BY ix_stand_in_work_messages
+                   WHERE resource_type='stand_in_message' AND json_valid(metadata)
+                     AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2",
+                params![user, work],
+                |row| row.get(0),
+            )?;
+            check_sending_message_count(&record, count, 0)?;
+        }
+        let mut messages = Vec::with_capacity(record_ids.len());
+        {
+            let mut lookup = snapshot.prepare_cached(
+                "SELECT metadata FROM loop_items
+                   WHERE id=?1 AND resource_type='stand_in_message' AND json_valid(metadata)",
+            )?;
+            for id in record_ids {
+                let Some(raw) = lookup
+                    .query_row([id], |row| row.get::<_, String>(0))
+                    .optional()?
+                else {
+                    continue;
+                };
+                let message: Value = serde_json::from_str(&raw)
+                    .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+                if message["recordId"] == *id
+                    && message["userId"] == user
+                    && message["workId"] == work
+                {
+                    messages.push(message);
+                }
+            }
+        }
+        snapshot.commit()?;
+        Ok(messages)
+    }
+
     /// Authorization is projected by the caller from the complete history of
     /// each candidate; settled work without pending messages cannot dispatch.
     pub fn stand_in_dispatch_candidates(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
@@ -876,6 +969,18 @@ impl LocalTaskStore {
         message: &Value,
         work_id: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
+        self.ingest_stand_in_message_with_record(user, role, source, message, work_id)
+            .map(|(work, _)| work)
+    }
+
+    pub fn ingest_stand_in_message_with_record(
+        &self,
+        user: i64,
+        role: &str,
+        source: &Value,
+        message: &Value,
+        work_id: Option<&str>,
+    ) -> Result<(Value, Value), TaskRuntimeError> {
         self.ingest_stand_in_message_record(
             user,
             role,
@@ -900,6 +1005,7 @@ impl LocalTaskStore {
             message,
             MessageGrouping::Uncertain(error),
         )
+        .map(|(work, _)| work)
     }
 
     fn ingest_stand_in_message_record(
@@ -909,7 +1015,7 @@ impl LocalTaskStore {
         source: &Value,
         message: &Value,
         grouping: MessageGrouping<'_>,
-    ) -> Result<Value, TaskRuntimeError> {
+    ) -> Result<(Value, Value), TaskRuntimeError> {
         if source["delegated"] == true {
             return Err(TaskRuntimeError::Invalid(
                 "DingTalk delegation has been removed".into(),
@@ -949,7 +1055,7 @@ impl LocalTaskStore {
             )?
             .ok_or(TaskRuntimeError::TaskNotFound)?;
             connection.commit()?;
-            return Ok(result);
+            return Ok((result, existing));
         }
         let mut work = if let Some(id) = work_id {
             read_record(&connection, id, "stand_in_work")?
@@ -990,7 +1096,7 @@ impl LocalTaskStore {
         );
         refresh_work(&connection, &mut work, 1)?;
         connection.commit()?;
-        Ok(work)
+        Ok((work, record))
     }
 
     pub const STAND_IN_DISPATCH_FAILURE_LIMIT: u64 = 3;
@@ -1237,6 +1343,11 @@ mod organization_tests {
                 Err(TaskRuntimeError::StandInIncompleteDispatch)
             ));
             assert!(matches!(
+                store.stand_in_bound_messages(7, work, &[&pending_id]),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+
+            assert!(matches!(
                 store.update_stand_in_dispatch(
                     7,
                     work,
@@ -1364,6 +1475,19 @@ mod organization_tests {
         store
             .update_stand_in_dispatch(7, id, &ids, "sent", None)
             .unwrap();
+        let bound = store
+            .stand_in_bound_messages(7, id, &[&ids[1], &ids[0]])
+            .unwrap();
+        assert_eq!(bound[0]["recordId"], ids[1]);
+        assert_eq!(bound[1]["recordId"], ids[0]);
+        assert!(matches!(
+            store.stand_in_bound_messages(8, id, &[&ids[0]]),
+            Err(TaskRuntimeError::TaskNotFound)
+        ));
+        assert!(store
+            .stand_in_bound_messages(7, target_id, &[&ids[0], "missing"])
+            .unwrap()
+            .is_empty());
         let mut invalid = ids.clone();
         invalid.push("missing".into());
         assert!(store

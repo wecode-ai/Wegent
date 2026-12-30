@@ -1,6 +1,11 @@
 use super::*;
 use crate::wework_transcript_segment_manifest::*;
 use chrono::NaiveDate;
+use wegent_backend_persistence::sql_support::render_source_text;
+
+fn text_statement((sql, args): (String, Vec<StatementArg>)) -> String {
+    render_source_text(&sql, &args).unwrap()
+}
 
 fn transcript() -> TranscriptRow {
     TranscriptRow {
@@ -95,7 +100,7 @@ fn invalid_json_renders_the_pydantic_json_invalid_error() {
     let detail: Value = serde_json::from_str(&error.validation_detail()).unwrap();
     assert_eq!(detail[0]["type"], "json_invalid");
     assert_eq!(detail[0]["loc"], json!([]));
-    assert_eq!(detail[0]["input"], "not json");
+    assert!(detail[0].get("input").is_none());
     assert_eq!(
         detail[0]["url"],
         "https://errors.pydantic.dev/2.12/v/json_invalid"
@@ -139,7 +144,7 @@ fn missing_fields_render_in_declaration_order() {
         ]
     );
     assert_eq!(detail[0]["msg"], "Field required");
-    assert_eq!(detail[0]["input"], json!({}));
+    assert!(detail[0].get("input").is_none());
 }
 
 #[test]
@@ -206,13 +211,10 @@ fn lax_integer_coercion_matches_pydantic() {
 fn recorded_delta_updates_sequence_and_audit_time_only() {
     let request = parse_segment_request(&recorded_metadata()).unwrap();
     let now = datetime(2026, 10, 16, 3, 5, 15);
-    let plan = transcript_update_plan(&transcript(), &request, 3, now);
-    assert_eq!(plan.set_clause, "current_sequence=?, updated_at=?");
-    assert_eq!(plan.row_id, 1888);
-    assert_eq!(plan.binds[0], SegmentBind::Int(3));
     assert_eq!(
-        plan.binds[1],
-        SegmentBind::Text("2026-10-16 03:05:15.000000".to_string())
+        text_statement(transcript_update_statement(&transcript(), &request, 3, now)),
+        "UPDATE wework_transcripts SET current_sequence=3, updated_at='2026-10-16 03:05:15.000000' \
+         WHERE wework_transcripts.id = 1888"
     );
 }
 
@@ -221,35 +223,54 @@ fn snapshot_updates_the_archived_through_sequence() {
     let mut request = parse_segment_request(&recorded_metadata()).unwrap();
     request.format = "codex-snapshot.v1.tgz.aes256gcm".to_string();
     let now = datetime(2026, 10, 16, 3, 5, 15);
-    let plan = transcript_update_plan(&transcript(), &request, 0, now);
     assert_eq!(
-        plan.set_clause,
-        "current_sequence=?, archived_through_sequence=?, updated_at=?"
+        text_statement(transcript_update_statement(&transcript(), &request, 0, now)),
+        "UPDATE wework_transcripts SET current_sequence=3, archived_through_sequence=3, \
+         updated_at='2026-10-16 03:05:15.000000' WHERE wework_transcripts.id = 1888"
     );
-    assert_eq!(plan.binds[1], SegmentBind::Int(3));
 }
 
 #[test]
 fn changed_title_and_reactivated_state_follow_mapper_order() {
     let mut request = parse_segment_request(&recorded_metadata()).unwrap();
-    request.title = Some("new title".to_string());
+    request.title = Some("new 'title'".to_string());
     let mut stored = transcript();
     stored.state = "archived".to_string();
     stored.archived_at = datetime(2026, 10, 1, 0, 0, 0);
     let now = datetime(2026, 10, 16, 3, 5, 15);
-    let plan = transcript_update_plan(&stored, &request, 3, now);
     assert_eq!(
-        plan.set_clause,
-        "title=?, state=?, current_sequence=?, archived_at=?, updated_at=?"
+        text_statement(transcript_update_statement(&stored, &request, 3, now)),
+        "UPDATE wework_transcripts SET title='new \\'title\\'', state='active', current_sequence=3, \
+         archived_at='1970-01-01 00:00:00.000000', updated_at='2026-10-16 03:05:15.000000' \
+         WHERE wework_transcripts.id = 1888"
     );
-    assert_eq!(plan.binds[0], SegmentBind::Text("new title".to_string()));
+}
+
+#[test]
+fn segment_inserts_render_text_values_in_source_column_order() {
+    let mut request = parse_segment_request(&recorded_metadata()).unwrap();
+    request.turn_id = "turn's-id".to_string();
+    request.summary = json!({"note": "user's path\\draft"});
+    let now = datetime(2026, 10, 16, 3, 5, 15);
     assert_eq!(
-        plan.binds[3],
-        SegmentBind::Text("1970-01-01 00:00:00.000000".to_string())
+        render_source_text(
+            INSERT_ARCHIVE_QUERY,
+            &archive_insert_args(1888, 3, "object/key".into(), &request, now)
+        )
+        .unwrap(),
+        format!(
+            "INSERT INTO wework_transcript_archives \
+             (transcript_db_id, from_sequence, to_sequence, storage_key, sha256, size_bytes, format, created_at) \
+             VALUES (1888, 3, 3, 'object/key', '{}', {}, '{}', '2026-10-16 03:05:15.000000')",
+            request.sha256, request.size_bytes, request.format,
+        )
     );
     assert_eq!(
-        plan.binds[4],
-        SegmentBind::Text("2026-10-16 03:05:15.000000".to_string())
+        render_source_text(INSERT_TURN_QUERY, &turn_insert_args(1888, &request, now)).unwrap(),
+        concat!(
+            "INSERT INTO wework_transcript_turns (transcript_db_id, sequence, turn_id, payload, created_at) ",
+            r#"VALUES (1888, 3, 'turn\'s-id', '{"note": "user\'s path\\\\draft"}', '2026-10-16 03:05:15.000000')"#,
+        )
     );
 }
 
@@ -321,15 +342,6 @@ fn dump_only_locks_the_owned_transcript() {
             "(wework_transcript_turns.sequence = ? OR wework_transcript_turns.turn_id = ?)"
         )
     );
-    assert_eq!(
-        INSERT_ARCHIVE_QUERY.split_whitespace().collect::<Vec<_>>()[0..4],
-        [
-            "INSERT",
-            "INTO",
-            "wework_transcript_archives",
-            "(transcript_db_id,"
-        ]
-    );
     assert!(PRUNE_OBSOLETE_QUERY.trim_end().ends_with("LIMIT 20"));
     assert_eq!(MAX_SEGMENTS_PRUNED_PER_COMMIT, 20);
 }
@@ -355,4 +367,39 @@ fn lease_requires_client_token_and_an_unexpired_lease() {
         &other,
         datetime(2026, 10, 16, 3, 5, 15)
     ));
+}
+
+#[test]
+fn portable_turns_require_private_metadata_and_a_versioned_envelope() {
+    let mut metadata: Value = serde_json::from_str(&recorded_metadata()).unwrap();
+    metadata["format"] = json!("history-turn.v1.json.aes256gcm");
+    assert!(validate_metadata(&parse_segment_request(&metadata.to_string()).unwrap()).is_err());
+    metadata["summary"] = json!({});
+    metadata["title"] = Value::Null;
+    metadata["encrypted_preview"] = json!("encrypted");
+    assert!(validate_metadata(&parse_segment_request(&metadata.to_string()).unwrap()).is_err());
+    metadata["encrypted_preview"] = Value::Null;
+    let mut request = parse_segment_request(&metadata.to_string()).unwrap();
+    validate_metadata(&request).unwrap();
+    for (version, size, valid) in [(1, 34, true), (1, 33, false), (2, 34, false)] {
+        let mut bytes = vec![0; size];
+        bytes[..4].copy_from_slice(b"WTRN");
+        bytes[4] = version;
+        request.size_bytes = size as i64;
+        request.sha256 = wegent_storage::s3_signing::hex_sha256(&bytes);
+        assert_eq!(verify_segment(&request, &bytes).is_ok(), valid);
+        assert!(segment_object_key(1, "id", &request).ends_with(&format!(
+            "/3-history-turn-{}.json.aes256gcm",
+            request.sha256
+        )));
+    }
+}
+
+#[test]
+fn only_native_segments_can_repair_a_missing_head() {
+    assert!(validate_family(false, None).is_ok());
+    assert!(validate_family(true, None).is_err());
+    assert!(validate_family(true, Some(PORTABLE_FORMAT)).is_ok());
+    assert!(validate_family(false, Some(PORTABLE_FORMAT)).is_err());
+    assert!(validate_family(true, Some("codex-snapshot.v1.tgz.aes256gcm")).is_err());
 }

@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde_json::Value;
 
 use super::{repository, tasks::TaskResources};
-use crate::state::AppState;
+use crate::OnboardingResources;
 
 pub(super) fn reference(resource: &Value, field: &str) -> Result<(String, String)> {
     let value = resource
@@ -23,7 +23,7 @@ pub(super) fn reference(resource: &Value, field: &str) -> Result<(String, String
 }
 
 pub(super) async fn validate(
-    state: &AppState,
+    state: &OnboardingResources,
     tasks: &dyn TaskResources,
     user_id: i64,
     kind: &str,

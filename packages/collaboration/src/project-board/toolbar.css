@@ -34,10 +34,6 @@
   .project-board-action-icon {
     display: block;
   }
-
-  .project-board-search {
-    min-width: 128px;
-  }
 }
 
 @media (max-width: 767px) {

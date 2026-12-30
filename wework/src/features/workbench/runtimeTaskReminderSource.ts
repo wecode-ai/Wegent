@@ -14,12 +14,18 @@ import {
 import { sendSystemNotification } from './runtimeTaskSystemNotifications'
 
 interface Input {
+  runningProjectIssues?: RuntimeTaskReminderState['runningProjectIssues']
   items: RuntimeTaskReminderItem[]
   listedItems: RuntimeTaskReminderItem[]
   notificationPreferences: WeworkNotificationPreferences
   unreadMessageCounts: ReadonlyMap<string, number>
   preferences: AppPreferences
   publish?: (reminders: RuntimeTaskReminderState) => void
+}
+
+export interface RuntimeTaskUnreadKeySource {
+  getSnapshot: () => ReadonlySet<string>
+  subscribeKeyChanges: (listener: (keys: ReadonlySet<string>) => void) => () => void
 }
 
 export const EMPTY_RUNTIME_TASK_REMINDERS: RuntimeTaskReminderState = {
@@ -37,6 +43,7 @@ export function projectRuntimeTaskReminders(
     | 'unreadTaskKeys'
     | 'unreadMessageCounts'
     | 'hasRunningTasks'
+    | 'runningProjectIssues'
     | 'preferences'
     | 'items'
     | 'markRuntimeTaskRead'
@@ -56,7 +63,7 @@ const reminderItemIndexes = new WeakMap<
   Map<string, RuntimeTaskReminderItem>
 >()
 
-function reminderItemsByKey(items: RuntimeTaskReminderItem[]) {
+export function reminderItemsByKey(items: RuntimeTaskReminderItem[]) {
   let index = reminderItemIndexes.get(items)
   if (!index) {
     index = new Map(items.map(item => [item.key, item]))
@@ -85,6 +92,7 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
   const notified = new Set<string>()
   const awaitingMetadata = new Map<string, WeworkNotificationPreferences>()
   const listeners = new Set<() => void>()
+  const unreadKeyListeners = new Set<(keys: ReadonlySet<string>) => void>()
   let stopStore: (() => void) | undefined
   let stopFocus: (() => void) | undefined
   let generation = 0
@@ -124,13 +132,18 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
       })
       .catch(error => console.warn('[Wework] Failed to send runtime task notification', error))
   }
-  function publishSnapshot(current: Input, unreadTaskKeys: ReadonlySet<string>) {
-    const { unreadMessageCounts, items, preferences } = current
+  function publishSnapshot(
+    current: Input,
+    unreadTaskKeys: ReadonlySet<string>,
+    changedUnreadKeys: ReadonlySet<string>
+  ) {
+    const { unreadMessageCounts, items, preferences, runningProjectIssues } = current
     const hasRunningTasks = store.getSidebarSnapshot().runningTaskKeys.size > 0
     if (
       unreadTaskKeys === snapshot.unreadTaskKeys &&
       unreadMessageCounts === snapshot.unreadMessageCounts &&
       items === snapshot.items &&
+      runningProjectIssues === snapshot.runningProjectIssues &&
       preferences === snapshot.preferences &&
       hasRunningTasks === snapshot.hasRunningTasks
     )
@@ -140,12 +153,16 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
       unreadTaskKeys,
       unreadMessageCounts,
       hasRunningTasks,
+      runningProjectIssues,
       preferences,
       items,
       markRuntimeTaskRead,
     })
     current.publish?.(snapshot)
-    if (unreadChanged) for (const listener of listeners) listener()
+    if (unreadChanged) {
+      for (const listener of unreadKeyListeners) listener(changedUnreadKeys)
+      for (const listener of listeners) listener()
+    }
   }
   function reconcile() {
     if (!input || !listeners.size) return
@@ -233,9 +250,12 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
           ...[...current.unreadMessageCounts].filter(([, count]) => count > 0).map(([key]) => key),
         ])
         const previous = snapshot.unreadTaskKeys
-        const sameUnreadKeys =
-          next.size === previous.size && [...next].every(key => previous.has(key))
-        publishSnapshot(current, sameUnreadKeys ? previous : next)
+        const changedUnreadKeys = new Set<string>()
+        for (const key of next) if (!previous.has(key)) changedUnreadKeys.add(key)
+        if (next.size !== previous.size || changedUnreadKeys.size) {
+          for (const key of previous) if (!next.has(key)) changedUnreadKeys.add(key)
+        }
+        publishSnapshot(current, changedUnreadKeys.size ? next : previous, changedUnreadKeys)
       } while (pending && listeners.size)
     } finally {
       reconciling = false
@@ -243,6 +263,12 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
   }
   return {
     getSnapshot: () => snapshot.unreadTaskKeys,
+    subscribeKeyChanges(listener: (keys: ReadonlySet<string>) => void) {
+      unreadKeyListeners.add(listener)
+      return () => {
+        unreadKeyListeners.delete(listener)
+      }
+    },
     markRuntimeTaskRead,
     subscribe(listener: () => void, next: Input) {
       const previousPublisher = input?.publish

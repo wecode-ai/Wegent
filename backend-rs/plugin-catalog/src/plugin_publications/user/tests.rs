@@ -37,14 +37,13 @@ fn recorded_params() -> ListParams {
 /// The recorded `count(*)` exchange (`f1f2a8b4`, query_sequence 4006).
 #[test]
 fn recorded_count_renders_the_captured_statement() {
-    let (statement, args) = sql::count_sql(&user_conditions_test(60, &recorded_params()));
+    let statement = sql::count_sql(&user_conditions_test(60, &recorded_params()));
     let expected = format!(
         "SELECT count(*) AS count_1 FROM (SELECT {RECORDED_REQUEST_COLUMNS} \
          FROM plugin_publication_requests \
          WHERE plugin_publication_requests.submitter_user_id = 60) AS anon_1"
     );
     assert_eq!(normalize(&statement), normalize(&expected));
-    assert!(args.is_empty());
 }
 
 /// The recorded ordered page exchange (query_sequence 4007). The rendered
@@ -52,31 +51,24 @@ fn recorded_count_renders_the_captured_statement() {
 /// captured COM_QUERY exactly.
 #[test]
 fn recorded_select_renders_the_captured_statement() {
-    let (statement, args) = sql::select_sql(&user_conditions_test(60, &recorded_params()), 1, 100);
+    let statement = sql::select_sql(
+        &user_conditions_test(60, &recorded_params()),
+        1,
+        100,
+        &sql::TerminalOrder::native(),
+    );
     let expected = format!(
         "SELECT {RECORDED_REQUEST_COLUMNS} FROM plugin_publication_requests \
          WHERE plugin_publication_requests.submitter_user_id = 60 \
-         ORDER BY CASE WHEN (plugin_publication_requests.aggregate_status IN ('published', 'withdrawn', 'closed')) THEN 1 ELSE 0 END ASC, \
-         CASE WHEN (plugin_publication_requests.aggregate_status IN ('published', 'withdrawn', 'closed')) THEN NULL ELSE CASE WHEN (plugin_publication_requests.submitted_at = '1970-01-01 00:00:00') THEN plugin_publication_requests.created_at ELSE plugin_publication_requests.submitted_at END END ASC, \
-         CASE WHEN (plugin_publication_requests.aggregate_status IN ('published', 'withdrawn', 'closed')) THEN CASE WHEN (plugin_publication_requests.submitted_at = '1970-01-01 00:00:00') THEN plugin_publication_requests.created_at ELSE plugin_publication_requests.submitted_at END END DESC, \
+         ORDER BY CASE WHEN (plugin_publication_requests.aggregate_status IN ('closed', 'withdrawn', 'published')) THEN 1 ELSE 0 END ASC, \
+         CASE WHEN (plugin_publication_requests.aggregate_status IN ('closed', 'withdrawn', 'published')) THEN NULL ELSE CASE WHEN (plugin_publication_requests.submitted_at = '1970-01-01 00:00:00') THEN plugin_publication_requests.created_at ELSE plugin_publication_requests.submitted_at END END ASC, \
+         CASE WHEN (plugin_publication_requests.aggregate_status IN ('closed', 'withdrawn', 'published')) THEN CASE WHEN (plugin_publication_requests.submitted_at = '1970-01-01 00:00:00') THEN plugin_publication_requests.created_at ELSE plugin_publication_requests.submitted_at END END DESC, \
          plugin_publication_requests.id ASC \
          LIMIT 0, 100"
     );
-    let rendered = render_limit(statement, &args);
-    assert_eq!(normalize(&rendered), normalize(&expected));
-    assert_eq!(args.len(), 2);
-    assert!(matches!(&args[0], sql::SqlArg::Int(0)));
-    assert!(matches!(&args[1], sql::SqlArg::Int(100)));
-}
-
-/// Substitute the `LIMIT ?, ?` placeholders with the bound integer values,
-/// mirroring the driver's inline rendering of the captured exchange.
-fn render_limit(mut statement: String, args: &[sql::SqlArg]) -> String {
-    for sql::SqlArg::Int(value) in args {
-        statement = statement.replacen('?', &value.to_string(), 1);
-    }
-    assert!(!statement.contains('?'), "every placeholder is consumed");
-    statement
+    assert_eq!(normalize(&statement), normalize(&expected));
+    assert!(!statement.contains('?'));
+    assert!(sql::select_sql(&[], 3, 25, &sql::TerminalOrder::native()).ends_with("LIMIT 50, 25"));
 }
 
 /// The owner filter stays first and the route's own filters follow, matching
@@ -102,7 +94,7 @@ fn user_conditions_chain_in_the_source_order() {
     );
     assert_eq!(
         conditions[2],
-        "(plugin_publication_requests.aggregate_status NOT IN ('published', 'withdrawn', 'closed'))"
+        "(plugin_publication_requests.aggregate_status NOT IN ('closed', 'withdrawn', 'published'))"
     );
     assert!(conditions[3].starts_with(
         "CASE WHEN (plugin_publication_requests.submitted_at = '1970-01-01 00:00:00')"
@@ -113,7 +105,7 @@ fn user_conditions_chain_in_the_source_order() {
 
 /// Expose the submitter `WHERE` chain for the statement tests.
 fn user_conditions_test(user_id: i32, params: &ListParams) -> Vec<String> {
-    crate::plugin_publications::sql::user_conditions(user_id, params)
+    crate::plugin_publications::sql::user_conditions(user_id, params, &sql::TerminalOrder::native())
 }
 
 fn datetime(value: &str) -> NaiveDateTime {
@@ -254,3 +246,29 @@ fn opaque_fixture() -> Json<OpaqueJson> {
 
 #[derive(serde::Serialize)]
 struct EmptyObject {}
+
+#[test]
+fn cached_bytecode_order_is_shared_by_the_filter_and_all_sort_keys() {
+    let statuses = sql::TerminalOrder::parse("withdrawn,closed,published").unwrap();
+    let mut params = recorded_params();
+    params.active_only = true;
+    let conditions = sql::user_conditions(7, &params, &statuses);
+    let order = "('withdrawn', 'closed', 'published')";
+    assert_eq!(sql::count_sql(&conditions).matches(order).count(), 1);
+    let page = sql::select_sql(&conditions, 1, 100, &statuses);
+    assert_eq!(page.matches(order).count(), 4);
+    assert!(page.contains("submitter_user_id = 7"));
+}
+
+#[test]
+fn terminal_order_requires_a_permutation_of_the_known_statuses() {
+    for invalid in [
+        "",
+        "withdrawn,closed",
+        "withdrawn,closed,withdrawn",
+        "withdrawn,closed,published,extra",
+        "withdrawn,closed,published') OR 1=1 --",
+    ] {
+        assert!(sql::TerminalOrder::parse(invalid).is_err());
+    }
+}

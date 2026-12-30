@@ -1,3 +1,5 @@
+import { registerManagedPlugins } from './managed-plugins.js'
+
 export const name = 'wework-plugin-runtime'
 export const inject = ['webServer', 'weworkRequestSecurity']
 export const BASE_PATH = '/wework/plugins/v1/rpc'
@@ -41,6 +43,8 @@ export function apply(ctx) {
       return dispose
     },
   })
+
+  registerManagedPlugins(ctx, service)
 
   const request = async (pluginId, methodName, params) => {
     if (!active) throw new PluginRuntimeError('runtime_disposed', 'Plugin runtime is disposed', 503)

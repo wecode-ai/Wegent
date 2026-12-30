@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Flexible authentication for the knowledge-open endpoints
+//! Flexible authentication for attachment uploads
 //! (`app.core.security.get_auth_context`).
 //!
 //! The full source flow for the recorded cases (service API key with
@@ -23,20 +23,19 @@
 //! The `userReader` lookups go through `AppState::user_reader`
 //! (`wegent_identity::user_reader::UserByIdReader`): the public default is the direct
 //! SQL reader, and a deployment that replaces `userReader` installs its own
-//! reader before route construction, so the knowledge endpoints read the
+//! reader before route construction, so attachment uploads read the
 //! same deployment-specific path (including any `user:v2:data` cache) the
 //! source's module-level `userReader` does. The JWT and task-token fallbacks
 //! query `users` directly in the source (`db.query(User)`), so they keep the
 //! direct SQL reader.
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
+use brz_http_server::StatusCode;
 use wegent_identity::AuthServices;
 use wegent_identity::auth::{SessionClaims, UserRow};
 use wegent_identity::config::AuthConfig;
-use wegent_identity::headers::Headers as _;
 use wegent_identity::user_reader::{USER_BY_ID_QUERY, USER_BY_NAME_QUERY, UserRecord};
 
 /// A mapped source failure carrying the HTTP status and `detail` message.
@@ -65,34 +64,6 @@ impl ApiFailure {
     pub fn internal(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, detail)
     }
-
-    /// `_raise_open_knowledge_http_error`: "not found" -> 404,
-    /// "access denied"/"permission" -> 403, otherwise 400.
-    pub fn from_value_error(message: &str) -> Self {
-        let lower = message.to_ascii_lowercase();
-        if lower.contains("not found") {
-            Self::new(StatusCode::NOT_FOUND, message)
-        } else if lower.contains("access denied") || lower.contains("permission") {
-            Self::new(StatusCode::FORBIDDEN, message)
-        } else {
-            Self::new(StatusCode::BAD_REQUEST, message)
-        }
-    }
-
-    /// This failure as a plain [`FastApiError`], so sibling knowledge
-    /// endpoints can reuse the shared read pipeline under their own error
-    /// type. The mapped status and `detail` are preserved unchanged.
-    ///
-    /// [`FastApiError`]: wegent_http_compat::FastApiError
-    pub fn into_fastapi_error(self) -> wegent_http_compat::FastApiError {
-        wegent_http_compat::FastApiError::detail(self.status, self.detail)
-    }
-}
-
-impl IntoHttpError for ApiFailure {
-    fn into_http_error(self, arena: &EphemeralBytesArena) -> Response {
-        self.into_fastapi_error().into_http_error(arena)
-    }
 }
 
 /// API key prefix (`app.core.auth_utils.API_KEY_PREFIX`).
@@ -109,151 +80,6 @@ pub struct CurrentUser {
     pub id: i64,
     #[allow(dead_code)]
     pub user_name: String,
-}
-
-pub struct KnowledgeUser(pub CurrentUser);
-
-impl std::ops::Deref for KnowledgeUser {
-    type Target = CurrentUser;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-const KNOWLEDGE_AUTH_REQUIRED: &str = "Wegent-Knowledge-Auth-Required";
-const KNOWLEDGE_AUTH_INVALID_KEY: &str = "Wegent-Knowledge-Auth-Invalid-Key";
-const KNOWLEDGE_AUTH_EXPIRED_KEY: &str = "Wegent-Knowledge-Auth-Expired-Key";
-const KNOWLEDGE_AUTH_USER_NOT_FOUND: &str = "Wegent-Knowledge-Auth-User-Not-Found";
-const KNOWLEDGE_AUTH_USERNAME_REQUIRED: &str = "Wegent-Knowledge-Auth-Username-Required";
-const KNOWLEDGE_AUTH_INVALID_USERNAME: &str = "Wegent-Knowledge-Auth-Invalid-Username";
-const KNOWLEDGE_AUTH_INACTIVE: &str = "Wegent-Knowledge-Auth-Inactive";
-const KNOWLEDGE_AUTH_INVALID: &str = "Wegent-Knowledge-Auth-Invalid";
-
-impl brz_http_server::Authenticator<KnowledgeUser> for wegent_identity::auth::AppAuthenticator {
-    async fn authenticate<'a>(
-        &'a self,
-        request: brz_http_server::AuthRequest<'a>,
-    ) -> Result<KnowledgeUser, brz_http_server::AuthFailure> {
-        let value = |name| {
-            request
-                .header(name)
-                .and_then(|v| std::str::from_utf8(v).ok())
-        };
-        let headers = wegent_identity::headers::OwnedHeaders::from_pairs([
-            ("authorization", value("authorization")),
-            ("x-api-key", value("x-api-key")),
-            ("wegent-source", value("wegent-source")),
-            ("wegent-username", value("wegent-username")),
-        ]);
-        get_auth_context(self.state(), &headers.view())
-            .await
-            .map(KnowledgeUser)
-            .map_err(|error| {
-                if error.status() == brz_http_server::StatusCode::INTERNAL_SERVER_ERROR {
-                    brz_http_server::AuthFailure::Internal
-                } else {
-                    let challenge = match error.detail() {
-                        "API key is required" => KNOWLEDGE_AUTH_REQUIRED,
-                        "Invalid API key" => KNOWLEDGE_AUTH_INVALID_KEY,
-                        "API key has expired" => KNOWLEDGE_AUTH_EXPIRED_KEY,
-                        "User not found or inactive" => KNOWLEDGE_AUTH_USER_NOT_FOUND,
-                        "Username is required for service key authentication (use wegent-username header)" => {
-                            KNOWLEDGE_AUTH_USERNAME_REQUIRED
-                        }
-                        "Username can only contain letters, numbers, underscores, and hyphens" => {
-                            KNOWLEDGE_AUTH_INVALID_USERNAME
-                        }
-                        detail if detail.starts_with("User '") && detail.ends_with("' is inactive") => {
-                            KNOWLEDGE_AUTH_INACTIVE
-                        }
-                        _ => KNOWLEDGE_AUTH_INVALID,
-                    };
-                    brz_http_server::AuthFailure::invalid_credentials(challenge)
-                }
-            })
-    }
-
-    fn api_log_id<'a>(&'a self, principal: &'a KnowledgeUser) -> Option<&'a dyn std::fmt::Display> {
-        Some(&principal.0.user_name)
-    }
-
-    fn reject(
-        &self,
-        request: brz_http_server::AuthRequest<'_>,
-        failure: brz_http_server::AuthFailure,
-        arena: &brz_http_server::EphemeralBytesArena,
-    ) -> brz_http_server::Response {
-        use brz_http_server::IntoHttpError as _;
-        let error = match failure {
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: KNOWLEDGE_AUTH_INVALID_KEY,
-            } => wegent_http_compat::FastApiError::unauthorized("Invalid API key"),
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: KNOWLEDGE_AUTH_EXPIRED_KEY,
-            } => wegent_http_compat::FastApiError::unauthorized("API key has expired"),
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: KNOWLEDGE_AUTH_USER_NOT_FOUND,
-            } => wegent_http_compat::FastApiError::unauthorized("User not found or inactive"),
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: KNOWLEDGE_AUTH_USERNAME_REQUIRED,
-            } => wegent_http_compat::FastApiError::detail(
-                brz_http_server::StatusCode::BAD_REQUEST,
-                "Username is required for service key authentication (use wegent-username header)",
-            ),
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: KNOWLEDGE_AUTH_INVALID_USERNAME,
-            } => wegent_http_compat::FastApiError::detail(
-                brz_http_server::StatusCode::BAD_REQUEST,
-                "Username can only contain letters, numbers, underscores, and hyphens",
-            ),
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: KNOWLEDGE_AUTH_INACTIVE,
-            } => {
-                let username = knowledge_username(request).unwrap_or_default();
-                wegent_http_compat::FastApiError::unauthorized(format!(
-                    "User '{username}' is inactive"
-                ))
-            }
-            brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-                wegent_http_compat::FastApiError::detail(
-                    brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal server error",
-                )
-            }
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: KNOWLEDGE_AUTH_INVALID,
-            } => {
-                wegent_http_compat::FastApiError::unauthorized("Invalid authentication credentials")
-            }
-            _ => wegent_http_compat::FastApiError::unauthorized("API key is required"),
-        };
-        error.into_http_error(arena)
-    }
-}
-
-fn knowledge_username(request: brz_http_server::AuthRequest<'_>) -> Option<String> {
-    let value = |name| {
-        request
-            .header(name)
-            .and_then(|value| std::str::from_utf8(value).ok())
-    };
-    let headers = wegent_identity::headers::OwnedHeaders::from_pairs([
-        ("authorization", value("authorization")),
-        ("x-api-key", value("x-api-key")),
-        ("wegent-source", value("wegent-source")),
-        ("wegent-username", value("wegent-username")),
-    ]);
-    let headers = headers.view();
-    let username_from_key =
-        api_key_from_headers(&headers).and_then(|key| split_key_with_username(&key).1);
-    username_from_key.or_else(|| {
-        headers
-            .header("wegent-username")
-            .map(str::trim)
-            .filter(|username| !username.is_empty())
-            .map(str::to_owned)
-    })
 }
 
 /// `api_keys` columns as rendered by `db.query(APIKey)`.
@@ -485,6 +311,32 @@ pub async fn get_auth_context(
     state: &AuthServices,
     headers: &impl wegent_identity::headers::Headers,
 ) -> Result<CurrentUser, ApiFailure> {
+    authenticate(state, headers, api_key_from_headers(headers)).await
+}
+
+/// Resolve the normal authentication context, then enforce the external
+/// attachment download's API-key requirement even for a valid session.
+pub async fn get_api_key_auth_context(
+    state: &AuthServices,
+    headers: &impl wegent_identity::headers::Headers,
+) -> Result<CurrentUser, ApiFailure> {
+    let key = api_key_from_headers(headers);
+    let has_key = key.is_some();
+    let user = authenticate(state, headers, key).await?;
+    if !has_key {
+        return Err(ApiFailure::new(
+            StatusCode::UNAUTHORIZED,
+            "API key is required",
+        ));
+    }
+    Ok(user)
+}
+
+async fn authenticate(
+    state: &AuthServices,
+    headers: &impl wegent_identity::headers::Headers,
+    api_key: Option<String>,
+) -> Result<CurrentUser, ApiFailure> {
     let mysql = &state.mysql;
     let config = &state.auth;
 
@@ -493,8 +345,6 @@ pub async fn get_auth_context(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-
-    let api_key = api_key_from_headers(headers);
 
     // Fallback: JWT Bearer token when no API key is present.
     let Some(api_key) = api_key else {
@@ -556,19 +406,13 @@ pub async fn get_auth_context(
         .naive_utc()
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string();
+    let update = format!(
+        "UPDATE api_keys SET last_used_at='{now}', updated_at=now() \
+         WHERE api_keys.id = {}",
+        record.id
+    );
     mysql
-        .execute(
-            &format!(
-                "UPDATE api_keys SET last_used_at='{now}', updated_at=now() \
-                 WHERE api_keys.id = {}",
-                record.id
-            ),
-            (),
-        )
-        .await
-        .map_err(|error| ApiFailure::internal(error.to_string()))?;
-    mysql
-        .execute("COMMIT", ())
+        .with_transaction(async |tx| tx.execute(update.as_str(), ()).await.map(|_| ()))
         .await
         .map_err(|error| ApiFailure::internal(error.to_string()))?;
     // SQLAlchemy expires the ORM object on commit; the endpoint's later

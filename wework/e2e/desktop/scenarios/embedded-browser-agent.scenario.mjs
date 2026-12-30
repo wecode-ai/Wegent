@@ -10,17 +10,26 @@ import {
   readEditorFixtureState,
   verifyBrowserFullControl,
 } from '../modules/browser-full-control.mjs'
+import { disconnectDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createSetupRenderingEvidence } from '../modules/setup-rendering-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
+import { verifyBrowserAnnotationWorkflow } from './browser-annotation-regression.mjs'
+import { handlePasswordFixture, verifyBrowserPasswords } from './browser-passwords.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
+import { verifyBrowserDocumentExports } from './browser-document-exports.mjs'
+import {
+  handleBrowserBoundaryHttp,
+  verifyBrowserBoundariesAndBookmarks,
+} from './browser-profile-boundaries.mjs'
 import {
   handleBrowserHistoryModelRequest,
   verifyBrowserHistoryResume,
 } from './browser-history-resume-regression.mjs'
 import {
   handleBrowserDownloadHttp,
+  verifyAgentDownloadPolicy,
   verifyBrowserDownloadHistory,
   verifyBrowserDownloadPolicy,
 } from './browser-download-policy-regression.mjs'
@@ -32,6 +41,7 @@ import {
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
+  CLOUD_ONLY,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   EMBEDDED_BROWSER_BRIDGE_COLLISION_COMPLETION_TEXT,
@@ -41,6 +51,23 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { verifyEmbeddedBrowserClickCursor } from '../modules/embedded-browser-visibility.mjs'
+
+// A task's sidebar switch and its workspace tab have different control IDs.
+// Keep the actual workspace identity across tab projection and settings navigation.
+const ACTIVE_TASK_TAB = '[data-tab-kind="task"][aria-selected="true"]'
+const TASK_TAB_STRIP = '[data-testid="workspace-tab-strip"]'
+
+async function restoreBrowserTask(control, taskTabId, timeoutMs, scope = '') {
+  const tab = `${scope} [data-tab-kind="task"][data-tab-id="${taskTabId}"]`
+  const options = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', tab, options)
+  await control.command('waitFor', `${tab}[aria-selected="true"]`, options)
+  await control.command(
+    'waitFor',
+    `[data-workspace-tab-content="${taskTabId}"][aria-hidden="false"]`,
+    options
+  )
+}
 
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -59,11 +86,12 @@ const TRANSIENT_NOTICE_SELECTOR = '[data-testid="transient-notice"]'
 const WORKBENCH_BROWSER_LABEL_SELECTOR =
   '[data-testid="desktop-workbench-content"][data-embedded-browser-label]'
 const BROWSER_LABEL = 'workspace-browser'
-const FIXTURE_PATH = '/embedded-browser-agent-fixture'
+export const FIXTURE_PATH = '/embedded-browser-agent-fixture'
 const VISIBILITY_FIXTURE_PATH = '/embedded-browser-visibility-fixture'
+const ANNOTATION_FIXTURE_PATH = '/embedded-browser-annotation-fixture'
 const REDIRECT_PATH = '/embedded-browser-agent-redirect'
 const BRIDGE_RUNTIME_FILE = 'embedded-browser-bridge.json'
-const READY_TEXT = 'Embedded Browser Agent Fixture'
+export const READY_TEXT = 'Embedded Browser Agent Fixture'
 const FILLED_TEXT = 'filled: Alpha Beta'
 const CLICKED_TEXT = 'clicked: Alpha Beta'
 const DIRECT_FILLED_TEXT = 'filled: Gamma Delta'
@@ -101,7 +129,18 @@ async function readBrowserPanelLabel(control, scopeSelector, timeoutMs) {
   return control.command('getAttribute', selector, { value: 'data-embedded-browser-label' })
 }
 
-function fixtureHtml() {
+export async function verifyTaskBrowserLabel(control, taskId, uiTimeoutMs) {
+  const browserLabel = await readBrowserPanelLabel(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
+  assert.equal(
+    browserLabel,
+    `workspace-browser-${taskId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+    'The fresh local task did not expose its task-scoped embedded browser label'
+  )
+
+  return browserLabel
+}
+
+export function fixtureHtml() {
   return `<!doctype html>
 <html>
   <head>
@@ -149,11 +188,31 @@ function fixtureHtml() {
       <option value="app">Authenticator app</option>
     </select>
     <script>
+      if (location.search === '?captions') {
+        const video = document.createElement('video')
+        video.hidden = true
+        document.body.append(video)
+        const captions = video.addTextTrack('captions', 'English', 'en')
+        captions.mode = 'hidden'
+        captions.addCue(new VTTCue(0.125, 1.75, 'Field <i>notes</i>'))
+      }
       globalThis.$_ = 'page library value';
       const input = document.getElementById('agent-name');
       const result = document.getElementById('agent-result');
       const menuSlot = document.getElementById('agent-menu-slot');
       const menuStatus = document.getElementById('agent-menu-status');
+      let escapeCount = 0;
+      let findCount = 0;
+      document.addEventListener('keydown', event => {
+        if (event.isTrusted && event.key === 'Escape') escapeCount++;
+        if (event.isTrusted && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') findCount++;
+      });
+      Object.defineProperty(globalThis, '__weworkE2eGuestFinds', {
+        get: () => document.hasFocus() ? String(findCount) : 'unfocused'
+      });
+      Object.defineProperty(globalThis, '__weworkE2eGuestEscapes', {
+        get: () => document.hasFocus() ? String(escapeCount) : 'unfocused'
+      });
       Object.defineProperty(globalThis, '__weworkE2eEditorState', {
         get() {
           const editor = document.getElementById('script-editor');
@@ -248,6 +307,77 @@ function fixtureHtml() {
           menuSlot.append(hiddenItem, visibleItem, dupA, dupB);
         }, 80);
       });
+    </script>
+  </body>
+</html>`
+}
+
+function annotationFixtureHtml(next = false) {
+  const text = next ? 'Next annotation page' : 'Selectable browser annotation text'
+  return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>${text}</title>
+    <style>
+      body { margin: 0; padding: 96px 24px 24px; font-family: system-ui, sans-serif; }
+      #annotation-text { margin: 0 0 24px; font-size: 18px; }
+      #annotation-button, #annotation-button-replaced { display: block; font: inherit; padding: 8px 12px; }
+    </style>
+  </head>
+  <body>
+    <p id="annotation-text">${text}</p>
+    <button id="annotation-button" type="button">Annotation design target</button>
+    <script>
+      if (sessionStorage.getItem('annotation-target-replaced') === '1') {
+        const replacement = document.createElement('button')
+        replacement.id = 'annotation-button-replaced'
+        replacement.type = 'button'
+        replacement.textContent = 'Updated annotation target'
+        document.getElementById('annotation-button').replaceWith(replacement)
+      }
+    </script>
+  </body>
+</html>`
+}
+
+function dialogFixtureHtml() {
+  return `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Browser dialog fixture</title></head>
+  <body>
+    <h1>Browser dialog fixture</h1>
+    <button id="dialog-alert" type="button">Show alert</button>
+    <button id="dialog-confirm" type="button">Show confirm</button>
+    <button id="dialog-navigate" type="button">Confirm and navigate</button>
+    <button id="dialog-navigate-away" type="button">Navigate then show late dialog</button>
+    <output id="dialog-result">idle</output>
+    <script>
+      const params = new URLSearchParams(location.search)
+      const result = document.getElementById('dialog-result')
+      document.body.dataset.navigated = params.get('navigated') || ''
+      document.body.dataset.late = params.get('late') || ''
+      if (params.get('late') === '1') {
+        result.textContent = confirm('Late dialog after navigation')
+          ? 'late-accepted'
+          : 'late-dismissed'
+      }
+      document.getElementById('dialog-alert').addEventListener('click', () => {
+        alert('Approve browser alert')
+        result.textContent = 'alert-dismissed'
+      })
+      document.getElementById('dialog-confirm').addEventListener('click', () => {
+        result.textContent = confirm('Approve browser confirm')
+          ? 'confirm-accepted'
+          : 'confirm-dismissed'
+      })
+      document.getElementById('dialog-navigate').addEventListener('click', () => {
+        if (confirm('Navigate after dialog')) location.search = '?dialogs&navigated=1'
+        else result.textContent = 'navigation-dismissed'
+      })
+      document.getElementById('dialog-navigate-away').addEventListener('click', () => {
+        location.search = '?dialogs&late=1'
+      })
     </script>
   </body>
 </html>`
@@ -415,7 +545,7 @@ function browserDataCacheFixtureHtml() {
 </html>`
 }
 
-async function waitForBridgeIdentity(executorHome, timeoutMs) {
+export async function waitForBridgeIdentity(executorHome, timeoutMs) {
   const runtimePath = join(executorHome, 'runtime', BRIDGE_RUNTIME_FILE)
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
@@ -461,7 +591,7 @@ async function startForeignBridgeRuntime(runtimePath) {
   return () => new Promise(resolvePromise => server.close(resolvePromise))
 }
 
-async function callBridge(identity, payload, label = BROWSER_LABEL) {
+export async function callBridge(identity, payload, label = BROWSER_LABEL) {
   const body = await callBridgeResponse(identity, payload, label)
   assert.equal(body.ok, true, `Bridge action failed: ${JSON.stringify(body)}`)
   return body.data
@@ -526,6 +656,22 @@ async function clearBrowserData(control, clickSelector, timeoutMs) {
   return notice
 }
 
+async function openLocalFileViaAddressBar(control, bridgeCall, url, timeoutMs) {
+  const before = await bridgeCall({ action: 'pageState', timeoutMs: 5_000 })
+  await control.command('waitFor', BROWSER_INPUT_SELECTOR, { visible: true, timeoutMs })
+  await control.command('submit', BROWSER_INPUT_SELECTOR, { value: url })
+  await waitForValue(
+    () => bridgeCall({ action: 'pageState', timeoutMs: 5_000 }),
+    state =>
+      state &&
+      state.url === url &&
+      state.documentId !== before.documentId &&
+      state.isLoading === false,
+    'The local file did not finish loading: ' + url,
+    timeoutMs
+  )
+}
+
 async function waitForControlValue(control, selector, expected, timeoutMs, message) {
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
@@ -545,6 +691,13 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     { value: 'data-embedded-browser-label', visible: true }
   )
   const host = `[data-wework-browser-webview="${label}"]`
+  const webview = `webview[data-wework-browser-label="${label}"]`
+  const focusGuest = async () => {
+    await control.command('waitFor', webview, { visible: true, timeoutMs })
+    await control.command('focusMainWindow', 'body')
+    await control.command('focus', webview)
+    await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  }
   const motionHost = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-motion-host"]`
   const motion = `${shell} [data-testid="right-workspace-panel-motion"]`
   const nativeMotion = `[data-wework-browser-motion="${label}"]`
@@ -557,6 +710,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     })
     let sample
     try {
+      await focusGuest()
       await control.command('pressWindowKey', 'body', { key, value: label })
       await control.command('waitFor', `${shell}[data-panel-present="false"]`, { timeoutMs })
       await control.command('waitFor', host, { visible: false, timeoutMs })
@@ -623,12 +777,171 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       'Toggling the panel lost the browser URL'
     )
     const sidePanelKey = process.platform === 'win32' ? 'Control+Alt+B' : 'Meta+Alt+B'
+    await focusGuest()
     await control.command('pressWindowKey', 'body', { key: sidePanelKey, value: label })
     await control.command('waitFor', `${shell}[aria-hidden="true"]`, { timeoutMs })
     await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
     await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
     await control.command('waitFor', host, { visible: true, timeoutMs })
     await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+    await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+
+    // Verify guest find and match-navigation forwarding, focus-aware switching with
+    // conversation find, and hiding/reopening the browser without stale find ownership.
+    const isMac = process.platform === 'darwin'
+    const findKey = isMac ? 'Meta+F' : 'Control+F'
+    const nextMatchKey = isMac ? 'Meta+G' : 'Control+G'
+    const previousMatchKey = isMac ? 'Meta+Shift+G' : 'Control+Shift+G'
+    const browserFindBar = '[data-testid="workspace-browser-find-bar"]'
+    const browserFindInput = '[data-testid="workspace-browser-find-input"]'
+    const browserFindCount = '[data-testid="workspace-browser-find-count"]'
+    const conversationFindBar = '[data-testid="conversation-find-bar"]'
+    const conversationFindInput = '[data-testid="conversation-find-input"]'
+
+    await focusGuest()
+    await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+    await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', conversationFindBar)),
+      0,
+      'Opening browser find from the guest webview must not open conversation find'
+    )
+    await control.command('fill', browserFindInput, { value: 'agent' })
+    await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    const initialFindCount = (await control.command('getText', browserFindCount)).trim()
+    assert.match(initialFindCount, /^1 \/ \d+ (?:results|个结果)$/)
+    const totalFindMatches = Number(initialFindCount.match(/^1 \/ (\d+)/)?.[1] ?? 0)
+    assert.ok(
+      totalFindMatches >= 2,
+      'Expected multiple browser matches for navigation, got ' + initialFindCount
+    )
+
+    await focusGuest()
+    await control.command('pressWindowKey', 'body', { key: nextMatchKey, value: label })
+    await control.command('waitFor', browserFindCount, { text: '2 / ', timeoutMs })
+    await control.command('pressWindowKey', 'body', { key: previousMatchKey, value: label })
+    await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    if (!isMac) {
+      await control.command('pressWindowKey', 'body', { key: 'F3', value: label })
+      await control.command('waitFor', browserFindCount, { text: '2 / ', timeoutMs })
+      await control.command('pressWindowKey', 'body', { key: 'Shift+F3', value: label })
+      await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    }
+
+    await control.command('click', ACTIVE_COMPOSER_SELECTOR)
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'Switching Cmd/Ctrl+F back to the conversation must close browser find'
+    )
+    assert.equal(
+      await control.command('getAttribute', shell, { value: 'aria-hidden' }),
+      'false',
+      'Searching the conversation must keep the right browser panel open'
+    )
+
+    await focusGuest()
+    await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+    await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', conversationFindBar)),
+      0,
+      'Forwarding Cmd/Ctrl+F from the browser guest must dismiss conversation find'
+    )
+
+    await control.command('nativePress', browserFindInput, { key: sidePanelKey })
+    await control.command('waitFor', shell + '[aria-hidden="true"]', { timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
+    await control.command('waitFor', shell + '[aria-hidden="false"]', { timeoutMs })
+    await control.command('waitFor', host, { visible: true, timeoutMs })
+    await control.command('waitFor', shell + '[data-panel-settled="true"]', { timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'Reopening a hidden browser tab must not restore a stale find bar alongside conversation find'
+    )
+    assert.equal(Number(await control.command('getElementCount', conversationFindBar)), 1)
+
+    await control.command('nativePress', conversationFindInput, { key: 'Escape' })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'A reopened retained browser must not claim Cmd/Ctrl+F from the conversation'
+    )
+    await control.command('nativePress', conversationFindInput, { key: 'Escape' })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+
+    const guestEscapes = () =>
+      control.command('getEmbeddedBrowserWindowValue', 'body', {
+        value: JSON.stringify({ label, key: '__weworkE2eGuestEscapes' }),
+        timeoutMs,
+      })
+    await focusGuest()
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+      await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+      assert.equal(await control.command('getValue', browserFindInput), '')
+      await control.command('fill', browserFindInput, { value: 'agent' })
+      await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+      // An annotation temporarily owns Escape while the find bar is hidden.
+      await control.command('click', shell + ' [data-testid="workspace-browser-annotate-button"]')
+      await control.command(
+        'waitFor',
+        shell + ' [data-testid="workspace-browser-annotation-close-button"]',
+        {
+          visible: true,
+          timeoutMs,
+        }
+      )
+      await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+      assert.equal(
+        await control.command(
+          'nativePress',
+          shell + ' [data-testid="workspace-browser-annotation-close-button"]',
+          { key: findKey }
+        ),
+        'workspace-browser-annotation-close-button',
+        'The annotation toolbar must keep focus instead of opening conversation find'
+      )
+      assert.equal(Number(await control.command('getElementCount', conversationFindBar)), 0)
+      await focusGuest()
+      await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+      await waitForValue(
+        () =>
+          control.command('getEmbeddedBrowserWindowValue', 'body', {
+            value: JSON.stringify({ label, key: '__weworkE2eGuestFinds' }),
+            timeoutMs,
+          }),
+        count => count === String(cycle + 1),
+        'Page find must leave the annotation shortcut and focus in the guest',
+        timeoutMs
+      )
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+      assert.equal(await control.command('getValue', browserFindInput), 'agent')
+      await focusGuest()
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+      // Sending a second key can refocus the guest, so verify focus before doing so.
+      assert.equal(await guestEscapes(), String(cycle), 'Find must consume Esc and keep page focus')
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await waitForValue(
+        guestEscapes,
+        count => count === String(cycle + 1),
+        'The focused page must receive Esc when find is closed',
+        timeoutMs
+      )
+    }
   } finally {
     await control.command('setReducedMotion', 'body', { value: 'system' })
   }
@@ -644,6 +957,55 @@ async function verifyPendingApprovalTakeover(bridgeCall, control, label, timeout
   await control.command('waitFor', BROWSER_AGENT_RESUME_SELECTOR, { timeoutMs })
   await control.command('click', BROWSER_AGENT_RESUME_SELECTOR)
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { timeoutMs })
+}
+
+async function verifyBrowserScrollOrigins(bridgeCall, control, timeoutMs) {
+  const focus = await bridgeCall({ action: 'focus', selector: '#agent-scroll-box' })
+  assert.equal(focus.ok, true)
+  const down = await bridgeCall({
+    action: 'scroll',
+    selector: '#agent-scroll-box',
+    options: { direction: 'down', amount: 500 },
+  })
+  assert.equal(down.ok, true)
+  const readOffset = async expression =>
+    (await bridgeCall({ action: 'evaluate', expression, timeoutMs: 5_000 })).value
+  const boxOffset = 'document.querySelector("#agent-scroll-box").scrollTop'
+  assert.ok((await readOffset(boxOffset)) > 0)
+  const scrollUp = () =>
+    bridgeCall({
+      action: 'scroll',
+      options: { direction: 'up', amount: 7000 },
+      timeoutMs: 5_000,
+    })
+  const upward = await scrollUp()
+  await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  assert.equal(
+    Number(await control.command('getElementCount', BROWSER_AGENT_STATUS_SELECTOR)),
+    0,
+    'Unexpected browser warning: ' + JSON.stringify(upward.error)
+  )
+  assert.equal(upward.ok, true)
+  assert.ok(upward.warnings.some(warning => warning.code === 'nested_scroll_container_selected'))
+  const boundary = await scrollUp()
+  assert.equal(boundary.ok, true)
+  assert.ok(boundary.warnings.some(warning => warning.code === 'scroll_delta_clamped'))
+  assert.equal(await readOffset(boxOffset), 0)
+  const page = await bridgeCall({
+    action: 'scroll',
+    x: 0,
+    y: 0,
+    options: { direction: 'up', amount: 7000 },
+    timeoutMs: 5_000,
+  })
+  assert.equal(page.ok, true, JSON.stringify(page.error))
+  assert.ok(page.warnings.some(warning => warning.code === 'body_scroll_fallback'))
+  assert.equal(await readOffset('window.scrollY'), 0)
+  await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  await control.command('waitFor', BROWSER_AGENT_STATUS_SELECTOR, {
+    visible: false,
+    timeoutMs: 2_000,
+  })
 }
 
 async function verifyPendingApprovalWaitTimeout(bridgeCall, control, timeoutMs) {
@@ -836,7 +1198,7 @@ async function verifyHiddenApprovalHandoff(
       'Opening settings must not decide the pending operation'
     )
     await control.command('click', '[data-testid="settings-back-button"]')
-    await control.command('click', `[data-testid="${taskTabId}"]`)
+    await restoreBrowserTask(control, taskTabId, timeoutMs, TASK_TAB_STRIP)
     await control.command(
       'waitFor',
       `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`,
@@ -1220,6 +1582,373 @@ async function withBrowserMcp(identity, label, callback) {
   }
 }
 
+async function verifyBatchCloseAndRename(run, control, fixtureUrl, target, timeoutMs) {
+  const last =
+    '[data-testid="right-workspace-tabs-viewport"] > [role="tab"][data-testid^="right-workspace-browser-tab-"]:last-child:not([aria-selected="true"])'
+  const visible = { visible: true, timeoutMs }
+  await control.command('waitFor', last, visible)
+  const id = await control.command('getAttribute', last, { value: 'data-testid', visible: true })
+  const tab = `[role="tab"][data-testid="${id}"]`
+  const extra = new Set()
+  for (const i of [1, 2]) {
+    const opened = await run('browser_new_tab', {
+      url: fixtureUrl + '?close=' + i,
+      background: true,
+      temporary: true,
+      timeoutMs: 8_000,
+    })
+    extra.add(opened.tabId)
+  }
+  assert.equal(extra.size, 2)
+  await control.command('contextMenu', tab)
+  await control.command('clickWhenEnabled', '[data-testid="browser-tab-close-right"]', {
+    timeoutMs,
+  })
+  await waitForValue(
+    () => run('browser_tabs'),
+    state =>
+      !state.tabs.some(item => extra.has(item.tabId)) &&
+      state.tabs.some(item => item.tabId === target.tabId && item.documentId === target.documentId),
+    'Closing tabs to the right did not preserve the original background document',
+    timeoutMs
+  )
+  await control.command('contextMenu', tab)
+  await control.command('clickWhenEnabled', '[data-testid="browser-tab-rename"]', { timeoutMs })
+  const input = '[data-testid="browser-tab-title"]'
+  await control.command('waitFor', input, visible)
+  await control.command('fill', input, { value: 'SavedCaptions' })
+  await control.command('clickWhenEnabled', '[data-testid="browser-tab-save-name"]', { timeoutMs })
+  await control.command('waitFor', tab, { ...visible, text: 'SavedCaptions' })
+}
+
+async function verifyScopedBrowserTab(
+  callTool,
+  fixtureUrl,
+  control,
+  downloadsPath,
+  electronUserDataDirectory,
+  timeoutMs
+) {
+  const run = async (name, args, error = false) => parseToolJson(await callTool(name, args, error))
+  const initial = await run('browser_tabs')
+  const foreground = initial.tabs.find(tab => tab.active)
+  assert.ok(foreground?.documentId, 'Expected a foreground document before opening a temporary tab')
+
+  // Opening the same URL must reveal the retained page even when no navigation is needed.
+  const shell = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
+  await run('browser_hide_panel', { tabId: foreground.tabId })
+  await control.command('waitFor', `${shell}[data-panel-present="false"]`, { timeoutMs })
+  await waitForValue(
+    () => run('browser_tab', { tabId: foreground.tabId }),
+    tab => tab.visible === false,
+    'The retained browser guest did not become hidden',
+    timeoutMs
+  )
+  await run('browser_open', { url: fixtureUrl })
+  await control.command('waitFor', `${shell}[aria-hidden="false"][data-panel-settled="true"]`, {
+    timeoutMs,
+  })
+  const reopened = await waitForValue(
+    () => run('browser_tabs'),
+    state => state.tabs.some(tab => tab.active && tab.visible),
+    'Opening the retained page did not reveal the browser',
+    timeoutMs
+  )
+  assert.equal(reopened.tabs.length, initial.tabs.length)
+  const shown = reopened.tabs.find(tab => tab.active)
+  assert.equal(shown.tabId, foreground.tabId)
+  assert.equal(shown.documentId, foreground.documentId)
+
+  const second = await run('browser_new_tab', {
+    url: fixtureUrl + '?captions',
+    background: true,
+    temporary: true,
+    timeoutMs: 8_000,
+  })
+  const target = { tabId: second.tabId, documentId: second.documentId }
+  assert.notEqual(second.tabId, foreground.tabId)
+  assert.equal(second.purpose, 'temporary')
+  const presentation = await run('browser_present_probe', target)
+  assert.equal(presentation.presentation, 'panel')
+  assert.equal(presentation.visible, false)
+  const visible = await run('browser_tab', { tabId: foreground.tabId })
+  assert.equal(visible.active, true)
+  assert.equal(visible.documentId, foreground.documentId)
+
+  // Match the background tab by its URL in both search surfaces without navigating.
+  const address = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-panel"]:not(.hidden) [data-testid="workspace-browser-url-input"]`
+  await control.command('fill', address, { value: 'captions' })
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-browser-switch-option"][title="${fixtureUrl}?captions"]`,
+    { visible: true, timeoutMs }
+  )
+  const composer = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
+  const draft = await control.command('getValue', composer)
+  try {
+    await control.command('fill', composer, { value: '@captions' })
+    await control.command('waitFor', `[data-testid="browser-mention-${second.tabId}"]`, {
+      visible: true,
+      timeoutMs,
+    })
+    await control.command('fill', composer, { value: '' })
+    await verifyBatchCloseAndRename(run, control, fixtureUrl, target, timeoutMs)
+    await control.command('fill', composer, { value: '@SavedCaptions' })
+    await control.command('waitFor', `[data-testid="browser-mention-${second.tabId}"]`, {
+      text: 'SavedCaptions',
+      visible: true,
+      timeoutMs,
+    })
+  } finally {
+    await control.command('fill', composer, { value: draft })
+  }
+
+  // Choosing the full renamed title must switch documents without submitting a web search.
+  await control.command('fill', address, { value: 'SavedCaptions' })
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="workspace-browser-switch-option"][title="${fixtureUrl}?captions"]`,
+    { visible: true, text: 'SavedCaptions', timeoutMs }
+  )
+  const waitForActiveDocument = tab =>
+    waitForValue(
+      () => run('browser_tabs'),
+      state =>
+        state.tabs.some(
+          item => item.active && item.tabId === tab.tabId && item.documentId === tab.documentId
+        ),
+      'Expected the original document to become active for ' + tab.tabId,
+      timeoutMs
+    )
+  await waitForActiveDocument(target)
+  await run('browser_select_tab', { tabId: foreground.tabId })
+  await waitForActiveDocument(foreground)
+
+  const match = await run('browser_locate', {
+    ...target,
+    locator: [{ selector: 'body' }, { role: 'textbox', name: 'Agent name' }],
+  })
+  assert.equal(match.count, 1)
+  assert.ok(match.locatorIdentity)
+  const tree = await run('browser_ax_probe', { ...target, maxNodes: 12 })
+  assert.equal(tree.kind, 'browser.ax')
+  assert.ok(tree.nodes.length > 0 && tree.nodes.length <= 12)
+  assert.ok(tree.nodes.every(node => !Object.hasOwn(node, 'value')))
+  await verifyBrowserDocumentExports({ control, run, target, downloadsPath, timeoutMs })
+  await run('browser_navigate', { ...target, url: fixtureUrl + '?changed', timeoutMs: 8_000 })
+  const stale = await run('browser_inspect', target, true)
+  assert.equal(stale.error.code, 'stale_tab')
+  const staleExport = await run('browser_export_subtitles', target, true)
+  assert.equal(staleExport.error.code, 'stale_tab')
+  const readTab = () => run('browser_tab', { tabId: second.tabId })
+  const changed = await readTab()
+  assert.equal(changed.canGoBack, true)
+  await run('browser_back', {
+    tabId: second.tabId,
+    documentId: changed.documentId,
+    timeoutMs: 4_000,
+  })
+  const restored = await readTab()
+  assert.equal(restored.canGoForward, true)
+  assert.notEqual(restored.documentId, target.documentId)
+  await run('browser_forward', {
+    tabId: second.tabId,
+    documentId: restored.documentId,
+    timeoutMs: 4_000,
+  })
+  const revisited = await readTab()
+  assert.equal(revisited.visible, false)
+  assert.notEqual(revisited.documentId, changed.documentId)
+  const finished = await run('browser_finish_tabs', { keep: [] })
+  assert.deepEqual(finished.closed, [second.tabId])
+  const remaining = await run('browser_tabs')
+  assert.equal(
+    remaining.tabs.some(tab => tab.tabId === second.tabId),
+    false
+  )
+  assert.equal(remaining.tabs.find(tab => tab.active)?.documentId, foreground.documentId)
+  return verifyBrowserBoundariesAndBookmarks({
+    control,
+    run,
+    foreground,
+    fixtureUrl,
+    electronUserDataDirectory,
+    timeoutMs,
+  })
+}
+
+async function verifyBrowserDialogEvents(callTool, control, fixtureUrl, timeoutMs) {
+  const run = async (name, args, expectError = false) =>
+    parseToolJson(await callTool(name, args, expectError))
+  const tabs = await run('browser_tabs')
+  const foreground = tabs.tabs.find(tab => tab.active)
+  assert.ok(foreground?.tabId, 'Expected an active browser tab before dialog checks')
+  let createdTabId = ''
+  let currentDocumentId = ''
+  const target = () => ({ tabId: createdTabId, documentId: currentDocumentId })
+  const refreshTarget = async () => {
+    const state = await run('browser_tab', { tabId: createdTabId })
+    assert.ok(state.documentId, 'Dialog fixture tab did not expose its document identity')
+    currentDocumentId = state.documentId
+  }
+  const waitForResult = async expected => {
+    // Chromium's throwOnSideEffect read-only guard rejects getElementById as a
+    // potentially side-effectful DOM call. querySelector performs the same read.
+    const waited = await run('browser_wait_for', {
+      ...target(),
+      condition: {
+        expression: `document.querySelector('#dialog-result')?.textContent === ${JSON.stringify(expected)}`,
+      },
+      timeoutMs: 5_000,
+    })
+    assert.equal(waited.ok, true, JSON.stringify(waited))
+    assert.equal(waited.condition?.expressionMatched, true, JSON.stringify(waited))
+  }
+  const approveClick = async (selector, options, expectError = false) => {
+    const pending = await beginBrowserApproval(
+      control,
+      async () => run('browser_click', { ...target(), selector, ...options }, expectError),
+      BROWSER_AGENT_APPROVE_SELECTOR,
+      timeoutMs
+    )
+    await control.command(
+      'click',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`
+    )
+    await control.command(
+      'waitFor',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`,
+      { visible: false, timeoutMs }
+    )
+    return pending.result()
+  }
+  try {
+    const created = await run('browser_new_tab', {
+      url: `${fixtureUrl}?dialogs`,
+      temporary: true,
+      timeoutMs: 8_000,
+    })
+    createdTabId = created.tabId ?? ''
+    currentDocumentId = created.documentId ?? ''
+    assert.ok(createdTabId && currentDocumentId, 'Dialog fixture tab did not open')
+
+    // Navigation can finish before Electron gives the new guest its first viewport.
+    const ready = await run('browser_wait_for', {
+      ...target(),
+      condition: {
+        selectorVisible: '#dialog-alert',
+        expression: 'window.innerWidth > 0 && window.innerHeight > 0',
+      },
+      timeoutMs: 5_000,
+    })
+    assert.equal(ready.ok, true, JSON.stringify(ready))
+    assert.equal(ready.condition?.expressionMatched, true, JSON.stringify(ready))
+
+    const alert = await run('browser_click', {
+      ...target(),
+      selector: '#dialog-alert',
+      expect: 'dialog',
+      dialogText: 'Approve browser alert',
+      eventTimeoutMs: 5_000,
+    })
+    assert.equal(alert.ok, true, JSON.stringify(alert))
+    assert.equal(alert.kind, 'browser.dialog')
+    assert.equal(alert.type, 'alert')
+    assert.equal(alert.accepted, false)
+    await waitForResult('alert-dismissed')
+
+    const confirm = await approveClick('#dialog-confirm', {
+      expect: 'dialog',
+      accept: true,
+      dialogText: 'Approve browser confirm',
+      eventTimeoutMs: 5_000,
+    })
+    assert.equal(confirm.ok, true, JSON.stringify(confirm))
+    assert.equal(confirm.kind, 'browser.dialog')
+    assert.equal(confirm.type, 'confirm')
+    assert.equal(confirm.accepted, true)
+    await waitForResult('confirm-accepted')
+
+    // Electron does not implement window.prompt(); prompt dialog handling is
+    // covered by the browser trigger contract test.
+
+    const navigation = await approveClick('#dialog-navigate', {
+      expect: 'dialog',
+      accept: true,
+      dialogText: 'Navigate after dialog',
+      waitForNavigation: true,
+      eventTimeoutMs: 8_000,
+    })
+    assert.equal(navigation.ok, true, JSON.stringify(navigation))
+    assert.equal(navigation.navigated, true, JSON.stringify(navigation))
+    await refreshTarget()
+    const navigated = await run('browser_wait_for', {
+      ...target(),
+      condition: { expression: "document.body.dataset.navigated === '1'" },
+      timeoutMs: 5_000,
+    })
+    assert.equal(navigated.ok, true, JSON.stringify(navigated))
+
+    const reset = await run('browser_navigate', {
+      ...target(),
+      url: `${fixtureUrl}?dialogs`,
+      timeoutMs: 8_000,
+    })
+    assert.equal(reset.ok, true, JSON.stringify(reset))
+    await refreshTarget()
+
+    // Navigation wins the race with the expected dialog: the late dialog belongs to a new
+    // document and must be dismissed instead of accepted.
+    const late = await approveClick(
+      '#dialog-navigate-away',
+      {
+        expect: 'dialog',
+        accept: true,
+        dialogText: 'Late dialog after navigation',
+        eventTimeoutMs: 8_000,
+      },
+      true
+    )
+    assert.equal(late.ok, false, JSON.stringify(late))
+    assert.equal(late.error?.code, 'dialog_changed', JSON.stringify(late))
+    await refreshTarget()
+    const lateState = await run('browser_wait_for', {
+      ...target(),
+      condition: {
+        expression:
+          "document.body.dataset.late === '1' && document.querySelector('#dialog-result')?.textContent === 'late-dismissed'",
+      },
+      timeoutMs: 5_000,
+    })
+    assert.equal(lateState.ok, true, JSON.stringify(lateState))
+
+    await run('browser_select_tab', { tabId: foreground.tabId })
+    await waitForValue(
+      () => run('browser_tabs'),
+      state => state.tabs.find(tab => tab.active)?.tabId === foreground.tabId,
+      'Foreground tab did not activate before dialog cleanup',
+      timeoutMs
+    )
+    const finished = await run('browser_finish_tabs', { keep: [] })
+    assert.ok(
+      finished.closed.includes(createdTabId),
+      `Dialog fixture tab was not released after dialog checks: ${JSON.stringify(finished)}`
+    )
+    const remaining = await run('browser_tabs')
+    assert.equal(
+      remaining.tabs.find(tab => tab.active)?.tabId,
+      foreground.tabId,
+      'Dialog checks did not restore the foreground tab'
+    )
+    createdTabId = ''
+  } finally {
+    if (createdTabId) {
+      await run('browser_select_tab', { tabId: foreground.tabId }).catch(() => undefined)
+      await run('browser_finish_tabs', { keep: [] }).catch(() => undefined)
+    }
+  }
+}
+
 function findNode(inspect, predicate, description) {
   const node = inspect.nodes.find(predicate)
   assert.ok(node, `${description} was not present in inspect result`)
@@ -1254,6 +1983,8 @@ export function createDesktopScenario({
   const downloadsPath = join(resultDir, 'e2e-downloads')
 
   return {
+    electronLaunchArguments: ['--use-fake-device-for-media-stream'],
+    requiresNativeCloudAuthorization: CLOUD_ONLY,
     appEnvironment: {
       WEWORK_E2E_DOWNLOADS_DIR: downloadsPath,
     },
@@ -1263,6 +1994,8 @@ export function createDesktopScenario({
     async handleHttp(request, response, url) {
       if (await handleBrowserHistoryModelRequest(request, response, url)) return true
       if (await handleBrowserDownloadHttp(request, response, url)) return true
+      if (await handlePasswordFixture(request, response, url)) return true
+      if (handleBrowserBoundaryHttp(request, response, url)) return true
       if (request.method === 'GET' && url.pathname === REDIRECT_PATH) {
         response.writeHead(302, { location: FIXTURE_PATH })
         response.end()
@@ -1271,6 +2004,11 @@ export function createDesktopScenario({
       if (request.method === 'GET' && url.pathname === VISIBILITY_FIXTURE_PATH) {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
         response.end(visibilityFixtureHtml())
+        return true
+      }
+      if (request.method === 'GET' && url.pathname === ANNOTATION_FIXTURE_PATH) {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        response.end(annotationFixtureHtml(url.searchParams.get('next') === '1'))
         return true
       }
       if (request.method === 'GET' && url.pathname === BROWSER_DATA_COOKIE_PATH) {
@@ -1295,14 +2033,24 @@ export function createDesktopScenario({
       if (request.method !== 'GET' || url.pathname !== FIXTURE_PATH) return false
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       response.end(
-        url.searchParams.has('video-settings')
-          ? videoSettingsFixtureHtml(READY_TEXT)
-          : fixtureHtml()
+        url.searchParams.has('dialogs')
+          ? dialogFixtureHtml()
+          : url.searchParams.has('video-settings')
+            ? videoSettingsFixtureHtml(READY_TEXT)
+            : fixtureHtml()
       )
       return true
     },
 
     async verify(control) {
+      // Core needs its renderer-only cloud session for startup checks. Switch to
+      // the local vault afterwards, including when the runner reseeds on restart.
+      const prepareBrowserProfile = async () => {
+        if (CLOUD_ONLY) return
+        await disconnectDesktopCloud(control)
+        await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]')
+      }
+      await prepareBrowserProfile()
       await ensureExperimentalFeaturesEnabled(control)
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
       const fixtureUrl = `${control.url}${FIXTURE_PATH}`
@@ -1345,12 +2093,7 @@ export function createDesktopScenario({
         )
         await captureSetupRendering('submitted')
         taskId = await waitForRuntimeTaskId(control, uiTimeoutMs)
-        browserLabel = await readBrowserPanelLabel(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
-        assert.equal(
-          browserLabel,
-          `workspace-browser-${taskId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
-          'The fresh local task did not expose its task-scoped embedded browser label'
-        )
+        browserLabel = await verifyTaskBrowserLabel(control, taskId, uiTimeoutMs)
         // The setup includes a real browser tool call and a model continuation.
         // Wait for the same task's completed turn before timing its DOM rendering.
         await waitForWorkbenchDebugState(
@@ -1395,6 +2138,7 @@ export function createDesktopScenario({
       const restartBrowser = async url => {
         const previousPid = control.applicationProcessId
         await restartDesktopApp()
+        await prepareBrowserProfile()
         assert.notEqual(control.applicationProcessId, previousPid, 'The download host must restart')
         await control.command(
           'clickWhenEnabled',
@@ -1417,6 +2161,7 @@ export function createDesktopScenario({
         verifyBrowserChromeFocus({
           control,
           bridgeCall,
+          openLocalFile: url => openLocalFileViaAddressBar(control, bridgeCall, url, uiTimeoutMs),
           fixtureUrl,
           address: BROWSER_INPUT_SELECTOR,
           resultDir,
@@ -1623,28 +2368,25 @@ export function createDesktopScenario({
       await control.command('click', firstTaskRowSelector)
       await waitForRuntimeTask(control, taskId, uiTimeoutMs)
       control.setScenario('embedded_browser_bridge_collision')
-      const firstTaskTabTestId = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
-      assert.ok(firstTaskTabTestId, 'The browser task did not expose its workspace tab identity')
+      const firstTaskTabId = await control.command('getAttribute', ACTIVE_TASK_TAB, {
+        value: 'data-tab-id',
+        visible: true,
+      })
+      assert.ok(firstTaskTabId, 'The browser task did not expose its workspace tab identity')
       await control.command('click', '[data-testid="workspace-tab-add"]')
       await control.command('click', '[data-testid="workspace-tab-add-task"]')
-      await control.command('waitFor', '[data-tab-kind="task"][aria-selected="true"]', {
-        timeoutMs: uiTimeoutMs,
+      const selectedTab = `${TASK_TAB_STRIP} ${ACTIVE_TASK_TAB}`
+      await control.command('waitFor', selectedTab, { visible: true, timeoutMs: uiTimeoutMs })
+      const secondTaskTabId = await control.command('getAttribute', selectedTab, {
+        value: 'data-tab-id',
+        visible: true,
       })
-      const secondTaskTabTestId = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
+      assert.ok(secondTaskTabId, 'The added task did not expose its workspace tab identity')
       assert.notEqual(
-        secondTaskTabTestId,
-        firstTaskTabTestId,
+        secondTaskTabId,
+        firstTaskTabId,
         'Opening another task tab did not make the browser-owning task inactive'
       )
-      const secondTaskTabId = secondTaskTabTestId.replace('workspace-tab-select-', '')
       const activeBrowserLabel = await readBrowserPanelLabel(
         control,
         `[data-testid="workspace-tab-content-${secondTaskTabId}"]`,
@@ -1694,14 +2436,13 @@ export function createDesktopScenario({
         inactiveInspect.inspectText.includes(READY_TEXT),
         'The inactive task browser did not load the requested page'
       )
-      const selectedTaskAfterBackgroundCalls = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
+      const selectedTaskAfterBackgroundCalls = await control.command('getAttribute', selectedTab, {
+        value: 'data-tab-id',
+        visible: true,
+      })
       assert.equal(
         selectedTaskAfterBackgroundCalls,
-        secondTaskTabTestId,
+        secondTaskTabId,
         'Inactive task browser calls changed the selected task tab'
       )
       const activeLabelAfterBackgroundCalls = await readBrowserPanelLabel(
@@ -1714,10 +2455,7 @@ export function createDesktopScenario({
         activeBrowserLabel,
         'Inactive task browser calls changed the active task browser host'
       )
-      const inactiveTaskSurfaceSelector = `[data-testid="workspace-tab-content-${firstTaskTabTestId.replace(
-        'workspace-tab-select-',
-        ''
-      )}"]`
+      const inactiveTaskSurfaceSelector = `[data-testid="workspace-tab-content-${firstTaskTabId}"]`
       const inactiveTaskAriaHidden = await control.command(
         'getAttribute',
         inactiveTaskSurfaceSelector,
@@ -1742,19 +2480,14 @@ export function createDesktopScenario({
         control,
         bridgeIdentity,
         browserLabel,
-        firstTaskTabTestId,
+        firstTaskTabId,
         fixtureUrl,
         uiTimeoutMs
       )
-      await control.command(
-        'waitFor',
-        `[data-testid="${firstTaskTabTestId}"][aria-selected="true"]`,
-        { timeoutMs: uiTimeoutMs }
-      )
-      await control.command(
-        'click',
-        `[data-testid="${secondTaskTabTestId.replace('workspace-tab-select-', 'workspace-tab-close-')}"]`
-      )
+      await control.command('waitFor', `${selectedTab}[data-tab-id="${firstTaskTabId}"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', `[data-testid="workspace-tab-close-${secondTaskTabId}"]`)
       const closedTaskContentCount = await control.command(
         'getElementCount',
         `[data-testid="workspace-tab-content-${secondTaskTabId}"]`
@@ -1766,10 +2499,7 @@ export function createDesktopScenario({
       )
       await control.command(
         'waitFor',
-        `[data-testid="workspace-tab-content-${firstTaskTabTestId.replace(
-          'workspace-tab-select-',
-          ''
-        )}"][aria-hidden="false"]`,
+        `[data-testid="workspace-tab-content-${firstTaskTabId}"][aria-hidden="false"]`,
         { timeoutMs: uiTimeoutMs }
       )
       const browserMenuButtonCount = await control.command(
@@ -1859,13 +2589,13 @@ export function createDesktopScenario({
         timeoutMs: 5_000,
       })
       assert.equal(readyWait.ok, true, `Bridge fixture wait failed: ${JSON.stringify(readyWait)}`)
+      await verifyBrowserScrollOrigins(bridgeCall, control, uiTimeoutMs)
       await verifyRetainedBrowserPanelToggle(control, fixtureUrl)
-      const browserTaskTabTestId = await control.command(
-        'getAttribute',
-        '[data-tab-kind="task"][aria-selected="true"]',
-        { value: 'data-testid' }
-      )
-      assert.ok(browserTaskTabTestId, 'The embedded browser task did not expose its tab identity')
+      const browserTaskTabId = await control.command('getAttribute', ACTIVE_TASK_TAB, {
+        value: 'data-tab-id',
+        visible: true,
+      })
+      assert.ok(browserTaskTabId, 'The embedded browser task did not expose its tab identity')
       const schemeClick = await bridgeCall({
         action: 'click',
         selector: '#scheme-deep-link',
@@ -1879,12 +2609,7 @@ export function createDesktopScenario({
       await control.command('waitFor', '[data-tab-kind="board"][aria-selected="true"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('click', `[data-testid="${browserTaskTabTestId}"]`)
-      await control.command(
-        'waitFor',
-        `[data-testid="${browserTaskTabTestId}"][aria-selected="true"]`,
-        { timeoutMs: uiTimeoutMs }
-      )
+      await restoreBrowserTask(control, browserTaskTabId, uiTimeoutMs)
       await control.command('waitFor', BROWSER_NATIVE_VIEW_SELECTOR, { timeoutMs: uiTimeoutMs })
       await waitForControlValue(
         control,
@@ -2616,6 +3341,15 @@ export function createDesktopScenario({
         const p2Json = parseToolJson(p2Text)
         assert.equal(p2Json.kind, 'browser.nativeInputProbe')
         assert.equal(p2Json.error?.code, 'requires_trusted_input')
+        const profileEvidence = await verifyScopedBrowserTab(
+          callTool,
+          fixtureUrl,
+          control,
+          downloadsPath,
+          electronUserDataDirectory,
+          uiTimeoutMs
+        )
+        await verifyBrowserDialogEvents(callTool, control, fixtureUrl, uiTimeoutMs)
 
         return {
           openText,
@@ -2627,6 +3361,7 @@ export function createDesktopScenario({
           checkedText,
           hoverText,
           p2Text,
+          profileEvidence,
         }
       })
 
@@ -2767,7 +3502,12 @@ export function createDesktopScenario({
         action: 'capabilities',
       })
       assert.equal(capabilities.kind, 'browser.capabilities')
-      assert.equal(capabilities.actions.trustedNativeInput, 'poc_only')
+      assert.deepEqual(capabilities.actions.trustedNativeInput, [
+        'move',
+        'click',
+        'doubleClick',
+        'drag',
+      ])
 
       let screenshotResult
       if (process.platform === 'darwin') {
@@ -2983,19 +3723,15 @@ export function createDesktopScenario({
         assert.equal(hiddenEdits.value, '0')
       })
 
-      // file:// local file support: the bridge renders a local HTML page, and
+      // file:// local file support: the UI opens local previews while the bridge renders them,
       // an un-previewable local file surfaces a notice instead of downloading.
       const localHtmlPath = join(resultDir, 'local-file-fixture.html')
       await writeFile(localHtmlPath, localFixtureHtml(), 'utf8')
-      const localOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localHtmlPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localOpenResult.ok,
-        true,
-        `Bridge file:// open failed: ${JSON.stringify(localOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localHtmlPath).href,
+        uiTimeoutMs
       )
       const localFileWaitResult = await bridgeCall({
         action: 'waitFor',
@@ -3016,15 +3752,11 @@ export function createDesktopScenario({
 
       const localMarkdownPath = join(resultDir, 'local-markdown-fixture.md')
       await writeFile(localMarkdownPath, `# ${LOCAL_MARKDOWN_TEXT}\n`, 'utf8')
-      const localMarkdownOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localMarkdownPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localMarkdownOpenResult.ok,
-        true,
-        `Bridge file:// markdown open failed: ${JSON.stringify(localMarkdownOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localMarkdownPath).href,
+        uiTimeoutMs
       )
       const localMarkdownWaitResult = await bridgeCall({
         action: 'waitFor',
@@ -3045,15 +3777,11 @@ export function createDesktopScenario({
 
       const localPlainTextPath = join(resultDir, 'local-plain-text-fixture')
       await writeFile(localPlainTextPath, `${LOCAL_PLAINTEXT_TEXT}\n第二行`, 'utf8')
-      const localPlainTextOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localPlainTextPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localPlainTextOpenResult.ok,
-        true,
-        `Bridge file:// plain text open failed: ${JSON.stringify(localPlainTextOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localPlainTextPath).href,
+        uiTimeoutMs
       )
       const localPlainTextWaitResult = await bridgeCall({
         action: 'waitFor',
@@ -3077,15 +3805,11 @@ export function createDesktopScenario({
       await mkdir(nestedDirectoryPath, { recursive: true })
       await writeFile(join(localDirectoryPath, LOCAL_DIRECTORY_TEXT), 'directory fixture', 'utf8')
       await writeFile(join(nestedDirectoryPath, 'nested-entry.txt'), 'nested fixture', 'utf8')
-      const localDirectoryOpenResult = await bridgeCall({
-        action: 'open',
-        url: pathToFileURL(localDirectoryPath).href,
-        timeoutMs: 8_000,
-      })
-      assert.equal(
-        localDirectoryOpenResult.ok,
-        true,
-        `Bridge file:// directory open failed: ${JSON.stringify(localDirectoryOpenResult)}`
+      await openLocalFileViaAddressBar(
+        control,
+        bridgeCall,
+        pathToFileURL(localDirectoryPath).href,
+        uiTimeoutMs
       )
       const localDirectoryWaitResult = await bridgeCall({
         action: 'waitFor',
@@ -3164,6 +3888,15 @@ export function createDesktopScenario({
 
       await verifyTaskSwitchDuringClick()
       await verifyChromeFocus()
+      await verifyBrowserPasswords({ control, bridgeCall, resume: BROWSER_AGENT_RESUME_SELECTOR })
+      await verifyBrowserAnnotationWorkflow({
+        control,
+        bridgeCall,
+        activeWorkbenchSelector: ACTIVE_WORKBENCH_SELECTOR,
+        annotationFixtureUrl: control.url + ANNOTATION_FIXTURE_PATH,
+        resultDir,
+        uiTimeoutMs,
+      })
       await verifyBrowserDownloadPolicy({
         bridgeCall,
         restartBrowser,
@@ -3172,6 +3905,12 @@ export function createDesktopScenario({
         electronUserDataDirectory,
         resultDir,
         uiTimeoutMs,
+        extensionKey: mcpResult.profileEvidence?.extensionKey,
+      })
+      await withBrowserMcp(bridgeIdentity, browserLabel, async callTool => {
+        const run = async (name, args, error = false) =>
+          parseToolJson(await callTool(name, args, error))
+        await verifyAgentDownloadPolicy({ run, control, downloadsPath, resultDir, uiTimeoutMs })
       })
 
       await writeFile(

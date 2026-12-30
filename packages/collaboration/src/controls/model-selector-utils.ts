@@ -4,13 +4,58 @@ import {
   isCodexOfficialModel,
   isModelPickerDefault,
   isSameModelSelection,
+  modelSelectionKey,
   normalizeModelOptionValue,
+  supportsPersistentMode,
 } from "./model-ui";
 import type {
   ModelCompatibilityDisabledReason,
   ModelOptions,
   UnifiedModel,
 } from "@wegent/chat-core/models";
+
+/** Keep host identities outside the display model, even for same-name options. */
+export function modelFieldCatalog<T>(
+  items: readonly T[],
+  getModel: (item: T) => UnifiedModel,
+  getKey: (item: T, index: number) => string
+) {
+  const models: UnifiedModel[] = []
+  const byKey = new Map<string, UnifiedModel>()
+  const byModel = new Map<UnifiedModel, { item: T; index: number; key: string }>()
+  items.forEach((item, index) => {
+    const model = getModel(item)
+    const key = getKey(item, index)
+    models.push(model)
+    byKey.set(key, model)
+    byModel.set(model, { item, index, key })
+  })
+  return { models, byKey, byModel, getValue: (model: UnifiedModel) => byModel.get(model)!.key }
+}
+
+interface ModelCatalogIndex {
+  byKey: ReadonlyMap<string, UnifiedModel>
+  persistentModels: UnifiedModel[]
+}
+
+// Share the same immutable catalog snapshot across task resolution, the picker and slash commands.
+const catalogIndexes = new WeakMap<readonly UnifiedModel[], ModelCatalogIndex>()
+
+export function modelCatalogIndex(models: readonly UnifiedModel[]): ModelCatalogIndex {
+  const cached = catalogIndexes.get(models)
+  if (cached) return cached
+  const byKey = new Map<string, UnifiedModel>()
+  const persistentModels: UnifiedModel[] = []
+  for (const model of models) {
+    const key = modelSelectionKey(model)
+    if (byKey.has(key)) continue
+    byKey.set(key, model)
+    if (!model.compatibilityDisabled && supportsPersistentMode(model)) persistentModels.push(model)
+  }
+  const index = { byKey, persistentModels }
+  catalogIndexes.set(models, index)
+  return index
+}
 
 export function isVisibleModelSelectorControl(
   control: ModelControlConfig,
@@ -48,6 +93,7 @@ export function modelPowerOptions(
 ): ModelOptions {
   const nextOptions = { ...options };
   delete nextOptions.reasoning;
+  delete nextOptions.reasoningBeforePersistent
   if (setting.reasoningEffort !== undefined) {
     nextOptions.reasoning = setting.reasoningEffort;
   }
@@ -193,7 +239,7 @@ function configuredPowerPresets(
             : [];
       for (const configuredEffort of configuredEfforts) {
         const effort = normalizeModelOptionValue("reasoning", configuredEffort);
-        if (!effort) continue;
+        if (!effort || effort === 'persistent') continue
         settings.push(modelPowerSetting(model, effort));
       }
     }
@@ -313,6 +359,47 @@ export function isSelectedPowerSetting(
   );
 }
 
+export function isSingleModelReasoningPreset(
+  powerSettings: readonly ModelPowerSetting[],
+): boolean {
+  if (powerSettings.length === 0) return false;
+  const firstModel = powerSettings[0].model;
+  return powerSettings.every(
+    (setting) =>
+      setting.reasoningEffort !== undefined &&
+      isSameModelSelection(setting.model, firstModel),
+  );
+}
+
+export function findSelectedPowerSetting(
+  powerSettings: ModelPowerSetting[],
+  selectedModel: UnifiedModel | null,
+  selectedModelOptions: ModelOptions,
+): ModelPowerSetting | undefined {
+  const selectedReasoningValue =
+    (selectedModelOptions.reasoning === "persistent"
+      ? selectedModelOptions.reasoningBeforePersistent
+      : selectedModelOptions.reasoning) ??
+    getControlsForModel(selectedModel).find(
+      (control) => control.id === "reasoning",
+    )?.defaultValue;
+  return (
+    powerSettings.find(
+      (setting) =>
+        setting.reasoningEffort !== undefined &&
+        isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
+    ) ??
+    powerSettings.find((setting) =>
+      isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
+    ) ??
+    (selectedModelOptions.reasoning === "persistent"
+      ? powerSettings.find((setting) =>
+          isSameModelSelection(setting.model, selectedModel),
+        )
+      : undefined)
+  );
+}
+
 export function selectedControlOption(
   control: ModelControlConfig,
   options: ModelOptions,
@@ -378,9 +465,10 @@ export function isCloudModel(model: UnifiedModel): boolean {
   return model.provider !== "local";
 }
 
-export function codexProviderId(
+export function modelProviderId(
   model: UnifiedModel | null,
 ): string | undefined {
-  const providerId = model?.config?.codexProviderId;
+  const providerId =
+    model?.config?.providerInstanceId ?? model?.config?.codexProviderId;
   return typeof providerId === "string" ? providerId : undefined;
 }

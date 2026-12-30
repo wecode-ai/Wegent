@@ -337,8 +337,7 @@ struct RefreshTarget {
 }
 
 /// The process-lifetime token client: the source's single 15-second `httpx`
-/// timeout, no redirect following, and the mounted Replay trust anchor when
-/// one exists.
+/// timeout and no redirect following.
 fn refresh_client() -> Option<&'static brz_http::Client> {
     static CLIENT: OnceLock<Option<brz_http::Client>> = OnceLock::new();
     CLIENT
@@ -347,13 +346,7 @@ fn refresh_client() -> Option<&'static brz_http::Client> {
                 .timeout(DISCOVERY_TIMEOUT)
                 .connect_timeout(DISCOVERY_TIMEOUT)
                 .read_timeout(DISCOVERY_TIMEOUT)
-                .configure(|inner| {
-                    let inner = inner.redirect(brz_http::reqwest::redirect::Policy::none());
-                    match crate::http_trust::trust_anchor() {
-                        Some(anchor) => inner.add_root_certificate(anchor),
-                        None => inner,
-                    }
-                })
+                .configure(|inner| inner.redirect(brz_http::reqwest::redirect::Policy::none()))
                 .build()
                 .map_err(|error| {
                     tracing::warn!(%error, "failed to build the MCP OAuth token client");

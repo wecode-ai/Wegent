@@ -1,4 +1,10 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useReducer, type RefObject } from 'react'
+import { asRecord, eventResult } from '../../../packages/chat-core/src/response-api-decoder'
+import {
+  transcriptEventIdentity,
+  transcriptEventRoute,
+  type TranscriptEventScope,
+} from '@/domain/mobileMessageFields'
 import { modelSelectionFromRuntimeHandle } from '../../../packages/chat-core/src/runtime-model-selection'
 import {
   isRunningRuntimeEvent,
@@ -22,6 +28,9 @@ const noListRefresh = () => {}
 const readFailureRecorded = () => {}
 
 interface RuntimeLifecycleEventsOptions {
+  pendingSignals?: import('@/domain/pendingSignals').PendingSignals
+  onIdle?: (address: RuntimeTaskAddress) => void
+  readEventScope?: (address: RuntimeTaskAddress) => TranscriptEventScope | undefined
   stream: RuntimeStream
   lifecycle: RuntimeTaskLifecycleProjection
   currentAddressRef: RefObject<RuntimeTaskAddress | null>
@@ -33,6 +42,9 @@ interface RuntimeLifecycleEventsOptions {
 }
 
 export function useRuntimeLifecycleEvents({
+  pendingSignals,
+  onIdle,
+  readEventScope,
   stream,
   lifecycle,
   currentAddressRef,
@@ -42,9 +54,43 @@ export function useRuntimeLifecycleEvents({
   publishTaskLifecycle,
   reloadTranscript,
 }: RuntimeLifecycleEventsOptions) {
+  // A turn can arrive after optimistic send already marked the task running.
+  // Refresh only the current composer without rebuilding the conversation list.
+  const [, refreshCurrentTurn] = useReducer((version: number) => version + 1, 0)
   useEffect(
     () =>
       stream.subscribeLifecycle((address, event) => {
+        const terminal = isTerminalRuntimeEvent(event.name)
+        const running = isRunningRuntimeEvent(event.name)
+        const current = currentAddressRef.current
+        let turnId: string | undefined
+        if (running || terminal) {
+          // Lifecycle receives routing IDs before the visible transcript. Use
+          // the same grant and thread before marking idle or draining a queue.
+          const target = current && sameRuntimeAddress(current, address) ? current : address
+          const identity = transcriptEventIdentity(event.payload)
+          if (transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current') return
+          turnId = identity?.subtaskId?.trim() || undefined
+          if (terminal && lifecycle.isOtherTurn(address, turnId)) return
+        }
+        if (pendingSignals) {
+          if (terminal) pendingSignals.changed(address, 'terminal')
+          else if (event.name === 'runtime.work.changed') pendingSignals.changed(address)
+          else if (
+            event.name === 'response.block.created' ||
+            event.name === 'response.block.updated' ||
+            event.name === 'response.output_item.done'
+          ) {
+            const data = eventResult(event.payload)
+            const item = asRecord(data.block ?? data.item)
+            if (
+              [item?.tool_name, item?.toolName, item?.type, item?.name].includes(
+                'request_user_input'
+              )
+            )
+              pendingSignals.changed(address, 'question')
+          }
+        }
         if (event.name === 'runtime.work.changed') {
           const data = event.payload.data as Record<string, unknown> | undefined
           const cleanup = data?.archiveCleanup as
@@ -58,7 +104,6 @@ export function useRuntimeLifecycleEvents({
               showErrorAlert(new Error(errors.join('; ')), { title: '已归档会话的文件清理失败' })
           }
         }
-        const current = currentAddressRef.current
         const selection =
           modelSelectionFromRuntimeHandle(event.payload) ??
           modelSelectionFromRuntimeHandle(event.payload.task as Record<string, unknown> | undefined)
@@ -77,26 +122,45 @@ export function useRuntimeLifecycleEvents({
           currentAddressRef.current = next
           setCurrentAddress(next)
         }
-        if (isRunningRuntimeEvent(event.name)) {
-          const started = lifecycle.executorStarted(address)
+        if (running) {
+          const key = runtimeTaskKey(address)
+          const previous = lifecycle.activeTurn(key)
+          let turn = null
+          if (event.name === 'response.created' || event.name === 'response.in_progress') {
+            // Codex embeds the admitted task in data.task, before the work list catches up.
+            const data = eventResult(event.payload)
+            const executing = modelSelectionFromRuntimeHandle(asRecord(data.task)) ?? selection
+            turn = {
+              id: turnId,
+              persistent: executing ? executing.options.reasoning === 'persistent' : undefined,
+            }
+          }
+          const started = lifecycle.executorStarted(address, turn)
           if (started) {
             clearMobileTaskOutcome(address)
             publishTaskLifecycle()
+          } else if (
+            previous !== lifecycle.activeTurn(key) &&
+            sameRuntimeAddress(current, address)
+          ) {
+            refreshCurrentTurn()
           }
         }
-        if (isTerminalRuntimeEvent(event.name)) {
+        if (terminal) {
           recordMobileTaskOutcome(address, event.name)
-          if (lifecycle.executorStopped(address)) publishTaskLifecycle()
-        }
-        if (
-          isTerminalRuntimeEvent(event.name) &&
-          current &&
-          runtimeTaskKey(current) === runtimeTaskKey(address)
-        ) {
-          void reloadTranscript(address).catch(readFailureRecorded)
+          const changed = lifecycle.executorStopped(address)
+          if (changed) publishTaskLifecycle()
+          // Capture the finished turn's observation before the queue starts another turn.
+          // Events carry only routing IDs. The selected address owns the workspace and grant.
+          if (current && sameRuntimeAddress(current, address))
+            void reloadTranscript(current).catch(readFailureRecorded)
+          if (changed) onIdle?.(address)
         }
       }, noListRefresh),
     [
+      pendingSignals,
+      onIdle,
+      readEventScope,
       commitDeviceWork,
       currentAddressRef,
       lifecycle,

@@ -15,7 +15,7 @@
 //! (`_schedule_background_task`). This module owns that work on one long-lived
 //! bounded worker instead of a per-request task.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use brz_socket_io::Server;
@@ -44,7 +44,7 @@ const JOB_QUEUE_CAPACITY: usize = 256;
 const EMIT_QUEUE_CAPACITY: usize = 2048;
 /// Bound on concurrent inbound `runtime:rpc` calls; the source dispatches each
 /// inbound event independently, so one slow ACK must not block the others.
-pub(crate) const RPC_WORKER_COUNT: usize = 4;
+pub(crate) const RPC_WORKER_COUNT: usize = 128;
 
 pub use wegent_socket_adapter::SocketEmitters;
 pub(super) use wegent_socket_adapter::TerminalRoomBinding;
@@ -59,13 +59,20 @@ pub(crate) const DEVICE_COMMAND_ACK_LIMITS: DeviceCommandAckLimits = DeviceComma
 };
 
 /// The process's emitter handles for `AsyncPubSubManager._handle_emit`'s local
-/// half. Production installs them once during service construction; tests may
-/// replace them, so the slot is a plain mutex rather than a `OnceLock`.
-static LOCAL_EMITTERS: std::sync::Mutex<Option<Arc<SocketEmitters>>> = std::sync::Mutex::new(None);
+/// half. The socket runtime owns them, so a stopped gateway can be released.
+static LOCAL_EMITTERS: Mutex<Weak<SocketEmitters>> = Mutex::new(Weak::new());
 
-/// Registers the process's emitters for local first delivery.
-pub(crate) fn set_local_emitters(emitters: Arc<SocketEmitters>) {
-    *LOCAL_EMITTERS.lock().expect("local emitters lock") = Some(emitters);
+pub(crate) fn disconnect_executor(sid: &str) -> bool {
+    let emitters = LOCAL_EMITTERS
+        .lock()
+        .expect("local emitters lock")
+        .upgrade();
+    emitters.is_some_and(|e| e.disconnect_executor(sid))
+}
+
+/// Registers the process emitters for local first delivery.
+pub(crate) fn set_local_emitters(emitters: &Arc<SocketEmitters>) {
+    *LOCAL_EMITTERS.lock().expect("local emitters lock") = Arc::downgrade(emitters);
 }
 
 /// `AsyncPubSubManager._handle_emit` for the migrated publishers: deliver the
@@ -79,7 +86,10 @@ pub(crate) async fn deliver_local_emit(
     skip_sid: Option<&str>,
     payload: &Value,
 ) {
-    let emitters = LOCAL_EMITTERS.lock().expect("local emitters lock").clone();
+    let emitters = LOCAL_EMITTERS
+        .lock()
+        .expect("local emitters lock")
+        .upgrade();
     let Some(emitters) = emitters else {
         return;
     };
@@ -103,6 +113,12 @@ pub enum DeviceJob {
     /// not ported; its recorded query only proves the empty result path, which
     /// is documented in the migration record.
     RegisterSync { user_id: i64, device_id: String },
+    /// An account history refresh retains the exact record selected before the scan.
+    BuiltinHistoryReady {
+        user_id: i64,
+        record_id: i64,
+        device_id: String,
+    },
     /// `_schedule_background_task(sync_pending_plugin_removals(...))` at the end
     /// of the heartbeat handler.
     PluginRemoval { user_id: i64, device_id: String },
@@ -170,6 +186,7 @@ pub struct SocketRuntime {
     /// so the read is never queued behind the capability sync, exactly like
     /// the source's independent event-loop task.
     reconcile_jobs: mpsc::Sender<super::device_reconcile::ReconcileJob>,
+    pub(super) reconcile_cursors: wegent_runtime_execution::device_reconcile::ReconcileCursors,
     rpc_jobs: mpsc::Sender<RuntimeRpcCall>,
     /// Ordinary inbound adapter broadcasts, delivered locally to their room.
     emit_jobs: mpsc::Sender<redis_adapter::AdapterEmit>,
@@ -184,7 +201,6 @@ pub struct SocketRuntime {
     runtime_read_rate_limiter: ConnectionRateLimiter,
     registrations: RegistrationDebounce,
     callback_ids: Arc<CallbackIds>,
-    event_order: super::runtime_event_order::RuntimeEventOrder,
     response_event_order: super::runtime_event_order::RuntimeEventOrder<i64>,
     /// The callback registry shared with the sequencer, installed before the
     /// adapter sink accepts its first inbound `runtime:rpc` call.
@@ -192,18 +208,6 @@ pub struct SocketRuntime {
 }
 
 impl SocketRuntime {
-    /// `/local-executor` `runtime:event` arrival-order positions.
-    ///
-    /// Source `_get_runtime_event_lock(sid)`: one session's Runtime events stay
-    /// ordered even though the namespace dispatches them concurrently. The
-    /// position is taken synchronously in the handler closure, before the
-    /// transport spawns the frame's future, because only that receive point
-    /// still sees arrival order.
-    #[must_use]
-    pub fn runtime_event_order(&self) -> &super::runtime_event_order::RuntimeEventOrder {
-        &self.event_order
-    }
-
     pub(super) fn response_event_order(
         &self,
     ) -> &super::runtime_event_order::RuntimeEventOrder<i64> {
@@ -275,6 +279,7 @@ impl SocketRuntime {
                 jobs,
                 plugin_removal_jobs,
                 reconcile_jobs,
+                reconcile_cursors: Default::default(),
                 rpc_jobs,
                 emit_jobs,
                 auth_sync_jobs,
@@ -283,7 +288,6 @@ impl SocketRuntime {
                 runtime_read_rate_limiter: ConnectionRateLimiter::default(),
                 registrations: RegistrationDebounce::default(),
                 callback_ids: Arc::new(CallbackIds::default()),
-                event_order: super::runtime_event_order::RuntimeEventOrder::default(),
                 response_event_order: super::runtime_event_order::RuntimeEventOrder::default(),
                 in_flight: std::sync::OnceLock::new(),
             }),
@@ -306,7 +310,7 @@ impl SocketRuntime {
     /// when the queue closes or the process begins shutting down.
     pub(crate) fn install(
         self: &Arc<Self>,
-        state: Arc<AppState>,
+        state: &AppState,
         server: &Server,
         workers: SocketRuntimeWorkers,
     ) -> Result<(), BoxError> {
@@ -324,17 +328,28 @@ impl SocketRuntime {
             SocketEmitters::new(
                 server,
                 Some(Arc::new(super::issue_room_access::ProjectIssueRoomAccess(
-                    Arc::downgrade(&state),
+                    Arc::downgrade(&state.completion_hooks().mutations.views),
                 ))),
             )
             .map_err(|error| -> BoxError { format!("Socket.IO emitters: {error}").into() })?,
         );
+        let (history_sender, history_accounts) =
+            mpsc::channel(wegent_plugin_runtime::BuiltinHistoryQueue::CAPACITY);
+        state.builtin_history.install(history_sender)?;
+        // Publish the emitters only once registration can no longer fail.
+        // They retain the namespaces, whose handlers retain this runtime.
         if self.emitters.set(Arc::clone(&emitters)).is_err() {
             return Err("Socket.IO emitters installed twice".into());
         }
+        tokio::spawn(super::builtin_history::run_worker(
+            history_accounts,
+            state.plugins().clone(),
+            state.shutdown.clone(),
+            self.jobs.clone(),
+        ));
         // The migrated publishers deliver locally first (`_handle_emit`) and
         // then publish, so the process's own subscribers need these handles.
-        set_local_emitters(Arc::clone(&emitters));
+        set_local_emitters(&emitters);
         // The callback registry shared by the adapter sink (which registers
         // every accepted inbound call) and the sequencer (which holds a later
         // acknowledgement behind an earlier accepted id). Installed before the
@@ -359,7 +374,8 @@ impl SocketRuntime {
         ));
         tokio::spawn(super::device_sync::run_worker(
             receiver,
-            Arc::clone(&state),
+            state.plugins().clone(),
+            state.shutdown.clone(),
             Arc::clone(&emitters),
             Arc::clone(&self.callback_ids),
         ));
@@ -369,7 +385,8 @@ impl SocketRuntime {
         // its `plugin_device_installations` scan.
         tokio::spawn(super::device_sync::run_plugin_removal_worker(
             plugin_removal_receiver,
-            Arc::clone(&state),
+            state.plugins().clone(),
+            state.shutdown.clone(),
             Arc::clone(&emitters),
             Arc::clone(&self.callback_ids),
         ));
@@ -378,7 +395,9 @@ impl SocketRuntime {
         // `asyncio.create_task`, so it gets its own startup-owned consumer.
         tokio::spawn(super::device_auth_sync::run_worker(
             auth_sync_receiver,
-            Arc::clone(&state),
+            state.devices().clone(),
+            state.auth.clone(),
+            state.shutdown.clone(),
             Arc::clone(&self.auth_sync_inflight),
         ));
         // The source schedules one `asyncio` task per registration/heartbeat,
@@ -389,7 +408,9 @@ impl SocketRuntime {
         for _ in 0..super::device_reconcile::RECONCILE_WORKER_COUNT {
             tokio::spawn(super::device_reconcile::run_worker(
                 Arc::clone(&reconcile_receiver),
-                Arc::clone(&state),
+                state.devices().clone(),
+                state.shutdown.clone(),
+                state.issue_im_recipient.clone(),
                 Arc::downgrade(self),
             ));
         }
@@ -432,6 +453,12 @@ impl SocketRuntime {
         let emit_jobs = self.emit_jobs.clone();
         let in_flight = self.in_flight.get().cloned();
         Arc::new(move |message: Value| {
+            if message["method"] == "disconnect" && message["namespace"] == EXECUTOR_NAMESPACE {
+                if let Some(sid) = message["sid"].as_str() {
+                    emitters.disconnect_executor(sid);
+                }
+                return;
+            }
             if let Some(call) = redis_adapter::inbound_rpc_job(message.clone()) {
                 if !emitters.has_local_runtime_recipient(&call.room) {
                     return;
@@ -555,7 +582,9 @@ impl SocketRuntime {
     /// parked on the device's remote ACK.
     pub fn enqueue(&self, job: DeviceJob) {
         let (queue, class) = match &job {
-            DeviceJob::RegisterSync { .. } => (&self.jobs, "registration"),
+            DeviceJob::RegisterSync { .. } | DeviceJob::BuiltinHistoryReady { .. } => {
+                (&self.jobs, "registration")
+            }
             DeviceJob::PluginRemoval { .. } => (&self.plugin_removal_jobs, "plugin removal"),
         };
         if let Err(error) = queue.try_send(job) {

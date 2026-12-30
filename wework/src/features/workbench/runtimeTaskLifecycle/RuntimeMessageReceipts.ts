@@ -14,8 +14,9 @@ interface Receipt {
 /** Persist identities and read markers only, never private message text. */
 export class RuntimeMessageReceipts {
   private records: Record<string, Receipt> = Object.create(null)
+  private readonly unread = new Map<string, number>()
   private readonly storageKey: string
-  private listeners = new Set<() => void>()
+  private listeners = new Set<(key: string, previousKey?: string) => void>()
   private revision = 0
   private readonly startedAt = Date.now()
   private readonly viewed = new Map<string, Set<string>>()
@@ -35,6 +36,7 @@ export class RuntimeMessageReceipts {
           )
             continue
           const messages: Receipt['messages'] = Object.create(null)
+          let count = 0
           for (const [id, message] of Object.entries(value.messages)) {
             if (
               message &&
@@ -45,6 +47,7 @@ export class RuntimeMessageReceipts {
               'unread' in message &&
               typeof message.unread === 'boolean'
             ) {
+              if (message.unread) count++
               messages[id] = {
                 at: message.at,
                 unread: message.unread,
@@ -55,6 +58,7 @@ export class RuntimeMessageReceipts {
               }
             }
           }
+          if (count) this.unread.set(key, count)
           this.records[key] = {
             readAt: value.readAt,
             baselineAt: Number.isFinite(value.baselineAt) ? value.baselineAt : 0,
@@ -67,13 +71,13 @@ export class RuntimeMessageReceipts {
     }
   }
 
-  subscribe = (listener: () => void) => {
+  subscribe = (listener: (key: string, previousKey?: string) => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
   getSnapshot = () => this.revision
   unreadCount(key: string): number {
-    return Object.values(this.records[key]?.messages ?? {}).filter(message => message.unread).length
+    return this.unread.get(key) ?? 0
   }
 
   observe(
@@ -105,6 +109,7 @@ export class RuntimeMessageReceipts {
           (initial
             ? live || (previouslyUnread && message.id === newest.id)
             : message.createdAt > Math.max(record.readAt, record.baselineAt))
+        if (unread) this.unread.set(key, this.unreadCount(key) + 1)
         receipt = { at: message.createdAt, unread }
         record.messages[message.id] = receipt
         changed = true
@@ -118,20 +123,20 @@ export class RuntimeMessageReceipts {
       changed = true
     }
     if (this.viewed.has(key)) record.readAt = Math.max(record.readAt, Date.now(), newest.createdAt)
-    if (changed) this.publish()
+    if (changed) this.publish(key)
     return incoming
   }
 
   markRead(key: string): void {
     const record = this.records[key]
     if (!record) return
-    const changed = Object.values(record.messages).some(message => message.unread)
+    const changed = this.unread.delete(key)
     record.readAt = Object.values(record.messages).reduce(
       (latest, message) => Math.max(latest, message.at),
       Math.max(Date.now(), record.readAt)
     )
     for (const message of Object.values(record.messages)) message.unread = false
-    if (changed) this.publish()
+    if (changed) this.publish(key)
     else this.persist()
   }
 
@@ -157,9 +162,14 @@ export class RuntimeMessageReceipts {
     for (const [id, receipt] of Object.entries(previous.messages)) {
       messages[id].notificationTurnId ??= receipt.notificationTurnId
     }
+    let count = 0
     for (const message of Object.values(messages)) {
       if (message.at <= readAt) message.unread = false
+      if (message.unread) count++
     }
+    this.unread.delete(previousKey)
+    if (count) this.unread.set(key, count)
+    else this.unread.delete(key)
     this.records[key] = {
       readAt,
       baselineAt: Math.max(previous.baselineAt, current?.baselineAt ?? 0),
@@ -171,20 +181,20 @@ export class RuntimeMessageReceipts {
       this.viewed.set(key, new Set([...(this.viewed.get(key) ?? []), ...views]))
       this.viewed.delete(previousKey)
     }
-    this.publish()
+    this.publish(key, previousKey)
   }
 
-  private publish() {
+  private publish(key: string, previousKey?: string) {
     // Retain all unread messages; bound acknowledged history per conversation.
-    for (const record of Object.values(this.records)) {
-      const read = Object.entries(record.messages)
-        .filter(([, value]) => !value.unread)
-        .sort((a, b) => b[1].at - a[1].at)
-      for (const [id] of read.slice(2000)) delete record.messages[id]
+    const messages = this.records[key].messages
+    const read = Object.entries(messages).filter(([, value]) => !value.unread)
+    if (read.length > 2000) {
+      read.sort((a, b) => b[1].at - a[1].at)
+      for (const [id] of read.slice(2000)) delete messages[id]
     }
     this.persist()
     this.revision += 1
-    this.listeners.forEach(listener => listener())
+    this.listeners.forEach(listener => listener(key, previousKey))
   }
 
   private persist() {

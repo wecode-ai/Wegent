@@ -6,7 +6,7 @@ title: Python plugin account authentication SDK
 # Python plugin account authentication SDK
 
 This dependency-free Python 3.9+ SDK implements `accountAuth` draft protocol v1.
-SDK version `0.7.2` is vendored into each plugin. The company email adapter uses it.
+SDK version `0.9.0` is vendored into each plugin. The company email adapter uses it.
 
 Optional `accountAuth.localEnvironment` declares non-secret source settings, for
 example `{"DWS_CONFIG_DIR":{"type":"directory"},"DWS_DISABLE_KEYCHAIN":{"type":"enum","values":["1"]}}`.
@@ -106,6 +106,25 @@ compares file contents, file lists, version metadata, and the license. The bundl
 are not signatures and do not establish provenance. Do not edit vendored copies
 or import a sibling development checkout at runtime. Follow the plugin repository's
 version and release rules when distributing updates; this work is not published.
+
+## Requesting login from a managed command
+
+When the provider confirms that the current credential requires interactive login,
+stop the command inside `execute`. Keep existing handling for network errors,
+missing permissions and automatic refresh.
+
+```python
+from wegent_plugin_auth import require_login
+
+if session_expired:
+    require_login(reason_code="session_expired")
+```
+
+The optional `reason_code` and `message` stay in the plugin process. The SDK reports
+the fixed `connector_auth_required` code in the `run` failure record. The Executor
+identifies the plugin and connector from the command. Keep
+`raise SystemExit(adapter.main(...))` so the process exits with a nonzero status.
+Only plugins adopting this API need to update their vendored SDK.
 
 ## Transport boundaries
 

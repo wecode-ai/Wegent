@@ -26,6 +26,7 @@ mod emoji;
 pub mod generator;
 mod markdown;
 mod package;
+mod pictures;
 mod repository;
 mod router;
 
@@ -34,6 +35,7 @@ mod token;
 pub mod xml;
 
 pub struct TaskExportState {
+    pub attachment_http: brz_http::Client,
     pub mysql: MysqlService,
     pub task_store: Arc<dyn TaskStore>,
     pub auth: AuthConfig,
@@ -51,14 +53,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state; group = task_export)
 }
 
-/// Registered paths and method bits used by the gateway ownership tests.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_task_export::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_task_export);

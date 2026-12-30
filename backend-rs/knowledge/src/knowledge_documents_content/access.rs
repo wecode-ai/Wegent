@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Knowledge-base ACL resolution for the open content endpoint.
+//! Knowledge-base ACL resolution for attachments and execution contexts.
 //!
 //! Mirrors `KnowledgeService.get_knowledge_base` +
 //! `resolve_knowledge_base_permission` +
@@ -13,11 +13,9 @@
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 
 use super::ApiFailure;
-#[cfg(test)]
-use super::group_membership::GroupMembership;
-#[cfg(test)]
-use super::group_membership::effective_roles;
-use super::group_membership::{effective_role_in_group, is_restricted_analyst};
+use super::group_membership::{
+    AnalystMembershipScope, effective_role_in_group, is_restricted_analyst,
+};
 use crate::crd::CrdDocument;
 use crate::permissions::ResolutionPurpose;
 use brz_json::OpaqueJson;
@@ -146,50 +144,6 @@ where
     }))
 }
 
-/// `KnowledgeService.update_document_content`'s own KB lookup
-/// (`db.query(Kind).filter(Kind.id == document.kind_id, Kind.kind ==
-/// "KnowledgeBase").first()`): the same labeled projection as
-/// [`knowledge_base_record`] without the `is_active` predicate, so the two are
-/// distinct recorded statements.
-pub(crate) async fn document_kb_record<M>(
-    mysql: &M,
-    knowledge_base_id: i64,
-) -> MysqlResult<Option<KnowledgeBase>>
-where
-    M: Mysql,
-{
-    #[derive(Debug, FromMysqlRow)]
-    struct Row {
-        kinds_id: i64,
-        kinds_user_id: i64,
-        kinds_namespace: String,
-        kinds_json: Json<OpaqueJson>,
-        kinds_created_at: chrono::NaiveDateTime,
-        kinds_updated_at: chrono::NaiveDateTime,
-    }
-    let row: Option<Row> = mysql
-        .fetch_optional(
-            &format!(
-                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-                 kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-                 kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-                 kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-                 kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-                 WHERE kinds.id = {knowledge_base_id} AND kinds.kind = 'KnowledgeBase' \n LIMIT 1"
-            ),
-            (),
-        )
-        .await?;
-    Ok(row.map(|row| KnowledgeBase {
-        kinds_id: row.kinds_id,
-        kinds_user_id: row.kinds_user_id,
-        kinds_namespace: row.kinds_namespace,
-        kinds_json: row.kinds_json.0,
-        kinds_created_at: row.kinds_created_at,
-        kinds_updated_at: row.kinds_updated_at,
-    }))
-}
-
 /// `get_knowledge_base`: resolve the permission and apply
 /// `meets_direct_access_requirement`. The `user` row (`db.query(User)` by
 /// id) is part of the source dependency sequence.
@@ -199,6 +153,53 @@ pub async fn knowledge_base_access<M, R>(
     resolvers: &crate::permissions::EntityResolvers<R>,
     kb: &KnowledgeBase,
     user_id: i64,
+) -> Result<bool, ApiFailure>
+where
+    M: Mysql,
+    R: brz_redis::Redis,
+{
+    knowledge_base_access_with_scope(
+        mysql,
+        redis,
+        resolvers,
+        kb,
+        user_id,
+        AnalystMembershipScope::AllGroups,
+    )
+    .await
+}
+
+/// Apply the full KB policy with membership reads limited to the KB's namespace
+/// chain and the entities referenced by its grants.
+pub async fn scoped_knowledge_base_access<M, R>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &crate::permissions::EntityResolvers<R>,
+    kb: &KnowledgeBase,
+    user_id: i64,
+) -> Result<bool, ApiFailure>
+where
+    M: Mysql,
+    R: brz_redis::Redis,
+{
+    knowledge_base_access_with_scope(
+        mysql,
+        redis,
+        resolvers,
+        kb,
+        user_id,
+        AnalystMembershipScope::KnowledgeBase,
+    )
+    .await
+}
+
+async fn knowledge_base_access_with_scope<M, R>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &crate::permissions::EntityResolvers<R>,
+    kb: &KnowledgeBase,
+    user_id: i64,
+    scope: AnalystMembershipScope,
 ) -> Result<bool, ApiFailure>
 where
     M: Mysql,
@@ -220,7 +221,7 @@ where
             .map_err(|error| ApiFailure::internal(error.to_string()))?;
         if !is_organization {
             let analyst =
-                is_restricted_analyst(mysql, redis, resolvers, user_id, &kb.kinds_namespace)
+                is_restricted_analyst(mysql, redis, resolvers, user_id, &kb.kinds_namespace, scope)
                     .await
                     .map_err(|error| ApiFailure::internal(error.to_string()))?;
             if analyst {
@@ -306,217 +307,18 @@ where
     let requirement = kb_crd
         .spec
         .as_ref()
-        .and_then(|spec| spec.direct_access_requirement.as_deref())
-        .unwrap_or("read");
-    let effective_role = highest_role(&roles);
-    match requirement {
-        "read" => Ok(has_access),
-        "edit" => Ok(has_access
-            && (is_creator
-                || effective_role
-                    .as_deref()
-                    .is_some_and(|role| has_permission(role, "Developer")))),
-        _ => Ok(false),
-    }
+        .and_then(|spec| spec.direct_access_requirement.as_deref());
+    // A creator already contributes the Owner role above.
+    Ok(has_access && meets_direct_access_requirement(requirement, highest_role(&roles).as_deref()))
 }
 
-/// The raw ACL facts of `resolve_knowledge_base_permission` before an
-/// action-specific access policy is applied: the merged `has_access` flag, the
-/// highest granted role, whether the caller created the knowledge base, and
-/// whether the resolution hit an explicit denial (`is_denied`).
-///
-/// The source sets `is_denied` for the restricted-analyst pre-check and for a
-/// direct membership whose role is `RestrictedAnalyst`, but *not* for a group
-/// whose effective role is `RestrictedAnalyst` (that branch returns the
-/// default `is_denied=False`). `GET /api/share/KnowledgeBase/*/my-permission`
-/// uses the flag to decide whether a pending request is reported.
-pub(crate) struct PermissionFacts {
-    pub(crate) has_access: bool,
-    pub(crate) role: Option<String>,
-    pub(crate) is_creator: bool,
-    pub(crate) is_denied: bool,
-}
-
-/// `get_user_knowledge_base_permission`'s Kind lookup, used when the caller
-/// does not already hold a loaded record. SQLAlchemy renders
-/// `Kind.is_active.is_(True)` as `kinds.is_active IS true`, distinct from
-/// `knowledge_base_record`'s `== True` rendering, so the two lookups are not
-/// interchangeable in replay.
-pub async fn permission_kb_record<M>(
-    mysql: &M,
-    knowledge_base_id: i64,
-) -> MysqlResult<Option<KnowledgeBase>>
-where
-    M: Mysql,
-{
-    #[derive(Debug, FromMysqlRow)]
-    struct Row {
-        kinds_id: i64,
-        kinds_user_id: i64,
-        kinds_namespace: String,
-        kinds_json: Json<OpaqueJson>,
-        kinds_created_at: chrono::NaiveDateTime,
-        kinds_updated_at: chrono::NaiveDateTime,
+/// Apply only after establishing access and excluding explicit denials.
+pub fn meets_direct_access_requirement(requirement: Option<&str>, role: Option<&str>) -> bool {
+    match requirement.unwrap_or("read") {
+        "read" => true,
+        "edit" => role.is_some_and(|role| has_permission(role, "Developer")),
+        _ => false,
     }
-    let row: Option<Row> = mysql
-        .fetch_optional(
-            &format!(
-                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-                 kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-                 kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-                 kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-                 kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-                 WHERE kinds.id = {knowledge_base_id} AND kinds.kind = 'KnowledgeBase' \
-                 AND kinds.is_active IS true \n LIMIT 1"
-            ),
-            (),
-        )
-        .await?;
-    Ok(row.map(|row| KnowledgeBase {
-        kinds_id: row.kinds_id,
-        kinds_user_id: row.kinds_user_id,
-        kinds_namespace: row.kinds_namespace,
-        kinds_json: row.kinds_json.0,
-        kinds_created_at: row.kinds_created_at,
-        kinds_updated_at: row.kinds_updated_at,
-    }))
-}
-
-/// `resolve_knowledge_base_permission` role/creator facts: the merged roles
-/// from the creator, direct-membership, organization, group, and entity
-/// sources, without applying a direct-access requirement. A membership or
-/// group role of `RestrictedAnalyst` is an explicit denial.
-pub(crate) async fn resolve_permission_facts<M, R>(
-    mysql: &M,
-    redis: Option<&R>,
-    resolvers: &crate::permissions::EntityResolvers<R>,
-    kb: &KnowledgeBase,
-    user_id: i64,
-) -> MysqlResult<PermissionFacts>
-where
-    M: Mysql,
-    R: brz_redis::Redis,
-{
-    // `db.query(User)` by id.
-    let user = user_by_id(mysql, user_id).await?;
-    let user_role = user.as_ref().map(|row| row.users_role.clone());
-    let is_creator = kb.kinds_user_id == user_id;
-
-    let mut roles: Vec<String> = Vec::new();
-    if is_creator {
-        roles.push("Owner".to_string());
-    }
-
-    // Restricted-analyst pre-check (non-default, non-organization namespaces,
-    // non-creators) is an explicit denial.
-    if !is_creator && kb.kinds_namespace != "default" {
-        let is_organization = is_organization_namespace(mysql, &kb.kinds_namespace).await?;
-        if !is_organization
-            && is_restricted_analyst(mysql, redis, resolvers, user_id, &kb.kinds_namespace).await?
-        {
-            return Ok(PermissionFacts {
-                has_access: false,
-                role: None,
-                is_creator,
-                is_denied: true,
-            });
-        }
-    }
-
-    // Direct KB membership: a RestrictedAnalyst membership is an explicit
-    // denial; any other role grants.
-    if let Some(role) = direct_kb_member_role(mysql, kb.kinds_id, user_id).await? {
-        if role == "RestrictedAnalyst" {
-            return Ok(PermissionFacts {
-                has_access: false,
-                role: None,
-                is_creator,
-                is_denied: true,
-            });
-        }
-        roles.push(role);
-    }
-
-    // Organization source (`_append_organization_source`).
-    let is_organization = is_organization_namespace(mysql, &kb.kinds_namespace).await?;
-    if is_organization {
-        roles.push(
-            if user_role.as_deref() == Some("admin") {
-                "Owner"
-            } else {
-                "Reporter"
-            }
-            .to_string(),
-        );
-    }
-
-    // Group source (`_append_group_source`): the source short-circuits on the
-    // "default" namespace and otherwise re-checks `is_organization_namespace`,
-    // so a non-default namespace issues the lookup again before the group role
-    // resolves.
-    if kb.kinds_namespace != "default" {
-        let group_is_organization = is_organization_namespace(mysql, &kb.kinds_namespace).await?;
-        if !group_is_organization
-            && let Some(group_role) =
-                effective_role_in_group(mysql, redis, resolvers, user_id, &kb.kinds_namespace)
-                    .await?
-        {
-            if group_role == "RestrictedAnalyst" {
-                return Ok(PermissionFacts {
-                    has_access: false,
-                    role: None,
-                    is_creator,
-                    // `_append_group_source` returning True renders the
-                    // source's default `is_denied=False`.
-                    is_denied: false,
-                });
-            }
-            let base = match group_role.as_str() {
-                "Owner" => "Owner",
-                "Maintainer" => "Maintainer",
-                "Developer" => "Developer",
-                _ => "Reporter",
-            };
-            roles.push(base.to_string());
-        }
-    }
-
-    // Entity sources (`_append_entity_sources`).
-    roles.extend(entity_source_roles(mysql, redis, resolvers, kb.kinds_id, user_id).await?);
-
-    Ok(PermissionFacts {
-        has_access: !roles.is_empty() || is_creator,
-        role: highest_role(&roles),
-        is_creator,
-        is_denied: false,
-    })
-}
-
-/// `can_manage_knowledge_base_documents`: reload the KB (`is_(True)` lookup),
-/// resolve its raw ACL facts, then apply
-/// `can_manage_accessible_knowledge_base_documents` — the creator or a role
-/// with at least Developer permission.
-pub async fn can_manage_knowledge_base_documents<M, R>(
-    mysql: &M,
-    redis: Option<&R>,
-    resolvers: &crate::permissions::EntityResolvers<R>,
-    knowledge_base_id: i64,
-    user_id: i64,
-) -> MysqlResult<bool>
-where
-    M: Mysql,
-    R: brz_redis::Redis,
-{
-    let Some(kb) = permission_kb_record(mysql, knowledge_base_id).await? else {
-        return Ok(false);
-    };
-    let facts = resolve_permission_facts(mysql, redis, resolvers, &kb, user_id).await?;
-    Ok(facts.has_access
-        && (facts.is_creator
-            || facts
-                .role
-                .as_deref()
-                .is_some_and(|role| has_permission(role, "Developer"))))
 }
 
 /// `db.query(User).filter(User.id == user_id).first()` — full labeled
@@ -727,30 +529,98 @@ mod tests {
 
     #[test]
     fn effective_roles_inherit_from_parent_groups() {
+        use crate::permissions::{GroupRoleEntry, effective_roles_in_groups};
         let memberships = vec![
-            GroupMembership {
+            GroupRoleEntry {
                 group_name: "aaa".to_string(),
                 role: "Developer".to_string(),
+                source_entity_type: None,
+                source_entity_id: None,
             },
-            GroupMembership {
+            GroupRoleEntry {
                 group_name: "other".to_string(),
                 role: "RestrictedAnalyst".to_string(),
+                source_entity_type: None,
+                source_entity_id: None,
             },
         ];
-        let roles = effective_roles(
+        let roles: std::collections::HashMap<_, _> = effective_roles_in_groups(
             &memberships,
             &[
                 "aaa/bbb".to_string(),
                 "other".to_string(),
                 "nope".to_string(),
             ],
-        );
+        )
+        .into_iter()
+        .collect();
         assert_eq!(roles.get("aaa/bbb").map(String::as_str), Some("Developer"));
         assert_eq!(
             roles.get("other").map(String::as_str),
             Some("RestrictedAnalyst")
         );
         assert!(!roles.contains_key("nope"));
+    }
+
+    #[tokio::test]
+    async fn scoped_analyst_check_inherits_namespace_grants_without_reading_unrelated_groups() {
+        use crate::permissions::EntityResolvers;
+        use crate::sql_test_support::mysql_rows::{
+            MysqlRows,
+            Value::{I64, Text},
+        };
+
+        // The parent grants RestrictedAnalyst to namespace 42, where user 8 is a member.
+        let db = MysqlRows::start_results(|sql| {
+            let row = if sql.contains("FROM resource_members") {
+                if sql.contains("resource_id IN (42)") {
+                    vec![
+                        ("resource_members_resource_id", I64(42)),
+                        ("resource_members_entity_type", Text("user".into())),
+                        ("resource_members_entity_id", Text("8".into())),
+                    ]
+                } else {
+                    let grant = vec![
+                        ("resource_members_resource_id", I64(3)),
+                        ("resource_members_entity_id", Text("42".into())),
+                        ("resource_members_role", Text("RestrictedAnalyst".into())),
+                    ];
+                    if sql.contains("resource_members.entity_type = 'user'") {
+                        return (grant, vec![]);
+                    }
+                    grant
+                }
+            } else {
+                vec![
+                    ("namespace_id", I64(3)),
+                    ("namespace_name", Text("project".into())),
+                ]
+            };
+            (row.clone(), vec![row])
+        })
+        .await;
+        let resolvers: EntityResolvers = EntityResolvers::public(db.mysql.clone());
+        assert!(
+            is_restricted_analyst(
+                &db.mysql,
+                None,
+                &resolvers,
+                8,
+                "project/docs",
+                AnalystMembershipScope::KnowledgeBase,
+            )
+            .await
+            .unwrap()
+        );
+        let queries = db.queries();
+        assert_eq!(queries.len(), 4);
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|sql| sql.contains("namespace.name IN ('project', 'project/docs')"))
+                .count(),
+            2
+        );
     }
 
     #[test]

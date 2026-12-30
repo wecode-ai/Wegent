@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 use serde_json::{json, Value};
 use std::{
     ffi::{OsStr, OsString},
@@ -131,6 +133,12 @@ fn execute(
         std::env::var_os("WEWORK_RUNTIME_BIN"),
     );
     let mut command = Command::new(node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     if electron {
         command
             .env("ELECTRON_RUN_AS_NODE", "1")

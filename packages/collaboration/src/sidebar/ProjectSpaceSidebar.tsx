@@ -5,6 +5,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from '../controls/MenuParts'
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type ReactNode } from 'react'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface ProjectSpaceSidebarNavItem {
   icon?: ReactNode
@@ -110,7 +111,6 @@ export function ProjectSpaceSidebar({
       onClick={onAdd}
       className="h-6 w-6 rounded-md hover:bg-muted"
       aria-label={addLabel}
-      title={renderTooltip ? undefined : addLabel}
     >
       {addIcon}
     </ControlButton>
@@ -118,15 +118,19 @@ export function ProjectSpaceSidebar({
 
   const renderProjectMoreButton = (project: ProjectSpaceSidebarProject) => {
     const button = (
-      <MenuTrigger
-        render={<button type="button" />}
-        data-testid={`cloud-sidebar-project-more-${project.id}`}
-        className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-0 transition focus:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100 ${secondaryTextClass} ${hoverBackgroundClass} ${hoverPrimaryTextClass}`}
-        aria-label={labels.actions}
-        title={renderTooltip ? undefined : labels.actions}
+      <Tooltip
+        label={(renderTooltip ? undefined : labels.actions) ?? ''}
+        onlyWhenTruncated="not-full"
       >
-        {moreIcon}
-      </MenuTrigger>
+        <MenuTrigger
+          render={<button type="button" />}
+          data-testid={`cloud-sidebar-project-more-${project.id}`}
+          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-0 transition focus:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100 ${secondaryTextClass} ${hoverBackgroundClass} ${hoverPrimaryTextClass}`}
+          aria-label={labels.actions}
+        >
+          {moreIcon}
+        </MenuTrigger>
+      </Tooltip>
     )
 
     const trigger = renderTooltip

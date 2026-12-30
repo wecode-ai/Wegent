@@ -111,6 +111,8 @@ struct LocalAuthInput {
     timeout_seconds: Option<OpaqueJson>,
     #[serde(rename = "logoutOnUninstall")]
     logout_on_uninstall: Option<OpaqueJson>,
+    #[serde(rename = "managedRecovery")]
+    managed_recovery: Option<OpaqueJson>,
 }
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
@@ -205,6 +207,7 @@ fn local_auth(value: &OpaqueJson) -> LocalAuthComponent {
         poll_interval_seconds: value.poll_interval_seconds.raw_or(2),
         timeout_seconds: value.timeout_seconds.raw_or(45),
         logout_on_uninstall: value.logout_on_uninstall.raw_or(true),
+        managed_recovery: value.managed_recovery.raw_option(),
     }
 }
 

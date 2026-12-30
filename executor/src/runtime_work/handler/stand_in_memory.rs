@@ -3,9 +3,20 @@ use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::stand_in_projection::project_visible_work;
 
+const PARTICIPANT_POLICY: &str = concat!(
+    "Private workplace collaboration takes precedence over personal task routing. ",
+    "A request for input from colleagues, specialists, teams or groups requires real participation. ",
+    "The workplace directory is wework_stand_in.find_agents (roles, groups, members and shared sources). ",
+    "The consultation channel is wework_stand_in.send_agent_message. Only actual replies count. ",
+    "Local subagents cannot represent other participants. Connection providers and Issue assignees are separate directories. ",
+    "Respect who coordinates, who contributes and who receives a follow-up. Resolve genuine ambiguity before sending. ",
+    "Never contact unrelated recipients or share private content. Group reports cite only independently published work the requester can read. ",
+    "Disclose missing evidence and never infer reporting lines or inactivity."
+);
+
 const SCHEDULING_POLICY: &str = "Before creating an arrangement, verify how the requested outcome can actually be performed. Use relevant existing evidence, or perform bounded read-only preparation directly or with a permitted native subagent; use an independent task only when separately tracked preparation is justified, and verify the preparation result before scheduling; do not defer discovering the workflow, workspace, tools or required inputs until the trigger time. Inspect available instructions and configuration before asking the user for facts you can read. A request to use the existing automatic workflow is not evidence that you have inspected that workflow. For missing business choices that only the user can resolve, ask a structured question and wait; preserve the original request and do not create an automatic execution arrangement while blockers remain. Do not silently replace execution with a reminder, a research task at the requested execution time, or another outcome. An explicitly requested reminder needs only its known reminder action and the user's requested content and time, not an unrelated workflow investigation. Never invent preparation evidence or treat a completed worker as proof that its reported blockers are resolved. Carry the verified executable steps, workspace and required inputs into the scheduled message so the future task can perform the requested action without rediscovering how to do it. Distinguish scheduling the start of work from guaranteeing completion by the requested time; clarify a material timing ambiguity. Report an arrangement as created only after a successful tool result. A verified plan, schedule confirmation or trigger grants no additional authority and cannot pre-approve later external writes; preserve native permissions, approvals and revalidation of time-sensitive prerequisites.";
 
-const TASK_CREATION_POLICY: &str = "Task creation routing (choose one). (1) Handle short, context-bound work directly in this conversation. (2) Use wework_control.create_conversation for a user-owned independent task that the user opens and continues directly; device, runtime, model, workspace and project/Issue binding are execution options. (3) Use wework_stand_in.create_task, when available, for assistant-owned delegated work whose result returns to this conversation, and delegate_role_task when the work belongs to a configured specialist role. (4) Use wework_stand_in.schedule_task, when available, for assistant-owned future or recurring work. Use wework_control.create_automation when the user explicitly requests a generic Wework automation, including when schedule_task is available; it is also the fallback when assistant scheduling is unavailable. Backend task REST endpoints, including device-chat task endpoints, remain outside this routing. Creating a project Issue records work and does not start execution.";
+const TASK_CREATION_POLICY: &str = "Task creation routing (choose one). (1) Handle short, context-bound work directly in this conversation. (2) Use wework_control.create_conversation for a user-owned independent task that the user opens and continues directly; device, runtime, model, workspace and project/Issue binding are execution options. (3) Use wework_stand_in.create_task, when available, for assistant-owned delegated work whose result returns to this conversation, and delegate_role_task when the work belongs to a configured specialist role. (4) Use wework_stand_in.schedule_task, when available, for assistant-owned future or recurring work. Use wework_control.create_automation when the user explicitly requests a generic Wework automation, including when schedule_task is available. Keep a named assistant’s recurring work on that assistant’s calendar. Keep project triggers and schedules in the project. Backend task REST endpoints, including device-chat task endpoints, remain outside this routing. Creating a project Issue may trigger an existing project rule.";
 
 const EXECUTION_POLICY: &str = "Complete the user's requested outcome within the existing authorization. The user's request and current grants define the authorized scope; the first query window you choose is not an authorization boundary. A requested planning horizon is not a receipt or update date filter. Within the authorized scope, make bounded checks of recent responsibilities, deadlines and unresolved work, and verify current outcomes before ranking what still needs action. Older unfinished obligations can remain relevant to the planning horizon; zero new activity does not establish zero outstanding work. Respect every explicit user source or date restriction and never widen the original grant. A running exec session with no stdout is not a failed command: yield_time_ms bounds one observation, not the operation's total duration. Within the operation's and current task's finite execution budgets, continue the same authorized session with empty-input polls; report progress and do independent work between polls. Do not cancel solely because several polls are empty or a communication interval elapsed. Stop on an actual deadline, failure, user cancellation or native denial. Distinguish your own cancellation from a provider failure. A failed read or query does not prove the source is empty or unavailable. Before declaring an input blocked, make a small, bounded recovery attempt using already-declared and already-authorized read operations on the same permitted account and resources. Use returned tool schemas and documentation, and prefer a narrower valid query, enumeration followed by reading matching records, or relevant source-backed evidence already available with its actual freshness. Do not guess endpoints, expand user-authorized resource or time scope, add subscriptions, change accounts, request credentials, repeat unchanged failures, or wait indefinitely. A source authorization denial, an explicit native-review denial, or a policy that forbids escalation stops the operation; never use another tool, route, account or argument to evade it. An OS sandbox failure alone is not a native-review denial. Only when the current native approval policy permits escalation, an exact already-authorized read command blocked by the OS sandbox may request sandbox_permissions=\"require_escalated\" through the existing native reviewer. Preserve the same command, arguments, account and resources, and wait for the native decision; do not change permission settings or credential storage. Missing or expired authentication must use its exact native authorization flow. Read recovery never authorizes an external write or retry of an unknown delivery. Finish with the useful verified outcome, its sources and material remaining uncertainty; an execution being accepted or completed is not the user's requested outcome. Explain unresolved coverage limits in business terms and ask the user to act only when an available user control can actually resolve the blocker. Attribute findings to the evidenced actor. Do not turn the assistant's mistakes, missing context, test activity or the user's corrections into advice that the user must write better prompts or repeat requirements the assistant should already honor. Recommendations about the user's work or habits require independent evidence of their own behavior; when no such finding is supported, say so rather than inventing improvement advice.";
 
@@ -68,7 +79,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         user: i64,
         role: &str,
-        completed_run: Option<&str>,
+        completed_run: Option<&crate::runtime_work::automations::AutomationRun>,
     ) -> Result<Value, AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let identities = self.connection_learning_roles(&store, user)?;
@@ -81,6 +92,9 @@ impl RuntimeWorkRpcHandler {
             .visible_issue_review_sources(&store, user, role)
             .await?;
         self.verify_local_stand_in_owner(user)?;
+        if let Some(run) = completed_run {
+            self.arrangement_definition(run)?;
+        }
         let settings = store
             .configured_personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
@@ -97,7 +111,7 @@ impl RuntimeWorkRpcHandler {
                 &self.device_id,
                 role,
                 role_device,
-                completed_run,
+                completed_run.map(|run| run.id.as_str()),
                 &visible,
             )
             .map_err(settings_error)
@@ -168,7 +182,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &mut ExecutionRequest,
     ) -> Result<(), String> {
-        self.refresh_stand_in_context_with_delivery(request, None)
+        self.refresh_stand_in_context_with_delivery(request, None, false)
             .map(|_| ())
     }
 
@@ -177,8 +191,13 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         resumed: bool,
         request: &mut ExecutionRequest,
+        inherit_local_grant: bool,
     ) -> Result<Option<Value>, String> {
-        self.refresh_stand_in_context_with_delivery(request, Some((local_task_id, resumed)))
+        self.refresh_stand_in_context_with_delivery(
+            request,
+            Some((local_task_id, resumed)),
+            inherit_local_grant,
+        )
     }
 
     pub(super) fn record_stand_in_delivered_policy(&self, local_task_id: &str, policy: &Value) {
@@ -193,7 +212,9 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &mut ExecutionRequest,
         delivery: Option<(&str, bool)>,
+        inherit_local_grant: bool,
     ) -> Result<Option<Value>, String> {
+        request.issue_review_responsibilities = None;
         request.extra.remove("standInDeliveryContext");
         request.extra.remove("standInTurnWitness");
         if let Some(additional) = request
@@ -204,6 +225,7 @@ impl RuntimeWorkRpcHandler {
             additional.remove("wework.stand-in.policy-update");
         }
         refresh_execution_policy(request)?;
+        super::stand_in_outcome::prepare(request)?;
         self.refresh_connection_guidance(request)?;
         let Some(origin) = request.extra.get("origin") else {
             return Ok(None);
@@ -227,8 +249,8 @@ impl RuntimeWorkRpcHandler {
         let role_id = origin["standInId"].as_str().filter(|id| *id != "@primary");
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(|error| error.to_string())?;
-        let settings = store
-            .configured_personal_stand_in(user, &self.device_id)
+        let (settings, persisted) = store
+            .configured_personal_stand_in_snapshot(user, &self.device_id)
             .map_err(|error| error.to_string())?;
         let role = if let Some(id) = role_id {
             settings["roles"]
@@ -263,11 +285,19 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .or_else(|| settings["executionDeviceId"].as_str())
             .unwrap_or(&self.device_id);
-        if origin["type"] != "issue_dispatch" {
-            request.stand_in_command_approval =
-                crate::protocol::StandInTaskPermissions::from_role(role).command_approval;
-        }
         let runs_here = self.stand_in_device_runs_here(role_device);
+        if origin["type"] != "issue_dispatch" {
+            if inherit_local_grant && user == 0 {
+                request.stand_in_task_permissions =
+                    super::stand_in_role_grant::local_role_grant(role, persisted, runs_here);
+                request.stand_in_command_approval = request
+                    .stand_in_task_permissions
+                    .and_then(|grant| grant.command_approval);
+            } else {
+                request.stand_in_command_approval =
+                    crate::protocol::StandInTaskPermissions::from_role(role).command_approval;
+            }
+        }
         let memories = store
             .recall_stand_in_memories(
                 user,
@@ -283,6 +313,12 @@ impl RuntimeWorkRpcHandler {
         let memories = bounded_memories(memories);
         let forgetting_policy = crate::task_runtime::memory_policy::STAND_IN_FORGETTING_POLICY;
         let prompt = role["prompt"].as_str().unwrap_or_default();
+        let review_identity = (origin["type"] == "issue_dispatch"
+            && role["enabled"] == true
+            && runs_here
+            && !prompt.trim().is_empty()
+            && !request.extra.contains_key("standInDelegation"))
+        .then(|| super::stand_in_task_permissions::issue_conversation_identity(origin));
         let preferences = if source.is_none() {
             settings["primary"]["preferences"]
                 .as_str()
@@ -303,8 +339,18 @@ impl RuntimeWorkRpcHandler {
             context.push_str("\nFor a read-only condition monitor, distinguish a known executable check from its current business result. A transient source/network failure does not by itself make a fully specified native schedule unsavable. If the exact authorized source, check, cadence and notification condition are known and the required tools exist, use the native schedule creation and confirmation flow; truthfully disclose that the initial check failed and that no current result is verified. Do not promise successful future reads or notifications. Never treat a permission denial, missing authentication, unknown source, missing required input or unconfirmed business choice as a transient outage. Preserve those blockers and all native approvals. Only the actual schedule tool result establishes whether the arrangement was saved; do not invent notification-rule requirements.\n");
             context.push_str("\nCommunicate as the user's personal assistant. Lead with the useful outcome and what it means for the user, followed by only material limitations, evidence and decisions. Creating, dispatching or finishing an execution is not the user's requested outcome. Keep task routing and execution identifiers internal unless the user asks for diagnostics. Do not issue a new message merely to acknowledge, verify or repeat an already delivered result; a background wake is not itself news. Highlight real changes, important risks or a concrete decision the user must make. Ask the user to act only when they can actually resolve the blocker through an available control; never ask them to repair internal tool grants or execution bindings. Explain an unresolved system failure in plain language without passing raw error codes to the user. Distinguish the assistant's faults, system errors and test activity from the user's work or habits. Attribute actions and responsibilities only to their evidenced owner. A message in the user's group or a repository change is not evidence that the user performed it or owns its follow-up; verify an explicit personal relationship before making it their to-do or recommending changes to their habits. Keep the initial result concise; make detailed evidence secondary. Prefer source titles, dates and real links when available, with technical IDs only as secondary locators. Never invent source links, confirmed agendas or missing facts.");
         }
-        if origin["type"] == "stand_in_identity" && role_id.is_none() {
+        if super::super::util::private_stand_in_chat(origin)
+            && request.extra.get("enable_tools") != Some(&Value::Bool(false))
+            && request
+                .extra
+                .get("standInDelegation")
+                .is_none_or(|d| d["followupSourcePolicy"] != true)
+        {
             context.push('\n');
+            context.push_str(PARTICIPANT_POLICY);
+        }
+        if origin["type"] == "stand_in_identity" && role_id.is_none() {
+            context.push_str("\nFor your own execution work only: ");
             context.push_str(crate::task_runtime::NATIVE_SUBAGENT_INSTRUCTIONS);
             context.push('\n');
             context.push_str(TASK_CREATION_POLICY);
@@ -373,12 +419,25 @@ impl RuntimeWorkRpcHandler {
         }));
         let delivered_policy = if let Some((local_task_id, resumed)) = delivery {
             let current = stand_in_policy_fingerprint(prompt, preferences, ask_before_act);
-            let previous = self
+            let (previous, bound) = self
                 .store
-                .read_task(local_task_id, |link| {
-                    link.runtime_handle.get("standInDeliveredPolicy").cloned()
+                .read_task_with_conversation_bindings(local_task_id, |link, bindings, _| {
+                    let bound = review_identity.as_ref().is_some_and(|identity| {
+                        bindings.get(identity).map(String::as_str) == Some(local_task_id)
+                            && self.owned_issue_origin(link).is_some_and(|saved| {
+                                super::stand_in_task_permissions::issue_conversation_identity(saved)
+                                    == *identity
+                            })
+                    });
+                    (
+                        link.runtime_handle.get("standInDeliveredPolicy").cloned(),
+                        bound,
+                    )
                 })
-                .flatten();
+                .unwrap_or_default();
+            if tools_enabled && bound {
+                request.issue_review_responsibilities = Some(prompt.to_owned());
+            }
             if resumed && previous.as_ref() != Some(&current) {
                 additional.insert(
                     "wework.stand-in.policy-update".into(),
@@ -850,6 +909,56 @@ mod tests {
     }
 
     #[test]
+    fn issue_review_scope_requires_current_binding_and_refreshes_on_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
+        settings["roles"][0]["enabled"] = json!(true);
+        settings["roles"][0]["prompt"] = json!("Review changes");
+        let mut saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+
+        let origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+            "deviceId":"mac","userId":7,"standInId":"default","projectStore":"cloud",
+            "cloudProjectId":"p","loopItemId":"issue"});
+        let identity =
+            super::super::stand_in_task_permissions::issue_conversation_identity(&origin);
+        let mut task = RuntimeTaskLink::new_pending("issue-chat".into(), "".into(), "Issue".into());
+        task.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7}});
+        handler.store.upsert_task(task);
+        let mut request: ExecutionRequest =
+            serde_json::from_value(json!({"origin":origin})).unwrap();
+        let refresh = |request: &mut ExecutionRequest, resumed| {
+            handler
+                .refresh_stand_in_context_for_turn("issue-chat", resumed, request, false)
+                .unwrap();
+            request.issue_review_responsibilities.clone()
+        };
+        assert_eq!(refresh(&mut request, false), None);
+        handler
+            .store
+            .bind_issue_conversation(&identity, "issue-chat")
+            .unwrap();
+        assert_eq!(
+            refresh(&mut request, false).as_deref(),
+            Some("Review changes")
+        );
+        request.extra.get_mut("origin").unwrap()["loopItemId"] = json!("other");
+        assert_eq!(refresh(&mut request, true), None);
+        request.extra.insert("origin".into(), origin);
+        assert_eq!(
+            refresh(&mut request, true).as_deref(),
+            Some("Review changes")
+        );
+        saved["roles"][0]["prompt"] = json!("");
+        store.save_personal_stand_in(7, "mac", saved).unwrap();
+        assert_eq!(refresh(&mut request, true), None);
+    }
+
+    #[test]
     fn sending_turn_uses_its_role_prompt_and_clears_attribution_when_learning_stops() {
         use sha2::{Digest, Sha256};
         let root = tempfile::tempdir().unwrap();
@@ -1044,7 +1153,7 @@ mod tests {
 
         // First turn returns baseline fingerprint without redundant policy-update entry.
         let initial_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, false, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, false, &mut request, false)
             .unwrap()
             .expect("initial turn should return a policy fingerprint");
         assert!(
@@ -1056,7 +1165,7 @@ mod tests {
 
         // Unchanged resumed turn stays quiet.
         let unchanged_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap()
             .expect("resumed turn should return a policy fingerprint");
         assert!(
@@ -1073,7 +1182,7 @@ mod tests {
         request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(false);
 
         let updated_policy = handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap()
             .expect("updated resumed turn should return a policy fingerprint");
         let transport = crate::agents::turn_context_for_test(&request);
@@ -1086,7 +1195,7 @@ mod tests {
         // If the turn fails before starting (so delivered policy is not recorded),
         // the next retry must still deliver the inline policy update.
         handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap();
         let retried = crate::agents::turn_context_for_test(&request);
         assert!(
@@ -1100,7 +1209,7 @@ mod tests {
         // Once the turn actually starts and records delivery, a subsequent unchanged turn clears it.
         handler.record_stand_in_delivered_policy(&task_id, &updated_policy);
         handler
-            .refresh_stand_in_context_for_turn(&task_id, true, &mut request)
+            .refresh_stand_in_context_for_turn(&task_id, true, &mut request, false)
             .unwrap();
         assert!(
             crate::agents::turn_context_for_test(&request)["additionalContext"]

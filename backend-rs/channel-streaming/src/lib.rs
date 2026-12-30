@@ -8,7 +8,14 @@
 
 pub mod channel;
 pub mod dingtalk_card;
+pub mod dingtalk_card_identity;
+pub mod dingtalk_card_inbox;
+pub mod dingtalk_chatbot;
+pub mod dingtalk_gateway;
+pub mod dingtalk_provider;
+pub mod dingtalk_socket;
 mod dingtalk_stream;
+pub mod messager_config;
 mod telegram_stream;
 
 pub use telegram_stream::TelegramTransport;

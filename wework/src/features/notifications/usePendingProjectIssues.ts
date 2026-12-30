@@ -1,14 +1,17 @@
 import { useMemo, useSyncExternalStore } from 'react'
+import { EmptyBTree } from 'sorted-btree'
+import type BTree from 'sorted-btree'
+import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssueMembership'
 import {
+  hasPendingIssueInput,
   issueAwaitsUser,
   issueWaitingSince,
   pendingIssueHumanRequests,
 } from '@wegent/collaboration'
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { ISSUE_ASSIGNMENTS_CHANGED } from '@/features/todo/issueAssignmentEvents'
-import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
-import { useNotificationTaskSource } from './NotificationTaskSourceContext'
+import type { TaskSource } from './NotificationTaskSourceContext'
 import {
   createPendingProjectIssuesStore,
   type PendingProjectIssue,
@@ -16,10 +19,7 @@ import {
 
 export type PendingProjectIssueWithAge = PendingProjectIssue & {
   waitingSince: string | null
-}
-
-function issueKey(store: string, projectId: string | number, itemId: string) {
-  return JSON.stringify([store, String(projectId), itemId])
+  timestamp: number
 }
 
 export const projectItemId = ({ item, store }: PendingProjectIssue) =>
@@ -28,11 +28,46 @@ export const projectItemId = ({ item, store }: PendingProjectIssue) =>
 export const projectDismissalId = (row: PendingProjectIssueWithAge) =>
   `${projectItemId(row)}:${row.waitingSince ?? 'untracked'}`
 
+function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
+  let previousQuestions: ProjectIssueKeys | undefined
+  let previousRunning: ProjectIssueKeys | undefined
+  const positions = new Map<string, number>()
+  let visible: BTree<number, PendingProjectIssueWithAge> = EmptyBTree.clone()
+  candidates.forEach((row, index) => {
+    positions.set(issueKey(row.store, row.item.cloud_project_id, row.item.id), index)
+  })
+  return (questions: ProjectIssueKeys, running: ProjectIssueKeys) => {
+    // A sibling can still be running while a member waits for this viewer.
+    const isHidden = (key: string, index: number) =>
+      questions.has(key) || (running.has(key) && !hasPendingIssueInput(candidates[index].item))
+    const update = (key: string) => {
+      const index = positions.get(key)
+      if (index === undefined) return
+      const hidden = isHidden(key, index)
+      if (hidden === visible.has(index))
+        visible = hidden ? visible.without(index) : visible.with(index, candidates[index])
+    }
+    if (!previousQuestions || !previousRunning) {
+      // A new work page supplies whole rows. Seed from those rows only.
+      for (const [key, index] of positions) {
+        if (!isHidden(key, index)) visible.set(index, candidates[index])
+      }
+    } else if (positions.size) {
+      if (questions !== previousQuestions) previousQuestions.diffAgainst(questions, update, update)
+      if (running !== previousRunning) previousRunning.diffAgainst(running, update, update)
+    }
+    previousQuestions = questions
+    previousRunning = running
+    return visible
+  }
+}
+
 /** The page and tab share this projection of current Issues and conversation requests. */
 export function usePendingProjectIssues(
-  interactions: Pick<RuntimeInteractionsValue, 'pending' | 'isDismissed' | 'history'>
+  interactions: Pick<RuntimeInteractionsValue, 'isDismissed' | 'history'>,
+  questionIssues: ProjectIssueKeys,
+  source: TaskSource | null
 ) {
-  const source = useNotificationTaskSource()
   const local = source?.services?.projectSpaceApis?.local
   const cloud = source?.services?.projectSpaceApis?.cloud
   const userId = source?.userId
@@ -57,59 +92,71 @@ export function usePendingProjectIssues(
   useDOMEvent('window', ISSUE_ASSIGNMENTS_CHANGED, () => void store.refresh('backend'), {
     enabled: Boolean(cloud && userId != null),
   })
-  const tasks = source?.items
-  const { pending, isDismissed, history } = interactions
-  const candidates = useMemo(() => {
-    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
+  const runningIssues = source?.runningProjectIssues ?? EMPTY_ISSUE_KEYS
+  const { isDismissed, history } = interactions
+  const rankedIssues = useMemo(() => {
     const rows: PendingProjectIssueWithAge[] = []
+    if (!snapshot.items.length) return rows
     for (const row of snapshot.items) {
-      if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
-        continue
-      const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
-      const id = projectDismissalId(candidate)
-      if (!dismissed.has(id) && !isDismissed?.(id)) rows.push(candidate)
-    }
-    return rows
-  }, [snapshot.items, isDismissed, history])
-  const questionIssues = useMemo(
-    () =>
-      new Set(
-        pending.flatMap(({ project }) =>
-          project ? [issueKey(project.store, project.projectId, project.issueId)] : []
-        )
-      ),
-    [pending]
-  )
-  const runningIssues = useMemo(() => {
-    const keys = new Set<string>()
-    for (const { task } of tasks ?? []) {
-      const origin = task.runtimeHandle?.origin as Record<string, unknown> | undefined
-      if (!origin || typeof origin.loopItemId !== 'string' || !isRuntimeTaskExecutionRunning(task))
-        continue
-      keys.add(
-        issueKey(
-          origin.projectStore === 'local' ? 'local' : 'backend',
-          String(origin.cloudProjectId),
-          origin.loopItemId
-        )
+      if (
+        !issueAwaitsUser(row.item, row.userId) ||
+        pendingIssueHumanRequests(row.item, row.userId).length
       )
+        continue
+      const waitingSince = issueWaitingSince(row.item, row.userId)
+      rows.push({
+        ...row,
+        waitingSince,
+        timestamp: Date.parse(waitingSince ?? row.item.updated_at) || 0,
+      })
     }
-    return keys
-  }, [tasks])
-  const items = useMemo(() => {
-    if (!questionIssues.size && !runningIssues.size) return candidates
-    const filtered = candidates.filter(({ item, store }) => {
-      const key = issueKey(store, item.cloud_project_id, item.id)
-      return !questionIssues.has(key) && !runningIssues.has(key)
+    // BTree positions follow this snapshot's stable time order across visibility updates.
+    return rows.sort((a, b) => b.timestamp - a.timestamp)
+  }, [snapshot.items])
+  const candidates = useMemo(() => {
+    if (!rankedIssues.length) return rankedIssues
+    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
+    return rankedIssues.filter(row => {
+      const id = projectDismissalId(row)
+      return !dismissed.has(id) && !isDismissed?.(id)
     })
-    return filtered.length === candidates.length ? candidates : filtered
-  }, [candidates, questionIssues, runningIssues])
+  }, [rankedIssues, isDismissed, history])
+  const filterIssues = useMemo(() => createIssueFilter(candidates), [candidates])
+  const visible = useMemo(
+    () => filterIssues(questionIssues, runningIssues),
+    [filterIssues, questionIssues, runningIssues]
+  )
+  const items = useMemo(() => {
+    let rows: PendingProjectIssueWithAge[] | undefined
+    return () => (rows ??= Array.from(visible.values()))
+  }, [visible])
+  const count =
+    (snapshot.errors.local ? 0 : snapshot.assigned.local) +
+    (snapshot.errors.backend ? 0 : snapshot.assigned.backend)
+  const complete =
+    snapshot.ready.local &&
+    snapshot.ready.backend &&
+    !snapshot.errors.local &&
+    !snapshot.errors.backend
+  const assignmentCount = useMemo(() => ({ count, complete }), [count, complete])
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||
     (Boolean(cloud && userId != null) && snapshot.ready.backend)
   return useMemo(
-    () => ({ items, errors: snapshot.errors, loading, ready, supported, refresh: store.refresh }),
-    [items, snapshot.errors, loading, ready, supported, store]
+    () => ({
+      count: visible.size,
+      first: visible.getPairOrNextHigher(0)?.[1],
+      assignmentCount,
+      get items() {
+        return items()
+      },
+      errors: snapshot.errors,
+      loading,
+      ready,
+      supported,
+      refresh: store.refresh,
+    }),
+    [visible, items, assignmentCount, snapshot.errors, loading, ready, supported, store]
   )
 }

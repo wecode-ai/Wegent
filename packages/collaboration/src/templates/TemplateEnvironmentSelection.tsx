@@ -8,6 +8,7 @@ import { Monitor } from 'lucide-react'
 import type { CollaborationLocale } from '../i18n'
 import type { CollaborationExecutionEnvironment } from '../types'
 import { templateMessages } from './messages'
+import { Tooltip } from '../controls/Tooltip'
 
 export function TemplateEnvironmentSelection({
   environments,
@@ -75,9 +76,9 @@ export function TemplateEnvironmentSelection({
                 }
               />
               <Monitor aria-hidden="true" />
-              <span className="collaboration-runtime-device-name" title={environment.name}>
-                {environment.name}
-              </span>
+              <Tooltip label={environment.name ?? ''} onlyWhenTruncated="not-full">
+                <span className="collaboration-runtime-device-name">{environment.name}</span>
+              </Tooltip>
               <span className="collaboration-runtime-device-status">{m.environmentOnline}</span>
             </label>
           ))}

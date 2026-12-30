@@ -15,6 +15,7 @@ const backHandlers = vi.hoisted(() => new Set<() => boolean>())
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('expo-blur', () => ({ BlurView: 'BlurView' }))
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn(async () => undefined) }))
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
 vi.mock('react-native-reanimated', () => ({
   __esModule: true,
   default: { View: 'AnimatedView' },
@@ -25,7 +26,10 @@ vi.mock('react-native-reanimated', () => ({
   useAnimatedStyle: (factory: () => object) => factory(),
   useDerivedValue: (factory: () => number) => ({ value: factory() }),
   useSharedValue: (value: number) => ({ value }),
+  withRepeat: (value: number) => value,
+  withSequence: (...values: number[]) => values[0] ?? 0,
   withSpring: (value: number) => value,
+  withTiming: (value: number) => value,
 }))
 vi.mock('react-native', () => ({
   StyleSheet: {

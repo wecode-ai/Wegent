@@ -4,9 +4,14 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn poll_ui_observers(
         &self,
     ) -> Result<(), AppIpcError> {
+        let path = self.event_subscription_path();
+        if matches!(path.try_exists(), Ok(false)) {
+            return Ok(());
+        }
+        let now = now_ms();
         event_store::update(
-            &self.event_subscription_path(),
-            event_store::Scope::Observers,
+            &path,
+            event_store::Scope::Maintenance(now, &self.store),
             |state| {
                 validate_observer_map(state)?;
                 let Some(rows) = state.get_mut("observers").and_then(Value::as_object_mut) else {
@@ -14,7 +19,7 @@ impl RuntimeWorkRpcHandler {
                 };
                 for record in rows.values_mut().filter(|row| {
                     row["status"] != "stopped"
-                        && row["expires_at"].as_i64().unwrap_or_default() <= now_ms()
+                        && row["expires_at"].as_i64().unwrap_or_default() <= now
                 }) {
                     mark_stopped(record, "expired");
                 }
@@ -24,18 +29,14 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) = self.reclaim_event_observations() {
             log_executor_event("Observation reclamation deferred", &[("code", error.code)]);
         }
-        let candidate = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::PendingStops,
-            |state| {
-                Ok(state["observers"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .next()
-                    .cloned())
-            },
-        )?;
+        let candidate = event_store::read(&path, event_store::Scope::PendingStops, |state| {
+            Ok(state["observers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .cloned())
+        })?;
         let Some(id) = candidate else {
             return Ok(());
         };

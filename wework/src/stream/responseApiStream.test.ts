@@ -1,3 +1,4 @@
+import { createRuntimeTaskStreamHandlers } from '../features/workbench/runtimePaneMessages'
 // @vitest-environment node
 
 import { describe, expect, test, vi } from 'vitest'
@@ -250,6 +251,40 @@ describe('emitResponseApiEvent', () => {
     expect(onRuntimeSupervisorUpdated).toHaveBeenCalledWith({
       taskId: 'task-1',
       supervisor: null,
+      task,
+    })
+  })
+
+  test('dispatches runtime.task.handoff with segment and task snapshot', () => {
+    const onRuntimeTaskHandoff = vi.fn()
+    const segment = {
+      taskId: 'task-1',
+      segmentSeq: 1,
+      segmentId: 'seg-1',
+      runtime: 'claude_code',
+      modelLabel: 'Claude Code',
+      executionState: 'pending_launch',
+      handoffReason: 'provider_switch',
+      startedAt: 1000,
+    }
+    const task = {
+      taskId: 'task-1',
+      runtime: 'claude_code',
+      activeSegmentId: 'seg-1',
+      handoffCount: 1,
+    }
+
+    emitResponseApiEvent(
+      { onRuntimeTaskHandoff },
+      'runtime.task.handoff',
+      { taskId: 'task-1', subtaskId: 'handoff-seg-1', data: { segment, task } },
+      createResponseApiStreamState()
+    )
+
+    expect(onRuntimeTaskHandoff).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      subtaskId: 'handoff-seg-1',
+      segment,
       task,
     })
   })
@@ -1024,5 +1059,30 @@ describe('emitResponseApiEvent', () => {
         content: 'I will inspect.',
       }),
     })
+  })
+})
+
+test('routes transcript invalidations only to the addressed device and task', () => {
+  const onRuntimeWorkChanged = vi.fn()
+  const handlers = createRuntimeTaskStreamHandlers(
+    { deviceId: 'remote', taskId: 'assistant' },
+    { onMessageAction: vi.fn(), onRuntimeWorkChanged }
+  )
+  for (const [deviceId, taskId] of [
+    ['other', 'assistant'],
+    ['remote', 'other'],
+    ['remote', 'assistant'],
+  ]) {
+    emitResponseApiEvent(
+      handlers,
+      'runtime.work.changed',
+      { deviceId, taskId, data: { transcriptChanged: true } },
+      createResponseApiStreamState()
+    )
+  }
+  expect(onRuntimeWorkChanged).toHaveBeenCalledExactlyOnceWith({
+    deviceId: 'remote',
+    taskId: 'assistant',
+    transcriptChanged: true,
   })
 })

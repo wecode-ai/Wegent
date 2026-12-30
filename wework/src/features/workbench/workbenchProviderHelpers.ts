@@ -1,4 +1,5 @@
 import i18n from '@/i18n'
+import { withoutPersistentMode } from '@/lib/model-ui'
 import type { ProjectWithTasks, RuntimeWorkListResponse } from '@/types/api'
 import { findSelectableProject } from './workbenchRuntimeHelpers'
 import type {
@@ -9,6 +10,8 @@ import type {
   User,
 } from '@/types/api'
 import type { DeviceUpgradeStatusPayload } from '@/types/device-events'
+import type { ScopedDraftStore } from './scopedDraftStore'
+import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
 
 export const DEVICE_STATUS_LABELS: Record<string, string> = {
   online: '在线',
@@ -54,7 +57,9 @@ export function getUpgradeStatusMessage(payload: DeviceUpgradeStatusPayload): st
 }
 
 export function getNewChatModelSelection(user: User | null): ModelSelectionConfig | null {
-  return user?.preferences?.wework_new_chat_model_selection ?? null
+  const selection = user?.preferences?.wework_new_chat_model_selection
+  if (selection?.options?.reasoning !== 'persistent') return selection ?? null
+  return { ...selection, options: withoutPersistentMode(selection.options) }
 }
 
 export function getRuntimeTaskChatScopeKey(address: RuntimeTaskAddress): string {
@@ -96,6 +101,22 @@ export function getProjectChatScopeKey({
     return getRuntimeTaskChatScopeKey(currentRuntimeTask)
   }
   return `blank:${standaloneChatKey}`
+}
+
+/** Whether the new-task composer holds text or attachments that have not been sent. */
+export function hasBlankComposerContent(
+  standaloneChatKey: number,
+  draftStore: ScopedDraftStore,
+  attachmentModel: ReturnType<typeof useWorkbenchAttachments>['model']
+): boolean {
+  const scope = getProjectChatScopeKey({ currentRuntimeTask: null, standaloneChatKey })
+  const { attachments, uploadingFiles, errors } = attachmentModel.getScopeSnapshot(scope)
+  return (
+    Boolean(draftStore.read(scope).value) ||
+    attachments.length > 0 ||
+    uploadingFiles.size > 0 ||
+    errors.size > 0
+  )
 }
 
 export function getModelSelectionScopeKey({

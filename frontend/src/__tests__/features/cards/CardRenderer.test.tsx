@@ -9,11 +9,7 @@ import { CardRenderer } from '@/features/cards/CardRenderer'
 import { getCardComponent } from '@/features/cards/registry'
 import { safeCardUrl } from '@/features/cards/VideoDirectorGenerationCard'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 function buildCard(overrides: Partial<CardBlock> = {}): CardBlock {
   return {

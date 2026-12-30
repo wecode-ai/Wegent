@@ -141,7 +141,7 @@ pub(super) fn update_manager_assignment_activity(
                  'manager_assignment'
              ),
              updated_at = ?5
-         WHERE deleted_at IS NULL
+         WHERE deleted_at IS NULL AND json_valid(metadata)
            AND json_extract(metadata, '$.execution_id') = ?6",
         params![
             assignment_summary(assignments),

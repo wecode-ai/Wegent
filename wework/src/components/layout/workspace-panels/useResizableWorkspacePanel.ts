@@ -1,4 +1,5 @@
 import { DEFAULT_CODE_FONT_SIZE } from '@/features/appearance/typography'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { usePanelResizeDrag } from '../usePanelResizeDrag'
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import {
@@ -7,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type PointerEvent,
   type RefObject,
 } from 'react'
@@ -14,9 +16,11 @@ import { createRightSplitResizeState } from './rightSplitResizeState'
 
 const RIGHT_SPLIT_CHAT_DEFAULT_WIDTH = 420
 export const RIGHT_WORKSPACE_COMPACT_PANEL_DEFAULT_WIDTH = 420
-const RIGHT_SPLIT_CHAT_MIN_WIDTH = 360
+export const RIGHT_SPLIT_MAIN_MIN_WIDTH = 360
+const RIGHT_SPLIT_CHAT_MIN_WIDTH = RIGHT_SPLIT_MAIN_MIN_WIDTH
 const RIGHT_SPLIT_CHAT_MAX_WIDTH = 620
 export const RIGHT_SPLIT_PANEL_MIN_WIDTH = 260
+const RIGHT_PANEL_KEYBOARD_RESIZE_STEP = 16
 const RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY =
   'wework.desktop.right-workspace.panel-width-ratio'
 const RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_EVENT = 'wework:right-workspace-panel-width-ratio'
@@ -37,10 +41,14 @@ function getRightSplitChatMaxWidth(containerWidth: number) {
   return Math.max(RIGHT_SPLIT_CHAT_MIN_WIDTH, containerWidth - RIGHT_SPLIT_PANEL_MIN_WIDTH)
 }
 
-function getRightWorkspacePanelWidthRange(containerWidth: number) {
-  const maximum = Math.max(RIGHT_SPLIT_PANEL_MIN_WIDTH, containerWidth - RIGHT_SPLIT_CHAT_MIN_WIDTH)
+function getRightPanelWidthRange(
+  containerWidth: number,
+  minPanelWidth = RIGHT_SPLIT_PANEL_MIN_WIDTH,
+  minMainWidth = RIGHT_SPLIT_MAIN_MIN_WIDTH
+) {
+  const maximum = Math.max(minPanelWidth, containerWidth - minMainWidth)
   return {
-    minimum: Math.min(RIGHT_SPLIT_PANEL_MIN_WIDTH, maximum),
+    minimum: Math.min(minPanelWidth, maximum),
     maximum,
   }
 }
@@ -57,11 +65,20 @@ function getRightSplitChatDefaultWidth(containerWidth: number, defaultPanelWidth
   )
 }
 
+function getRightPanelWidthFromRatio(
+  containerWidth: number,
+  ratio: number,
+  minPanelWidth = RIGHT_SPLIT_PANEL_MIN_WIDTH,
+  minMainWidth = RIGHT_SPLIT_MAIN_MIN_WIDTH
+) {
+  const range = getRightPanelWidthRange(containerWidth, minPanelWidth, minMainWidth)
+  return range.minimum + clamp(ratio, 0, 1) * (range.maximum - range.minimum)
+}
+
 function getRightSplitChatWidthFromPanelRatio(containerWidth: number, ratio: number) {
   if (containerWidth <= 0) return RIGHT_SPLIT_CHAT_DEFAULT_WIDTH
 
-  const range = getRightWorkspacePanelWidthRange(containerWidth)
-  const panelWidth = range.minimum + clamp(ratio, 0, 1) * (range.maximum - range.minimum)
+  const panelWidth = getRightPanelWidthFromRatio(containerWidth, ratio)
   return clamp(
     containerWidth - panelWidth,
     RIGHT_SPLIT_CHAT_MIN_WIDTH,
@@ -69,18 +86,23 @@ function getRightSplitChatWidthFromPanelRatio(containerWidth: number, ratio: num
   )
 }
 
-function getRightWorkspacePanelRatio(panelWidth: number, containerWidth: number) {
-  const range = getRightWorkspacePanelWidthRange(containerWidth)
+function getRightPanelRatio(
+  panelWidth: number,
+  containerWidth: number,
+  minPanelWidth = RIGHT_SPLIT_PANEL_MIN_WIDTH,
+  minMainWidth = RIGHT_SPLIT_MAIN_MIN_WIDTH
+) {
+  const range = getRightPanelWidthRange(containerWidth, minPanelWidth, minMainWidth)
   const span = range.maximum - range.minimum
   if (span <= 0) return 0
   return clamp((panelWidth - range.minimum) / span, 0, 1)
 }
 
-function readStoredRightWorkspacePanelWidthRatio() {
+function readStoredPanelWidthRatio(storageKey: string) {
   if (typeof window === 'undefined') return undefined
 
   try {
-    const value = window.localStorage.getItem(RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY)
+    const value = window.localStorage.getItem(storageKey)?.trim()
     if (!value) return undefined
     const parsed = Number(value)
     return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : undefined
@@ -89,19 +111,29 @@ function readStoredRightWorkspacePanelWidthRatio() {
   }
 }
 
-function storeRightWorkspacePanelWidthRatio(ratio: number) {
+function storePanelWidthRatio(storageKey: string, eventName: string, ratio: number) {
   if (typeof window === 'undefined') return
 
   const clampedRatio = clamp(ratio, 0, 1)
   try {
-    window.localStorage.setItem(RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY, String(clampedRatio))
+    window.localStorage.setItem(storageKey, String(clampedRatio))
   } catch {
     // Ignore storage failures; the in-memory resize state still updates.
   }
 
-  window.dispatchEvent(
-    new CustomEvent(RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_EVENT, { detail: { ratio: clampedRatio } })
-  )
+  window.dispatchEvent(new CustomEvent(eventName, { detail: { ratio: clampedRatio } }))
+}
+
+function clearStoredPanelWidthRatio(storageKey: string, eventName: string) {
+  if (typeof window === 'undefined') return
+
+  try {
+    window.localStorage.removeItem(storageKey)
+  } catch {
+    // Ignore storage failures; the in-memory resize state still resets.
+  }
+
+  window.dispatchEvent(new CustomEvent(eventName, { detail: { ratio: null } }))
 }
 
 interface ResizableRightSplitChatOptions {
@@ -123,7 +155,9 @@ export function useResizableRightSplitChat({
   )
   const { setWidth, setResizing } = resizeState
   const { startResize, stopResize } = usePanelResizeDrag()
-  const panelWidthRatioRef = useRef<number | undefined>(readStoredRightWorkspacePanelWidthRatio())
+  const panelWidthRatioRef = useRef<number | undefined>(
+    readStoredPanelWidthRatio(RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY)
+  )
 
   useLayoutEffect(() => {
     const container = containerRef?.current
@@ -150,7 +184,8 @@ export function useResizableRightSplitChat({
   const handleStoredPanelWidthRatioChange = (event: Event) => {
     if (defaultPanelWidth !== undefined) return
     const detail = (event as CustomEvent<{ ratio?: number }>).detail
-    const ratio = detail?.ratio ?? readStoredRightWorkspacePanelWidthRatio()
+    const ratio =
+      detail?.ratio ?? readStoredPanelWidthRatio(RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY)
     if (ratio === undefined) return
     panelWidthRatioRef.current = ratio
     const containerWidth = containerRef?.current?.getBoundingClientRect().width ?? 0
@@ -158,6 +193,17 @@ export function useResizableRightSplitChat({
   }
   useDOMEvent('window', RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_EVENT, handleStoredPanelWidthRatioChange)
   useWindowEvent('storage', handleStoredPanelWidthRatioChange)
+
+  const persistWidth = (panelWidth: number, containerWidth: number) => {
+    if (defaultPanelWidth !== undefined) return
+    const nextRatio = getRightPanelRatio(panelWidth, containerWidth)
+    panelWidthRatioRef.current = nextRatio
+    storePanelWidthRatio(
+      RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY,
+      RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_EVENT,
+      nextRatio
+    )
+  }
 
   const handleResizeStart = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -218,11 +264,7 @@ export function useResizableRightSplitChat({
 
     function handleUp() {
       if (collapsed) return
-      if (resized && defaultPanelWidth === undefined) {
-        const nextRatio = getRightWorkspacePanelRatio(resizedPanelWidth, containerWidth)
-        panelWidthRatioRef.current = nextRatio
-        storeRightWorkspacePanelWidthRatio(nextRatio)
-      }
+      if (resized) persistWidth(resizedPanelWidth, containerWidth)
     }
 
     setResizing(true)
@@ -236,7 +278,260 @@ export function useResizableRightSplitChat({
     })
   }
 
-  return { width, resizing, handleResizeStart }
+  const handleKeyDown = useStableEvent((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || resizing) return
+    const containerWidth = containerRef?.current?.getBoundingClientRect().width ?? 0
+    if (containerWidth <= 0) return
+    const maximum = getRightSplitChatMaxWidth(containerWidth)
+    const current = resizeState.getSnapshot().width
+    const targets: Record<string, number> = {
+      ArrowLeft: current - RIGHT_PANEL_KEYBOARD_RESIZE_STEP,
+      ArrowRight: current + RIGHT_PANEL_KEYBOARD_RESIZE_STEP,
+      Home: maximum,
+      End: RIGHT_SPLIT_CHAT_MIN_WIDTH,
+    }
+    if (!Object.hasOwn(targets, event.key)) return
+    event.preventDefault()
+    const next = clamp(targets[event.key], RIGHT_SPLIT_CHAT_MIN_WIDTH, maximum)
+    if (next === current) return
+    setWidth(next)
+    persistWidth(containerWidth - next, containerWidth)
+  })
+
+  return { width, resizing, handleResizeStart, handleKeyDown }
+}
+
+export interface ResizableRightPanelOptions {
+  containerRef: RefObject<HTMLElement | null>
+  panelRef: RefObject<HTMLElement | null>
+  containerWidth: number
+  dragCssVarName?: string
+  minPanelWidth?: number
+  minMainWidth?: number
+  collapsePanelWidth?: number
+  storageKey: string
+  syncEventName: string
+  expanded?: boolean
+  enabled?: boolean
+  onCollapse?: () => void
+}
+
+export function useResizableRightPanel({
+  containerRef,
+  panelRef,
+  containerWidth,
+  dragCssVarName = '--right-panel-drag-width',
+  minPanelWidth = RIGHT_SPLIT_PANEL_MIN_WIDTH,
+  minMainWidth = RIGHT_SPLIT_MAIN_MIN_WIDTH,
+  collapsePanelWidth,
+  storageKey,
+  syncEventName,
+  expanded = false,
+  enabled = true,
+  onCollapse,
+}: ResizableRightPanelOptions) {
+  const [storedRatio, setStoredRatio] = useState<number | undefined>(() =>
+    readStoredPanelWidthRatio(storageKey)
+  )
+  const [prevStorageKey, setPrevStorageKey] = useState(storageKey)
+  if (prevStorageKey !== storageKey) {
+    setPrevStorageKey(storageKey)
+    setStoredRatio(readStoredPanelWidthRatio(storageKey))
+  }
+
+  const [expandedRatio, setExpandedRatio] = useState<number | null>(null)
+  const [prevExpanded, setPrevExpanded] = useState(expanded)
+  if (prevExpanded !== expanded) {
+    setPrevExpanded(expanded)
+    setExpandedRatio(null)
+  }
+
+  const [resizing, setResizing] = useState(false)
+  const { startResize, stopResize } = usePanelResizeDrag()
+  const cancelResize = useStableEvent(stopResize)
+  const latestExpandedRef = useRef(expanded)
+  const latestContainerWidthRef = useRef(containerWidth)
+
+  useLayoutEffect(() => {
+    latestExpandedRef.current = expanded
+    latestContainerWidthRef.current = containerWidth
+  }, [expanded, containerWidth])
+
+  useLayoutEffect(() => {
+    if (!enabled) cancelResize()
+  }, [enabled, cancelResize])
+
+  useLayoutEffect(() => {
+    cancelResize()
+  }, [expanded, cancelResize])
+
+  const handleStoredRatioChange = (event: Event) => {
+    if (event instanceof StorageEvent) {
+      if (event.key !== null && event.key !== storageKey) return
+      setStoredRatio(readStoredPanelWidthRatio(storageKey))
+      return
+    }
+    const detail = (event as CustomEvent<{ ratio?: unknown }>).detail
+    if (detail?.ratio === null) {
+      setStoredRatio(undefined)
+      return
+    }
+    if (typeof detail?.ratio === 'number' && Number.isFinite(detail.ratio)) {
+      setStoredRatio(clamp(detail.ratio, 0, 1))
+      return
+    }
+    setStoredRatio(readStoredPanelWidthRatio(storageKey))
+  }
+  useDOMEvent('window', syncEventName, handleStoredRatioChange)
+  useWindowEvent('storage', handleStoredRatioChange)
+
+  const range =
+    containerWidth > 0 ? getRightPanelWidthRange(containerWidth, minPanelWidth, minMainWidth) : null
+  const activeRatio = expanded ? (expandedRatio ?? undefined) : storedRatio
+  const width =
+    activeRatio !== undefined && containerWidth > 0
+      ? Math.round(
+          getRightPanelWidthFromRatio(containerWidth, activeRatio, minPanelWidth, minMainWidth)
+        )
+      : null
+
+  const readObservedContainerWidth = () => {
+    if (latestContainerWidthRef.current > 0) return latestContainerWidthRef.current
+    const measured = containerRef.current?.getBoundingClientRect().width ?? 0
+    return measured > 0 ? measured : containerWidth
+  }
+
+  const setDragStyleWidth = (nextWidth: number | null) => {
+    const panel = panelRef.current
+    if (!panel) return
+    if (nextWidth === null) panel.style.removeProperty(dragCssVarName)
+    else panel.style.setProperty(dragCssVarName, `${nextWidth}px`)
+  }
+
+  const commitWidth = (nextWidth: number, liveContainerWidth: number, targetExpanded: boolean) => {
+    const nextRatio = getRightPanelRatio(nextWidth, liveContainerWidth, minPanelWidth, minMainWidth)
+    if (targetExpanded) {
+      setExpandedRatio(nextRatio)
+      return
+    }
+    setStoredRatio(nextRatio)
+    storePanelWidthRatio(storageKey, syncEventName, nextRatio)
+  }
+
+  const handleReset = useStableEvent(() => {
+    setDragStyleWidth(null)
+    if (expanded) {
+      setExpandedRatio(null)
+      return
+    }
+    setStoredRatio(undefined)
+    clearStoredPanelWidthRatio(storageKey, syncEventName)
+  })
+
+  const handleResizeStart = useStableEvent((event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !enabled) return
+    if (event.detail >= 2) {
+      event.preventDefault()
+      stopResize()
+      handleReset()
+      return
+    }
+    stopResize()
+    const startContainerWidth = readObservedContainerWidth()
+    if (startContainerWidth <= 0) return
+
+    const measuredPanelWidth = panelRef.current?.getBoundingClientRect().width ?? 0
+    const startPanelWidth = measuredPanelWidth > 0 ? measuredPanelWidth : (width ?? minPanelWidth)
+    const startRange = getRightPanelWidthRange(startContainerWidth, minPanelWidth, minMainWidth)
+    const initialWidth = Math.round(clamp(startPanelWidth, startRange.minimum, startRange.maximum))
+    const startX = event.clientX
+    const startedExpanded = expanded
+    let currentWidth = initialWidth
+    let lastAppliedWidth = initialWidth
+    let resized = false
+    let collapsed = false
+
+    setDragStyleWidth(initialWidth)
+    setResizing(true)
+
+    startResize(event, {
+      cursor: 'col-resize',
+      onMove: ({ x }) => {
+        if (collapsed) return
+        const liveContainerWidth =
+          latestContainerWidthRef.current > 0
+            ? latestContainerWidthRef.current
+            : startContainerWidth
+        if (liveContainerWidth <= 0) return
+        const liveRange = getRightPanelWidthRange(liveContainerWidth, minPanelWidth, minMainWidth)
+        const rawWidth = initialWidth + startX - x
+        if (
+          onCollapse &&
+          collapsePanelWidth !== undefined &&
+          rawWidth < initialWidth &&
+          rawWidth <= collapsePanelWidth
+        ) {
+          collapsed = true
+          stopResize()
+          onCollapse()
+          return
+        }
+        currentWidth = Math.round(clamp(rawWidth, liveRange.minimum, liveRange.maximum))
+        resized = true
+        if (currentWidth !== lastAppliedWidth) {
+          lastAppliedWidth = currentWidth
+          setDragStyleWidth(currentWidth)
+        }
+      },
+      onFinish: () => {
+        setDragStyleWidth(null)
+        setResizing(false)
+      },
+      onEnd: canceled => {
+        if (collapsed || canceled || !resized) return
+        if (latestExpandedRef.current !== startedExpanded) return
+        const liveContainerWidth =
+          latestContainerWidthRef.current > 0
+            ? latestContainerWidthRef.current
+            : startContainerWidth
+        if (liveContainerWidth <= 0) return
+        const liveRange = getRightPanelWidthRange(liveContainerWidth, minPanelWidth, minMainWidth)
+        const finalWidth = Math.round(clamp(currentWidth, liveRange.minimum, liveRange.maximum))
+        commitWidth(finalWidth, liveContainerWidth, startedExpanded)
+      },
+    })
+  })
+
+  const handleKeyDown = useStableEvent((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!enabled || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const liveContainerWidth = readObservedContainerWidth()
+    if (liveContainerWidth <= 0) return
+
+    const liveRange = getRightPanelWidthRange(liveContainerWidth, minPanelWidth, minMainWidth)
+    const measuredPanelWidth = panelRef.current?.getBoundingClientRect().width ?? 0
+    const rawCurrent = measuredPanelWidth > 0 ? measuredPanelWidth : (width ?? minPanelWidth)
+    const current = Math.round(clamp(rawCurrent, liveRange.minimum, liveRange.maximum))
+    const targets: Record<string, number> = {
+      ArrowLeft: current + RIGHT_PANEL_KEYBOARD_RESIZE_STEP,
+      ArrowRight: current - RIGHT_PANEL_KEYBOARD_RESIZE_STEP,
+      Home: liveRange.minimum,
+      End: liveRange.maximum,
+    }
+    if (!Object.hasOwn(targets, event.key)) return
+    event.preventDefault()
+    const nextWidth = Math.round(clamp(targets[event.key], liveRange.minimum, liveRange.maximum))
+    commitWidth(nextWidth, liveContainerWidth, expanded)
+  })
+
+  return {
+    width,
+    resizing,
+    minWidth: range?.minimum,
+    maxWidth: range?.maximum,
+    handleResizeStart,
+    handleKeyDown,
+    handleReset,
+  }
 }
 
 function getBottomPanelMinHeight(codeFontSize: number) {

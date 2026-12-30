@@ -472,11 +472,10 @@ impl RuntimeWorkRpcHandler {
         feedback: &Value,
         link: Option<&RuntimeTaskLink>,
     ) -> Option<FeedbackReceipt> {
-        let binding = json!(feedback_binding(feedback));
         if link.is_some_and(|link| {
-            link.runtime_handle["standInIssueWakeups"]
-                .as_array()
-                .is_some_and(|accepted| accepted.contains(&binding))
+            link.runtime_handle[issue_wakeups::KEY]
+                .as_object()
+                .is_some_and(|accepted| accepted.contains_key(&feedback_binding(feedback)))
         }) {
             return Some(FeedbackReceipt::Delivered);
         }
@@ -530,6 +529,7 @@ mod tests {
         let mut request = execution_request(&payload).unwrap();
         apply_runtime_payload_metadata(&mut request, &payload);
         let turn = SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,

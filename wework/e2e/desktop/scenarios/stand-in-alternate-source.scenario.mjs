@@ -7,7 +7,10 @@ import { waitForBundledMarketplaceRegistration } from '../modules/plugin-flows.m
 
 // Reuse the real plugin/MCP fixture and isolated runtime; no external DingTalk account is needed.
 export function createDesktopScenario(options) {
-  const base = createBridgeScenario(options)
+  const base = createBridgeScenario(options, {
+    includeListProvider: false,
+    includeRecordAction: false,
+  })
   const { resultDir, electronUserDataDirectory, uiTimeoutMs, workbenchReadyTimeoutMs } = options
   const providerId = '@test/connection-source/records'
   let codexHome

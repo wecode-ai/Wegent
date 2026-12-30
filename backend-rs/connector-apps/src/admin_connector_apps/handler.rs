@@ -7,12 +7,11 @@
 use std::sync::Arc;
 
 use crate::ConnectorState;
-use crate::apps_installed::{db as apps_db, service as apps_service};
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 
 use super::models::ConnectorAppAdminResponse;
-use super::service;
+use super::{db, service};
 
 /// GET /api/admin/connector-apps: the administrator catalog listing,
 /// injecting the process-lifetime application state.
@@ -20,44 +19,36 @@ use super::service;
 async fn list_connector_apps(
     #[inject(state)] state: &Arc<ConnectorState>,
     #[auth] admin: SessionUser,
+    editable: Option<String>,
 ) -> Result<Vec<ConnectorAppAdminResponse>, FastApiError> {
-    list(state, &admin).await
+    list(&state.mysql, &admin, editable.as_deref() == Some("true")).await
 }
 
 /// Handler body for `GET /api/admin/connector-apps`.
 ///
-/// `list_all_apps` reads every active `ConnectorApp` kind, then
-/// `admin_response` is applied per app. Database failures and the unswallowed
-/// provider-header crypto configuration error both escape the source route and
-/// render `python_exception_handler`'s 500.
+/// Database and provider-header configuration failures both render a 500.
 async fn list(
-    state: &Arc<ConnectorState>,
+    mysql: &impl brz_mysql::Mysql,
     admin: &SessionUser,
+    editable: bool,
 ) -> Result<Vec<ConnectorAppAdminResponse>, FastApiError> {
     ensure_admin(admin)?;
-    let rows = apps_db::list_connector_app_kinds(&state.mysql)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "connector app catalog read failed");
+    let rows = db::catalog(mysql, editable).await.map_err(|error| {
+        tracing::error!(%error, "connector app catalog read failed");
+        FastApiError::unhandled()
+    })?;
+    rows.iter()
+        .map(service::admin_response)
+        .collect::<Result<_, _>>()
+        .map_err(|_| {
+            tracing::error!("connector app provider headers are not decryptable");
             FastApiError::unhandled()
-        })?;
-    let mut responses = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let app = apps_service::row_to_app(row);
-        let response = service::admin_response(&state.mysql, &app)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "connector app admin projection failed");
-                FastApiError::unhandled()
-            })?;
-        responses.push(response);
-    }
-    Ok(responses)
+        })
 }
 
 /// `get_admin_user`: an authenticated non-admin session is rejected with the
 /// source `403 {"detail": "Permission denied. Admin access required."}`.
-fn ensure_admin(user: &SessionUser) -> Result<(), FastApiError> {
+pub(crate) fn ensure_admin(user: &SessionUser) -> Result<(), FastApiError> {
     if user.role == "admin" {
         Ok(())
     } else {
@@ -79,23 +70,70 @@ mod tests {
     fn admin_listing_is_registered_in_the_public_group() {
         let paths: Vec<_> = inventory::iter::<crate::__http_registry_http_apis::Entry>()
             .flat_map(|entry| (entry.0.routes)())
+            .filter(|route| {
+                route.path == "/api/admin/connector-apps" && route.methods & (1 << 1) != 0
+            })
             .map(|route| route.path)
-            .filter(|path| *path == "/api/admin/connector-apps")
             .collect();
         assert_eq!(paths, ["/api/admin/connector-apps"]);
     }
 
     /// A non-admin session is rejected before any catalog read, with the
     /// source's 403 detail.
-    #[test]
-    fn non_admin_is_forbidden() {
-        let error = ensure_admin(&SessionUser(user_row("user"))).unwrap_err();
+    #[tokio::test]
+    async fn non_admin_is_forbidden() {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        let error = list(&mysql, &SessionUser(user_row("user")), true)
+            .await
+            .unwrap_err();
+        assert!(mysql.queries().is_empty());
         assert_eq!(error.status(), brz_http_server::StatusCode::FORBIDDEN);
         assert_eq!(
             error.detail_message(),
             Some("Permission denied. Admin access required.")
         );
-        assert!(ensure_admin(&SessionUser(user_row("admin"))).is_ok());
+    }
+
+    #[tokio::test]
+    async fn admin_catalog_reads_apps_and_active_grant_counts_in_one_query() {
+        use crate::sql_test_support::mysql_rows::{
+            MysqlRows,
+            Value::{DateTime, I8, I64, Text},
+        };
+        let row = |id| {
+            vec![
+                ("kinds_id", I64(id)),
+                ("kinds_user_id", I64(0)),
+                ("kinds_kind", Text("ConnectorApp".into())),
+                ("kinds_name", Text(format!("app-{id:03}"))),
+                ("kinds_namespace", Text("system".into())),
+                ("kinds_json", Text("{}".into())),
+                ("kinds_is_active", I8(1)),
+                ("kinds_created_at", DateTime),
+                ("kinds_updated_at", DateTime),
+                ("connection_count", I64(id - 1)),
+            ]
+        };
+        for size in [0, 1, 64] {
+            let fixture =
+                MysqlRows::start_results(move |_| (row(1), (1..=size).map(row).collect())).await;
+            let apps = list(&fixture.mysql, &SessionUser(user_row("admin")), false)
+                .await
+                .unwrap();
+            assert_eq!(apps.len(), size as usize);
+            for (index, app) in apps.iter().enumerate() {
+                assert_eq!(app.id, index as i64 + 1);
+                assert_eq!(app.connection_count, index as i64);
+            }
+            let queries = fixture.queries();
+            assert_eq!(queries.len(), 1);
+            let sql = &queries[0];
+            assert!(sql.contains(
+                "c.kind = 'ConnectorConnection' AND c.namespace = 'system' AND c.is_active = 1"
+            ));
+            assert!(sql.contains("c.name = kinds.name"));
+            assert!(sql.contains("kinds.user_id = 0 AND kinds.is_active = 1"));
+        }
     }
 
     fn user_row(role: &str) -> crate::auth::UserRow {

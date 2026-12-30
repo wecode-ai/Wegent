@@ -2,9 +2,10 @@ import { createWorkbenchDeviceReconnect } from '@/features/workbench/workbenchDe
 import { pollWorkbenchPresentation } from '@/desktop/workbenchWindowActivity'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
-import type { EnvironmentInfo } from '@/types/environment'
+import type { EnvironmentInfo, EnvironmentReadError } from '@/types/environment'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { resolveWorkspaceTarget } from '@/lib/workspace-target'
+import { environmentReadError } from '@/lib/environment-read-error'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-workspace'
 import { isCloudDevice } from '@/lib/device-selection'
@@ -26,7 +27,7 @@ interface EnvironmentSourceInput {
 }
 interface EnvironmentSnapshot {
   workspaceTarget: WorkspaceTarget | null
-  workspaceTargetError: string | null
+  workspaceTargetError: EnvironmentReadError | null
   workspaceTargetResolving: boolean
   environmentInfo: EnvironmentInfo
 }
@@ -71,7 +72,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
   let snapshot: EnvironmentSnapshot = {
     workspaceTarget: directTarget,
     workspaceTargetError:
-      input.currentRuntimeTask && !directTarget ? 'Workspace is not ready' : null,
+      input.currentRuntimeTask && !directTarget ? environmentReadError('workspace', null) : null,
     workspaceTargetResolving: !input.currentRuntimeTask && !directTarget,
     environmentInfo: {
       additions: '',
@@ -85,7 +86,8 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
   let generation = 0
   let resolutionRevision = 0
   let started = false
-  let refreshActive = false
+  let taskBusy = false
+  let pendingTaskRefresh: symbol | undefined
   let stopPolling: (() => void) | undefined
   const isCurrent = () => started && listeners.size > 0
   function publish(change: Partial<EnvironmentSnapshot>) {
@@ -107,6 +109,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
   }) {
     if (!isCurrent()) return
     const requestInput = input
+    const taskRefreshAtStart = pendingTaskRefresh
     const ownerGeneration = generation
     const requestIsCurrent = () => started && listeners.size > 0 && ownerGeneration === generation
     const {
@@ -152,7 +155,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         ...info,
         loading: false,
         branchLoading: false,
-        error: workspaceTargetError ?? 'Workspace is not ready',
+        error: workspaceTargetError ?? environmentReadError('workspace', null),
       }))
       logLoad('workspace_not_ready', { error: workspaceTargetError })
       return
@@ -204,17 +207,19 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
           workspaceDeviceId: actualDevice?.device_id,
         })
         updateEnvironmentInfo(current => {
-          const preserveCurrentFields =
+          const refreshingBranch =
             loading &&
+            current.branchName === info.branchName &&
             current.workspacePath === info.workspacePath &&
             current.deviceId === info.deviceId
           return {
             ...info,
-            ...(preserveCurrentFields && !info.additions && current.additions
-              ? { additions: current.additions }
+            ...(refreshingBranch && !info.error && !info.additions && !info.deletions
+              ? { additions: current.additions, deletions: current.deletions }
               : {}),
-            ...(preserveCurrentFields && !info.deletions && current.deletions
-              ? { deletions: current.deletions }
+            // An absent key is pending. An explicit undefined clears the previous remote.
+            ...(refreshingBranch && !('remoteUrl' in info)
+              ? { remoteUrl: current.remoteUrl, createPullRequestUrl: current.createPullRequestUrl }
               : {}),
             workspaceRoots,
             executionDeviceId,
@@ -232,9 +237,18 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       }
       const info = await loadEnvironmentInfo(latestWorkspaceProject, latestActiveWorkspaceTarget, {
         ...(force ? { force: true } : {}),
-        ...(shareInflight === false ? { shareInflight: false } : {}),
+        shareInflight: shareInflight ?? !(force && taskRefreshAtStart),
         onPartialInfo: partialInfo => applyEnvironmentInfo(partialInfo, true),
       })
+      if (
+        force &&
+        info.error === undefined &&
+        requestIsCurrent() &&
+        requestSequence === requestId &&
+        pendingTaskRefresh === taskRefreshAtStart
+      ) {
+        pendingTaskRefresh = undefined
+      }
       applyEnvironmentInfo(info, false)
     } catch (error) {
       if (requestIsCurrent() && requestSequence === requestId) {
@@ -245,11 +259,15 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
           ...info,
           loading: false,
           branchLoading: false,
-          error: error instanceof Error ? error.message : 'Failed to load environment info',
+          error: environmentReadError(activeWorkspaceTarget ? 'git' : 'workspace', error),
         }))
       }
     }
   }
+  function loadAutomatically(showLoading: boolean) {
+    return load({ force: pendingTaskRefresh !== undefined, showLoading })
+  }
+
   async function resolveTarget() {
     const ownerGeneration = generation
     const resolutionInput = input
@@ -272,13 +290,12 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
           return
         publish({
           workspaceTarget: null,
-          workspaceTargetError:
-            error instanceof Error ? error.message : 'Failed to resolve workspace',
+          workspaceTargetError: environmentReadError('workspace', error),
           workspaceTargetResolving: false,
         })
       }
     }
-    if (input.autoLoad) await load({ force: false, showLoading: true })
+    if (input.autoLoad) await loadAutomatically(true)
   }
   return {
     getSnapshot: () => snapshot,
@@ -292,6 +309,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     },
     updateEnvironmentInfo,
     load,
+    retry: () => load({ force: true, showLoading: true, shareInflight: true }),
     subscribe(listener: () => void, next: EnvironmentSourceInput, active: boolean) {
       const nextReadKey = environmentReadKey(next)
       const queryChanged =
@@ -299,6 +317,11 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         input.apiOwner !== next.apiOwner ||
         input.loadEnvironmentInfo !== next.loadEnvironmentInfo ||
         input.getProjectWorkspaceRoot !== next.getProjectWorkspaceRoot
+      const wasPolling = input.autoLoad && taskBusy
+      const shouldPoll = next.autoLoad && active
+      const taskFinished = taskBusy && !active
+      if (taskFinished) pendingTaskRefresh = Symbol()
+      taskBusy = active
       input = next
       readKey = nextReadKey
       listeners.add(listener)
@@ -306,14 +329,12 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         deviceId: snapshot.workspaceTarget?.deviceId,
         devices: input.devices,
         onReconnect: () => {
-          void load({ force: true, showLoading: true, shareInflight: false })
+          if (input.autoLoad) void load({ force: true, showLoading: true, shareInflight: false })
         },
       })
-      const wasRefreshActive = refreshActive
-      refreshActive = active
-      if (!started || wasRefreshActive !== active) {
+      if (!started || wasPolling !== shouldPoll) {
         stopPolling?.()
-        stopPolling = active
+        stopPolling = shouldPoll
           ? pollWorkbenchPresentation(
               () => void load({ force: true, showLoading: false }),
               30_000,
@@ -327,8 +348,8 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       } else if (queryChanged) {
         requestSequence += 1
         void resolveTarget()
-      } else if (wasRefreshActive && !active) {
-        void load({ force: true, showLoading: false })
+      } else if (taskFinished && input.autoLoad) {
+        void loadAutomatically(false)
       }
       return () => {
         listeners.delete(listener)

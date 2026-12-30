@@ -2,8 +2,12 @@
 use super::*;
 use crate::attachments::upload::max_file_size;
 use brz_http_server::{Multipart, Redirect};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 const LIVE_ITEM: &str = "item.resource_type='task' AND (item.deleted_at IS NULL OR item.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))";
 const SOURCE_TYPE: &str = "issue_share_source";
@@ -63,7 +67,10 @@ const TARGET_SELECT: &str = "SELECT item.id, COALESCE(item.title,'') AS title, N
 
 #[brz_http_server::post("/api/v1/personal-issues/share")]
 async fn create_shared_issue(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
+    #[inject(issue_im_recipient)] issue_im_recipient: &Option<Arc<dyn IssueImRecipientResolver>>,
     #[auth] user: SessionUser,
     multipart: Multipart,
 ) -> Result<SharedIssueTarget, FastApiError> {
@@ -73,7 +80,7 @@ async fn create_shared_issue(
         .ok_or_else(|| invalid("Invalid share metadata"))?;
     let has_source = request.source.is_some();
     let id = upload_id(user.0.id, &request.request_id, has_source)?;
-    if let Some(target) = upload_target(state, user.0.id, &id, has_source).await? {
+    if let Some(target) = upload_target(mysql, user.0.id, &id, has_source).await? {
         return Ok(target);
     }
     if request
@@ -95,13 +102,15 @@ async fn create_shared_issue(
     if let Some(target) = &project {
         crate::cloud_projects::parse_project_id(&target.project_id)?;
     }
-    let files = stage_files(state, &multipart).await?;
+    let files = stage_files(attachment_http, &multipart).await?;
     let upload = IssueUpload {
         source: request.source,
         files,
     };
     let result = create_issue_record(
-        state,
+        mysql,
+        redis.as_ref(),
+        issue_im_recipient.as_deref(),
         user.0.id,
         request.issue,
         &id,
@@ -112,7 +121,7 @@ async fn create_shared_issue(
     if let Err(error) = result {
         // The transaction may have committed despite a lost response. Only
         // reclaim this attempt's objects after confirming they aren't attached.
-        let stored: Vec<StoredFile> = fetch_object_keys(state, &id).await.inspect_err(|_| {
+        let stored: Vec<StoredFile> = fetch_object_keys(mysql, &id).await.inspect_err(|_| {
             tracing::warn!(issue_id=%id, attachment_ids=?upload.files.iter().map(|file| &file.id).collect::<Vec<_>>(), "Issue attachment staging retained after an uncertain commit");
         })?;
         let unattached: Vec<_> = upload
@@ -120,12 +129,12 @@ async fn create_shared_issue(
             .into_iter()
             .filter(|file| !stored.iter().any(|row| row.object_key == file.object_key))
             .collect();
-        delete_files(state, &unattached).await;
-        return upload_target(state, user.0.id, &id, has_source)
+        delete_files(attachment_http, &unattached).await;
+        return upload_target(mysql, user.0.id, &id, has_source)
             .await?
             .ok_or(error);
     }
-    upload_target(state, user.0.id, &id, has_source)
+    upload_target(mysql, user.0.id, &id, has_source)
         .await?
         .ok_or_else(missing)
 }
@@ -135,9 +144,11 @@ struct StoredFile {
     object_key: String,
 }
 
-async fn fetch_object_keys(state: &AppState, id: &str) -> Result<Vec<StoredFile>, FastApiError> {
-    state
-        .mysql
+async fn fetch_object_keys(
+    mysql: &MysqlService,
+    id: &str,
+) -> Result<Vec<StoredFile>, FastApiError> {
+    mysql
         .fetch_all(
             "SELECT object_key FROM loop_items WHERE loop_item_id=? AND resource_type='attachment'",
             (id,),
@@ -173,18 +184,18 @@ pub(super) fn creation_error(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 async fn upload_target(
-    state: &AppState,
+    mysql: &MysqlService,
     user: i32,
     id: &str,
     has_source: bool,
 ) -> Result<Option<SharedIssueTarget>, FastApiError> {
     if !has_source {
-        return state.mysql.fetch_optional(
+        return mysql.fetch_optional(
             format!("SELECT item.id, COALESCE(item.title,'') AS title, NULLIF(item.cloud_project_id,'') AS project_id, false AS restricted FROM loop_items item WHERE item.created_by_user_id=? AND item.id=? AND {LIVE_ITEM}"),
             (user, id),
         ).await.map_err(internal);
     }
-    state.mysql.fetch_optional(
+    mysql.fetch_optional(
         format!("{TARGET_SELECT} WHERE source.resource_type='{SOURCE_TYPE}' AND source.created_by_user_id=? AND item.id=? AND {LIVE_ITEM}"),
         (user, id),
     ).await.map_err(internal)
@@ -198,11 +209,11 @@ struct SourceQuery {
 
 #[brz_http_server::get("/api/v1/personal-issues/shared-from")]
 async fn shared_from(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: Query<SourceQuery>,
 ) -> Result<Vec<SharedIssueTarget>, FastApiError> {
-    state.mysql.fetch_all(
+    mysql.fetch_all(
         format!("{TARGET_SELECT} WHERE source.resource_type='{SOURCE_TYPE}' AND source.created_by_user_id=? AND source.device_id=? AND source.task_id=? AND {LIVE_ITEM} ORDER BY item.created_at DESC LIMIT 30"),
         (user.0.id, query.0.device_id, query.0.task_id),
     ).await.map_err(internal)
@@ -210,7 +221,7 @@ async fn shared_from(
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id/source")]
 async fn shared_source(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
 ) -> Result<SourceTask, FastApiError> {
@@ -220,7 +231,7 @@ async fn shared_source(
         task_id: String,
         task_title: String,
     }
-    let row: SourceRow = state.mysql.fetch_optional(
+    let row: SourceRow = mysql.fetch_optional(
         format!("SELECT source.device_id,source.task_id,source.task_title FROM loop_items source JOIN loop_items item ON item.id=source.loop_item_id WHERE source.resource_type='{SOURCE_TYPE}' AND source.created_by_user_id=? AND item.id=? AND {LIVE_ITEM}"),
         (user.0.id, issue_id),
     ).await.map_err(internal)?.ok_or_else(missing)?;
@@ -386,7 +397,7 @@ fn valid_source(source: &SourceTask) -> bool {
 }
 
 async fn stage_files(
-    state: &AppState,
+    attachment_http: &brz_http::Client,
     multipart: &Multipart,
 ) -> Result<Vec<SharedAttachment>, FastApiError> {
     let files: Vec<_> = multipart
@@ -400,7 +411,7 @@ async fn stage_files(
             !name.is_empty() && name.chars().count() <= 255 && !name.chars().any(char::is_control)
         });
         let Some(filename) = filename else {
-            delete_files(state, &staged).await;
+            delete_files(attachment_http, &staged).await;
             return Err(invalid("Invalid attachment filename"));
         };
         let id = random_id();
@@ -413,11 +424,11 @@ async fn stage_files(
             object_key: object_key.clone(),
             issue_attachment: false,
         });
-        if crate::delivery_storage::write_object(&state.attachment_http, &object_key, &file.bytes)
+        if crate::delivery_storage::write_object(attachment_http, &object_key, &file.bytes)
             .await
             .is_err()
         {
-            delete_files(state, &staged).await;
+            delete_files(attachment_http, &staged).await;
             return Err(FastApiError::internal());
         }
     }
@@ -436,10 +447,10 @@ fn validate_attachment_limits(count: usize, total_bytes: usize) -> Result<(), Fa
     Ok(())
 }
 
-async fn delete_files(state: &AppState, files: &[SharedAttachment]) -> bool {
+async fn delete_files(attachment_http: &brz_http::Client, files: &[SharedAttachment]) -> bool {
     let mut complete = true;
     for file in files {
-        if crate::delivery_storage::delete_object(&state.attachment_http, &file.object_key)
+        if crate::delivery_storage::delete_object(attachment_http, &file.object_key)
             .await
             .is_err()
         {
@@ -451,16 +462,17 @@ async fn delete_files(state: &AppState, files: &[SharedAttachment]) -> bool {
 }
 
 pub(super) async fn clean_deleted_share(
-    state: &AppState,
+    mysql: &MysqlService,
+    attachment_http: &brz_http::Client,
     id: &str,
 ) -> brz_mysql::MysqlResult<bool> {
     let mut complete = true;
-    let attachments: Vec<(String, String)> = state.mysql.fetch_all(
+    let attachments: Vec<(String, String)> = mysql.fetch_all(
         "SELECT id,object_key FROM loop_items WHERE resource_type='attachment' AND loop_item_id=?",
         (id,),
     ).await?;
     for (attachment_id, key) in attachments {
-        if crate::delivery_storage::delete_object(&state.attachment_http, &key)
+        if crate::delivery_storage::delete_object(attachment_http, &key)
             .await
             .is_err()
         {
@@ -468,7 +480,7 @@ pub(super) async fn clean_deleted_share(
             tracing::warn!(%attachment_id, "Issue attachment storage cleanup failed");
             continue;
         }
-        state.mysql.execute(
+        mysql.execute(
             "DELETE FROM loop_items WHERE id=? AND resource_type='attachment' AND loop_item_id=?",
             (attachment_id.as_str(), id),
         ).await?;
@@ -479,22 +491,25 @@ pub(super) async fn clean_deleted_share(
     } else {
         "metadata"
     };
-    state.mysql.execute(
+    mysql.execute(
         format!("UPDATE loop_items SET metadata={metadata},updated_at={DATABASE_NOW_SQL} WHERE id=? AND deleted_at>'1970-01-01 00:00:01'"),
         (id,),
     ).await?;
     Ok(complete)
 }
 
-pub(crate) async fn retry_deleted_shares(state: &AppState) -> anyhow::Result<Value> {
-    let rows: Vec<(String,)> = state.mysql.fetch_all(
+pub(crate) async fn retry_deleted_shares(
+    mysql: &MysqlService,
+    attachment_http: &brz_http::Client,
+) -> anyhow::Result<Value> {
+    let rows: Vec<(String,)> = mysql.fetch_all(
         "SELECT issue.id FROM loop_items issue WHERE issue.resource_type='task' AND (issue.cloud_project_id IS NULL OR issue.cloud_project_id='') AND issue.deleted_at>'1970-01-01 00:00:01' AND EXISTS (SELECT 1 FROM loop_items attachment WHERE attachment.resource_type='attachment' AND attachment.loop_item_id=issue.id) ORDER BY issue.updated_at,issue.id LIMIT 32",
         (),
     ).await?;
     let mut completed = 0;
     let mut pending = 0;
     for (id,) in rows {
-        if clean_deleted_share(state, &id).await? {
+        if clean_deleted_share(mysql, attachment_http, &id).await? {
             completed += 1;
         } else {
             pending += 1;
@@ -505,19 +520,18 @@ pub(crate) async fn retry_deleted_shares(state: &AppState) -> anyhow::Result<Val
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id/attachments/:attachment_id")]
 pub(super) async fn redirect_shared_attachment(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     issue_id: &str,
     attachment_id: &str,
 ) -> Result<Redirect, FastApiError> {
-    let scope = crate::loop_tasks::item_access::IssueReadScope::load(&state.mysql, issue_id)
+    let scope = crate::loop_tasks::item_access::IssueReadScope::load(mysql, issue_id)
         .await
         .map_err(internal)?
         .filter(|scope| scope.project_id.is_none())
         .ok_or_else(missing)?;
-    scope.require(&state.mysql, issue_id, user.0.id).await?;
-    let attachment: Option<(String,)> = state
-        .mysql
+    scope.require(mysql, issue_id, user.0.id).await?;
+    let attachment: Option<(String,)> = mysql
         .fetch_optional(
             "SELECT attachment.id FROM loop_items attachment
              JOIN loop_items issue ON issue.id=attachment.loop_item_id

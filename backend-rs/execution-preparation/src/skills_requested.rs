@@ -37,28 +37,25 @@ pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
                     continue;
                 };
                 if let Some(access) = access {
-                    let direct_access = access
-                        .can_user_access_skill(user, &skill)
-                        .await
-                        .map_err(super::dependency)?;
-                    if !direct_access
-                        && !(reference.skill_id.is_some()
-                            && wegent_capabilities::skills_unified::can_resolve_group_bound_skill(
-                                mysql,
-                                &access.erp_context(),
-                                user,
-                                skill.kinds_id,
-                            )
+                    let allowed = if let Some(id) = reference.skill_id {
+                        access
+                            .find_skill_by_ref_accessible(user, &format!("user:{user}"), id, &skill)
                             .await
-                            .map_err(super::dependency)?)
-                    {
+                    } else {
+                        access.can_user_access_skill(user, &skill).await
+                    }
+                    .map_err(super::dependency)?;
+                    if !allowed {
                         continue;
                     }
                 }
                 if ghost_resolved {
-                    if let Some(config) =
-                        result.skills.iter_mut().find(|entry| entry["name"] == name)
-                        && config["skill_id"].as_i64() != Some(skill.kinds_id)
+                    // An explicit selection refreshes connector authorization
+                    // even when it resolves to the same Skill as the Ghost.
+                    for config in result
+                        .skills
+                        .iter_mut()
+                        .filter(|entry| entry["name"] == name)
                     {
                         *config =
                             build_skill_data_with_oauth(&skill, user_preferences, tokens).await?;
@@ -242,6 +239,18 @@ pub fn is_coding_shell(shell_type: &str) -> bool {
 }
 
 pub fn append_coding_mcp(servers: &mut Vec<Value>, skills: &BotSkills, shell: &str) {
+    append_coding_mcp_before_connectors(servers, skills, shell, servers.len());
+}
+
+/// Keep configured servers first and ambient grants last, then normalize
+/// every transport for the selected shell.
+pub fn append_coding_mcp_before_connectors(
+    servers: &mut Vec<Value>,
+    skills: &BotSkills,
+    shell: &str,
+    configured: usize,
+) {
+    let start = servers.len();
     let mut names = HashMap::new();
     for skill in &skills.skills {
         let Some(entries) = skill["mcpServers"].as_object() else {
@@ -265,6 +274,7 @@ pub fn append_coding_mcp(servers: &mut Vec<Value>, skills: &BotSkills, shell: &s
             servers.push(Value::Object(config));
         }
     }
+    servers[configured.min(start)..].rotate_left(start.saturating_sub(configured));
     if shell == "ClaudeCode" {
         for server in servers.iter_mut() {
             if server["type"] == "streamable-http" {
@@ -354,6 +364,19 @@ mod tests {
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0]["name"], "github");
         assert_eq!(servers[0]["type"], "http");
+        let mut servers = vec![
+            serde_json::json!({"name":"configured","type":"stdio"}),
+            serde_json::json!({"name":"ambient","type":"streamable-http","url":"https://example.org"}),
+        ];
+        append_coding_mcp_before_connectors(&mut servers, &skills, "ClaudeCode", 1);
+        assert_eq!(
+            servers
+                .iter()
+                .map(|s| s["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["configured", "github", "ambient"]
+        );
+        assert_eq!(servers[2]["type"], "http");
     }
 }
 

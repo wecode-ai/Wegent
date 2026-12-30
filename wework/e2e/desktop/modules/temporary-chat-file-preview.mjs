@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { FILE_TABS } from './workspace-tab-selectors.mjs'
 import { basename, join } from 'node:path'
 import {
   assistantMessage,
@@ -25,8 +26,6 @@ const HTML_MARKER = 'TEMPORARY_CHAT_HTML_RENDERED'
 const SOURCE_MARKER = 'TEMPORARY_CHAT_HTML_SOURCE'
 const CODE = `// ${CODE_MARKER}\nexport const result = 42\n`
 const HTML = `<!doctype html>\n<html><body>\n<h1>${HTML_MARKER}</h1>\n<!-- ${SOURCE_MARKER} -->\n</body></html>\n`
-const FILE_TABS =
-  '[data-workspace-tab-content][aria-hidden="false"] [data-testid^="right-workspace-file-tab"][role="tab"]'
 
 function normalizedPath(path) {
   return path.replaceAll('\\', '/')

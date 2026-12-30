@@ -72,6 +72,16 @@ async fn asynchronous_startup_error_survives_restart_without_credentials() {
 #[tokio::test]
 async fn failed_issue_start_retries_in_place_after_restart_without_replaying_the_assignment() {
     let (root, mut handler, payload) = fixture();
+    let repositories = super::super::control::connection_events::ci::REPOSITORIES;
+    handler.store.update_task("failed-issue", |link| {
+        link.runtime_handle[repositories] = json!({"original":true});
+    });
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(root.path().join("runtime.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["tasks"]["failed-issue"]["runtime_handle"]["standInIssueWakeups"],
+        json!(["assignment"])
+    );
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let failed = handler.local_task_link("failed-issue").unwrap();
     assert_eq!(failed.status, "failed");
@@ -96,10 +106,11 @@ async fn failed_issue_start_retries_in_place_after_restart_without_replaying_the
     assert_eq!(result["accepted"], true);
     let retry = handler.local_task_link("failed-issue").unwrap();
     assert_eq!(retry.created_at, 123);
+    assert_eq!(retry.runtime_handle[repositories], json!({"original":true}));
     assert_eq!(retry.title, "Original Issue");
     assert_eq!(retry.runtime_handle["startupFailure"], failure);
     assert_eq!(
-        retry.runtime_handle["standInIssueWakeups"],
+        runtime_handle_json(&retry)["standInIssueWakeups"],
         json!(["assignment"])
     );
     assert_eq!(
@@ -254,7 +265,7 @@ async fn restart_indexes_legacy_owner_input_after_restoring_missing_native_bindi
         .unwrap()
         .unwrap();
     let key = command.key();
-    handler.store.update_task(task, |link| {
+    handler.store.update_task_with_transcript(task, |link| {
         link.thread_id = Some("native-thread".into());
         link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(legacy);
         link.runtime_handle["origin"] =

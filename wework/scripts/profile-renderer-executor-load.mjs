@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { text } from 'node:stream/consumers'
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { writeDiagnosticFile } from './ai-verify-devtools.mjs'
 import { cpuSnapshot } from './profile-renderer-cpu.mjs'
-import { summarizeTaskStoreSqlite } from './profile-renderer-bound-refresh.mjs'
+import {
+  readTaskStoreSqliteEvents,
+  summarizeTaskStoreSqlite,
+} from './profile-renderer-bound-refresh.mjs'
 
 // Match the populated inventory and the burst of deferred retries in the macOS sample.
 export const pluginHistoryTaskCount = 156
@@ -73,13 +74,14 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
   )
   const origin = await control.command('getLocationOrigin', 'body')
   const requestIds = []
+  const runtimeBurst = Symbol()
   const sync = requestId =>
     requestExecutor(
       control,
       'runtime.codex.plugin.sync_bundled',
       { pluginName, marketplacePath },
       timeoutMs,
-      { origin, requestId }
+      { origin, runtimeBurst, requestId }
     )
   const checkDeferred = result => {
     assert.deepEqual(result, { status: 'deferred', updated: false })
@@ -102,7 +104,7 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
     wallMs: after.time - before.time,
     budgetMs: pluginSyncExecutorCpuBudgetMs,
     taskStoreSqliteStatements: summarizeTaskStoreSqlite(
-      await text(createReadStream(executorLog, { start })),
+      await readTaskStoreSqliteEvents(executorLog, start, requestIds),
       requestIds
     ),
   }
@@ -113,8 +115,13 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
 
 export async function measureLargeTaskLists({ control, resultDir, executorPid, timeoutMs }) {
   const origin = await control.command('getLocationOrigin', 'body')
+  const runtimeBurst = Symbol()
   const list = requestId =>
-    requestExecutor(control, 'runtime.tasks.list', {}, timeoutMs, { origin, requestId })
+    requestExecutor(control, 'runtime.tasks.list', {}, timeoutMs, {
+      origin,
+      runtimeBurst,
+      requestId,
+    })
   const initial = await list()
   assert.equal(initial.success, true, 'The seeded task inventory could not be loaded')
   const taskCount = result =>
@@ -153,7 +160,7 @@ export async function measureLargeTaskLists({ control, resultDir, executorPid, t
     wallMs: after.time - before.time,
     budgetMs: taskListExecutorCpuBudgetMs,
     taskStoreSqliteStatements: summarizeTaskStoreSqlite(
-      await text(createReadStream(executorLog, { start })),
+      await readTaskStoreSqliteEvents(executorLog, start, requestIds),
       requestIds
     ),
   }

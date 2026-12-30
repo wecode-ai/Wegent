@@ -77,7 +77,7 @@ def create_synced_node(
 def configured_dingtalk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "app.services.dingtalk_doc_service.DingTalkDocService.is_configured",
-        lambda user: True,
+        lambda user, db, service_id="docs": service_id == "docs",
     )
 
 

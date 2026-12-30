@@ -83,6 +83,14 @@ export type WorkbenchMessage = Omit<
   memoryCitations?: CodexMemoryCitation[] | null;
 };
 
+export function isFailedClaudeEdit(message: WorkbenchMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    message.status === "failed" &&
+    ((message.turnId ?? message.subtaskId)?.startsWith("edit:") ?? false)
+  );
+}
+
 export type RuntimeAssistantDisplayItem =
   | {
       id: string;
@@ -94,14 +102,46 @@ export type RuntimeAssistantDisplayItem =
       type: "block";
     };
 
+type NativePosition = Pick<
+  RuntimeConversationTurn,
+  'sessionOffset' | 'position' | 'runtimeMessageIndex'
+>
+
+// Cached and frozen pages share task-wide indexes. A partial frozen page
+// cannot relabel the earlier cached rows when native positions restart.
+export function nativePositionSession(entry: NativePosition, unindexedSession = 0): number {
+  return entry.sessionOffset ?? (entry.runtimeMessageIndex === undefined ? unindexedSession : -1)
+}
+
+export function nativePositionValue(entry: NativePosition): number | undefined {
+  return entry.runtimeMessageIndex ?? entry.position
+}
+
+export function compareNativePositions(
+  left: NativePosition,
+  right: NativePosition,
+): number {
+  return (
+    nativePositionSession(left) - nativePositionSession(right) ||
+    (nativePositionValue(left) ?? Infinity) - (nativePositionValue(right) ?? Infinity) ||
+    0
+  );
+}
+
 export interface RuntimeConversationTurn {
+  /** Zero for the active session, negative for preceding sessions. */
+  sessionOffset?: number;
+  /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
+  orderOnly?: boolean;
   id: string | null;
+  source?: import("./workbench-message-reducer").MessageSource;
   position?: number;
   clientUserMessageId?: string;
   runtimeMessageIndex?: number;
   itemMerge?: "prepend";
   items: RuntimeConversationItem[];
   status: RuntimeWorkbenchMessageStatus;
+  connectorAuth?: import("./api-types").ConnectorAuthRequest;
   startedAt?: number;
   durationMs?: number;
   completedAt?: string | number | null;

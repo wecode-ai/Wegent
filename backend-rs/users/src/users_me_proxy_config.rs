@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/users/me/proxy-config` — the current user's stored proxy status.
+//! `GET/PUT /api/users/me/proxy-config` — the current user's stored proxy status.
 //!
 //! Mirrors `app.api.endpoints.users.get_user_proxy_config` and
 //! `app.services.user_runtime_config.UserRuntimeConfigService.get_proxy_config`
@@ -12,8 +12,11 @@
 //! `shared.utils.crypto.decrypt_sensitive_data`, and render
 //! `UserProxyConfigResponse` with the masked URL. The stored ciphertext and the
 //! decrypted credential are never logged.
+mod update;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use brz_mysql::MysqlService;
 use serde::Deserialize;
 
 use wegent_crypto::decrypt_cbc;
@@ -22,7 +25,6 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 use brz_json::OpaqueJson;
 
 /// `app.services.user_runtime_config.USER_PROXY_CONFIG_KIND`.
@@ -90,31 +92,32 @@ struct ProxyCredential {
     updated_at: Option<String>,
 }
 
-/// GET /api/users/me/proxy-config: the proxy-status free function, injecting
-/// the process-lifetime application state.
+/// GET /api/users/me/proxy-config.
 #[brz_http_server::get("/api/users/me/proxy-config")]
 async fn get_user_proxy_config(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] current_user: SessionUser,
 ) -> Result<UserProxyConfigResponse, FastApiError> {
-    user_proxy_config(state, current_user.0).await
+    user_proxy_config(mysql, current_user.0).await
 }
 
 /// Handler body for `GET /api/users/me/proxy-config`.
 async fn user_proxy_config(
-    state: &AppState,
+    mysql: &MysqlService,
     current_user: UserRow,
 ) -> Result<UserProxyConfigResponse, FastApiError> {
-    let row = proxy_kind(&state.mysql, current_user.id)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "user proxy-config read failed");
-            FastApiError::unhandled()
-        })?;
+    let row = proxy_kind(mysql, current_user.id).await.map_err(|error| {
+        tracing::error!(%error, "user proxy-config read failed");
+        FastApiError::unhandled()
+    })?;
 
+    proxy_response(row.map(|row| row.kinds_json.0))
+}
+
+fn proxy_response(document: Option<OpaqueJson>) -> Result<UserProxyConfigResponse, FastApiError> {
     // `_get_spec` yields `{}` for an absent row or a non-object `spec`.
-    let spec = row
-        .and_then(|row| row.kinds_json.0.project::<ProxyDocument>())
+    let spec = document
+        .and_then(|row| row.project::<ProxyDocument>())
         .and_then(|document| document.spec)
         .unwrap_or_default();
     let ProxySpec {
@@ -131,12 +134,24 @@ async fn user_proxy_config(
         FastApiError::unhandled()
     })?;
 
-    Ok(UserProxyConfigResponse {
-        configured: !proxy_url.is_empty(),
-        proxy_url_masked: mask_proxy_url(&proxy_url),
+    Ok(masked_response(
+        &proxy_url,
         proxy_updated_at,
-        updated_at: spec_updated_at,
-    })
+        spec_updated_at,
+    ))
+}
+
+fn masked_response(
+    proxy_url: &str,
+    proxy_updated_at: Option<String>,
+    updated_at: Option<String>,
+) -> UserProxyConfigResponse {
+    UserProxyConfigResponse {
+        configured: !proxy_url.is_empty(),
+        proxy_url_masked: mask_proxy_url(proxy_url),
+        proxy_updated_at,
+        updated_at,
+    }
 }
 
 /// The source `db.query(Kind).filter(Kind.user_id == user_id, Kind.kind ==
@@ -147,10 +162,12 @@ async fn proxy_kind<M>(mysql: &M, user_id: i32) -> MysqlResult<Option<ProxyKindR
 where
     M: Mysql,
 {
-    mysql
-        .fetch_optional(
-            format!(
-                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+    mysql.fetch_optional(proxy_query(user_id), ()).await
+}
+
+fn proxy_query(user_id: i32) -> String {
+    format!(
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
                  kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
                  kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
                  kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
@@ -159,11 +176,19 @@ where
                  AND kinds.namespace = '{USER_RUNTIME_CONFIG_NAMESPACE}' \
                  AND kinds.name = '{USER_PROXY_CONFIG_NAME}' \
                  AND kinds.is_active IS true \n LIMIT 1"
-            )
-            .as_str(),
-            (),
-        )
-        .await
+    )
+}
+
+fn crypto_material() -> Result<(String, String), CryptoConfigurationError> {
+    // `_get_encryption_key`: the key defaults, the IV is required and exactly
+    // one block.
+    let key = crate::config::env_or_dotenv("GIT_TOKEN_AES_KEY")
+        .unwrap_or_else(|| DEFAULT_AES_KEY.to_string());
+    let iv = crate::config::env_or_dotenv("GIT_TOKEN_AES_IV").ok_or(CryptoConfigurationError)?;
+    if iv.len() != BLOCK_SIZE {
+        return Err(CryptoConfigurationError);
+    }
+    Ok((key, iv))
 }
 
 /// `_get_proxy_url` over `shared.utils.crypto.decrypt_sensitive_data`: decrypt
@@ -174,14 +199,7 @@ fn decrypt_stored_proxy(encrypted_url: Option<&str>) -> Result<String, CryptoCon
     let Some(encrypted_url) = encrypted_url.filter(|value| !value.is_empty()) else {
         return Ok(String::new());
     };
-    // `_get_encryption_key`: the key defaults, the IV is required and exactly
-    // one block.
-    let key = crate::config::env_or_dotenv("GIT_TOKEN_AES_KEY")
-        .unwrap_or_else(|| DEFAULT_AES_KEY.to_string());
-    let iv = crate::config::env_or_dotenv("GIT_TOKEN_AES_IV").ok_or(CryptoConfigurationError)?;
-    if iv.len() != BLOCK_SIZE {
-        return Err(CryptoConfigurationError);
-    }
+    let (key, iv) = crypto_material()?;
     let decrypted = decrypt_sensitive_data(key.as_bytes(), iv.as_bytes(), encrypted_url);
     // A decrypt/UTF-8/base64 failure returns the ciphertext unchanged, which
     // `_get_proxy_url` reads as an unconfigured proxy.

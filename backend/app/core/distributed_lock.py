@@ -312,102 +312,75 @@ class DistributedLock:
                 self._async_redis_client = None
         return self._async_redis_client
 
-    async def acquire_async(self, lock_name: str, expire_seconds: int = 60) -> bool:
-        """Acquire a distributed lock asynchronously."""
-        if self.async_redis_client is None:
-            logger.debug(
-                f"[DistributedLock] Async Redis not available, allowing {lock_name}"
-            )
-            return True
-
-        lock_key = f"{LOCK_KEY_PREFIX}{lock_name}"
-        try:
-            result = await self.async_redis_client.set(
-                lock_key, "1", nx=True, ex=expire_seconds
-            )
-            if result:
-                logger.debug(f"[DistributedLock] Acquired async lock: {lock_name}")
-            else:
-                logger.debug(
-                    f"[DistributedLock] Async lock {lock_name} already held by another instance"
-                )
-            return result is True
-        except Exception as e:
-            logger.error(
-                f"[DistributedLock] Failed to acquire async lock {lock_name}: {e}"
-            )
-            return True
-
-    async def release_async(self, lock_name: str) -> bool:
-        """Release a distributed lock asynchronously."""
-        if self.async_redis_client is None:
-            return True
-
-        lock_key = f"{LOCK_KEY_PREFIX}{lock_name}"
-        try:
-            await self.async_redis_client.delete(lock_key)
-            logger.debug(f"[DistributedLock] Released async lock: {lock_name}")
-            return True
-        except Exception as e:
-            logger.error(
-                f"[DistributedLock] Failed to release async lock {lock_name}: {e}"
-            )
-            return False
-
-    async def extend_async(self, lock_name: str, expire_seconds: int = 60) -> bool:
-        """Extend the expiration time of a held lock asynchronously."""
-        if self.async_redis_client is None:
-            return True
-
-        lock_key = f"{LOCK_KEY_PREFIX}{lock_name}"
-        try:
-            result = await self.async_redis_client.expire(lock_key, expire_seconds)
-            return result is True
-        except Exception as e:
-            logger.error(
-                f"[DistributedLock] Failed to extend async lock {lock_name}: {e}"
-            )
-            return False
-
     @asynccontextmanager
     async def acquire_watchdog_context_async(
         self,
         lock_name: str,
         expire_seconds: int = 60,
         extend_interval_seconds: int = 30,
+        *,
+        require_redis: bool = False,
     ) -> AsyncGenerator[bool, None]:
-        """Acquire a lock and keep extending it with an async watchdog task."""
-        acquired = await self.acquire_async(lock_name, expire_seconds)
-        watchdog_task: Optional[asyncio.Task] = None
+        """Renew and release only the Redis lease acquired by this context."""
+        client = self.async_redis_client
+        if client is None:
+            if require_redis:
+                raise DistributedLockUnavailableError("Redis client is unavailable")
+            yield True
+            return
 
-        if (
-            acquired
-            and self.async_redis_client is not None
-            and extend_interval_seconds > 0
-            and extend_interval_seconds < expire_seconds
-        ):
+        lock = client.lock(
+            f"{LOCK_KEY_PREFIX}{lock_name}",
+            timeout=expire_seconds,
+            blocking=False,
+            thread_local=False,
+        )
+        try:
+            acquired = await lock.acquire()
+        except redis.exceptions.RedisError as error:
+            if require_redis:
+                raise DistributedLockUnavailableError(
+                    "Redis lock is unavailable"
+                ) from error
+            logger.warning("Could not acquire async lock %s: %s", lock_name, error)
+            yield True
+            return
 
-            async def _watchdog() -> None:
+        async def renew() -> None:
+            while True:
+                await asyncio.sleep(extend_interval_seconds)
                 try:
-                    while True:
-                        await asyncio.sleep(extend_interval_seconds)
-                        await self.extend_async(lock_name, expire_seconds)
-                except asyncio.CancelledError:
-                    pass
+                    await lock.extend(expire_seconds, replace_ttl=True)
+                except redis.exceptions.LockNotOwnedError:
+                    return
+                except redis.exceptions.RedisError as error:
+                    logger.warning(
+                        "Could not renew async lock %s: %s", lock_name, error
+                    )
 
-            watchdog_task = asyncio.create_task(_watchdog())
-
+        watchdog = (
+            asyncio.create_task(renew())
+            if acquired and 0 < extend_interval_seconds < expire_seconds
+            else None
+        )
         try:
             yield acquired
         finally:
-            if watchdog_task is not None:
-                watchdog_task.cancel()
+            if watchdog is not None:
+                watchdog.cancel()
                 try:
-                    await watchdog_task
+                    await watchdog
                 except asyncio.CancelledError:
                     pass
             if acquired:
-                await self.release_async(lock_name)
+                try:
+                    await lock.release()
+                except redis.exceptions.LockNotOwnedError:
+                    pass
+                except redis.exceptions.RedisError as error:
+                    logger.warning(
+                        "Could not release async lock %s: %s", lock_name, error
+                    )
 
 
 # Singleton instance

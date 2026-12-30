@@ -1,5 +1,9 @@
 import { getInitializedBundledPluginMarketplace } from '@/desktop/localExecutor'
-import { normalizeMarketplaceSource } from '@wegent/chat-core/codex-installed-plugins'
+import {
+  isDeclaredBundledPlugin,
+  type BundledPluginDeclaration,
+} from '@/features/plugins/builtinPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
 import {
   installedPluginMarketplaceId,
@@ -33,25 +37,12 @@ export function orderPluginsByPresentationSource<T>(
   return PLUGIN_SOURCE_PRESENTATION_ORDER.flatMap(source => buckets[source] ?? [])
 }
 
-type BundledDeclaration = Pick<
-  NonNullable<ReturnType<typeof getInitializedBundledPluginMarketplace>>,
-  'id' | 'defaultPluginNames'
->
-
-const declaredNames = new WeakMap<BundledDeclaration, ReadonlySet<string>>()
-
 export function isBundledPluginIdentity(
   pluginKey: string,
   marketplaceId: string | null,
-  declaration: BundledDeclaration | null = getInitializedBundledPluginMarketplace()
+  declaration: BundledPluginDeclaration | null = getInitializedBundledPluginMarketplace()
 ): boolean {
-  if (!declaration || marketplaceId !== declaration.id) return false
-  let names = declaredNames.get(declaration)
-  if (!names) {
-    names = new Set(declaration.defaultPluginNames ?? [])
-    declaredNames.set(declaration, names)
-  }
-  return names.has(pluginKey)
+  return isDeclaredBundledPlugin(pluginKey, marketplaceId, declaration)
 }
 
 export function isBundledInstalledPlugin(plugin: InstalledPlugin): boolean {
@@ -79,6 +70,8 @@ export function isBundledMarketplacePlugin(plugin: PluginMarketplaceItem): boole
 
 export function isBundledPluginSource(pluginKey: string, marketplacePath?: string | null): boolean {
   const declaration = getInitializedBundledPluginMarketplace()
+  const normalizeMarketplaceSource =
+    resolveRuntimeProviderExtension('plugins').normalizeMarketplaceSource
   return Boolean(
     declaration?.path &&
     normalizeMarketplaceSource(marketplacePath || declaration.path) ===

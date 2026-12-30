@@ -63,10 +63,18 @@ fn file_mode(metadata: &fs::Metadata) -> u32 {
 pub(super) fn tree_fingerprint(
     path: &Path,
 ) -> Result<BTreeMap<PathBuf, String>, CapabilitySyncError> {
+    tree_fingerprint_with_metadata(path, |_, _| {})
+}
+
+pub(super) fn tree_fingerprint_with_metadata(
+    path: &Path,
+    mut observe: impl FnMut(&Path, &fs::Metadata),
+) -> Result<BTreeMap<PathBuf, String>, CapabilitySyncError> {
     fn visit(
         root: &Path,
         path: &Path,
         result: &mut BTreeMap<PathBuf, String>,
+        observe: &mut impl FnMut(&Path, &fs::Metadata),
     ) -> Result<(), CapabilitySyncError> {
         let metadata = fs::symlink_metadata(path)?;
         if metadata.file_type().is_symlink() {
@@ -74,17 +82,16 @@ pub(super) fn tree_fingerprint(
                 "Runtime ownership cannot be proved through a symlink",
             ));
         }
+        let relative = path.strip_prefix(root).unwrap();
+        observe(relative, &metadata);
         if metadata.is_dir() {
             for child in fs::read_dir(path)? {
-                visit(root, &child?.path(), result)?;
+                visit(root, &child?.path(), result, observe)?;
             }
         } else if metadata.is_file() {
             #[cfg(test)]
             tests::record_hash(path);
-            result.insert(
-                path.strip_prefix(root).unwrap().to_owned(),
-                sha256_digest(&fs::read(path)?),
-            );
+            result.insert(relative.to_owned(), sha256_digest(&fs::read(path)?));
         } else {
             return Err(CapabilitySyncError::invalid_payload(
                 "Runtime contains a special file",
@@ -93,7 +100,7 @@ pub(super) fn tree_fingerprint(
         Ok(())
     }
     let mut result = BTreeMap::new();
-    visit(path, path, &mut result)?;
+    visit(path, path, &mut result, &mut observe)?;
     Ok(result)
 }
 

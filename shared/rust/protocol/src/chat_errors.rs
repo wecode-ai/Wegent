@@ -42,6 +42,7 @@ pub fn classify_chat_error(code: Option<&str>, message: Option<&str>) -> ChatErr
 pub fn error_stage(code: &str) -> &'static str {
     match code {
         "skills_unmanaged_entries"
+        | "team_tool_permissions_conflict"
         | "skill_deploy_failed"
         | "executor_start_failed"
         | "workspace_unavailable"
@@ -86,6 +87,9 @@ fn known_error(code: &str) -> Option<ChatErrorInfo> {
         "llm_unsupported" => ("llm_unsupported", "input", "after_change"),
         "forbidden" | "authentication_error" => ("forbidden", "access", "after_change"),
         "permission_denied" => ("permission_denied", "access", "after_change"),
+        "team_tool_permissions_conflict" => {
+            ("team_tool_permissions_conflict", "access", "after_change")
+        }
         "authentication_expired" => ("authentication_expired", "access", "after_change"),
         "payload_too_large" | "device_callback_too_large" => {
             ("payload_too_large", "input", "after_change")
@@ -326,8 +330,23 @@ const RUNTIME_WRAPPERS: &[&str] = &[
     "device disconnected",
 ];
 
+const TEAM_TOOL_CONFLICT_PATTERNS: &[&str] = &[
+    "native subagents cannot isolate distinct bot tool grants",
+    "claudecode coordinate mcp roles require claudecode",
+    "recompile this team request to obtain current per-bot tool grants",
+    "claudecode cannot reliably exclude a parent mcp",
+    "claude native team cannot enforce the",
+];
+
 fn classify_message(message: &str) -> ChatErrorInfo {
     let lower = message.to_lowercase();
+    // A member or server name may itself contain a provider error keyword.
+    if TEAM_TOOL_CONFLICT_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+    {
+        return known_error("team_tool_permissions_conflict").unwrap_or(UNKNOWN);
+    }
     if contains_delimited_token(&lower, "insufficient_quota")
         || contains_delimited_token(&lower, "billing_hard_limit_reached")
     {
@@ -386,6 +405,32 @@ fn status_error(status: u16) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_native_team_tool_grants_as_a_configuration_conflict() {
+        let message = "ClaudeCode native subagents cannot isolate distinct Bot tool grants (member: reviewer-2, field: mcp_servers)";
+        let error = classify_chat_error(None, Some(message));
+        assert_eq!(error.code, "team_tool_permissions_conflict");
+        assert_eq!(
+            classify_chat_error(
+                None,
+                Some("ClaudeCode Coordinate MCP roles require ClaudeCode 2.1.310 or later")
+            ),
+            error
+        );
+        for server in ["storage", "throttle", "insufficient_quota"] {
+            let message = format!(
+                "Claude native Team cannot enforce the required MCP configuration ({server})"
+            );
+            assert_eq!(classify_chat_error(None, Some(&message)), error);
+        }
+        assert_eq!(error.retry_policy, "after_change");
+        assert_eq!(error_stage(error.code), "prepare");
+        assert_eq!(
+            classify_chat_error(Some("provider_error"), Some(message)).code,
+            "provider_error"
+        );
+    }
 
     #[test]
     fn skills_protection_has_an_actionable_preparation_error() {

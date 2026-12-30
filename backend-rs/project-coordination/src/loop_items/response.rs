@@ -12,8 +12,14 @@
 pub use crate::loop_tasks::item_response::LoopItemResponse;
 pub use crate::loop_tasks::item_response::Permissions as LoopItemPermissions;
 
-/// The `LoopItemListResponse` body (`app.schemas.delivery.LoopItemListResponse`).
+/// Both projections use the existing board list envelope.
 #[derive(Debug, serde::Serialize)]
-pub struct LoopItemListResponse {
-    pub items: Vec<LoopItemResponse>,
+#[serde(untagged)]
+pub enum LoopItemListResponse {
+    Full {
+        items: Vec<LoopItemResponse>,
+    },
+    Hierarchy {
+        items: Vec<crate::loop_tasks::item_response::IssueSummary>,
+    },
 }

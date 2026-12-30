@@ -23,17 +23,68 @@ import logging
 import os
 import sys
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 from celery import Celery
+from celery.apps.beat import Beat
+from celery.beat import Service as BeatService
+from celery.platforms import EX_OK
+from celery.worker import state as worker_state
 
 logger = logging.getLogger(__name__)
 
-# Global references to threads and beat instance
+# Global references to threads and beat service
 _worker_thread: Optional[threading.Thread] = None
 _beat_thread: Optional[threading.Thread] = None
-_beat_instance = None  # Store Beat instance for graceful shutdown
+_beat_service: Optional[Any] = None
 _shutdown_event = threading.Event()
+
+
+class _InterruptibleBeatService(BeatService):
+    """Celery Beat service whose sleep wakes immediately on embedded shutdown."""
+
+    def start(self, embedded_process: bool = False) -> None:
+        from celery import signals
+
+        logger.info("[EmbeddedCelery] Beat service loop starting")
+        signals.beat_init.send(sender=self)
+        try:
+            while not self._is_shutdown.is_set() and not _shutdown_event.is_set():
+                interval = self.scheduler.tick()
+                if interval and interval > 0.0:
+                    if _shutdown_event.wait(timeout=interval):
+                        break
+                    if self.scheduler.should_sync():
+                        self.scheduler._do_sync()
+        except (KeyboardInterrupt, SystemExit):
+            self._is_shutdown.set()
+        finally:
+            self._is_stopped.set()
+            self.sync()
+
+
+class _EmbeddedBeat(Beat):
+    """Beat wrapper that captures the active service instance for shutdown."""
+
+    Service = _InterruptibleBeatService
+
+    def start_scheduler(self) -> None:
+        global _beat_service
+        service = self.Service(
+            app=self.app,
+            max_interval=self.max_interval,
+            scheduler_cls=self.scheduler_cls,
+            schedule_filename=self.schedule,
+        )
+        _beat_service = service
+        try:
+            if not self.quiet:
+                print(self.banner(service))
+            self.setup_logging()
+            service.start()
+        finally:
+            if _beat_service is service:
+                _beat_service = None
 
 
 def _prepare_embedded_worker_environment() -> None:
@@ -69,19 +120,13 @@ def _run_worker(app: Celery) -> None:
 
 def _run_beat(app: Celery) -> None:
     """Run Celery beat scheduler in a thread."""
-    global _beat_instance
     try:
         logger.info("[EmbeddedCelery] Starting beat thread...")
-        from celery.apps.beat import Beat
-
-        beat = Beat(app=app, loglevel="INFO")
-        _beat_instance = beat
+        beat = _EmbeddedBeat(app=app, loglevel="INFO")
         beat.run()
     except Exception as e:
         if not _shutdown_event.is_set():
             logger.error(f"[EmbeddedCelery] Beat error: {e}")
-    finally:
-        _beat_instance = None
 
 
 def start_embedded_celery() -> None:
@@ -91,6 +136,8 @@ def start_embedded_celery() -> None:
     from app.core.celery_app import celery_app
 
     _shutdown_event.clear()
+    worker_state.should_stop = None
+    worker_state.should_terminate = None
     _prepare_embedded_worker_environment()
 
     # Start worker thread
@@ -125,25 +172,27 @@ def stop_embedded_celery(timeout: float = 10.0) -> None:
     Args:
         timeout: Maximum seconds to wait for graceful shutdown
     """
-    global _worker_thread, _beat_thread, _beat_instance
+    global _worker_thread, _beat_thread, _beat_service
 
     logger.info("[EmbeddedCelery] Stopping embedded Celery...")
     _shutdown_event.set()
+    # Signal the in-process Celery worker loop to exit cleanly (non-main threads
+    # cannot rely on Celery's SIGTERM handler).
+    worker_state.should_stop = EX_OK
 
-    # Step 1: Gracefully stop Beat scheduler to release Redis lock
-    if _beat_instance is not None:
+    # Step 1: Gracefully stop Beat service and release its Redis lock.
+    service = _beat_service
+    if service is not None:
         try:
             logger.info("[EmbeddedCelery] Stopping beat scheduler gracefully...")
-            # Access the service (scheduler) from Beat instance
-            if hasattr(_beat_instance, "service") and _beat_instance.service:
-                scheduler = _beat_instance.service.scheduler
-                if scheduler and hasattr(scheduler, "lock"):
-                    # Release the RedBeat lock before shutdown
-                    try:
-                        scheduler.lock.release()
-                        logger.info("[EmbeddedCelery] Released RedBeat lock")
-                    except Exception as e:
-                        logger.warning(f"[EmbeddedCelery] Failed to release lock: {e}")
+            service.stop(wait=False)
+            scheduler = getattr(service, "scheduler", None)
+            if scheduler and hasattr(scheduler, "lock"):
+                try:
+                    scheduler.lock.release()
+                    logger.info("[EmbeddedCelery] Released RedBeat lock")
+                except Exception as e:
+                    logger.warning(f"[EmbeddedCelery] Failed to release lock: {e}")
         except Exception as e:
             logger.warning(f"[EmbeddedCelery] Error during beat shutdown: {e}")
 
@@ -162,7 +211,7 @@ def stop_embedded_celery(timeout: float = 10.0) -> None:
 
     _worker_thread = None
     _beat_thread = None
-    _beat_instance = None
+    _beat_service = None
     logger.info("[EmbeddedCelery] Embedded Celery stopped")
 
 

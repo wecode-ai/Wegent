@@ -1,0 +1,17 @@
+[package]
+name = "wegent-acp-harness"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+wegent-subprocess = { path = "../subprocess" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.48", features = ["io-util", "macros", "process", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.48", features = ["rt", "test-util"] }
+tempfile = "3.23"

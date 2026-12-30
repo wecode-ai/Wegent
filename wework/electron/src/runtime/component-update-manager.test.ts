@@ -24,6 +24,45 @@ afterEach(async () => {
 })
 
 describe('ComponentUpdateManager', () => {
+  test.each(['missing binary', 'omitted component'])(
+    'opens the installed workbench with Codex unavailable: %s',
+    async mode => {
+      const fixture = await createFixture()
+      if (mode === 'omitted component') {
+        await rm(join(fixture.resources, 'codex'), { recursive: true })
+        const manifest = join(fixture.resources, 'components.json')
+        const metadata = JSON.parse(await readFile(manifest, 'utf8'))
+        delete metadata.components.codex
+        await writeFile(manifest, JSON.stringify(metadata))
+      } else {
+        await rm(join(fixture.resources, 'codex', 'vendor', 'test-target', 'bin', 'codex'))
+      }
+      const manager = new ComponentUpdateManager({
+        resourcesRoot: fixture.resources,
+        dataDirectory: fixture.data,
+        updateBaseUrl,
+        currentAppVersion: appVersion,
+        platform: 'darwin',
+        arch: 'arm64',
+        allowUnavailableCodex: true,
+      })
+
+      const components = await manager.prepareStartup()
+
+      expect(components.codex).toBeUndefined()
+      expect(components.contentSha256.codex).toBeUndefined()
+      expect(await readFile(components.executor, 'utf8')).toBe('executor-v1')
+      expect(
+        await readFile(join(components.weworkCorePlugins, 'wework-app', 'web', 'code.js'), 'utf8')
+      ).toBe('plugin code')
+      const releasePreparation = createManager(
+        fixture,
+        async () => new Response(null, { status: 404 })
+      )
+      await expect(releasePreparation.prepareStartup()).rejects.toThrow(/codex/i)
+    }
+  )
+
   test('publishes complete plugin content and shares concurrent initialization', async () => {
     const fixture = await createFixture()
     const manager = createManager(fixture, async () => new Response(null, { status: 404 }))

@@ -8,7 +8,7 @@ use crate::VideoJobs;
 use anyhow::{Result, bail};
 use brz_mysql::Json;
 use brz_redis::Redis;
-use brz_schedule::{Completion, JobContext, Lease};
+use brz_schedule::{Completion, JobContext};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
@@ -18,25 +18,17 @@ pub async fn run(
     mut poll: Poll,
 ) -> Result<Completion> {
     if let Some(token) = poll.scheduled_token.take() {
-        state
-            .background_jobs
-            .locks()?
-            .release(&Lease {
-                key: format!("video_poll_scheduled:{}", poll.subtask_id),
-                token,
-                expires_at_ms: 0,
-            })
-            .await?;
+        super::schedule::release(state, poll.subtask_id, &token).await;
     }
     if context.cancellation.is_cancelled() {
         return continuation(&poll);
     }
-    let result = wegent_job_runtime::with_lock_watchdog(
+    let result = wegent_job_runtime::with_delivery_lock(
         &state.background_jobs,
         context,
         &format!("wegent:lock:video:poll:{}", poll.subtask_id),
         Duration::from_secs(300),
-        run_locked(state, &mut poll),
+        || async { run_locked(state, &mut poll).await },
     )
     .await;
     finish_attempt(context, &poll, result)
@@ -61,6 +53,26 @@ async fn run_locked(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completio
     if !store::claim(state, poll).await? {
         return Ok(Completion::Success(json!({"status":"stale"})));
     }
+    match poll_claimed(state, poll).await {
+        Ok(completion) => Ok(completion),
+        Err(error) => {
+            tracing::warn!(%error, subtask_id = poll.subtask_id, "Video poll failed after claim");
+            // Only asynchronous cards retry unexpected errors. The old payload
+            // is stale after claim, so use the cursor of the current attempt.
+            if retry_card(poll) {
+                continuation(poll)
+            } else {
+                fail_provider(state, poll).await
+            }
+        }
+    }
+}
+
+fn retry_card(poll: &Poll) -> bool {
+    poll.card_context.is_some() && poll.poll_count < super::maximum()
+}
+
+async fn poll_claimed(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completion> {
     let redis = state
         .redis
         .as_ref()
@@ -97,10 +109,148 @@ async fn run_locked(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completio
     if poll.provider_protocol != "seedance" {
         return fail_provider(state, poll).await;
     }
-    let Ok(data) = request(poll).await else {
-        return fail_provider(state, poll).await;
+    if poll.result_pending {
+        if !store::save(state, poll, None, poll.last_progress, None, None).await? {
+            return Ok(Completion::Success(json!({"status":"stale"})));
+        }
+        return complete_video(state, poll).await;
+    }
+    let data = match request(poll).await {
+        Ok(data) => data,
+        Err(error) => return provider_request_failed(state, poll, error).await,
     };
     poll_provider(state, poll, &data).await
+}
+
+fn provider_failure_budget_spent(poll: &Poll) -> bool {
+    poll.provider_failures >= super::maximum_provider_failures()
+}
+
+/// The completed status response resets the status-failure streak and moves the
+/// durable poll into its result-fetch phase, which retries with the wider
+/// result timeout instead of polling status again.
+fn begin_result_fetch(poll: &mut Poll) {
+    poll.result_pending = true;
+    poll.provider_failures = 0;
+}
+
+/// A provider request failure reduced to a fixed description and a retryable
+/// flag. Provider response bodies are never included, so logging or returning
+/// the error cannot leak provider-supplied content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProviderRequestError {
+    message: String,
+    retryable: bool,
+}
+
+impl ProviderRequestError {
+    fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: true,
+        }
+    }
+
+    fn permanent(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderRequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+fn provider_http_error(status: brz_http::StatusCode) -> ProviderRequestError {
+    let message = format!("Video provider returned HTTP {}", status.as_u16());
+    if matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error() {
+        ProviderRequestError::transient(message)
+    } else {
+        ProviderRequestError::permanent(message)
+    }
+}
+
+fn provider_transport_error(error: brz_http::Error) -> ProviderRequestError {
+    if error.is_timeout() {
+        ProviderRequestError::transient("Video provider request timed out")
+    } else if error.is_connect() {
+        ProviderRequestError::transient("Video provider connection failed")
+    } else if error.is_request() || error.is_body() || error.is_decode() {
+        ProviderRequestError::transient("Video provider request was interrupted")
+    } else {
+        ProviderRequestError::permanent("Video provider request could not be created")
+    }
+}
+
+fn provider_body_error(error: anyhow::Error) -> ProviderRequestError {
+    if error
+        .downcast_ref::<wegent_network_policy::public_download::ResponseTooLarge>()
+        .is_some()
+    {
+        ProviderRequestError::permanent("Video provider response exceeded the size limit")
+    } else {
+        ProviderRequestError::transient("Video provider response was interrupted")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderFailureAction {
+    Retry,
+    Timeout,
+    Fail,
+}
+
+fn provider_failure_action(poll: &Poll, error: &ProviderRequestError) -> ProviderFailureAction {
+    if !error.retryable {
+        return ProviderFailureAction::Fail;
+    }
+    if poll.poll_count >= super::maximum() {
+        return ProviderFailureAction::Timeout;
+    }
+    if provider_failure_budget_spent(poll) {
+        return ProviderFailureAction::Fail;
+    }
+    ProviderFailureAction::Retry
+}
+
+async fn provider_request_failed(
+    state: &Arc<VideoJobs>,
+    poll: &mut Poll,
+    error: ProviderRequestError,
+) -> Result<Completion> {
+    if error.retryable {
+        poll.provider_failures = poll.provider_failures.saturating_add(1);
+    }
+    log_provider_request_failure(poll, &error);
+    match provider_failure_action(poll, &error) {
+        ProviderFailureAction::Retry => continuation(poll),
+        ProviderFailureAction::Timeout => {
+            terminal(
+                state,
+                poll,
+                "FAILED",
+                Some("Video generation timed out"),
+                None,
+            )
+            .await
+        }
+        ProviderFailureAction::Fail => fail_provider(state, poll).await,
+    }
+}
+
+fn log_provider_request_failure(poll: &Poll, error: &ProviderRequestError) {
+    tracing::warn!(
+        reason = %error,
+        retryable = error.retryable,
+        subtask_id = poll.subtask_id,
+        job_id = %poll.job_id,
+        failures = poll.provider_failures,
+        "Video provider request failed"
+    );
 }
 
 async fn fail_provider(state: &Arc<VideoJobs>, poll: &Poll) -> Result<Completion> {
@@ -140,7 +290,8 @@ async fn poll_provider(
         return Ok(Completion::Success(json!({"status":"stale"})));
     }
     if status.completed {
-        return complete_video(state, poll, data).await;
+        begin_result_fetch(poll);
+        return complete_video(state, poll).await;
     }
     if status.failed {
         return terminal(
@@ -152,6 +303,7 @@ async fn poll_provider(
         )
         .await;
     }
+    poll.provider_failures = 0;
     emit_chunk(state, poll, "streaming", true).await?;
     if poll.poll_count >= super::maximum() {
         return terminal(
@@ -175,19 +327,34 @@ fn provider_status_url(base: &str, job_id: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-async fn request(poll: &Poll) -> Result<Value> {
+async fn request(poll: &Poll) -> std::result::Result<Value, ProviderRequestError> {
+    request_with_timeout(poll, Duration::from_secs(10)).await
+}
+
+/// The finished-result fetch gets the source's wider 30s budget: the provider
+/// can take 11-29 seconds to return fresh signed URLs.
+async fn request_result(poll: &Poll) -> std::result::Result<Value, ProviderRequestError> {
+    request_with_timeout(poll, Duration::from_secs(30)).await
+}
+
+async fn request_with_timeout(
+    poll: &Poll,
+    timeout: Duration,
+) -> std::result::Result<Value, ProviderRequestError> {
     let url = provider_status_url(
         poll.model_config["base_url"].as_str().unwrap_or(""),
         &poll.job_id,
-    )?;
+    )
+    .map_err(|_| ProviderRequestError::permanent("Video provider configuration is invalid"))?;
     let http = brz_http::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(10))
+        .connect_timeout(timeout)
+        .read_timeout(timeout)
         .configure(|b| b.redirect(brz_http::reqwest::redirect::Policy::none()))
-        .build()?;
+        .build()
+        .map_err(|_| ProviderRequestError::permanent("Video provider client is invalid"))?;
     let mut request = http
-        .as_reqwest()
         .get(url)
+        .map_err(|_| ProviderRequestError::permanent("Video provider URL is invalid"))?
         .bearer_auth(poll.model_config["api_key"].as_str().unwrap_or(""))
         .header("Content-Type", "application/json");
     if let Some(headers) = poll.model_config["default_headers"].as_object() {
@@ -197,13 +364,22 @@ async fn request(poll: &Poll) -> Result<Value> {
             }
         }
     }
-    let response = request.send().await?;
-    if !response.status().is_success() {
-        bail!("Video provider returned an error")
+    let response = request
+        .send()
+        .await
+        .map_err(provider_transport_error)?
+        .into_reqwest();
+    let status = response.status();
+    if !status.is_success() {
+        // Never read or surface the provider's error body: it can contain
+        // sensitive request details and would leak into logs or user errors.
+        return Err(provider_http_error(status));
     }
-    let bytes =
-        wegent_network_policy::public_download::bounded_body(response, 10 * 1024 * 1024).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    let bytes = wegent_network_policy::public_download::bounded_body(response, 10 * 1024 * 1024)
+        .await
+        .map_err(provider_body_error)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| ProviderRequestError::permanent("Video provider returned an invalid response"))
 }
 
 fn error_message(value: &Value) -> Option<String> {
@@ -229,12 +405,19 @@ fn estimate(provider: i64, count: u32, last: i64) -> i64 {
     next.max(last).min(99)
 }
 
-async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll, data: &Value) -> Result<Completion> {
+async fn complete_video(state: &Arc<VideoJobs>, poll: &mut Poll) -> Result<Completion> {
     let mut progress = poll.clone();
     progress.last_progress = 99;
     emit_chunk(state, &progress, "streaming", true).await?;
+    // The provider can return fresh signed URLs when the finished result is fetched.
+    // Retry transient failures on the next poll; the saved cursor still admits it.
+    let data = match request_result(poll).await {
+        Ok(data) => data,
+        Err(error) => return provider_request_failed(state, poll, error).await,
+    };
+    poll.provider_failures = 0;
     let result = state.video_extensions.parse_result(
-        data,
+        &data,
         VideoResult {
             video_url: data
                 .pointer("/content/video_url")
@@ -246,6 +429,7 @@ async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll, data: &Value) -> Re
             metadata: Default::default(),
         },
     );
+    emit_chunk(state, &progress, "streaming", true).await?;
     let artifact = match state
         .video_extensions
         .prepare_artifact(&result, poll.user_id, poll.task_id, poll.subtask_id)
@@ -258,7 +442,8 @@ async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll, data: &Value) -> Re
         },
         Err(_) => return fail_provider(state, poll).await,
     };
-    let mut block = json!({"id":poll.video_block_id,"type":"video","status":"done","is_placeholder":false,"video_url":artifact.video_url,"video_thumbnail":artifact.thumbnail,"video_duration":artifact.duration,"video_attachment_id":artifact.attachment_id,"video_progress":100,"timestamp":chrono::Utc::now().timestamp_millis()});
+    let timestamp = chrono::Utc::now().timestamp_millis();
+    let mut block = json!({"id":poll.video_block_id,"type":"video","status":"done","is_placeholder":false,"video_url":artifact.video_url,"video_thumbnail":artifact.thumbnail,"video_duration":artifact.duration,"video_attachment_id":artifact.attachment_id,"video_progress":100,"timestamp":timestamp});
     for (key, value) in artifact.block_metadata {
         block[key] = value;
     }
@@ -273,7 +458,7 @@ async fn complete_video(state: &Arc<VideoJobs>, poll: &Poll, data: &Value) -> Re
             "chat:done",
             json!({"type":"done","message_id":poll.message_id,"offset":0,"result":websocket}),
         )
-        .await?;
+        .await;
     }
     Ok(Completion::Success(
         json!({"status":"completed","job_id":poll.job_id}),
@@ -432,7 +617,7 @@ async fn terminal(
         } else if status == "FAILED" {
             payload["error"] = error.unwrap_or("Video generation failed").into();
         }
-        emit(state, poll, event, payload).await?;
+        emit(state, poll, event, payload).await;
     }
     Ok(Completion::Success(
         json!({"status":status.to_lowercase(),"job_id":poll.job_id}),
@@ -440,10 +625,27 @@ async fn terminal(
 }
 
 pub fn video_block(id: &str, progress: i64, status: &str, placeholder: bool) -> Value {
-    json!({"id":id,"type":"video","status":status,"is_placeholder":placeholder,"video_url":"","video_thumbnail":null,"video_duration":null,"video_attachment_id":null,"video_progress":progress,"content":"","timestamp":chrono::Utc::now().timestamp_millis()})
+    video_block_at(
+        id,
+        progress,
+        status,
+        placeholder,
+        chrono::Utc::now().timestamp_millis(),
+    )
+}
+fn video_block_at(
+    id: &str,
+    progress: i64,
+    status: &str,
+    placeholder: bool,
+    timestamp: i64,
+) -> Value {
+    json!({"id":id,"type":"video","status":status,"is_placeholder":placeholder,"video_url":"","video_thumbnail":null,"video_duration":null,"video_attachment_id":null,"video_progress":progress,"content":"","timestamp":timestamp})
 }
 async fn emit_chunk(state: &VideoJobs, poll: &Poll, status: &str, placeholder: bool) -> Result<()> {
-    emit(state,poll,"chat:chunk",json!({"type":"chunk","message_id":poll.message_id,"content":"","offset":0,"result":{"blocks":[video_block(&poll.video_block_id,poll.last_progress,status,placeholder)]}})).await
+    let timestamp = chrono::Utc::now().timestamp_millis();
+    emit(state,poll,"chat:chunk",json!({"type":"chunk","message_id":poll.message_id,"content":"","offset":0,"result":{"blocks":[video_block_at(&poll.video_block_id,poll.last_progress,status,placeholder,timestamp)]}})).await;
+    Ok(())
 }
 async fn emit_card(state: &VideoJobs, poll: &Poll, block: &Value) -> Result<()> {
     let mut payload = block.clone();
@@ -453,9 +655,10 @@ async fn emit_card(state: &VideoJobs, poll: &Poll, block: &Value) -> Result<()> 
             map.shift_remove(key);
         }
     }
-    emit(state, poll, "chat:block_updated", payload).await
+    emit(state, poll, "chat:block_updated", payload).await;
+    Ok(())
 }
-async fn emit(state: &VideoJobs, poll: &Poll, event: &str, mut payload: Value) -> Result<()> {
+async fn emit(state: &VideoJobs, poll: &Poll, event: &str, mut payload: Value) {
     payload["task_id"] = poll.task_id.into();
     payload["subtask_id"] = poll.subtask_id.into();
     let payload = wegent_task_views::task_detail_api::assembly::sanitize_client_payload(payload);
@@ -465,13 +668,19 @@ async fn emit(state: &VideoJobs, poll: &Poll, event: &str, mut payload: Value) -
         "/chat",
         &format!("task:{}", poll.task_id),
     );
-    state
-        .redis
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("video polling requires Redis"))?
-        .publish("socketio", message)
-        .await?;
-    Ok(())
+    let Some(redis) = state.redis.as_ref() else {
+        // Python swallows event transport failures so they cannot undo a durable
+        // progress or terminal write.
+        tracing::warn!(
+            event,
+            subtask_id = poll.subtask_id,
+            "Video event emission skipped: Redis is unavailable"
+        );
+        return;
+    };
+    if let Err(error) = redis.publish("socketio", message).await {
+        tracing::warn!(%error, event, subtask_id = poll.subtask_id, "Video event emission failed");
+    }
 }
 
 #[cfg(test)]

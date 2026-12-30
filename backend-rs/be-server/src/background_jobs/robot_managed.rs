@@ -1,7 +1,14 @@
 //! Managed Teams consume the existing execution queue through ordinary Tasks.
+use crate::config::AuthConfig;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
+use crate::task_view_state::CompletionHooks;
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use super::super::project::{managed, profile, store};
 use super::{
@@ -10,7 +17,6 @@ use super::{
     projection,
 };
 use crate::{
-    AppState,
     responses::create::{resolution, session},
     task_creation::{TaskCrdInput, WorkspaceRepository},
 };
@@ -22,7 +28,10 @@ mod sessions;
 
 const JOB: &str = super::managed_jobs::EXECUTE;
 
-pub(super) async fn prepare(app: &AppState) -> Result<()> {
+pub(super) async fn prepare(
+    app: &wegent_execution_request::RequestServices,
+    hooks: &CompletionHooks,
+) -> Result<()> {
     let rows: Vec<Execution> = app.mysql.fetch_all(format!(
         "SELECT {COLUMNS} FROM loop_item_executions WHERE execution_environment='wegent' AND team_id<>0 AND status IN ('queued','claimed','running','cancel_requested') ORDER BY id"
     ), ()).await?;
@@ -31,18 +40,33 @@ pub(super) async fn prepare(app: &AppState) -> Result<()> {
             continue;
         }
         if row.status == "queued" {
-            if !authority::authorized(app, &row).await? {
+            if !authority::authorized(app.resource_lookup(), &app.auth.jwt_key, &row).await? {
                 continue;
             }
-            if let Err(error) = sessions::create(app, &row).await {
+            if let Err(error) = sessions::create(
+                app.resource_lookup(),
+                &app.task_store,
+                &app.erp,
+                hooks.issue_im_recipient.as_deref(),
+                &row,
+            )
+            .await
+            {
                 if authority::infrastructure(&error) {
                     return Err(error);
                 }
-                super::state::fail_preparation(app, &row, &error.to_string()).await?;
+                super::state::fail_preparation(
+                    &app.mysql,
+                    app.redis.as_ref(),
+                    hooks.issue_im_recipient.as_deref(),
+                    &row,
+                    &error.to_string(),
+                )
+                .await?;
                 continue;
             }
         }
-        reconcile(app, row.id).await?;
+        reconcile(hooks, row.id).await?;
     }
     Ok(())
 }
@@ -56,8 +80,9 @@ struct TaskState {
     json: Json<Value>,
 }
 
-async fn reconcile(app: &AppState, execution_id: i64) -> Result<()> {
-    let Some(row): Option<Execution> = app
+async fn reconcile(hooks: &CompletionHooks, execution_id: i64) -> Result<()> {
+    let views = &hooks.mutations.views;
+    let Some(row): Option<Execution> = views
         .mysql
         .fetch_optional(
             format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=?"),
@@ -73,8 +98,8 @@ async fn reconcile(app: &AppState, execution_id: i64) -> Result<()> {
     let Some(task_id) = row.runtime_task_id.parse::<i64>().ok() else {
         return Ok(());
     };
-    let tables = app.task_store.table_templates();
-    let routed = app
+    let tables = views.task_store.table_templates();
+    let routed = views
         .mysql
         .route(crate::task_routing::ByTaskId(task_id as u64));
     let Some(task): Option<TaskState> = routed.fetch_optional(format!(
@@ -88,14 +113,30 @@ async fn reconcile(app: &AppState, execution_id: i64) -> Result<()> {
     if row.status == "cancel_requested"
         && !matches!(team_status, "COMPLETED" | "FAILED" | "CANCELLED")
     {
-        cancel_task(app, &row, task_id, &task.status).await?;
+        cancel_task(hooks, &row, task_id, &task.status).await?;
         return Ok(());
     }
     match task.status.as_str() {
         "PENDING" if row.status == "claimed" => {
-            let input: managed::Execute =
-                serde_json::from_value(row.intent()["managed_task"].clone())?;
-            app.background_jobs
+            let intent = row.intent();
+            let mut binding = intent["managed_task"].clone();
+            if binding.get("prompt").is_none() {
+                let user_turn = binding["user_subtask_id"]
+                    .as_i64()
+                    .context("Missing user turn")?;
+                let (prompt,):(String,)=routed.fetch_one(format!(
+                    "SELECT prompt FROM {} WHERE id=? AND task_id=? AND user_id=? AND role='USER'", tables.subtasks
+                ),(user_turn,task_id,row.executor_owner_user_id)).await?;
+                binding["prompt"] = Value::String(prompt);
+                binding["developer_instruction"] = json!(
+                    intent["origin_context"]["system_prompt"]
+                        .as_str()
+                        .unwrap_or_default()
+                );
+            }
+            let input: managed::Execute = serde_json::from_value(binding)?;
+            hooks
+                .background_jobs
                 .submit(
                     JOB,
                     serde_json::to_value(&input)?,
@@ -110,11 +151,22 @@ async fn reconcile(app: &AppState, execution_id: i64) -> Result<()> {
         _ if matches!(team_status, "COMPLETED" | "FAILED" | "CANCELLED") => {
             if team_status == "COMPLETED"
                 && row.status != "cancel_requested"
-                && rounds::await_round(app, &row, &task).await?
+                && rounds::await_round(&views.mysql, &row, &task).await?
             {
                 return Ok(());
             }
-            settle(app, &row, &task, team_status).await?;
+            settle(
+                ResourceLookup {
+                    mysql: &views.mysql,
+                    redis: views.redis.as_ref(),
+                    entity_resolvers: &views.entity_resolvers,
+                },
+                hooks.issue_im_recipient.as_deref(),
+                &row,
+                &task,
+                team_status,
+            )
+            .await?;
         }
         _ if row.status == "running"
             && row.observed_state.as_deref() != Some("running")
@@ -123,7 +175,7 @@ async fn reconcile(app: &AppState, execution_id: i64) -> Result<()> {
         {
             // A claimed Task can be RUNNING before dispatch. Only persisted
             // assistant progress or a finished stage confirms runtime activity.
-            app.mysql.execute(
+            views.mysql.execute(
                 "UPDATE loop_item_executions SET observed_state='running',observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND version=? AND status='running' AND NOT (observed_state <=> 'running')",
                 (row.id, row.version),
             ).await?;
@@ -133,28 +185,24 @@ async fn reconcile(app: &AppState, execution_id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn cancel_task(app: &AppState, row: &Execution, task_id: i64, status: &str) -> Result<()> {
+async fn cancel_task(
+    hooks: &CompletionHooks,
+    row: &Execution,
+    task_id: i64,
+    status: &str,
+) -> Result<()> {
     if status != "PENDING" {
-        wegent_task_mutations::cancel_task(
-            &crate::task_view_state::mutations(app),
-            row.executor_owner_user_id,
-            task_id,
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("Managed cancellation failed: {error:?}"))?;
+        wegent_task_mutations::cancel_task(&hooks.mutations, row.executor_owner_user_id, task_id)
+            .await
+            .map_err(|error| anyhow::anyhow!("Managed cancellation failed: {error:?}"))?;
         return Ok(());
     }
-    let redis = app
+    let views = &hooks.mutations.views;
+    let redis = views
         .redis
         .as_ref()
         .context("Managed cancellation requires Redis")?;
-    let context = crate::internal_callback::completion::Completion {
-        app: Some(app),
-        mysql: &app.mysql,
-        redis,
-        tables: crate::internal_callback::tables(app),
-        executor_manager: &app.executor_manager,
-    };
+    let context = hooks.completion(redis);
     crate::internal_callback::completion::complete_terminal(
         &context,
         task_id,
@@ -182,7 +230,8 @@ fn owns(row: &Execution, task: &TaskState) -> bool {
 }
 
 pub(crate) async fn source_matches(
-    app: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     row: &Execution,
     metadata: &Value,
 ) -> brz_mysql::MysqlResult<bool> {
@@ -192,10 +241,8 @@ pub(crate) async fn source_matches(
     if row.team_id <= 0 || metadata["backend_task_id"].as_i64() != Some(task_id) {
         return Ok(false);
     }
-    let tables = app.task_store.table_templates();
-    let routed = app
-        .mysql
-        .route(crate::task_routing::ByTaskId(task_id as u64));
+    let tables = task_store.table_templates();
+    let routed = mysql.route(crate::task_routing::ByTaskId(task_id as u64));
     let document: Option<(Json<Value>,)> = routed
         .fetch_optional(
             format!(
@@ -220,26 +267,14 @@ fn source_labels_match(row: &Execution, document: &Value) -> bool {
 
 /// The ordinary completion event is primary; the queue scan repairs missed events.
 pub(crate) async fn complete(
-    app: &AppState,
+    hooks: &CompletionHooks,
     event: &crate::internal_callback::completion::TaskCompletedEvent<'_>,
+    document: &Value,
 ) -> Result<bool> {
     if !matches!(event.status, "COMPLETED" | "FAILED" | "CANCELLED") {
         return Ok(false);
     }
-    let tables = app.task_store.table_templates();
-    let routed = app
-        .mysql
-        .route(crate::task_routing::ByTaskId(event.task_id as u64));
-    let (document,): (Json<Value>,) = routed
-        .fetch_one(
-            format!(
-                "SELECT json FROM {} WHERE id=? AND user_id=? AND kind='Task'",
-                tables.tasks
-            ),
-            (event.task_id, event.user_id),
-        )
-        .await?;
-    let Some(id) = document.0["metadata"]["labels"]["projectRobotExecutionId"]
+    let Some(id) = document["metadata"]["labels"]["projectRobotExecutionId"]
         .as_str()
         .and_then(|id| id.parse::<i64>().ok())
     else {
@@ -247,20 +282,26 @@ pub(crate) async fn complete(
     };
     // The callback and recovery scan both observe the committed Team decision.
     // A later stage can finish this execution after the initial assistant has exited.
-    let linked: Option<(i64,)> = app.mysql.fetch_optional(
+    let linked: Option<(i64,)> = hooks.mutations.views.mysql.fetch_optional(
         "SELECT id FROM loop_item_executions WHERE id=? AND backend_task_id=? AND executor_owner_user_id=? AND execution_environment='wegent' AND status IN ('claimed','running','cancel_requested')",
         (id, event.task_id, event.user_id),
     ).await?;
     if linked.is_none() {
         return Ok(false);
     }
-    reconcile(app, id).await?;
+    reconcile(hooks, id).await?;
     Ok(true)
 }
 
-pub(crate) async fn authorize_task(app: &AppState, task_id: i64, owner: i64) -> Result<bool> {
-    let tables = app.task_store.table_templates();
-    let routed = app
+pub(crate) async fn authorize_task(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    task_store: &Arc<dyn TaskStore>,
+    task_id: i64,
+    owner: i64,
+) -> Result<bool> {
+    let tables = task_store.table_templates();
+    let routed = lookup
         .mysql
         .route(crate::task_routing::ByTaskId(task_id as u64));
     let (document,): (Json<Value>,) = routed
@@ -278,13 +319,31 @@ pub(crate) async fn authorize_task(app: &AppState, task_id: i64, owner: i64) -> 
     else {
         return Ok(true);
     };
-    let row: Option<Execution> = app.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND executor_owner_user_id=? AND runtime_task_id=? AND execution_environment='wegent' AND status IN ('claimed','running')"),(id,owner,task_id.to_string())).await?;
-    let Some(row) = row else { return Ok(false) };
-    authority::authorized(app, &row).await
+    authorize_turn(lookup, auth_config, task_id, owner, id, &document.0).await
+}
+
+pub(crate) async fn authorize_turn(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    task_id: i64,
+    owner: i64,
+    id: i64,
+    task: &Value,
+) -> Result<bool> {
+    let row: Option<Execution> = lookup.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND executor_owner_user_id=? AND runtime_task_id=? AND execution_environment='wegent' AND status IN ('claimed','running')"),(id,owner,task_id.to_string())).await?;
+    let Some(row) = row.filter(|row| source_labels_match(row, task)) else {
+        return Ok(false);
+    };
+    authority::authorized(lookup, &auth_config.jwt_key, &row).await
+}
+
+fn may_deliver(row: &Execution) -> bool {
+    !super::model::revoked_cancellation(&row.status, &row.execution_note)
 }
 
 async fn settle(
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     row: &Execution,
     task: &TaskState,
     team_status: &str,
@@ -301,28 +360,38 @@ async fn settle(
     } else {
         result.as_deref().unwrap_or_default()
     };
-    let effects = app.mysql.with_transaction(async |tx| {
+    let effects = lookup.mysql.with_transaction(async |tx| {
         let Some(issue) = store::locked(tx,"task",&row.loop_item_id).await? else { return Ok(projection::Effects::default()) };
         let current: Option<Execution> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),(row.id,)).await?;
         let Some(current) = current.filter(|current| current.version == row.version && current.runtime_task_id == row.runtime_task_id && matches!(current.status.as_str(),"claimed"|"running"|"cancel_requested")) else { return Ok(projection::Effects::default()) };
-        let authorized = authority::authorized_on(app,&mut &mut *tx,&current,Some(&issue)).await
+        // Regranting a resource cannot revive a revoked attempt.
+        let authorized = may_deliver(&current) && authority::authorized_on(lookup, tx, &current, &issue).await
             .map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})?;
-        let (status, detail) = if authorized { (status, detail) } else { ("cancelled", "Execution authorization revoked") };
         let observed = if status == "completed" { "succeeded" } else { status };
-        tx.execute("UPDATE loop_item_executions SET status=?,completed_at=UTC_TIMESTAMP(6),observed_state=?,observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,observed,current.id)).await?;
-        projection::terminal_on(tx,app,&current,status,detail,"managed_task_completed",chrono::Utc::now().naive_utc(),true).await
+        let mut current = current;
+        let (status, detail, note) = if authorized {
+            (status, detail, "managed_task_completed")
+        } else {
+            if may_deliver(&current) {
+                current.execution_note = format!("{}issue_or_resource_unavailable", wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX);
+            }
+            ("cancelled", "", super::model::AUTHORIZATION_REVOKED)
+        };
+        tx.execute("UPDATE loop_item_executions SET status=?,completed_at=UTC_TIMESTAMP(6),observed_state=?,observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',execution_note=?,termination_reason=IF(?,termination_reason,?),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,observed,current.execution_note.as_str(),authorized,note,current.id)).await?;
+        projection::terminal_on(tx,lookup.mysql,&current,status,detail,note,chrono::Utc::now().naive_utc(),true).await
     }).await?;
-    projection::publish(app, effects).await
+    projection::publish(lookup.mysql, lookup.redis, issue_im_recipient, effects).await
 }
 
 pub(crate) async fn mark_started(
-    app: &AppState,
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     owner: i64,
     chat: bool,
 ) -> Result<bool> {
-    let tables = app.task_store.table_templates();
-    let routed = app
+    let tables = task_store.table_templates();
+    let routed = lookup
         .mysql
         .route(crate::task_routing::ByTaskId(task_id as u64));
     let transport = if chat {
@@ -339,13 +408,13 @@ pub(crate) async fn mark_started(
             (task_id, owner),
         )
         .await?;
-    let row: Option<Execution> = app.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE execution_environment='wegent' AND runtime_task_id=? AND executor_owner_user_id=? ORDER BY id DESC LIMIT 1"),(task_id.to_string(),owner)).await?;
+    let row: Option<Execution> = lookup.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE execution_environment='wegent' AND runtime_task_id=? AND executor_owner_user_id=? ORDER BY id DESC LIMIT 1"),(task_id.to_string(),owner)).await?;
     let Some(row) = row else { return Ok(true) };
-    app.mysql.with_transaction(async |tx| {
+    lookup.mysql.with_transaction(async |tx| {
         let Some(issue) = store::locked(tx,"task",&row.loop_item_id).await? else { return Ok(false) };
         let current: Option<Execution> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),(row.id,)).await?;
         let Some(current) = current.filter(|row|matches!(row.status.as_str(),"claimed"|"running")) else { return Ok(false) };
-        if !authority::authorized_on(app,&mut &mut *tx,&current,Some(&issue)).await.map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})? { return Ok(false) }
+        if !authority::authorized_on(lookup, tx, &current, &issue).await.map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})? { return Ok(false) }
         tx.execute("UPDATE loop_item_executions SET status='running',started_at=UTC_TIMESTAMP(6),start_requested_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='claimed'",(current.id,)).await?;
         Ok(true)
     }).await.map_err(Into::into)
@@ -358,15 +427,14 @@ pub(super) enum Continuation {
 }
 
 pub(super) async fn continuation(
-    app: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     source: &Value,
 ) -> Result<Continuation> {
     let Some(id) = super::super::project::authority::integer(&source["execution_id"]) else {
         return Ok(Continuation::Native);
     };
-    let original: Option<Execution> = app
-        .mysql
+    let original: Option<Execution> = mysql
         .fetch_optional(
             format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=?"),
             (id,),
@@ -432,6 +500,17 @@ mod tests {
             start_requested_at: None,
             completed_at: None,
         }
+    }
+
+    #[test]
+    fn regranting_access_cannot_publish_a_revoked_managed_attempt() {
+        let mut row = execution();
+        row.status = "cancel_requested".into();
+        row.execution_note = "Runtime cancellation requested".into();
+        assert!(may_deliver(&row));
+        row.execution_note =
+            "Collaboration authorization revoked: issue_or_resource_unavailable".into();
+        assert!(!may_deliver(&row));
     }
 
     #[test]

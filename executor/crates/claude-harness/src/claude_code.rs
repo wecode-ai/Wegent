@@ -58,13 +58,17 @@ const DEFAULT_CLAUDE_SETTINGS_ENV: &[&str] = &[
 ];
 
 pub(crate) fn stream_prompt(spec: CommandSpec, prompt: &str) -> CommandSpec {
-    let query = json!({
-        "type":"user","session_id":"","message":{"role":"user","content":prompt},
-        "parent_tool_use_id":null
-    });
+    let query = text_prompt_query(prompt);
     spec.arg("--input-format")
         .arg("stream-json")
         .stdin(format!("{query}\n"))
+}
+
+fn text_prompt_query(prompt: &str) -> Value {
+    json!({
+        "type":"user","session_id":"","message":{"role":"user","content":prompt},
+        "parent_tool_use_id":null
+    })
 }
 
 pub fn build_claude_command(
@@ -72,21 +76,20 @@ pub fn build_claude_command(
     binary: &str,
     launch: &ClaudeLaunchContext<'_>,
 ) -> CommandSpec {
-    let mut spec = CommandSpec::new(binary).arg("-p");
-    if let Some(query) = interactive_form_answer_query(request) {
-        spec = spec
-            .arg("--input-format")
-            .arg("stream-json")
-            .stdin(format!("{query}\n"));
-    } else if let Some(query) = claude_content_block_stdin_query(request) {
-        spec = spec
-            .arg("--input-format")
-            .arg("stream-json")
-            .stdin(format!("{query}\n"));
-    } else {
-        let prompt = claude_prompt_text(request);
-        spec = stream_prompt(spec, &prompt);
-    }
+    let input = interactive_form_answer_query(request).unwrap_or_else(|| {
+        let prompt = claude_prompt_value(request);
+        let mut query = claude_content_block_stdin_query(&prompt)
+            .unwrap_or_else(|| text_prompt_query(&prompt_text(&prompt)));
+        if let Some(id) = request.claude_input_id.as_deref() {
+            query["uuid"] = json!(id);
+        }
+        query.to_string()
+    });
+    let spec = CommandSpec::new(binary)
+        .arg("-p")
+        .arg("--input-format")
+        .arg("stream-json")
+        .stdin(format!("{input}\n"));
 
     let approval = request.extra.get("claude_tool_approval") == Some(&Value::Bool(true));
     let mut spec = spec
@@ -156,47 +159,37 @@ pub fn prompt_text(prompt: &Value) -> String {
     }
 }
 
-fn claude_prompt_text(request: &ExecutionRequest) -> String {
-    let prompt = claude_prompt_value(request);
-    let text = prompt_text(&prompt);
-    let emphasis = wegent_plugin_packages::services::skill_deployer::build_skill_emphasis_prompt(
-        &user_selected_skills(request),
-    );
-    if emphasis.is_empty() {
-        text
-    } else {
-        format!("{emphasis}\n\n{text}")
+fn claude_content_block_stdin_query(prompt: &Value) -> Option<Value> {
+    prompt.as_array()?;
+    let anthropic_content = convert_openai_to_anthropic_content(prompt);
+    let query = create_multimodal_query(&anthropic_content);
+    match query {
+        Value::Array(mut messages) if messages.len() == 1 => messages.pop(),
+        _ => None,
     }
 }
 
-fn claude_content_block_stdin_query(request: &ExecutionRequest) -> Option<String> {
-    let prompt = claude_prompt_value(request);
-    prompt.as_array()?;
-    let anthropic_content = convert_openai_to_anthropic_content(&prompt);
-    let query = create_multimodal_query(&anthropic_content);
-    query
-        .as_array()
-        .map(|messages| {
-            messages
-                .iter()
-                .map(Value::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .filter(|value| !value.is_empty())
-}
-
 fn claude_prompt_value(request: &ExecutionRequest) -> Value {
-    let mut prompt = kb_meta_prompt(request)
-        .map(|kb_meta_prompt| {
-            crate::prompt_enrichment::inject_kb_meta_prompt(
-                &request.prompt,
-                kb_meta_prompt,
-                is_user_selected_kb(request),
-                request.task_type.as_deref(),
-            )
-        })
-        .unwrap_or_else(|| request.prompt.clone());
+    // Claude Code parses the last text block as a slash command. Enrich only
+    // the preceding history so the Stop hook gets the exact user objective.
+    let (mut prompt, goal, handoff) =
+        match (portable_handoff_context(request), request.prompt.as_str()) {
+            (Some(history), Some(command))
+                if command.starts_with("/goal ")
+                    && request.extra.get("claude_goal_invocation") == Some(&Value::Bool(true)) =>
+            {
+                (Value::String(history.to_owned()), Some(command), None)
+            }
+            (history, _) => (request.prompt.clone(), None, history),
+        };
+    if let Some(kb_meta_prompt) = kb_meta_prompt(request) {
+        prompt = crate::prompt_enrichment::inject_kb_meta_prompt(
+            &prompt,
+            kb_meta_prompt,
+            is_user_selected_kb(request),
+            request.task_type.as_deref(),
+        );
+    }
     if let Some(selected_knowledge_prompt) = selected_knowledge_prompt(request) {
         prompt = crate::prompt_enrichment::inject_selected_knowledge_prompt(
             &prompt,
@@ -206,10 +199,35 @@ fn claude_prompt_value(request: &ExecutionRequest) -> Value {
     let emphasis = wegent_plugin_packages::services::skill_deployer::build_skill_emphasis_prompt(
         &user_selected_skills(request),
     );
-    if !emphasis.is_empty() && prompt.as_array().is_some() {
-        prompt = append_text_to_vision_prompt(&prompt, &emphasis, true);
+    for context in [handoff, (!emphasis.is_empty()).then_some(emphasis.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        prompt = match prompt {
+            Value::Array(_) => append_text_to_vision_prompt(&prompt, context, true),
+            Value::String(text) => Value::String(format!("{context}\n\n{text}")),
+            other => Value::String(format!("{context}\n\n{other}")),
+        };
     }
-    prompt
+    match goal {
+        Some(command) => json!([
+            {"type": "input_text", "text": prompt},
+            {"type": "input_text", "text": command},
+        ]),
+        None => prompt,
+    }
+}
+
+fn portable_handoff_context(request: &ExecutionRequest) -> Option<&str> {
+    request
+        .extra
+        .get("additionalContext")
+        .or_else(|| request.extra.get("additional_context"))
+        .and_then(|ctx| ctx.get("wework.portable.handoff"))
+        .and_then(|entry| entry.get("value"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 fn selected_knowledge_prompt(request: &ExecutionRequest) -> Option<&str> {
@@ -315,6 +333,66 @@ mod instruction_tests {
                 Some("Task rules".into())
             );
         }
+    }
+
+    #[test]
+    fn large_portable_handoff_context_streams_over_stdin_instead_of_cli_argv() {
+        let large_ctx = format!(
+            "<portable_handoff_context>{}</portable_handoff_context>",
+            "x".repeat(64 * 1024)
+        );
+        let mut request = ExecutionRequest {
+            prompt: json!("Continue review"),
+            system_prompt: "Short task rules".into(),
+            ..Default::default()
+        };
+        request.extra.insert(
+            "additionalContext".into(),
+            json!({
+                "wework.portable.handoff": {
+                    "kind": "application",
+                    "value": large_ctx,
+                }
+            }),
+        );
+        let launch = ClaudeLaunchContext {
+            task_identity_environment: BTreeMap::new(),
+            additional_instructions: None,
+            artifact_instructions: "Artifact routing",
+            control_instructions: None,
+        };
+        let spec = build_claude_command(&request, "claude", &launch);
+        let args = spec.args().join(" ");
+        assert!(
+            !args.contains("portable_handoff_context"),
+            "large handoff context must not be placed into CLI argv"
+        );
+        let stdin = spec.stdin_input().unwrap_or("");
+        assert!(
+            stdin.contains("portable_handoff_context") && stdin.contains("Continue review"),
+            "large handoff context must stream over stdin alongside the user prompt"
+        );
+
+        request.prompt = json!("/goal Finish review");
+        request
+            .extra
+            .insert("claude_goal_invocation".into(), json!(true));
+        request
+            .extra
+            .insert("selectedKnowledgePrompt".into(), json!("Review guidance"));
+        let spec = build_claude_command(&request, "claude", &launch);
+        let query: Value = serde_json::from_str(spec.stdin_input().unwrap()).unwrap();
+        let content = query["message"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        let history = content[0]["text"].as_str().unwrap();
+        assert!(history.contains("Review guidance"));
+        assert_eq!(history.matches(&large_ctx).count(), 1);
+        assert_eq!(
+            content[1],
+            json!({"type": "text", "text": "/goal Finish review"})
+        );
+        assert!(!spec.args().join(" ").contains("portable_handoff_context"));
     }
 }
 
@@ -463,14 +541,15 @@ pub fn claude_config_dir(
     request: &ExecutionRequest,
     _task_dir: Option<&PathBuf>,
 ) -> Option<PathBuf> {
-    wegent_native_home::instance_home::request_home(request).or_else(|| {
-        Some(
-            std::env::var_os("WEGENT_CLAUDE_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(home_claude_dir),
-        )
-    })
+    wegent_native_home::instance_home::request_home(request)
+        .or_else(|| Some(default_claude_config_dir()))
+}
+
+pub fn default_claude_config_dir() -> PathBuf {
+    std::env::var_os("WEGENT_CLAUDE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(home_claude_dir)
 }
 
 fn claude_skills_dir(

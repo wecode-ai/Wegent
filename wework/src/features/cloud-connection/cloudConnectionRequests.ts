@@ -1,5 +1,10 @@
 import { ApiError, createHttpClient } from '@/api/http'
-import { claimDesktopCloudAuthorization, type DevicePublicKey } from '@/desktop/cloudCredentials'
+import {
+  claimDesktopCloudAuthorization,
+  DesktopCloudCredentialError,
+  type DevicePublicKey,
+} from '@/desktop/cloudCredentials'
+import { CLOUD_AUTHORIZATION_EXPIRED } from './CloudConnectionContext'
 import { raceWithTimeout } from '@/lib/promise-timeout'
 import type { User } from '@/types/api'
 import type { CloudCredentialMode, CloudConnectionRuntimeConfig } from './cloudConnectionStorage'
@@ -83,6 +88,12 @@ async function runCloudRequest<T>(
     console.info('[CloudConnection] request success', { stage, url })
     return response
   } catch (error) {
+    if (
+      error instanceof DesktopCloudCredentialError &&
+      error.status === 404 &&
+      error.message === CLOUD_AUTHORIZATION_EXPIRED
+    )
+      throw error
     console.error('[CloudConnection] request failed', { stage, url, error })
     if (
       error instanceof ApiError &&
@@ -163,7 +174,8 @@ export async function pollWeworkAuthSession(
   session: WeworkAuthSessionCreateResponse,
   authorizationId: string
 ): Promise<WeworkAuthSessionPollResponse> {
-  const endpoint = `/auth/wework/sessions/${encodeURIComponent(session.session_id)}/poll`
+  // Only the desktop credential service needs the actual session identifier.
+  const endpoint = '/auth/wework/sessions/:sessionId/poll'
   return runCloudRequest('等待云端授权', config, endpoint, () =>
     claimDesktopCloudAuthorization({
       authorizationId,

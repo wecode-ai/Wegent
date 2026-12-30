@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    ffi::{OsStr, OsString},
     fs,
     future::ready,
     io::{Cursor, Write},
@@ -11,6 +10,7 @@ use std::{
     sync::{Arc, Mutex as StdMutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -227,7 +227,7 @@ async fn verify_existing_claude_session_import(schema: u64) {
     } else {
         root.path().join("legacy-claude")
     };
-    let _executor = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor.to_str().unwrap());
+    let _executor = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor);
     let _legacy = if schema == 1 {
         EnvGuard::remove("WEGENT_CLAUDE_HOME")
     } else {
@@ -2243,8 +2243,10 @@ fn read_arguments(path: &Path) -> Value {
     json!(arguments)
 }
 
-#[test]
-fn fake_claude_preserves_multiline_and_special_character_arguments() {
+#[tokio::test]
+async fn fake_claude_preserves_multiline_and_special_character_arguments() {
+    // A concurrent fork can inherit the script writer and cause ETXTBSY on Linux.
+    let _lock = env_lock().await;
     let root = tempfile::tempdir().unwrap();
     let log = root.path().join("arguments");
     let native = write_fake_claude(&log);
@@ -2276,33 +2278,4 @@ fn unique_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("{name}-{}-{suffix}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     path
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }

@@ -41,18 +41,27 @@ async function clickPoint(command, { x, y }) {
 }
 
 async function capturePixel(command, read, { x, y }) {
+  // A CDP clip temporarily resizes the host surface to the clip dimensions.
+  // Sample the composed viewport without resizing it around the embedded guest.
   const { data } = await command('Page.captureScreenshot', {
     format: 'png',
     fromSurface: true,
-    clip: { x, y, width: 1, height: 1, scale: 1 },
+    captureBeyondViewport: false,
   })
   return read(`(async () => {
-    const png = Uint8Array.from(atob(${JSON.stringify(data)}), byte => byte.charCodeAt(0))
+    const png = Uint8Array.fromBase64(${JSON.stringify(data)})
     const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }))
-    const ctx = new OffscreenCanvas(1, 1).getContext('2d')
-    ctx.drawImage(bitmap, 0, 0, 1, 1)
-    bitmap.close()
-    return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3)
+    try {
+      const sx = Math.floor((${x} + 0.5) * bitmap.width / innerWidth)
+      const sy = Math.floor((${y} + 0.5) * bitmap.height / innerHeight)
+      if (sx < 0 || sy < 0 || sx >= bitmap.width || sy >= bitmap.height)
+        throw new Error('Search overlay sample is outside the captured viewport')
+      const ctx = new OffscreenCanvas(1, 1).getContext('2d')
+      ctx.drawImage(bitmap, sx, sy, 1, 1, 0, 0, 1, 1)
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3)
+    } finally {
+      bitmap.close()
+    }
   })()`)
 }
 
@@ -113,7 +122,7 @@ function withChromeRenderer(inspect) {
 }
 
 async function verifySearchOverlay(
-  { control, bridgeCall, address, resultDir, command, read },
+  { control, bridgeCall, openLocalFile, address, resultDir, command, read },
   inspectDialog
 ) {
   // Keep pointer motion and clicks on the same native input path as the
@@ -148,7 +157,11 @@ async function verifySearchOverlay(
         onpointerup="this.dataset.ups=Number(this.dataset.ups)+1"
         onclick="this.dataset.clicks=Number(this.dataset.clicks)+1"></button>`
   )
-  assert.equal((await bridgeCall({ action: 'open', url: pathToFileURL(pagePath).href })).ok, true)
+  const pageUrl = pathToFileURL(pagePath).href
+  const denied = await bridgeCall({ action: 'open', url: pageUrl })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.error?.code, 'site_denied')
+  await openLocalFile(pageUrl)
   assert.equal(
     (
       await bridgeCall({
@@ -161,17 +174,44 @@ async function verifySearchOverlay(
   )
   const pageBounds = await read(`document.querySelector(${JSON.stringify(address)})
       .closest('[data-active-workbench-pane]').querySelector('[data-testid="workspace-browser-electron-webview-placeholder"]').getBoundingClientRect().toJSON()`)
+  const center = {
+    x: Math.floor(pageBounds.x + pageBounds.width / 2),
+    y: Math.floor(pageBounds.y + pageBounds.height / 2),
+  }
   // Wait for the fixture's opaque paint; a transitional frame may already look magenta.
   const pagePixel = await waitForValue(
-    () =>
-      capturePixel(command, read, {
-        x: Math.floor(pageBounds.x + pageBounds.width / 2),
-        y: Math.floor(pageBounds.y + pageBounds.height / 2),
-      }),
+    () => capturePixel(command, read, center),
     isSearchFixturePixel,
     'The magenta fixture must be painted before opening search',
     5_000
-  )
+  ).catch(async error => {
+    const [host, guest] = await Promise.allSettled([
+      read(`(() => {
+        const panel = document.querySelector(${JSON.stringify(address)})?.closest('[data-embedded-browser-label]')
+        const view = [...document.querySelectorAll('[data-wework-browser-webview]')]
+          .find(element => element.dataset.weworkBrowserWebview === panel?.dataset.embeddedBrowserLabel)
+        const hit = document.elementFromPoint(${center.x}, ${center.y})
+        return {
+          placeholder: panel?.querySelector('[data-testid="workspace-browser-electron-webview-placeholder"]')?.getBoundingClientRect().toJSON(),
+          view: view?.getBoundingClientRect().toJSON(), opacity: view && getComputedStyle(view).opacity,
+          hit: hit?.dataset.testid || hit?.localName, guestHit: Boolean(view?.contains(hit)),
+          forcedColors: matchMedia('(forced-colors: active)').matches
+        }
+      })()`),
+      bridgeCall({
+        action: 'evaluate',
+        timeoutMs: 2000,
+        expression: `(() => {
+          const button = document.querySelector('#page')
+          return { visible: document.visibilityState, forcedColors: matchMedia('(forced-colors: active)').matches,
+            background: button && getComputedStyle(button).backgroundColor,
+            bounds: button?.getBoundingClientRect().toJSON() }
+        })()`,
+      }).then(result => (result.ok ? result.value : result.error?.code)),
+    ])
+    console.info('[search-overlay-paint]', JSON.stringify({ pageBounds, host, guest }))
+    throw error
+  })
   const trigger = await read(`(() => {
       const button = document.querySelector('[data-testid="runtime-search-button"]')
       const rect = button.getBoundingClientRect()
@@ -476,6 +516,7 @@ async function verifySearchOverlay(
 export async function verifyBrowserChromeFocus({
   control,
   bridgeCall,
+  openLocalFile,
   fixtureUrl,
   address,
   resultDir,
@@ -485,7 +526,7 @@ export async function verifyBrowserChromeFocus({
     return withChromeRenderer(async ({ command, read }) => {
       await control.command('focusMainWindow', 'body')
       return verifySearchOverlay(
-        { control, bridgeCall, address, resultDir, command, read },
+        { control, bridgeCall, openLocalFile, address, resultDir, command, read },
         async () => {
           await control.command('nativePress', searchInput, { key: 'Tab' })
           await control.command('nativePress', searchCloseButton, { key: 'Shift+Tab' })
@@ -614,7 +655,7 @@ export async function verifyBrowserChromeFocus({
     }
 
     const { searchCloseBaseline, searchClose, searchBaseline, search } = await verifySearchOverlay(
-      { control, bridgeCall, address, resultDir, command, read },
+      { control, bridgeCall, openLocalFile, address, resultDir, command, read },
       async () => {
         const searchCloseBaseline = await sample(searchCloseButton)
         await control.command('nativePress', searchInput, { key: 'Tab' })

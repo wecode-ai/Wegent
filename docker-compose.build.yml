@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Override file for building images from source code
-# Usage: docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
+# Usage: WEWORK_SOURCE_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.yml -f docker-compose.build.yml up -d
 
 services:
   backend:
     build:
       dockerfile: docker/backend/Dockerfile
+      args:
+        WEWORK_SOURCE_SHA: ${WEWORK_SOURCE_SHA:-}
     pull_policy: build
 
   frontend:

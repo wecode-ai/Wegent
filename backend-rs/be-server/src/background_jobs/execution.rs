@@ -7,29 +7,20 @@ use anyhow::{Context, Result};
 use brz_mysql::MysqlTransaction;
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::{
-    AppState,
     responses::create::{dispatch::ExecutionRequest, sse_sync},
+    responses::dispatch::DispatchResources,
     task_store_background::BackgroundRecords,
 };
 
 pub use wegent_execution_runtime::background_chat::{BackgroundChat, ChatResult};
 
-pub(super) struct AppBackgroundChat(pub(super) std::sync::Arc<AppState>);
-
-#[async_trait::async_trait]
-impl wegent_execution_runtime::background_chat::BackgroundChatExecutor for AppBackgroundChat {
-    async fn execute(&self, input: BackgroundChat<'_>) -> Result<ChatResult> {
-        execute(&self.0, input).await
-    }
-
-    async fn model_config(&self, spec: &Value, user_id: i64, user_name: &str) -> Result<Value> {
-        model_config(spec, user_id, user_name)
-    }
-}
-
-pub async fn execute(state: &AppState, input: BackgroundChat<'_>) -> Result<ChatResult> {
+pub(crate) async fn execute(
+    state: &Arc<DispatchResources>,
+    input: BackgroundChat<'_>,
+) -> Result<ChatResult> {
     let now = Utc::now()
         .naive_utc()
         .format("%Y-%m-%dT%H:%M:%S%.f")
@@ -45,8 +36,9 @@ pub async fn execute(state: &AppState, input: BackgroundChat<'_>) -> Result<Chat
         now: &now,
     };
     let ids = state
+        .requests
         .task_store
-        .create_background_task_records(&state.mysql, &records)
+        .create_background_task_records(&state.requests.mysql, &records)
         .await?;
     let request_id = crate::task_creation::pending_task_name();
     let request = ExecutionRequest {
@@ -71,7 +63,7 @@ pub async fn execute(state: &AppState, input: BackgroundChat<'_>) -> Result<Chat
     };
     let base = crate::config::env_or_dotenv("CHAT_SHELL_URL")
         .unwrap_or_else(|| "http://localhost:8001".into());
-    let consumer = sse_sync::ConsumerContext::from_app(state);
+    let consumer = sse_sync::ConsumerContext::from_dispatch(state);
     let content = sse_sync::collect(&consumer, &base, &request, &request_id, request.message_id)
         .await
         .map_err(anyhow::Error::msg)?
@@ -80,8 +72,9 @@ pub async fn execute(state: &AppState, input: BackgroundChat<'_>) -> Result<Chat
     let result = json!({"value":content,"parsed":parsed});
     // SSE has already persisted the terminal status. Attach the parsed result
     // without reviving a cancelled or concurrently deleted attempt.
-    let tables = state.task_store.table_templates();
+    let tables = state.requests.task_store.table_templates();
     let mysql = state
+        .requests
         .mysql
         .route(crate::task_routing::ByTaskId(ids.task_id as u64));
     mysql.with_transaction(async |tx| {
@@ -90,6 +83,7 @@ pub async fn execute(state: &AppState, input: BackgroundChat<'_>) -> Result<Chat
         Ok(())
     }).await?;
     Ok(ChatResult {
+        subtask_id: ids.assistant_subtask_id,
         task_id: ids.task_id,
         content,
         parsed,

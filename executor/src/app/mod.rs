@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod cli;
+mod maintenance;
 mod shutdown;
 #[cfg(all(test, windows))]
 mod windows_plugin_recovery_tests;
@@ -20,6 +21,7 @@ use crate::server::{self, ServerConfig};
 use crate::services::updater::UpdaterService;
 use crate::version::get_version;
 use cli::CliArgs;
+use futures_util::future::BoxFuture;
 use std::env;
 use std::fmt;
 use std::net::SocketAddr;
@@ -163,6 +165,7 @@ pub async fn run_with_shell_environment(
     let config = load_device_config(args.config_path.as_deref())?;
     init_executor_logging(&config);
     let plan = startup_plan_for_config(&config)?;
+    crate::runtime_work::connection_host::ensure_channel_resolver_registered();
     crate::local::capabilities::initialize_default_manifest()
         .map_err(|error| AppError::Server(error.to_string()))?;
     let desktop_recovery = if plan
@@ -177,6 +180,14 @@ pub async fn run_with_shell_environment(
         None
     };
     let python_prewarm = crate::python_runtime::prewarm::start();
+    if plan.local_sidecar.as_ref().is_some_and(|sidecar| {
+        matches!(
+            sidecar.transport,
+            LocalSidecarTransport::LocalEndpoint | LocalSidecarTransport::Stdio
+        )
+    }) {
+        tokio::spawn(maintenance::maintain_desktop_home());
+    }
     if plan
         .local_sidecar
         .as_ref()
@@ -197,13 +208,26 @@ pub async fn run_with_shell_environment(
     // take the agent processes it drove down with us instead of letting them
     // outlive this executor, and release the blocking reads parked on their
     // stdio.
-    crate::agents::agent_shutdown_deadline();
+    let deadline = crate::agents::agent_shutdown_deadline();
     terminate_configuration_process_groups();
     let stopped = crate::agents::terminate_agent_processes()
         .await
         .map_err(AppError::AgentShutdown);
     if let Some(task) = python_prewarm {
         task.abort();
+    }
+    // Reuse the existing stop deadline. Never extend shutdown for a busy
+    // database. Pending removals remain durable even if checkpointing fails.
+    let checkpoint = tokio::task::spawn_blocking(move || {
+        crate::workbench_control::checkpoint_ci_waits(deadline)
+    });
+    match tokio::time::timeout_at(deadline.into(), checkpoint).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            log_executor_event("CI wait checkpoint failed", &[("error", e.to_string())])
+        }
+        Ok(Err(e)) => log_executor_event("CI wait checkpoint stopped", &[("error", e.to_string())]),
+        Err(_) => log_executor_event("CI wait checkpoint timed out", &[]),
     }
     outcome.and(stopped.map(|_| ()))
 }
@@ -287,15 +311,17 @@ fn log_shell_environment_load(result: Option<Result<Option<ShellEnvironmentLoad>
     }
 }
 
-async fn serve_local_sidecar(
+fn serve_local_sidecar(
     config: crate::config::device::DeviceConfig,
     plan: LocalSidecarPlan,
     desktop_recovery: Option<RwLockWriteGuard<'static, ()>>,
-) -> Result<(), String> {
+) -> BoxFuture<'static, Result<(), String>> {
+    // Select the transport before allocating its future so the startup poll
+    // does not carry the stack frames of all transport implementations.
     match plan.transport {
-        LocalSidecarTransport::RemoteBackend => serve_remote_local_backend(config).await,
-        LocalSidecarTransport::Stdio => serve_local_app_sidecar(config).await,
-        LocalSidecarTransport::LocalEndpoint => {
+        LocalSidecarTransport::RemoteBackend => Box::pin(serve_remote_local_backend(config)),
+        LocalSidecarTransport::Stdio => Box::pin(serve_local_app_sidecar(config)),
+        LocalSidecarTransport::LocalEndpoint => Box::pin(async move {
             let endpoint = required_environment("WEGENT_APP_IPC_ENDPOINT")?;
             let owner_token = required_environment("WEGENT_APP_IPC_OWNER_TOKEN")?;
             let token = required_environment("WEGENT_APP_IPC_TOKEN")?;
@@ -309,7 +335,7 @@ async fn serve_local_sidecar(
                 recover_plugin_runtimes,
             )
             .await
-        }
+        }),
     }
 }
 

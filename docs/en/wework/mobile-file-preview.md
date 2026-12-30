@@ -14,11 +14,22 @@ not available. Closing the preview preserves the original conversation and unsen
 | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Conversation top-right **More → Files (更多 → 文件)**                      | Browse the conversation or selected project's directory; disabled when no accessible workspace is available                                                                 |
 | File links in replies and file paths in tool details                       | Open the file; links with line numbers open source at that location                                                                                                         |
-| Attachments already added to the composer or included in messages          | Tap the filename or thumbnail; the separate remove button removes only a draft attachment                                                                                   |
-| Generated images in tool output                                            | Tap an image to open its full preview                                                                                                                                       |
+| Draft attachments in the composer                                          | Tap the filename or thumbnail to preview the file. Tap the remove button next to it to remove it from the draft.                                                            |
+| Message attachments                                                        | Attachments appear in a single row within the width of the message bubble. Swipe horizontally to browse more files. Tap a thumbnail or file icon to preview it.             |
+| Generated images in tool output                                            | Images appear in the reply. Tap an image to view it full screen. If a read fails, tap **Retry (重试)** to reload that image.                                                |
 | **N files (N 个文件)** or **Edited N files (编辑 N 个文件)** below a reply | Expand and tap a path to inspect changes; when a historical diff is available, **More file actions → Open current file (打开当前文件)** opens the device's current contents |
 
-Files open in a rounded native sheet. **Modified / All files (已修改 / 所有文件)** switch between
+Interactive prototypes and charts fit the reply width. As content expands or collapses, the text below
+moves with it. Interact directly in the reply or tap **Full screen (全屏)** below the content on the
+right and pinch to zoom. Full screen reuses the
+loaded file and starts with the default controls. Close it to resume the inline preview where you left off.
+
+Mobile loads the file from the original task device. It can read from the task workspace or the task's
+separate `outputs/visualizations` directory. For a separate output directory, also update the desktop app
+on the computer that generated the preview. If the device is offline, tap **Retry (重试)** after reconnecting.
+Interactive previews run scripts in isolation and accept files up to 1 MiB.
+
+Ordinary files open in a rounded native sheet. **Modified / All files (已修改 / 所有文件)** switch between
 changes and an expandable directory tree. **Search files (搜索文件)** floats at the bottom; the title
 menu provides path entry, parent navigation, and refresh. A new conversation without a title menu
 retains a folder button for its selected project.

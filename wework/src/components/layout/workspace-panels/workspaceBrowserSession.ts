@@ -4,6 +4,7 @@ import {
   canUseEmbeddedBrowser,
   consumeEmbeddedBrowserLabelTransfer,
   setEmbeddedBrowserAnnotationOriginalView,
+  setEmbeddedBrowserFindOpen,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
   EMBEDDED_BROWSER_OCCLUSION_EVENT,
   type EmbeddedBrowserOcclusionChange,
@@ -21,13 +22,18 @@ import { createBrowserViewport } from './workspaceBrowserViewport'
 import { createBrowserViewportObserver } from './workspaceBrowserViewportObserver'
 import { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import { createBrowserActions } from './workspaceBrowserActions'
-import { observeBrowserNativeEvents } from './workspaceBrowserNativeEvents'
+import {
+  observeBrowserFindRequests,
+  observeBrowserNativeEvents,
+} from './workspaceBrowserNativeEvents'
 import { readRightWorkspacePanelLayoutRect } from './rightWorkspacePanelGeometry'
+import { browserDisplay } from '@/features/browser-tabs/browserProfile'
 import {
   browserOcclusionReducer,
   createBrowserSessionInitial,
   DOWNLOAD_PEEK_DURATION_MS,
   EMBEDDED_BROWSER_STATE_INTERVAL_MS,
+  hasQueuedBrowserAnnotationTweaks,
   type BrowserSessionActions,
   type BrowserSessionDom,
   type BrowserSessionModel,
@@ -45,7 +51,11 @@ export function createWorkspaceBrowserSession(
   let options = initial
   let actions: BrowserSessionActions | null = null
   const listeners = new Set<() => void>()
+  let sessionObserved = false
+  let pendingListenerNotify = false
+  let initializedDevice = false
   let stopEvents: (() => void) | null = null
+  let nativeEventObserver: ReturnType<typeof observeBrowserNativeEvents> | null = null
   let overlayObserver: MutationObserver | null = null
   let overlayFrame: number | null = null
   let stopPagePolling: (() => void) | undefined
@@ -54,14 +64,17 @@ export function createWorkspaceBrowserSession(
   let observationGeneration = 0
   let scheduled = false
   let previousState: BrowserSessionState | null = null
+  let previousFindEnabled = false
+  let previousFindHost: string | null = null
   let previousOptions: BrowserSessionOptions | null = null
   let registeredVisibleLabel: string | null = null
-  let observedAgentLabel: string | null = null
+  let stopFindRequests: (() => void) | null = null
+  let observedTabLabel: string | null = null
   let stopAgentState: (() => void) | null = null
-  const syncAgentStateObservation = (label: string | null) => {
-    if (observedAgentLabel === label) return
+  const syncTabStateObservation = (label: string | null) => {
+    if (observedTabLabel === label) return
     stopAgentState?.()
-    observedAgentLabel = label
+    observedTabLabel = label
     stopAgentState = label
       ? browserAgentApprovalSource.subscribeAgentState(label, event =>
           model.set('agentState', event)
@@ -70,6 +83,8 @@ export function createWorkspaceBrowserSession(
   }
   const syncVisibleBrowserLabel = (nextLabel: string | null) => {
     if (registeredVisibleLabel === nextLabel) return
+    stopFindRequests?.()
+    stopFindRequests = nextLabel ? observeBrowserFindRequests(model) : null
     if (registeredVisibleLabel) {
       browserAgentApprovalSource.unregisterVisibleBrowserLabel(registeredVisibleLabel)
     }
@@ -98,6 +113,14 @@ export function createWorkspaceBrowserSession(
       ...args: Parameters<NonNullable<BrowserSessionOptions['onNativeLabelChange']>>
     ) => {
       if (model.observed) options.onNativeLabelChange?.(...args)
+    },
+    onDocumentChange: (
+      ...args: Parameters<NonNullable<BrowserSessionOptions['onDocumentChange']>>
+    ) => {
+      if (model.observed) options.onDocumentChange?.(...args)
+    },
+    onMediaChange: (...args: Parameters<NonNullable<BrowserSessionOptions['onMediaChange']>>) => {
+      if (model.observed) options.onMediaChange?.(...args)
     },
     onDownloadActivityChange: (
       ...args: Parameters<NonNullable<BrowserSessionOptions['onDownloadActivityChange']>>
@@ -165,7 +188,7 @@ export function createWorkspaceBrowserSession(
       return Math.max(options.codeCommentCount, options.codeCommentContexts.length)
     },
     get hasQueuedTweaks() {
-      return state.annotations.some(annotation => annotation.designChanges.length > 0)
+      return hasQueuedBrowserAnnotationTweaks(state.annotations)
     },
     get originalViewEnabled() {
       return state.annotationMode && model.hasQueuedTweaks && state.originalViewHeld
@@ -173,12 +196,20 @@ export function createWorkspaceBrowserSession(
     get canUsePageFind() {
       return Boolean(model.activePageUrl) && !model.internalExtensionPage
     },
+    scheduleReconciliation,
     set(key, update) {
-      if (!model.observed) return
+      if (!listeners.size && !sessionObserved) return
       const value = typeof update === 'function' ? update(state[key]) : update
       if (Object.is(state[key], value)) return
+      // Invalidate pending guest replies immediately, before the next debounced search.
+      if (key === 'findQuery' || key === 'pageUrl') model.runtime.findRequestSequence += 1
       state = { ...state, [key]: value }
-      for (const listener of listeners) listener()
+      if (listeners.size > 0) {
+        for (const listener of listeners) listener()
+      } else {
+        // State mutated during a synchronous React re-subscription gap; notify on re-attach.
+        pendingListenerNotify = true
+      }
       scheduleReconciliation()
     },
     dispatchOcclusion(action) {
@@ -202,8 +233,34 @@ export function createWorkspaceBrowserSession(
     })
   }
 
+  function observeOverlays(active: boolean) {
+    if (!active) {
+      overlayObserver?.disconnect()
+      overlayObserver = null
+      return
+    }
+    if (overlayObserver || typeof MutationObserver === 'undefined') return
+    overlayObserver = new MutationObserver(mutations => {
+      if (embeddedBrowserOverlayMutationAffectsVisibility(mutations)) recheckOverlay()
+    })
+    overlayObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: [
+        'aria-hidden',
+        'aria-modal',
+        'class',
+        'data-embedded-browser-occlusion',
+        'hidden',
+        'role',
+        'style',
+      ],
+      childList: true,
+      subtree: true,
+    })
+  }
+
   function recheckOverlay() {
-    if (overlayFrame !== null || !model.observed) return
+    if (!options.active || overlayFrame !== null || !model.observed) return
     overlayFrame = window.requestAnimationFrame(() => {
       overlayFrame = null
       if (
@@ -227,6 +284,11 @@ export function createWorkspaceBrowserSession(
   function reconcileSession() {
     const before = previousState
     const configuration = previousOptions
+    const pageChanged = !before || (before.pageUrl ?? before.currentUrl) !== model.activePageUrl
+    const findEnabled = pageChanged ? model.canUsePageFind : previousFindEnabled
+    if (state.findOpen && (!options.active || !findEnabled)) {
+      model.actions.closeFindBar()
+    }
     previousState = state
     previousOptions = options
     const activeChanged = configuration?.active !== options.active
@@ -255,8 +317,25 @@ export function createWorkspaceBrowserSession(
         state.agentState?.status === 'running' || Boolean(state.agentCursor?.visible)
       )
     }
+    const findHost = model.runtime.nativeBrowserOpen ? model.runtime.nativeLabel : null
+    if (
+      model.runtime.nativeBrowserOpen &&
+      (findHost !== previousFindHost ||
+        configuration?.label !== options.label ||
+        previousFindEnabled !== findEnabled ||
+        before?.findOpen !== state.findOpen)
+    ) {
+      void setEmbeddedBrowserFindOpen(state.findOpen, options.label, findEnabled).catch(error =>
+        console.error('Failed to synchronize browser find state:', error)
+      )
+    }
+    previousFindHost = findHost
+    previousFindEnabled = findEnabled
     if (activeChanged) {
       model.runtime.pageStateRequestGeneration += 1
+      // Visibility changes do not move focus; only real focus/pointer
+      // interaction or full-width expansion hands Cmd/Ctrl+F to the browser.
+      model.runtime.findFocusOwned = false
       if (options.active && model.runtime.nativeLabel)
         model.actions.reconcileDownloadSnapshot(model.runtime.nativeLabel)
       if (!options.active) {
@@ -294,7 +373,7 @@ export function createWorkspaceBrowserSession(
       before &&
       before.annotationMode &&
       before.originalViewHeld &&
-      before.annotations.some(annotation => annotation.designChanges.length > 0)
+      hasQueuedBrowserAnnotationTweaks(before.annotations)
     if (
       state.annotationMode &&
       (before?.annotationMode !== state.annotationMode ||
@@ -383,13 +462,14 @@ export function createWorkspaceBrowserSession(
   }
 
   function stopObservation() {
+    sessionObserved = false
+    pendingListenerNotify = false
     syncVisibleBrowserLabel(null)
-    syncAgentStateObservation(null)
+    syncTabStateObservation(null)
     stopEvents?.()
     stopEvents = null
     releaseViewportObservation()
-    overlayObserver?.disconnect()
-    overlayObserver = null
+    observeOverlays(false)
     if (overlayFrame !== null) window.cancelAnimationFrame(overlayFrame)
     overlayFrame = null
     stopPagePolling?.()
@@ -465,35 +545,52 @@ export function createWorkspaceBrowserSession(
           }
           const generation = ++observationGeneration
           const first = stopEvents === null
+          sessionObserved = true
           listeners.add(listener)
           if (first) {
-            stopEvents = observeBrowserNativeEvents(model)
-            overlayObserver =
-              typeof MutationObserver === 'undefined'
-                ? null
-                : new MutationObserver(mutations => {
-                    if (embeddedBrowserOverlayMutationAffectsVisibility(mutations)) recheckOverlay()
-                  })
-            overlayObserver?.observe(document.body, {
-              attributes: true,
-              attributeFilter: [
-                'aria-hidden',
-                'aria-modal',
-                'class',
-                'data-embedded-browser-occlusion',
-                'hidden',
-                'role',
-                'style',
-              ],
-              childList: true,
-              subtree: true,
-            })
+            nativeEventObserver = observeBrowserNativeEvents(model)
+            const initialDeviceState = state.deviceToolbar
+            let unsubscribeDisplay: (() => void) | undefined
+            const applyDevicePreference = () => {
+              const snapshot = browserDisplay.getSnapshot()
+              if (initializedDevice || snapshot.status !== 'ready' || !snapshot.data) return
+              initializedDevice = true
+              unsubscribeDisplay?.()
+              unsubscribeDisplay = undefined
+              if (
+                snapshot.data.deviceToolbar &&
+                initialDeviceState === state.deviceToolbar &&
+                !initialDeviceState.isEnabled &&
+                !model.options.hideToolbar
+              )
+                model.actions.updateDeviceToolbar({ isEnabled: true })
+            }
+            if (!initializedDevice && model.embeddedBrowserAvailable) {
+              unsubscribeDisplay = browserDisplay.subscribe(applyDevicePreference)
+              applyDevicePreference()
+              if (initializedDevice) {
+                unsubscribeDisplay?.()
+                unsubscribeDisplay = undefined
+              }
+            }
+            stopEvents = () => {
+              nativeEventObserver?.stop()
+              nativeEventObserver = null
+              unsubscribeDisplay?.()
+              unsubscribeDisplay = undefined
+            }
           }
+          nativeEventObserver?.setLabel(options.label)
+          observeOverlays(options.active)
           observeViewport(options.label)
           // Restore the shared approval before hiding the floating notice.
-          syncAgentStateObservation(options.label)
+          syncTabStateObservation(options.label)
           syncVisibleBrowserLabel(options.active ? options.label : null)
           scheduleReconciliation()
+          if (pendingListenerNotify) {
+            pendingListenerNotify = false
+            listener()
+          }
           return () => {
             listeners.delete(listener)
             if (!listeners.size)

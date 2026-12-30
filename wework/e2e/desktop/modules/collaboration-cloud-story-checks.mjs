@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import { isTranscriptReadAdmissionBusy } from './runtime-read-admission.mjs'
@@ -146,14 +147,14 @@ export function firstRoundPlan({
   }
 }
 
-export async function assignStoryGroup(control, scoped, groupId, groupName, timeoutMs) {
+export async function assignStoryGroup(control, scoped, groupId, leaderName, timeoutMs) {
   await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
   await control.command(
     'click',
     `[data-testid="cloud-todo-detail-assignee-option-group:${groupId}"]`
   )
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: groupName,
+    text: leaderName,
     timeoutMs,
   })
 }
@@ -170,13 +171,14 @@ export function terminalExecution(execution) {
   return ['completed', 'succeeded'].includes(execution.status)
 }
 
-export async function verifyRecordedMemberTranscript({
+export async function verifyRecordedMemberAccess({
   request,
   backendUrl,
   projectId,
   issueId,
   memberMessageId,
   memberBinding,
+  memberResult,
   timeoutMs,
 }) {
   const userName = 'collaboration-viewer-' + process.pid
@@ -212,30 +214,43 @@ export async function verifyRecordedMemberTranscript({
   const address = memberActivity.runtimeAddress
   assert.equal(address?.deviceId, memberBinding.device_id, '查看者获得的入口应指向成员执行设备')
   assert.equal(address?.taskId, memberBinding.task_id, '查看者获得的入口应指向实际成员会话')
+  const body = JSON.stringify({
+    deviceId: address.deviceId,
+    taskId: address.taskId,
+    projectSession: { projectId: String(projectId), issueId },
+  })
+  const options = { method: 'POST', body }
+  const transcriptPath = '/api/runtime-work/transcript'
+  await assert.rejects(
+    read(transcriptPath, options),
+    /HTTP 404: \{"detail":"Project session binding not found"\}/,
+    'Viewing an Issue must not grant the member’s private native transcript'
+  )
+  const snapshot = await read('/api/runtime-work/project-task-snapshot', options)
+  assert.equal(snapshot.task?.taskId, address.taskId, 'Viewer must see the published member state')
+  assert.equal(snapshot.task.executionState.phase, 'idle')
+  assert.equal(
+    JSON.stringify(snapshot).includes(memberResult),
+    false,
+    'Status exposes no turn content'
+  )
+
   const transcript = await waitForValue(
-    () =>
-      read(
-        '/api/runtime-work/transcript',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...address,
-            projectSession: { projectId: String(projectId), issueId },
-          }),
-        },
-        true
-      ),
+    () => request(transcriptPath, options, true),
     Boolean,
-    '项目查看者无法读取 Issue 内登记的成员会话',
+    'The member task owner could not read the exact native transcript',
     timeoutMs
   )
   assert.equal(transcript.taskId, address.taskId)
+  assert.ok(JSON.stringify(transcript.turns).includes(memberResult))
 }
 
 export async function assertManagerContinuedOnOriginalTask(runtimeLogPath, roundId) {
   const records = (await readFile(runtimeLogPath, 'utf8')).split('\n')
   const event = 'cloud collaboration manager continuation accepted round_id=' + roundId + ' '
-  const resumed = records.find(line => line.includes(event))
+  const accepted = records.filter(line => line.includes(event))
+  assert.equal(accepted.length, 1, '整轮交付只能触发一次负责人续跑')
+  const [resumed] = accepted
   assert.ok(resumed, 'The remote manager executor must accept the round continuation')
   const task = resumed.match(/ manager_task_id=(\S+)/)?.[1]
   assert.ok(task?.endsWith('-manager-initial'), '负责人续跑创建了替代会话')
@@ -244,5 +259,30 @@ export async function assertManagerContinuedOnOriginalTask(runtimeLogPath, round
       'runtime native turn boundary applying local_task_id=' + task + ' method=turn/started '
     )
   )
-  assert.equal(turns.length, 2, '负责人规划与人工交付后的评估应属于同一个会话的两个回合')
+  assert.equal(turns.length, 3, '负责人应依次规划、处理顶层评论、评估人工交付')
+  const requests = records.filter(line =>
+    line.includes('codex shared turn request started task_id=' + task + ' ')
+  )
+  assert.equal(requests.length, 3, '负责人会话应只有三个请求')
+  const threads = requests.map(line => line.match(/ thread_id=(\S+)/)?.[1])
+  assert.ok(threads[0] && threads.every(id => id === threads[0]), '三个回合必须沿用原线程')
+
+  const [plan, comment, assessment] = requests.map(line => line.match(/ subtask_id=(\S+)/)?.[1])
+  assert.equal(plan, task + '-initial')
+  assert.ok(
+    comment?.startsWith(task + '-execution-') && /-execution-[1-9]\d*$/.test(comment),
+    '第二回合应由顶层评论执行触发'
+  )
+  const monitor = records.find(
+    line =>
+      line.includes('cloud collaboration round monitoring started ') &&
+      line.includes(' round_id=' + roundId + ' manager_task_id=' + task)
+  )
+  const dispatch = monitor?.match(/ dispatch_id=(\S+)/)?.[1]
+  assert.ok(dispatch, '缺少本轮负责人派工记录')
+  // Match the executor's cloud_manager_round_turn_id for this dispatch and round.
+  const expected = createHash('sha256')
+    .update(JSON.stringify([dispatch, roundId]))
+    .digest('hex')
+  assert.equal(assessment, expected, '第三回合应评估本轮交付')
 }

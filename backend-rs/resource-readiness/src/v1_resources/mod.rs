@@ -12,8 +12,11 @@
 pub mod capability_lookup;
 pub mod dependency_reader;
 pub mod environment;
+mod groups;
 pub mod handler;
+pub(crate) mod market;
 pub mod model_resolution;
+mod project_market;
 pub mod readiness;
 pub mod repository;
 pub mod response;

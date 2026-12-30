@@ -85,6 +85,24 @@ class FakeExecutor implements ManagedExecutorHandle {
     return undefined as Result
   }
 
+  async createScopedPersonalTask(): Promise<never> {
+    throw new Error('Owner task creation is not implemented by the fixture')
+  }
+
+  async respondToScopedPersonalApproval(): Promise<never> {
+    throw new Error('Owner approval is not implemented by the fixture')
+  }
+
+  async sendScopedPersonalMessage(): Promise<never> {
+    throw new Error('Owner message is not implemented by the fixture')
+  }
+
+  async invalidatePortableAccount(): Promise<void> {}
+
+  async readScopedPortableFeed(): Promise<never> {
+    throw new Error('Owner history feed is not implemented by the fixture')
+  }
+
   pid(): number | null {
     return 2
   }
@@ -348,11 +366,17 @@ describe('DesktopRuntime lifecycle generation', () => {
               api_format: 'openai-responses',
               api_key: 'private',
             },
-            model: { id: 'assistant', model_id: 'model', catalog_entry: { slug: 'custom' } },
+            model: {
+              id: 'assistant',
+              model_id: 'model',
+              catalog_entry: { slug: 'custom' },
+              interfaces: { 'openai-chat-completions': { model_id: 'chat-alias' } },
+            },
           },
         ],
       }),
     }
+    const resolveProxy = vi.fn().mockResolvedValue('http://localhost:8888')
     const runtime = createRuntime(
       {
         ...EXTERNAL_DSH,
@@ -362,6 +386,7 @@ describe('DesktopRuntime lifecycle generation', () => {
       {
         createExecutor: () => executor,
         modelConfiguration: configuration as unknown as ModelConfigurationStore,
+        prepareLocalModelProxy: async () => resolveProxy,
       }
     )
     try {
@@ -374,10 +399,22 @@ describe('DesktopRuntime lifecycle generation', () => {
           expect.objectContaining({
             provider: 'local-assistant',
             model_id: 'local-model:assistant',
+            runtime: 'codex',
             modelConfig: expect.objectContaining({ api_key: 'private' }),
+          }),
+          expect.objectContaining({
+            runtime: 'acp',
+            model_id: 'local-model:assistant',
+            modelConfig: expect.objectContaining({
+              api_key: 'private',
+              model_id: 'chat-alias',
+              upstream_api_format: 'openai-chat-completions',
+              proxy: { url: 'http://localhost:8888' },
+            }),
           }),
         ],
       })
+      expect(resolveProxy).toHaveBeenCalledWith('https://model.example/v1/chat/completions')
       configuration.runtime.mockResolvedValueOnce({ models: [] })
       await runtime.syncLocalModels()
       expect(request).toHaveBeenLastCalledWith('runtime.runner.local_models.replace', {
@@ -489,6 +526,200 @@ describe('DesktopRuntime lifecycle generation', () => {
     expect(runtime.state().ready).toBe(true)
     expect(migrateCodexProviderState).not.toHaveBeenCalled()
     await runtime.stop()
+  })
+
+  test('migrates unmigrated legacy runtime-work index before starting executor, isolates failures, and aborts on stop', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-desktop-runtime-sqlite-'))
+    const home = join(root, 'home')
+    const events: string[] = []
+    const lockRelease = vi.fn().mockResolvedValue(undefined)
+    const acquireRuntimeWorkMigrationLock = vi.fn().mockResolvedValue({
+      assertHeld: () => {},
+      release: lockRelease,
+    })
+    try {
+      await mkdir(join(home, 'runtime-work'), { recursive: true })
+      await writeFile(join(home, 'runtime-work', 'index.json'), '{"tasks":{},"workspaces":{}}')
+
+      const migrateRuntimeWorkStorage = vi.fn(async (executor: string, executorHome: string) => {
+        events.push(`migrate:${executor}:${executorHome}`)
+      })
+      const createExecutor = vi.fn(() => {
+        events.push('create-executor')
+        return new FakeExecutor()
+      })
+      const runtime = createRuntime(
+        {
+          ...EXTERNAL_DSH,
+          WEWORK_DESKTOP_DATA_SCHEMA: '3',
+          WEGENT_EXECUTOR_HOME: home,
+          WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+        },
+        { createExecutor, migrateRuntimeWorkStorage, acquireRuntimeWorkMigrationLock }
+      )
+      await runtime.start()
+      expect(events).toEqual([
+        `migrate:${join(root, 'wegent-executor')}:${home}`,
+        'create-executor',
+      ])
+      expect(runtime.state().ready).toBe(true)
+      await runtime.stop()
+
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const failingMigrate = vi
+          .fn()
+          .mockRejectedValue(new Error('Runtime work storage upgrade is incomplete'))
+        const fallbackRuntime = createRuntime(
+          {
+            ...EXTERNAL_DSH,
+            WEWORK_DESKTOP_DATA_SCHEMA: '3',
+            WEGENT_EXECUTOR_HOME: home,
+            WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+          },
+          {
+            createExecutor,
+            migrateRuntimeWorkStorage: failingMigrate,
+            acquireRuntimeWorkMigrationLock,
+          }
+        )
+        await fallbackRuntime.start()
+        expect(failingMigrate).toHaveBeenCalledOnce()
+        expect(fallbackRuntime.state().ready).toBe(true)
+        expect(createExecutor).toHaveBeenCalledTimes(2)
+        await fallbackRuntime.stop()
+      } finally {
+        warn.mockRestore()
+      }
+
+      const migrationEntered = deferred<void>()
+      const releaseMigration = deferred<void>()
+      let observedAborted = false
+      const abortableRuntime = createRuntime(
+        {
+          ...EXTERNAL_DSH,
+          WEWORK_DESKTOP_DATA_SCHEMA: '3',
+          WEGENT_EXECUTOR_HOME: home,
+          WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+        },
+        {
+          createExecutor,
+          acquireRuntimeWorkMigrationLock,
+          migrateRuntimeWorkStorage: async (_executor, _executorHome, signal) => {
+            migrationEntered.resolve()
+            signal?.addEventListener('abort', () => {
+              observedAborted = true
+            })
+            await releaseMigration.promise
+          },
+        }
+      )
+      const starting = abortableRuntime.start()
+      await migrationEntered.promise
+      let stopResolved = false
+      const stopping = abortableRuntime.stop().then(() => {
+        stopResolved = true
+      })
+      await flush()
+      expect(observedAborted).toBe(true)
+      expect(stopResolved).toBe(false)
+      releaseMigration.resolve()
+      await Promise.all([starting, stopping])
+      expect(stopResolved).toBe(true)
+
+      const slowMigrationEntered = deferred<void>()
+      const releaseSlowMigration = deferred<void>()
+      const deferredEvents: string[] = []
+      const deferredCreateExecutor = vi.fn((options: ManagedExecutorRuntimeOptions) => {
+        deferredEvents.push(`create-executor:${options.endpoint ?? ''}:${options.token ?? ''}`)
+        return new FakeExecutor()
+      })
+      const warnDeferred = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const errorDeferred = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const coreCountBeforeDeferred = created.length
+        const onDeferredExecutorReady = vi.fn()
+        const deferredRuntime = createRuntime(
+          {
+            ...EXTERNAL_DSH,
+            WEWORK_DESKTOP_DATA_SCHEMA: '3',
+            WEGENT_EXECUTOR_HOME: home,
+            WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+          },
+          {
+            requireExecutor: true,
+            createExecutor: deferredCreateExecutor,
+            acquireRuntimeWorkMigrationLock,
+            assertRuntimeWorkHomeIdle: vi.fn().mockResolvedValue(undefined),
+            startupMigrationWaitMs: 30,
+            onDeferredExecutorReady,
+            migrateRuntimeWorkStorage: async () => {
+              deferredEvents.push('migrate-start')
+              slowMigrationEntered.resolve()
+              await releaseSlowMigration.promise
+              deferredEvents.push('migrate-end')
+            },
+          }
+        )
+        await deferredRuntime.start()
+        await slowMigrationEntered.promise
+        // Workbench opens within budget even for pending activations, with pre-reserved deferred endpoint.
+        expect(deferredRuntime.state().ready).toBe(true)
+        expect(deferredRuntime.state().executorUnavailable).toBe(true)
+        expect(deferredCreateExecutor).not.toHaveBeenCalled()
+        expect(onDeferredExecutorReady).not.toHaveBeenCalled()
+        expect(created).toHaveLength(coreCountBeforeDeferred + 1)
+        const deferredDsh = created.at(-1)!
+        const deferredDshEnv = createdOptions.at(-1)?.env
+        expect(deferredDshEnv?.WEWORK_MANAGED_EXECUTOR_DEFERRED).toBe('1')
+        expect(deferredDshEnv?.WEWORK_MANAGED_EXECUTOR_UNAVAILABLE).toBeUndefined()
+        expect(deferredDshEnv?.WEWORK_EXECUTOR_ENDPOINT).toBeTruthy()
+        expect(deferredDshEnv?.WEWORK_EXECUTOR_TOKEN).toBeTruthy()
+
+        releaseSlowMigration.resolve()
+        await vi.waitFor(() => {
+          expect(onDeferredExecutorReady).toHaveBeenCalledOnce()
+          expect(deferredCreateExecutor).toHaveBeenCalledOnce()
+          expect(deferredRuntime.state().executorUnavailable).toBeUndefined()
+        })
+        // Hot attach starts only the Executor on the pre-allocated endpoint without restarting Core DSH.
+        expect(created).toHaveLength(coreCountBeforeDeferred + 1)
+        expect(deferredDsh.stopCalls).toBe(0)
+        expect(deferredEvents).toEqual([
+          'migrate-start',
+          'migrate-end',
+          `create-executor:${deferredDshEnv?.WEWORK_EXECUTOR_ENDPOINT}:${deferredDshEnv?.WEWORK_EXECUTOR_TOKEN}`,
+        ])
+        await deferredRuntime.stop()
+
+        // Lock contention must never start a competing legacy-JSON Executor.
+        const contendedCreateExecutor = vi.fn(() => new FakeExecutor())
+        const contendedRuntime = createRuntime(
+          {
+            ...EXTERNAL_DSH,
+            WEWORK_DESKTOP_DATA_SCHEMA: '3',
+            WEGENT_EXECUTOR_HOME: home,
+            WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
+          },
+          {
+            createExecutor: contendedCreateExecutor,
+            acquireRuntimeWorkMigrationLock: vi
+              .fn()
+              .mockRejectedValue(new Error('Workbench Home migration lock unavailable')),
+          }
+        )
+        await contendedRuntime.start()
+        expect(contendedRuntime.state().ready).toBe(true)
+        expect(contendedRuntime.state().executorUnavailable).toBe(true)
+        expect(contendedCreateExecutor).not.toHaveBeenCalled()
+        await contendedRuntime.stop()
+      } finally {
+        warnDeferred.mockRestore()
+        errorDeferred.mockRestore()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test('a restart continuation cannot publish a runtime after shutdown', async () => {

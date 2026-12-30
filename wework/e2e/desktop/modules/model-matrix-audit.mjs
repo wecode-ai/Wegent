@@ -14,7 +14,8 @@ import {
 import {
   MATRIX_MCP_DESCRIPTION,
   MATRIX_SKILL_CANARY,
-  MATRIX_SKILL_DESCRIPTION,
+  MATRIX_SKILL_NAME,
+  matrixSkillNames,
   matrixDeferredCompletion,
   matrixSkillPath,
 } from './model-progressive-contract.mjs'
@@ -196,9 +197,7 @@ export function handleDirectMatrixAudit(control, response, model, body) {
     const result = output(body, model.protocol, 'matrix-native-goal')
     assert.match(result, /goal[\\"\s:]+null/, 'Plain hi unexpectedly created a Goal')
     audit.builtinCall = 'passed-already-exposed'
-    audit.skillMetadata = JSON.stringify(body).includes(MATRIX_SKILL_DESCRIPTION)
-      ? 'passed'
-      : 'missing'
+    audit.skillMetadata = matrixSkillNames(body).includes(MATRIX_SKILL_NAME) ? 'passed' : 'missing'
     assert.equal(audit.skillMetadata, 'passed', 'Skill metadata was lost before loading')
     const path = matrixSkillPath(
       model.execution === 'cloud' ? control.cloudWorkspacePath : control.workspacePath
@@ -229,17 +228,4 @@ export function handleDirectMatrixAudit(control, response, model, body) {
     return true
   }
   assert.fail(`Unknown direct audit stage: ${state.directAuditStage}`)
-}
-
-export function matrixSkillNames(body) {
-  const texts = []
-  const visit = value => {
-    if (typeof value === 'string') texts.push(value)
-    else if (Array.isArray(value)) value.forEach(visit)
-    else if (value && typeof value === 'object') Object.values(value).forEach(visit)
-  }
-  visit(body)
-  return [...texts.join('\n').matchAll(/^- (.+?): .+ \(file: [^\n]+\)$/gm)]
-    .map(match => match[1])
-    .sort()
 }

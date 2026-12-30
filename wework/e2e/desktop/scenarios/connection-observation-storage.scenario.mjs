@@ -126,10 +126,6 @@ export function createDesktopScenario(options) {
       assert.equal(before.checkpoint.cursor, 1)
       assert.equal(before.events.length, 1)
       await restartDesktopApp()
-      await control.command('ensureLocalModelCatalogReady', 'body', {
-        timeoutMs: workbenchReadyTimeoutMs,
-      })
-      // Model readiness does not establish connection-host readiness after restart.
       // Observe the scheduler's successful collection before checking restored facts.
       const renewed = await waitForValue(
         () => rpc(control, 'runtime.connections.observers.renew', input),

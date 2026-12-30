@@ -179,15 +179,6 @@ export function isRuntimeTerminalContextInjectionEnabled(): boolean {
   return terminalContextInjectionEnabled
 }
 
-export function mergeRuntimeAdditionalContext(
-  base: RuntimeAdditionalContext | undefined,
-  extra: RuntimeAdditionalContext | undefined
-): RuntimeAdditionalContext | undefined {
-  if (!base) return extra
-  if (!extra) return base
-  return { ...base, ...extra }
-}
-
 export function resetRuntimeTerminalContextForTests(): void {
   recordsBySession.clear()
   sessionIdsByTarget.clear()

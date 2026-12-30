@@ -1,5 +1,7 @@
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { WorkspaceTitleTab } from './WorkspaceTitleTab'
+import { BrowserTabMedia } from './BrowserTabMedia'
+import type { MenuTarget } from './BrowserTabMenu'
 
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -15,7 +17,7 @@ import {
   SquareTerminal,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
-import { useCallback, useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 
@@ -27,11 +29,12 @@ import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 import { type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
-import { WorkspaceBrowserPanel } from './WorkspaceBrowserPanelContainer'
+import { WorkspaceBrowserPanel } from './WorkspacePanelViews'
 import { workspaceFileTabLabel } from './workspaceFileTabs'
 
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 
+import { BrowserAddressBar } from './BrowserAddressBar'
 import { BrowserAgentCursorIcon } from './BrowserAgentCursorIcon'
 import {
   resolveRightWorkspaceExtensionDescriptor,
@@ -48,23 +51,48 @@ import type {
 } from './RightWorkspacePanel.types'
 
 import {
+  isRightWorkspaceBrowserTab,
   getRightWorkspaceShortcuts,
   getRightWorkspaceTabTestId,
 } from './rightWorkspacePanelHelpers'
 
-export function RightWorkspaceBrowserPanelSlot({
+export const RightWorkspaceBrowserPanelSlot = memo(function RightWorkspaceBrowserPanelSlot({
   tab,
   active,
+  closeBrowserTab,
+  onBrowserPanelRequest,
+  onSelectTabIndex,
+  suggestTabs,
+  expanded,
   state,
   transferFromLabel,
   codeCommentCount,
   codeCommentContexts,
   browserAnnotationCommand,
+  onAttachBrowserImage,
   onAddCodeComment,
   onReplaceBrowserCodeComments,
   onRemoveBrowserCodeComments,
   onBrowserStateChange,
 }: RightWorkspaceBrowserPanelSlotProps) {
+  const handleClose = useCallback(
+    (closedNativeLabel: string) => closeBrowserTab(tab, closedNativeLabel),
+    [closeBrowserTab, tab]
+  )
+  const handlePanelRequest = useCallback(
+    (visible: boolean, nativeLabel: string) => onBrowserPanelRequest?.(tab, visible, nativeLabel),
+    [onBrowserPanelRequest, tab]
+  )
+  const handleMediaChange = useCallback(
+    (media: RightWorkspaceBrowserPanelSlotProps['state']['media']) =>
+      onBrowserStateChange(tab, { media }),
+    [onBrowserStateChange, tab]
+  )
+  const handleDocumentChange = useCallback(
+    (documentId?: string, activity?: RightWorkspaceBrowserPanelSlotProps['state']['activity']) =>
+      onBrowserStateChange(tab, { documentId, activity }),
+    [onBrowserStateChange, tab]
+  )
   const handleDownloadActivityChange = useCallback(
     (hasActiveDownload: boolean) => onBrowserStateChange(tab, { hasActiveDownload }),
     [onBrowserStateChange, tab]
@@ -97,8 +125,17 @@ export function RightWorkspaceBrowserPanelSlot({
   return (
     <WorkspaceBrowserPanel
       active={active}
+      expanded={expanded}
       hideToolbar={Boolean(state.developmentPreview)}
       label={state.label}
+      ownerLabel={state.ownerLabel}
+      tabTitle={state.customTitle || state.title}
+      suggestTabs={suggestTabs}
+      onCloseBrowserTab={handleClose}
+      onPanelRequest={handlePanelRequest}
+      onSelectTabIndex={onSelectTabIndex}
+      onMediaChange={handleMediaChange}
+      onDocumentChange={handleDocumentChange}
       transferFromLabel={transferFromLabel}
       transferredNativeLabel={transferFromLabel ? state.nativeLabel : null}
       transferredUrl={transferFromLabel ? state.url : null}
@@ -107,6 +144,7 @@ export function RightWorkspaceBrowserPanelSlot({
       codeCommentCount={codeCommentCount}
       codeCommentContexts={codeCommentContexts}
       browserAnnotationCommand={browserAnnotationCommand}
+      onAttachBrowserImage={onAttachBrowserImage}
       onAddCodeComment={onAddCodeComment}
       onReplaceBrowserCodeComments={onReplaceBrowserCodeComments}
       onRemoveBrowserCodeComments={onRemoveBrowserCodeComments}
@@ -119,7 +157,7 @@ export function RightWorkspaceBrowserPanelSlot({
       onUrlChange={handleUrlChange}
     />
   )
-}
+})
 
 export function SmartAppDevelopmentPreviewState({
   status,
@@ -272,9 +310,10 @@ export function SmartAppDevelopmentVerification({
   )
 }
 
-export function RightWorkspaceTitleTab({
+export const RightWorkspaceTitleTab = memo(function RightWorkspaceTitleTab({
   tab,
   active,
+  pinned = false,
   label,
   title,
   filePath,
@@ -283,11 +322,15 @@ export function RightWorkspaceTitleTab({
   iconSrc,
   loading = false,
   agentActive = false,
+  onMenu,
+  media,
+  activity,
   onSelect,
   onClose,
 }: {
   tab: RightWorkspacePanelTab
   active: boolean
+  pinned?: boolean
   label: string
   title?: string
   filePath?: string
@@ -296,17 +339,29 @@ export function RightWorkspaceTitleTab({
   iconSrc?: string | null
   loading?: boolean
   agentActive?: boolean
-  onSelect: () => void
-  onClose: () => void
+  onMenu?: (target: MenuTarget) => void
+  media?: RightWorkspaceBrowserState['media']
+  activity?: RightWorkspaceBrowserState['activity']
+  onSelect: (tab: RightWorkspacePanelTab) => void
+  onClose: (tab: RightWorkspacePanelTab) => void
 }) {
   return (
     <WorkspaceTitleTab
       testId={getRightWorkspaceTabTestId(tab)}
       active={active}
+      pinned={pinned}
       label={filePath ? workspaceFileTabLabel(filePath) : label}
       title={title ?? filePath}
-      onSelect={onSelect}
-      onClose={onClose}
+      indicator={
+        media || activity ? <BrowserTabMedia media={media} activity={activity} /> : undefined
+      }
+      onMenu={
+        onMenu && isRightWorkspaceBrowserTab(tab)
+          ? position => onMenu({ tab, position })
+          : undefined
+      }
+      onSelect={() => onSelect(tab)}
+      onClose={() => onClose(tab)}
       icon={
         filePath ? (
           <WorkspaceFileIcon path={filePath} testId={`${getRightWorkspaceTabTestId(tab)}-icon`} />
@@ -323,7 +378,7 @@ export function RightWorkspaceTitleTab({
       }
     />
   )
-}
+})
 
 export function RightWorkspaceTabIcon({
   icon: Icon,
@@ -426,7 +481,7 @@ export function RightWorkspaceLauncher({
   extensionTabs: readonly WeworkWorkspaceSidebarTabDescriptor[]
   onSelectReview: () => void
   onSelectTerminal: () => void
-  onSelectBrowser: () => void
+  onSelectBrowser: (url?: string) => void
   onSelectFiles: () => void
   onSelectChat: () => void
   showWorkbenchBackground: boolean
@@ -437,9 +492,10 @@ export function RightWorkspaceLauncher({
   return (
     <div
       data-testid="right-workspace-launcher"
-      className="flex min-h-0 flex-1 items-center justify-center px-8"
+      className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 py-3"
     >
-      <div className="flex w-full max-w-xl flex-col gap-1.5">
+      <div className="my-auto flex w-full max-w-xl flex-col gap-1.5">
+        <LauncherAddressBar onOpen={onSelectBrowser} />
         {[...extensionTabs]
           .sort((left, right) => (left.order ?? 100) - (right.order ?? 100))
           .map(descriptor => (
@@ -480,14 +536,6 @@ export function RightWorkspaceLauncher({
           onClick={onSelectTerminal}
           showWorkbenchBackground={showWorkbenchBackground}
         />
-        <RightWorkspaceLauncherItem
-          data-testid="right-workspace-browser-option"
-          icon={Globe2}
-          label={t('workbench.browser')}
-          shortcut={getRightWorkspaceShortcuts(platform).browser}
-          onClick={onSelectBrowser}
-          showWorkbenchBackground={showWorkbenchBackground}
-        />
         {allowTemporaryChat && (
           <RightWorkspaceLauncherItem
             data-testid="right-workspace-chat-option"
@@ -509,6 +557,37 @@ export function RightWorkspaceLauncher({
           />
         )}
       </div>
+    </div>
+  )
+}
+
+function LauncherAddressBar({ onOpen }: { onOpen: (url?: string) => void }) {
+  const { t } = useTranslation('common')
+  const [address, setAddress] = useState('')
+  return (
+    <div className="mb-1.5 flex h-11 items-center gap-1 rounded-xl border border-border bg-background px-3 keyboard:focus-within:border-primary keyboard:focus-within:ring-2 keyboard:focus-within:ring-primary/10">
+      <Globe2 aria-hidden className="h-4 w-4 shrink-0 text-text-secondary" />
+      <BrowserAddressBar
+        active
+        inputTestId="right-workspace-launcher-url-input"
+        address={address}
+        historyAvailable={false}
+        onChange={setAddress}
+        onNavigate={url => {
+          if (url) onOpen(url)
+        }}
+      />
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        data-testid="right-workspace-browser-option"
+        aria-label={t('workbench.browser')}
+        tooltip={t('workbench.browser')}
+        onClick={() => onOpen()}
+        className="shrink-0 rounded-lg bg-surface px-1.5 py-0.5 text-xs text-text-muted hover:bg-muted hover:text-text-primary"
+      >
+        {getRightWorkspaceShortcuts(getPlatform()).browser}
+      </ControlButton>
     </div>
   )
 }

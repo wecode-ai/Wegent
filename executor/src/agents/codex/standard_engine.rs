@@ -342,6 +342,7 @@ impl CodexAppServerEngine {
                         &mut request,
                         None,
                         false,
+                        None,
                     )
                     .await?
                     .map(|(credentials, _)| credentials);

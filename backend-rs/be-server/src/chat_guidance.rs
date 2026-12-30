@@ -8,13 +8,13 @@
 //! Terminal admission and cleanup for the Chat Shell guidance queue.
 
 use brz_http_server::Query;
+use brz_redis::RedisService;
 use brz_redis::{Redis, RedisBytes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::http_compat::FastApiError;
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message};
-use crate::state::AppState;
 
 pub(crate) const GUIDANCE_TTL_SECONDS: u64 = 60 * 60 * 24;
 
@@ -49,12 +49,12 @@ struct GuidanceCloseResponse {
 
 #[brz_http_server::post("/api/internal/chat/guidance/:task_id/:subtask_id/close-if-empty")]
 async fn close_guidance_if_empty(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis_client: &Option<RedisService>,
     task_id: i64,
     subtask_id: i64,
     #[auth] _service: crate::internal_auth::InternalService,
 ) -> Result<GuidanceCloseResponse, FastApiError> {
-    let redis = state.redis.as_ref().ok_or_else(FastApiError::unhandled)?;
+    let redis = redis_client.as_ref().ok_or_else(FastApiError::unhandled)?;
     let key = queue_key(task_id, subtask_id);
     let queue_state = state_key(&key);
     let closed: i64 = redis
@@ -79,44 +79,44 @@ async fn close_guidance_if_empty(
 /// POST /api/internal/chat/guidance/{task_id}/{subtask_id}/expire.
 #[brz_http_server::post("/api/internal/chat/guidance/:task_id/:subtask_id/expire")]
 async fn expire_guidance(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
     task_id: i64,
     subtask_id: i64,
     query: Query<ExpireQuery>,
     #[auth] _service: crate::internal_auth::InternalService,
 ) -> Result<GuidanceExpireResponse, FastApiError> {
     let expired_ids =
-        expire_pending_guidance(state, task_id, subtask_id, query.0.cancelled).await?;
+        expire_pending_guidance(redis.as_ref(), task_id, subtask_id, query.0.cancelled).await?;
     Ok(GuidanceExpireResponse { expired_ids })
 }
 
 pub(crate) async fn expire_pending_guidance(
-    state: &AppState,
+    redis: Option<&RedisService>,
     task_id: i64,
     subtask_id: i64,
     cancelled: bool,
 ) -> Result<Vec<String>, FastApiError> {
-    settle_pending_guidance(state, task_id, subtask_id, cancelled, false).await
+    settle_pending_guidance(redis, task_id, subtask_id, cancelled, false).await
 }
 
 pub(crate) async fn reopen_guidance(
-    state: &AppState,
+    redis: Option<&RedisService>,
     task_id: i64,
     subtask_id: i64,
     cancelled: bool,
 ) -> Result<(), FastApiError> {
-    settle_pending_guidance(state, task_id, subtask_id, cancelled, true).await?;
+    settle_pending_guidance(redis, task_id, subtask_id, cancelled, true).await?;
     Ok(())
 }
 
 async fn settle_pending_guidance(
-    state: &AppState,
+    optional_redis: Option<&RedisService>,
     task_id: i64,
     subtask_id: i64,
     cancelled: bool,
     reopen: bool,
 ) -> Result<Vec<String>, FastApiError> {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         tracing::error!(
             task_id,
             subtask_id,

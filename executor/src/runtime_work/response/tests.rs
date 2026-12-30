@@ -59,6 +59,10 @@ fn git_origin_url_excludes_http_userinfo() {
 
     for (config, expected) in [
         (
+            "[remote \"origin\"]\nurl = https://example.invalid/old.git\nurl =\nurl = https://example.invalid/current.git\n",
+            Some("https://example.invalid/current.git"),
+        ),
+        (
             "[remote \"Origin\"]\nurl = https://example.invalid/other.git\n",
             None,
         ),
@@ -146,6 +150,70 @@ fn lifecycle_snapshot_carries_the_selected_model_without_client_enrichment() {
         local_task_json(task.list_summary())["modelSelection"],
         selection
     );
+}
+
+#[test]
+fn shell_execution_snapshot_keeps_the_native_binding_and_execution_context() {
+    let context = json!({
+        "providerInstanceId": "acp-device",
+        "providerRevision": "installed-revision",
+        "executorSession": {"sessionId": "acp-session", "modelId": "native-model"},
+        "origin": {"type": "stand_in_identity", "userId": 7},
+        "executionRequest": {"runtime_permission_profile": "read-only"},
+    });
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task-acp".into(),
+        "/tmp/project".into(),
+        "Task".into(),
+        "acp",
+    );
+    task.runtime_handle = context.clone();
+    for field in [
+        "messages",
+        "completedTranscriptMessages",
+        "transcriptSnapshotMessages",
+        "userMessagePresentations",
+    ] {
+        task.runtime_handle[field] = json!([{"content": "previous turn"}]);
+    }
+
+    let snapshot = task.shell_execution_snapshot();
+    assert_eq!(snapshot.runtime_handle, context);
+    assert_eq!(snapshot.runtime, "acp");
+    assert_eq!(
+        task.runtime_handle["messages"][0]["content"],
+        "previous turn"
+    );
+}
+
+#[test]
+fn codex_continuation_uses_native_history_only_for_a_bound_local_thread() {
+    let mut task =
+        RuntimeTaskLink::new_pending("task".into(), "/tmp/project".into(), "Task".into());
+    let context = json!({
+        "executionRequest": {"runtime_permission_profile":"read-only"},
+        "modelSelection": {"modelName":"selected"},
+        "origin": {"type":"project_chat"},
+    });
+    task.runtime_handle = context.clone();
+    task.runtime_handle["turnIdsBySubtask"] = json!({"request":"turn"});
+    task.runtime_handle["completedTranscriptMessages"] = json!([{"content":"previous turn"}]);
+    let history = task.runtime_handle.clone();
+    assert_eq!(task.continuation_snapshot().runtime_handle, history);
+
+    task.thread_id = Some("native".into());
+    let native = task.continuation_snapshot();
+    assert_eq!(native.thread_id, task.thread_id);
+    assert_eq!(native.runtime_handle, context);
+    assert_eq!(task.runtime_handle, history);
+
+    task.execution_backend = Some(ExecutionBackend {
+        task_id: Some("platform".into()),
+        url: "https://example.invalid".into(),
+        owner: 1,
+        device: "device".into(),
+    });
+    assert_eq!(task.continuation_snapshot().runtime_handle, history);
 }
 
 #[test]
@@ -637,7 +705,14 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         "external":{"objectKind":"check_run","headSha":"failed-head","conclusion":"failure"}
     });
     let link = RuntimeTaskLink {
-        runtime_handle: json!({"connectionEventSubscriptions":[
+        runtime_handle: json!({
+            "delegatedCiWait":{"scope":{"id":true}},
+            "delegatedCiWaitSeq":{"scope":42},
+            "delegatedCiClosedCommand":"command",
+            "delegatedCiRepositories":{"repo":true},
+            "standInResult":{"status":"waiting_ci","generation":1,
+                "ciWaits":{"id":true},"ciWaitsSeq":42,"ciOutcome":{"status":"cancelled"},"ciAdmission":"command"},
+            "connectionEventSubscriptions":[
             armed,
             {"subscription_key":"done","status":"delivered","source":source,
              "handled_events":[failure],"resource_events":[{"id":"historical-only"}]},
@@ -650,8 +725,39 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         "handled_events":[failure]
     }]);
     let direct = local_task_json(link.clone());
-    let ordinary = local_task_json(link.list_summary());
-    let mut ipc = link.task_list_summary();
+    let internal = link.list_summary();
+    for field in [
+        "delegatedCiWait",
+        "delegatedCiWaitSeq",
+        "delegatedCiClosedCommand",
+        "delegatedCiRepositories",
+        "standInResult",
+    ] {
+        assert_eq!(internal.runtime_handle[field], link.runtime_handle[field]);
+    }
+    let ordinary = local_task_json(internal);
+    let mut ipc =
+        link.task_list_summary(&crate::runtime_work::store::PresentationIndex::build(&link));
+    let client = Value::Object(runtime_handle_list_summary_map(&link.runtime_handle));
+    for handle in [
+        &direct["runtimeHandle"],
+        &ordinary["runtimeHandle"],
+        &ipc.runtime_handle,
+        &client,
+    ] {
+        for field in [
+            "delegatedCiWait",
+            "delegatedCiWaitSeq",
+            "delegatedCiClosedCommand",
+            "delegatedCiRepositories",
+        ] {
+            assert!(handle.get(field).is_none());
+        }
+        assert_eq!(
+            handle["standInResult"],
+            json!({"status":"waiting_ci","generation":1})
+        );
+    }
     assert_eq!(
         direct["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
         expected

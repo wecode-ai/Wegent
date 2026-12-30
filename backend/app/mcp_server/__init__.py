@@ -5,7 +5,6 @@
 """Backend MCP Server module.
 
 This module provides MCP servers for Wegent Backend with these endpoints:
-- /mcp/system - System-level tools (silent_exit) automatically injected into all tasks
 - /mcp/knowledge - Knowledge MCP module root
   - /mcp/knowledge/sse - Knowledge MCP streamable HTTP transport endpoint
 - /mcp/knowledge-external - Trusted external knowledge integration MCP root
@@ -33,7 +32,6 @@ from .context import (
 from .server import (
     ExternalKnowledgeUser,
     ensure_knowledge_tools_registered,
-    get_mcp_system_config,
     register_mcp_apps,
     set_external_knowledge_auth_handler,
 )
@@ -45,7 +43,6 @@ from .tools.decorator import (
 
 __all__ = [
     # Server functions
-    "get_mcp_system_config",
     "register_mcp_apps",
     "ensure_knowledge_tools_registered",
     "set_external_knowledge_auth_handler",

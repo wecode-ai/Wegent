@@ -34,6 +34,7 @@ import { track } from '@/telemetry/client'
 import { useTranslation } from '@/hooks/useTranslation'
 import { AITableMemberEditor } from './AITableMemberEditor'
 import { aitableMemberLabels, isAITableMemberField } from './aitableMemberIdentity'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const READONLY_TYPES = new Set([
   'formula',
@@ -439,12 +440,14 @@ function AITableSyncTime({ syncedAt }: { syncedAt?: number }) {
     minutes >= 60 ? 'hour' : 'minute'
   )
   return (
-    <time
-      dateTime={new Date(syncedAt).toISOString()}
-      title={new Date(syncedAt).toLocaleString(i18n.resolvedLanguage)}
+    <Tooltip
+      label={new Date(syncedAt).toLocaleString(i18n.resolvedLanguage) ?? ''}
+      onlyWhenTruncated="not-full"
     >
-      {t('todo.aitable_loaded', '已同步')} {relative}
-    </time>
+      <time dateTime={new Date(syncedAt).toISOString()}>
+        {t('todo.aitable_loaded', '已同步')} {relative}
+      </time>
+    </Tooltip>
   )
 }
 
@@ -558,7 +561,6 @@ export function AITableTaskFields({
       type="button"
       data-testid="aitable-detail-refresh"
       aria-label={refreshLabel}
-      title={refreshLabel}
       disabled={refreshing}
       onClick={() => void resource.reload()}
       className="grid size-11 place-items-center rounded-md text-text-secondary hover:bg-muted md:size-7"

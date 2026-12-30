@@ -52,6 +52,15 @@ export function buildRuntimeRemoteProjectStateId(hostId: string, projectKey: str
   return `wegent-remote:${encodeURIComponent(hostId)}:${encodeURIComponent(projectKey)}`
 }
 
+export function isRuntimeWorkspaceDisplayKey(
+  projectKey: string,
+  deviceId: string,
+  workspacePath: string
+): boolean {
+  const path = normalizeRuntimeWorkspacePath(workspacePath)
+  return projectKey === `${deviceId}:${path}` || projectKey === `local:${path}`
+}
+
 /** A persisted sidebar entry refers to a project; it does not own its runtime tasks. */
 export function getRuntimeProjectReference(
   work: RuntimeProjectWork

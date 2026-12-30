@@ -16,6 +16,25 @@ You can also ask “Where are proxy settings?”, “How do I open a terminal?�
 
 ## Use plugins
 
+<a id="device-management"></a>
+
+### Manage plugins and sign-in by device
+
+1. Open **More tools → Plugins** and select a device next to **Plugin marketplace**. The default is this computer. Search cloud devices, remote devices or computers that allow remote access. Use the ID to distinguish identical names. Switching devices keeps the search and source filter. Plugin details, Manage plugins and **Cloud work → select a device → Plugins & sign-in** share this selection for the signed-in session. Existing tasks and assistants keep their execution devices.
+2. Check **Installed** for packages reported by the device. Open plugin details to check the version. When available, expand **Last sync reports from other devices** and select a device to check its live status. Refresh or select another device if the device is offline, access changes or results are incomplete.
+3. To add a managed plugin for a cloud device, click **Install for account** in its details. Account installations, updates, activation changes and removals sync to all compatible devices. Creation, imports and local settings stay on this computer.
+4. When the device is online, open **Account plugin sync** (requires a cloud connection) or **App sign-in** from the header. Refresh only reads status. Open **Manage plugins → Codex plugins → Manage by device** to inspect the inventory, toggle supported individual plugins or view Skills. Filter by enabled or disabled status in Manage plugins. Remote views also show pending and failed syncs.
+5. Trying an enabled remote plugin preselects that device in a new chat. Check the device and the draft before sending.
+
+- **Plugins** shows installations reported by the device, their sources and versions when available. On this computer and supported cloud or remote devices, click **Enable plugin** or **Disable plugin** to apply the change and reload the list. Manage account-wide settings in the main plugin manager. Another computer’s live list is read-only. Use **Plugins → Manage plugins** on that computer to change individual plugins.
+- When connected to the cloud, expand **Account plugin sync** to compare target versions with reports from the selected device. For missing reports, version mismatches or failures, click **Sync to device** and confirm the target. Sync applies versions, enabled states and removals for all account-managed plugins. Refresh the reports to check the result. Sign in to apps separately.
+- **App sign-in** lists apps registered with the device runtime. For connections offered only by a plugin, manage authorization in its details. Expand an app to check its account, sign in, check dependencies or verify again. Native Git device-code sign-in applies to the target device. Managed authorization may need plugins on this computer. Account authorization and dependency changes can affect other devices using that account. For local-only actions, open **Plugins → plugin details → App authorization** on the computer named in the prompt. The mailbox list only confirms configuration.
+- **Skills** shows available skills, sources and paths. Refresh reloads only the current list.
+
+App sign-in requires a connection service on the selected device, even when that device is online and can list plugins. If the service stays unavailable, check that it is running. For self-hosted remote devices, install the complete Executor distribution with the connection runtime.
+
+Another computer must allow [remote access to local tasks](./devices.md). If a device goes offline or loses access, reconnect it and refresh, or select another device. Edit local MCP servers and plugin configuration on the computer that owns them.
+
 ### Local installation and synchronization to other devices
 
 On versions that support local execution, when the capability is enabled for your account, keep your account signed in, the network available and the local runtime running. You can install, remove, update and refresh/repair plugins even while this device is not connected to the cloud. Other cloud devices synchronize independently in the background; their offline state or sync failures do not delay local completion. Older versions retain their original connection requirements.
@@ -28,9 +47,9 @@ An installed plugin can still require account authorization. Open its details an
 
 | Goal                       | UI steps                                                                       | Conditions or limits                                                                                             |
 | -------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| Find and install           | Left sidebar → Plugins → search/filter source → details → Install              | Review trust confirmation for unofficial plugins; cancel leaves them uninstalled                                 |
+| Find and install           | More tools → Plugins → search/filter source → details → Install              | Review trust confirmation for unofficial plugins; cancel leaves them uninstalled                                 |
 | Try a task                 | Details → example task / start conversation → review composer → send           | Filling the composer is not sending or authorizing                                                               |
-| Authorize an app           | Details → App authorizations → matching app → native login → return and verify | Authorization is app-, account- and execution-device-specific                                                    |
+| Authorize an app           | Details → App authorization → matching app → native login → return and verify | Authorization is app-, account- and execution-device-specific                                                    |
 | Configure a plugin         | Details → Plugin configuration → Default configuration                         | Available for installed plugins that declare this entry; each click opens the plugin's own settings              |
 | Enable, disable, uninstall | Plugin management list → plugin action                                         | Disable retains installation; uninstall is not deletion of created content                                       |
 | Import ZIP                 | Plugins → Create → Import plugin → choose ZIP → review → confirm               | Standard format and trust rules apply                                                                            |
@@ -39,7 +58,7 @@ An installed plugin can still require account authorization. Open its details an
 
 For inconsistent installation state, use management's refresh/repair entry and inspect errors. Repeated uninstall/reinstall does not resolve authorization, offline devices or permissions.
 
-Open **left sidebar → Plugins** to inspect installed plugins and manage their capabilities. Review a plugin's tools and permissions before enabling it for a workspace.
+Open **More tools → Plugins** to inspect installed plugins and manage their capabilities. Review a plugin's tools and permissions before enabling it for a workspace.
 
 Plugins shipped with Wework, such as Wework Docs, Smart App Builder, Image generation, and Web search, show **Built-in Plugins** as both their source and category. Use the source filter to view them separately. Built-in plugins do not offer Delete plugin; they can still be disabled or uninstalled, and their bundled source files are protected. Plugins you create or import into the personal marketplace remain **Personal**. Same-named plugins in other marketplaces can be managed independently.
 
@@ -51,9 +70,9 @@ When installing an unofficial plugin from Enterprise, Personal, or an external m
 
 ### Plugin configuration and image generation
 
-Open **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration** to use a plugin's own settings. Only plugins declaring this entry show the section, and installation is required before opening it. The section appears after App authorizations and before Included capabilities, with the plugin's title and description. A regular configuration command disables the button while running. An interactive page releases the button after startup, so another click reopens the same managed session. Errors appear in that plugin's details while other plugins remain usable.
+Open **More tools → Plugins → plugin details → Plugin configuration → Default configuration** to use a plugin's own settings. Only plugins declaring this entry show the section, and installation is required before opening it. The section appears after App authorization and before Included capabilities, with the plugin's title and description. A regular configuration command disables the button while running. An interactive page releases the button after startup, so another click reopens the same managed session. Errors appear in that plugin's details while other plugins remain usable.
 
-Plugin configuration and app authorization are independent: configuration manages providers and defaults, while authorization connects external accounts. A configuration-only plugin may have no App authorizations section.
+Plugin configuration and app authorization are independent: configuration manages providers and defaults, while authorization connects external accounts. A configuration-only plugin may have no App authorization section.
 
 The bundled **Image generation** plugin (`wework-image-generation-builtin`) is installed by default. The agent defaults to the native image tool actually exposed in the current task and uses the plugin only when that tool is absent. An explicit user choice of the plugin or a configured plugin provider takes precedence. Installation, enablement, or automatic Skill activation is not an explicit choice; model names and configuration switches do not establish tool availability. The native path does not check plugin configuration. This is an agent tool-selection rule, not host-enforced routing. Failures, timeouts, quota limits, partial results, and unknown outcomes do not trigger automatic resubmission through another channel or provider; another generation requires explicit user authorization.
 
@@ -81,7 +100,7 @@ After generation, plugin images and native generation share one image gallery, w
 
 ### Configure and use web search
 
-The bundled **Web search** plugin (`wework-web-search-builtin`) is installed by default and can be disabled or uninstalled. Open **Left sidebar → Plugins → Web search → Plugin configuration → Default configuration** to set a SearXNG or JSON search service's full endpoint, authentication, default result count and timeout. Examples do not provide a working public search instance. Deploy SearXNG or obtain an instance from your administrator, and enable JSON output. Enter credentials only in local setup. Configuration belongs to the execution device and does not automatically synchronize to cloud devices; changes do not require reinstalling.
+The bundled **Web search** plugin (`wework-web-search-builtin`) is installed by default and can be disabled or uninstalled. Open **More tools → Plugins → Web search → Plugin configuration → Default configuration** to set a SearXNG or JSON search service's full endpoint, authentication, default result count and timeout. Examples do not provide a working public search instance. Deploy SearXNG or obtain an instance from your administrator, and enable JSON output. Enter credentials only in local setup. Configuration belongs to the execution device and does not automatically synchronize to cloud devices; changes do not require reinstalling.
 
 Web search setup has no fixed expiry. Continue using Wework after the page opens, or click its configuration entry again to reopen the same managed session. **Finish setup**, **Cancel setup**, or exiting the application ends the session. Closing a browser tab still allows reopening from Wework. The configured request timeout limits an individual search, not time spent editing settings.
 
@@ -89,17 +108,34 @@ Switching services retains each service's unsaved draft. **Discard current chang
 
 When a JSON service's request or response mapping contains private fields, its saved values are not displayed and changing other settings retains them. To rebuild a group, select **Replace request mapping** or **Replace response mapping**, then complete every setting in that group. Selecting replacement reveals a default template; saving replaces the original group. The two groups can be replaced independently. Switching services retains replacement choices and drafts, while discarding current changes restores the saved configuration. Each **Test search** uses the current query and clears the previous results; failed or timed-out tests leave no links from an earlier query.
 
-The agent prefers a native web search tool actually available in the current task, using the plugin when none is available. An explicit choice of the plugin or a configured provider takes precedence. Installation, enablement and automatic Skill activation are not explicit choices. Model brands do not establish tool availability, and the native path does not inspect plugin configuration. This is an agent tool-selection rule, not host-enforced routing.
+When native search is available in a Wework Codex task, the runtime hides the bundled search plugin and its configuration tool for that turn. Native search needs no plugin setup. To use a specific service, select **Web search** in the composer and name the service. An explicit plugin skill reference or a project binding also keeps the plugin available. Each turn uses the current model capabilities and selection. If native search is disabled or its availability is unknown, enabled plugins remain available.
 
-`get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Select the plugin in the conversation picker or explicitly ask to use the Web search plugin. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
+`get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
+
+<a id="app-connections"></a>
+
+## Connect to an app published by your administrator
+
+Once your administrator publishes an app in Wegent Web, you can connect your account directly in Wework without opening Wegent Web.
+
+1. Make sure Wework is connected to the server that hosts the app. Open **Bottom-left account menu → Settings → Integrations → External systems → App connections**.
+2. Find the app. If you see **OAuth Authorization**, follow the next section to sign in, then skip to step 4.
+3. If you see **Add credentials**, select it, fill in the requested fields, and select **Save**. Keep passwords and tokens out of chat. **Credentials saved** means the server has encrypted and stored your credentials. The provider checks them when the tool runs.
+4. After synchronization, select **New chat** and name the app and task. For example, if your administrator enabled WordPress post lookup, ask “Use WordPress to find the title of the private post with ID 4.” Replace 4 with a post ID you can access.
+
+If your credentials expire, select **Replace credentials** on the same row, fill in all fields again, and save. To remove only your own connection, select **Disconnect** and confirm.
 
 ## Conversation picker and app authorization
 
-Choose **OAuth Authorization** for a managed connector in **Cloud connection → App connections**, on a conversation authorization card, or in plugin details. Wework opens the system default browser, where the provider can reuse an existing sign-in session. Check the selected account and permissions, confirm the request yourself, and return to Wework. After a desktop authorization succeeds, the result page tries to close after 3 seconds. If the tab stays open, follow the on-screen instructions to close it manually. Closing the browser tab before authorizing leaves Wework waiting until the authorization ends or its session expires. For an attempt started in **App connections**, choose **Cancel** on that connector's row. For an attempt started from a conversation card, choose **Cancel** on that card.
+- **In a conversation**, select **Connect app** on the authorization card for an app published by your administrator. Follow the prompt to save credentials or authorize in the browser. The task resumes after synchronization.
+- In **[App connections](#app-connections)**, select **OAuth Authorization** for an OAuth app.
+- Under **Plugin details → App authorization**, select **Log in** for a disconnected app. For grouped apps, select **Manage connection** and choose the app first.
+
+OAuth opens in the system default browser, where the provider can reuse an existing sign-in session. Check the selected account and permissions, confirm the request yourself, and return to Wework. After a desktop authorization succeeds, the result page tries to close after 3 seconds. If the tab stays open, follow the on-screen instructions to close it manually. Closing the browser tab before authorizing leaves Wework waiting until the authorization ends or its session expires. For an attempt started in **App connections**, choose **Cancel** on that connector's row. For an attempt started from a conversation card, choose **Cancel** on that card.
 
 The marketplace, plugin manager, and conversation picker share the installed inventory for the current account and device. The picker retains all installed, enabled plugins; scroll or search when the visible list has a fixed height. Plugins awaiting authorization remain selectable. Disabled plugins stay in the management list but are excluded from new conversation pickers.
 
-Manage the matching app under **App authorizations** on the plugin detail page; authorization for one app cannot authorize another. GitHub uses GitHub CLI (`gh`) on the execution device: Wework checks existing authentication first, offers logout when connected, and starts GitHub login only when needed. That device's `gh` manages the credentials, without authorizing ChatGPT. Environment-provided credentials cannot be removed by logout; remove them from the execution device's configuration instead.
+Authorize each app separately. GitHub uses GitHub CLI (`gh`) on the execution device: Wework checks existing authentication first, offers logout when connected, and starts GitHub login only when needed. That device's `gh` manages the credentials, without authorizing ChatGPT. Environment-provided credentials cannot be removed by logout; remove them from the execution device's configuration instead.
 
 The GitHub plugin, the GitHub.com check under **Settings → Git hosting**, and task execution use the same credential environment. Network, permission, and CLI execution errors are reported as detection failures rather than missing authentication. Open settings and plugin details refresh after login, logout, or returning to Wework. To change device-synchronized credentials, update the Git account and synchronize it again; interactive login and logout do not write to the synchronized store.
 
@@ -108,6 +144,24 @@ For device authorization, enter the code shown on the card into GitHub's authori
 Other Codex apps use their own provided authorization entry. Complete that app's authorization in the browser, then return to Wework and choose **Authorization completed, verify connection**. Opening a browser does not establish a connection. A blocked, timed-out, or unavailable app catalog produces a short message and leaves the app disconnected, rather than displaying a raw HTML error page as an authorization result.
 
 Selecting a plugin and sending a message do not check login in advance. When actual plugin use reports missing or expired authentication, Wework uses the exact plugin identity to show the local login card and continues from the blocked step after authorization. Cancelling, sending another message, or switching conversations prevents an obsolete task from continuing automatically. Pending authorization does not block ordinary chat.
+
+<a id="plugin-authorization-recovery"></a>
+
+### Local authentication and cloud recovery
+
+When a conversation needs QR sign-in, the code opens above the task composer. Scan it with the corresponding mobile app. Choose **Hide QR code** to read the conversation and **Show QR code** to reopen the code. When **Code scanned** appears, confirm on your phone. The task resumes after sign-in. If the code expires or sign-in fails, choose **Refresh QR code** and scan again. **Cancel** ends the sign-in attempt.
+
+Open **More tools → Plugins → plugin details → App authorization** for an installed plugin. For grouped apps, choose **Manage connection** and select the site. Choose **Log in** and follow the prompts. Once signed in locally, the app shows **Connected** and offers **Log out**. Plugins that support automatic sync register cloud authorization in the background. If sync fails, retries run in the background and **Log out** remains available.
+
+When login status is pending, choose **Check again**. After a failed check, **Retry** only checks the status again. To authorize again, choose **Log in**. Locally installed plugins use local login. If authorization is pending during installation, synchronization is disabled, or the authentication environment is unavailable, the installation remains saved. You can finish authorization later from plugin details.
+
+With an independent local credential, checking login status and signing in on this device do not wait for the Wework cloud. Operations bound to a particular managed account still require that account's authorization. External services such as GitLab must be reachable to use them.
+
+Choose **Log out** in plugin details and confirm. Wework disables access on this device, clears the plugin login, and requests revocation of all managed accounts for the app in the background. Other devices may retain access until the cloud confirms revocation. Plugins with an isolated authorization directory preserve independent terminal access tokens. Cancel to stay signed in.
+
+Pending sync and revocation records are stored on this device per account and contain no credentials. After temporary failures, Wework retries after approximately 30 seconds, then 1 minute, then every 5 minutes. After a restart, processing resumes under the same account without reopening plugin details. Reauthorization and account selection still require your confirmation.
+
+Cloud authorization requires confirmed registration. The executing device refreshes authorization when needed, without requiring the original computer to be online. When a refresh cannot safely be retried, recovery checks the recorded local source for eligible new credentials and waits for an offline source to return. Recovery does not re-enable disabled synchronization, restore revoked device grants, or repeat business writes whose outcome is unknown.
 
 For cloud-managed plugins, uninstall completes when the account removal is committed; local cleanup synchronizes asynchronously. The backend retains pending cleanup for disconnected devices or failed cleanup and resumes it on later connections, rather than keeping the marketplace button waiting for a device response. Update the backend, desktop, and executor together for these behaviors; no new database migration is required.
 
@@ -125,12 +179,15 @@ Cloud installation records define the expected state. Reconciliation restores mi
 
 This feature requires matching backend, desktop, and local executor support. When offline, using an unsupported runtime, or unable to read complete plugin data, Wework reports that the check could not complete. A failed read is never treated as an empty installation list for cleanup.
 
+<a id="plugin-management"></a>
+
 ## Manage Codex plugins and Wework plugins
 
-In the Wework desktop app, open **Plugins → Manage plugins** to switch between management tabs.
+Open **More tools → Plugins → Manage plugins** and select a category. Only categories available for your account and device appear. If a category lists a source address, check the address, plugin ID, and version before enabling a plugin. Its code runs locally and your choice applies only to this account and device. If a tab shows a sync error, open it and click **Retry**.
 
 - **Codex plugins** provide Skills, MCP servers, applications, and commands to AI. They are installed through Codex or Wegent plugin marketplaces and are used in tasks and conversations.
 - **Wework plugins** are DSH bundles that directly extend the local Wework desktop runtime. A Wework plugin is the outer delivery unit and may carry an official-format Codex plugin; only those nested Codex capabilities appear in conversations and the task plugin picker.
+- **MCP** lets you add and manage [custom MCP servers](#custom-mcp) for Codex on this device.
 - **Marketplace sources** lists Git and local-folder marketplaces added by the user and counts their installations on this device.
 
 In **Codex plugins**, select a plugin name to open the same detail page used by the marketplace, including capabilities, app authorizations, and available actions. Plugins you created also show sharing and new-version submission prompts on that page, depending on ownership and version state. An installed plugin with a newer published release shows the current and target versions. Choose **Update** in its row and confirm to sync the release to this device.
@@ -141,13 +198,33 @@ Wework validates the resulting DSH profile after each install, update, enable, d
 
 Starting a plugin development instance also requires confirmation of the linked absolute source directory. Cancellation preserves the current development instance and starts no process. Once allowed, the development session executes that source and its subsequent HMR changes.
 
+<a id="custom-mcp"></a>
+
+## Add and manage custom MCP servers
+
+In Wework desktop, open **More tools → Plugins → Create → Add MCP server** to go directly to the MCP form in plugin management. You can also choose **Add MCP server** under **Plugins → Manage plugins → MCP**.
+
+1. Enter a unique name such as `docs-search`. Avoid reserved system names.
+2. Choose a transport.
+   - **STDIO** starts a local program. Enter the executable name or path in **Command** and add each argument on its own row, in order. Optionally specify a working directory, set environment variables or pass through existing variables by name.
+   - **Streamable HTTP** connects to an HTTP or HTTPS URL. For Bearer authentication, enter the name of the environment variable holding the token, such as `MCP_TOKEN`. Set header values directly or read them from environment variables. Header names are case-insensitive. Bearer authentication already sets `Authorization`.
+3. Use only trusted programs and endpoints. **Save** stores the settings on this device and enables a new server by default. Values entered directly go into the local configuration file. Use environment variables for secrets. A successful save confirms the configuration was written. Connecting still depends on the local environment and server availability.
+
+Saving returns you to the MCP list. Start a new Codex chat to use enabled servers. If **Save** is unavailable, check for missing required fields and duplicate variable or header names, or confirm that you have changed a setting.
+
+Under **Plugins → Manage plugins → MCP**, use the switch to enable or disable a server. Edit the connection and save to keep the original name and enabled state. Choose remove and confirm to delete its local configuration. Servers bundled with plugins remain managed through their plugins.
+
+The editor hides saved environment variable and header values. When keeping the same transport, leave a value untouched to retain it, enter a new value to replace it, or delete the row to remove it. Before changing the program or server URL, check which values you want to share with the new destination.
+
+**Switching transports and saving removes the previous transport's settings.** Switching from STDIO to Streamable HTTP removes the command, arguments, working directory, and environment settings. Switching to STDIO removes the URL, headers, and bearer token environment variable name.
+
 ## Check a Git marketplace for updates
 
 In **Marketplace sources**, choose **Check for updates** for a Git marketplace you added. Wework reads the configured branch or tag and shows any newer versions in **Codex plugins**. The check provides version information.
 
 ## Remove a custom plugin marketplace
 
-Open **Left sidebar → Plugins → Manage plugins → Marketplace sources**. In the marketplace row, choose **More actions → Remove marketplace**. Review the plugins installed on this device from the marketplace. If the dialog lists any plugins, choose **Uninstall and remove**. If the installations change before removal, review the updated list and confirm again.
+Open **More tools → Plugins → Manage plugins → Marketplace sources**. In the marketplace row, choose **More actions → Remove marketplace**. Review the plugins installed on this device from the marketplace. If the dialog lists any plugins, choose **Uninstall and remove**. If the installations change before removal, review the updated list and confirm again.
 
 Removal processes each plugin's logout and uninstall in sequence. If logout times out, removal stops and leaves that plugin and later plugins installed. Completed uninstalls are not rolled back; review the current list before retrying removal.
 
@@ -165,7 +242,7 @@ Synchronization and marketplace refresh preserve the author's personal source, u
 
 ## Sync a personal plugin to the current account
 
-Open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action appears when an account is connected, the current account owns the personal cloud listing, and the corresponding original source is available locally.
+Wework syncs personal plugins automatically after installation or import. If your installed personal plugin is missing its account association, connect your account and open **More tools → Plugins → Personal creations → your plugin → More actions → Resync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action is hidden when the association is healthy or the plugin is uninstalled.
 
 Use this action when an older local association cannot finish syncing after an upgrade. It confirms the association with the current account, retains an existing account installation, preserves the local original and unpublished edits, and keeps sharing permissions. The app then checks local installation state and reports success only after verification. On failure, the source remains available; check your connection and retry.
 
@@ -252,17 +329,32 @@ owner can switch among submissions to inspect each revision's checks, evidence,
 events, and GitLab state; a newer request never hides the link to an earlier
 published enterprise edition.
 
-## Install a Smart app
+<a id="project-releases"></a>
 
-Smart apps are currently experimental. First enable **Settings → General → Experimental features**. The top-tab **+ → Smart apps** entry and the **Smart apps** tab beside **Sites** and **Mini Programs** in **Applications** then become available. Disabling the toggle hides those entries, closes Smart app tabs, and stops running Smart apps.
+## Publish a project workbench
 
-Open **+ → Smart apps** from the top tab bar to go directly to **Applications → Smart apps**, or open **Applications** first and switch among **Sites / Mini Programs / Smart apps**. Smart apps have three sections: **Marketplace** discovers and installs official apps and apps shared directly with you; **Installed** binds models and manages local app execution and removal; **My creations** creates, imports, and publishes apps.
+Connect to the cloud, then open **Applications → Smart apps → Marketplace** or **My apps** and choose **Project releases**. Authors do not need project administrator rights. Choose an existing app you own or match by name to create an app if none exists. Import a folder or ZIP containing `project-app.json` and `dist/`, check the app name and version, then choose **Publish**. Existing DSH packages and personal sharing permissions are preserved.
 
-Choose **Create Smart app** from **My creations** and enter a workbench name. Purpose and save location are optional. If you leave the location blank, Wework creates `WeworkSmartApps/<directory identifier>` under the system Documents folder; it generates the identifier from the name unless you change it under **Advanced**. If that location is unavailable or not writable, the dialog keeps your entries and offers a folder picker. Wework then creates a valid DSH Web-preset directory, links it directly into the local list, and opens a new chat with the bundled Smart App Builder plugin. Creation and continued development use the local device and directory and do not require a cloud connection. A dedicated development-preview tab opens in the right workspace by default. Its single toolbar row shows the workbench name, runtime status, verification result, **Verify**, **Add plugins**, **Refresh page**, and **Reload DSH**. A failed verification shows the first blocking error code, file, and repair hint, and can expand to every issue; source changes mark the previous verification as stale. Startup and reload use a DSH-specific progress view instead of the regular built-in browser's empty URL state. Refresh the current page after frontend-only changes, or reload the DSH runtime after dependency or Harness configuration changes.
+Choose **Project access** next to a Web release and enter the project invitation from its administrator. Grants cover all versions of the app. The administrator still selects and enables the installation. Revocation affects that project. Withdrawing a version stops installations of that version across all projects.
+
+<a id="smart-apps"></a>
+
+## Open and manage Smart apps
+
+In the main desktop window, select **Workbenches** beside **WeWork** at the upper left. When the sidebar is collapsed, the button moves beside the sidebar toggle. Smart apps are available by default. With **Experimental features** off, you can still create, install, open and manage workbenches. Turning off the setting keeps existing tabs open and workbenches running.
+
+The menu lists only custom workbenches added on this computer. Select a name to open it or return to its existing tab. If you see **Failed to load. Retry**, select that row to reload the list.
+
+Select **Manage workbenches** at the bottom to open **Applications → Smart apps → Marketplace**. The action stays visible even when the menu shows **No custom workbenches yet** or the list scrolls.
+
+- Connect to the cloud to install official or shared workbenches from **Marketplace**.
+- In **My apps**, assign a model, run a local workbench or remove it. You can manage and run local workbenches offline.
+
+Choose **Create workbench** at the upper right and enter a workbench name. Purpose and save location are optional. If you leave the location blank, Wework creates `WeworkSmartApps/<directory identifier>` under the system Documents folder; it generates the identifier from the name unless you change it under **Advanced**. If that location is unavailable or not writable, the dialog keeps your entries and offers a folder picker. Wework then creates a valid DSH Web-preset directory, links it directly into the local list, and opens a new chat with the bundled Smart App Builder plugin. Creation and continued development use the local device and directory and do not require a cloud connection. A dedicated development-preview tab opens in the right workspace by default. Its single toolbar row shows the workbench name, runtime status, verification result, **Verify**, **Add plugins**, **Refresh page**, and **Reload DSH**. A failed verification shows the first blocking error code, file, and repair hint, and can expand to every issue; source changes mark the previous verification as stale. Startup and reload use a DSH-specific progress view instead of the regular built-in browser's empty URL state. Refresh the current page after frontend-only changes, or reload the DSH runtime after dependency or Harness configuration changes.
 
 A workbench is not a one-time generation. Whether it is stopped or running, choose **Add DSH plugins** from the preview toolbar or the workbench menu and enter an npm package, Git URL, archive URL, or local plugin directory. Wework stops the workbench when necessary, updates the manifest and plugin contents, and reloads it automatically. Local directories are copied into the workbench's `plugins/` directory, so exported ZIP packages include them. Choose **Develop workbench** to let Smart App Builder read the same manifest, dependencies, source, and `cordis.patch.yml` and continue applying incremental changes. **Show in file manager** opens the editable directory, and Wework validates linked contents again when listing or starting the app.
 
-Choose **Link folder** to use an existing source directory without packaging it first. When distribution is needed, **Export installation package** requires the current source to pass verification, then rechecks the ZIP against its content fingerprint before producing a deterministic package; stale or failed verification cannot be exported. **Import app** remains available for existing ZIP files, and the managed imported directory can also be developed further. Marketplace or shared installations cannot be edited in place; choose **Copy to My workbenches** and assign the copy a new name and directory. Removing a linked workbench unregisters it without deleting its external folder. Use **Publish** to add marketplace details and select members or departments; marketplace downloads still use the native preview to confirm version compatibility and bind a model.
+Choose **Link folder** to use an existing source directory without packaging it first. When distribution is needed, **Export installation package** requires the current source to pass verification, then rechecks the ZIP against its content fingerprint before producing a deterministic package; stale or failed verification cannot be exported. **Import release package** is available for existing ZIP files, and the managed imported directory can also be developed further. Marketplace or shared installations cannot be edited in place; choose **Copy to My workbenches** and assign the copy a new name and directory. Removing a linked workbench unregisters it without deleting its external folder. Use **Publish** to add marketplace details and select members or departments; marketplace downloads still use the native preview to confirm version compatibility and bind a model.
 
 Wework currently manages DeepSeek Harness Runtime `0.1.0-rc.7` and `0.1.0-rc.8`. A Smart app package must declare a compatible `requirements.dsh` value in `plugin-manifest.json`. A bare version such as `"dsh": "0.1.0-rc.7"` is exact; SemVer ranges are also supported. At launch, Wework selects the highest supported matching version and downloads and caches only that Runtime. Dependency trees for different DSH versions remain isolated.
 
@@ -272,7 +364,7 @@ To support DSH pages that call legacy services across origins, Wework relaxes sa
 
 Wework supports the standard DSH release ZIP format. Its `plugin-manifest.json` declares each npm package's `name`, `role`, and destination `path` in `packages`, while the ZIP root contains the matching `.tgz` files. The single `profile-bundle` path must match `entry.installPackage`. The `entry` object only needs `installPackage` and `profile`; it does not declare `webUrl`. At launch, Wework assigns the local URL, installs every declared package, and binds the selected Wework model to the profile.
 
-Choose a Wework model while installing from the marketplace. Apps imported from **My creations** can bind a model later from **Installed**. The model is bound only to that Smart app, so other Smart apps can use different models. Each app shows its version, bound model, and **Installed**, **Running**, or **Failed to start** state; you can change the bound model while the app is stopped. Choose **Open** to start an isolated Harness instance, animate it into the top tab strip, and open it in its own workspace tab. Choose **Stop** to close that tab and reclaim the instance. Enable **Resident** to start the app and open its tab automatically whenever the Wework main window starts.
+Choose a Wework model while installing from the marketplace. After importing a release package, you can assign a model later in **My apps**. The model is bound only to that Smart app, so other Smart apps can use different models. Each app shows its version, bound model, and **Installed**, **Running**, or **Failed to start** state; you can change the bound model while the app is stopped. Choose **Open** to start an isolated Harness instance, animate it into the top tab strip, and open it in its own workspace tab. Choose **Stop** to close that tab and reclaim the instance. Enable **Resident** to start the app and open its tab automatically whenever the Wework main window starts.
 
 ## Delete a personal plugin
 
@@ -297,9 +389,15 @@ The Wegent cloud marketplace publishes `wegent-sites` and `weibo-miniapp-h5-deve
 
 Built-in application plugins use `visibility=workspace`, so Sites use `plugin://wegent-sites@wegent`; Mini Programs use `plugin://weibo-miniapp-h5-develop-agent@wegent`, which also supplies its plugin-provided creation prompt. The Applications page shows an installation notice while that preparation is running. Repeated clicks reuse the plugin already installed on the current device instead of creating duplicate installation records or sending another install request.
 
-The Sites list contains both Sites you own and Sites where you are a collaborator. A Site owner can use **… → Manage collaborators** to add or remove collaborators by username. Collaborators can continue development, edit, publish, delete, configure environment variables, and update internal Site access, but cannot manage collaborators. For an internal Site, use **… → Access permissions** to allow anonymous users, signed-in users, project members only, or project members plus specified users; project owners and collaborators always retain access. Clicking a Site URL in the list opens it in the system browser. **Continue developing** makes sure `wegent-sites` is installed on the selected device and inserts both the plugin reference and Site reference into a fresh task composer so the AI receives the Site workflow and target-project context together.
+The Sites list contains both Sites you own and Sites where you are a collaborator. A Site owner can use **… → Manage collaborators** to search valid accounts, select a member to add, or remove an existing collaborator. A username that does not appear in the search results cannot be submitted. Collaborators can continue development, edit, publish, delete, configure environment variables, and update internal Site access, but cannot manage collaborators. For an internal Site, use **… → Access permissions** to allow anonymous users, signed-in users, project members only, or selected members or departments; project owners and collaborators always retain access. Clicking a Site URL in the list opens it in the system browser. **Continue developing** makes sure `wegent-sites` is installed on the selected device and inserts both the plugin reference and Site reference into a fresh task composer so the AI receives the Site workflow and target-project context together.
 
-Access and collaborator dialogs read only the current Site. Switching Sites or account connections reloads data and clears the old draft. Failed access reads prevent saving and offer Retry. Failed collaborator reads show an error and Retry rather than an empty member list. A collaborator added while the initial list is loading remains visible when that older read completes.
+<a id="site-access-permissions"></a>
+
+#### Site access permissions
+
+In **Applications → Sites → Site row … → Access permissions**, select the fourth option. Type in the search field that appears below it and choose a member. When the directory is available, you can also select departments. Check the path and ID to distinguish departments with the same name. Remove a selection using its tag and save to revoke that grant. Select at least one target to save, or switch to Project members only. Department grants include all subdepartments and future members.
+
+Access and collaborator dialogs read only the current Site. Switching Sites or account connections reloads data and clears the old draft. Failed access reads prevent saving and offer Retry. Failed collaborator reads show an error and Retry rather than an empty member list. The collaborator dialog stays within a moderate height while keeping its title, search area, and close control visible. A long collaborator list scrolls independently. The search term filters existing collaborators and also requests addable accounts for the current query. The dialog reports loading, no matches, an existing collaborator, or a failed search, and failed searches offer Retry. Keyboard users can move through results with the arrow keys, press Enter to select one, then press Enter again to add it. A collaborator added while the initial list is loading remains visible when that older read completes.
 
 Use **… → Environment variables** on a Site row to add, change, or remove `Plain` and `Secret` variables as one update. Secret values are never returned by the server; leave an already configured Secret empty to keep its value unchanged. A saved revision takes effect on the next deployment. Static Sites inject variables into the browser bundle, so their Secret values are visible to Site visitors and are suitable only for internal audiences.
 
@@ -311,7 +409,7 @@ Local mode must be connected to Wegent cloud first. Click a plugin badge in the 
 
 ## Use plugins in local harnesses
 
-The experimental OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
+The OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
 for the task. Wework prefers the [Agent Plugins](https://agent-plugins.org/) `plugin.json`,
 `skills/`, and `mcp.json` standard while remaining compatible with existing Codex and Claude
 plugin manifests. At session launch, Wework creates an isolated adapter for the selected harness
@@ -331,7 +429,7 @@ The collaboration home uses the same slash picker when creating an Issue task. S
 
 ### Inspect and toggle individual Skills
 
-Open **left sidebar → Plugins → plugin details → included capabilities** and select a Skill to read its instructions and invocation. When installed and manageable, toggle individual components on their capability rows or use Disable/Restore at the bottom of Skill details. Disabling a component differs from disabling its whole plugin.
+Open **More tools → Plugins → plugin details → included capabilities** and select a Skill to read its instructions and invocation. When installed and manageable, toggle individual components on their capability rows or use Disable/Restore at the bottom of Skill details. Disabling a component differs from disabling its whole plugin.
 
 **Run Skill** requires an installed, enabled Skill and no pending start request. Review the resulting task flow before continuing; running it does not authorize external services. Global settings currently has no **Coding → Skills** page; do not follow the obsolete unified-directory migration UI instructions.
 
@@ -347,7 +445,7 @@ To reuse a connector across devices or conversations on the same account, publis
 
 ### Add a custom plugin marketplace
 
-Open **left sidebar → Plugins → Create → Add plugin marketplace**. Enter a GitHub shorthand, HTTPS/SSH Git URL or local directory as **Source**. Optionally set **Git reference** (otherwise the main branch) and **Sparse path** (currently also displayed as **稀疏路径**), then select **Add marketplace**. Leave optional fields empty unless you need a particular revision or subdirectory.
+Open **More tools → Plugins → Create → Add plugin marketplace**. Enter a GitHub shorthand, HTTPS/SSH Git URL or local directory as **Source**. Optionally set **Git reference** (otherwise the main branch) and **Sparse path** (currently also displayed as **稀疏路径**), then select **Add marketplace**. Leave optional fields empty unless you need a particular revision or subdirectory.
 
 Correct validation errors in the form; Cancel/Close adds nothing. Adding a source does not install every plugin in it. Still review contents, trust prompts and execution device before installation. Private repositories use that device's native authentication; do not paste access tokens into the source field.
 
@@ -363,7 +461,7 @@ When viewing a plugin as a sharing recipient, **… → Copy to my plugins** is 
 
 <a id="site-analytics-controls"></a>
 
-Open **left sidebar → Applications → Sites → site-row … → View visit data**. The entry appears only when the site's capabilities allow it.
+Open **Task → More tools → Applications → Sites → site-row … → View visit data**. The entry appears only when the site's capabilities allow it.
 
 1. Choose start/end dates and select **Query**, or choose **Last 7 days** / **Last 31 days**.
 2. Dates use Beijing time (UTC+8), include both endpoints, span at most 31 days and cannot be reversed or in the future.

@@ -6,6 +6,7 @@ import type {
   DesktopControlCommand,
   DesktopControlExtensionResult,
 } from '@/extensions/desktop-control-contract'
+import { isKnownRuntimeProviderId } from '@/providers'
 import { getLocalTerminalSnapshot } from '@/lib/local-terminal'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import {
@@ -174,6 +175,7 @@ async function seedLocalProject(command: DesktopControlCommand): Promise<string>
     path?: string
     roots?: string[]
     projectKey?: string
+    collaboration?: boolean
   }
   const roots = (fixture.roots ?? (fixture.path ? [fixture.path] : []))
     .map(root => root.trim())
@@ -181,12 +183,22 @@ async function seedLocalProject(command: DesktopControlCommand): Promise<string>
   if (roots.length === 0) {
     throw new Error('seedLocalProject requires a workspace path or roots')
   }
+  const projectKey = fixture.projectKey ?? crypto.randomUUID()
+  const name = fixture.name?.trim() || 'AI Verify'
   const response = await requestLocalExecutor('runtime.projects.upsert_local', {
-    projectKey: fixture.projectKey ?? crypto.randomUUID(),
-    name: fixture.name?.trim() || 'AI Verify',
+    projectKey,
+    name,
     roots,
-    runtime: 'codex',
   })
+  if (fixture.collaboration === true) {
+    // Match the real offline project fixture used by the shared desktop suite.
+    const project = await requestLocalExecutor<{ id: string }>('projects.import_code_project', {
+      project_key: projectKey,
+      name,
+      roots,
+    })
+    return JSON.stringify({ id: project.id, name })
+  }
   return JSON.stringify(response)
 }
 
@@ -403,7 +415,9 @@ export async function executeVerificationControlCommand(
     }
     case 'ensureLocalModelCatalogReady': {
       const { ensureLocalModelCatalogReady } = await import('./local-model-catalog-readiness')
-      await ensureLocalModelCatalogReady()
+      await ensureLocalModelCatalogReady(
+        isKnownRuntimeProviderId(command.value) ? command.value : undefined
+      )
       return { handled: true, value: '' }
     }
     case 'configurePluginNativeAuthorization': {

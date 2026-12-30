@@ -5,14 +5,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 
 import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
 import { createCollaborationTranslator } from '../i18n'
 import { CollaborationTheme } from '../theme'
-import type { CollaborationIssue, SharedIssueAssignmentHistoryEntry } from '../types'
+import type {
+  CollaborationIssue,
+  CollaborationProject,
+  SharedIssueAssignmentHistoryEntry,
+} from '../types'
 import type { IssueAssigneeTarget } from './IssueDetailDraft'
+import { IssueRelationPicker } from './IssueRelationPicker'
 import {
   isValidIssueAssignmentShortcut,
   issueAssignmentOptions,
@@ -78,6 +83,25 @@ describe('Issue assignment suggestions', () => {
     ])
   })
 
+  it('allows a historical Team return only through a selectable project binding', () => {
+    const past = {
+      ...baseIssue,
+      assignment_history: [{ ...history(1)[0], to_type: 'team' as const, to_id: '91' }],
+    }
+    const teams = new Map([['91', { id: 'historical' }]])
+    const [shortcut] = issueAssignmentShortcuts(
+      past,
+      candidates,
+      'Member 1',
+      false,
+      translate,
+      teams
+    )
+    expect(shortcut.target).toBe('team:91')
+    expect(isValidIssueAssignmentShortcut(past, shortcut)).toBe(true)
+    expect(issueAssignmentShortcuts(past, [], 'Member 1', false, translate, teams)).toEqual([])
+  })
+
   it.each([7, 8])('does not replace an unavailable previous assignee (%s)', previous => {
     const shortcuts = issueAssignmentShortcuts(
       { ...baseIssue, assignment_history: history(2, previous, 1) },
@@ -139,7 +163,11 @@ describe('Issue assignment suggestions', () => {
   })
 
   it('invalidates a return shortcut after intermediate transfers while allowing same-person redelivery', () => {
-    const initial = { ...baseIssue, assignee_user_id: 2, assignment_history: history(1, 2) }
+    const initial = {
+      ...baseIssue,
+      assignee_user_id: 2,
+      assignment_history: history(1, 2),
+    }
     const returnShortcut = issueAssignmentShortcuts(
       initial,
       candidates,
@@ -156,9 +184,21 @@ describe('Issue assignment suggestions', () => {
     ).toBe(true)
     for (const stale of [
       { ...initial, assignee_user_id: 3, assignment_history: history(1, 2, 3) },
-      { ...initial, assignee_user_id: 2, assignment_history: history(1, 2, 3, 2) },
-      { ...initial, assignee_user_id: 2, assignment_history: history(1, 2, 1, 2) },
-      { ...initial, assignee_user_id: null, assignment_history: history(1, 2, null) },
+      {
+        ...initial,
+        assignee_user_id: 2,
+        assignment_history: history(1, 2, 3, 2),
+      },
+      {
+        ...initial,
+        assignee_user_id: 2,
+        assignment_history: history(1, 2, 1, 2),
+      },
+      {
+        ...initial,
+        assignee_user_id: null,
+        assignment_history: history(1, 2, null),
+      },
     ]) {
       expect(isValidIssueAssignmentShortcut(stale, returnShortcut)).toBe(false)
     }
@@ -166,27 +206,15 @@ describe('Issue assignment suggestions', () => {
 })
 
 describe('SearchableSelect', () => {
-  let container: HTMLDivElement
-  let root: Root
 
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
+  const view = setupTestRoot()
 
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
-
-  async function renderSelect() {
+  async function renderSelect(value = '', onChange = vi.fn(), groupSize = 7) {
     await act(async () => {
-      root.render(
+      view.root.render(
         <CollaborationTheme mode="light">
           <SearchableSelect
-            value=""
+            value={value}
             testId="assignee"
             accessibleLabel="负责人"
             className="trigger"
@@ -197,14 +225,19 @@ describe('SearchableSelect', () => {
             showAllLabel={(_group, count) => `查看全部 ${count} 个`}
             options={[
               { value: '', label: '未指派' },
-              ...Array.from({ length: 7 }, (_, index) => ({
+              ...Array.from({ length: groupSize }, (_, index) => ({
                 value: `group:${index + 1}`,
                 label: `协作小组 ${index + 1}`,
                 group: '协作小组',
               })),
+              ...Array.from({ length: 4 }, (_, index) => ({
+                value: `agent:${index + 1}`,
+                label: `智能体 ${index + 1}`,
+                group: '智能体',
+              })),
               { value: 'user:1', label: '我', group: '成员' },
             ]}
-            onChange={vi.fn()}
+            onChange={onChange}
           />
         </CollaborationTheme>
       )
@@ -229,31 +262,119 @@ describe('SearchableSelect', () => {
     return document.body.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
   }
 
+  function isBefore(first: Element, second: Element) {
+    return Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
+  }
+
+  it('recovers failed project reads and prevents choosing restricted sub-issues', async () => {
+    const project = {
+      id: 'A',
+      name: 'Alpha',
+      project_store: 'backend',
+      task_provider: 'local',
+    } as CollaborationProject
+    const other = { ...project, id: 'B', name: 'Beta' }
+    const child = {
+      id: 'B-1',
+      cloud_project_id: 'B',
+      title: 'Child',
+      can_edit: true,
+    } as CollaborationIssue
+    const onSelect = vi.fn()
+    const issues = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue([
+        child,
+        { ...child, id: 'hidden', can_view_detail: false },
+        { ...child, id: 'readonly', can_edit: false },
+      ])
+    const projects = vi.fn(async () => [
+      project,
+      other,
+      { ...other, id: 'local', project_store: 'local' as const },
+      { ...other, id: 'personal', metadata: { system_kind: 'default_work_items' } },
+      { ...other, id: 'external', task_provider: 'github' },
+    ])
+    await act(async () =>
+      view.root.render(
+        <CollaborationTheme mode="light">
+          <IssueRelationPicker
+            testId="link"
+            project={project}
+            directory={{ projects, issues }}
+            current={{ id: 'A-1' } as CollaborationIssue}
+            candidates={[]}
+            onSelect={onSelect}
+            translate={createCollaborationTranslator('en')}
+          />
+        </CollaborationTheme>
+      )
+    )
+    expect(projects).not.toHaveBeenCalled()
+    await click(portalByTestId('link')!)
+    expect(portalByTestId('issue-link-project-local')).toBeNull()
+    expect(portalByTestId('issue-link-project-personal')).toBeNull()
+    expect(portalByTestId('issue-link-project-external')).toBeNull()
+    await change(portalByTestId('link-search') as HTMLInputElement, 'Beta')
+    await click(portalByTestId('issue-link-project-B')!)
+    expect(portalByTestId('link-menu')?.textContent).toContain('Couldn’t load')
+    await click(portalByTestId('link-retry')!)
+    expect(portalByTestId('issue-link-child-hidden')).toBeNull()
+    await click(portalByTestId('issue-link-child-readonly')!)
+    expect(onSelect).not.toHaveBeenCalled()
+    await click(portalByTestId('issue-link-child-B-1')!)
+    expect(onSelect).toHaveBeenCalledWith({ ...child, project_name: 'Beta' })
+  })
+
   it('renders the selected label once while keeping its accessible description', async () => {
     await renderSelect()
-    const trigger = container.querySelector('[data-testid="assignee"]')!
+    const trigger = view.container.querySelector('[data-testid="assignee"]')!
     expect(trigger.textContent?.trim()).toBe('未指派')
-    expect(trigger.getAttribute('title')).toBe('未指派')
+    expect(trigger.getAttribute('data-tooltip-label')).toBe('未指派')
   })
 
   it('limits large groups and expands them without hiding other sections', async () => {
     await renderSelect()
-    await click(container.querySelector('[data-testid="assignee"]')!)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
 
     expect(portalByTestId('assignee-option-group:1')).not.toBeNull()
     expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
     expect(portalByTestId('assignee-option-group:4')).toBeNull()
+    expect(portalByTestId('assignee-option-agent:1')).not.toBeNull()
+    expect(portalByTestId('assignee-option-agent:3')).not.toBeNull()
+    expect(portalByTestId('assignee-option-agent:4')).toBeNull()
     expect(portalByTestId('assignee-option-user:1')).not.toBeNull()
 
-    await click(portalByTestId('assignee-show-all-协作小组')!)
+    const firstExpand = portalByTestId('assignee-show-all-协作小组')!
+    const secondExpand = portalByTestId('assignee-show-all-智能体')!
+    expect(isBefore(portalByTestId('assignee-option-group:3')!, firstExpand)).toBe(true)
+    expect(isBefore(firstExpand, portalByTestId('assignee-option-agent:1')!)).toBe(true)
+    expect(isBefore(portalByTestId('assignee-option-agent:3')!, secondExpand)).toBe(true)
+    expect(isBefore(secondExpand, portalByTestId('assignee-option-user:1')!)).toBe(true)
+
+    await click(firstExpand)
 
     expect(portalByTestId('assignee-option-group:7')).not.toBeNull()
     expect(portalByTestId('assignee-show-all-协作小组')).toBeNull()
+    expect(
+      isBefore(
+        portalByTestId('assignee-option-group:7')!,
+        portalByTestId('assignee-option-agent:1')!
+      )
+    ).toBe(true)
+    expect(portalByTestId('assignee-show-all-智能体')).not.toBeNull()
+
+    await click(portalByTestId('assignee-show-all-智能体')!)
+
+    expect(portalByTestId('assignee-option-agent:4')).not.toBeNull()
+    expect(portalByTestId('assignee-show-all-智能体')).toBeNull()
+    expect(portalByTestId('assignee-option-user:1')).not.toBeNull()
   })
 
   it('searches all candidates even when their group is initially limited', async () => {
     await renderSelect()
-    await click(container.querySelector('[data-testid="assignee"]')!)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
 
     await change(portalByTestId('assignee-search') as HTMLInputElement, '协作小组 7')
 
@@ -262,13 +383,46 @@ describe('SearchableSelect', () => {
     expect(portalByTestId('assignee-show-all-协作小组')).toBeNull()
   })
 
+  it('limits matching groups, keeps the selection and lets the keyboard reach expanded results', async () => {
+    const onChange = vi.fn()
+    await renderSelect('group:6', onChange, 67)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
+    const input = portalByTestId('assignee-search') as HTMLInputElement
+    await change(input, '作小组')
+    expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
+    expect(portalByTestId('assignee-option-group:4')).toBeNull()
+    expect(portalByTestId('assignee-option-group:6')).not.toBeNull()
+    expect(portalByTestId('assignee-option-user:1')).toBeNull()
+    const expand = portalByTestId('assignee-show-all-协作小组')!
+    expect(expand.textContent).toContain('67')
+    await click(expand)
+    expect(document.activeElement).toBe(input)
+    expect(portalByTestId('assignee-option-group:67')).not.toBeNull()
+    for (const key of ['ArrowUp', 'Enter']) {
+      await act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      })
+    }
+    expect(onChange).toHaveBeenCalledWith('group:67')
+  })
+
   it('supports option arrows and boundaries while preserving search caret keys and preventing submission', async () => {
     await renderSelect()
-    await click(container.querySelector('[data-testid="assignee"]')!)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
     const search = portalByTestId('assignee-search')!
     expect(document.activeElement).toBe(search)
     const press = async (target: Element, key: string) => {
-      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
       await act(async () => {
         target.dispatchEvent(event)
       })
@@ -304,7 +458,7 @@ describe('SearchableSelect', () => {
     'keeps composing %s inside search (isComposing=%s)',
     async (key, isComposing, keyCode) => {
       await renderSelect()
-      await click(container.querySelector('[data-testid="assignee"]')!)
+      await click(view.container.querySelector('[data-testid="assignee"]')!)
       const search = portalByTestId('assignee-search')!
       const event = new KeyboardEvent('keydown', {
         key,

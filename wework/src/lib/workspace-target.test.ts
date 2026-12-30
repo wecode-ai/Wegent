@@ -135,6 +135,42 @@ describe('resolveWorkspaceTarget', () => {
     })
   })
 
+  test('keeps absolute POSIX, Windows drive, and UNC git project paths without querying workspace root', async () => {
+    for (const checkoutPath of [
+      '/Users/dev/wegent-repo',
+      '///home/repo',
+      '//home',
+      String.raw`C:\Users\dev\wegent-windows-repo`,
+      'D:/work/wegent-windows-repo',
+      String.raw`\\server\share\wegent-windows-repo`,
+      '//server/share/wegent-windows-repo',
+    ]) {
+      const api = createApi()
+      const project: ProjectWithTasks = {
+        id: 13,
+        name: 'Absolute Repo',
+        tasks: [],
+        config: {
+          mode: 'workspace',
+          execution: { targetType: 'local', deviceId: 'app-record-42' },
+          workspace: { source: 'git', checkoutPath },
+        },
+      }
+
+      await expect(
+        resolveWorkspaceTarget({
+          currentProject: project,
+          api,
+        })
+      ).resolves.toEqual({
+        deviceId: 'app-record-42',
+        path: checkoutPath,
+        source: 'project',
+      })
+      expect(api.getProjectWorkspaceRoot).not.toHaveBeenCalled()
+    }
+  })
+
   test('resolves runtime task project and workspace from runtime work', () => {
     const project: ProjectWithTasks = {
       id: 12,

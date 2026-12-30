@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { projectApis } from '@/apis/projects'
@@ -33,9 +34,7 @@ jest.mock('@/apis/projects', () => ({
 }))
 jest.mock('@/apis/tasks', () => ({ taskApis: { getTaskDetail: jest.fn() } }))
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/lib/runtime-config', () => ({
   getRuntimeConfigSync: () => ({ enableProjectWorkspace: true }),
 }))
@@ -82,16 +81,6 @@ function taskPage(
   nextCursor: string | null = null
 ): ProjectTaskListResponse {
   return { total, items, has_more: nextCursor !== null, next_cursor: nextCursor }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason: Error) => void
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise
-    reject = rejectPromise
-  })
-  return { promise, resolve, reject }
 }
 
 function Probe() {
@@ -181,8 +170,8 @@ describe('ProjectContext task pagination', () => {
     fireEvent.click(screen.getByText('load more'))
     await waitFor(() => expect(currentProjects()[0].tasks).toHaveLength(51))
     expect(api.getProjectTasks.mock.calls).toEqual([
-      [1, 50, undefined, { includeTotal: false }],
-      [1, 50, 'after-first', { includeTotal: false }],
+      [1, 50, undefined, { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, 'after-first', { includeTotal: false, includePendingCleanup: true }],
     ])
     expect(currentProjects()[0].task_count).toBe(120)
     expect(currentPage()).toMatchObject({ hasMore: true, nextCursor: 'after-second' })
@@ -204,7 +193,10 @@ describe('ProjectContext task pagination', () => {
 
     expect(currentProjects()[0].task_count).toBeNull()
     expect(currentPage()).toMatchObject({ loaded: true, hasMore: false, nextCursor: null })
-    expect(api.getProjectTasks).toHaveBeenLastCalledWith(1, 50, 'next', { includeTotal: false })
+    expect(api.getProjectTasks).toHaveBeenLastCalledWith(1, 50, 'next', {
+      includeTotal: false,
+      includePendingCleanup: true,
+    })
   })
 
   test('retries a failed first page without a cursor', async () => {
@@ -221,8 +213,8 @@ describe('ProjectContext task pagination', () => {
     fireEvent.click(screen.getByText('load first'))
     await waitFor(() => expect(currentProjects()[0].tasks).toEqual([task(1)]))
     expect(api.getProjectTasks.mock.calls).toEqual([
-      [1, 50, undefined, { includeTotal: false }],
-      [1, 50, undefined, { includeTotal: false }],
+      [1, 50, undefined, { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, undefined, { includeTotal: false, includePendingCleanup: true }],
     ])
     expect(currentPage()).toEqual({
       loaded: true,
@@ -260,6 +252,7 @@ describe('ProjectContext task pagination', () => {
       await waitFor(() => expect(currentProjects()[0].tasks).toHaveLength(100))
       expect(api.getProjectTasks).toHaveBeenLastCalledWith(1, 50, 'after-50', {
         includeTotal: false,
+        includePendingCleanup: true,
       })
     }
     expect(currentPage()).toMatchObject({ hasMore: false, nextCursor: null })
@@ -320,9 +313,9 @@ describe('ProjectContext task pagination', () => {
     fireEvent.click(screen.getByText('load all'))
     await waitFor(() => expect(currentProjects()[0].tasks).toHaveLength(101))
     expect(api.getProjectTasks.mock.calls).toEqual([
-      [1, 50, undefined, { includeTotal: false }],
-      [1, 50, 'after-first', { includeTotal: false }],
-      [1, 50, 'after-second', { includeTotal: false }],
+      [1, 50, undefined, { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, 'after-first', { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, 'after-second', { includeTotal: false, includePendingCleanup: true }],
     ])
     expect(currentPage()).toMatchObject({
       loaded: true,
@@ -348,9 +341,9 @@ describe('ProjectContext task pagination', () => {
     fireEvent.click(screen.getByText('load all'))
     await waitFor(() => expect(currentProjects()[0].tasks).toEqual([task(1), task(51)]))
     expect(api.getProjectTasks.mock.calls).toEqual([
-      [1, 50, undefined, { includeTotal: false }],
-      [1, 50, 'after-first', { includeTotal: false }],
-      [1, 50, 'after-first', { includeTotal: false }],
+      [1, 50, undefined, { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, 'after-first', { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, 'after-first', { includeTotal: false, includePendingCleanup: true }],
     ])
     expect(currentPage()).toMatchObject({
       loaded: true,
@@ -378,9 +371,9 @@ describe('ProjectContext task pagination', () => {
     fireEvent.click(screen.getByText('load more'))
     await waitFor(() => expect(currentProjects()[0].tasks).toHaveLength(2))
     expect(api.getProjectTasks.mock.calls).toEqual([
-      [1, 50, undefined, { includeTotal: false }],
-      [1, 50, 'after-first', { includeTotal: false }],
-      [1, 50, 'after-first', { includeTotal: false }],
+      [1, 50, undefined, { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, 'after-first', { includeTotal: false, includePendingCleanup: true }],
+      [1, 50, 'after-first', { includeTotal: false, includePendingCleanup: true }],
     ])
     expect(currentPage()).toMatchObject({ nextCursor: 'after-second', hasMore: true })
   })

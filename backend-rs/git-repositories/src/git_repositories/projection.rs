@@ -16,30 +16,16 @@ use crate::git_repositories::providers::{MapError, Provider};
 use brz_json::OpaqueJson;
 
 /// One mapped repository row (`Repository.model_dump()` / the cached dict).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ProviderRepo {
     pub(crate) id: i64,
     pub(crate) name: String,
     pub(crate) full_name: String,
     pub(crate) clone_url: String,
     pub(crate) git_domain: String,
+    #[serde(rename = "type")]
     pub(crate) kind: &'static str,
     pub(crate) private: bool,
-}
-
-impl ProviderRepo {
-    /// The cached/mapped projection in the source dict's key order.
-    pub(crate) fn to_json(&self) -> Value {
-        serde_json::json!({
-            "id": self.id,
-            "name": self.name,
-            "full_name": self.full_name,
-            "clone_url": self.clone_url,
-            "git_domain": self.git_domain,
-            "type": self.kind,
-            "private": self.private,
-        })
-    }
 }
 
 /// `_fetch_all_repositories_async`/single-page cache writes: `orjson.dumps`.
@@ -47,14 +33,11 @@ pub(crate) async fn write_cache(
     cache: &dyn RepositoryCache,
     user_id: i32,
     git_domain: &str,
-    value: &[Value],
+    value: &[impl serde::Serialize],
 ) {
-    cache
-        .set(
-            &full_cache_key(user_id, git_domain),
-            serde_json::to_vec(value).unwrap_or_default(),
-        )
-        .await;
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        cache.set(&full_cache_key(user_id, git_domain), bytes).await;
+    }
 }
 
 /// `all_repos[start:end]`: Python slice semantics for the request's page.
@@ -112,10 +95,6 @@ pub(crate) fn opt_str(map: &Map<String, Value>, key: &str) -> String {
         Some(Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
     }
-}
-
-pub(crate) fn repo_values(repos: &[ProviderRepo]) -> Vec<Value> {
-    repos.iter().map(ProviderRepo::to_json).collect()
 }
 
 /// `_decode` on the cached value: the stored list, or `None` when the bytes
@@ -375,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_projection_round_trips_through_to_json() {
+    fn cached_projection_preserves_field_order_and_compact_json() {
         let repo = ProviderRepo {
             id: 1,
             name: "n".to_string(),
@@ -386,16 +365,8 @@ mod tests {
             private: true,
         };
         assert_eq!(
-            repo.to_json(),
-            serde_json::json!({
-                "id": 1,
-                "name": "n",
-                "full_name": "o/n",
-                "clone_url": "https://git.example.invalid/o/n.git",
-                "git_domain": "git.example.invalid",
-                "type": "gitlab",
-                "private": true,
-            })
+            serde_json::to_string(&repo).unwrap(),
+            r#"{"id":1,"name":"n","full_name":"o/n","clone_url":"https://git.example.invalid/o/n.git","git_domain":"git.example.invalid","type":"gitlab","private":true}"#
         );
     }
 }

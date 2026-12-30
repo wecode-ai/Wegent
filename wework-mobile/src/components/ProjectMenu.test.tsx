@@ -10,7 +10,11 @@ vi.mock('@/services/errorAlerts', () => ({
   showErrorAlert: native.error,
 }))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
-vi.mock('react-native', () => ({ View: 'View' }))
+vi.mock('react-native', () => ({
+  StyleSheet: { create: (styles: unknown) => styles },
+  TextInput: 'TextInput',
+  View: 'View',
+}))
 vi.mock('react-native-paper', () => ({
   Button: 'Button',
   Dialog: Object.assign('Dialog', { Title: 'Title', Content: 'Content', Actions: 'Actions' }),
@@ -30,7 +34,7 @@ const menu = () => renderer.root.findByType('NativeMenu' as never)
 beforeEach(async () => {
   vi.resetAllMocks()
   await act(() => {
-    renderer = create(<ProjectMenu project={project} actions={actions} />)
+    renderer = create(<ProjectMenu hasTasks={false} project={project} actions={actions} />)
   })
 })
 afterEach(async () => {
@@ -43,6 +47,7 @@ describe('project menu', () => {
     await act(() =>
       renderer.update(
         <ProjectMenu
+          hasTasks={false}
           project={{ ...project, project: { ...project.project, pinned: true } }}
           actions={actions}
         />

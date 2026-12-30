@@ -59,6 +59,39 @@ const PAGE = `${ACTIVE} [data-testid="runtime-interactions-page"]`
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
 const callId = 'question-discussion-audience'
 
+async function verifyPendingQuestionLayout(control) {
+  await control.command('waitFor', `${PAGE} [data-testid="interaction-answer-1"]`, {
+    visible: true,
+  })
+  const elements = JSON.parse(
+    await control.command(
+      'getElementMetrics',
+      `${PAGE} :is([data-testid="interaction-question-heading"], [data-testid="interaction-question"], [data-testid^="interaction-answer-"])`
+    )
+  )
+  assert.equal(elements.length, 4, 'Expected the task title, question and two reply options')
+  const [heading, question, first, second] = elements
+  for (const element of elements) {
+    assert.ok(
+      element.width > 0 &&
+        element.left >= 0 &&
+        element.right <= element.viewportWidth + 1 &&
+        element.scrollWidth <= element.clientWidth + 1,
+      `${element.testId} must fit the detail pane without clipping`
+    )
+  }
+  assert.ok(
+    heading.bottom <= question.top &&
+      question.bottom <= first.top &&
+      Math.abs(question.left - first.left) <= 1,
+    'The question and replies must share a reading column below the source'
+  )
+  assert.ok(
+    first.right <= second.left && Math.abs(first.top - second.top) <= 1,
+    'The two short reply options must fit side by side on desktop'
+  )
+}
+
 export function createDesktopScenario({
   codexSqliteHome,
   executorHome,
@@ -267,6 +300,7 @@ export function createDesktopScenario({
       await control.command('click', `${PAGE} [data-testid="interaction-list-item"]`, {
         text: QUESTION,
       })
+      await verifyPendingQuestionLayout(control)
       await control.command('clickWhenEnabled', `${PAGE} [data-testid="interaction-discuss"]`)
       await control.command('waitFor', sideComposer, {
         text: '请先讨论项目成员方案。',

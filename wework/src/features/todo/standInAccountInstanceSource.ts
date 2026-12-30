@@ -619,7 +619,7 @@ export function createAccountStandInInstanceSource({
         }
         // This is the profile observed when the user confirmed this target. It
         // must never be replaced with a profile read after the stop is recorded.
-        const confirmedProfile = profileFor(expectedTarget)
+        let confirmedProfile = profileFor(expectedTarget)
         const latest = await loadStopAccount().catch(cause => {
           if (expectedTarget.deviceId !== localDeviceId || accountAccessDeniedOrMissing(cause))
             throw cause
@@ -646,6 +646,18 @@ export function createAccountStandInInstanceSource({
         assertObserved(revision, localDeviceId)
         let sharedPending = sharedStopIntent(latest, target.deviceId)
         const remoteStop = Boolean(latest && target.deviceId !== localDeviceId)
+        if (
+          remoteStop &&
+          binding.status === 'stopping' &&
+          !confirmedProfile &&
+          deviceCatalog.find(target.deviceId)?.status !== 'offline'
+        ) {
+          confirmedProfile = await api.personalGet(target.userId, target.deviceId, {
+            deviceSettingsOnly: true,
+          })
+          assertObserved(revision, localDeviceId)
+          verifiedProfile = { target, profile: confirmedProfile }
+        }
         if (remoteStop) {
           const expectedRequestId =
             deviceCatalog

@@ -25,7 +25,6 @@ use serde::Serialize;
 use crate::auth::{SessionUser, UserRow};
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 /// `expires_delta_minutes = 1440` (24 hours) in `create_wegent_runtime_auth_token`.
 const EXPIRES_DELTA_MINUTES: i64 = 1440;
@@ -40,10 +39,10 @@ const TASK_TOKEN_TYPE: &str = "task_token";
 /// view keeps that content type instead of the raw-bytes default.
 #[brz_http_server::post("/api/users/me/wegent-runtime-token")]
 async fn create_wegent_runtime_auth_token(
-    #[inject(state)] state: &AppState,
+    #[inject(auth)] auth: &AuthConfig,
     #[auth] user: SessionUser,
 ) -> Result<WegentRuntimeAuthTokenResponse, FastApiError> {
-    runtime_token_response(&state.auth, &user.0)
+    runtime_token_response(auth, &user.0)
 }
 
 /// `WegentRuntimeAuthTokenResponse`: field order as declared in the model.

@@ -18,7 +18,14 @@ import {
   MenuTrigger,
 } from './MenuParts'
 import { Check, ChevronRight, MoreHorizontal } from 'lucide-react'
-import { useRef, useState, type ComponentType, type ReactNode } from 'react'
+import {
+  useRef,
+  useState,
+  type ComponentType,
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { Tooltip } from './Tooltip'
 import { formatShortcut } from '@ui-sdk/core'
 import { useFocusRequest } from '../dom-events'
@@ -56,10 +63,12 @@ interface ActionMenuProps {
   disabled?: boolean
   variant?: 'horizontal' | 'vertical'
   density?: ControlDensity
+  unstyledTrigger?: boolean
   triggerClassName?: string
+  triggerRef?: Ref<HTMLButtonElement>
   placement?: 'side' | 'bottom-end' | 'top-start' | 'bottom-start' | 'top-end'
   contextMenuPosition?: MenuPosition | null
-  width?: number
+  width?: CSSProperties['width']
   itemClassName?: string
   submenuCloseDelayMs?: number
   onContextMenuClose?: () => void
@@ -195,7 +204,9 @@ export function ActionMenu({
   disabled = false,
   variant = 'horizontal',
   density = 'compact',
+  unstyledTrigger = false,
   triggerClassName,
+  triggerRef,
   placement = 'side',
   contextMenuPosition,
   width,
@@ -207,7 +218,7 @@ export function ActionMenu({
   open: controlledOpen,
   hideTrigger = false,
   anchor,
-  showTriggerTooltip = true,
+  showTriggerTooltip = !triggerLabel,
 }: ActionMenuProps) {
   const theme = useCollaborationPortalTheme()
   const [open, setOpen] = useState(false)
@@ -219,12 +230,14 @@ export function ActionMenu({
   })
   const trigger = (
     <MenuTrigger
+      ref={triggerRef}
       data-testid={testId}
       aria-label={ariaLabel}
       disabled={disabled}
       onClick={event => event.stopPropagation()}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 rounded-lg px-2 text-text-secondary hover:bg-muted',
+        !unstyledTrigger &&
+          'inline-flex items-center justify-center gap-1.5 rounded-lg px-2 text-text-secondary hover:bg-muted',
         triggerClassName,
         'outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 disabled:cursor-not-allowed disabled:opacity-40',
         triggerLabel ? controlMenuTriggerDensity[density] : controlIconActionDensity[density]
@@ -258,7 +271,7 @@ export function ActionMenu({
       }}
     >
       {!hideTrigger &&
-        (showTriggerTooltip && !triggerLabel && !disabled ? (
+        (showTriggerTooltip && !disabled ? (
           <Tooltip label={ariaLabel} testId={testId ? `${testId}-tooltip` : undefined}>
             {trigger}
           </Tooltip>

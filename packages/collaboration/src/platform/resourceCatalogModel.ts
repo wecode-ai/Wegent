@@ -46,16 +46,10 @@ export function runtimeLabel(runtime: string) {
 }
 
 export function resourceCatalogCopy(
-  kind: ResourceCatalogKind,
+  kind: Exclude<ResourceCatalogKind, "agents">,
   messages: import("./platformMessages").PlatformMessages,
 ) {
   return {
-    agents: {
-      title: messages.agents,
-      hint: messages.agentsPageHint,
-      search: messages.searchAgents,
-      create: messages.createAgent,
-    },
     teams: {
       title: messages.teams,
       hint: messages.teamsPageHint,

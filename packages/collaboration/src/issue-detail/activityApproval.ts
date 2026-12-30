@@ -4,7 +4,7 @@ export function canApproveIssueExecution(
   userId: string | number | null | undefined
 ) {
   return (
-    explicitlyAllowed === true ||
+    explicitlyAllowed ??
     (creatorId != null &&
       userId != null &&
       String(creatorId) !== '' &&

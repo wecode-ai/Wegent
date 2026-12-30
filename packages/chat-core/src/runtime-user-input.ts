@@ -1,4 +1,5 @@
 import type {
+  RuntimeQuestionReply,
   RequestUserInputResponse,
   RequestUserInputPayload,
   TurnFileChangesSummary,
@@ -8,6 +9,8 @@ import type {
   WorkbenchProcessingBlock,
   WorkbenchToolBlock as ToolBlock,
 } from './workbench-message-reducer'
+import { createHistoryProjection, createHistorySelection } from './runtime-history-pages'
+
 type ProcessingBlock = WorkbenchProcessingBlock<TurnFileChangesSummary>
 
 const EMPTY_HIDDEN_REQUEST_USER_INPUT_IDS = new Set<string>()
@@ -127,7 +130,7 @@ export function isRequestUserInputBlock(block: ProcessingBlock): block is Reques
 
 /**
  * Codex's non-blocking `request_user_input_async` question. The tool returns
- * immediately, so the answer arrives as the next user message instead of a
+ * immediately, so the answer arrives as a linked user message instead of a
  * runtime response.
  */
 export function isAsyncRequestUserInputPayload(
@@ -136,215 +139,178 @@ export function isAsyncRequestUserInputPayload(
   return payload?.delivery === ASYNC_REQUEST_USER_INPUT_DELIVERY
 }
 
-/**
- * Async questions are answered by the next user message, so their response is
- * derived from the conversation rather than from a runtime answer. Without this,
- * a question the user answered in the composer re-opens as a stale prompt.
- */
-export function resolveAsyncRequestUserInputAnswers<TAttachment, TFileChanges>(
-  messages: WorkbenchMessage<TAttachment, TFileChanges>[]
-): WorkbenchMessage<TAttachment, TFileChanges>[] {
-  const replyEnd = deliveredReplyEnd(messages)
-  if (replyEnd < 2 || !messages.some((message, index) =>
-    index < replyEnd - 1 && hasAsyncRequestUserInput(message)
-  )) return messages
-  const rowsByReply = collectAsyncRequestUserInputReplies(messages, replyEnd)
-  const replyByIndex = asyncReplyByMessageIndex(messages)
-  const offsetByReply = new Map<string, number>()
-  let changed = false
-  const resolved = messages.map((message, index) => {
-    const reply = replyByIndex[index]
-    if (!reply) return message
-    const rows = rowsByReply.get(reply.id)
-    const blocks = message.blocks?.map(block => {
-      if (
-        block.type !== 'tool' ||
-        !isRequestUserInputPayload(block.renderPayload) ||
-        !isAsyncRequestUserInputPayload(block.renderPayload) ||
-        hasRequestUserInputResponse(block.renderPayload)
-      ) {
-        return block
-      }
-      if (
-        !asyncReplyCanAnswerTurn(reply, {
-          ...asyncQuestionTurn(message),
-          createdAtMs: block.createdAt,
-        })
-      )
-        return block
-      if (!rows) return resolveAsyncBlock<TFileChanges>(block, [])
-      const offset = offsetByReply.get(reply.id) ?? 0
-      const count = block.renderPayload.questions?.length ?? 0
-      if (rows.length < offset + count) return block
-      offsetByReply.set(reply.id, offset + count)
-      return resolveAsyncBlock<TFileChanges>(block, rows.slice(offset, offset + count))
-    })
-    if (!blocks || blocks.every((block, blockIndex) => block === message.blocks![blockIndex])) {
-      return message
-    }
-    changed = true
-    return { ...message, blocks }
-  })
-  return changed ? resolved : messages
-}
-
-function hasAsyncRequestUserInput<TAttachment, TFileChanges>(
-  message: WorkbenchMessage<TAttachment, TFileChanges>
-): boolean {
-  return Boolean(
-    message.blocks?.some(block => {
-      if (block.type !== 'tool') return false
-      const payload = block.renderPayload
-      return isRequestUserInputPayload(payload) && isAsyncRequestUserInputPayload(payload)
-    })
-  )
-}
-
 export interface AsyncRequestUserInputReply {
   question: string
   answer: string
 }
 
-/**
- * What each non-blocking answer said, keyed by the reply message id.
- *
- * An async question is answered by the next user message (that delivery is what
- * keeps the model moving), so the transcript recovers the question/answer pairs
- * from the conversation instead of from a runtime response. That stays true once
- * the question has been answered: sending it only echoes the answer back onto the
- * block, so the next user message is still the source of truth. A reply that
- * cannot be attributed to its questions is left out, and the message renders as
- * typed.
- */
-export function resolveAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
-  messages: WorkbenchMessage<TAttachment, TFileChanges>[]
-): Map<string, AsyncRequestUserInputReply[]> {
-  return collectAsyncRequestUserInputReplies(messages, deliveredReplyEnd(messages))
-}
-
-// Streaming tool history after the last delivered reply cannot contribute an answer.
-function deliveredReplyEnd<TAttachment, TFileChanges>(
-  messages: WorkbenchMessage<TAttachment, TFileChanges>[]
-): number {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (isDeliveredRequestUserInputReply(messages[index])) return index + 1
-  }
-  return 0
-}
-
-function collectAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
-  messages: WorkbenchMessage<TAttachment, TFileChanges>[],
-  end: number
-): Map<string, AsyncRequestUserInputReply[]> {
-  const replies = new Map<string, AsyncRequestUserInputReply[]>()
-  let questions: PendingAsyncQuestion[] = []
-  for (let index = 0; index < end; index++) {
-    const message = messages[index]
-    if (isDeliveredRequestUserInputReply(message)) {
-      const eligible = questions.filter(question =>
-        asyncReplyCanAnswerTurn(message, {
-          clientUserMessageId: question.clientUserMessageId,
-          createdAtMs: question.createdAtMs,
-          turnId: question.turnId,
-        })
-      )
-      if (eligible.length > 0) {
-        const rows = pairQuestionsWithReply(
-          eligible.map(question => question.prompt),
-          message.content
-        )
-        if (rows.length > 0) replies.set(message.id, rows)
-        questions = questions.filter(question => !eligible.includes(question))
-      }
-    } else {
-      questions.push(...asyncQuestionPrompts(message))
-    }
-  }
-  return replies
-}
-
-interface PendingAsyncQuestion {
-  prompt: string
-  turnId: string | null
-  clientUserMessageId: string | null
-  createdAtMs: number | null
-}
-
-function asyncQuestionPrompts<TAttachment, TFileChanges>(
-  message: WorkbenchMessage<TAttachment, TFileChanges>
-): PendingAsyncQuestion[] {
-  const { clientUserMessageId, turnId } = asyncQuestionTurn(message)
-  return (message.blocks ?? []).flatMap(block => {
-    if (block.type !== 'tool') return []
-    const payload = block.renderPayload
-    if (!isRequestUserInputPayload(payload) || !isAsyncRequestUserInputPayload(payload)) {
-      return []
-    }
-    return (payload.questions ?? []).map((question, index) => ({
-      prompt:
-        question.question?.trim() || question.id?.trim() || `question_${index + 1}`,
-      turnId,
-      clientUserMessageId,
-      createdAtMs: Number.isFinite(block.createdAt) ? block.createdAt : null,
-    }))
+/** Keep the original item and question identities even for a grouped form. */
+export function asyncQuestionReplies(
+  response: RequestUserInputResponse | undefined
+): RuntimeQuestionReply[] | undefined {
+  if (response?.delivery !== 'async') return undefined
+  return Object.entries(response.answers).flatMap(([key, value]) => {
+    const target = response.questionTargets?.[key]
+    const questionItemId = target?.questionItemId ?? response.itemId ?? response.item_id
+    if (!questionItemId) return []
+    const scope = target ? target.interactionScope : response.interactionScope
+    const answer = value.answers.join('\n').trim()
+    if (!answer && !value.attachments?.length) return []
+    return [
+      {
+        questionItemId,
+        questionId: target?.questionId ?? key,
+        ...(scope ? { interactionScope: scope } : {}),
+        answer,
+      },
+    ]
   })
 }
 
-/**
- * Answers are composed one per line in question order, so a reply with as many
- * lines as questions maps line to question. A single question answers with its
- * whole reply; anything else is left unattributed.
- */
-function pairQuestionsWithReply(questions: string[], reply: string): AsyncRequestUserInputReply[] {
-  if (questions.length === 1) {
-    const answer = reply.trim()
-    return answer ? [{ question: questions[0], answer }] : []
-  }
-  const lines = reply
-    .split('\n')
-    .map(line => line.trim())
-    .filter(Boolean)
-  if (lines.length !== questions.length) return []
-  return questions.map((question, index) => ({
-    question,
-    answer: lines[index],
-  }))
+function questionKey(item: string, scope: string | undefined, id: string) {
+  return JSON.stringify([item, scope ?? '', id])
 }
 
-function resolveAsyncBlock<TFileChanges>(
-  block: WorkbenchProcessingBlock<TFileChanges>,
-  rows: AsyncRequestUserInputReply[]
-): WorkbenchProcessingBlock<TFileChanges> {
-  if (block.type !== 'tool') return block
-  const payload = block.renderPayload
-  if (!isRequestUserInputPayload(payload)) return block
-  if (!isAsyncRequestUserInputPayload(payload) || hasRequestUserInputResponse(payload)) {
-    return block
-  }
-  return {
-    ...block,
-    status: 'done',
-    renderPayload: {
-      ...payload,
-      response: asyncRequestUserInputResponse(payload, rows),
-    },
-  }
+const visitReplies = createHistorySelection<WorkbenchMessage>(message =>
+  Boolean(message.questionReplies?.length)
+)
+// Some presentation paths rebuild the array while retaining immutable message blocks.
+const asyncQuestionBlocks = new WeakMap<NonNullable<WorkbenchMessage['blocks']>, boolean>()
+export const visitAsyncQuestionMessages = createHistorySelection<WorkbenchMessage>(message => {
+  if (message.role !== 'assistant' || !message.blocks?.length) return false
+  const cached = asyncQuestionBlocks.get(message.blocks)
+  if (cached !== undefined) return cached
+  const found = message.blocks.some(
+    block =>
+      block.type === 'tool' &&
+      isRequestUserInputPayload(block.renderPayload) &&
+      isAsyncRequestUserInputPayload(block.renderPayload)
+  )
+  asyncQuestionBlocks.set(message.blocks, found)
+  return found
+})
+
+// Keep projected blocks stable while a later turn streams. The same question
+// can be revisited with different linked replies after an edit or reload.
+const answeredBlocks = new WeakMap<
+  ToolBlock,
+  { replies: RuntimeQuestionReply[]; block: ToolBlock }
+>()
+const answeredMessages = new WeakMap<WorkbenchMessage, WorkbenchMessage>()
+const applyAnswers = createHistoryProjection<WorkbenchMessage>()
+
+/** Index only explicit replies. Plain messages never acquire an answer by proximity. */
+export function projectAsyncQuestionReplies<A, F>(
+  messages: WorkbenchMessage<A, F>[],
+  resolveAnswers = true
+) {
+  const replies = new Map<string, AsyncRequestUserInputReply[]>()
+  const byQuestion = new Map<
+    string,
+    { message: AsyncReplyMessage; reply: RuntimeQuestionReply; delivered: boolean }
+  >()
+  visitReplies(messages, message => {
+    if (!message.questionReplies?.length || !isVisibleReply(message)) return
+    const delivered = message.status === 'done'
+    for (const row of message.questionReplies) {
+      if (
+        typeof row?.questionItemId !== 'string' ||
+        typeof row.questionId !== 'string' ||
+        typeof row.answer !== 'string'
+      )
+        continue
+      const key = questionKey(row.questionItemId, row.interactionScope, row.questionId)
+      if (!byQuestion.get(key)?.delivered) {
+        byQuestion.set(key, { message, reply: row, delivered })
+      }
+    }
+  })
+  if (!byQuestion.size) return { messages, replies }
+  const resolved = new Map<number, WorkbenchMessage<A, F>>()
+  visitAsyncQuestionMessages(messages, (message, index) => {
+    if (message.role !== 'assistant' || !message.blocks) return
+    let blocks = message.blocks
+    message.blocks.forEach((block, blockIndex) => {
+      if (block.type !== 'tool' || !isRequestUserInputPayload(block.renderPayload)) return
+      const payload = block.renderPayload
+      const item = payload.itemId ?? payload.item_id
+      if (!item || !isAsyncRequestUserInputPayload(payload)) return
+      const answers: RequestUserInputResponse['answers'] = {}
+      const matched: RuntimeQuestionReply[] = []
+      payload.questions?.forEach((question, position) => {
+        const id = question.id?.trim() || `question_${position + 1}`
+        const row = byQuestion.get(questionKey(item, payload.interactionScope, id))
+        if (
+          !row ||
+          !asyncReplyCanAnswerTurn(row.message, {
+            ...asyncQuestionTurn(message),
+            createdAtMs: block.createdAt,
+          })
+        )
+          return
+        const rows = replies.get(row.message.id) ?? []
+        rows.push({
+          question: question.question?.trim() || id,
+          answer: row.reply.answer,
+        })
+        replies.set(row.message.id, rows)
+        if (resolveAnswers && row.delivered) {
+          matched.push(row.reply)
+          answers[id] = { answers: row.reply.answer ? [row.reply.answer] : [] }
+        }
+      })
+      if (!matched.length || hasRequestUserInputResponse(payload)) return
+      if (blocks === message.blocks) blocks = blocks.slice()
+      const cached = answeredBlocks.get(block)
+      if (
+        cached &&
+        cached.replies.length === matched.length &&
+        matched.every((reply, i) => cached.replies[i] === reply)
+      ) {
+        blocks[blockIndex] = cached.block
+        return
+      }
+      const response = {
+        requestId: payload.requestId ?? payload.request_id,
+        itemId: item,
+        interactionScope: payload.interactionScope,
+        answers,
+      }
+      const answered: ToolBlock = {
+        ...block,
+        status: 'done',
+        renderPayload: { ...payload, response },
+      }
+      answeredBlocks.set(block, { replies: matched, block: answered })
+      blocks[blockIndex] = answered
+    })
+    if (blocks === message.blocks) return
+    const previous = answeredMessages.get(message) as WorkbenchMessage<A, F> | undefined
+    const answered =
+      previous && blocks.every((block, i) => block === previous.blocks?.[i])
+        ? previous
+        : { ...message, blocks }
+    answeredMessages.set(message, answered)
+    resolved.set(index, answered)
+  })
+  return { messages: applyAnswers(messages, resolved), replies }
 }
 
-function asyncReplyByMessageIndex<TAttachment, TFileChanges>(
-  messages: WorkbenchMessage<TAttachment, TFileChanges>[]
-): (WorkbenchMessage<TAttachment, TFileChanges> | null)[] {
-  const replies: (WorkbenchMessage<TAttachment, TFileChanges> | null)[] = new Array(
-    messages.length
-  ).fill(null)
-  let reply: WorkbenchMessage<TAttachment, TFileChanges> | null = null
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    replies[index] = reply && asyncReplyCanAnswerTurn(reply, asyncQuestionTurn(messages[index]))
-      ? reply
-      : null
-    if (isDeliveredRequestUserInputReply(messages[index])) reply = messages[index]
-  }
-  return replies
+export function resolveAsyncRequestUserInputAnswers<A, F>(messages: WorkbenchMessage<A, F>[]) {
+  return projectAsyncQuestionReplies(messages).messages
+}
+
+export function resolveAsyncRequestUserInputReplies<A, F>(messages: WorkbenchMessage<A, F>[]) {
+  return projectAsyncQuestionReplies(messages, false).replies
+}
+
+// Show the submitted guidance in its final layout while native delivery is pending.
+// Only delivered replies may settle the question.
+function isVisibleReply(message: WorkbenchMessage & { runtimeGuidance?: boolean | null }): boolean {
+  return (
+    isDeliveredHumanMessage(message) ||
+    (message.status === 'pending' && message.runtimeGuidance === true && isHumanReply(message))
+  )
 }
 
 type AsyncReplyMessage = Pick<WorkbenchMessage, 'createdAt' | 'id' | 'turnId'> & {
@@ -353,18 +319,21 @@ type AsyncReplyMessage = Pick<WorkbenchMessage, 'createdAt' | 'id' | 'turnId'> &
 }
 
 interface AsyncQuestionTurn {
+  splitBeforeGuidance: boolean
   clientUserMessageId: string | null
   createdAtMs: number | null
   turnId: string | null
 }
 
 function asyncQuestionTurn<TAttachment, TFileChanges>(
-  message: WorkbenchMessage<TAttachment, TFileChanges>
+  message: WorkbenchMessage<TAttachment, TFileChanges> & {
+    runtimeClientUserMessageId?: string | null
+    runtimeGuidanceSplitBefore?: boolean | null
+  }
 ): AsyncQuestionTurn {
   return {
-    clientUserMessageId:
-      (message as WorkbenchMessage & { runtimeClientUserMessageId?: string | null })
-        .runtimeClientUserMessageId?.trim() || null,
+    clientUserMessageId: message.runtimeClientUserMessageId?.trim() || null,
+    splitBeforeGuidance: message.runtimeGuidanceSplitBefore === true,
     createdAtMs: null,
     turnId: message.turnId?.trim() || null,
   }
@@ -373,56 +342,56 @@ function asyncQuestionTurn<TAttachment, TFileChanges>(
 /** A turn prompt introduces its questions; only later turns or guidance can answer them. */
 function asyncReplyCanAnswerTurn(reply: AsyncReplyMessage, question: AsyncQuestionTurn): boolean {
   if (question.clientUserMessageId && reply.id === question.clientUserMessageId) return false
-  const replyTime = Date.parse(reply.createdAt)
-  if (Number.isFinite(replyTime) && question.createdAtMs != null && replyTime < question.createdAtMs)
-    return false
   const replyTurnId = reply.turnId
-  if (!question.turnId || !replyTurnId || question.turnId !== replyTurnId) return true
-  return reply.runtimeGuidance === true
+  if (question.turnId && question.turnId === replyTurnId) {
+    if (!reply.runtimeGuidance) return false
+    // The transcript split establishes order. Restored guidance can inherit the turn start.
+    if (question.splitBeforeGuidance) return true
+  }
+  const replyTime = Date.parse(reply.createdAt)
+  if (question.createdAtMs != null && replyTime < question.createdAtMs) {
+    // Restored prompts can inherit a whole-second turn start. Only a distinct
+    // following turn in that same second can use transcript order to break the tie.
+    return Boolean(
+      question.turnId &&
+      replyTurnId &&
+      question.turnId !== replyTurnId &&
+      replyTime === Math.floor(question.createdAtMs / 1_000) * 1_000
+    )
+  }
+  return true
 }
 
 const AUTOMATED_USER_MESSAGE_SOURCES = new Set([
   'connection_event',
   'connection_work',
   'stand_in_activity',
+  'wework_control',
+  'supervisor',
 ])
+
+export function isAutomatedRuntimeUserSource(source: string | undefined): boolean {
+  return AUTOMATED_USER_MESSAGE_SOURCES.has(source ?? '')
+}
 
 /** Host-delivered events and activity notices are not human replies to pending prompts. */
 export function isAutomatedRuntimeUserMessage(
   message: Pick<WorkbenchMessage, 'role' | 'source'>
 ): boolean {
-  return (
-    message.role === 'user' &&
-    AUTOMATED_USER_MESSAGE_SOURCES.has(message.source?.source ?? '')
-  )
+  return message.role === 'user' && isAutomatedRuntimeUserSource(message.source?.source)
 }
 
-/** The user message that answers a preceding question, whenever the composer sent it. */
-export function isDeliveredRequestUserInputReply(message: WorkbenchMessage): boolean {
+/** A human message ends the pending form, but only explicit links attribute answers. */
+export function isDeliveredHumanMessage(message: WorkbenchMessage): boolean {
+  return message.status === 'done' && isHumanReply(message)
+}
+
+function isHumanReply(message: WorkbenchMessage): boolean {
   return (
     message.role === 'user' &&
-    message.status === 'done' &&
     !isAutomatedRuntimeUserMessage(message) &&
     Boolean(message.content.trim())
   )
-}
-
-/** A single free-form reply answers every question the async card asked. */
-function asyncRequestUserInputResponse(
-  payload: RequestUserInputPayload,
-  rows: AsyncRequestUserInputReply[]
-): RequestUserInputResponse {
-  return {
-    requestId: payload.requestId ?? payload.request_id,
-    itemId: payload.itemId ?? payload.item_id,
-    interactionScope: payload.interactionScope,
-    answers: Object.fromEntries(
-      (payload.questions ?? []).map((question, index) => [
-        question.id?.trim() || `question_${index + 1}`,
-        { answers: rows[index] ? [rows[index].answer] : [] },
-      ])
-    ),
-  }
 }
 
 /** Finds the question a runtime answer belongs to so its delivery mode can win. */

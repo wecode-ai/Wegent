@@ -1,0 +1,202 @@
+{
+  "profiles": {
+    "general": [
+      "account",
+      "access",
+      "search",
+      "navigation",
+      "notification",
+      "import",
+      "export",
+      "settings",
+      "sync",
+      "billing",
+      "execution",
+      "connection",
+      "analytics",
+      "assistant",
+      "automation",
+      "workspace"
+    ],
+    "wework": [
+      "assistant",
+      "agent",
+      "board",
+      "automation",
+      "execution",
+      "connection",
+      "review",
+      "analytics",
+      "workspace",
+      "access",
+      "notification",
+      "sync"
+    ]
+  },
+  "labels": {
+    "area": {
+      "assistant": {
+        "zh-CN": "个人助理",
+        "en": "Personal assistant"
+      },
+      "agent": {
+        "zh-CN": "项目智能体",
+        "en": "Project agent"
+      },
+      "board": {
+        "zh-CN": "协作看板",
+        "en": "Board"
+      },
+      "automation": {
+        "zh-CN": "自动处理",
+        "en": "Automation"
+      },
+      "execution": {
+        "zh-CN": "任务执行",
+        "en": "Task execution"
+      },
+      "connection": {
+        "zh-CN": "连接服务",
+        "en": "Connections"
+      },
+      "review": {
+        "zh-CN": "代码评审",
+        "en": "Code review"
+      },
+      "analytics": {
+        "zh-CN": "数据分析",
+        "en": "Analytics"
+      },
+      "workspace": {
+        "zh-CN": "工作区",
+        "en": "Workspace"
+      },
+      "account": {
+        "zh-CN": "账户",
+        "en": "Account"
+      },
+      "access": {
+        "zh-CN": "权限",
+        "en": "Access"
+      },
+      "search": {
+        "zh-CN": "搜索",
+        "en": "Search"
+      },
+      "navigation": {
+        "zh-CN": "导航",
+        "en": "Navigation"
+      },
+      "notification": {
+        "zh-CN": "通知",
+        "en": "Notifications"
+      },
+      "import": {
+        "zh-CN": "导入",
+        "en": "Import"
+      },
+      "export": {
+        "zh-CN": "导出",
+        "en": "Export"
+      },
+      "settings": {
+        "zh-CN": "设置",
+        "en": "Settings"
+      },
+      "sync": {
+        "zh-CN": "同步",
+        "en": "Synchronization"
+      },
+      "billing": {
+        "zh-CN": "计费",
+        "en": "Billing"
+      }
+    },
+    "symptom": {
+      "unavailable": {
+        "zh-CN": "功能不可用",
+        "en": "Feature unavailable"
+      },
+      "failed": {
+        "zh-CN": "操作失败",
+        "en": "Operation failed"
+      },
+      "incorrect": {
+        "zh-CN": "结果不符",
+        "en": "Unexpected result"
+      },
+      "duplicate": {
+        "zh-CN": "重复执行",
+        "en": "Duplicate operation"
+      },
+      "slow": {
+        "zh-CN": "响应缓慢",
+        "en": "Slow response"
+      },
+      "lost": {
+        "zh-CN": "数据丢失",
+        "en": "Data loss"
+      },
+      "blocked": {
+        "zh-CN": "流程阻塞",
+        "en": "Blocked workflow"
+      },
+      "missing": {
+        "zh-CN": "功能缺失",
+        "en": "Missing feature"
+      },
+      "stale": {
+        "zh-CN": "状态未更新",
+        "en": "Stale status"
+      },
+      "crash": {
+        "zh-CN": "程序崩溃",
+        "en": "Application crash"
+      }
+    },
+    "evidence": {
+      "steps": {
+        "zh-CN": "操作步骤",
+        "en": "Reproduction steps"
+      },
+      "log": {
+        "zh-CN": "日志",
+        "en": "Log"
+      },
+      "screenshot": {
+        "zh-CN": "截图",
+        "en": "Screenshot"
+      },
+      "recording": {
+        "zh-CN": "录屏",
+        "en": "Screen recording"
+      },
+      "metric": {
+        "zh-CN": "指标",
+        "en": "Metric"
+      }
+    }
+  },
+  "messages": {
+    "feedback": {
+      "title": {
+        "zh-CN": "反馈候选 · {area} · {symptom}",
+        "en": "Feedback candidate · {area} · {symptom}"
+      },
+      "description": {
+        "zh-CN": "反馈涉及{area}，现象为{symptom}。上报的证据类型为{evidence}。当前尚未核实，请独立复现、查重并评估影响。",
+        "en": "A report concerns {area} and describes {symptom}. The reported evidence type is {evidence}. Check for duplicates, reproduce independently and assess the impact."
+      }
+    },
+    "review": {
+      "title": {
+        "zh-CN": "使用体验候选 · {area} · {symptom}",
+        "en": "Usage candidate · {area} · {symptom}"
+      },
+      "description": {
+        "zh-CN": "{area}出现{symptom}的线索。证据类型为{evidence}。请先查重并独立核实影响和复现条件，再决定是否实施。",
+        "en": "A review suggests {symptom} in {area}. The evidence type is {evidence}. Check for duplicates and independently verify the impact and reproduction steps before deciding whether to implement a change."
+      }
+    }
+  }
+}

@@ -1,11 +1,11 @@
 //! Resolve persisted reply scope and stand-in identity before recipient validation.
+use brz_mysql::MysqlService;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{SendRequest, ack_error};
 use crate::socketio::project_chat_mentions::{self, Mention};
 use crate::socketio::project_chat_messages::load_message_by_message_id;
-use crate::state::AppState;
 
 #[derive(Default)]
 pub(super) struct Context {
@@ -50,11 +50,11 @@ fn stand_in_recipient(sender: &str, name: &str, metadata: &Value) -> Option<Reci
     })
 }
 
-pub(super) async fn resolve(state: &AppState, request: &SendRequest) -> Result<Context, Value> {
+pub(super) async fn resolve(mysql: &MysqlService, request: &SendRequest) -> Result<Context, Value> {
     let Some(reply_to) = request.reply_to_message_id.as_deref() else {
         return Ok(Context::default());
     };
-    let Some(target) = load_message_by_message_id(state, &request.project_id, reply_to).await?
+    let Some(target) = load_message_by_message_id(mysql, &request.project_id, reply_to).await?
     else {
         return Err(ack_error(
             "SCOPE_NOT_FOUND",

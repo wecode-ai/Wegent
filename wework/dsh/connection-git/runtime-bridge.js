@@ -19,6 +19,7 @@ const GIT_READ_FIELDS = new Set([
   'cursor',
   'entityKind',
   'instance',
+  'includeCheckContexts',
   'includeReviewFeedback',
   'jobId',
   'login',

@@ -1,10 +1,13 @@
 //! Execution outcomes and their existing run/activity projections commit together.
 
 use anyhow::Result;
+use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use super::{
     super::project::{
@@ -12,9 +15,8 @@ use super::{
         notifications::{self, Pending},
         store::{self, LIVE, Node},
     },
-    model::{COLUMNS, Execution, terminal},
+    model::{Execution, terminal},
 };
-use crate::AppState;
 
 #[derive(FromMysqlRow)]
 struct Run {
@@ -22,7 +24,7 @@ struct Run {
 }
 
 #[derive(Default)]
-pub(super) struct Effects {
+pub(crate) struct Effects {
     pub messages: Vec<Message>,
     pub notices: Vec<Pending>,
 }
@@ -68,12 +70,29 @@ pub(super) async fn linked(
         }
     }
     if !row.runtime_device_id.is_empty() && !row.runtime_task_id.is_empty() {
-        let messages:Vec<Message>=tx.fetch_all(format!("SELECT * FROM project_chat_messages WHERE runtime_device_id=? AND runtime_task_id=? AND sender_type='agent' AND {LIVE} ORDER BY id DESC"),(row.runtime_device_id.as_str(),row.conversation_id())).await?;
-        if let Some(message) = messages
-            .into_iter()
-            .find(|message| message.metadata.0["kind"] != "task_ai_subagent")
-        {
-            return Ok(Some(message));
+        let conversation = row.conversation_id();
+        if conversation != row.runtime_task_id {
+            if let Some(activity) =
+                wegent_project_coordination::project_chat_message::manager_activity_on(
+                    tx,
+                    &row.cloud_project_id,
+                    &row.loop_item_id,
+                    row.id,
+                    &row.runtime_device_id,
+                    &conversation,
+                )
+                .await?
+            {
+                return Ok(Some(activity));
+            }
+        } else {
+            let messages:Vec<Message>=tx.fetch_all(format!("SELECT * FROM project_chat_messages WHERE runtime_device_id=? AND runtime_task_id=? AND sender_type='agent' AND {LIVE} ORDER BY id DESC"),(row.runtime_device_id.as_str(),conversation)).await?;
+            if let Some(message) = messages
+                .into_iter()
+                .find(|message| message.metadata.0["kind"] != "task_ai_subagent")
+            {
+                return Ok(Some(message));
+            }
         }
     }
     let managed: Option<Message> = tx.fetch_optional(
@@ -115,7 +134,8 @@ pub(super) async fn ensure_managed_activity(
         sender_name: agent.as_ref().map(|(title,)| title.as_str()).unwrap_or_default(),
         message_type: "agent_status",
         content: "",
-        metadata: json!({"execution_id": row.id, "executor_type": "project_robot", "run_status": "running", "run_id": notifications::uuid()}),
+        metadata: json!({"execution_id": row.id, "executor_type": "project_robot", "run_status": "running", "run_id": notifications::uuid(),
+            "dispatch_protocol_version": context["dispatch_protocol_version"], "dispatch_role": context["dispatch_role"]}),
         trigger_message_id: trigger,
         reply_to_message_id: trigger,
         thread_root_message_id: trigger,
@@ -130,9 +150,9 @@ pub(super) async fn ensure_managed_activity(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn terminal_on(
+pub(crate) async fn terminal_on(
     tx: &mut impl MysqlTransaction,
-    app: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     status: &str,
     detail: &str,
@@ -140,11 +160,45 @@ pub(super) async fn terminal_on(
     at: NaiveDateTime,
     notify: bool,
 ) -> MysqlResult<Effects> {
-    if row.context()["dispatch_role"] == "member" {
-        tx.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?), error_message=IF(?='failed',?,error_message) WHERE id=?", (detail, status, detail, row.id)).await?;
+    // A pre-start cancellation may have just written the note on the locked row.
+    let revoked = super::model::revoked_cancellation(status, &row.execution_note)
+        || super::model::revoked_cancellation(status, note);
+    let detail = if revoked { "" } else { detail };
+    let origin = row.context();
+    if matches!(status, "failed" | "cancelled")
+        && let Some(answer) = wegent_project_coordination::project_execution::manager_reply::ManagerAnswer::from_origin(row.id, &origin)
+    {
+        answer.restore(tx).await?;
+    }
+    if !revoked && origin["dispatch_role"] == "member" {
+        if status == "completed" {
+            wegent_project_coordination::project_store::save_member_result(
+                tx,
+                &row.cloud_project_id,
+                &row.loop_item_id,
+                row.id,
+                detail,
+            )
+            .await?;
+        } else if status == "failed" {
+            tx.execute(
+                "UPDATE loop_item_executions SET error_message=? WHERE id=?",
+                (
+                    detail
+                        .chars()
+                        .take(wegent_runtime_execution::execution_aggregate::ERROR_LIMIT)
+                        .collect::<String>(),
+                    row.id,
+                ),
+            )
+            .await?;
+        }
     }
     let mut output = Vec::new();
     if let Some(mut message) = linked(tx, row).await? {
+        if revoked {
+            message.content.clear();
+        }
         super::activity::finish(tx, &mut message, status, detail).await?;
         save_message(tx, &message).await?;
         let children:Vec<Message>=tx.fetch_all(format!("SELECT * FROM project_chat_messages WHERE project_id=? AND task_id=? AND trigger_message_id=? AND sender_type='agent' AND {LIVE} ORDER BY id"),(message.project_id.as_str(),message.task_id.as_str(),message.message_id.as_str())).await?;
@@ -155,6 +209,9 @@ pub(super) async fn terminal_on(
                 || child.status == "canceled"
             {
                 continue;
+            }
+            if revoked {
+                child.content.clear();
             }
             child.status = status.to_owned();
             child.message_type = "text".to_owned();
@@ -177,10 +234,30 @@ pub(super) async fn terminal_on(
         } else {
             description.trim().chars().take(2000).collect()
         };
-        tx.execute("UPDATE loop_items SET status=?,description=?,completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='automation_run' AND (status<>? OR description<>? OR NOT(completed_at<=>?))",(run_status,description.as_str(),at,row.automation_run_id.as_str(),run_status,description.as_str(),at)).await?;
+        // An authorized retry may already be pending without its execution.
+        // The previous attempt must not terminate that new run version.
+        tx.execute("UPDATE loop_items SET status=?,description=?,completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) \
+            WHERE id=? AND resource_type='automation_run' \
+            AND COALESCE(CAST(JSON_EXTRACT(metadata,'$.retry_execution_floor_id') AS UNSIGNED),0) < ? \
+            AND (status<>? OR description<>? OR NOT(completed_at<=>?))",
+            (run_status,description.as_str(),at,row.automation_run_id.as_str(),row.id,run_status,description.as_str(),at)).await?;
     }
     let mut effects = Effects::from(output);
-    if notify && let Some(notice) = notify_on(tx, app, row, status, detail).await? {
+    let stop_note = if row.status == "cancel_requested" {
+        &row.execution_note
+    } else {
+        note
+    };
+    // A managed task's partial result is not the reason it stopped.
+    let notice_detail = if status == "cancelled" {
+        wegent_project_notifications::notification_detail(status, stop_note, "")
+    } else {
+        detail
+    };
+    if notify
+        && !revoked
+        && let Some(notice) = notify_on(tx, mysql, row, status, notice_detail).await?
+    {
         effects.notices.push(notice);
     }
     Ok(effects)
@@ -238,9 +315,14 @@ fn message_key(id: &str, deleted: bool) -> String {
         .collect()
 }
 
-pub(super) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
+pub(crate) async fn publish(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    effects: Effects,
+) -> Result<()> {
     for message in effects.messages {
-        match state.redis.as_ref() {
+        match redis {
             Some(redis) => {
                 if completion::publish(redis, &message).await.is_err() {
                     tracing::warn!(message_id=%message.message_id,"Committed Robot activity push failed");
@@ -252,14 +334,14 @@ pub(super) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
         }
     }
     for notice in effects.notices {
-        notifications::deliver(state, notice).await;
+        notifications::deliver(mysql, redis, issue_im_recipient, notice).await;
     }
     Ok(())
 }
 
-pub(super) async fn notify_on(
+pub(crate) async fn notify_on(
     tx: &mut impl MysqlTransaction,
-    app: &AppState,
+    mysql: &MysqlService,
     row: &Execution,
     status: &str,
     detail: &str,
@@ -289,7 +371,7 @@ pub(super) async fn notify_on(
         .await?;
     let result = notifications::execution_on(
         tx,
-        &app.mysql,
+        mysql,
         &project,
         &issue,
         row.id,
@@ -315,21 +397,67 @@ pub(super) async fn notify_on(
     Ok(notice)
 }
 
-pub(super) async fn repair_terminal(state: &AppState) -> Result<usize> {
-    let rows:Vec<Execution>=state.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions e WHERE e.status IN ('completed','failed','cancelled') AND e.automation_run_id<>'' AND e.id=(SELECT MAX(newest.id) FROM loop_item_executions newest WHERE newest.automation_run_id=e.automation_run_id) AND EXISTS (SELECT 1 FROM loop_items r WHERE r.id=e.automation_run_id AND r.resource_type='automation_run' AND r.status NOT IN ('succeeded','failed','cancelled','skipped')) LIMIT 100"),()).await?;
+pub(crate) fn projection_owner() -> String {
+    fn field(parent: &str, key: &str) -> String {
+        let path = format!(
+            r#"JSON_EXTRACT(JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{{}}' END, '$.\"{parent}\"'), '$.\"{key}\"')"#
+        );
+        format!("coalesce(CASE {path} WHEN 'null' THEN NULL ELSE JSON_UNQUOTE({path}) END, '')")
+    }
+    let dispatch = field("origin_context", "dispatch_kind");
+    let executor = field("runtime_selection", "executor_kind");
+    format!("({dispatch} != 'collaboration_group' OR {executor} = 'collaboration_group_dispatch')")
+}
+
+pub(super) fn terminal_runs() -> String {
+    use wegent_python_compat::py_str_set_order::PyStrSetOrder;
+    let runs = PyStrSetOrder::from_values(["succeeded", "failed", "cancelled", "skipped"])
+        .order()
+        .join("', '");
+    let executions = PyStrSetOrder::from_values(["completed", "failed", "cancelled"])
+        .order()
+        .join("', '");
+    let owner = projection_owner();
+    format!(
+        "SELECT loop_items.id AS loop_items_id \n\
+         FROM loop_items INNER JOIN (SELECT loop_item_executions.automation_run_id AS automation_run_id, max(loop_item_executions.id) AS execution_id \n\
+         FROM loop_item_executions \n\
+         WHERE loop_item_executions.automation_run_id != '' AND {owner} GROUP BY loop_item_executions.automation_run_id) AS anon_1 \
+         ON anon_1.automation_run_id = loop_items.id INNER JOIN loop_item_executions ON loop_item_executions.id = anon_1.execution_id \n\
+         WHERE (loop_items.status NOT IN ('{runs}')) AND loop_item_executions.status IN ('{executions}') \
+         AND loop_items.resource_type IN ('automation_run') \n LIMIT 100"
+    )
+}
+
+pub(crate) async fn repair_terminal(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
+    runs: Vec<(String,)>,
+) -> Result<usize> {
+    use wegent_project_coordination::loop_item_executions::{
+        ExecutionRow, queue_targets::execution_columns,
+    };
     let mut repaired = 0;
-    for row in rows {
-        let messages = state
-            .mysql
+    for (run,) in runs {
+        let messages = mysql
             .with_transaction(async |tx| {
-                let current: Option<Execution> = tx
+                let live: Option<(String,)> = tx.fetch_optional(
+                    "SELECT id FROM loop_items WHERE id=? AND resource_type='automation_run' AND status NOT IN ('succeeded','failed','cancelled','skipped') FOR UPDATE",
+                    (run.as_str(),),
+                ).await?;
+                if live.is_none() {
+                    return Ok(None);
+                }
+                let current: Option<ExecutionRow> = tx
                     .fetch_optional(
-                        format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),
-                        (row.id,),
+                        format!("SELECT {} FROM loop_item_executions WHERE loop_item_executions.automation_run_id=? AND {} ORDER BY loop_item_executions.id DESC LIMIT 1 FOR UPDATE", execution_columns(), projection_owner()),
+                        (run.as_str(),),
                     )
                     .await?;
+                let current = current.map(Execution::from);
                 let Some(current) = current.filter(|row| row.terminal()) else {
-                    return Ok(Effects::default());
+                    return Ok(None);
                 };
                 let at = current
                     .completed_at
@@ -346,7 +474,7 @@ pub(super) async fn repair_terminal(state: &AppState) -> Result<usize> {
                 };
                 terminal_on(
                     tx,
-                    state,
+                    mysql,
                     &current,
                     &current.status,
                     detail,
@@ -354,11 +482,13 @@ pub(super) async fn repair_terminal(state: &AppState) -> Result<usize> {
                     at,
                     false,
                 )
-                .await
+                .await.map(Some)
             })
             .await?;
-        publish(state, messages).await?;
-        repaired += 1;
+        if let Some(messages) = messages {
+            publish(mysql, redis, issue_im_recipient, messages).await?;
+            repaired += 1;
+        }
     }
     Ok(repaired)
 }
@@ -366,6 +496,24 @@ pub(super) async fn repair_terminal(state: &AppState) -> Result<usize> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn latest_owner_is_selected_before_filtering_terminal_states() {
+        let sql = terminal_runs();
+        assert!(sql.contains("max(loop_item_executions.id) AS execution_id"));
+        assert_eq!(
+            sql.matches("json_valid(loop_item_executions.execution_payload)")
+                .count(),
+            4
+        );
+        assert!(sql.contains(r#"'$.\"dispatch_kind\"'"#));
+        assert!(sql.contains("!= 'collaboration_group' OR"));
+        assert!(sql.contains("= 'collaboration_group_dispatch') GROUP BY"));
+        assert!(
+            sql.find("GROUP BY").unwrap() < sql.find("loop_item_executions.status IN").unwrap()
+        );
+        assert!(sql.ends_with("LIMIT 100"));
+    }
 
     pub(crate) async fn verify_managed_activity(
         mysql: &brz_mysql::MysqlService,
@@ -416,6 +564,7 @@ pub(super) mod tests {
                 Ok(first)
             })
             .await?;
+        verify_manager_activity(mysql, row.clone()).await?;
         row.execution_payload =
             json!({"origin_context":{"comment_trigger_message_id":"managed-followup"}}).to_string();
         mysql
@@ -432,6 +581,46 @@ pub(super) mod tests {
             continuation.message_id, message.message_id,
             "An existing reply must not acquire a second activity node"
         );
+        Ok(())
+    }
+
+    async fn verify_manager_activity(
+        mysql: &brz_mysql::MysqlService,
+        mut row: Execution,
+    ) -> anyhow::Result<()> {
+        use wegent_project_coordination::project_chat_message::{
+            manager_activity_on, message_activity_key, runtime_activity_key,
+        };
+        row.id = 9903;
+        row.execution_environment = "local".into();
+        row.runtime_device_id = "device".into();
+        row.runtime_task_id = "manager-dispatch".into();
+        row.execution_payload =
+            json!({"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}})
+                .to_string();
+        let conversation = row.conversation_id();
+        let original = runtime_activity_key(&row.runtime_device_id, &conversation, "").unwrap();
+        mysql.with_transaction(async |tx| {
+            for (id, key, status, metadata) in [
+                ("initial", original, "streaming", json!({"execution_id":row.id})),
+                ("round", message_activity_key("round"), "completed", json!({"activity_type":"manager_assignment"})),
+            ] {
+                tx.execute(
+                    "INSERT INTO project_chat_messages(message_id,project_id,task_id,content,metadata,status,\
+                     sender_type,runtime_device_id,runtime_task_id,runtime_activity_key) VALUES(?,?,?,'',?,?,'agent',?,?,?)",
+                    (id, row.cloud_project_id.as_str(), row.loop_item_id.as_str(), Json(metadata),
+                     status, row.runtime_device_id.as_str(), conversation.as_str(), key),
+                ).await?;
+            }
+            let root = manager_activity_on(
+                tx, &row.cloud_project_id, &row.loop_item_id, row.id, &row.runtime_device_id, &conversation,
+            ).await?.unwrap();
+            assert_eq!(root.message_id, "initial");
+            assert_eq!(linked(tx, &row).await?.unwrap().id, root.id);
+            row.id += 1;
+            assert!(linked(tx, &row).await?.is_none());
+            Ok(())
+        }).await?;
         Ok(())
     }
 }

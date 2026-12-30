@@ -1,4 +1,4 @@
-import { BrowserIssueWeworkLink } from './web-adapter/BrowserIssueWeworkLink'
+import { ProjectLinkActions } from './WebLinkActions'
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
 import type { BoardIssueCreateDefaults } from './project-board/projectBoardViews'
 import { isIssueVersionConflict } from './issue-detail/issueVersionConflict'
@@ -55,6 +55,7 @@ interface IssueDetailProps {
   headerActions?: ReactNode
   panelExpansion?: { expanded: boolean; onChange(expanded: boolean): void; testId: string }
   onOpenRelatedIssue?(issue: CollaborationIssue): void
+  onAddChild?(): void
   commentBoard?: import('./issue-detail/issueCommentActions').IssueCommentBoardContext
   api: Pick<
     SharedWorkspaceApi,
@@ -207,6 +208,7 @@ function BrowserIssueDetail({
   headerActions,
   panelExpansion,
   onOpenRelatedIssue,
+  onAddChild,
   commentBoard,
   api,
   project,
@@ -321,10 +323,11 @@ function BrowserIssueDetail({
             headerActions={
               <>
                 {project && (
-                  <BrowserIssueWeworkLink
+                  <ProjectLinkActions
                     project={project}
                     issueId={issue.id}
-                    label={messages.openInWework}
+                    translate={editorTranslate}
+                    openInWework={messages.openInWework}
                   />
                 )}
                 {headerActions}
@@ -333,6 +336,7 @@ function BrowserIssueDetail({
             panelExpansion={panelExpansion}
             onOpenChildTask={onOpenRelatedIssue}
             onOpenRelatedIssue={onOpenRelatedIssue}
+            onAddChild={onAddChild}
             showAssignee
             canAssign={permissions.canAssign}
             currentAssignment={currentAssignment}

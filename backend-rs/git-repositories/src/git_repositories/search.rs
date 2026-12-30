@@ -193,6 +193,9 @@ mod tests {
 
     #[async_trait]
     impl RepositoryCache for StubCache {
+        async fn delete(&self, _: &str) -> brz_redis::RedisResult<i64> {
+            unreachable!("read-only test cache")
+        }
         async fn get(&self, key: &str) -> Option<Vec<u8>> {
             self.entries.get(key).cloned()
         }

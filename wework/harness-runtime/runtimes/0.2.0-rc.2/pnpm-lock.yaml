@@ -14,6 +14,9 @@ importers:
       '@deepseek-ai/dsh':
         specifier: 0.2.0-rc.2
         version: 0.2.0-rc.2(bbd6561d6318560b41147fd0e778bca7)
+      '@modelcontextprotocol/client':
+        specifier: 2.0.0
+        version: 2.0.0
       imapflow:
         specifier: 2.10.0
         version: 2.10.0

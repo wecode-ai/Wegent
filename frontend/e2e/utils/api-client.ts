@@ -591,8 +591,8 @@ export class ApiClient {
   /**
    * Generic DELETE request
    */
-  async delete<T = unknown>(endpoint: string): Promise<ApiResponse<T>> {
-    return this.call<T>('DELETE', endpoint)
+  async delete<T = unknown>(endpoint: string, data?: unknown): Promise<ApiResponse<T>> {
+    return this.call<T>('DELETE', endpoint, data)
   }
 }
 

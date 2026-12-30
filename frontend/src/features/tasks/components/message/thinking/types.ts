@@ -316,52 +316,10 @@ export function isTextBlock(block: MessageBlock): block is TextBlock {
 }
 
 /**
- * Type guard for ToolBlock
- */
-export function isToolBlock(block: MessageBlock): block is ToolBlock {
-  return block.type === 'tool'
-}
-
-/**
- * Type guard for SubagentBlock
- */
-export function isSubagentBlock(block: MessageBlock): block is SubagentBlock {
-  return block.type === 'subagent'
-}
-
-/**
  * Type guard for ThinkingBlock
  */
 export function isThinkingBlock(block: MessageBlock): block is ThinkingBlock {
   return block.type === 'thinking'
-}
-
-/**
- * Type guard for VideoBlock
- */
-export function isVideoBlock(block: MessageBlock): block is VideoBlock {
-  return block.type === 'video'
-}
-
-/**
- * Type guard for ImageBlock
- */
-export function isImageBlock(block: MessageBlock): block is ImageBlock {
-  return block.type === 'image'
-}
-
-/**
- * Type guard for GuidanceBlock
- */
-export function isGuidanceBlock(block: MessageBlock): block is GuidanceBlock {
-  return block.type === 'guidance'
-}
-
-/**
- * Type guard for PromptOptimizationBlock
- */
-export function isPromptOptimizationBlock(block: MessageBlock): block is PromptOptimizationBlock {
-  return block.type === 'prompt_optimization'
 }
 
 /**
@@ -487,17 +445,6 @@ export interface SystemInfoDisplayProps {
 export interface ErrorDisplayProps {
   errorMessage: string
   executionType?: string
-}
-
-/**
- * Props for CollapsibleContent component
- */
-export interface CollapsibleContentProps {
-  content: string
-  maxLines?: number
-  maxLength?: number
-  uniqueId: string
-  colorClass?: string
 }
 
 /**

@@ -1,21 +1,97 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, test } from 'vitest'
+import { promisify } from 'node:util'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { materializeBundledPluginResources } from './lib/bundled-plugin-resources.mjs'
+import { stageCloudBuiltinPlugins } from '../../scripts/stage-cloud-builtin-plugins.mjs'
 
 let fixtureRoot
 
 afterEach(async () => {
   if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true })
   fixtureRoot = undefined
+  vi.unstubAllEnvs()
 })
 
 describe('bundled plugin resources', () => {
+  test('stages complete portable cloud releases from the default marketplace', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-cloud-builtin-resources-'))
+    const workspaceRoot = fileURLToPath(new URL('../../', import.meta.url))
+    await promisify(execFile)(process.execPath, [
+      '--no-experimental-strip-types',
+      '--input-type=module',
+      '-e',
+      'const { stageCloudBuiltinPlugins } = await import(process.argv[1]); await stageCloudBuiltinPlugins(process.argv[2], process.argv[3])',
+      new URL('../../scripts/stage-cloud-builtin-plugins.mjs', import.meta.url).href,
+      workspaceRoot,
+      fixtureRoot,
+    ])
+    const root = join(fixtureRoot, 'wework-personal')
+    const catalog = JSON.parse(
+      await readFile(join(root, '.agents/plugins/marketplace.json'), 'utf8')
+    )
+    for (const entry of catalog.plugins) {
+      if (entry.policy?.installation !== 'INSTALLED_BY_DEFAULT') continue
+      const manifest = JSON.parse(
+        await readFile(join(root, 'plugins', entry.name, '.codex-plugin/plugin.json'), 'utf8')
+      )
+      expect(manifest).toMatchObject({ name: entry.name, weworkBuiltin: true })
+    }
+    await expect(
+      readFile(
+        join(root, 'plugins/wework-docs/skills/wework-docs/references/zh/plugins-and-skills.md'),
+        'utf8'
+      )
+    ).resolves.toContain('插件')
+    await expect(
+      readFile(
+        join(root, 'plugins/wework-plugin-developer/skills/develop-wework-plugin/SKILL.md'),
+        'utf8'
+      )
+    ).resolves.toContain('Wework')
+    await expect(
+      readFile(join(root, 'plugins/wework-image-generation-builtin/.mcp.json'), 'utf8')
+    ).resolves.toContain('node')
+    const tools = join(root, 'plugins/smart-app-builder/scripts/project-sdk')
+    expect((await readdir(tools)).sort()).toEqual([
+      'README.md',
+      'build.mjs',
+      'scaffold.mjs',
+      'wegent.d.ts',
+      'wegent.js',
+    ])
+    expect(await readdir(fixtureRoot)).not.toContain('bin')
+  })
+  test('builds an isolated project release even on a symlinked SDK path', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-project-sdk-'))
+    const workspaceRoot = fileURLToPath(new URL('../../', import.meta.url))
+    const tools = join(fixtureRoot, 'project-sdk')
+    await symlink(join(workspaceRoot, 'packages/smart-app-sdk'), tools, 'junction')
+    const app = join(fixtureRoot, 'example')
+    const release = join(fixtureRoot, 'release')
+    const run = promisify(execFile)
+    await run(process.execPath, [join(tools, 'scaffold.mjs'), app], { cwd: fixtureRoot })
+    await writeFile(join(app, 'cases.json'), '[]')
+    await run(process.execPath, [join(tools, 'build.mjs'), app, release], { cwd: fixtureRoot })
+    expect((await readdir(release)).sort()).toEqual(['dist', 'project-app.json'])
+    const { entry } = JSON.parse(await readFile(join(release, 'project-app.json'), 'utf8'))
+    expect((await readFile(join(release, entry))).length).toBeGreaterThan(0)
+    expect(await readFile(join(release, 'dist/wegent.js'))).toEqual(
+      await readFile(join(workspaceRoot, 'packages/smart-app-sdk/wegent.js'))
+    )
+  })
+  test('rejects invalid source provenance before materializing resources', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-cloud-builtin-provenance-'))
+    vi.stubEnv('WEWORK_SOURCE_SHA', 'invalid-source-revision')
+    await expect(stageCloudBuiltinPlugins(fixtureRoot)).rejects.toThrow('WEWORK_SOURCE_SHA')
+    expect(await readdir(fixtureRoot)).toEqual([])
+  })
   test('keeps the Wework Space release identity consistent across harnesses', async () => {
     const marketplaceRoot = fileURLToPath(
       new URL('../resources/bundled-plugins/wework-personal/', import.meta.url)
@@ -63,7 +139,7 @@ describe('bundled plugin resources', () => {
     ).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  test('projects a nested official Codex plugin from its outer Wework package', async () => {
+  test('checks the icon size limit when staging a nested official Codex plugin', async () => {
     fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-bundled-plugin-resources-'))
     const weworkRoot = join(fixtureRoot, 'wework')
     const destination = join(fixtureRoot, 'resources')
@@ -86,11 +162,16 @@ describe('bundled plugin resources', () => {
       name: '@wework/developer',
       wework: { codexPlugin: './codex-plugin' },
     })
-    await json(join(weworkRoot, 'dsh/developer/codex-plugin/.codex-plugin/plugin.json'), {
+    const pluginRoot = join(weworkRoot, 'dsh/developer/codex-plugin')
+    await json(join(pluginRoot, '.codex-plugin/plugin.json'), {
       name: 'developer',
       version: '0.1.1',
       skills: './skills/',
+      interface: { logo: './assets/icon.png', logoDark: './assets/dark.png' },
     })
+    const iconLimit = 256 * 1024
+    await file(join(pluginRoot, 'assets/icon.png'), Buffer.alloc(iconLimit))
+    await file(join(pluginRoot, 'assets/dark.png'), Buffer.alloc(iconLimit + 1))
     await file(
       join(weworkRoot, 'dsh/developer/codex-plugin/skills/develop/SKILL.md'),
       [
@@ -115,6 +196,10 @@ describe('bundled plugin resources', () => {
       "export const demo = 'usable'\n"
     )
 
+    await expect(materializeBundledPluginResources(weworkRoot, destination)).rejects.toThrow(
+      /developer.*dark\.png.*262145.*262144/
+    )
+    await file(join(pluginRoot, 'assets/dark.png'), Buffer.alloc(iconLimit))
     await materializeBundledPluginResources(weworkRoot, destination)
 
     await expect(

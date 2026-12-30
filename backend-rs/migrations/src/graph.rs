@@ -7,6 +7,11 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub struct Revision {
+    /// Additional DDL owned by a downstream distribution, executed in this revision.
+    #[serde(skip)]
+    pub after_upgrade: Vec<String>,
+    #[serde(skip)]
+    pub before_downgrade: Vec<String>,
     pub revision: String,
     pub parents: Vec<String>,
     pub source: String,
@@ -26,9 +31,23 @@ pub struct Step {
 pub struct Condition {
     pub query: String,
     pub nonzero: bool,
+    /// Reuse this creation guard when a fresh schema already contains the table.
+    pub precreated_table: Option<String>,
+}
+
+/// A distribution may extend the embedded catalog before graph validation.
+/// Register once before starting the CLI or server. Parsing fixtures remains isolated.
+type Extension = fn(&mut Vec<Revision>, &mut Vec<super::Table>) -> Result<()>;
+static EXTENSION: std::sync::OnceLock<Extension> = std::sync::OnceLock::new();
+
+pub fn register_extension(extension: Extension) -> Result<()> {
+    EXTENSION
+        .set(extension)
+        .map_err(|_| anyhow::anyhow!("migration extension already registered"))
 }
 
 pub struct Graph {
+    pub(crate) extra_tables: Vec<super::Table>,
     pub revisions: Vec<Revision>,
     index: BTreeMap<String, usize>,
     pub head: String,
@@ -36,11 +55,22 @@ pub struct Graph {
 
 impl Graph {
     pub fn load() -> Result<Self> {
-        Self::parse(&format!("[{}]", super::assets::REVISIONS.join(",")))
+        Self::build(
+            &format!("[{}]", super::assets::REVISIONS.join(",")),
+            EXTENSION.get().copied(),
+        )
     }
 
     pub fn parse(json: &str) -> Result<Self> {
-        let revisions: Vec<Revision> = serde_json::from_str(json)?;
+        Self::build(json, None)
+    }
+
+    fn build(json: &str, extension: Option<Extension>) -> Result<Self> {
+        let mut revisions: Vec<Revision> = serde_json::from_str(json)?;
+        let mut extra_tables = Vec::new();
+        if let Some(extend) = extension {
+            extend(&mut revisions, &mut extra_tables)?;
+        }
         let index: BTreeMap<_, _> = revisions
             .iter()
             .enumerate()
@@ -65,6 +95,7 @@ impl Graph {
             "expected one migration head, found {heads:?}"
         );
         let graph = Self {
+            extra_tables,
             revisions,
             index,
             head: heads.pop_first().unwrap(),
@@ -175,23 +206,49 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extension_is_validated_as_part_of_the_graph() {
+        let source = r#"[{"revision":"tip","parents":["branch"],"source":"tip"}]"#;
+        assert!(Graph::parse(source).is_err());
+        let graph = Graph::build(
+            source,
+            Some(|revisions, tables| {
+                revisions.push(serde_json::from_str(
+                    r#"{"revision":"branch","parents":[],"source":"branch"}"#,
+                )?);
+                tables.push(super::super::Table {
+                    table: "extension_table".into(),
+                    statements: vec!["CREATE TABLE extension_table(id INT)".into()],
+                });
+                Ok(())
+            }),
+        )
+        .unwrap();
+        assert_eq!(graph.head, "tip");
+        assert_eq!(graph.extra_tables[0].table, "extension_table");
+        assert_eq!(
+            graph.upgrade(&BTreeSet::new(), "tip").unwrap()[0].revision,
+            "branch"
+        );
+        assert!(Graph::parse(source).is_err());
+    }
     use super::*;
 
     #[test]
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
-        assert_eq!(graph.revisions.len(), 68);
-        assert_eq!(graph.head, "d91c4a7e2b50");
+        assert_eq!(graph.revisions.len(), 85);
+        assert_eq!(graph.head, "ab581e36f7c2");
         assert_eq!(
             graph
                 .revisions
                 .iter()
                 .filter(|r| r.parents.len() > 1)
                 .count(),
-            6
+            10
         );
         let plan = graph.upgrade(&BTreeSet::new(), &graph.head).unwrap();
-        assert_eq!(plan.len(), 68);
+        assert_eq!(plan.len(), 85);
         let mut applied = BTreeSet::new();
         for revision in plan {
             assert!(revision.parents.iter().all(|p| applied.contains(p)));
@@ -224,6 +281,89 @@ mod tests {
         );
         applied.remove("580031eb7ddc");
         assert_eq!(graph.frontier(&applied).unwrap(), heads);
+    }
+
+    #[test]
+    fn oauth_and_execution_index_heads_only_apply_the_missing_branch() {
+        let graph = Graph::load().unwrap();
+        let merged = "f6b93ce284a1";
+        let oauth = "d780a2eca7fb";
+        let indexes = "bf523619da80";
+        for (start, missing) in [
+            (oauth, &["c4f29d1e803b", indexes][..]),
+            (indexes, &["b591ac08e2d4", "c6286d1c45ab", oauth][..]),
+        ] {
+            let up = graph
+                .upgrade(&BTreeSet::from([start.into()]), merged)
+                .unwrap();
+            let down = graph
+                .downgrade(&BTreeSet::from([merged.into()]), start)
+                .unwrap();
+            let expected = missing.iter().copied().chain([merged]);
+            assert!(up.iter().map(|r| r.revision.as_str()).eq(expected.clone()));
+            assert!(down.iter().rev().map(|r| r.revision.as_str()).eq(expected));
+        }
+    }
+
+    #[test]
+    fn comment_activation_and_provider_heads_converge() {
+        let graph = Graph::load().unwrap();
+        let from_comments = graph
+            .upgrade(&BTreeSet::from(["d91c4a7e2b50".into()]), &graph.head)
+            .unwrap();
+        assert_eq!(
+            from_comments
+                .iter()
+                .map(|revision| revision.revision.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "7ef1392c6bd0",
+                "e2f6c951a40b",
+                "f21c8d307a62",
+                "a7c90d4e13bf",
+                "6a21c9de5e74",
+                "b8ea6039f14c",
+                "c9f6ea420d17",
+                "d72be4c081af",
+                "e58a37b2904c",
+                "a48dce2fe173",
+                "b591ac08e2d4",
+                "c6286d1c45ab",
+                "d780a2eca7fb",
+                "c4f29d1e803b",
+                "bf523619da80",
+                "f6b93ce284a1",
+                "ab581e36f7c2"
+            ],
+        );
+        let from_providers = graph
+            .upgrade(&BTreeSet::from(["7ef1392c6bd0".into()]), &graph.head)
+            .unwrap();
+        assert_eq!(
+            from_providers
+                .iter()
+                .map(|revision| revision.revision.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "d91c4a7e2b50",
+                "e2f6c951a40b",
+                "f21c8d307a62",
+                "a7c90d4e13bf",
+                "6a21c9de5e74",
+                "b8ea6039f14c",
+                "c9f6ea420d17",
+                "d72be4c081af",
+                "e58a37b2904c",
+                "a48dce2fe173",
+                "b591ac08e2d4",
+                "c6286d1c45ab",
+                "d780a2eca7fb",
+                "c4f29d1e803b",
+                "bf523619da80",
+                "f6b93ce284a1",
+                "ab581e36f7c2"
+            ],
+        );
     }
 
     #[test]

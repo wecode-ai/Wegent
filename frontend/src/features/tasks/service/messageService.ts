@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Team, GitRepoInfo, GitBranch, TaskDetail, TaskType } from '@/types/api'
+import type { Team, GitRepoInfo, GitBranch, TaskType } from '@/types/api'
 import { taskApis, CreateTaskRequest } from '@/apis/tasks'
 
 /**
@@ -84,20 +84,6 @@ export function isCodingAgent(team: Team | null): boolean {
  */
 export function canSwitchModelAfterMessages(team: Team | null): boolean {
   return isChatShell(team) || isCodingAgent(team)
-}
-
-/**
- * Check if a task uses Chat Shell type based on team information.
- * Now relies solely on team.agent_type since subtasks are managed by TaskStateMachine.
- *
- * @param taskDetail - Task detail to check
- * @returns true if the task uses Chat Shell
- */
-export function isTaskChatShell(taskDetail: TaskDetail | null): boolean {
-  if (!taskDetail) return false
-
-  // Check team's agent_type (primary source of truth)
-  return isChatShell(taskDetail.team)
 }
 
 /**

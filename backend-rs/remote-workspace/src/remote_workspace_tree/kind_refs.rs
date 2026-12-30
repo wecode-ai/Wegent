@@ -27,7 +27,7 @@ use wegent_capabilities::user_cache;
 pub(crate) async fn convert_team_dict<M>(
     kinds: &KindStore<'_, M, impl brz_redis::Redis>,
     team: &super::kinds::KindRecord,
-    user_id: i64,
+    _user_id: i64,
 ) -> Result<(), ApiError>
 where
     M: brz_mysql::Mysql,
@@ -38,7 +38,7 @@ where
         .as_ref()
         .and_then(|spec| spec.members.as_ref());
     let is_group_resource = team.namespace != "default";
-    let mut first_bot_id: Option<i64> = None;
+
     for member in members
         .into_iter()
         .flatten()
@@ -48,44 +48,15 @@ where
             continue;
         };
         let bot = if is_group_resource {
-            kinds.get_group("Bot", &namespace, &name).await?
+            kinds.get_group_text("Bot", &namespace, &name).await?
         } else {
             kinds
                 .get_by_name_and_namespace(team.user_id, "Bot", &namespace, &name)
                 .await?
         };
         let Some(bot) = bot else { continue };
-        if first_bot_id.is_none() {
-            first_bot_id = Some(bot.id);
-        }
-        let summary_user_id = if is_group_resource {
-            bot.user_id
-        } else {
-            user_id
-        };
+        let summary_user_id = bot.user_id;
         get_bot_summary(kinds, &bot, summary_user_id).await?;
-    }
-    // Agent-type lookup: the first bot again (`kindReader.get_by_id`), then
-    // its shell through the cached reader. Only the shell read produces
-    // cache traffic; the resulting `agent_type` is unused by the tree.
-    if let Some(first_bot_id) = first_bot_id
-        && let Some(first_bot) = kinds.get_by_id("Bot", first_bot_id).await?
-    {
-        let shell_user_id = if is_group_resource {
-            first_bot.user_id
-        } else {
-            user_id
-        };
-        let first_bot_crd = CrdDocument::project(&first_bot.json.0);
-        if let Some((name, namespace)) = first_bot_crd
-            .spec
-            .as_ref()
-            .and_then(|spec| reference_parts(&spec.shell_ref))
-        {
-            let _shell = kinds
-                .get_by_name_and_namespace(shell_user_id, "Shell", &namespace, &name)
-                .await?;
-        }
     }
     Ok(())
 }
@@ -104,13 +75,26 @@ where
     let crd = CrdDocument::project(&bot.json.0);
     let spec = crd.spec.as_ref();
     if let Some((name, namespace)) = spec.and_then(|spec| reference_parts(&spec.shell_ref)) {
-        let _shell = kinds
-            .get_by_name_and_namespace(user_id, "Shell", &namespace, &name)
-            .await?;
+        if namespace == "default" && user_id != 0 {
+            wegent_capabilities::shell_lookup::resolve_default_shell(kinds.mysql, user_id, &name)
+                .await
+                .map_err(super::error::database_query_failed)?;
+        } else if user_id == 0 && namespace == "default" {
+            let sql = wegent_capabilities::shell_lookup::shell_named_public_statement(&[name]);
+            let _: Vec<brz_mysql::MysqlRow> = kinds
+                .mysql
+                .fetch_all(sql, ())
+                .await
+                .map_err(super::error::database_query_failed)?;
+        } else {
+            kinds
+                .get_by_name_and_namespace_text(user_id, "Shell", &namespace, &name)
+                .await?;
+        }
     }
     if let Some((name, namespace)) = spec.and_then(|spec| reference_parts(&spec.model_ref)) {
         let model = kinds
-            .get_by_name_and_namespace(user_id, "Model", &namespace, &name)
+            .get_by_name_and_namespace_text(user_id, "Model", &namespace, &name)
             .await?;
         // `is_public_model_allowed_for_user_id`
         // (`app.services.adapters/public_model.py`): a public row (owner user
@@ -146,7 +130,6 @@ where
 #[derive(Default)]
 pub(crate) struct SummaryCaches {
     models: Vec<(i64, String, String)>,
-    shells: Vec<(i64, String, String)>,
 }
 
 impl SummaryCaches {
@@ -173,17 +156,97 @@ where
         let key = (bot.user_id, namespace.clone(), name.clone());
         if !SummaryCaches::seen(&mut caches.models, key) {
             let _model = kinds
-                .get_by_name_and_namespace(bot.user_id, "Model", &namespace, &name)
+                .get_by_name_and_namespace_text(bot.user_id, "Model", &namespace, &name)
                 .await?;
         }
     }
-    if let Some((name, namespace)) = spec.and_then(|spec| reference_parts(&spec.shell_ref)) {
-        let key = (bot.user_id, namespace.clone(), name.clone());
-        if !SummaryCaches::seen(&mut caches.shells, key) {
-            let _shell = kinds
-                .get_by_name_and_namespace(bot.user_id, "Shell", &namespace, &name)
-                .await?;
-        }
+    Ok(())
+}
+
+/// Resolve direct shells, then approved personal references and public defaults before model reads.
+pub(super) async fn subtask_shells(
+    mysql: &impl brz_mysql::Mysql,
+    bots: &[super::kinds::KindRecord],
+) -> Result<(), ApiError> {
+    use wegent_resource_store::kind_rows::KIND_COLUMNS;
+    use wegent_task_store::sql_support::quote_sql_literal;
+    let refs = bots
+        .iter()
+        .filter_map(|bot| {
+            let crd = CrdDocument::project(&bot.json.0);
+            let (name, namespace) = reference_parts(&crd.spec.as_ref()?.shell_ref)?;
+            Some((bot.user_id, name, namespace))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let relation = refs
+        .iter()
+        .map(|(owner, name, namespace)| {
+            format!(
+                "SELECT {owner} AS owner_id, {} AS name, {} AS namespace",
+                quote_sql_literal(name),
+                quote_sql_literal(namespace)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let sql = format!(
+        "SELECT anon_1.owner_id AS anon_1_owner_id, anon_1.name AS anon_1_name, anon_1.namespace AS anon_1_namespace, {KIND_COLUMNS} FROM ({relation}) AS anon_1 INNER JOIN kinds ON kinds.name = anon_1.name AND kinds.namespace = anon_1.namespace AND kinds.user_id = anon_1.owner_id WHERE kinds.kind = 'Shell' AND kinds.is_active IS true ORDER BY kinds.id"
+    );
+    let direct: Vec<brz_mysql::MysqlRow> = mysql
+        .fetch_all(sql, ())
+        .await
+        .map_err(super::error::database_query_failed)?;
+    let mut missing = refs;
+    for row in direct {
+        let key = (
+            row.get_at(0).map_err(super::error::database_query_failed)?,
+            row.get_at(1).map_err(super::error::database_query_failed)?,
+            row.get_at(2).map_err(super::error::database_query_failed)?,
+        );
+        missing.remove(&key);
+    }
+    let owners = missing
+        .iter()
+        .filter(|(_, _, ns)| ns == "default")
+        .map(|(owner, _, _)| *owner)
+        .collect::<std::collections::BTreeSet<_>>();
+    if owners.is_empty() {
+        return Ok(());
+    }
+    let requested = owners
+        .iter()
+        .map(|owner| format!("SELECT {owner} AS owner_id, '{owner}' AS entity_id"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let referenced: Vec<brz_mysql::MysqlRow> = mysql.fetch_all(format!(
+        "SELECT anon_1.owner_id AS anon_1_owner_id, {KIND_COLUMNS} \
+         FROM ({requested}) AS anon_1 INNER JOIN resource_members ON resource_members.entity_id = anon_1.entity_id \
+         INNER JOIN kinds ON kinds.id = resource_members.resource_id \
+         WHERE resource_members.resource_type = 'Shell' AND resource_members.entity_type = 'user' \
+         AND resource_members.status = 'approved' AND kinds.kind = 'Shell' AND kinds.user_id != 0 \
+         AND kinds.is_active IS true ORDER BY kinds.id"
+    ), ()).await.map_err(super::error::database_query_failed)?;
+    for row in referenced {
+        let owner = row.get_at(0).map_err(super::error::database_query_failed)?;
+        let name = row.get_at(4).map_err(super::error::database_query_failed)?;
+        missing.remove(&(owner, name, "default".to_string()));
+    }
+    let names = missing
+        .into_iter()
+        .filter(|(_, _, ns)| ns == "default")
+        .map(|(_, name, _)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    if !names.is_empty() {
+        let sql = wegent_capabilities::shell_lookup::shell_named_public_statement(
+            &names.into_iter().collect::<Vec<_>>(),
+        );
+        let _: Vec<brz_mysql::MysqlRow> = mysql
+            .fetch_all(sql, ())
+            .await
+            .map_err(super::error::database_query_failed)?;
     }
     Ok(())
 }
@@ -192,6 +255,35 @@ where
 mod tests {
     use super::*;
     use crate::remote_workspace_tree::kinds::KindRecord;
+
+    #[tokio::test]
+    async fn missing_default_shell_checks_approved_references_before_public_once() {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        let bot = || {
+            let mut bot = team_record(17, "default", "bot", "default");
+            bot.kind = "Bot".to_owned();
+            bot.json.0 = serde_json::json!({
+                "kind":"Bot", "spec":{"shellRef":{"name":"Chat","namespace":"default"}}
+            });
+            bot
+        };
+        subtask_shells(&mysql, &[bot(), bot()]).await.unwrap();
+        let queries = mysql.queries();
+        assert_eq!(queries.len(), 3);
+        assert!(queries[0].sql.contains("kinds.user_id = anon_1.owner_id"));
+        assert!(
+            queries[1]
+                .sql
+                .contains("SELECT 17 AS owner_id, '17' AS entity_id")
+        );
+        assert!(
+            queries[1]
+                .sql
+                .contains("resource_members.status = 'approved'")
+        );
+        assert!(queries[2].sql.contains("kinds.user_id = 0"));
+        assert!(queries.iter().all(|q| !q.sql.contains("UNION ALL")));
+    }
 
     fn team_record(
         user_id: i64,
@@ -322,7 +414,7 @@ mod tests {
         assert!(
             queries[0]
                 .sql
-                .contains("WHERE kinds.kind = ? AND kinds.namespace = ?"),
+                .contains("WHERE kinds.kind = 'Bot' AND kinds.namespace = 'Feed-Monitor'"),
             "{}",
             queries[0].sql
         );

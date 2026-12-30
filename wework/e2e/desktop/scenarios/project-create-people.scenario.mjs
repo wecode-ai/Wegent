@@ -1,3 +1,4 @@
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
@@ -126,7 +127,7 @@ export function createDesktopScenario({ workbenchReadyTimeoutMs }) {
     },
     async verify(control) {
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', selector('workspace-tab-select-fixed-board'))
+      await selectDesktopView(control, 'board', workbenchReadyTimeoutMs)
       await control.command('waitFor', `${CONTENT} ${selector('collaboration-platform-root')}`, {
         timeoutMs: workbenchReadyTimeoutMs,
       })

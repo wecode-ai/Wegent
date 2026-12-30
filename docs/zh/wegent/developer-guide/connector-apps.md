@@ -31,7 +31,7 @@ Connector Apps 让 Wework 在不修改 Codex 源码、也不依赖 ChatGPT 登�
 
 - Chat 中未命中的 lazy App 通过 `load_skill` 挂载 MCP；显式选择文档 Provider 时直接挂载其已授权、可见且启用的 App，未挂载时不能标记为 ready。
 - 云端 Codex/ClaudeCode 中，即使没有关键词或没有命中，lazy App 仍提供 `_wegent_discover__<slug>` 和 `_wegent_call__<slug>` 两个轻量工具。请求头 `X-Connector-Loading: lazy` 让目录不探测上游；discover 返回实际白名单工具、schema 和 `rawToolName`，call 的 `name` 使用该原始上游名字，并执行原有权限检查。ClaudeCode 所有已授权 lazy App 共用短名称 `wca`、`alwaysLoad: true` 的服务器，包括关键词命中和显式 Skill 加载；关键词命中仍预加载完整 schema，其轻量调用入口保持可用。该服务器不带 App scope，列表只包含当前用户可见且已授权的 lazy App。这样即使 slug 达到 100 字符，完整 `mcp__wca___wegent_discover__<slug>` 名称也不超过 Claude 的 128 字符限制。
-- 桌面同步使用 `X-Connector-Loading: compact` 读取已安装应用和 Runtime 目录。目录只含 static 工具和 lazy 轻量入口，lazy 上游仅在 discover 时连接。设置页仍默认读取完整目录；模式切换会更新本地 Skill 和工具目录。
+- 桌面同步使用 `X-Connector-Loading: compact` 读取已安装应用和 Runtime 目录。目录只含 static 工具和 lazy 轻量入口，lazy 上游仅在 discover 时连接。输入框插件列表使用 `X-Connector-Loading: cached`，按完整目录判断可用性。两种后台请求都复用有效缓存。设置页默认向上游实时读取完整目录；模式切换会更新本地 Skill 和工具目录。
 
 管理后台新增应用时，`keywords` 默认填入应用的显示名和标识名；标识名中的 `-`、`_` 会替换为空格（例如 slug `dingtalk_ai_table` 生成 `dingtalk ai table`）。管理员手动修改关键词后，不会再随名称自动变化。
 
@@ -82,12 +82,18 @@ GIT_TOKEN_AES_IV="$(openssl rand -base64 12 | head -c 16)"
 - Connector App 定义存储在 `kinds` 表中，`kind = "ConnectorApp"`，`namespace = "system"`，`user_id = 0`，`metadata.name` 对应 app `slug`。所有目录入口只读取该系统 owner 的有效应用，其他 owner 或 namespace 的同名资源不能进入目录。
 - App 可声明为 MCP 上游或 HTTP API 上游；主要配置位于 `Kind.json.spec`。
 - 管理员固定请求头加密后存储在 `Kind.json.spec.providerHeadersEncrypted`。
-- Connector App、用户连接和 OAuth 临时会话复用 `kinds` 表，分别使用 `ConnectorApp`、`ConnectorConnection` 和缓存中的短时会话，不引入新的物理表。
-- 动态注册的 OAuth 客户端保存在 `Kind.json.spec.oauthClientEncrypted`。管理员在应用卡片上删除应用是物理删除：`ConnectorApp` 记录、该应用缓存的 OAuth 客户端以及所有用户的 `ConnectorConnection` 会一并移除，因此删除需要两次确认，且不可恢复。内置应用只在首次成功 bootstrap 时补齐；bootstrap 完成后删除内置应用不会在下一次启动时自动补回。重新添加应用后，下一次授权会重新注册客户端。
+- `kinds` 表保存 `ConnectorApp`、`ConnectorConnection` 和 `ConnectorOAuthRegistration`。OAuth 短时会话使用缓存。
+- 动态客户端在每个连接器和回调地址首次授权时注册，后续授权复用匹配的注册。用户连接在授权完成时保存 `oauthRegistrationId`，续期使用该 ID 对应的客户端。升级后，缺少绑定的旧动态连接即使 access token 尚未过期，也需要重新授权。
+- 共用数据库的环境滚动升级时，先将测试账号和连接器的手动刷新、任务自动刷新都路由到新版实例，并排空旧实例的相关请求，再为该账号重新授权。旧实例不会读取刷新租约，仍可能消费同一份 refresh token。若无法隔离两类请求，等旧实例排空后再测试共享库。待处理两类请求的实例全部升级且旧请求排空后，用同一份授权同时触发两类刷新，确认上游只收到一次令牌交换，再开放其他账号重新授权。
+- 如果需要回滚，先暂停新版签发的授权的刷新请求，等处理这些请求的实例恢复读取注册绑定后再开放。
+- 管理员从应用卡片删除应用时，会永久移除应用和用户连接。因此删除需要两次确认，且不可恢复。内置应用只在首次成功初始化时创建。重新添加应用后，下一次授权会注册客户端。
+- 同一连接器和回调地址在 OAuth 配置和 epoch 稳定时复用一条注册。清除客户端会使旧注册失效，记录保留至应用删除。删除应用时，同一个数据库事务会移除这个应用的全部本地注册，包括历史 epoch 和不同回调地址的注册。
+- 如果环境已部署过仍以哈希命名注册的试用版本，先排空该版本的授权写入，再运行注册名称迁移。迁移保留数据库行 ID，现有授权的注册绑定继续有效。
 - 最近一次成功发现的工具摘要按用户缓存在 `ConnectorConnection` 的 `toolSummaries` 中；多实例部署共享同一数据库，因此不存在实例本地缓存不一致。动态客户端注册使用共享分布式锁，避免多个实例并发重复注册。
 - 完整重新授权清空旧账号工具摘要；普通 token 刷新保留摘要。发现结果和错误按实际请求使用的凭据条件写入，旧账号的延迟响应不能覆盖新账号状态。
 - OAuth 回调只允许处理一次，成功会话的轮询保持幂等。落库前重新确认应用身份、可见权限及资源地址；授权期间删除、同名重建、停用或改址的应用不能接收旧会话的授权。
-- 修改 MCP 地址或认证方式会清除缓存的 OAuth 客户端，并物理删除该应用原有用户连接，防止旧凭据被发送到新资源。
+- 修改 MCP 地址或认证方式会使历史注册失效，并删除该应用的旧用户连接，防止旧凭据被发送到新资源。
+- 清除 OAuth 客户端后，其注册立即失效。需要重新授权的连接仍会显示，用户重新授权后方可调用工具。
 - Connector 的出站请求忽略进程级代理设置。建立连接失败时会在连接层重试 2 次，只覆盖 DNS/TCP/TLS 握手，不会重放已经发出的请求；上游网关某个出口短暂返回无效证书时，重试会重新解析并连接其他出口。重试仍失败时，502 响应会区分为 TLS 证书校验失败、连接失败或超时，便于定位问题，其中鉴权类失败仍按未授权处理。
 - App 停用后会立即从用户目录和 Runtime 中消失。
 - 管理员可以替换或显式清除固定请求头；留空编辑框默认保留已加密的现值。
@@ -144,3 +150,13 @@ GIT_TOKEN_AES_IV="$(openssl rand -base64 12 | head -c 16)"
 **历史 API Key 配置保持兼容**：如果用户此前为这些服务保存过个人 Streamable HTTP 地址（形如 `https://mcp-gw.dingtalk.com/server/<token>?key=<key>`），运行时仍保留 Skill 的 `mcpServers` 占位符并在构建请求时沿用该地址，不会要求重新授权，对话引导也不会提示授权。只有没有个人地址时，工具才来自 Connector App；一旦该 Connector App 完成 OAuth 授权，则由它接管工具面，避免同一批工具重复暴露。
 
 这个设计不使用 Codex 的原生 `codex_apps` Server。原生 Server 的 ChatGPT 认证和远端 App 目录属于 Codex 自身能力；Wegent 在 Executor 边界统一转换成标准 MCP，因此上游无论是 MCP 还是 HTTP API，都无需修改或登录 Codex。
+
+## 个人 MCP 与局部同步
+
+登录用户可以向 `POST /api/connector-apps/personal` 提交仅包含 `url` 的 JSON 对象。Backend 对公网 HTTPS 服务执行 OAuth 发现，要求支持动态客户端注册。地址不可包含用户信息、查询参数或片段。需要预注册的服务仍由管理员配置。
+
+Backend 在现有 `kinds` 中保存 `PersonalConnectorApp` 和用户关联 `PersonalConnectorLink`。同一用户重复提交相同地址时复用原定义。分享的智能体通过 `X-Connector-App` 引用服务，接收人可读取服务信息并建立自己的授权。服务地址中不得放入凭据。运行时按当前用户读取授权，断开只影响该用户。
+
+个人服务默认按需加载。Wework 续期运行时令牌时无需重建目录。授权变化后按应用查询，Executor 用 `appScope` 更新单个应用，空列表只移除该应用。Backend 合并同一授权的并发工具发现。配置 Redis 后可跨实例协调发现，并限制同一来源的并发。Redis 不可用时仅保留进程内限制。
+
+共享详情仅向有委托权限的接收人返回主机器人引用的连接器标识。展开“管理我的连接”后，客户端每批查询最多 32 个标识，分别展示当前用户的授权状态。客户端每 15 分钟独立同步目录，令牌续期不触发目录同步。

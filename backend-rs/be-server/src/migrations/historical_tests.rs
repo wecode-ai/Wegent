@@ -185,10 +185,23 @@ async fn staged_builtin_is_packaged_and_published_to_marketplace() -> Result<()>
         let script=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/builtin-plugin-staging.mjs");
         let status=std::process::Command::new("node").args(["--input-type=module","-e","const {stageBuiltinPlugin,builtinPluginStagingDefinitions}=await import(process.argv[1]); await stageBuiltinPlugin(builtinPluginStagingDefinitions[0],{sourceRoot:process.argv[2],workspaceRoot:process.argv[3],required:true});"]).arg(format!("file://{}",script.display())).arg(root.join("source")).arg(&root).status()?;
         ensure!(status.success(),"staging failed");
-        let outcome=crate::initialization::test_publish_builtin(mysql,root.join("backend-rs/init_data/plugins/wegent-sites"),"wegent-sites").await;
+        let staged = root.join("backend-rs/init_data/plugins");
+        let outcome = async {
+            crate::initialization::test_sync_builtins(mysql, staged.clone()).await?;
+            mysql.execute(
+                "CREATE TRIGGER reject_package_rewrite BEFORE UPDATE ON skill_binaries FOR EACH ROW \
+                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'unchanged built-in package was rewritten'",
+                (),
+            ).await?;
+            mysql.execute(
+                "UPDATE kinds SET is_active = NULL WHERE user_id = 0 AND kind = 'PluginMarketplaceItem'",
+                (),
+            ).await?;
+            crate::initialization::test_sync_builtins(mysql, staged).await
+        }.await;
         std::fs::remove_dir_all(&root)?;
         outcome?;
-        let rows=data(mysql,"SELECT JSON_OBJECT('name',JSON_UNQUOTE(JSON_EXTRACT(k.json,'$.spec.name')),'state',JSON_UNQUOTE(JSON_EXTRACT(k.json,'$.status.state')),'size',OCTET_LENGTH(b.binary_data)) AS data FROM kinds k JOIN skill_binaries b ON b.kind_id=k.id WHERE k.kind='PluginMarketplaceItem'").await?;
+        let rows=data(mysql,"SELECT JSON_OBJECT('name',JSON_UNQUOTE(JSON_EXTRACT(k.json,'$.spec.name')),'state',JSON_UNQUOTE(JSON_EXTRACT(k.json,'$.status.state')),'size',OCTET_LENGTH(b.binary_data)) AS data FROM kinds k JOIN skill_binaries b ON b.kind_id=k.id WHERE k.kind='PluginMarketplaceItem' AND k.is_active=true").await?;
         assert_eq!(rows.len(),1);
         assert_eq!(rows[0]["name"],"wegent-sites");
         assert_eq!(rows[0]["state"],"Available");

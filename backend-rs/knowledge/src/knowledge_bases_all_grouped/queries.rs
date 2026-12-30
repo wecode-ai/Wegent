@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Repository queries for `GET /api/knowledge-bases/all-grouped`: the
+//! Repository queries for grouped knowledge bases: the
 //! SQLAlchemy-rendered SELECT templates of the source service, plus the
 //! direct-access filter predicate built by
 //! `apply_direct_access_filter`.

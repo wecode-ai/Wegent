@@ -159,6 +159,11 @@ class RedisCache:
                 if sync_pool is not None:
                     sync_pool.disconnect()
 
+    async def publish(self, channel: str, payload: bytes) -> int:
+        """Send a transient notification using the caller's event loop."""
+        async with self._client_context() as client:
+            return await client.publish(channel, payload)
+
     async def subscribe(self, channel: str) -> tuple[Redis, PubSub]:
         """Open a dedicated subscription without borrowing the command pool.
 

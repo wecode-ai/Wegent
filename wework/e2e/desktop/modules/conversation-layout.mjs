@@ -1,3 +1,4 @@
+import { openComposerPluginPicker, closeComposerPluginPicker } from './plugin-regression-fixture.mjs'
 import { readNativeToolCallId } from './native-tool-call-id.mjs'
 import { waitForClosedStartupSplash } from './native-window-state.mjs'
 import { readFile, readdir } from 'node:fs/promises'
@@ -69,7 +70,7 @@ async function verifyShortConversationLayout({
     )
   )
   await prepareCompletedTurnScreenshot(control)
-  await verifyEmptyConversationFind(control, composerSelector)
+  await verifyEmptyConversationFind(control, composerSelector, resultDir)
   await captureVerificationScreenshot(control, 'short-conversation-00-ready.png')
   await control.command('fill', composerSelector, { value: FRESH_CHAT_PROMPT })
   await control.command('waitFor', composerSelector, {
@@ -424,13 +425,17 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
     originalTitle,
     'Escape saved the discarded rename draft'
   )
+  // Cloud CI run 48948500738 recorded the rename RPC completing 18 seconds after Enter,
+  // before the work-list refresh. Allow both acknowledgments before reopening the dialog.
+  const renameSaveTimeoutMs = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
   const changedTitle = `${originalTitle} keyboard check`
   await control.command('fill', renameInput, { value: changedTitle })
   await control.command('nativePress', renameInput, { key: 'Enter' })
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes(`rename-runtime-local-task-input-${taskId}`),
-    'Enter did not save and close the rename dialog'
+    'Enter did not save and close the rename dialog',
+    renameSaveTimeoutMs
   )
   await reopenRename()
   assert.equal(
@@ -443,11 +448,13 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes(`rename-runtime-local-task-input-${taskId}`),
-    'Could not restore the original title'
+    'Could not restore the original title',
+    renameSaveTimeoutMs
   )
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    await control.command('doubleClick', taskRow)
+    await control.command('hover', taskRow)
+    await control.command('click', `[data-testid="runtime-local-task-rename-${taskId}"]`)
     await control.command('waitFor', renameInput, { visible: true })
     assert.equal(
       await control.command('getActiveElementTestId', 'body'),
@@ -571,34 +578,6 @@ async function waitForSnapshot(
       ].includes(testId)
   )
   throw new Error(`${message}; relevant test IDs: ${JSON.stringify(relevantTestIds)}`)
-}
-
-async function openComposerPluginPicker(control) {
-  const before = JSON.parse(await control.command('snapshot', 'body'))
-  if (before.testIds.includes('composer-plugin-picker')) return
-  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  await control.command('waitFor', '[data-testid="composer-plugin-picker"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-}
-
-async function closeComposerPluginPicker(control) {
-  const open = JSON.parse(await control.command('snapshot', 'body'))
-  if (!open.testIds.includes('composer-plugin-picker')) return
-  await control.command('press', 'body', { key: 'Escape' })
-  const stillOpen = await waitForSnapshot(
-    control,
-    snapshot => !snapshot.testIds.includes('composer-plugin-picker'),
-    'Closing the composer plugin picker did not dismiss the menu',
-    DEFAULT_STEP_TIMEOUT_MS
-  ).catch(() => null)
-  if (stillOpen) return
-  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
-  await waitForSnapshot(
-    control,
-    snapshot => !snapshot.testIds.includes('composer-plugin-picker'),
-    'Closing the composer plugin picker did not dismiss the menu'
-  )
 }
 
 /**

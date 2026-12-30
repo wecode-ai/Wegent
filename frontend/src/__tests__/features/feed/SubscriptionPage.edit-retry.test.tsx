@@ -24,11 +24,7 @@ jest.mock('@/features/feed/contexts/subscriptionContext', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('next/dynamic', () => {
   return (loader: () => Promise<Record<string, React.ComponentType<Record<string, unknown>>>>) => {

@@ -99,11 +99,13 @@ fn payload() -> RegisterPayload {
 #[tokio::test]
 async fn registration_reads_and_writes_on_the_same_transaction() {
     let mut transaction = RecordingTransaction::default();
-    let outcome = upsert_registration(&mut transaction, 329, &payload(), None, Some("127.0.0.1"))
-        .await
-        .expect("transaction");
+    let (outcome, aliases_changed) =
+        upsert_registration(&mut transaction, 329, &payload(), None, Some("127.0.0.1"))
+            .await
+            .expect("transaction");
     // The committed row id comes from the real `last_insert_id`.
     assert!(outcome >= 0);
+    assert!(aliases_changed);
     let statements = transaction.statements();
     assert_eq!(statements.len(), 4, "{statements:?}");
     // `lock_device_owner` first: the owner row lock must cover the write.

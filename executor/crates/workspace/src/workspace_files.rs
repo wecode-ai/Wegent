@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use wegent_execution_contracts::command::CommandResult;
 use wegent_filesystem::atomic_file::{write_atomic_file, WriteStage};
 
+use crate::text_encoding::decode_text;
+
 const MAX_TEXT_FILE_BYTES: usize = 256 * 1024;
 const MAX_BINARY_CHUNK_BYTES: usize = 512 * 1024;
 #[cfg(test)]
@@ -136,13 +138,13 @@ fn read_text_file(root: &Path, args: &[String]) -> Result<Value, String> {
         .map_err(|error| format!("Failed to read file: {error}"))?;
     let truncated = bytes.len() > MAX_TEXT_FILE_BYTES;
     bytes.truncate(MAX_TEXT_FILE_BYTES);
-    let editable = !truncated && std::str::from_utf8(&bytes).is_ok();
+    let decoded = decode_text(&bytes, truncated);
     Ok(json!({
         "success": true,
         "path": target.to_string_lossy(),
         "name": target.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
-        "content": String::from_utf8_lossy(&bytes),
-        "editable": editable,
+        "content": decoded.content,
+        "editable": !truncated && decoded.is_utf8,
         "revision": sha256_revision(&bytes),
         "truncated": truncated,
         "size": metadata.len(),
@@ -194,6 +196,18 @@ fn sha256_revision(bytes: &[u8]) -> String {
 }
 
 pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
+    read_chunk(root, args, None)
+}
+
+pub fn read_attachment_chunk(root: &Path, args: &[String], limit: u64) -> Result<Value, String> {
+    read_chunk(root, args, Some(limit))
+}
+
+fn read_chunk(
+    root: &Path,
+    args: &[String],
+    attachment_limit: Option<u64>,
+) -> Result<Value, String> {
     if args.len() != 2 || args[0].trim().is_empty() {
         return Err("File name and offset are required".to_owned());
     }
@@ -201,10 +215,14 @@ pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
         .parse::<u64>()
         .map_err(|_| "File offset must be a non-negative integer".to_owned())?;
     let target = resolve_workspace_file(root, &args[0])?;
-    let metadata =
-        fs::metadata(&target).map_err(|error| format!("Failed to read file metadata: {error}"))?;
     let mut file =
         fs::File::open(&target).map_err(|error| format!("Failed to open file: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("Failed to read file metadata: {error}"))?;
+    if attachment_limit.is_some_and(|limit| metadata.len() > limit) {
+        return Err("Attachment exceeds maximum readable size".into());
+    }
     use std::io::{Read, Seek, SeekFrom};
     file.seek(SeekFrom::Start(offset))
         .map_err(|error| format!("Failed to seek file: {error}"))?;
@@ -213,7 +231,7 @@ pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
         .read(&mut bytes)
         .map_err(|error| format!("Failed to read file: {error}"))?;
     bytes.truncate(bytes_read);
-    Ok(json!({
+    let mut chunk = json!({
         "path": target.to_string_lossy(),
         "name": target.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
         "content_base64": base64_encode(&bytes),
@@ -221,7 +239,21 @@ pub fn read_file_chunk(root: &Path, args: &[String]) -> Result<Value, String> {
         "eof": offset.saturating_add(bytes_read as u64) >= metadata.len(),
         "size": metadata.len(),
         "modified_at": modified_at(metadata.modified().ok()),
-    }))
+    });
+    // Pin the bytes of a multi-part attachment once, using the already authorized open file.
+    // Later chunks can come from another handle even when size and timestamps are unchanged.
+    if attachment_limit.is_some() && offset == 0 && metadata.len() > bytes_read as u64 {
+        let mut digest = Sha256::new();
+        digest.update(&bytes);
+        let remaining = metadata.len() - bytes_read as u64;
+        let read = std::io::copy(&mut file.take(remaining + 1), &mut digest)
+            .map_err(|error| format!("Failed to read attachment: {error}"))?;
+        if read != remaining {
+            return Err("Attachment changed during read".into());
+        }
+        chunk["attachment_sha256"] = json!(format!("{:x}", digest.finalize()));
+    }
+    Ok(chunk)
 }
 
 pub fn resolve_workspace_file(root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -429,6 +461,36 @@ mod tests {
     }
 
     #[test]
+    fn gbk_text_files_are_readable_but_never_rewritten() {
+        let directory = tempfile::tempdir().expect("create workspace");
+        let target = directory.path().join("gbk.csv");
+        // "姓名,城市\n张三,北京\n" encoded as GBK.
+        let bytes = b"\xd0\xd5\xc3\xfb,\xb3\xc7\xca\xd0\n\xd5\xc5\xc8\xfd,\xb1\xb1\xbe\xa9\n";
+        fs::write(&target, bytes).expect("seed GBK file");
+
+        let read = execute_blocking(
+            "workspace_read_text_file",
+            directory.path().to_str(),
+            &["gbk.csv".to_owned()],
+            None,
+        )
+        .expect("read GBK file");
+        assert_eq!(read["content"], "姓名,城市\n张三,北京\n");
+        assert_eq!(read["editable"], false);
+        assert_eq!(read["revision"], sha256_revision(bytes));
+
+        let error = execute_blocking(
+            "workspace_write_text_file",
+            directory.path().to_str(),
+            &["gbk.csv".to_owned(), sha256_revision(bytes)],
+            Some("updated"),
+        )
+        .expect_err("reject saving over a GBK file");
+        assert_eq!(error, "File is not valid UTF-8");
+        assert_eq!(fs::read(target).expect("read original file"), bytes);
+    }
+
+    #[test]
     fn binary_chunks_fit_the_socket_io_payload_limit_after_base64_encoding() {
         let directory = tempfile::tempdir().expect("create workspace");
         let target = directory.path().join("image.png");
@@ -447,6 +509,16 @@ mod tests {
             MAX_BINARY_CHUNK_BYTES.div_ceil(3) * 4
         );
         assert_eq!(chunk["eof"], false);
+        assert!(chunk.get("attachment_sha256").is_none());
+        let args = ["image.png".to_owned(), "0".to_owned()];
+        let size = MAX_BINARY_CHUNK_BYTES as u64 + 1;
+        let root = directory.path().canonicalize().unwrap();
+        let attachment = read_attachment_chunk(&root, &args, size).unwrap();
+        assert_eq!(
+            attachment["attachment_sha256"],
+            format!("{:x}", Sha256::digest(fs::read(&target).unwrap()))
+        );
+        assert!(read_attachment_chunk(&root, &args, size - 1).is_err());
         assert!(
             serde_json::to_vec(&chunk).unwrap().len() < SOCKET_IO_MAX_PAYLOAD_BYTES,
             "encoded chunk must fit within the backend Socket.IO payload limit"

@@ -10,12 +10,14 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
+use wegent_execution_contracts::ipc::{BoxFuture, PlatformStopResult};
 use wegent_executor::{
     config::device::UpdateConfig,
     local::{
@@ -59,29 +61,6 @@ async fn env_lock() -> EnvLockGuard {
             .get_or_init(|| Mutex::new(()))
             .lock()
             .expect("environment lock should be available"),
-    }
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
     }
 }
 
@@ -270,11 +249,8 @@ async fn default_local_backend_runner_wires_capability_sync_and_code_server_sess
     let _lock = env_lock().await;
     let executor_home = tempfile::tempdir().unwrap();
     let codex_home = executor_home.path().join("codex");
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
-    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home.display().to_string());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.path());
+    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home);
     let transport = RecordingTransport::default();
     let mut config = local_backend_config();
     config.auth_token = "session-jwt".to_owned();
@@ -747,6 +723,23 @@ async fn close_session_and_cancel_events_call_task_controller_and_refresh_heartb
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].event, "device:heartbeat");
     assert_eq!(calls[0].payload["running_task_ids"], json!([]));
+
+    let confirmed = transport.handler("task:close-session").unwrap()(json!({
+        "task_id": 11, "require_close_confirmation": true
+    }))
+    .await;
+    assert_eq!(confirmed, Some(json!({"success": true, "closed": true})));
+    assert_eq!(controller.closed(), vec!["10".to_owned(), "11".to_owned()]);
+
+    let queued = transport.handler("task:close-session").unwrap()(json!({
+        "task_id": 12, "require_close_confirmation": true, "project_task_close": true
+    }))
+    .await;
+    assert_eq!(
+        queued,
+        Some(json!({"success": false, "closed": false, "queued": true}))
+    );
+    assert_eq!(controller.closed(), vec!["10".to_owned(), "11".to_owned()]);
 }
 
 #[tokio::test]
@@ -1160,7 +1153,7 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
     let _ = std::fs::remove_dir_all(&temp);
     std::fs::create_dir_all(&temp).unwrap();
     let _lock = env_lock().await;
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", temp.to_str().unwrap());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &temp);
     let pid_file = temp.join("child.pid");
     let script = temp.join("long-running.sh");
     std::fs::write(
@@ -1489,6 +1482,10 @@ impl LocalTaskController for RecordingTaskController {
 
     fn running_task_ids(&self) -> Vec<String> {
         self.running.lock().unwrap().clone()
+    }
+
+    fn close_project_task_session(&self, _task_id: String) -> BoxFuture<'_, PlatformStopResult> {
+        Box::pin(async { PlatformStopResult::Queued })
     }
 }
 

@@ -1,4 +1,4 @@
-import {ProjectBoardTransfer} from './ProjectBoardTransfer'
+import { ProjectBoardTransfer } from './ProjectBoardTransfer'
 import { ArrowRight, ChevronDown, ChevronRight, GitBranch, Plus } from 'lucide-react'
 import { Fragment, useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
@@ -11,6 +11,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import type { ProjectBoardColumn } from './ProjectBoardBody'
 import type { ProjectBoardParentRow } from './parentBoardGrouping'
 import { projectBoardRowDropId } from './projectBoardDnd'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface ProjectBoardParentRowsProps<T> {
   scopeKey?: string
@@ -144,21 +145,23 @@ export function ProjectBoardParentRows<T>({
                       type="button"
                       data-testid={`cloud-board-parent-open-${getParentKey(row.parent)}`}
                       onClick={() => onOpenParent(row.parent!)}
-                      title={getParentTitle(row.parent)}
+                      aria-label={getParentTitle(row.parent)}
                       className="max-w-64 truncate rounded-lg px-1 py-1 text-left text-sm font-medium hover:text-focus max-md:min-h-11"
                     >
                       {getParentTitle(row.parent)}
                     </ControlButton>
                     {renderParentMetadata?.(row.parent)}
-                    <span
-                      className="text-xs text-text-muted"
-                      title={t('todo.parent_board_progress_hint')}
+                    <Tooltip
+                      label={t('todo.parent_board_progress_hint') ?? ''}
+                      onlyWhenTruncated="not-full"
                     >
-                      {t('todo.parent_board_progress', undefined, {
-                        completed: row.completed,
-                        total: row.total,
-                      })}
-                    </span>
+                      <span className="text-xs text-text-muted">
+                        {t('todo.parent_board_progress', undefined, {
+                          completed: row.completed,
+                          total: row.total,
+                        })}
+                      </span>
+                    </Tooltip>
                     {row.running > 1 ? (
                       <span
                         data-testid={`cloud-board-parent-parallel-${getParentKey(row.parent)}`}
@@ -175,7 +178,6 @@ export function ProjectBoardParentRows<T>({
                       type="button"
                       data-testid={`cloud-board-parent-enter-${getParentKey(row.parent)}`}
                       aria-label={t('todo.parent_board_enter')}
-                      title={t('todo.parent_board_enter')}
                       onClick={() => onEnterParent(row.parent!)}
                       className="flex h-7 w-7 items-center justify-center rounded-lg text-text-muted hover:bg-muted max-md:h-11 max-md:w-11"
                     >
@@ -215,7 +217,6 @@ export function ProjectBoardParentRows<T>({
           ))}
         </div>
       </div>
-
     </ProjectBoardTransfer>
   )
 }

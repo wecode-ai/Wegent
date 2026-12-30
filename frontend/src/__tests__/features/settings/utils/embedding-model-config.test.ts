@@ -45,6 +45,37 @@ describe('embedding-model-config', () => {
     })
   })
 
+  test('omits send_dimensions when dimensions are sent to the provider', () => {
+    expect(
+      buildEmbeddingConfig({
+        dimensions: 1536,
+        encodingFormat: 'float',
+        supportsImageInput: false,
+        sendDimensions: true,
+      })
+    ).toEqual({
+      dimensions: 1536,
+      encoding_format: 'float',
+      additional_input_modalities: [],
+    })
+  })
+
+  test('stores send_dimensions false when the opt-out is checked', () => {
+    expect(
+      buildEmbeddingConfig({
+        dimensions: 4096,
+        encodingFormat: 'float',
+        supportsImageInput: false,
+        sendDimensions: false,
+      })
+    ).toEqual({
+      dimensions: 4096,
+      encoding_format: 'float',
+      additional_input_modalities: [],
+      send_dimensions: false,
+    })
+  })
+
   test('detects image capability from embedding config', () => {
     expect(
       hasImageInputCapability({

@@ -20,9 +20,10 @@ pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
-    connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
-    source_provider, source_work_title, stand_in_collection_connection, stand_in_connection,
-    training_memory_scope, training_source_granted,
+    connection_excludes_resource, connection_memory_scope, issue_training_source,
+    source_collection_namespace, source_namespace, source_provider, source_work_title,
+    stand_in_collection_connection, stand_in_connection, training_memory_scope,
+    training_source_granted,
 };
 pub use teams::{
     stand_in_team, supports_issue_role_delegation, supports_role_delegation,
@@ -32,6 +33,43 @@ pub use teams::{
 pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
 pub const EMAIL_PROVIDER: &str = "@wegent/dsh-connection-runtime/email";
 pub const ISSUE_COMMENTS_PROVIDER: &str = "wework/issue-comments";
+pub const CONNECTOR_MARKET_PROVIDER: &str = "connector-marketplace";
+
+type ProviderChannelResolver = fn(&str) -> Option<String>;
+
+fn channel_resolver() -> &'static std::sync::RwLock<Option<ProviderChannelResolver>> {
+    static RESOLVER: std::sync::OnceLock<std::sync::RwLock<Option<ProviderChannelResolver>>> =
+        std::sync::OnceLock::new();
+    RESOLVER.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+pub fn register_provider_channel_resolver(resolver: ProviderChannelResolver) {
+    if let Ok(mut guard) = channel_resolver().write() {
+        *guard = Some(resolver);
+    }
+}
+
+pub fn provider_channel(provider: &str) -> Option<String> {
+    if let Ok(guard) = channel_resolver().read() {
+        if let Some(resolver) = *guard {
+            if let Some(channel) = resolver(provider) {
+                return Some(channel);
+            }
+        }
+    }
+    if provider == EMAIL_PROVIDER {
+        Some("email".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn is_email_source(source: &Value) -> bool {
+    let provider = source_provider(source);
+    provider == EMAIL_PROVIDER
+        || source["channel"].as_str() == Some("email")
+        || provider_channel(provider).as_deref() == Some("email")
+}
 
 fn implicit_primary() -> Value {
     json!({"enabled":true,"prompt":"","preferences":""})
@@ -47,10 +85,10 @@ pub(super) fn migrate_personal_settings(value: &mut Value) -> Result<bool, TaskR
         .into_iter()
         .flatten()
     {
-        changed |= normalize_stand_in_identity(identity, immediate)?;
+        changed |= normalize_stand_in_identity(identity, immediate, false)?;
     }
     if value["primary"].is_object() {
-        changed |= normalize_stand_in_identity(&mut value["primary"], immediate)?;
+        changed |= normalize_stand_in_identity(&mut value["primary"], immediate, true)?;
     }
     changed |= value
         .as_object_mut()
@@ -61,10 +99,11 @@ pub(super) fn migrate_personal_settings(value: &mut Value) -> Result<bool, TaskR
 pub(super) fn normalize_stand_in_identity(
     identity: &mut Value,
     immediate: bool,
+    primary: bool,
 ) -> Result<bool, TaskRuntimeError> {
     let mut changed = migrate_agent_binding(identity)?;
     changed |= migrate_identity_connections(identity)?;
-    changed |= migrate_connection_timing(identity, immediate);
+    changed |= migrate_handling_policies(identity, immediate, primary);
     changed |= identity
         .get_mut("workspace")
         .and_then(Value::as_object_mut)
@@ -127,7 +166,7 @@ pub(super) fn migrate_agent_binding(identity: &mut Value) -> Result<bool, TaskRu
     Ok(changed)
 }
 
-fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
+fn migrate_handling_policies(identity: &mut Value, immediate: bool, primary: bool) -> bool {
     fn set_timing(policy: &mut Value, immediate: bool) -> bool {
         let Some(fields) = policy.as_object_mut() else {
             return false;
@@ -138,6 +177,10 @@ fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
         fields.insert("immediate".into(), json!(immediate));
         true
     }
+    // An existing selected chat can resume intake with per-operation confirmation.
+    let legacy_primary = primary
+        && identity["dingTalkConnectionMode"] != "confirmed"
+        && identity["delegation"].is_null();
     let mut changed = false;
     for connection in identity
         .get_mut("connections")
@@ -146,6 +189,15 @@ fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
         .flatten()
     {
         changed |= set_timing(&mut connection["policy"], immediate);
+        if legacy_primary
+            && source_provider(connection) == DINGTALK_PROVIDER
+            && connection["delegated"] != true
+            && connection["policy"]["askBeforeAct"] == false
+            && is_selected_conversation(connection)
+        {
+            connection["policy"]["askBeforeAct"] = json!(true);
+            changed = true;
+        }
     }
     if identity["collaboration"].is_object() {
         if !identity["collaboration"]["policy"].is_object() {
@@ -232,9 +284,17 @@ pub(super) fn read_personal(
     user: i64,
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
-    let (mut settings, _) = read_personal_state(connection, user, device)?;
+    configured_snapshot(connection, user, device).map(|(settings, _)| settings)
+}
+
+fn configured_snapshot(
+    connection: &Connection,
+    user: i64,
+    device: &str,
+) -> Result<(Value, bool), TaskRuntimeError> {
+    let (mut settings, original) = read_personal_state(connection, user, device)?;
     execution_team::bind(&mut settings, user)?;
-    Ok(settings)
+    Ok((settings, original.is_some()))
 }
 
 pub(super) fn personal_snapshot(
@@ -324,8 +384,8 @@ pub(super) fn write_personal(
     let mut value = value.clone();
     execution_team::bind(&mut value, user)?;
     connection.execute(
-        "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'personal_stand_in',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at",
-        params![personal_key(user),value.to_string(),now()],
+        "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at,version) VALUES (?1,'personal_stand_in',?2,?3,?3,?4) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at,version=excluded.version",
+        params![personal_key(user),value.to_string(),now(),value["version"].as_i64().unwrap_or_default()],
     )?;
     execution_team::persist(connection, &value)?;
     connection.execute("DELETE FROM loop_items WHERE resource_type='stand_in_settings' AND json_extract(metadata,'$.userId')=?1", params![user])?;
@@ -479,6 +539,12 @@ fn validate_projects(value: &Value) -> bool {
 }
 
 /// Validate a normalized independent role and its execution and connection settings.
+fn protected_model_owner_required() -> TaskRuntimeError {
+    TaskRuntimeError::Invalid(
+        "Connect the role owner account to change its protected OpenCode model".into(),
+    )
+}
+
 pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
     let id = role["id"].as_str().unwrap_or_default();
     if id.is_empty()
@@ -502,6 +568,13 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
         ));
     }
     validate_learning_model(role)?;
+    if role.get("protectedOpenCodeModel").is_some_and(|model| {
+        !model.is_null() && crate::runner_routing::cloud_model_reference(model).is_none()
+    }) {
+        return Err(TaskRuntimeError::Invalid(
+            "Invalid cloud model for protected OpenCode tasks".into(),
+        ));
+    }
     validate_task_permissions(role)?;
     validate_connections(role)?;
     super::stand_in::validate_execution_settings(role)
@@ -509,7 +582,11 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
 
 fn validate_learning_model(identity: &Value) -> Result<(), TaskRuntimeError> {
     if let Some(selection) = identity.get("selfLearningModel") {
-        if selection["model"]["runtime"] != "codex" {
+        let model = &selection["model"];
+        let claude_cloud_text = model["runtime"] == "claude_code"
+            && model["source"] == "cloud"
+            && crate::runner_routing::cloud_model_reference(&model["cloud_model"]).is_some();
+        if model["runtime"] != "codex" && !claude_cloud_text {
             return Err(TaskRuntimeError::Invalid("invalid learning model".into()));
         }
         super::stand_in::validate_execution_settings(selection)?;
@@ -653,6 +730,24 @@ fn valid_collaboration(source: &Value) -> bool {
         })
 }
 
+pub fn initiative_revision(role: &Value) -> Option<String> {
+    use wegent_protocol::initiative::{InitiativeMode, InitiativePolicy};
+    let policy = InitiativePolicy::parse(&role["initiative"]).ok()?;
+    if role["enabled"] != true
+        || policy.mode == InitiativeMode::Reactive
+        || role["prompt"].as_str()?.trim().is_empty()
+    {
+        return None;
+    }
+    Some(LocalTaskStore::coordination_event_version(&json!([
+        role["id"],
+        role["initiative"],
+        role["prompt"],
+        role["executionDeviceId"],
+        role["enabledAfter"]
+    ])))
+}
+
 pub fn stand_in_identities(settings: &Value) -> Vec<Value> {
     let mut identities = settings["roles"].as_array().cloned().unwrap_or_default();
     if settings["primary"].is_object() {
@@ -677,12 +772,12 @@ pub fn is_primary_dingtalk(identity: &Value, source: &Value) -> bool {
 }
 
 pub fn requires_dingtalk_delegation(identity: &Value, source: &Value) -> bool {
-    // Preserve the confirmation boundary for ordinary DingTalk connections.
+    // Keep legacy delegation out of ordinary DingTalk connections.
     is_primary_dingtalk(identity, source)
         && (source["delegated"] == true
-            || source["policy"]["askBeforeAct"] != true
             || (identity["dingTalkConnectionMode"] != "confirmed"
-                && (identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
+                && (source["policy"]["askBeforeAct"] != true
+                    || identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
                     || !is_selected_conversation(source))))
 }
 
@@ -933,8 +1028,19 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
     ) -> Result<Value, TaskRuntimeError> {
+        self.configured_personal_stand_in_snapshot(user, device)
+            .map(|(settings, _)| settings)
+    }
+
+    /// Only a persisted account record can supply a role grant. A view derived
+    /// from legacy project settings can supply context but cannot grant access.
+    pub fn configured_personal_stand_in_snapshot(
+        &self,
+        user: i64,
+        device: &str,
+    ) -> Result<(Value, bool), TaskRuntimeError> {
         let connection = self.connection()?;
-        read_personal(&connection, user, device)
+        configured_snapshot(&connection, user, device)
     }
 
     /// Reconcile execution-owned identity and permission migrations only when needed.
@@ -1216,6 +1322,14 @@ impl LocalTaskStore {
                 super::stand_in::validate_execution_settings(review)?;
             }
             validate_learning_model(primary)?;
+            if primary
+                .get("protectedOpenCodeModel")
+                .is_some_and(|model| !model.is_null())
+            {
+                return Err(TaskRuntimeError::Invalid(
+                    "A protected OpenCode model belongs to a specialist role".into(),
+                ));
+            }
             validate_task_permissions(primary)?;
             validate_connections(primary)?;
             super::stand_in::validate_execution_settings(primary)?;
@@ -1224,7 +1338,7 @@ impl LocalTaskStore {
         let mut ids = HashSet::new();
         for role in roles {
             validate_role(role)?;
-            if !ids.insert(role["id"].as_str().unwrap()) {
+            if !ids.insert(role["id"].as_str().unwrap().to_owned()) {
                 return Err(TaskRuntimeError::Invalid("duplicate personal role".into()));
             }
         }
@@ -1232,6 +1346,18 @@ impl LocalTaskStore {
         super::stand_in_lifecycle::preserve_stopped_import(&previous, &mut value)?;
         if value["version"] != previous["version"] {
             return Err(TaskRuntimeError::VersionConflict);
+        }
+        if !options.workspace_owner
+            && previous["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|role| {
+                    !role["protectedOpenCodeModel"].is_null()
+                        && !role["id"].as_str().is_some_and(|id| ids.contains(id))
+                })
+        {
+            return Err(protected_model_owner_required());
         }
         if let Some(routes) = previous.get("delegationRoutes") {
             value["delegationRoutes"] = routes.clone();
@@ -1261,16 +1387,28 @@ impl LocalTaskStore {
             let before = role["id"]
                 .as_str()
                 .and_then(|id| previous_roles.get(id).copied());
+            if !options.workspace_owner
+                && before
+                    .map(|role| &role["protectedOpenCodeModel"])
+                    .unwrap_or(&Value::Null)
+                    != &role["protectedOpenCodeModel"]
+            {
+                return Err(protected_model_owner_required());
+            }
             if let (None, Some(before)) = (role.get("teamRef"), before) {
                 role["teamRef"] = before["teamRef"].clone();
             }
-            if before.is_none()
-                && role["migrationSource"].is_string()
-                && role.get("taskPermissions").is_some()
-            {
-                return Err(TaskRuntimeError::Invalid(
-                    "A portable Stand-in import cannot carry task permissions".into(),
-                ));
+            if before.is_none() && role["migrationSource"].is_string() {
+                if role.get("taskPermissions").is_some() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry task permissions".into(),
+                    ));
+                }
+                if !role["protectedOpenCodeModel"].is_null() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry a protected OpenCode model".into(),
+                    ));
+                }
             }
             let version = before
                 .and_then(|before| before["version"].as_i64())
@@ -1356,26 +1494,28 @@ fn persist_personal_settings(
 
 pub(super) fn stamp_stand_in_connections(identity: &mut Value, previous: &Value) {
     let preserve = identity["enabled"] == previous["enabled"];
+    let mut grants = HashMap::new();
+    if preserve {
+        for old in previous["connections"].as_array().into_iter().flatten() {
+            grants.entry(connections::source_key(old)).or_insert(old);
+        }
+    }
     for source in identity
         .get_mut("connections")
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
     {
-        let before = previous["connections"].as_array().and_then(|rows| {
-            rows.iter().find(|row| {
-                row["id"] == source["id"]
-                    && source_provider(row) == source_provider(source)
-                    && row["kind"] == source["kind"]
-                    && row["profile"] == source["profile"]
-                    && row["generation"] == source["generation"]
+        source["enabledAfter"] = grants
+            .get(&connections::source_key(source))
+            .filter(|row| {
+                row["generation"] == source["generation"]
                     && row["subscriptionId"] == source["subscriptionId"]
                     && row["transport"] == source["transport"]
+                    && (source_provider(source) != CONNECTOR_MARKET_PROVIDER
+                        || row.get("arguments") == source.get("arguments"))
                     && row.get("collectionKey") == source.get("collectionKey")
             })
-        });
-        source["enabledAfter"] = before
-            .filter(|_| preserve)
             .and_then(|source| source.get("enabledAfter"))
             .cloned()
             .unwrap_or_else(|| json!(now()));

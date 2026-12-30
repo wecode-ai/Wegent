@@ -23,9 +23,15 @@
 //!
 //! The team resolution reuses the public `KindCacheStore` contract from the
 //! task-skills endpoint.
+use crate::erp_provider::ErpProvider;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
+use std::sync::Arc;
 
-use crate::state::AppState;
 use crate::task_pipeline_stage_info_repo as repo;
 use crate::task_skills::kinds::KindCacheStore;
 
@@ -33,11 +39,26 @@ use crate::task_skills::kinds::KindCacheStore;
 /// only the authenticated user and the task id (no query parameters).
 #[brz_http_server::get("/api/tasks/:task_id/pipeline-stage-info")]
 async fn get_pipeline_stage_info(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[inject(task_store)] task_store: &Arc<dyn TaskStore>,
+    #[inject(erp)] erp: &Arc<dyn ErpProvider + Send + Sync>,
     task_id: i64,
     #[auth] current_user: crate::auth::SessionUser,
 ) -> Result<PipelineStageInfo, ApiError> {
-    run(state, task_id, &current_user).await
+    run(
+        ResourceLookup {
+            mysql,
+            redis: redis.as_ref(),
+            entity_resolvers: resolvers,
+        },
+        task_store,
+        erp,
+        task_id,
+        &current_user,
+    )
+    .await
 }
 
 /// The `PipelineStageInfo` response model (`app.schemas.task.PipelineStageInfo`).
@@ -102,14 +123,16 @@ impl IntoHttpError for ApiError {
 
 /// The endpoint flow after route dispatch.
 async fn run(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     task_id: i64,
     user: &crate::auth::SessionUser,
 ) -> Result<PipelineStageInfo, ApiError> {
     let user_id = i64::from(user.id);
 
     // `task_store.get_active_task`.
-    let Some(task) = repo::get_active_task(&*state.task_store, task_id)
+    let Some(task) = repo::get_active_task(task_store.as_ref(), task_id)
         .await
         .map_err(ApiError::dependency)?
     else {
@@ -118,7 +141,7 @@ async fn run(
 
     // `task_access_store.is_member`: the accessible-task re-read; the owner
     // match short-circuits without a member-row query.
-    if !is_member(state, task_id, task.user_id, user_id).await? {
+    if !is_member(lookup.mysql, task_store, task_id, task.user_id, user_id).await? {
         return Err(ApiError::not_found("Task not found"));
     }
 
@@ -126,10 +149,10 @@ async fn run(
     // `kindReader.get_by_name_and_namespace` (Team branch).
     let context = TeamContext::from_task_row(&task);
     let kinds_cache = KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
+        lookup.mysql,
+        lookup.redis,
+        erp.as_ref(),
+        lookup.entity_resolvers,
     );
     let Some(team) = kinds_cache
         .resolve_team(task.user_id, &context.team_namespace, &context.team_name)
@@ -154,18 +177,19 @@ async fn run(
         });
     }
 
-    stage_info(state, task_id, &task, &members).await
+    stage_info(task_store, task_id, &task, &members).await
 }
 
 /// `task_access_store.is_member`: re-load the accessible task, then the
 /// approved member-row check for non-owners.
 async fn is_member(
-    state: &AppState,
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     owner_user_id: i64,
     user_id: i64,
 ) -> Result<bool, ApiError> {
-    if repo::get_active_task(&*state.task_store, task_id)
+    if repo::get_active_task(task_store.as_ref(), task_id)
         .await
         .map_err(ApiError::dependency)?
         .is_none()
@@ -180,8 +204,7 @@ async fn is_member(
         #[allow(dead_code)]
         resource_members_id: i64,
     }
-    let member: Option<MemberId> = state
-        .mysql
+    let member: Option<MemberId> = mysql
         .fetch_optional(
             "SELECT resource_members.id AS resource_members_id \nFROM resource_members \n\
              WHERE resource_members.resource_type = 'Task' \
@@ -200,7 +223,7 @@ async fn is_member(
 
 /// `pipeline_stage_service.get_stage_info` (pipeline teams).
 async fn stage_info(
-    state: &AppState,
+    task_store: &Arc<dyn TaskStore>,
     task_id: i64,
     task: &repo::TaskRow,
     members: &[TeamMember],
@@ -219,13 +242,13 @@ async fn stage_info(
     // `get_current_stage_index`: re-reads the task through
     // `task_member_service.get_task`; a missing task logs a warning and
     // yields stage 0 (the previously loaded row backs the same session).
-    let current_stage = match repo::get_active_task(&*state.task_store, task_id).await {
+    let current_stage = match repo::get_active_task(task_store.as_ref(), task_id).await {
         Ok(refreshed) => current_stage_index(refreshed.as_ref(), task, total_stages),
         Err(error) => return Err(ApiError::dependency(error)),
     };
 
     // `get_stage_info` re-reads the task a second time for the status.
-    let status_task = match repo::get_active_task(&*state.task_store, task_id).await {
+    let status_task = match repo::get_active_task(task_store.as_ref(), task_id).await {
         Ok(refreshed) => refreshed,
         Err(error) => return Err(ApiError::dependency(error)),
     };

@@ -1,3 +1,4 @@
+import { getClientRequestCache } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -24,12 +25,14 @@ import type {
   WorkspaceMyWorkItem,
 } from '@wegent/collaboration'
 
+import { resolveRunnerSelectionBody } from '@wegent/collaboration/runner-selection'
 import { ApiError, apiClient } from '@/apis/client'
 import { getToken } from '@/apis/user'
 import { getApiBaseUrl } from '@/lib/runtime-config'
 
 export interface WebWorkspaceHttpClient {
-  get<T>(endpoint: string, options?: { cache?: RequestCache }): Promise<T>
+  getCacheScope?(): unknown
+  get<T>(endpoint: string, options?: { cache?: RequestCache; signal?: AbortSignal }): Promise<T>
   post<T>(endpoint: string, data?: unknown): Promise<T>
   postForm<T>(endpoint: string, data: FormData): Promise<T>
   put<T>(endpoint: string, data?: unknown): Promise<T>
@@ -515,11 +518,43 @@ function createDefaultBinaryTransport(): WebWorkspaceBinaryTransport {
   return { getBlob: defaultGetBlob }
 }
 
+function withRunnerSelection(transport: WebWorkspaceHttpClient): WebWorkspaceHttpClient {
+  const mutation =
+    (method: 'post' | 'patch') =>
+    async <T>(path: string, body?: unknown): Promise<T> => {
+      const scope = transport.getCacheScope?.()
+      try {
+        return await transport[method]<T>(path, body)
+      } catch (error) {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw error
+        const requireSameAccount = () => {
+          if (scope !== transport.getCacheScope?.()) {
+            throw new DOMException('Account changed during runner selection', 'AbortError')
+          }
+        }
+        requireSameAccount()
+        const next = await resolveRunnerSelectionBody(error, body as Record<string, unknown>)
+        requireSameAccount()
+        return transport[method]<T>(path, next)
+      }
+    }
+  return {
+    get: (...args) => transport.get(...args),
+    put: (...args) => transport.put(...args),
+    delete: (...args) => transport.delete(...args),
+    postForm: (...args) => transport.postForm(...args),
+    post: mutation('post'),
+    patch: mutation('patch'),
+    getCacheScope: () => transport.getCacheScope?.() ?? transport,
+  }
+}
+
 export function createWebSharedWorkspaceApi(
-  client: WebWorkspaceHttpClient = apiClient,
+  transport: WebWorkspaceHttpClient = apiClient,
   binaryTransport: WebWorkspaceBinaryTransport = createDefaultBinaryTransport()
 ): SharedWorkspaceApi {
-  const sharedHttpApi = createSharedWorkspaceHttpApi(client)
+  const client = withRunnerSelection(transport)
+  const sharedHttpApi = createSharedWorkspaceHttpApi(client, getClientRequestCache(transport))
 
   return {
     workspaces: sharedHttpApi.workspaces,
@@ -547,6 +582,12 @@ export function createWebSharedWorkspaceApi(
         )
       },
       update(projectId, input) {
+        if (input.leaderAgentId !== undefined) {
+          return client.put(
+            `/v1/cloud-projects/${encoded(projectId)}/leader-agent`,
+            keysToSnakeCase(input)
+          )
+        }
         return client.patch(`/v1/cloud-projects/${encoded(projectId)}`, keysToSnakeCase(input))
       },
       archive(projectId, version) {
@@ -589,17 +630,6 @@ export function createWebSharedWorkspaceApi(
     },
     issues: {
       ...sharedHttpApi.issues,
-      async list(projectId, filters) {
-        const query = new URLSearchParams()
-        if (filters?.assigneeType) query.set('assignee_type', filters.assigneeType)
-        if (filters?.assigneeId != null) query.set('assignee_id', String(filters.assigneeId))
-        if (filters?.executionState) query.set('execution_state', filters.executionState)
-        const suffix = query.size ? `?${query.toString()}` : ''
-        const response = await client.get<{ items: CollaborationIssue[] }>(
-          `/v1/cloud-projects/${encoded(projectId)}/loop-items${suffix}`
-        )
-        return response.items
-      },
       async listPage(projectId, input) {
         const query = new URLSearchParams({
           status: input.status,
@@ -906,6 +936,7 @@ export function createWebSharedWorkspaceApi(
         if (filters?.agentId) query.set('agent_id', filters.agentId)
         if (filters?.status) query.set('status', filters.status)
         if (filters?.includeTerminal) query.set('include_terminal', 'true')
+        if (filters?.issueId) query.set('loop_item_id', filters.issueId)
         const encodedQuery = query.toString()
         const suffix = encodedQuery ? `?${encodedQuery}` : ''
         const response = await client.get<{ items: Array<Record<string, unknown>> }>(

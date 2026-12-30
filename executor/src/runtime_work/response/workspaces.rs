@@ -189,6 +189,9 @@ pub(crate) fn workspace_response_with_events(
             let remote_host_id = workspace
                 .as_ref()
                 .and_then(|workspace| workspace.remote_host_id.clone());
+            let remote_account_scope = workspace
+                .as_ref()
+                .and_then(|workspace| workspace.remote_account_scope.clone());
             let project_key = workspace
                 .as_ref()
                 .map(|workspace| workspace.project_key.clone())
@@ -258,6 +261,9 @@ pub(crate) fn workspace_response_with_events(
             }
             if let Some(remote_host_id) = remote_host_id {
                 workspace_json["remoteHostId"] = Value::String(remote_host_id);
+            }
+            if let Some(remote_account_scope) = remote_account_scope {
+                workspace_json["remoteAccountScope"] = Value::String(remote_account_scope);
             }
             (
                 workspace_json,

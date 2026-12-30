@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 
+import { assertMemberRemovalAction } from '../modules/collaboration-member-settings.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   revealCollaborationSidebarElement,
@@ -167,22 +168,18 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       `The member role control did not display ${role}`,
       uiTimeoutMs
     )
-    assert.equal(
-      Number(await control.command('getElementCount', memberControl('remove'))),
-      direct ? 1 : 0
-    )
+    await assertMemberRemovalAction(control, scoped, member.id, direct)
     await control.command('waitFor', memberControl('effective-role'), {
       text: { Maintainer: '管理员', Developer: '成员', Viewer: '只读成员' }[role],
     })
     await control.command('waitFor', memberControl('source'), { text: '继承自' })
     for (const user of [owner, administrator]) {
-      for (const action of ['role', 'remove']) {
-        assert.equal(
-          Number(await control.command('getElementCount', memberControl(action, user))),
-          0,
-          'A pure inherited space administrator must retain the protected administration floor'
-        )
-      }
+      assert.equal(
+        Number(await control.command('getElementCount', memberControl('role', user))),
+        0,
+        'A pure inherited space administrator must retain the protected administration floor'
+      )
+      await assertMemberRemovalAction(control, scoped, user.id, false)
     }
   }
 
@@ -477,7 +474,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
 
         await switchAccount(control, member)
         await openMembers(control)
-        await control.command('select', memberControl('role'), { value: 'Viewer' })
+        // Self-demotion can unmount the role picker before it acknowledges the selection.
+        const selectedBoard = collaborationProjectViewSelector(CONTENT, 'board', true)
+        await control.command('chooseWhenEnabled', memberControl('role'), {
+          value: 'Viewer',
+          target: selectedBoard,
+          timeoutMs: uiTimeoutMs,
+        })
         await waitForRole('Viewer', 'Viewer')
         await control.command('waitFor', collaborationProjectViewSelector(CONTENT, 'manage'), {
           visible: false,
@@ -485,12 +488,12 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         await control.command('waitFor', scoped('[data-testid="cloud-project-members-panel"]'), {
           visible: false,
         })
-        await control.command('waitFor', collaborationProjectViewSelector(CONTENT, 'board', true))
+        await control.command('waitFor', selectedBoard)
         assert.equal(
           Number(
             await control.command(
               'getElementCount',
-              scoped('[data-testid="collaboration-project-view-select"] option[value="manage"]')
+              collaborationProjectViewSelector(CONTENT, 'manage')
             )
           ),
           0,

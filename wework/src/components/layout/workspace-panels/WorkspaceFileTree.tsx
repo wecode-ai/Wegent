@@ -179,7 +179,7 @@ export function WorkspaceFileTree({
   return (
     <aside
       data-testid="workspace-file-tree"
-      className="flex h-full min-h-0 w-[240px] shrink-0 flex-col border-l border-border bg-background"
+      className="flex h-full min-h-0 w-[240px] shrink-0 select-none flex-col border-l border-border bg-background"
     >
       <div className="px-3 pb-1.5 pt-2">
         <div className="relative flex items-center gap-1.5">
@@ -213,7 +213,7 @@ export function WorkspaceFileTree({
         )}
         {error ? (
           <div className="px-2 py-3 text-xs text-destructive wework:text-red-500">
-            <p>{error}</p>
+            <p className="select-text">{error}</p>
             <ControlButton
               variant="unstyled"
               type="button"

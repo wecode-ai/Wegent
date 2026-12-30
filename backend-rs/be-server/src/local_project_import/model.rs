@@ -328,15 +328,6 @@ mod tests {
 
     #[test]
     fn import_routes_are_rust_owned_and_runtime_fields_are_rejected() {
-        let config = crate::load_routes_config(std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../config/routes.toml"
-        )))
-        .unwrap();
-        let routes = crate::RouteTable::compile(config).unwrap();
-        for method in [http::Method::GET, http::Method::POST] {
-            assert!(routes.matches(&method, "/api/v1/cloud-projects/99/import-local"));
-        }
         let mut value = serde_json::to_value(import()).unwrap();
         value["runtime_sessions"] = json!(["private"]);
         assert!(serde_json::from_value::<Import>(value).is_err());

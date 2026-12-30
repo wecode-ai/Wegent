@@ -10,13 +10,15 @@ import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
 import { ReasoningSlider } from "./ReasoningSlider";
 import {
   type ModelPowerSetting,
-  isSelectedPowerSetting,
+  findSelectedPowerSetting,
+  isSingleModelReasoningPreset,
   modelPowerOptions,
 } from "./model-selector-utils";
 
 interface ModelPowerSliderProps {
   translate: CollaborationTranslate;
   powerSettings: ModelPowerSetting[];
+  singleModelReasoningPreset?: boolean;
   selectedModel: UnifiedModel | null;
   selectedModelOptions: ModelOptions;
   onSelectModel: (model: UnifiedModel | null) => boolean | void;
@@ -25,6 +27,7 @@ interface ModelPowerSliderProps {
     options: ModelOptions,
   ) => void;
   onSelectModelOption: (optionId: string, value: string) => void;
+  onPreviewStep?: (settingId: string) => void;
   onInteractionChange?: (interacting: boolean) => void;
   compact?: boolean;
   accentPulse?: boolean;
@@ -34,11 +37,13 @@ interface ModelPowerSliderProps {
 export function ModelPowerSlider({
   translate: t,
   powerSettings,
+  singleModelReasoningPreset: providedSingleModelReasoningPreset,
   selectedModel,
   selectedModelOptions,
   onSelectModel,
   onSelectModelAndOptions,
   onSelectModelOption,
+  onPreviewStep,
   onInteractionChange,
   compact = false,
   accentPulse = false,
@@ -48,23 +53,20 @@ export function ModelPowerSlider({
     (key: string, fallback: string) => t(key, fallback),
     [t],
   );
-  const selectedReasoningValue =
-    selectedModelOptions.reasoning ??
-    getControlsForModel(selectedModel).find(
-      (control) => control.id === "reasoning",
-    )?.defaultValue;
-  const selectedPowerSetting =
-    powerSettings.find(
-      (setting) =>
-        setting.reasoningEffort !== undefined &&
-        isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
-    ) ??
-    powerSettings.find((setting) =>
-      isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
-    );
+  const selectedPowerSetting = findSelectedPowerSetting(
+    powerSettings,
+    selectedModel,
+    selectedModelOptions,
+  );
+  const singleModelReasoningPreset = useMemo(
+    () =>
+      providedSingleModelReasoningPreset ??
+      isSingleModelReasoningPreset(powerSettings),
+    [powerSettings, providedSingleModelReasoningPreset],
+  );
   const steps = useMemo(
     () =>
-      powerSettings.map((setting) => {
+      powerSettings.map((setting, index) => {
         const targetReasoningControl = getControlsForModel(setting.model).find(
           (candidate) => candidate.id === "reasoning",
         );
@@ -83,6 +85,13 @@ export function ModelPowerSlider({
               )
             : targetReasoningOption.label
           : setting.reasoningEffort;
+        const tickLabel = singleModelReasoningPreset
+          ? reasoningLabel
+          : index === 0
+            ? resolveLabel("workbench.reasoning_faster", "更快")
+            : index === powerSettings.length - 1
+              ? resolveLabel("workbench.reasoning_smarter", "更智能")
+              : undefined;
         return {
           value: setting.id,
           label: [
@@ -91,11 +100,12 @@ export function ModelPowerSlider({
           ]
             .filter(Boolean)
             .join(" "),
+          tickLabel,
           dataTestId: `model-power-setting-${setting.id.replace(/[^a-z0-9]+/giu, "-")}`,
           ultra: setting.reasoningEffort === "ultra",
         };
       }),
-    [powerSettings, resolveLabel],
+    [powerSettings, resolveLabel, singleModelReasoningPreset],
   );
   const selectPowerSetting = useCallback(
     (settingId: string) => {
@@ -148,6 +158,7 @@ export function ModelPowerSlider({
       steps={steps.length > 0 ? steps : undefined}
       selectedStepValue={selectedPowerSetting?.id}
       onSelectStep={steps.length > 0 ? selectPowerSetting : undefined}
+      onPreviewStep={steps.length > 0 ? onPreviewStep : undefined}
       accentPulse={accentPulse}
       describedBy={describedBy}
     />

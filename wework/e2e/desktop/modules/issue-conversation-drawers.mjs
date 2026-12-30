@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 import { getSingleElementMetrics } from './conversation-layout.mjs'
+import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
 import { join, resultDir, writeFile } from './shared.mjs'
 
 async function mainRendererTarget(client) {
@@ -85,8 +86,14 @@ async function navigateBackInRenderer(timeoutMs) {
 }
 
 async function sampleDrawerMotion(control, scope, action, direction, timeoutMs, reduced = false) {
+  // Frame timings alone cannot attribute renderer stalls that span an entire transition.
+  const stopProfile = reduced
+    ? undefined
+    : await startRendererCpuProfile(resultDir, `issue-drawers-${direction}.cpuprofile`, timeoutMs)
   try {
-    await captureDrawerMotion(control, scope, action, direction, timeoutMs, reduced)
+    await captureDrawerMotion(control, scope, action, direction, timeoutMs, reduced).finally(
+      stopProfile
+    )
   } catch (error) {
     await captureDrawerFailure(direction, timeoutMs)
     throw error
@@ -156,16 +163,17 @@ async function captureDrawerMotion(control, scope, action, direction, timeoutMs,
   )
   await action()
   const deadline = Date.now() + timeoutMs
-  let sample
-  do {
-    sample = JSON.parse(await control.command('getElementMetricsSample', 'body'))
-    if (sample.done) break
-    const firstDetail = sample.frames[0]?.elements.find(element =>
+  while (true) {
+    const progress = JSON.parse(
+      await control.command('getElementMetricsSample', 'body', { value: 'motionProgress' })
+    )
+    if (progress.done) break
+    const firstDetail = progress.first?.find(element =>
       element.className.includes('issue-drawer-detail')
     )
-    const lastDetail = sample.frames
-      .at(-1)
-      ?.elements.find(element => element.className.includes('issue-drawer-detail'))
+    const lastDetail = progress.last?.find(element =>
+      element.className.includes('issue-drawer-detail')
+    )
     // Transport and render delays must not consume the animation's capture window.
     if (
       firstDetail &&
@@ -175,12 +183,12 @@ async function captureDrawerMotion(control, scope, action, direction, timeoutMs,
         animation => animation.state === 'finished' || animation.state === 'idle'
       )
     ) {
-      sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
       break
     }
     assert.ok(Date.now() < deadline, 'Drawer frame sampling timed out')
     await new Promise(resolve => setTimeout(resolve, 30))
-  } while (!sample.done)
+  }
+  const sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
   await writeFile(
     join(resultDir, `issue-drawers-${direction}${reduced ? '-reduced' : ''}-frames.json`),
     JSON.stringify(sample, null, 2)
@@ -264,8 +272,8 @@ async function verifyWorkspaceTabSwitchPreservesIssueDraft(control, scope, timeo
   const save = scope('[data-testid="cloud-todo-save"]')
   const cancel = scope('[data-testid="cloud-todo-cancel-content-edit"]')
   const editDescription = scope('[data-testid="issue-description-edit"]')
-  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
-  const taskTab = '[data-testid="workspace-tab-select-fixed-task"]'
+  const boardTab = scope('[data-testid="workspace-tab-select-fixed-board"]')
+  const taskTab = scope('[data-testid="workspace-tab-select-fixed-task"]')
   const originalDescription = await control.command('getText', description)
   const originalTitle = await control.command('getValue', title)
   const draft = `Unsaved Issue draft ${process.pid}`

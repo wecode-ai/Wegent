@@ -1,8 +1,13 @@
+import { createSwitchSearchClient } from '@/features/browser-tabs/browserTabSearchClient'
+import TabSearchWorker from '@/features/browser-tabs/browserTabSearch.worker?worker'
+import { useBrowserTabMenu } from './BrowserTabMenu'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { McpAppPanelSlot } from '@/features/mcp-apps/McpAppPanelSlot'
 import { isMcpAppPanelTab, useMcpAppPanels } from '@/features/mcp-apps/workspacePanels'
 import { isQuestionDiscussionTab } from '@/features/notifications/questionDiscussion'
 import { QuestionDiscussionTabPanel } from '@/features/notifications/QuestionDiscussionScope'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
+import { MainComposerActionContext } from '@wegent/collaboration/conversation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   File,
@@ -16,7 +21,6 @@ import {
   RefreshCw,
   SquareTerminal,
 } from 'lucide-react'
-import { revealWorkspaceTab } from './revealWorkspaceTab'
 import type { RightWorkspaceTerminalTab } from './RightWorkspacePanel.types'
 import { createRightWorkspaceExtensionCatalog } from './rightWorkspacePanelState'
 
@@ -29,8 +33,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-
-import { FileChangesReviewPanel } from '@/components/chat/FileChangesReviewPanel'
 
 import { CentralHarnessTerminal } from '@/components/layout/CentralHarnessTerminal'
 
@@ -51,7 +53,7 @@ import { isWorkspaceFileTab } from './workspaceFileTabs'
 
 import { WorkspacePanelCards } from './WorkspacePanelCards'
 
-import { BackgroundTerminalPanel } from './BackgroundTerminalPanel'
+import { BackgroundTerminalPanel, FileChangesReviewPanel } from './WorkspacePanelViews'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 
 import { DshSidebarExtensionPanel } from './DshSidebarExtensionPanel'
@@ -113,6 +115,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   currentProject,
   canBrowseFiles,
   currentRuntimeTask,
+  projectChatOverride,
   devices,
   workspaceTarget,
   fileWorkspaceTarget = workspaceTarget,
@@ -138,6 +141,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   extensionScope,
   browserStates,
   browserTransferSourceLabels = {},
+  onBrowserPanelRequest,
   onBrowserStateChange,
   onReloadSmartAppDevelopmentPreview,
   onAddSmartAppDevelopmentPlugin,
@@ -147,6 +151,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   browserAnnotationCommand,
   canOpenReview,
   reviewViewOptions,
+  onAttachBrowserImage,
   onAddCodeComment,
   onReplaceBrowserCodeComments,
   onRemoveBrowserCodeComments,
@@ -160,17 +165,30 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   onSelectChat,
   onSelectTab,
   onCloseTab,
+  canReopenClosedBrowserTab = false,
+  onReopenClosedBrowserTab,
+  onTogglePinBrowserTab,
+  onCloseOtherBrowserTabs,
+  onCloseBrowserTabsToRight,
   onHarnessSessionExit,
   onRefreshReview,
   onOpenWorkspaceFile,
   onOpenReviewSourceFile,
   onApplyReviewPatch,
   onRestoreConversation,
+  onForwardToMainComposer,
   getChatInitialInput,
   getChatInitialAddress,
   onChatAddressChange,
 }: RightWorkspacePanelProps) {
   const { t } = useTranslation('common')
+  const mainComposerAction = useMemo(
+    () =>
+      onForwardToMainComposer
+        ? { label: t('workbench.add_to_main_composer'), append: onForwardToMainComposer }
+        : null,
+    [onForwardToMainComposer, t]
+  )
   const mcpAppPanels = useMcpAppPanels(currentRuntimeTask)
   const filePanelRef = useRef<FileWorkspacePanelHandle>(null)
   const activeFileTab = isWorkspaceFileTab(activeView) ? fileTabs[activeView] : undefined
@@ -204,6 +222,29 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     extensionCatalog.getSnapshot,
     extensionCatalog.getSnapshot
   )
+  const closeTab = useStableEvent((tab: RightWorkspacePanelTab) => {
+    if (tab === activeView) navigateFromFile(() => onCloseTab(tab))
+    else onCloseTab(tab)
+  })
+  const selectTab = useStableEvent((tab: RightWorkspacePanelTab) => {
+    navigateFromFile(() => onSelectTab(tab))
+  })
+  const selectTabIndex = useStableEvent((index: number | 'last') => {
+    const target = index === 'last' ? visibleTabs.at(-1) : visibleTabs[index]
+    if (target) selectTab(target)
+  })
+  const browserMenu = useBrowserTabMenu({
+    openTabs,
+    browserStates,
+    onSelectBrowser,
+    onBrowserStateChange,
+    onCloseTab: closeTab,
+    canReopenClosedBrowserTab,
+    onReopenClosedBrowserTab,
+    onTogglePinBrowserTab,
+    onCloseOtherBrowserTabs,
+    onCloseBrowserTabsToRight,
+  })
   const [pluginDialog, setPluginDialog] = useState<{
     tab: RightWorkspaceBrowserTab
     installationId: string
@@ -219,27 +260,29 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   const platform = getPlatform()
   const renderTabsInTitlebar =
     renderTabsInAppTitlebar && isDesktopRuntime() && platform !== 'win' && visible && showTabs
-  const bindTabsViewport = useCallback(
-    (viewport: HTMLDivElement | null) => {
-      if (!visible || !showTabs || activeView === 'launcher') return
-      revealWorkspaceTab(viewport)
-    },
-    [activeView, visible, showTabs]
+  const harnessSessionsById = useMemo(
+    () => new Map(harnessSessions.map(session => [session.sessionId, session] as const)),
+    [harnessSessions]
   )
-  const harnessSessionsById = new Map(
-    harnessSessions.map(session => [session.sessionId, session] as const)
-  )
-
-  const closeTab = (tab: RightWorkspacePanelTab) => {
-    if (tab === activeView) navigateFromFile(() => onCloseTab(tab))
-    else onCloseTab(tab)
-  }
-
-  const getTabSelectHandler =
-    (tab: RightWorkspacePanelTab): (() => void) =>
+  const terminalCommands = useMemo(
     () =>
-      navigateFromFile(() => onSelectTab(tab))
+      new Map<RightWorkspacePanelTab, string>(
+        backgroundTerminals.map(terminal => [terminal.tabId, terminal.command] as const)
+      ),
+    [backgroundTerminals]
+  )
 
+  const [switchTabClient] = useState(() =>
+    createSwitchSearchClient<RightWorkspacePanelTab>(
+      isRightWorkspaceBrowserTab,
+      () => new TabSearchWorker()
+    )
+  )
+  const onSelectSuggestedTab = useStableEvent((tab: RightWorkspacePanelTab) => selectTab(tab))
+  const suggestTabs = useMemo(
+    () => switchTabClient(browserStates, activeView, onSelectSuggestedTab),
+    [activeView, browserStates, onSelectSuggestedTab, switchTabClient]
+  )
   const getNewTabOptions = (): WorkspaceAddMenuItem[] => [
     ...workspaceActions,
     ...[...availableExtensionTabs]
@@ -308,7 +351,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
       value={activeView === 'launcher' ? null : getRightWorkspaceTabTestId(activeView)}
       onValueChange={next => {
         const tab = visibleTabs.find(tab => getRightWorkspaceTabTestId(tab) === next)
-        if (tab) getTabSelectHandler(tab)()
+        if (tab) selectTab(tab)
       }}
       render={<div className="contents" />}
     >
@@ -318,7 +361,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         className={cn(
           'electron-titlebar-interactive-region relative z-chrome flex min-w-0 shrink-0 items-center pointer-events-auto',
           renderTabsInTitlebar
-            ? 'h-[38px] w-full gap-1 bg-transparent pl-4'
+            ? 'h-[38px] w-full gap-1 bg-transparent pl-1'
             : cn(
                 'h-10 gap-1.5 px-3',
                 platform === 'win' ? '' : 'border-b border-border',
@@ -327,7 +370,6 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         )}
       >
         <div
-          ref={bindTabsViewport}
           data-testid="right-workspace-tabs-viewport"
           className="flex min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden scrollbar-none"
         >
@@ -336,7 +378,8 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               key={tab}
               tab={tab}
               active={activeView === tab}
-              title={backgroundTerminals.find(terminal => terminal.tabId === tab)?.command}
+              pinned={isRightWorkspaceBrowserTab(tab) && Boolean(browserStates[tab]?.pinned)}
+              title={terminalCommands.get(tab)}
               filePath={
                 isWorkspaceFileTab(tab)
                   ? fileTabs[tab]?.path
@@ -350,7 +393,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
                 browserStates,
                 harnessSessionsById,
                 extensionTabs,
-                backgroundTerminals
+                terminalCommands.get(tab)
               )}
               icon={
                 isRightWorkspaceBrowserTab(tab) && browserStates[tab]?.developmentPreview
@@ -369,9 +412,16 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
                   browserStates[tab]?.developmentPreview?.status === 'starting' ||
                   browserStates[tab]?.developmentPreview?.status === 'reloading')
               }
+              onMenu={
+                isRightWorkspaceBrowserTab(tab) && !browserStates[tab]?.developmentPreview
+                  ? browserMenu.open
+                  : undefined
+              }
+              media={isRightWorkspaceBrowserTab(tab) ? browserStates[tab]?.media : undefined}
+              activity={isRightWorkspaceBrowserTab(tab) ? browserStates[tab]?.activity : undefined}
               agentActive={isRightWorkspaceBrowserTab(tab) && browserStates[tab]?.agentActive}
-              onSelect={getTabSelectHandler(tab)}
-              onClose={() => closeTab(tab)}
+              onSelect={selectTab}
+              onClose={closeTab}
             />
           ))}
         </div>
@@ -420,6 +470,8 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     >
       {renderTabsInTitlebar ? <TitlebarRightPanelPortal>{tabBar}</TitlebarRightPanelPortal> : null}
       {renderTabsInTitlebar ? null : tabBar}
+      {visible && browserMenu.content}
+
       <div className="flex min-h-0 min-w-0 flex-1">
         {!isRightWorkspaceChatTab(activeView) && activeView === 'launcher' ? (
           <RightWorkspaceLauncher
@@ -430,7 +482,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             extensionTabs={availableExtensionTabs}
             onSelectReview={onSelectReview}
             onSelectTerminal={onSelectTerminal}
-            onSelectBrowser={onSelectBrowser}
+            onSelectBrowser={url => onSelectBrowser(undefined, url)}
             onSelectFiles={onSelectFiles}
             onSelectChat={onSelectChat}
             showWorkbenchBackground={showWorkbenchBackground}
@@ -440,11 +492,13 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             loading={review.loading}
             diff={review.diff}
             error={review.error}
+            refreshError={review.refreshError}
             reviewTitle={review.reviewTitle}
             defaultFileTreeVisible={review.defaultFileTreeVisible}
             branchName={review.branchName}
             targetBranchName={review.targetBranchName}
             focusFilePath={review.focusFilePath}
+            focusRequestId={review.focusRequestId}
             reviewMode={review.reviewMode}
             viewOptions={reviewViewOptions}
             onRefresh={onRefreshReview}
@@ -527,23 +581,30 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               activeView === tab ? 'flex' : 'hidden'
             )}
           >
-            <TemporaryChatPanel
-              currentProject={currentProject}
-              source={currentRuntimeTask}
-              instanceId={tab}
-              initialInput={getChatInitialInput?.(tab)}
-              initialAddress={getChatInitialAddress?.(tab)}
-              onAddressChange={address => onChatAddressChange?.(tab, address)}
-              expanded={expanded && activeView === tab}
-              showWorkbenchBackground={showWorkbenchBackground}
-              onRestoreConversation={onRestoreConversation}
-              onOpenWorkspaceFile={onOpenWorkspaceFile}
-              testId={
-                activeView === tab
-                  ? 'right-workspace-chat-panel'
-                  : `right-workspace-chat-panel-${getRightWorkspaceChatTabSuffix(tab)}`
-              }
-            />
+            <MainComposerActionContext.Provider
+              value={visible && activeView === tab ? mainComposerAction : null}
+            >
+              <TemporaryChatPanel
+                currentProject={currentProject}
+                source={currentRuntimeTask}
+                projectChatOverride={projectChatOverride}
+                instanceId={tab}
+                initialInput={getChatInitialInput?.(tab)}
+                initialAddress={getChatInitialAddress?.(tab)}
+                onAddressChange={address => onChatAddressChange?.(tab, address)}
+                searchActive={visible && activeView === tab}
+                requireFindFocus={!expanded}
+                expanded={expanded && activeView === tab}
+                showWorkbenchBackground={showWorkbenchBackground}
+                onRestoreConversation={onRestoreConversation}
+                onOpenWorkspaceFile={onOpenWorkspaceFile}
+                testId={
+                  activeView === tab
+                    ? 'right-workspace-chat-panel'
+                    : `right-workspace-chat-panel-${getRightWorkspaceChatTabSuffix(tab)}`
+                }
+              />
+            </MainComposerActionContext.Provider>
           </div>
         ))}
         {openTabs.filter(isRightWorkspaceTerminalTab).map(tab => (
@@ -573,11 +634,17 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             <RightWorkspaceBrowserPanelSlot
               tab={tab}
               active={visible && activeView === tab}
+              expanded={expanded}
               state={browserState}
+              suggestTabs={visible && activeView === tab ? suggestTabs : undefined}
+              closeBrowserTab={onCloseTab}
+              onBrowserPanelRequest={onBrowserPanelRequest}
+              onSelectTabIndex={selectTabIndex}
               transferFromLabel={browserTransferSourceLabels[tab]}
               codeCommentCount={codeCommentCount}
               codeCommentContexts={codeCommentContexts}
               browserAnnotationCommand={browserAnnotationCommand}
+              onAttachBrowserImage={onAttachBrowserImage}
               onAddCodeComment={onAddCodeComment}
               onReplaceBrowserCodeComments={onReplaceBrowserCodeComments}
               onRemoveBrowserCodeComments={onRemoveBrowserCodeComments}

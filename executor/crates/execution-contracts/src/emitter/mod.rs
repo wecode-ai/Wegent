@@ -44,7 +44,13 @@ pub struct ResponsesEventBuilder {
     execution_attempt_id: Option<String>,
     // Clones belong to one execution; the prepared engine publishes data for
     // the runner's final callback without sharing state between requests.
-    completed_file_change_fields: Arc<Mutex<Option<Value>>>,
+    completed_fields: Arc<Mutex<CompletedFields>>,
+}
+
+#[derive(Debug, Default)]
+struct CompletedFields {
+    file_changes: Option<Value>,
+    final_report: Option<String>,
 }
 
 impl ResponsesEventBuilder {
@@ -68,7 +74,7 @@ impl ResponsesEventBuilder {
             executor_session: None,
             validation_id: None,
             execution_attempt_id: None,
-            completed_file_change_fields: Arc::new(Mutex::new(None)),
+            completed_fields: Arc::default(),
         }
     }
 
@@ -121,6 +127,10 @@ impl ResponsesEventBuilder {
         self.envelope("response.created", data)
     }
 
+    pub fn output_item_id(&self) -> &str {
+        &self.item_id
+    }
+
     pub fn response_completed(&self, content: &str) -> EventEnvelope {
         let output = json!([{
             "type": "message",
@@ -136,11 +146,17 @@ impl ResponsesEventBuilder {
         let mut response = self.response_payload("completed", output);
         response["usage"] = Value::Null;
         response["stop_reason"] = json!("end_turn");
-        if let Some(fields) = self.completed_file_change_fields.lock().unwrap().as_ref() {
-            for key in ["file_changes", "task_file_changes"] {
-                if let Some(value) = fields.get(key) {
-                    response[key] = value.clone();
+        {
+            let fields = self.completed_fields.lock().unwrap();
+            if let Some(fields) = fields.file_changes.as_ref() {
+                for key in ["file_changes", "task_file_changes"] {
+                    if let Some(value) = fields.get(key) {
+                        response[key] = value.clone();
+                    }
                 }
+            }
+            if let Some(report) = fields.final_report.as_deref() {
+                response["final_report"] = json!(report);
             }
         }
         self.envelope(
@@ -150,7 +166,12 @@ impl ResponsesEventBuilder {
     }
 
     pub fn record_completed_file_change_fields(&self, fields: Value) {
-        *self.completed_file_change_fields.lock().unwrap() = Some(fields);
+        self.completed_fields.lock().unwrap().file_changes = Some(fields);
+    }
+
+    pub fn record_final_report(&self, content: impl Into<String>) {
+        let mut fields = self.completed_fields.lock().unwrap();
+        fields.final_report.get_or_insert_with(|| content.into());
     }
 
     pub fn response_text_delta(&self, delta: &str, offset: usize) -> EventEnvelope {
@@ -313,18 +334,49 @@ impl ResponsesEventBuilder {
         )
     }
 
+    pub fn response_context_compaction_completed(&self, id: &str) -> EventEnvelope {
+        self.envelope(
+            "response.block.created",
+            json!({
+                "type": "response.block.created",
+                "block": {
+                    "id": id,
+                    "type": "tool",
+                    "tool_use_id": id,
+                    "tool_name": "context_compaction",
+                    "status": "done",
+                    "timestamp": current_epoch_millis()
+                }
+            }),
+        )
+    }
+
     pub fn response_subagent_block_created(
         &self,
         tool_use_id: &str,
         name: &str,
         input: &Value,
         parent_tool_use_id: Option<&str>,
+        title: Option<&str>,
+        status: Option<&str>,
     ) -> EventEnvelope {
-        let title = input.get("description").and_then(Value::as_str);
+        let description = input.get("description").and_then(Value::as_str);
+        let title = title
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                input
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            })
+            .or(description);
         let agent_type = input
             .get("subagent_type")
             .or_else(|| input.get("agent_type"))
             .and_then(Value::as_str);
+        let status = status.unwrap_or("queued");
         let mut block = json!({
             "id": tool_use_id,
             "type": "subagent",
@@ -332,12 +384,17 @@ impl ResponsesEventBuilder {
             "tool_name": name,
             "tool_input": input,
             "title": title,
-            "description": input.get("description").and_then(Value::as_str),
+            "description": description,
             "agent_type": agent_type,
-            "status": "queued",
+            "status": status,
             "timestamp": current_epoch_millis(),
             "children": []
         });
+        if matches!(status, "streaming" | "queued" | "running") {
+            block["agent_status"] = json!("running");
+        } else if matches!(status, "done" | "completed") {
+            block["agent_status"] = json!("done");
+        }
         if let Some(parent_tool_use_id) = parent_tool_use_id {
             block["parent_tool_use_id"] = json!(parent_tool_use_id);
         }
@@ -406,6 +463,7 @@ impl ResponsesEventBuilder {
         output: Option<&str>,
         summary: Option<&str>,
         parent_tool_use_id: Option<&str>,
+        agent_status: Option<&str>,
     ) -> EventEnvelope {
         let mut updates = json!({});
         if let Some(status) = status {
@@ -419,6 +477,14 @@ impl ResponsesEventBuilder {
         }
         if let Some(parent_tool_use_id) = parent_tool_use_id {
             updates["parent_tool_use_id"] = json!(parent_tool_use_id);
+        }
+        let derived_agent_status = agent_status.or(match status {
+            Some("streaming" | "queued" | "running") => Some("running"),
+            Some("done" | "completed" | "error" | "failed") => Some("done"),
+            _ => None,
+        });
+        if let Some(agent_status) = derived_agent_status {
+            updates["agent_status"] = json!(agent_status);
         }
         self.envelope(
             "response.block.updated",

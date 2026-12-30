@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "设备交接 · Python 独立服务",
+  "id": "handoff",
+  "issues": true,
+  "program": {
+    "url": "http://127.0.0.1:47638/handoff"
+  },
+  "actions": [
+    {
+      "id": "receive",
+      "url": "http://127.0.0.1:47638/receive"
+    }
+  ]
+}

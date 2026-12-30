@@ -1,30 +1,38 @@
 import {
   acceptsProjectChatMessage,
+  losesProjectChatSource,
+  mergeVerifiedProjectChatSource,
   type ProjectChatClient,
   type ProjectChatMessage,
-} from '@wegent/chat-core'
+  type ProjectChatVerifiedMessageKind,
+} from '@wegent/chat-core/project-chat'
+
+import { IssueMessageIndex } from './issueMessageIndex'
+
+function reconcile(
+  previous: ProjectChatMessage | undefined,
+  message: ProjectChatMessage,
+  kind?: ProjectChatVerifiedMessageKind
+) {
+  if (!previous) return message
+  if (kind !== 'source' && acceptsProjectChatMessage(previous, message)) return message
+  return kind ? mergeVerifiedProjectChatSource(previous, message) : previous
+}
 
 export function mergeIssueChatMessages(
   current: ProjectChatMessage[],
-  incoming: ProjectChatMessage[]
+  incoming: ProjectChatMessage[],
+  verifiedSourceIds?: ReadonlySet<string>,
+  sourceOnly = false
 ) {
   const byId = new Map(current.map(message => [message.messageId, message]))
   for (const message of incoming) {
-    const previous = byId.get(message.messageId)
-    // Runtime sequence distinguishes updates within the same SQL timestamp.
-    if (!previous || acceptsProjectChatMessage(previous, message)) {
-      if (previous?.metadata.workflow_task_title && !message.metadata.workflow_task_title) {
-        console.debug('[Issue activity] Workflow title removed', JSON.stringify({
-          messageId: message.messageId,
-          previousTrace: previous.traceState,
-          nextTrace: message.traceState,
-          sameSource: previous.traceRef === message.traceRef,
-          sequence: message.metadata.runtime_event_sequence,
-          type: message.type,
-        }))
-      }
-      byId.set(message.messageId, message)
-    }
+    const kind = verifiedSourceIds?.has(message.messageId)
+      ? sourceOnly
+        ? 'source'
+        : 'page'
+      : undefined
+    byId.set(message.messageId, reconcile(byId.get(message.messageId), message, kind))
   }
   return [...byId.values()].sort((a, b) => a.sequenceNumber - b.sequenceNumber)
 }
@@ -33,23 +41,35 @@ export function mergeIssueChatMessages(
 export function createIssueProjectChatSource(
   client: ProjectChatClient | undefined,
   projectId: string,
-  issueId: string
+  issueId: string,
+  invalidate?: (cause: unknown) => boolean
 ) {
   const owner = { client, projectId, issueId }
+  let store = new IssueMessageIndex()
+  let visibilityRevision = 0
   const empty = {
     owner,
-    messages: [] as ProjectChatMessage[],
     loading: Boolean(client),
     ready: false,
     currentUserId: undefined as string | undefined,
     error: null as string | null,
   }
-  let snapshot = empty
+  function view(fields: typeof empty, read = store.snapshot(), discussion = read) {
+    return {
+      ...fields,
+      visibilityRevision,
+      get messages() {
+        return read()
+      },
+      discussion,
+    }
+  }
+  let snapshot = view(empty)
   let authorityEpoch = 0
   let revoked = false
   let activeRevision: number | undefined
-  let invalidatesSnapshot: ((cause: unknown) => boolean) | undefined
-  let connection: { detach(): (() => void) | undefined } | undefined
+  let invalidatesSnapshot = invalidate
+  let connection: ReturnType<typeof connect>
   const listeners = new Set<() => void>()
   const statusListeners = new Set<() => void>()
   const statusOf = ({ owner, loading, ready, currentUserId, error }: typeof snapshot) => ({
@@ -72,12 +92,19 @@ export function createIssueProjectChatSource(
     listeners.forEach(listener => listener())
     if (statusChanged) statusListeners.forEach(listener => listener())
   }
+  function update(message: ProjectChatMessage, kind?: ProjectChatVerifiedMessageKind) {
+    const previous = store.get(message.messageId)
+    const next = reconcile(previous, message, kind)
+    if (next === previous) return false
+    if (losesProjectChatSource(previous, next)) visibilityRevision += 1
+    store.set(next)
+    return true
+  }
   const merge = (incoming: ProjectChatMessage[]) => {
-    if (listeners.size && !revoked)
-      publish({
-        ...snapshot,
-        messages: mergeIssueChatMessages(snapshot.messages, incoming),
-      })
+    if (!listeners.size || revoked) return
+    let changed = false
+    for (const message of incoming) changed = update(message) || changed
+    if (changed) publish(view(status))
   }
   const connect = (retained?: () => void) => {
     if (!client) return
@@ -97,44 +124,69 @@ export function createIssueProjectChatSource(
       const epoch = authorityEpoch
       let valid = true
       let authorized = false
-      const buffered: Array<(messages: ProjectChatMessage[]) => ProjectChatMessage[]> = []
+      const liveMessageIds = new Set<string>()
+      const buffered: Array<() => void> = []
       const accepts = () => valid && current() && epoch === authorityEpoch
-      const receive = (message: ProjectChatMessage) => {
+      const receive = (message: ProjectChatMessage, kind?: ProjectChatVerifiedMessageKind) => {
         if (!accepts()) return
-        if (!authorized) buffered.push(messages => mergeIssueChatMessages(messages, [message]))
-        else merge([message])
+        if (!authorized) {
+          liveMessageIds.add(message.messageId)
+          buffered.push(() => update(message, kind))
+        } else if (update(message, kind)) publish(view(status))
+      }
+      const receiveChunk = (chunk: ProjectChatMessage) => {
+        if (!accepts()) return
+        const apply = () => {
+          const previous = store.get(chunk.messageId)
+          const delta = chunk.metadata.contentMode !== 'snapshot'
+          if (previous && !acceptsProjectChatMessage(previous, chunk, delta)) return
+          const lostSource = losesProjectChatSource(previous, chunk)
+          if (lostSource) visibilityRevision += 1
+          store.set(
+            delta && !lostSource
+              ? { ...chunk, content: (previous?.content ?? '') + chunk.content }
+              : chunk
+          )
+          if (!authorized) return
+          // Preserve thread membership during a turn. Terminal events and
+          // changes to visibility or routing always reproject the discussion.
+          const sameTurn =
+            previous?.status === 'streaming' &&
+            chunk.status === 'streaming' &&
+            previous.sequenceNumber === chunk.sequenceNumber &&
+            previous.traceState === chunk.traceState &&
+            previous.traceRef === chunk.traceRef &&
+            previous.taskId === chunk.taskId &&
+            previous.projectId === chunk.projectId &&
+            previous.sender.id === chunk.sender.id &&
+            previous.sender.type === chunk.sender.type &&
+            previous.rootMessageId === chunk.rootMessageId &&
+            previous.replyToMessageId === chunk.replyToMessageId &&
+            previous.runtimeAddress?.taskId === chunk.runtimeAddress?.taskId &&
+            previous.runtimeAddress?.deviceId === chunk.runtimeAddress?.deviceId
+          publish(view(status, store.snapshot(), sameTurn ? snapshot.discussion : undefined))
+        }
+        if (authorized) apply()
+        else {
+          liveMessageIds.add(chunk.messageId)
+          buffered.push(apply)
+        }
       }
       void Promise.resolve()
         .then(() => {
           if (!current()) return undefined
-          return client.subscribe(projectId, issueId, 0, receive, chunk => {
-            if (!accepts()) return
-            const apply = (messages: ProjectChatMessage[]) => {
-              const message = messages.find(message => message.messageId === chunk.messageId)
-              if (
-                message &&
-                !acceptsProjectChatMessage(
-                  message,
-                  chunk,
-                  chunk.metadata.contentMode !== 'snapshot'
-                )
-              )
-                return messages
-              return mergeIssueChatMessages(messages, [
-                {
-                  ...chunk,
-                  content:
-                    chunk.metadata.contentMode === 'snapshot'
-                      ? chunk.content
-                      : `${message?.content ?? ''}${chunk.content}`,
-                },
-              ])
-            }
-            if (!authorized) buffered.push(apply)
-            else {
-              const messages = apply(snapshot.messages)
-              if (messages !== snapshot.messages) publish({ ...snapshot, messages })
-            }
+          return client.subscribe(projectId, issueId, 0, receive, receiveChunk, {
+            onVerifiedMessage: receive,
+            onVerifiedPage(updates) {
+              if (!accepts()) return
+              if (!authorized) {
+                for (const { message, kind } of updates) receive(message, kind)
+                return
+              }
+              let changed = false
+              for (const { message, kind } of updates) changed = update(message, kind) || changed
+              if (changed) publish(view(status))
+            },
           })
         })
         .then(subscription => {
@@ -146,18 +198,29 @@ export function createIssueProjectChatSource(
           unsubscribe = subscription.unsubscribe
           releaseRetained()
           // Preserve pre-snapshot event order, including sequence-less deltas.
-          const messages = buffered.reduce((items, apply) => apply(items), snapshot.messages)
+          for (const apply of buffered) apply()
           buffered.length = 0
+          const supersededIds = new Set(subscription.snapshot.supersededMessageIds)
+          // The live callbacks already accumulated deltas against retained
+          // history. A superseded page row may contain only a live suffix.
+          const incoming = subscription.snapshot.messages.filter(
+            message =>
+              !supersededIds.has(message.messageId) || !liveMessageIds.has(message.messageId)
+          )
+          for (const message of incoming)
+            update(message, liveMessageIds.has(message.messageId) ? undefined : 'page')
+          liveMessageIds.clear()
           revoked = false
           authorized = true
-          publish({
-            ...snapshot,
-            loading: false,
-            ready: true,
-            error: null,
-            currentUserId: subscription.snapshot.currentUserId,
-            messages: mergeIssueChatMessages(messages, subscription.snapshot.messages),
-          })
+          publish(
+            view({
+              ...status,
+              loading: false,
+              ready: true,
+              error: null,
+              currentUserId: subscription.snapshot.currentUserId,
+            })
+          )
         })
         .catch(cause => {
           valid = false
@@ -168,12 +231,15 @@ export function createIssueProjectChatSource(
           if (invalidated) {
             authorityEpoch += 1
             revoked = true
+            store = new IssueMessageIndex()
           }
-          publish({
-            ...(invalidated ? empty : snapshot),
-            loading: false,
-            error: cause instanceof Error ? cause.message : String(cause),
-          })
+          publish(
+            view({
+              ...(invalidated ? empty : status),
+              loading: false,
+              error: cause instanceof Error ? cause.message : String(cause),
+            })
+          )
         })
         .finally(() => {
           subscribing = false
@@ -187,6 +253,9 @@ export function createIssueProjectChatSource(
     })
     subscribe()
     return {
+      get pending() {
+        return subscribing
+      },
       detach() {
         active = false
         stopReconnect?.()
@@ -197,13 +266,35 @@ export function createIssueProjectChatSource(
       },
     }
   }
+  function replaceConnection() {
+    if (!connection) return
+    // Preserve the room lease until the refresh has acquired its replacement.
+    connection = connect(connection.detach())
+  }
   return {
     getSnapshot: () => snapshot,
+    refresh() {
+      if (!connection || connection.pending) return
+      replaceConnection()
+      publish(view({ ...status, loading: true, error: null }, store.snapshot(), snapshot.discussion))
+    },
+    streamingBody(message: ProjectChatMessage) {
+      if (message.status !== 'streaming') return message.content
+      const current = store.get(message.messageId)
+      if (current && losesProjectChatSource(message, current)) return ''
+      return current?.status === 'streaming' &&
+        current.projectId === message.projectId &&
+        current.taskId === message.taskId &&
+        current.traceState === message.traceState &&
+        current.traceRef === message.traceRef
+        ? current.content
+        : message.content
+    },
     captureSendReceipt: () => (listeners.size && !revoked ? authorityEpoch : null),
     mergeSendReceipt(epoch: number | null, incoming: ProjectChatMessage[]) {
       if (epoch !== null && epoch === authorityEpoch) merge(incoming)
     },
-    merge,
+    merge: (incoming: ProjectChatMessage[]) => merge(incoming),
     getStatusSnapshot: () => status,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -226,12 +317,8 @@ export function createIssueProjectChatSource(
       invalidatesSnapshot = invalidate
       if (activeRevision !== revision) {
         activeRevision = revision
-        if (connection) {
-          // Keep the room lease through the same-Issue refresh. The new read
-          // occurs before the server joins the room, so releasing first can
-          // lose a live reply between the snapshot and the new join.
-          connection = connect(connection.detach())
-        }
+        // An authority revision supersedes even a pending read.
+        replaceConnection()
       }
       return () => {
         statusListeners.delete(listener)

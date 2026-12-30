@@ -8,6 +8,7 @@
 
 pub mod callback_sequencer;
 pub mod skill_registry;
+mod socketio_ack_probe;
 pub mod socketio_emit;
 pub mod socketio_rpc;
 

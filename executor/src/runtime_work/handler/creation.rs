@@ -1,13 +1,41 @@
 //! Compile versioned composer intent on its owning device, independently of the UI.
 use super::*;
 
-mod cloud_options;
+pub(super) mod cloud_options;
 mod models;
-pub(super) use models::codex_runtime_model_config;
+pub(super) use models::{codex_runtime_model_config, CreationModelProfiles};
 #[cfg(test)]
 mod tests;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn resolve_supervisor_selection(
+        &self,
+        selection: &Value,
+        proxy_policy: Option<&Value>,
+        profile: Option<&Value>,
+    ) -> Result<Value, AppIpcError> {
+        let config = self
+            .creation_supervisor_model_config(selection, profile)
+            .await?;
+        let mut supervisor_request = ExecutionRequest {
+            model_config: config,
+            ..Default::default()
+        };
+        let supervisor_runtime =
+            if crate::runtime_work::supervisor_review::runner::selection_is_claude_code(selection) {
+                "claude_code"
+            } else {
+                "codex"
+            };
+        apply_creation_options(
+            &mut supervisor_request,
+            &json!({"runtime":supervisor_runtime,"modelSelection":selection,"modelOptions":selection["options"]}),
+        )?;
+        apply_creation_proxy_policy(&mut supervisor_request.model_config, proxy_policy);
+
+        Ok(supervisor_request.model_config)
+    }
+
     pub(super) async fn compile_creation_intent(
         &self,
         mut payload: Value,
@@ -30,9 +58,6 @@ impl RuntimeWorkRpcHandler {
                     "Create a new branch in local_path mode; Worktree selects an existing base ref",
                 ));
             }
-        }
-        if runtime == "claude_code" && payload.get("initialSupervisor").is_some() {
-            return Err(creation_error("Conversation supervision requires Codex"));
         }
         let mut request = execution_request(&payload)
             .ok_or_else(|| creation_error("Trusted execution identity is required"))?;
@@ -65,9 +90,9 @@ impl RuntimeWorkRpcHandler {
         if let Some(instructions) = payload["projectInstructions"].as_str() {
             request.system_prompt = instructions.trim().to_owned();
         }
+        let selection = normalized_selection(&payload)?;
         self.apply_creation_project(&mut payload, &mut request)?;
         let proxy_policy = payload.get("creationProxyPolicy").cloned();
-        let selection = normalized_selection(&payload)?;
         if let Some(selection) = &selection {
             if payload["inheritModelConfiguration"] != true {
                 let config = self
@@ -86,27 +111,16 @@ impl RuntimeWorkRpcHandler {
         if let Some(supervisor) = payload.get_mut("initialSupervisor") {
             supervisor["modelSelection"] =
                 normalized_selection(&json!({"modelSelection":supervisor["modelSelection"]}))?
-                    .unwrap();
-            let previous = supervisor
-                .get("modelConfig")
-                .cloned()
-                .unwrap_or(Value::Null);
-            let config = self
-                .creation_model_config("codex", &supervisor["modelSelection"], &previous)
+                    .ok_or_else(|| creation_error("Supervisor model is required"))?;
+            super::supervisor::configured_supervisor(supervisor, None)?;
+            let profile = self.supervisor_profile(&supervisor["modelSelection"])?;
+            supervisor["modelConfig"] = self
+                .resolve_supervisor_selection(
+                    &supervisor["modelSelection"],
+                    proxy_policy.as_ref(),
+                    profile.as_deref(),
+                )
                 .await?;
-            let mut supervisor_request = ExecutionRequest {
-                model_config: config,
-                ..Default::default()
-            };
-            apply_creation_options(
-                &mut supervisor_request,
-                &json!({"runtime":"codex","modelSelection":supervisor["modelSelection"],"modelOptions":supervisor["modelSelection"]["options"]}),
-            )?;
-            apply_creation_proxy_policy(
-                &mut supervisor_request.model_config,
-                proxy_policy.as_ref(),
-            );
-            supervisor["modelConfig"] = supervisor_request.model_config;
         }
         self.apply_backend_connection(&mut request);
         payload["executionRequest"] = serde_json::to_value(request)
@@ -219,6 +233,10 @@ impl RuntimeWorkRpcHandler {
 }
 
 pub(super) fn normalized_selection(payload: &Value) -> Result<Option<Value>, AppIpcError> {
+    let provider = super::providers::selection_provider_instance(
+        payload["runtime"].as_str().unwrap_or_default(),
+        payload,
+    )?;
     let mut selection = payload.get("modelSelection").filter(|value| !value.is_null()).cloned()
         .or_else(|| payload.get("modelId").map(|name| json!({"modelName":name,"modelType":payload.get("modelType").cloned().unwrap_or(json!("runtime")),"options":payload.get("modelOptions").cloned().unwrap_or(json!({}))})));
     if let Some(selection) = selection.as_mut() {
@@ -239,7 +257,11 @@ pub(super) fn normalized_selection(payload: &Value) -> Result<Option<Value>, App
             return Err(creation_error("Conflicting model identity fields"));
         }
         let mut options = normalized_model_options(&selection["options"]);
-        options.extend(normalized_model_options(&payload["modelOptions"]));
+        let payload_options = normalized_model_options(&payload["modelOptions"]);
+        options.extend(payload_options);
+        if let Some(provider) = provider {
+            options.insert("providerInstanceId".into(), json!(provider));
+        }
         selection["options"] = json!(options);
     }
     Ok(selection)
@@ -277,10 +299,11 @@ pub(super) fn apply_creation_options(
         .get("reasoningEffort")
         .or_else(|| options.get("reasoning"));
     if let Some(effort) = effort {
-        if !matches!(
-            effort.as_str(),
-            Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
-        ) {
+        if !effort
+            .as_str()
+            .is_some_and(crate::agents::is_codex_reasoning_effort)
+            || (effort == "persistent" && payload["runtime"] != "codex")
+        {
             return Err(creation_error("Unsupported reasoning effort"));
         }
         request.model_config["reasoning"]["effort"] = effort.clone();
@@ -394,7 +417,7 @@ pub(super) fn apply_creation_options(
     Ok(())
 }
 
-fn creation_error(message: &str) -> AppIpcError {
+pub(super) fn creation_error(message: &str) -> AppIpcError {
     AppIpcError::new("invalid_creation_options", message)
 }
 

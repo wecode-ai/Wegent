@@ -22,11 +22,30 @@ contextBridge.exposeInMainWorld('weworkElectronFiles', {
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 })
 
+// Keep password operations off the executor-accessible desktop capability router.
+contextBridge.exposeInMainWorld('weworkBrowserPasswords', {
+  request: (input: { action: string }) => {
+    if (
+      !['list', 'excluded', 'cancel-search'].includes(input.action) &&
+      !navigator.userActivation.isActive
+    )
+      return Promise.resolve({ error: 'failed' })
+    return ipcRenderer.invoke('browser-password:request', input)
+  },
+  subscribe: (listener: (data: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => listener(data)
+    ipcRenderer.on('browser-password:event', handler)
+    return () => ipcRenderer.off('browser-password:event', handler)
+  },
+})
+
 contextBridge.exposeInMainWorld('weworkElectronClipboard', {
   writeText: (text: string) => ipcRenderer.invoke('clipboard:write-text', text),
 })
 
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
+  setBrowserOpenTarget: (id: string, target: unknown) =>
+    ipcRenderer.send('window:browser-open-target', id, target),
   getWorkbenchActivity: () => ipcRenderer.invoke('window:get-workbench-activity'),
   onWorkbenchActivityChanged: (listener: (activity: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, activity: unknown) => listener(activity)
@@ -59,6 +78,11 @@ contextBridge.exposeInMainWorld('weworkElectronCloudCredentials', {
   clear: () => ipcRenderer.invoke('cloud-credentials:clear'),
 })
 
+contextBridge.exposeInMainWorld('weworkElectronPortableHistory', {
+  list: (input: unknown) => ipcRenderer.invoke('portable-history:list', input),
+  read: (input: unknown) => ipcRenderer.invoke('portable-history:read', input),
+})
+
 contextBridge.exposeInMainWorld('weworkElectronPluginAuth', {
   configure: (apiBaseUrl: string, accountToken: string) =>
     ipcRenderer.invoke('plugin-auth:configure', apiBaseUrl, accountToken),
@@ -73,4 +97,43 @@ contextBridge.exposeInMainWorld('weworkElectronExecutionEnvironments', {
 
 contextBridge.exposeInMainWorld('weworkElectronNetwork', {
   resolveProxy: (targetUrl: string) => ipcRenderer.invoke('runtime:resolve-proxy', targetUrl),
+})
+
+contextBridge.exposeInMainWorld('weworkPreview', {
+  open: (
+    input: Record<string, unknown>,
+    progress?: (value: number) => void,
+    read?: (offset: number) => Promise<string>,
+    failed?: () => void
+  ) => {
+    const { port1, port2 } = new MessageChannel()
+    return new Promise((resolve, reject) => {
+      const close = () => port1.close()
+      const timeout = setTimeout(() => {
+        close()
+        reject(new Error('Preview open timed out'))
+      }, 15000)
+      port1.onmessage = async ({ data }) => {
+        if (data.streamFailed) return failed?.()
+        if (data.progress !== undefined) return progress?.(data.progress)
+        if (data.id !== undefined) {
+          try {
+            const content = await read?.(data.offset)
+            port1.postMessage({ id: data.id, content })
+          } catch {
+            port1.postMessage({ id: data.id })
+          }
+          return
+        }
+        clearTimeout(timeout)
+        if (data.error) {
+          close()
+          reject(new Error('Cannot open workspace preview'))
+        } else resolve({ url: data.url, size: data.size, close })
+      }
+      ipcRenderer.postMessage('workspace:preview', { ...input, progress: Boolean(progress) }, [
+        port2,
+      ])
+    })
+  },
 })

@@ -73,7 +73,10 @@ pub(super) async fn search(
         &socket,
         Some((&socket, call.id())),
     );
-    redis
+    state
+        .devices
+        .socketio_publisher()
+        .ok_or_else(|| failure("Runtime RPC is unavailable"))?
         .publish(SOCKETIO_CHANNEL, message)
         .await
         .map_err(|cause| failure(format!("Runtime RPC failed: {cause}")))?;

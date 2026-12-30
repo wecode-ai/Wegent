@@ -75,4 +75,14 @@ describe('createChatStream', () => {
     expect(socket.off).toHaveBeenCalledWith('device:slot_update', handlers.onDeviceSlotUpdate)
     expect(socket.off).toHaveBeenCalledWith('device:upgrade_status', handlers.onDeviceUpgradeStatus)
   })
+
+  test('device subscriptions leave response events to the runtime stream', () => {
+    const socket = { emit: vi.fn(), on: vi.fn(), off: vi.fn(), connected: true }
+    const onDeviceStatus = vi.fn()
+    const cleanup = createChatStream(socket).subscribe({ onDeviceStatus })
+    expect(socket.on.mock.calls).toEqual([['device:status', onDeviceStatus]])
+
+    cleanup()
+    expect(socket.off.mock.calls).toEqual(socket.on.mock.calls)
+  })
 })

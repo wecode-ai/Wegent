@@ -13,7 +13,7 @@
       "expected": 2865,
       "max": 4298
     },
-    "reason": "Two project creations share one workspace and ten existing people. The combined checkpoint scanned 512 rows in Wework E2E runs 47034357406 and 47037682247, compared with 656 in two separate checkpoints in run 47027471717."
+    "reason": "A solo project and a later invitation reuse the same test account and directory as the two group creations. The combined checkpoint scanned 512 rows in Wework E2E runs 47034357406 and 47037682247, compared with 656 in two separate checkpoints in run 47027471717."
   },
   "order": 28021,
   "scenario": "./scenarios/project-create-people-suite.scenario.mjs",
@@ -22,6 +22,8 @@
   "paths": [
     "wework/e2e/desktop/scenarios/project-create-people.scenario.mjs",
     "packages/collaboration/src/project-create/*",
+    "packages/collaboration/src/platform/platformCreationState.ts",
+    "wework/src/features/todo/WeworkCollaborationPlatformContent.tsx",
     "packages/collaboration/src/controls/MemberSearchPicker.tsx",
     "packages/collaboration/src/platform/CollaborationPlatformApp.tsx"
   ]

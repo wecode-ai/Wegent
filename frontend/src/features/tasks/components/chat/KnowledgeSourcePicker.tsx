@@ -6,6 +6,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Settings,
   BookOpen,
   Building2,
   ChevronRight,
@@ -21,6 +22,7 @@ import {
   User,
 } from 'lucide-react'
 
+import { paths } from '@/config/paths'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { TruncatedText } from '@/components/common/long-text'
@@ -53,7 +55,7 @@ import type {
 import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useDingTalkDocTrees } from './DingTalkDocContextSelector'
+import { useDingTalkTree } from './useDingTalkTree'
 import { buildExternalContextId } from './selectedKnowledge'
 import {
   countDingTalkNodes,
@@ -98,6 +100,7 @@ interface KnowledgeSourcePickerProps {
   onSearchValueChange: (value: string) => void
   loading: boolean
   error: string | null
+  onManage: () => void
   onRetry: () => void
   onSelect: (context: ContextItem) => void
   onDeselect: (id: number | string) => void
@@ -572,6 +575,7 @@ export function KnowledgeSourcePicker({
   onSearchValueChange,
   loading,
   error,
+  onManage,
   onRetry,
   onSelect,
   onDeselect,
@@ -601,7 +605,9 @@ export function KnowledgeSourcePicker({
     openDingTalkSpace,
     back: navigateBack,
   } = useKnowledgePickerNavigation()
-  const dingtalkTrees = useDingTalkDocTrees({ enabled: activeSource.startsWith('dingtalk') })
+  const dingTalkActive = activeSource.startsWith('dingtalk')
+  const docs = useDingTalkTree('docs', dingTalkActive)
+  const wikispace = useDingTalkTree('wikispace', dingTalkActive)
   const {
     selectedIds: selectedDingTalkIds,
     toggleNode: toggleDingTalkNode,
@@ -1218,14 +1224,16 @@ export function KnowledgeSourcePicker({
   const dingtalkSections = [
     {
       key: 'dingtalk:docs' as const,
+      source: 'docs',
       label: tChat('dingtalkDocs.myDocsTab'),
-      count: dingtalkTrees.totalCount,
+      count: docs.totalCount,
       icon: FileText,
     },
     {
       key: 'dingtalk:wikispace' as const,
+      source: 'wikispace',
       label: tChat('dingtalkDocs.wikispaceTab'),
-      count: dingtalkTrees.wikispaceTotalCount,
+      count: wikispace.totalCount,
       icon: BookOpen,
     },
   ]
@@ -1264,11 +1272,7 @@ export function KnowledgeSourcePicker({
           label={section.label}
           count={section.count}
           onClick={() => selectDingTalkSection(section.key)}
-          testId={
-            section.key === 'dingtalk:docs'
-              ? 'knowledge-picker-responsive-dingtalk-docs'
-              : 'knowledge-picker-responsive-dingtalk-wikispace'
-          }
+          testId={`knowledge-picker-responsive-dingtalk-${section.source}`}
         />
       ))}
     </ResponsiveSecondaryOptions>
@@ -1401,17 +1405,9 @@ export function KnowledgeSourcePicker({
     if (activeSource === 'dingtalk:docs') {
       return (
         <DingTalkDocsRootRow
-          nodes={dingtalkTrees.nodes}
-          totalCount={dingtalkTrees.totalCount}
-          loading={dingtalkTrees.loading}
-          error={dingtalkTrees.error}
-          configured={dingtalkTrees.isConfigured}
+          {...docs}
           selectedIds={selectedDingTalkIds}
-          syncing={dingtalkTrees.syncing}
-          lastSyncedAt={dingtalkTrees.lastSyncedAt}
-          onRetry={dingtalkTrees.fetchDocs}
-          onSync={dingtalkTrees.syncDocs}
-          onToggle={() => toggleDingTalkNodeList(dingtalkTrees.nodes)}
+          onToggle={() => toggleDingTalkNodeList(docs.nodes)}
         />
       )
     }
@@ -1419,17 +1415,10 @@ export function KnowledgeSourcePicker({
     if (activeSource === 'dingtalk:wikispace') {
       return (
         <DingTalkWikispaceRows
-          nodes={dingtalkTrees.wikispaceNodes}
+          {...wikispace}
           query={searchValue}
-          loading={dingtalkTrees.wikispaceLoading}
-          error={dingtalkTrees.wikispaceError}
-          configured={dingtalkTrees.wikispaceConfigured}
           selectedIds={selectedDingTalkIds}
           activeNode={activeDingTalkSpace}
-          syncing={dingtalkTrees.wikispaceSyncing}
-          lastSyncedAt={dingtalkTrees.wikispaceLastSyncedAt}
-          onRetry={dingtalkTrees.fetchWikispace}
-          onSync={dingtalkTrees.syncWikispace}
           onOpen={openDingTalkSpace}
           onToggle={node => toggleDingTalkNode(node, node)}
         />
@@ -1498,9 +1487,7 @@ export function KnowledgeSourcePicker({
     <div className="flex gap-2 overflow-x-auto p-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:block lg:space-y-1 lg:overflow-x-visible">
       {sourceRows.map(row => {
         const Icon = row.icon
-        const active =
-          activeSource === row.key ||
-          (row.key === 'dingtalk' && activeSource.startsWith('dingtalk'))
+        const active = activeSource === row.key || (row.key === 'dingtalk' && dingTalkActive)
         const isGroupSource = row.key === 'group'
         const externalSource =
           row.key.startsWith('external:') && active
@@ -1614,11 +1601,7 @@ export function KnowledgeSourcePicker({
                           : 'hover:bg-surface text-text-primary'
                       )}
                       onClick={() => selectDingTalkSection(section.key)}
-                      data-testid={
-                        section.key === 'dingtalk:docs'
-                          ? 'knowledge-picker-dingtalk-docs'
-                          : 'knowledge-picker-dingtalk-wikispace'
-                      }
+                      data-testid={`knowledge-picker-dingtalk-${section.source}`}
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <SectionIcon
@@ -1643,6 +1626,17 @@ export function KnowledgeSourcePicker({
           </React.Fragment>
         )
       })}
+      <a
+        href={paths.wiki.getHref()}
+        target="_blank"
+        rel="noreferrer"
+        onClick={onManage}
+        data-testid="knowledge-picker-manage"
+        className="flex min-h-11 shrink-0 items-center gap-2 rounded-md px-3 text-sm text-text-secondary hover:bg-surface"
+      >
+        <Settings className="size-4" aria-hidden />
+        {t('picker.manageKnowledge')}
+      </a>
     </div>
   )
 
@@ -1655,18 +1649,11 @@ export function KnowledgeSourcePicker({
       return (
         <DingTalkDocumentColumn
           title={tChat('dingtalkDocs.allDocs')}
-          nodes={dingtalkTrees.nodes}
-          totalCount={dingtalkTrees.totalCount}
-          loading={dingtalkTrees.loading}
-          error={dingtalkTrees.error}
-          configured={dingtalkTrees.isConfigured}
+          {...docs}
           notConfiguredLabel={tChat('dingtalkDocs.notConfigured')}
           emptyLabel={tChat('dingtalkDocs.empty')}
           query={searchValue}
           selectedIds={selectedDingTalkIds}
-          syncing={dingtalkTrees.syncing}
-          onRetry={dingtalkTrees.fetchDocs}
-          onSync={dingtalkTrees.syncDocs}
           onToggle={toggleDingTalkNode}
           onToggleAll={toggleDingTalkNodeList}
         />
@@ -1679,19 +1666,14 @@ export function KnowledgeSourcePicker({
       }
       return (
         <DingTalkDocumentColumn
+          {...wikispace}
           title={activeDingTalkSpace.name}
           nodes={activeDingTalkSpace.children ?? []}
           totalCount={countDingTalkNodes(activeDingTalkSpace.children ?? [])}
-          loading={dingtalkTrees.wikispaceLoading}
-          error={dingtalkTrees.wikispaceError}
-          configured={dingtalkTrees.wikispaceConfigured}
           notConfiguredLabel={tChat('dingtalkDocs.wikispaceNotConfigured')}
           emptyLabel={tChat('dingtalkDocs.wikispaceEmpty')}
           query={searchValue}
           selectedIds={selectedDingTalkIds}
-          syncing={dingtalkTrees.wikispaceSyncing}
-          onRetry={dingtalkTrees.fetchWikispace}
-          onSync={dingtalkTrees.syncWikispace}
           onToggle={node => toggleDingTalkNode(node, activeDingTalkSpace)}
           onToggleAll={nodes => toggleDingTalkNodeList(nodes, activeDingTalkSpace)}
         />

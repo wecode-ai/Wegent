@@ -4,7 +4,9 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-License-Identifier: Apache-2.0
 
 import { ArrowLeft, X } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { createContext, useState, type ReactNode } from 'react'
+
+export const TemplateDialogFooter = createContext<HTMLElement | null>(null)
 
 export function TemplateDialog({
   title,
@@ -27,7 +29,7 @@ export function TemplateDialog({
   embedded?: boolean
   kind?: 'dialog' | 'alertdialog'
 }) {
-  const ref = useRef<HTMLDivElement>(null)
+  const [footerTarget, setFooterTarget] = useState<HTMLElement | null>(null)
 
   const content = (
     <>
@@ -48,8 +50,12 @@ export function TemplateDialog({
           {embedded ? <ArrowLeft aria-hidden="true" /> : <X aria-hidden="true" />}
         </ControlButton>
       </header>
-      <div className="collaboration-template-dialog-body">{children}</div>
-      {footer && <footer>{footer}</footer>}
+      <div className="collaboration-template-dialog-body">
+        <TemplateDialogFooter.Provider value={footerTarget}>
+          {children}
+        </TemplateDialogFooter.Provider>
+      </div>
+      <footer ref={footer ? undefined : setFooterTarget}>{footer}</footer>
     </>
   )
   return embedded ? (
@@ -69,7 +75,6 @@ export function TemplateDialog({
       }}
       render={
         <div
-          ref={ref}
           className="collaboration-template-dialog"
           aria-label={title}
           data-testid="collaboration-template-dialog"

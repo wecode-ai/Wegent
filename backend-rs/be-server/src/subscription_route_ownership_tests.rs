@@ -5,27 +5,20 @@
 const PATH: &str = "/api/mcp/subscription/sse";
 
 #[test]
-fn route_table_selects_only_the_registered_subscription_sse_get() {
+fn registers_subscription_sse_get_and_post() {
     // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
     const GET: u16 = 1 << 1;
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let config = crate::hybrid::load_routes_config(&file).unwrap();
-    let table = crate::RouteTable::compile(config).unwrap();
-    assert!(table.matches(&http::Method::GET, PATH));
-    for method in [
-        http::Method::POST,
-        http::Method::HEAD,
-        http::Method::DELETE,
-        http::Method::OPTIONS,
-    ] {
-        assert!(!table.matches(&method, PATH));
+    const POST: u16 = 1 << 5;
+
+    for expected in [PATH, "/mcp/subscription/sse"] {
+        for bit in [GET, POST] {
+            assert!(
+                wegent_subscriptions::registered_routes()
+                    .into_iter()
+                    .any(|(path, methods)| path == expected && methods & bit != 0)
+            );
+        }
     }
-    assert!(!table.matches(&http::Method::GET, "/mcp/subscription/sse"));
-    assert!(
-        wegent_subscriptions::registered_routes()
-            .into_iter()
-            .any(|(path, methods)| path == PATH && methods & GET != 0)
-    );
 }
 
 #[tokio::test]
@@ -38,8 +31,10 @@ async fn subscription_sse_get_preserves_stream_headers_and_protocol_errors() {
     let mut auth = app.auth.clone();
     auth.legacy_jwt_keys.push(LEGACY_JWT_KEY.to_owned());
     let router = wegent_subscriptions::routes(Arc::new(wegent_subscriptions::SubscriptionState {
+        task_store: Arc::clone(&app.task_store),
         mysql: app.mysql.clone(),
         redis: None,
+        socketio_redis: None,
         auth,
         workspace_repository: Arc::clone(&app.workspace_repository),
     }))
@@ -150,22 +145,8 @@ async fn assert_subscription_sse_get_token_handling(
 }
 
 #[test]
-fn registered_route_keeps_python_ownership() {
+fn route_is_registered() {
     const PATH: &str = "/api/subscriptions/preview/:preview_id/confirm";
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let config = crate::hybrid::load_routes_config(&file).unwrap();
-    assert!(
-        !config
-            .routes
-            .iter()
-            .any(|rule| rule.path == PATH && rule.methods.iter().any(|method| method == "POST")),
-        "POST {PATH} must remain on Python until cutover"
-    );
-    let table = crate::RouteTable::compile(config).unwrap();
-    assert!(!table.matches(
-        &http::Method::POST,
-        "/api/subscriptions/preview/preview_26d9d11d/confirm"
-    ));
 
     // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
     const POST: u16 = 1 << 5;
@@ -175,30 +156,9 @@ fn registered_route_keeps_python_ownership() {
     assert!(registered, "POST {PATH} must be registered by the router");
 }
 
-/// Deferred APIs retain Python ownership and registered Rust implementations.
 #[test]
-fn deferred_route_keeps_python_ownership_and_handler_registration() {
+fn handler_is_registered() {
     const PATH: &str = "/api/users/me/subscription-invitations";
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let config = crate::hybrid::load_routes_config(&file).unwrap();
-    assert!(
-        !config
-            .routes
-            .iter()
-            .any(|rule| rule.path == PATH && rule.methods.iter().any(|method| method == "GET")),
-        "GET {PATH} must remain on Python"
-    );
-    let table = crate::RouteTable::compile(config).unwrap();
-    assert!(!table.matches(&http::Method::GET, PATH));
-    // Other methods also retain Python ownership.
-    for method in [
-        http::Method::POST,
-        http::Method::PUT,
-        http::Method::PATCH,
-        http::Method::DELETE,
-    ] {
-        assert!(!table.matches(&method, PATH));
-    }
 
     // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
     const GET: u16 = 1 << 1;

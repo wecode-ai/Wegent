@@ -14,6 +14,7 @@ import {
 } from '../modules/workspace-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import { waitForElementWidth } from '../modules/layout-metrics.mjs'
 import { verifyIssueQuestionReflow } from '../modules/issue-question-reflow.mjs'
 import {
   assistantMessage,
@@ -92,9 +93,46 @@ export function createDesktopScenario({
     }
   }
   async function openPending(control) {
-    await control.command('clickWhenEnabled', testId('workspace-tab-select-pending-interactions'))
+    await control.command('clickWhenEnabled', scoped('workspace-tab-select-pending-interactions'))
     await control.command('waitFor', scoped('runtime-interactions-page'))
     await control.command('clickWhenEnabled', scoped('interactions-refresh'))
+  }
+  async function verifyPendingChild(control, project, parent) {
+    const child = await rpc(control, 'todos.create', {
+      project_id: project.id,
+      todo: { title: `待我处理的子事项-${process.pid}`, parent_id: parent.id },
+    })
+    assert.equal(child.parent_id, parent.id)
+    await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
+    await control.command('waitFor', scoped('cloud-board-toolbar'))
+    await reloadMainWindow(control, 'Restore the board with one pending child')
+
+    const filter = scoped('project-needs-my-input-filter')
+    const summary = scoped('cloud-todo-board-breadcrumb')
+    const childCard = scoped(`cloud-todo-card-${child.id}`)
+    const parentCard = scoped(`cloud-todo-card-${parent.id}`)
+    await control.command('waitFor', `${filter}[aria-pressed="true"] > span`, { text: '1' })
+    await until(
+      async () => ({
+        badge: await control.command('getText', filter),
+        layer: await control.command('getText', summary),
+        children: Number(await control.command('getElementCount', childCard)),
+        parents: Number(await control.command('getElementCount', parentCard)),
+      }),
+      row => /^1\s/.test(row.layer) && row.children === 1 && row.parents === 0,
+      'The only pending Issue must appear once even when its parent is filtered out'
+    )
+    await control.command('waitFor', childCard, { text: child.title })
+    await showAllCollaborationIssues(control, ACTIVE)
+    await control.command('waitFor', parentCard)
+    await control.command('waitFor', childCard, { visible: false })
+    await control.command('fill', scoped('cloud-board-search'), { value: child.title })
+    await control.command('waitFor', childCard, { text: child.title })
+    await control.command('waitFor', parentCard, { visible: false })
+    await control.command('fill', scoped('cloud-board-search'), { value: '' })
+    await control.command('clickWhenEnabled', scoped(`collaboration-issue-children-${parent.id}`))
+    await control.command('waitFor', scoped(`cloud-todo-board-breadcrumb-${parent.id}`))
+    await control.command('waitFor', childCard, { text: child.title })
   }
   async function recordSurface(control, name, selectors) {
     await captureScreenshot(control, `${name}.png`, 'body')
@@ -285,10 +323,7 @@ export function createDesktopScenario({
         assert.ok(Number.isInteger(viewerId) && viewerId > 0)
         const otherId = viewerId === 7 ? 8 : 7
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command(
-          'clickWhenEnabled',
-          '[data-testid="workspace-tab-select-fixed-board"]'
-        )
+        await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
         const name = `人工介入闭环-${process.pid}`
         await createLocalCollaborationProject(control, ACTIVE, name)
         await configureFirstProjectExecutionEnvironment(control, ACTIVE, uiTimeoutMs)
@@ -362,6 +397,11 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', filter)
         await control.command('waitFor', scoped(`cloud-todo-card-${foreign.id}`))
         await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 1 })
+        const boardId = await control.command('getAttribute', ACTIVE, {
+          value: 'data-workspace-tab-content',
+        })
+        const backdrop = `[data-workspace-tab-content=${JSON.stringify(boardId)}][data-workspace-backdrop="true"][inert]`
+        const board = `${backdrop} ${testId('collaboration-board')}`
         await openPending(control)
         const ordinaryKey = `project-issue:local:${project.id}:${ordinaryId}`
         const pendingIssue = `${scoped('interaction-list-item')}[data-project-issue="true"][data-interaction-id=${JSON.stringify(ordinaryKey)}]`
@@ -376,22 +416,42 @@ export function createDesktopScenario({
           Date.parse(await control.command('getAttribute', waitingTime, { value: 'datetime' })),
           Date.parse(ordinary.created_at)
         )
+        // Opening the queue selects its only Issue. Escape inside the editor must
+        // return to that row without dismissing it or replacing the board.
+        const popover = scoped('interaction-popover')
+        const title = `${popover} ${testId('work-item-context-panel')} ${testId('cloud-todo-detail-title')}`
+        const readTitle = () => control.command('getValueWhenReady', title, { visible: true })
+        assert.equal(await readTitle(), ordinaryTitle)
+        await waitForElementWidth(control, board, width => width > 0, 'Board behind the Issue')
+        await control.command('press', title, { key: 'Escape' })
+        await control.command('waitFor', `${pendingIssue}[aria-expanded="false"]`, {
+          visible: true,
+        })
+        assert.equal(Number(await control.command('getElementCount', popover)), 0)
+        assert.equal(
+          await control.command('getActiveElementTestId', 'body'),
+          'interaction-list-item'
+        )
+        await waitForElementWidth(control, board, width => width > 0, 'Board after Escape')
         await control.command('clickWhenEnabled', pendingIssue, { text: ordinaryTitle })
         await control.command('waitFor', scoped('work-item-context-panel'))
+        assert.equal(await readTitle(), ordinaryTitle)
         await recordSurface(control, 'issue-handoff-02-project-pending', [
           scoped('runtime-interactions-page'),
           pendingIssue,
+          board,
+          popover,
           scoped('work-item-context-panel'),
         ])
         assert.equal(
           await control.command(
             'getAttribute',
-            testId('workspace-tab-select-pending-interactions'),
+            scoped('workspace-tab-select-pending-interactions'),
             { value: 'aria-selected' }
           ),
           'true'
         )
-        await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+        await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
         await control.command('waitFor', scoped('cloud-project-header-title'), { text: name })
         const catalog = await rpc(control, 'runtime.runner.catalog', {})
         const model = catalog.models.find(
@@ -711,7 +771,7 @@ export function createDesktopScenario({
         ])
 
         // Completing work in Collaboration updates the inactive pending tab.
-        await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
+        await control.command('clickWhenEnabled', scoped('workspace-tab-select-fixed-board'))
         await control.command(
           'clickWhenEnabled',
           scoped(`collaboration-workspace-project-${project.id}`),
@@ -734,9 +794,11 @@ export function createDesktopScenario({
         await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
         await control.command(
           'clickWhenEnabled',
-          testId('workspace-tab-select-pending-interactions')
+          scoped('workspace-tab-select-pending-interactions')
         )
+        await control.command('waitFor', scoped('runtime-interactions-page'))
         await control.command('waitFor', pendingIssue, { visible: false })
+        await verifyPendingChild(control, project, foreign)
       } finally {
         finishIndependentWork()
         active = false

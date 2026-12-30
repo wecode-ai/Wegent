@@ -171,6 +171,16 @@ fn health_refresh_and_terminal_notifications_cannot_admit_a_new_batch() {
     assert_eq!(deferred["status"], "preparing");
     assert!(deferred["events"].is_null());
     snapshot["subscription"]["status"] = json!("cancelled");
+    let mut rejected = record.clone();
+    rejected["ci_binding"] = json!("attempt");
+    rejected["status"] = json!("needs_attention");
+    rejected["delivery_rejected"] = json!(true);
+    mark_cloud_cancellation(&mut rejected);
+    assert_eq!(rejected["cloud_cancel_pending"], true);
+    assert_eq!(
+        merge_snapshot(&rejected, &snapshot, &signal, 10).unwrap(),
+        rejected
+    );
     assert_eq!(
         merge_snapshot(&record, &snapshot, &signal, 10).unwrap()["status"],
         "cancelled"
@@ -182,121 +192,112 @@ fn cancellation_while_native_waits_for_the_send_gate_prevents_continuation() {
     use crate::runtime_work::handler::control::tests::{seed, EnvGuard};
     use std::sync::atomic::{AtomicBool, Ordering};
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let (mut record, mut snapshot, signal) = fixture();
-            snapshot["delivery"]["lease"]["expiresAt"] = json!(now_ms() + 60_000);
-            record["subscription_key"] = json!("wait");
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let server_cancelled = cancelled.clone();
-            let server_calls = calls.clone();
-            let app = axum::Router::new().route(
-                "/api/runtime-observations/command",
-                axum::routing::post(
-                    move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
-                        let cancelled = server_cancelled.clone();
-                        let calls = server_calls.clone();
-                        let snapshot = snapshot.clone();
-                        async move {
-                            assert_eq!(
-                                headers.get("authorization").unwrap(),
-                                "Bearer synthetic-runtime-session"
-                            );
-                            calls.lock().unwrap().push(body.clone());
-                            match body["action"].as_str().unwrap() {
-                                "get_subscription" => {
-                                    (axum::http::StatusCode::OK, axum::Json(snapshot))
-                                }
-                                "admit_delivery" => {
-                                    assert!(cancelled.load(Ordering::Acquire));
-                                    (
-                                        axum::http::StatusCode::CONFLICT,
-                                        axum::Json(
-                                            json!({"detail":"observation_delivery_lease_lost"}),
-                                        ),
-                                    )
-                                }
-                                _ => panic!("Unexpected Runtime request"),
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let (mut record, mut snapshot, signal) = fixture();
+        snapshot["delivery"]["lease"]["expiresAt"] = json!(now_ms() + 60_000);
+        record["subscription_key"] = json!("wait");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let server_cancelled = cancelled.clone();
+        let server_calls = calls.clone();
+        let app = axum::Router::new().route(
+            "/api/runtime-observations/command",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
+                    let cancelled = server_cancelled.clone();
+                    let calls = server_calls.clone();
+                    let snapshot = snapshot.clone();
+                    async move {
+                        assert_eq!(
+                            headers.get("authorization").unwrap(),
+                            "Bearer synthetic-runtime-session"
+                        );
+                        calls.lock().unwrap().push(body.clone());
+                        match body["action"].as_str().unwrap() {
+                            "get_subscription" => {
+                                (axum::http::StatusCode::OK, axum::Json(snapshot))
                             }
+                            "admit_delivery" => {
+                                assert!(cancelled.load(Ordering::Acquire));
+                                (
+                                    axum::http::StatusCode::CONFLICT,
+                                    axum::Json(json!({"detail":"observation_delivery_lease_lost"})),
+                                )
+                            }
+                            _ => panic!("Unexpected Runtime request"),
                         }
-                    },
-                ),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
-            *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
-                backend_url: format!("http://{address}"),
-                auth_token: "synthetic-runtime-session".into(),
-                authenticated_user_id: Some(7),
-                ..Default::default()
-            });
-            seed(&handler, "task");
-            let id = handler.subscription_id("task", "wait");
-            event_store::transact(&handler.event_subscription_path(), |state| {
-                state["operations"][&id] = record;
-                Ok(())
-            })
-            .unwrap();
-            let goal_gate = handler.task_send_gate("goal-status:task");
-            let held = goal_gate.lock().await;
-            let running = handler.clone();
-            let delivery =
-                tokio::spawn(
-                    async move { running.sync_cloud_connection_subscription(signal).await },
-                );
-            tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    let status =
-                        event_store::transact(&handler.event_subscription_path(), |state| {
-                            Ok(state["operations"][&id]["status"].clone())
-                        })
-                        .unwrap();
-                    if status == "pending" {
-                        break;
                     }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            cancelled.store(true, Ordering::Release);
-            drop(held);
-            let error = tokio::time::timeout(Duration::from_secs(10), delivery)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap_err();
-            assert_eq!(error.code, "cloud_request_failed");
-            assert_eq!(
-                calls
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|body| body["action"].as_str().unwrap().to_owned())
-                    .collect::<Vec<_>>(),
-                vec!["get_subscription", "admit_delivery"]
-            );
-            let persisted = event_store::transact(&handler.event_subscription_path(), |state| {
-                Ok(state["operations"][&id].clone())
-            })
-            .unwrap();
-            assert!(
-                persisted["operation_id"].is_null(),
-                "Rejected cloud admission cannot create a local continuation"
-            );
-            assert!(handler.command_journal.lock().unwrap().is_empty());
-            assert!(!handler.is_busy_local_task("task"));
-            server.abort();
-            let _ = server.await;
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: format!("http://{address}"),
+            auth_token: "synthetic-runtime-session".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
         });
+        seed(&handler, "task");
+        let id = handler.subscription_id("task", "wait");
+        event_store::transact(&handler.event_subscription_path(), |state| {
+            state["operations"][&id] = record;
+            Ok(())
+        })
+        .unwrap();
+        let goal_gate = handler.task_send_gate("goal-status:task");
+        let held = goal_gate.lock().await;
+        let running = handler.clone();
+        let delivery =
+            tokio::spawn(async move { running.sync_cloud_connection_subscription(signal).await });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let status = event_store::transact(&handler.event_subscription_path(), |state| {
+                    Ok(state["operations"][&id]["status"].clone())
+                })
+                .unwrap();
+                if status == "pending" {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        cancelled.store(true, Ordering::Release);
+        drop(held);
+        let error = tokio::time::timeout(Duration::from_secs(10), delivery)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, "cloud_request_failed");
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|body| body["action"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+            vec!["get_subscription", "admit_delivery"]
+        );
+        let persisted = event_store::transact(&handler.event_subscription_path(), |state| {
+            Ok(state["operations"][&id].clone())
+        })
+        .unwrap();
+        assert!(
+            persisted["operation_id"].is_null(),
+            "Rejected cloud admission cannot create a local continuation"
+        );
+        assert!(handler.command_journal.lock().unwrap().is_empty());
+        assert!(!handler.is_busy_local_task("task"));
+        server.abort();
+        let _ = server.await;
+    });
 }
 
 #[test]
@@ -304,87 +305,81 @@ fn backend_cancellation_removes_the_wait_before_ack_and_recovers_a_lost_ack() {
     use crate::runtime_work::handler::control::tests::{seed, EnvGuard};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let (mut record, mut snapshot, signal) = fixture();
-            record["subscription_key"] = json!("wait");
-            snapshot["subscription"]["status"] = json!("cancelled");
-            let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
-            seed(&handler, "task");
-            let id = handler.subscription_id("task", "wait");
-            handler.save_event_subscription(&id, &record).unwrap();
-            let path = handler.event_subscription_path();
-            let attempts = Arc::new(AtomicUsize::new(0));
-            let server_attempts = attempts.clone();
-            let app = axum::Router::new().route(
-                "/api/runtime-observations/command",
-                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
-                    let snapshot = snapshot.clone();
-                    let path = path.clone();
-                    let id = id.clone();
-                    let attempts = server_attempts.clone();
-                    async move {
-                        match body["action"].as_str().unwrap() {
-                            "get_subscription" => {
-                                (axum::http::StatusCode::OK, axum::Json(snapshot))
-                            }
-                            "ack_projection" => {
-                                let status = event_store::transact(&path, |state| {
-                                    Ok(state["operations"][&id]["status"].clone())
-                                })
-                                .unwrap();
-                                assert_eq!(
-                                    status, "cancelled",
-                                    "Only a persisted projection may be acknowledged"
-                                );
-                                let status = if attempts.fetch_add(1, Ordering::AcqRel) == 0 {
-                                    axum::http::StatusCode::SERVICE_UNAVAILABLE
-                                } else {
-                                    axum::http::StatusCode::OK
-                                };
-                                (status, axum::Json(json!({"acknowledged":true})))
-                            }
-                            _ => panic!("Cancellation must not admit or send a continuation"),
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let (mut record, mut snapshot, signal) = fixture();
+        record["subscription_key"] = json!("wait");
+        snapshot["subscription"]["status"] = json!("cancelled");
+        let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
+        seed(&handler, "task");
+        let id = handler.subscription_id("task", "wait");
+        handler.save_event_subscription(&id, &record).unwrap();
+        let path = handler.event_subscription_path();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let server_attempts = attempts.clone();
+        let app = axum::Router::new().route(
+            "/api/runtime-observations/command",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let snapshot = snapshot.clone();
+                let path = path.clone();
+                let id = id.clone();
+                let attempts = server_attempts.clone();
+                async move {
+                    match body["action"].as_str().unwrap() {
+                        "get_subscription" => (axum::http::StatusCode::OK, axum::Json(snapshot)),
+                        "ack_projection" => {
+                            let status = event_store::transact(&path, |state| {
+                                Ok(state["operations"][&id]["status"].clone())
+                            })
+                            .unwrap();
+                            assert_eq!(
+                                status, "cancelled",
+                                "Only a persisted projection may be acknowledged"
+                            );
+                            let status = if attempts.fetch_add(1, Ordering::AcqRel) == 0 {
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE
+                            } else {
+                                axum::http::StatusCode::OK
+                            };
+                            (status, axum::Json(json!({"acknowledged":true})))
                         }
+                        _ => panic!("Cancellation must not admit or send a continuation"),
                     }
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
-                backend_url: format!("http://{address}"),
-                auth_token: "synthetic-runtime-session".into(),
-                authenticated_user_id: Some(7),
-                ..Default::default()
-            });
-            let health = json!({"subscriptionId":signal["subscriptionId"]});
-            assert!(handler
-                .sync_cloud_connection_subscription(health.clone())
-                .await
-                .is_err());
-            let task = handler.get_task(&json!({"taskId":"task"})).unwrap();
-            assert_eq!(
-                task["task"]["runtimeHandle"]["connectionEventSubscriptions"],
-                json!([]),
-                "A lost Backend ack must not leave a stale waiting indicator"
-            );
-            let result = handler
-                .sync_cloud_connection_subscription(health)
-                .await
-                .unwrap();
-            assert_eq!(result["accepted"], false);
-            assert_eq!(result["status"], "cancelled");
-            assert_eq!(attempts.load(Ordering::Acquire), 2);
-            assert!(handler.command_journal.lock().unwrap().is_empty());
-            server.abort();
-            let _ = server.await;
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: format!("http://{address}"),
+            auth_token: "synthetic-runtime-session".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
         });
+        let health = json!({"subscriptionId":signal["subscriptionId"]});
+        assert!(handler
+            .sync_cloud_connection_subscription(health.clone())
+            .await
+            .is_err());
+        let task = handler.get_task(&json!({"taskId":"task"})).unwrap();
+        assert_eq!(
+            task["task"]["runtimeHandle"]["connectionEventSubscriptions"],
+            json!([]),
+            "A lost Backend ack must not leave a stale waiting indicator"
+        );
+        let result = handler
+            .sync_cloud_connection_subscription(health)
+            .await
+            .unwrap();
+        assert_eq!(result["accepted"], false);
+        assert_eq!(result["status"], "cancelled");
+        assert_eq!(attempts.load(Ordering::Acquire), 2);
+        assert!(handler.command_journal.lock().unwrap().is_empty());
+        server.abort();
+        let _ = server.await;
+    });
 }
 
 #[test]

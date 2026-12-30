@@ -24,9 +24,9 @@ use brz_mysql::{FromMysqlCol, MysqlError, MysqlResult, MysqlRow, MysqlService, M
 use serde_json::{Map, Value};
 
 use crate::json_compat::python_json_value;
-use crate::task_store::task_update_timestamp;
+use crate::sql_support::quote_sql_literal;
 use crate::task_store_statements::{
-    distinct_subtask_owners_statement, owner_matches_task_id_statement, subtask_projection,
+    distinct_subtask_owners_statement, owner_matches_task_id_labeled_statement, subtask_projection,
     task_projection,
 };
 
@@ -35,6 +35,24 @@ use crate::task_store_statements::{
 /// `HTTPException(404, "Task not found")`, so the session ends without a
 /// commit and the transaction rolls back.
 const TASK_NOT_FOUND: &str = "subtask edit: task not found";
+
+/// Only integer markers in the fixed edit statements are substituted.
+pub(crate) fn edit_sql(template: String, ids: &[i64]) -> MysqlResult<String> {
+    use std::fmt::Write;
+    let mut parts = template.split('?');
+    let mut sql = String::from(parts.next().unwrap_or_default());
+    let invalid = || MysqlError::InvalidQuery {
+        reason: "wrong number of message edit ids".into(),
+    };
+    for id in ids {
+        let rest = parts.next().ok_or_else(invalid)?;
+        write!(sql, "{id}{rest}").expect("writing SQL to a String");
+    }
+    if parts.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(sql)
+}
 
 /// `task_store.get_by_id_for_update` found no task row.
 pub fn message_edit_task_not_found() -> MysqlError {
@@ -53,7 +71,42 @@ pub enum MessageEditCommit {
     /// The task row disappeared between the subtask read and the lock.
     TaskNotFound,
     /// The rows `delete_from_message_id` loaded and deleted, in query order.
-    Deleted(Vec<MysqlRow>),
+    Deleted(Vec<MysqlRow>, Option<chrono::NaiveDateTime>),
+}
+
+/// A deployment can require additional reads to select the task and subtask
+/// tables. Execute the store's plan on the caller's transaction and snapshot.
+pub type TaskLookup = fn(task_id: i64, owner: i64, filter_owner: bool) -> TaskTablePlan;
+
+pub struct TaskTablePlan {
+    pub tables: (String, String),
+    pub checks: Vec<TableCheck>,
+}
+
+pub struct TableCheck {
+    pub sql: String,
+    pub expected: i64,
+    /// No fallback means the row must not be accessed.
+    pub fallback: Option<(String, String)>,
+}
+
+impl TaskTablePlan {
+    pub async fn resolve(
+        self,
+        tx: &mut impl MysqlTransaction,
+    ) -> MysqlResult<Option<(String, String)>> {
+        for check in self.checks {
+            let found: Option<(i64,)> = tx.fetch_optional(check.sql, ()).await?;
+            if found != Some((check.expected,)) {
+                return Ok(check.fallback);
+            }
+        }
+        Ok(Some(self.tables))
+    }
+
+    pub async fn matches(self, tx: &mut impl MysqlTransaction, tasks: &str) -> MysqlResult<bool> {
+        Ok(self.resolve(tx).await?.is_some_and(|pair| pair.0 == tasks))
+    }
 }
 
 /// The physical tables and owner-filter form the owning store resolved for
@@ -77,6 +130,25 @@ pub enum MessageEditOwnership {
     OwnershipProbe,
 }
 
+/// Read the active task directly by its encoded id for the group-chat check.
+/// Legacy ids must not probe another owner's migrated shard here.
+pub async fn edit_accessible_task(
+    mysql: &MysqlService,
+    store: &dyn crate::task_store::TaskStore,
+    task_id: i64,
+) -> MysqlResult<Option<MysqlRow>> {
+    let query = crate::task_store_statements::active_task_projection_statement(
+        store.table_templates().tasks,
+    );
+    store
+        .with_task_routing(mysql.clone())
+        .route(wegent_backend_persistence::task_routing::ByTaskId(
+            task_id as u64,
+        ))
+        .fetch_optional(query.replacen('?', &task_id.to_string(), 1), ())
+        .await
+}
+
 /// `subtask_service.edit_user_message`'s write transaction: the source's one
 /// session runs `task_store.get_by_id_for_update`,
 /// `subtask_store.get_latest_assistant_executor_from`,
@@ -95,7 +167,10 @@ pub async fn commit_message_edit(
             // `task_store.get_by_id_for_update`: the row lock stays on this
             // connection until the commit at the end of the closure.
             let Some(task) = transaction
-                .fetch_optional(task_for_update_statement(&tables.tasks), (task_id,))
+                .fetch_optional(
+                    edit_sql(task_for_update_statement(&tables.tasks), &[task_id])?,
+                    (),
+                )
                 .await?
             else {
                 return Err(message_edit_task_not_found());
@@ -117,8 +192,14 @@ pub async fn commit_message_edit(
                     } else {
                         transaction
                             .fetch_optional(
-                                latest_assistant_executor_from_statement(&tables.subtasks, false),
-                                (task_id, from_message_id),
+                                edit_sql(
+                                    latest_assistant_executor_from_statement(
+                                        &tables.subtasks,
+                                        false,
+                                    ),
+                                    &[task_id, from_message_id],
+                                )?,
+                                (),
                             )
                             .await?
                     }
@@ -126,8 +207,11 @@ pub async fn commit_message_edit(
                 MessageEditOwnership::StatementFilter => {
                     transaction
                         .fetch_optional(
-                            latest_assistant_executor_from_statement(&tables.subtasks, true),
-                            (task_id, from_message_id, owner_user_id),
+                            edit_sql(
+                                latest_assistant_executor_from_statement(&tables.subtasks, true),
+                                &[task_id, from_message_id, owner_user_id],
+                            )?,
+                            (),
                         )
                         .await?
                 }
@@ -147,8 +231,11 @@ pub async fn commit_message_edit(
                     } else {
                         transaction
                             .fetch_all(
-                                subtasks_from_message_statement(&tables.subtasks, false),
-                                (task_id, from_message_id),
+                                edit_sql(
+                                    subtasks_from_message_statement(&tables.subtasks, false),
+                                    &[task_id, from_message_id],
+                                )?,
+                                (),
                             )
                             .await?
                     }
@@ -156,29 +243,51 @@ pub async fn commit_message_edit(
                 MessageEditOwnership::StatementFilter => {
                     transaction
                         .fetch_all(
-                            subtasks_from_message_statement(&tables.subtasks, true),
-                            (task_id, from_message_id, owner_user_id),
+                            edit_sql(
+                                subtasks_from_message_statement(&tables.subtasks, true),
+                                &[task_id, from_message_id, owner_user_id],
+                            )?,
+                            (),
                         )
                         .await?
                 }
             };
             let ids = subtask_ids(&rows)?;
-            delete_subtask_rows(transaction, &tables.subtasks, &ids).await?;
-            if let Some(executor) = executor {
-                persist_task_executor_reference(
-                    transaction,
-                    &tables.tasks,
-                    task_id,
-                    &task,
-                    &executor,
-                )
-                .await?;
+            cleanup_contexts(transaction, &ids).await?;
+            let update = match executor {
+                Some(executor) => {
+                    Some(executor_update(&tables.tasks, task_id, &task, &executor).await?)
+                }
+                None => None,
+            };
+            // The metric hook timestamps all deleted assistants together at flush.
+            let role =
+                crate::task_store_statements::subtask_column_index("role").expect("mapped role");
+            let changed_at = if rows
+                .iter()
+                .any(|r| r.get_at::<String>(role).is_ok_and(|v| v == "ASSISTANT"))
+            {
+                Some(chrono::Local::now().naive_local())
+            } else {
+                None
+            };
+            if let Some(sql) = update {
+                transaction.execute(sql, ()).await?;
             }
-            Ok(rows)
+            // SQLAlchemy flushes pending Task changes before the row deletes.
+            for id in ids {
+                transaction
+                    .execute(
+                        edit_sql(subtask_delete_statement(&tables.subtasks), &[id])?,
+                        (),
+                    )
+                    .await?;
+            }
+            Ok((rows, changed_at))
         })
         .await;
     match outcome {
-        Ok(rows) => Ok(MessageEditCommit::Deleted(rows)),
+        Ok((rows, changed_at)) => Ok(MessageEditCommit::Deleted(rows, changed_at)),
         Err(error) if is_message_edit_task_not_found(&error) => Ok(MessageEditCommit::TaskNotFound),
         Err(error) => Err(error),
     }
@@ -186,7 +295,7 @@ pub async fn commit_message_edit(
 
 /// `ShardedSubtaskStore._owner_matches_task_id`: the task row of that owner,
 /// or the single owner of the task's subtasks.
-async fn owner_matches_task_id<T: MysqlTransaction>(
+pub(crate) async fn owner_matches_task_id<T: MysqlTransaction>(
     transaction: &mut T,
     task_table: &str,
     subtask_table: &str,
@@ -195,15 +304,21 @@ async fn owner_matches_task_id<T: MysqlTransaction>(
 ) -> MysqlResult<bool> {
     let row: Option<MysqlRow> = transaction
         .fetch_optional(
-            owner_matches_task_id_statement(task_table),
-            (task_id, owner_user_id),
+            edit_sql(
+                owner_matches_task_id_labeled_statement(task_table),
+                &[task_id, owner_user_id],
+            )?,
+            (),
         )
         .await?;
     if row.is_some() {
         return Ok(true);
     }
     let owners: Vec<MysqlRow> = transaction
-        .fetch_all(distinct_subtask_owners_statement(subtask_table), (task_id,))
+        .fetch_all(
+            edit_sql(distinct_subtask_owners_statement(subtask_table), &[task_id])?,
+            (),
+        )
         .await?;
     if owners.len() != 1 {
         return Ok(false);
@@ -244,7 +359,9 @@ pub fn task_for_update_statement(table: &str) -> String {
 /// sharded store checks ownership with a separate probe instead.
 pub fn latest_assistant_executor_from_statement(table: &str, owner_filter: bool) -> String {
     let mut sql = format!(
-        "SELECT executor_namespace, executor_name, executor_deleted_at \nFROM {table} \n\
+        "SELECT {table}.executor_namespace AS {table}_executor_namespace, \
+         {table}.executor_name AS {table}_executor_name, \
+         {table}.executor_deleted_at AS {table}_executor_deleted_at \nFROM {table} \n\
          WHERE {table}.task_id = ? AND {table}.`role` = 'ASSISTANT' \
          AND {table}.message_id >= ? AND {table}.executor_name != '' \
          AND {table}.executor_name IS NOT NULL"
@@ -324,7 +441,7 @@ pub fn subtask_ids(rows: &[MysqlRow]) -> MysqlResult<Vec<i64>> {
 /// Decode one column of the locked task row positionally: [`task_projection`]
 /// aliases every column with the deployment's physical table name, which the
 /// caller cannot know.
-fn task_column<T: FromMysqlCol>(row: &MysqlRow, column: &str) -> MysqlResult<T> {
+pub fn edit_task_column<T: FromMysqlCol>(row: &MysqlRow, column: &str) -> MysqlResult<T> {
     let index = crate::task_store_statements::task_column_index(column).ok_or_else(|| {
         MysqlError::InvalidQuery {
             reason: format!("unknown task projection column: {column}"),
@@ -333,12 +450,9 @@ fn task_column<T: FromMysqlCol>(row: &MysqlRow, column: &str) -> MysqlResult<T> 
     row.get_at(index)
 }
 
-/// `subtask_store._delete_subtasks`: `_cleanup_contexts` then one
-/// `db.delete()` per loaded subtask. `table` is the table the rows were read
-/// from; `transaction` keeps the deletes on the flow's connection.
-pub async fn delete_subtask_rows<T: MysqlTransaction>(
+/// Detach attachments and delete transient contexts before the ORM flush.
+async fn cleanup_contexts<T: MysqlTransaction>(
     transaction: &mut T,
-    table: &str,
     subtask_ids: &[i64],
 ) -> MysqlResult<()> {
     if subtask_ids.is_empty() {
@@ -347,67 +461,56 @@ pub async fn delete_subtask_rows<T: MysqlTransaction>(
     let count = subtask_ids.len();
     transaction
         .execute(
-            attachment_context_cleanup_statement(count),
-            subtask_ids.to_vec(),
+            edit_sql(attachment_context_cleanup_statement(count), subtask_ids)?,
+            (),
         )
         .await?;
     let _ids: Vec<MysqlRow> = transaction
         .fetch_all(
-            non_attachment_context_ids_statement(count),
-            subtask_ids.to_vec(),
+            edit_sql(non_attachment_context_ids_statement(count), subtask_ids)?,
+            (),
         )
         .await?;
     transaction
         .execute(
-            non_attachment_context_delete_statement(count),
-            subtask_ids.to_vec(),
+            edit_sql(non_attachment_context_delete_statement(count), subtask_ids)?,
+            (),
         )
         .await?;
-    for subtask_id in subtask_ids {
-        transaction
-            .execute(subtask_delete_statement(table), (*subtask_id,))
-            .await?;
-    }
     Ok(())
 }
 
 /// `subtask_service._persist_task_executor_reference`: keep the newest
 /// assistant executor on the task labels for the resend's sandbox reuse, then
 /// `task_store.update_json` rewrites the task row.
-pub async fn persist_task_executor_reference<T: MysqlTransaction>(
-    transaction: &mut T,
+async fn executor_update(
     table: &str,
     task_id: i64,
     task: &MysqlRow,
     executor: &MysqlRow,
-) -> MysqlResult<()> {
-    let name: Option<String> = executor.get("executor_name")?;
+) -> MysqlResult<String> {
+    let name: Option<String> = executor.get_at(1)?;
     let Some(name) = name.filter(|value| !value.is_empty()) else {
         // `if not executor_name: raise ValueError(...)`.
         return Err(MysqlError::InvalidQuery {
             reason: "Cannot persist an empty executor name".to_owned(),
         });
     };
-    let namespace: Option<String> = executor.get("executor_namespace")?;
-    let deleted_at: Option<i8> = executor.get("executor_deleted_at")?;
-    let current: Option<brz_mysql::Json<Value>> = task_column(task, "json")?;
+    let namespace: Option<String> = executor.get_at(0)?;
+    let deleted_at: Option<i8> = executor.get_at(2)?;
+    let current: Option<brz_mysql::Json<Value>> = edit_task_column(task, "json")?;
     let payload = executor_labels(
         current.as_ref().map(|json| &json.0),
         namespace.as_deref().unwrap_or(""),
         &name,
         deleted_at.unwrap_or(0) != 0,
     )?;
-    transaction
-        .execute(
-            crate::task_store_statements::update_task_json_statement(table),
-            (
-                python_json_value(&payload),
-                task_update_timestamp(),
-                task_id,
-            ),
-        )
-        .await
-        .map(|_| ())
+    let updated_at = chrono::Local::now();
+    let updated_at = updated_at.format("%Y-%m-%d %H:%M:%S%.6f");
+    let payload = quote_sql_literal(&python_json_value(&payload));
+    Ok(format!(
+        "UPDATE {table} SET json={payload}, updated_at='{updated_at}' WHERE {table}.id = {task_id}"
+    ))
 }
 
 /// `_persist_task_executor_reference`'s payload: `dict(task.json or {})` with
@@ -428,11 +531,11 @@ fn executor_labels(
             });
         }
     };
-    let mut metadata = match root.remove("metadata") {
+    let mut metadata = match root.get_mut("metadata").map(Value::take) {
         Some(Value::Object(object)) => object,
         _ => Map::new(),
     };
-    let mut labels = match metadata.remove("labels") {
+    let mut labels = match metadata.get_mut("labels").map(Value::take) {
         Some(Value::Object(object)) => object,
         _ => Map::new(),
     };
@@ -498,6 +601,7 @@ mod tests {
     #[test]
     fn executor_statement_adds_the_owner_subquery_only_for_the_base_store() {
         let sharded = latest_assistant_executor_from_statement("subtasks_0345", false);
+        assert!(sharded.starts_with("SELECT subtasks_0345.executor_namespace AS subtasks_0345_executor_namespace, subtasks_0345.executor_name AS subtasks_0345_executor_name, subtasks_0345.executor_deleted_at AS subtasks_0345_executor_deleted_at "));
         assert!(!sharded.contains("IN (SELECT tasks.id"));
         assert!(sharded.ends_with("ORDER BY subtasks_0345.id DESC \n LIMIT 1"));
         let base = latest_assistant_executor_from_statement("subtasks", true);
@@ -524,6 +628,27 @@ mod tests {
         assert_eq!(
             subtask_delete_statement("subtasks_0345"),
             "DELETE FROM subtasks_0345 WHERE subtasks_0345.id = ?"
+        );
+    }
+
+    #[test]
+    fn executor_labels_keep_existing_field_positions() {
+        let before: Value =
+            serde_json::from_str(r#"{"metadata":{"labels":{},"name":"task"},"apiVersion":"v1"}"#)
+                .unwrap();
+        let updated = executor_labels(Some(&before), "", "worker", false).unwrap();
+        assert_eq!(
+            updated.as_object().unwrap().keys().next().unwrap(),
+            "metadata"
+        );
+        assert_eq!(
+            updated["metadata"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .unwrap(),
+            "labels"
         );
     }
 
@@ -573,4 +698,12 @@ mod tests {
             &message_edit_task_not_found()
         ));
     }
+}
+
+#[test]
+fn edit_sql_preserves_order_and_rejects_missing_ids() {
+    let sql = edit_sql(non_attachment_context_delete_statement(2), &[91, 42]).unwrap();
+    assert!(sql.contains("IN (91, 42)"));
+    assert!(edit_sql(task_for_update_statement("tasks"), &[]).is_err());
+    assert!(edit_sql(task_for_update_statement("tasks"), &[1, 2]).is_err());
 }

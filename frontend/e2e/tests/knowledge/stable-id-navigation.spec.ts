@@ -51,7 +51,17 @@ test('a clicked same-name group KB keeps its ID through reload, sharing and rena
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto(`/knowledge?type=document&group=group-${namespace}`)
     await expect(page.getByTestId(`kb-row-${created[0].id}`)).toBeVisible()
-    await page.getByTestId(`kb-row-${selected}`).click()
+    const row = page.getByTestId(`kb-row-${selected}`)
+    await expect(row.getByTestId(`open-kb-${selected}`)).toHaveAttribute(
+      'href',
+      new RegExp('kb=' + selected + '$')
+    )
+    await row.locator('td').nth(2).click()
+    await expect(page).not.toHaveURL(url => url.searchParams.get('kb') === String(selected))
+    await row
+      .locator('td')
+      .first()
+      .click({ position: { x: 4, y: 4 } })
     await expect(page.getByTestId('knowledge-detail-classic')).toBeVisible()
     await expect(page).toHaveURL(url => url.searchParams.get('kb') === String(selected))
     const copiedUrl = page.url()

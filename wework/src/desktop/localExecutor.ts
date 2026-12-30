@@ -1,9 +1,14 @@
+import {
+  requirePrimaryRuntimeLifecycleService,
+  requiresRuntimeExecutorWarmup,
+} from '@/providers/runtimeLifecycle'
 import type { DeviceInfo } from '@/types/api'
 import type { RuntimeEvent as LocalExecutorEvent } from '@wegent/chat-core'
 import { readRuntimeTranscript } from '@wegent/chat-core'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
+  isExecutorTransportFailure,
   requestDshExecutor,
   subscribeDshExecutorEvents,
   type DshExecutorRequestOptions,
@@ -38,6 +43,7 @@ export interface LocalExecutorStatus {
   running: boolean
   ready?: boolean
   deviceId?: string
+  deviceName?: string
   deviceRouteId?: string
   runtimeInstanceId?: string
   codexInitializeElapsedMs?: number
@@ -67,12 +73,6 @@ export interface LocalExecutorLog {
 }
 
 export type { RuntimeEvent as LocalExecutorEvent } from '@wegent/chat-core'
-
-interface CodexStartupStatus {
-  ready: boolean
-  started: boolean
-  initializeElapsedMs: number
-}
 
 export interface LocalExecutorBackendConnection {
   backendUrl: string
@@ -118,6 +118,8 @@ export interface BundledPluginUpdateState {
 }
 const bundledPluginUpdates = new Map<string, BundledPluginUpdateState>()
 const bundledPluginUpdateTasks = new Map<string, Promise<void>>()
+let bundledPluginUpdatesIdle: Promise<void> | null = null
+let resolvePluginUpdatesIdle: (() => void) | null = null
 const pausedBundledPluginUpdates = new Set<string>()
 const bundledPluginUpdateListeners = new Set<() => void>()
 const bundledPluginInitialRetryMs = 2_000
@@ -181,10 +183,12 @@ async function synchronizeBundledPlugin(
   if (pending) return pending
   const epoch = bundledPluginUpdateEpoch
   setBundledPluginUpdateState(name, { status: 'updating' })
-  const task = requestLocalExecutor<{ status: 'ready' | 'deferred'; updated: boolean }>(
-    'runtime.codex.plugin.sync_bundled',
-    { pluginName: name, marketplacePath: bundledMarketplaceManifestPath(marketplace.path) }
-  )
+  const lifecycle = requirePrimaryRuntimeLifecycleService()
+  const task = lifecycle
+    .syncBundledPlugin(requestLocalExecutor, {
+      pluginName: name,
+      marketplacePath: bundledMarketplaceManifestPath(marketplace.path),
+    })
     .then(result => {
       if (epoch !== bundledPluginUpdateEpoch || pausedBundledPluginUpdates.has(name)) return
       setBundledPluginUpdateState(name, { status: result.status })
@@ -200,37 +204,94 @@ async function synchronizeBundledPlugin(
       }
       throw error
     })
-    .finally(() => {
-      if (bundledPluginUpdateTasks.get(name) === task) bundledPluginUpdateTasks.delete(name)
-      if (
-        !bundledPluginUpdateTasks.size &&
-        ![...bundledPluginUpdates.values()].some(state => state.status === 'deferred')
-      ) {
-        bundledPluginRetryMs = bundledPluginInitialRetryMs
-      }
-    })
+    .finally(() => finishBundledPluginUpdates([name], task))
   bundledPluginUpdateTasks.set(name, task)
   return task
 }
 
-function scheduleDeferredBundledPlugins(): void {
-  if (
-    bundledPluginRetryTimer ||
-    ![...bundledPluginUpdates.values()].some(state => state.status === 'deferred')
+function finishBundledPluginUpdates(names: string[], task: Promise<void>): void {
+  for (const name of names) {
+    if (bundledPluginUpdateTasks.get(name) === task) bundledPluginUpdateTasks.delete(name)
+  }
+  if (bundledPluginUpdateTasks.size) return
+  notifyBundledPluginUpdatesIdle()
+  if (!hasDeferredBundledPlugins()) bundledPluginRetryMs = bundledPluginInitialRetryMs
+}
+
+function notifyBundledPluginUpdatesIdle(): void {
+  resolvePluginUpdatesIdle?.()
+  resolvePluginUpdatesIdle = null
+  bundledPluginUpdatesIdle = null
+}
+
+function hasDeferredBundledPlugins(): boolean {
+  return [...bundledPluginUpdates.values()].some(state => state.status === 'deferred')
+}
+
+async function synchronizeBundledPluginBatch(
+  requestedNames: string[],
+  marketplace: BundledPluginMarketplace
+): Promise<void> {
+  const names = requestedNames.filter(
+    name => !pausedBundledPluginUpdates.has(name) && !bundledPluginUpdateTasks.has(name)
   )
-    return
+  if (names.length === 0) return
+  if (names.length === 1) return synchronizeBundledPlugin(names[0], marketplace)
+  const epoch = bundledPluginUpdateEpoch
+  const canPublish = (name: string) =>
+    epoch === bundledPluginUpdateEpoch && !pausedBundledPluginUpdates.has(name)
+  const task = Promise.resolve()
+    .then(() => {
+      if (epoch !== bundledPluginUpdateEpoch) return []
+      return requirePrimaryRuntimeLifecycleService().syncBundledPluginBatch(requestLocalExecutor, {
+        pluginNames: names,
+        marketplacePath: bundledMarketplaceManifestPath(marketplace.path),
+      })
+    })
+    .then(results => {
+      const byName = new Map(results.map(result => [result.name, result]))
+      let updated = false
+      for (const name of names) {
+        if (!canPublish(name)) continue
+        const result = byName.get(name)
+        setBundledPluginUpdateState(
+          name,
+          result
+            ? { status: result.status, ...(result.error && { error: result.error }) }
+            : { status: 'failed', error: 'Executor did not return a bundled plugin update result' }
+        )
+        updated ||= result?.updated === true
+      }
+      scheduleDeferredBundledPlugins()
+      if (updated) window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+    })
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      for (const name of names) {
+        if (canPublish(name))
+          setBundledPluginUpdateState(name, { status: 'failed', error: message })
+      }
+      throw error
+    })
+    .finally(() => finishBundledPluginUpdates(names, task))
+  for (const name of names) bundledPluginUpdateTasks.set(name, task)
+  for (const name of names) setBundledPluginUpdateState(name, { status: 'updating' })
+  return task
+}
+
+function scheduleDeferredBundledPlugins(): void {
+  if (bundledPluginRetryTimer || !hasDeferredBundledPlugins()) return
   bundledPluginRetryTimer = setTimeout(() => {
     bundledPluginRetryTimer = null
     const marketplace = initializedBundledPluginMarketplace
     if (!marketplace) return
     bundledPluginRetryMs = Math.min(bundledPluginRetryMs * 2, bundledPluginMaxRetryMs)
-    for (const [name, state] of bundledPluginUpdates) {
-      if (state.status === 'deferred') {
-        void synchronizeBundledPlugin(name, marketplace).catch(error =>
-          console.warn('[local-ipc] bundled plugin update failed', error)
-        )
-      }
-    }
+    const pending = [...bundledPluginUpdates].flatMap(([name, state]) =>
+      state.status === 'deferred' ? [name] : []
+    )
+    void synchronizeBundledPluginBatch(pending, marketplace).catch(error =>
+      console.warn('[local-ipc] bundled plugin update failed', error)
+    )
   }, bundledPluginRetryMs)
 }
 let nextLocalExecutorRequestFailure: {
@@ -240,6 +301,7 @@ let nextLocalExecutorRequestFailure: {
 } | null = null
 
 type LocalExecutorRequestHold = {
+  matches?: (params: Record<string, unknown>) => boolean
   method: string
   phase: 'before-dispatch' | 'after-response'
   maxHeldCount: number
@@ -272,12 +334,14 @@ export function failNextLocalExecutorRequestForE2E(method: string, message: stri
 export function holdLocalExecutorRequestsForE2E(
   method: string,
   phase: LocalExecutorRequestHold['phase'] = 'after-response',
-  maxHeldCount = Number.POSITIVE_INFINITY
+  maxHeldCount = Number.POSITIVE_INFINITY,
+  matches?: LocalExecutorRequestHold['matches']
 ): void {
   if (!isLocalExecutorE2EMode()) {
     throw new Error('Local executor request holds are only available in E2E mode')
   }
   localExecutorRequestHold = {
+    matches,
     method,
     phase,
     maxHeldCount,
@@ -361,21 +425,6 @@ function bundledMarketplaceManifestPath(path: string): string {
   return `${normalizedMarketplacePath(path)}/.agents/plugins/marketplace.json`
 }
 
-async function installBundledMarketplaceDefaults(
-  marketplace: BundledPluginMarketplace,
-  epoch: number
-): Promise<void> {
-  // Keep the other background transport lane available for workbench reads.
-  for (const name of marketplace.defaultPluginNames ?? []) {
-    if (epoch !== bundledPluginUpdateEpoch) return
-    try {
-      await synchronizeBundledPlugin(name, marketplace)
-    } catch (error) {
-      console.warn('[local-ipc] bundled plugin update failed', error)
-    }
-  }
-}
-
 async function reconcileBundledPluginMarketplace(
   marketplace: BundledPluginMarketplace,
   runtimeInstanceId: string | undefined
@@ -387,8 +436,8 @@ async function reconcileBundledPluginMarketplace(
   ].join(':')
   if (reconciledBundledPluginMarketplaceKey === reconciliationKey) return
   const epoch = bundledPluginUpdateEpoch
-  const reconciled = await requestLocalExecutor<{ marketplaceName: string; action: string }>(
-    'runtime.codex.plugin.reconcile_bundled_marketplace',
+  const reconciled = await requirePrimaryRuntimeLifecycleService().reconcileBundledMarketplace(
+    requestLocalExecutor,
     {
       marketplaceId: marketplace.id,
       source: marketplace.path,
@@ -400,17 +449,44 @@ async function reconcileBundledPluginMarketplace(
       `Bundled plugin marketplace resolved to ${reconciled.marketplaceName || 'an unknown name'}`
     )
   }
-  void installBundledMarketplaceDefaults(marketplace, epoch).catch(error => {
-    console.warn('[local-ipc] bundled plugin updates failed', error)
-  })
+  // Use one background lane so workbench reads can proceed during startup.
+  void synchronizeBundledPluginBatch(marketplace.defaultPluginNames ?? [], marketplace).catch(
+    error => {
+      console.warn('[local-ipc] bundled plugin updates failed', error)
+    }
+  )
   reconciledBundledPluginMarketplaceKey = reconciliationKey
+}
+
+// Only conflicting edits need to wait for registration and active plugin writes.
+export async function waitForBundledPluginConfiguration(): Promise<void> {
+  await Promise.allSettled([reconcileBundledPluginMarketplacePromise])
+  if (!bundledPluginUpdateTasks.size) return
+  bundledPluginUpdatesIdle ??= new Promise<void>(resolve => {
+    resolvePluginUpdatesIdle = resolve
+  })
+  return bundledPluginUpdatesIdle
+}
+
+export async function maintainBundledPluginMarketplace(): Promise<void> {
+  const marketplace = await initializeBundledPluginMarketplace()
+  const executor = await ensureLocalExecutorConfigured()
+  await registerBundledPluginMarketplace(marketplace, executor)
 }
 
 export async function ensureBundledPluginMarketplaceRegistered(): Promise<void> {
   const marketplace = initializedBundledPluginMarketplace
   const status = initializedLocalExecutorStatus
-  if (!marketplace || !status) return
-  if (!isExecutorHealthy(status)) return
+  if (marketplace && status) await registerBundledPluginMarketplace(marketplace, status)
+}
+
+async function registerBundledPluginMarketplace(
+  marketplace: BundledPluginMarketplace,
+  status: LocalExecutorStatus
+): Promise<void> {
+  const lifecycle = requirePrimaryRuntimeLifecycleService()
+  if (!isExecutorHealthy(status) || !lifecycle.isRuntimeFeatureAvailable(status.runtimeFeatures))
+    return
   const reconciliationKey = [
     status.runtimeInstanceId || 'current-runtime',
     normalizedMarketplacePath(marketplace.path),
@@ -464,7 +540,14 @@ export async function ensureBundledPluginInstalled(pluginName: string): Promise<
       'Codex plugin is not installed'
     )
   }
-  if (bundledPluginUpdates.get(normalizedPluginName)?.status !== 'ready') {
+  const result = bundledPluginUpdates.get(normalizedPluginName)
+  if (result?.status === 'failed') {
+    throw new DshExecutorTransportError(
+      'bundled_plugin_update_failed',
+      result.error ?? 'Bundled plugin update failed'
+    )
+  }
+  if (result?.status !== 'ready') {
     throw new DshExecutorTransportError(
       'bundled_plugin_update_deferred',
       'Bundled plugin update is waiting for active work to finish'
@@ -533,6 +616,10 @@ export function ensureLocalExecutorAvailable(
           running: true,
           ready: true,
           deviceId: description.device_id,
+          deviceName:
+            typeof description.device_name === 'string'
+              ? description.device_name.trim() || undefined
+              : undefined,
           deviceRouteId: description.device_route_id?.trim() || undefined,
           runtimeInstanceId: description.runtime_instance_id,
           version: description.version,
@@ -586,7 +673,7 @@ export function initializeBundledPluginMarketplace(): Promise<BundledPluginMarke
   return initializeBundledPluginMarketplacePromise
 }
 
-function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorStatus> {
+export function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorStatus> {
   if (!ensureLocalExecutorConfiguredPromise) {
     const epoch = localExecutorIdentityEpoch
     const configurationTraceId = traceId ?? createModelLoadingTrace()
@@ -596,21 +683,35 @@ function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorS
         'executor.available',
         ensureLocalExecutorAvailable
       )
+      const lifecycle = requirePrimaryRuntimeLifecycleService()
+      if (!lifecycle.isRuntimeFeatureAvailable(available.runtimeFeatures)) return available
       const proxyUrl = await traceModelLoading(
         configurationTraceId,
         'executor.proxy',
         resolveLocalCodexProxyUrl
       )
       await traceModelLoading(configurationTraceId, 'executor.runtime_config', () =>
-        requestDshExecutor('runtime.codex.runtime_config.update', { proxyUrl })
+        lifecycle.updateRuntimeConfig(requestDshExecutor, { proxyUrl })
       )
       ensureLocalExecutorIdentityUnchanged(epoch)
       return available
-    })().catch((cause: unknown) => {
-      if (ensureLocalExecutorConfiguredPromise === configuration)
-        ensureLocalExecutorConfiguredPromise = null
-      throw cause
-    })
+    })().then(
+      available => {
+        const lifecycle = requirePrimaryRuntimeLifecycleService()
+        if (
+          !lifecycle.isRuntimeFeatureAvailable(available.runtimeFeatures) &&
+          ensureLocalExecutorConfiguredPromise === configuration
+        ) {
+          ensureLocalExecutorConfiguredPromise = null
+        }
+        return available
+      },
+      (cause: unknown) => {
+        if (ensureLocalExecutorConfiguredPromise === configuration)
+          ensureLocalExecutorConfiguredPromise = null
+        throw cause
+      }
+    )
     ensureLocalExecutorConfiguredPromise = configuration
   }
   return ensureLocalExecutorConfiguredPromise
@@ -633,8 +734,15 @@ export function ensureLocalExecutorStarted(): Promise<LocalExecutorStatus> {
     const traceId = createModelLoadingTrace()
     const startup = (async () => {
       const available = await ensureLocalExecutorConfigured(traceId)
+      const lifecycle = requirePrimaryRuntimeLifecycleService()
+      if (!lifecycle.isRuntimeFeatureAvailable(available.runtimeFeatures)) {
+        throw new DshExecutorTransportError(
+          lifecycle.unavailableErrorCode,
+          lifecycle.unavailableErrorMessage
+        )
+      }
       const codexStartup = await traceModelLoading(traceId, 'executor.codex_start', () =>
-        requestDshExecutor<CodexStartupStatus>('runtime.codex.ensure_started')
+        lifecycle.ensureRuntimeStarted(requestDshExecutor)
       )
       ensureLocalExecutorIdentityUnchanged(epoch)
       const status: LocalExecutorStatus = {
@@ -672,6 +780,7 @@ export function resetLocalExecutorStateForTests(): void {
   bundledPluginRetryTimer = null
   bundledPluginUpdates.clear()
   bundledPluginUpdateTasks.clear()
+  notifyBundledPluginUpdatesIdle()
   pausedBundledPluginUpdates.clear()
   ensureLocalExecutorAvailablePromise = null
   scheduledLocalExecutorAvailability = null
@@ -746,8 +855,13 @@ export function connectLocalExecutorToBackend(
   })
 }
 
-export function disconnectLocalExecutorFromBackend(): Promise<LocalExecutorStatus> {
-  return configureLocalExecutorBackend({})
+export function disconnectLocalExecutorFromBackend(offlinePluginScope?: {
+  backendUrl: string
+  userId: number
+}): Promise<LocalExecutorStatus> {
+  return configureLocalExecutorBackend(
+    offlinePluginScope ? { offline_plugin_scope: offlinePluginScope } : {}
+  )
 }
 
 function configureLocalExecutorBackend(
@@ -767,10 +881,17 @@ export function requestLocalExecutor<T = unknown>(
   requestOptions?: DshExecutorRequestOptions
 ): Promise<T> {
   const dispatch = async (): Promise<T> => {
+    const address = params.address as { runtime?: unknown } | null | undefined
+    const runtime =
+      typeof (params.runtime ?? address?.runtime) === 'string'
+        ? String(params.runtime ?? address?.runtime)
+        : undefined
+    const needsExecutorWarmup = requiresRuntimeExecutorWarmup(runtime)
     if (
-      method === 'runtime.tasks.transcript' ||
-      method === 'runtime.tasks.transcript.search' ||
-      method.startsWith('runtime.tasks.goal.')
+      needsExecutorWarmup &&
+      (method === 'runtime.tasks.transcript' ||
+        method === 'runtime.tasks.transcript.search' ||
+        method.startsWith('runtime.tasks.goal.'))
     ) {
       await ensureLocalExecutorConfigured()
     }
@@ -780,19 +901,19 @@ export function requestLocalExecutor<T = unknown>(
       failure.resolve()
       return Promise.reject(new Error(failure.message))
     }
-    const send = async (query: Record<string, unknown>) => {
+    const send = async (query: Record<string, unknown>, signal = requestOptions?.signal) => {
       if (isNativeModelRuntimeMethod(method) && hasNativeModelReference(query)) {
         await flushDesktopLocalStoragePersistence()
-        requestOptions?.signal?.throwIfAborted()
+        signal?.throwIfAborted()
         return invokeDesktopHost<T>('modelConfiguration.requestRuntime', { method, params: query })
       }
-      return requestOptions
-        ? requestDshExecutor<T>(method, query, requestOptions)
+      return requestOptions || signal
+        ? requestDshExecutor<T>(method, query, { ...requestOptions, signal })
         : requestDshExecutor<T>(method, query)
     }
     const request =
       method === 'runtime.tasks.transcript' && params.transcriptProtocolVersion === undefined
-        ? readRuntimeTranscript<T>(params, send)
+        ? readRuntimeTranscript<T>(params, send, { signal: requestOptions?.signal })
         : send(params)
     const delivery = isLocalExecutorE2EMode()
       ? request.then(result => gateRuntimeResponse(method, params, result))
@@ -810,6 +931,7 @@ export function requestLocalExecutor<T = unknown>(
       if (!cancelledTranscriptRead && isExecutorTransportFailure(cause)) {
         bundledPluginUpdateEpoch += 1
         bundledPluginUpdateTasks.clear()
+        notifyBundledPluginUpdatesIdle()
         bundledPluginUpdates.clear()
         markLocalExecutorUnavailable(cause)
         initializedBundledPluginMarketplace = null
@@ -830,7 +952,13 @@ export function requestLocalExecutor<T = unknown>(
     })
   }
   const hold = localExecutorRequestHold
-  if (!hold || hold.method !== method || hold.released || hold.heldCount >= hold.maxHeldCount) {
+  if (
+    !hold ||
+    hold.method !== method ||
+    hold.released ||
+    hold.heldCount >= hold.maxHeldCount ||
+    (hold.matches && !hold.matches(params))
+  ) {
     return dispatch()
   }
   const enterHold = () => {
@@ -852,13 +980,6 @@ export function requestLocalExecutor<T = unknown>(
     hold.completedCount += 1
     return value
   })
-}
-
-function isExecutorTransportFailure(cause: unknown): boolean {
-  if (!(cause instanceof DshExecutorTransportError)) return true
-  if (['request_timeout', 'request_cancelled', 'runtime_read_busy'].includes(cause.code))
-    return false
-  return cause.retryable || cause.code === 'protocol_mismatch' || /^http_\d+$/.test(cause.code)
 }
 
 export function subscribeLocalExecutorEvents(

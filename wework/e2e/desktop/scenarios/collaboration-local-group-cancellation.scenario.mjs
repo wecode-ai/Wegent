@@ -20,7 +20,11 @@ import {
   selectProjectRunnerModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  returnFromProjectTeams,
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `本地协作取消-${process.pid}`
@@ -60,7 +64,7 @@ async function addAgent(control, name, prompt, timeoutMs) {
 }
 
 async function createGroup(control, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
     timeoutMs,
@@ -119,7 +123,7 @@ async function createGroup(control, timeoutMs) {
 }
 
 async function createIssueAndAssignGroup(control, timeoutMs) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await returnFromProjectTeams(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
     value: ISSUE,
@@ -144,7 +148,7 @@ async function createIssueAndAssignGroup(control, timeoutMs) {
   )
   await control.command('click', `[data-testid="${groupOption}"]`)
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: GROUP,
+    text: LEADER,
     timeoutMs,
   })
 }
@@ -199,7 +203,7 @@ export async function createDesktopScenario({
 
       await control.command(
         'click',
-        scoped('[data-testid="collaboration-project-settings-agents"]')
+        scoped('[data-testid="collaboration-project-settings-members"]')
       )
       await addAgent(
         control,

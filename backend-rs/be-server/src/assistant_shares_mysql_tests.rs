@@ -1,5 +1,6 @@
 //! Exercise real share grants, updates and notification transactions on an isolated schema.
 use super::*;
+use crate::AppState;
 use crate::auth::AppAuthenticator;
 use brz_mysql::MysqlService;
 use serde_json::{Value, json};
@@ -57,7 +58,9 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     let state = crate::app_test_support::app(mysql.clone());
     for (name, allow_copy) in [("weekly", true), ("release", false)] {
         publish_share(
-            &state,
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
             user(OWNER).into(),
             PublishShare {
                 recipient_user_id: RECIPIENT,
@@ -72,7 +75,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     }
 
     assert_eq!(
-        list_shares(&state, user(OWNER).into())
+        list_shares(&state.mysql, user(OWNER).into())
             .await
             .unwrap()
             .publication_revisions,
@@ -84,12 +87,12 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     );
 
     assert!(
-        get_share(&state, user(RECIPIENT), OWNER, "team", "weekly")
+        get_share(&state.mysql, user(RECIPIENT), OWNER, "team", "weekly")
             .await
             .is_ok()
     );
     assert_eq!(
-        get_share(&state, user(STRANGER), OWNER, "team", "weekly")
+        get_share(&state.mysql, user(STRANGER), OWNER, "team", "weekly")
             .await
             .err()
             .unwrap()
@@ -98,7 +101,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     );
     assert_eq!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "team",
@@ -112,7 +115,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         StatusCode::NOT_FOUND,
     );
     let active = set_direct_use(
-        &state,
+        &state.mysql,
         user(RECIPIENT).into(),
         OWNER,
         "team",
@@ -124,7 +127,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     assert!(active.direct_enabled);
     assert_eq!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "team",
@@ -138,7 +141,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         StatusCode::NOT_FOUND,
     );
     let copied = get_snapshot(
-        &state,
+        &state.mysql,
         user(RECIPIENT).into(),
         OWNER,
         "team",
@@ -153,7 +156,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     );
     // The Executor outbox sends assistant receipts before team receipts.
     record_copy(
-        &state,
+        &state.mysql,
         user(RECIPIENT).into(),
         OWNER,
         "assistant",
@@ -164,7 +167,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     assert_eq!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "assistant",
@@ -178,7 +181,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         StatusCode::NOT_FOUND,
     );
     record_copy(
-        &state,
+        &state.mysql,
         user(RECIPIENT).into(),
         OWNER,
         "team",
@@ -188,7 +191,9 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
     publish_share(
-        &state,
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
         user(OWNER).into(),
         PublishShare {
             recipient_user_id: RECIPIENT,
@@ -201,7 +206,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
     record_copy(
-        &state,
+        &state.mysql,
         user(RECIPIENT).into(),
         OWNER,
         "team",
@@ -211,7 +216,9 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
 
-    let derived = list_shares(&state, user(RECIPIENT).into()).await.unwrap();
+    let derived = list_shares(&state.mysql, user(RECIPIENT).into())
+        .await
+        .unwrap();
     assert_eq!(
         derived
             .received
@@ -222,7 +229,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     );
     assert_eq!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "assistant",
@@ -238,7 +245,9 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
 
     for (revision, prompt) in [(1, "Second prompt"), (2, "Newest prompt")] {
         sync_definition(
-            &state,
+            &state.mysql,
+            &state.redis,
+            &state.issue_im_recipient,
             user(OWNER).into(),
             SyncDefinition {
                 root: assistant("data", prompt),
@@ -255,7 +264,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     ).await?;
     assert_eq!(notices, 1);
     assert!(
-        owned_share_sources(&state, user(OWNER).into())
+        owned_share_sources(&state.mysql, user(OWNER).into())
             .await
             .unwrap()
             .iter()
@@ -264,7 +273,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
                 && entry.revision == 3)
     );
     assert!(
-        owned_share_sources(&state, user(STRANGER).into())
+        owned_share_sources(&state.mysql, user(STRANGER).into())
             .await
             .unwrap()
             .is_empty()
@@ -273,7 +282,9 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     verify_owner_sync_auth(&state).await?;
 
     let stale = sync_definition(
-        &state,
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
         user(OWNER).into(),
         SyncDefinition {
             root: assistant("data", "Stale prompt"),
@@ -286,7 +297,9 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     let stale_publication = publish_share(
-        &state,
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
         user(OWNER).into(),
         PublishShare {
             recipient_user_id: STRANGER,
@@ -301,7 +314,9 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     assert_eq!(stale_publication.status(), StatusCode::CONFLICT);
     sync_definition(
-        &state,
+        &state.mysql,
+        &state.redis,
+        &state.issue_im_recipient,
         user(OWNER).into(),
         SyncDefinition {
             root: team("weekly", true),
@@ -312,7 +327,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
     let latest = get_snapshot(
-        &state,
+        &state.mysql,
         user(RECIPIENT).into(),
         OWNER,
         "team",
@@ -328,12 +343,18 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         assistant("data", "Newest prompt")
     );
 
-    revoke_share(&state, user(STRANGER).into(), "team", "weekly", RECIPIENT)
-        .await
-        .unwrap();
+    revoke_share(
+        &state.mysql,
+        user(STRANGER).into(),
+        "team",
+        "weekly",
+        RECIPIENT,
+    )
+    .await
+    .unwrap();
     assert!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "team",
@@ -343,12 +364,18 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         .await
         .is_ok()
     );
-    revoke_share(&state, user(OWNER).into(), "team", "weekly", RECIPIENT)
-        .await
-        .unwrap();
+    revoke_share(
+        &state.mysql,
+        user(OWNER).into(),
+        "team",
+        "weekly",
+        RECIPIENT,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "team",
@@ -363,7 +390,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     );
     assert!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "assistant",
@@ -373,12 +400,18 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         .await
         .is_ok()
     );
-    revoke_share(&state, user(OWNER).into(), "team", "release", RECIPIENT)
-        .await
-        .unwrap();
+    revoke_share(
+        &state.mysql,
+        user(OWNER).into(),
+        "team",
+        "release",
+        RECIPIENT,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         get_snapshot(
-            &state,
+            &state.mysql,
             user(RECIPIENT).into(),
             OWNER,
             "assistant",
@@ -411,7 +444,7 @@ async fn verify_owner_sync_auth(state: &std::sync::Arc<AppState>) -> anyhow::Res
         ).await?;
     }
     let auth = AppAuthenticator::new(state.authentication_services());
-    let routes = brz_http_server::handlers!(state = state.clone())?;
+    let routes = crate::app_test_support::server_routes(state.clone())?;
     let server =
         crate::http_server::Server::bind_with_authenticator("127.0.0.1:0".parse()?, routes, auth)
             .await?;

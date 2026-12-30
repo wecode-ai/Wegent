@@ -146,7 +146,7 @@ fn add_inline_formatting(
     out: &mut String,
     text: &str,
     extras: &RunExtras,
-    links: &mut Vec<String>,
+    links: &mut Vec<super::pictures::Relationship>,
 ) {
     for segment in inline_segments(text) {
         match segment {
@@ -186,18 +186,18 @@ fn add_inline_formatting(
             // helper; re-render here for that exact shape.
             Segment::Code(t) => {
                 out.push_str(&format!(
-                    "<w:r><w:rPr>{}{}{}<w:sz w:val=\"20\"/>{}{}</w:rPr>{}</w:r>",
+                    "<w:r><w:rPr>{}{}{}{}{}{}</w:rPr>{}</w:r>",
                     r_fonts(MONOSPACE_FONT, EAST_ASIA_FONT),
                     bool_el(extras.bold, "<w:b/>"),
-                    color_el(extras.color),
-                    size_el(extras.size),
+                    bool_el(extras.italic, "<w:i/>"),
+                    color_el(extras.color.or(Some("CF222E"))),
+                    size_el(extras.size.or(Some(20))),
                     lang(),
                     text_element(&t)
                 ));
             }
             Segment::Link(label, url) => {
-                links.push(url.clone());
-                let id = 9 + links.len();
+                let id = super::pictures::register(links, super::pictures::Relationship::Link(url));
                 out.push_str(&format!(
                     "<w:hyperlink r:id=\"rId{id}\"><w:r><w:rPr>{}{}{}{}{}<w:color w:val=\"55B9F7\"/><w:u w:val=\"single\"/></w:rPr>{}</w:r></w:hyperlink>",
                     r_fonts(LATIN_FONT, EAST_ASIA_FONT),
@@ -447,7 +447,10 @@ fn is_separator_column(column: &str) -> bool {
 
 /// `_render_markdown_content`: line loop with code-block and table state.
 /// Returns the hyperlink URLs in first-use order for relationship creation.
-pub(crate) fn render_markdown(content: &str, links: &mut Vec<String>) -> String {
+pub(crate) fn render_markdown(
+    content: &str,
+    links: &mut Vec<super::pictures::Relationship>,
+) -> String {
     let mut out = String::new();
     if content.is_empty() {
         return out;
@@ -522,7 +525,7 @@ pub(crate) fn render_markdown(content: &str, links: &mut Vec<String>) -> String 
 }
 
 /// `_render_markdown_line`.
-fn render_line(out: &mut String, kind: LineKind, links: &mut Vec<String>) {
+fn render_line(out: &mut String, kind: LineKind, links: &mut Vec<super::pictures::Relationship>) {
     match kind {
         LineKind::Empty => out.push_str("<w:p/>"),
         LineKind::Heading { level, content } => {
@@ -685,7 +688,10 @@ pub(crate) fn sanitize_xml_text(text: &str) -> String {
 }
 
 /// Document header: logo, title, divider, spacing (`_add_document_header`).
-pub(crate) fn document_header(title: &str, links: &mut Vec<String>) -> String {
+pub(crate) fn document_header(
+    title: &str,
+    links: &mut Vec<super::pictures::Relationship>,
+) -> String {
     let logo = format!(
         "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr>{}<w:b/><w:color w:val=\"{PRIMARY_COLOR}\"/><w:sz w:val=\"48\"/>{}</w:rPr>{}</w:r></w:p>",
         r_fonts(LATIN_FONT, EAST_ASIA_FONT),
@@ -796,5 +802,12 @@ mod tests {
                 "</w:rPr><w:t>plain text</w:t></w:r>",
             )
         );
+    }
+
+    #[test]
+    fn inline_code_uses_source_color_and_paragraph_overrides() {
+        let xml = render_markdown("`one`\n> `two`", &mut Vec::new());
+        assert!(xml.contains(r#"<w:color w:val="CF222E"/><w:sz w:val="20"/>"#));
+        assert!(xml.contains(r#"<w:i/><w:color w:val="6A737D"/><w:sz w:val="20"/>"#));
     }
 }

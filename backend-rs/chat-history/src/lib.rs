@@ -17,9 +17,10 @@ mod chat_history_checkpoint;
 mod chat_history_window;
 mod chat_message_update;
 pub mod chat_repository;
+mod chat_subtask_list;
 mod chat_subtask_record;
 
-pub use chat_history::{HistoryQuery, HistoryResponse, get_chat_history_value};
+pub use chat_history::{HistoryQuery, HistoryResponse, get_chat_history_value, prior_subtasks};
 
 pub struct ChatHistoryState {
     pub mysql: brz_mysql::MysqlService,
@@ -37,13 +38,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

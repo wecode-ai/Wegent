@@ -1,3 +1,5 @@
+import { useSubagentSummary } from './blocks/SubagentSummary'
+import { getProcessingAnchor, type OpenSubagent } from './blocks/subagentPresentation'
 import type {
   Attachment,
   RequestUserInputPayload,
@@ -8,12 +10,11 @@ import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type {
   ProcessingBlock,
   RuntimeConversationTurn,
-  SubagentBlock,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import { ChevronDown } from 'lucide-react'
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -39,7 +40,7 @@ import {
   getStoppedElapsedDuration,
   getWebSearchToolBlocks,
   hasSameAssistantRenderInputs,
-  hasRunningProcessingBlocks,
+  collectProcessingActivity,
   isCancelledAssistantMessage,
   shouldShowAssistantThinkingIndicator,
   splitProcessingBlocks,
@@ -67,6 +68,7 @@ interface AssistantMessageProps {
   showProcessingStatus?: boolean
   renderVisualization?: RenderMessageVisualization
   message: WorkbenchMessage
+  textBatched?: boolean
   runtimeTurn?: RuntimeConversationTurn
   conversationKey?: string | number | null
   isActiveTurn?: boolean
@@ -96,7 +98,7 @@ interface AssistantMessageProps {
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
   onFork?: () => Promise<void> | void
@@ -136,15 +138,19 @@ function retainProcessingSegments(
   })
 }
 
+function segmentAnchor(blocks: ProcessingBlock[]) {
+  return blocks.length ? getProcessingAnchor(blocks[0]) : undefined
+}
+
 function projectProcessingSegments(
   blocks: ProcessingBlock[],
   previous: ReturnType<typeof splitProcessingBlocks> = []
 ): ReturnType<typeof splitProcessingBlocks> {
   const segments = splitDisplayProcessingBlocks(blocks)
   if (!previous.length || segments === previous) return segments
-  const previousByBlock = new Map(previous.map(segment => [segment.blocks[0]?.id, segment]))
+  const previousByBlock = new Map(previous.map(segment => [segmentAnchor(segment.blocks), segment]))
   return segments.map(segment => {
-    const prior = previousByBlock.get(segment.blocks[0]?.id)
+    const prior = previousByBlock.get(segmentAnchor(segment.blocks))
     return prior?.kind === segment.kind &&
       prior.blocks.length === segment.blocks.length &&
       prior.blocks.every((block, index) => block === segment.blocks[index])
@@ -153,38 +159,64 @@ function projectProcessingSegments(
   })
 }
 
+function createAssistantMessageProjector() {
+  let previousMessage: WorkbenchMessage | undefined
+  let previousProjection: ReturnType<typeof getAssistantRenderProjection> | undefined
+  let processingSegments: ReturnType<typeof splitProcessingBlocks> = []
+
+  return (message: WorkbenchMessage) => {
+    const previous = previousProjection
+    // Reasoning is rendered separately from this immutable prose and tool projection.
+    if (
+      previous &&
+      previousMessage &&
+      (previousMessage === message || hasSameAssistantRenderInputs(previousMessage, message))
+    ) {
+      return { result: previous, processingSegments }
+    }
+
+    const result = getAssistantRenderProjection(message, false, previous)
+    processingSegments = result.interleaved
+      ? []
+      : previous && !previous.interleaved && previous.blocks === result.blocks
+        ? processingSegments
+        : projectProcessingSegments(result.blocks, processingSegments)
+    previousMessage = message
+    previousProjection =
+      result.interleaved && previous
+        ? { ...result, segments: retainProcessingSegments(result.segments, previous.segments) }
+        : result
+    return { result: previousProjection, processingSegments }
+  }
+}
+
+export const BatchedAssistantMessageContext = createContext<{
+  message: WorkbenchMessage
+  turn?: RuntimeConversationTurn
+} | null>(null)
+
+const StreamingProse = createContext<string | undefined>(undefined)
+const MemoAssistantMessage = memo(AssistantMessage)
+
+export function AssistantRow({ prose, ...props }: AssistantMessageProps & { prose?: string }) {
+  return (
+    <StreamingProse value={prose}>
+      <MemoAssistantMessage {...props} />
+    </StreamingProse>
+  )
+}
+
+function MessageMarkdown(props: AssistantMarkdownProps) {
+  const content = use(StreamingProse)
+  return <AssistantMarkdown {...props} content={content ?? props.content} />
+}
+
 export function AssistantMessage(props: AssistantMessageProps) {
   recordComponentRenderDiagnostic('assistant-message')
   const { message } = props
-  const [projected, setProjected] = useState(() => {
-    const result = getAssistantRenderProjection(message)
-    return {
-      message,
-      result,
-      processingSegments: result.interleaved ? [] : projectProcessingSegments(result.blocks),
-    }
-  })
-  // Reasoning is rendered separately. Keep the tool and prose projections
-  // stable when the only thing that changed was the current reasoning text.
-  if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
-    const result = getAssistantRenderProjection(message, false, projected.result)
-    setProjected({
-      message,
-      processingSegments: result.interleaved
-        ? []
-        : !projected.result.interleaved && result.blocks === projected.result.blocks
-          ? projected.processingSegments
-          : projectProcessingSegments(result.blocks, projected.processingSegments),
-      result: result.interleaved
-        ? {
-            ...result,
-            segments: retainProcessingSegments(result.segments, projected.result.segments),
-          }
-        : result,
-    })
-    // React retries this render before committing the updated projection.
-    return null
-  }
+  // The cache changes only object identities. Any render can recompute the projection.
+  const projectMessage = useMemo(createAssistantMessageProjector, [])
+  const { result, processingSegments } = projectMessage(message)
   const thinkingContent =
     !props.isHistoricalTurn && !isCancelledAssistantMessage(message)
       ? getRuntimeMessageActiveThinking(message)
@@ -192,8 +224,8 @@ export function AssistantMessage(props: AssistantMessageProps) {
   return (
     <AssistantMessageContent
       {...props}
-      renderProjection={projected.result}
-      processingSegments={projected.processingSegments}
+      renderProjection={result}
+      processingSegments={processingSegments}
       thinkingContent={thinkingContent}
     />
   )
@@ -204,6 +236,7 @@ function AssistantMessageContent({
   renderVisualization,
   showProcessingStatus = true,
   message,
+  textBatched,
   runtimeTurn,
   conversationKey,
   isActiveTurn = false,
@@ -264,7 +297,11 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  const hasRunningBlocks = hasRunningProcessingBlocks(displayBlocks)
+  // Prose and reasoning deltas reuse the projected tool history.
+  const { hasRunningBlocks, hasPlanResponse, mcpBlocks, subagents } = useMemo(
+    () => collectProcessingActivity(displayBlocks),
+    [displayBlocks]
+  )
   const isAssistantSettled =
     isHistoricalTurn || isCancelled || message.status === 'done' || message.status === 'failed'
   const isAssistantRunning = !isAssistantSettled && (isStreaming || hasRunningBlocks)
@@ -281,9 +318,6 @@ function AssistantMessageContent({
   )
   const isProcessingOnlyBeforeGuidance =
     Boolean(message.runtimeGuidanceSplitBefore) && !hasVisibleContent
-  const hasPlanResponse = displayBlocks.some(
-    block => block.type === 'plan' && Boolean(block.content.trim())
-  )
   const orderedProcessingSegments = useMemo(
     () =>
       hasProcessingAfterContent
@@ -298,7 +332,14 @@ function AssistantMessageContent({
     [displayBlocks, processingItemScopeKey]
   )
   const hasExpandedToolDetail = useAnyPersistentProcessingExpansion(expandedToolDetailStateKeys)
+  const isFinalProcessingExpanded =
+    forceExpanded || finalProcessingExpanded || hasExpandedToolDetail
+  const summary = useSubagentSummary(
+    subagents,
+    showProcessingStatus && (!isCancelled || shouldShowStoppedNotice) ? onOpenSubagent : undefined
+  )
   const usesFinalProcessingShell =
+    !(summary?.compact && summary.total === displayBlocks.length) &&
     showProcessingStatus &&
     hasBlocks &&
     !isAssistantRunning &&
@@ -311,8 +352,15 @@ function AssistantMessageContent({
       (hasVisibleContent &&
         !message.runtimeGuidanceSplitBefore &&
         !message.runtimeGuidanceContinuation))
-  const isFinalProcessingExpanded =
-    forceExpanded || finalProcessingExpanded || hasExpandedToolDetail
+  const hideSubagents = Boolean(
+    summary && (summary.compact || !usesFinalProcessingShell || !isFinalProcessingExpanded)
+  )
+  const subagentLabel = hideSubagents && summary && (
+    <>
+      <span aria-hidden="true">·</span>
+      {summary.content}
+    </>
+  )
   const toggleFinalProcessing = () => {
     if (isFinalProcessingExpanded) {
       setFinalProcessingExpanded(false)
@@ -377,6 +425,7 @@ function AssistantMessageContent({
       ? getAssistantReferences(message.references, visibleContent, message.fileChanges)
       : []
   const showProcessingTimeline =
+    !(hideSubagents && summary?.total === displayBlocks.length) &&
     shouldShowProcessingSummary &&
     (hasBlocks || isStreaming) &&
     !hasProcessingAfterContent &&
@@ -396,7 +445,7 @@ function AssistantMessageContent({
         const showInterToolThinking = isStreaming && !hasVisibleContent && index === lastToolSegment
         return (
           <ToolBlocksDisplay
-            key={`${segment.kind}:${segment.blocks[0]?.id}`}
+            key={`${segment.kind}:${segmentAnchor(segment.blocks)}`}
             blocks={segment.blocks}
             fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
             isStreaming={isStreaming}
@@ -410,12 +459,13 @@ function AssistantMessageContent({
                 : undefined
             }
             showSummary={segment.kind === 'tool'}
-            stateKey={`${processingStateKey}:${segment.blocks[0]?.id}`}
+            stateKey={`${processingStateKey}:${segmentAnchor(segment.blocks)}`}
             detailStateScopeKey={processingItemScopeKey}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             onRequestUserInputSubmit={onRequestUserInputSubmit}
             onRequestUserInputIgnore={onRequestUserInputIgnore}
             onOpenAssistantPlan={onOpenAssistantPlan}
+            hideSubagents={hideSubagents}
             onOpenSubagent={onOpenSubagent}
             hideRequestUserInputBlocks={hideRequestUserInputBlocks}
             hiddenRequestUserInputIds={hiddenRequestUserInputIds}
@@ -423,11 +473,13 @@ function AssistantMessageContent({
         )
       })
     : null
-  const renderMessageContent = (content: string) => (
+  const renderMessageContent = (content: string, isTail: boolean) => (
     <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
-      <AssistantMarkdown
+      <MessageMarkdown
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
+        textBatched={isTail && textBatched}
+        preserveLineBreaks={message.source?.source === 'assistant_message'}
         onOpenFile={onOpenWorkspaceFile}
         renderVisualization={renderMessageVisualization}
       />
@@ -436,6 +488,7 @@ function AssistantMessageContent({
   const orderedRuntimeTimeline = hasProcessingAfterContent
     ? orderedRuntimeSegments.map((segment, segmentIndex) => {
         if (segment.kind === 'content') {
+          if (!segment.content) return null
           return (
             <div
               key={`content:${segment.id}`}
@@ -444,17 +497,20 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={segment.id}
             >
-              {renderMessageContent(segment.content)}
+              {renderMessageContent(
+                segment.content,
+                segmentIndex === orderedRuntimeSegments.length - 1
+              )}
             </div>
           )
         }
 
         const segments = orderedProcessingSegments[segmentIndex]
         return (
-          <Fragment key={`processing:${segment.id}`}>
+          <div key={`processing:${segment.id}`} className="contents">
             {segments.map((processingSegment, processingIndex) => (
               <ToolBlocksDisplay
-                key={`${processingSegment.kind}:${processingSegment.blocks[0]?.id}`}
+                key={`${processingSegment.kind}:${segmentAnchor(processingSegment.blocks)}`}
                 blocks={processingSegment.blocks}
                 fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
                 isStreaming={isStreaming}
@@ -479,18 +535,19 @@ function AssistantMessageContent({
                     : undefined
                 }
                 showSummary={processingSegment.kind === 'tool'}
-                stateKey={`${processingStateKey}:ordered:${processingSegment.blocks[0]?.id}`}
+                stateKey={`${processingStateKey}:ordered:${segmentAnchor(processingSegment.blocks)}`}
                 detailStateScopeKey={processingItemScopeKey}
                 onOpenWorkspaceFile={onOpenWorkspaceFile}
                 onRequestUserInputSubmit={onRequestUserInputSubmit}
                 onRequestUserInputIgnore={onRequestUserInputIgnore}
                 onOpenAssistantPlan={onOpenAssistantPlan}
+                hideSubagents={hideSubagents}
                 onOpenSubagent={onOpenSubagent}
                 hideRequestUserInputBlocks={hideRequestUserInputBlocks}
                 hiddenRequestUserInputIds={hiddenRequestUserInputIds}
               />
             ))}
-          </Fragment>
+          </div>
         )
       })
     : null
@@ -537,13 +594,18 @@ function AssistantMessageContent({
           {shouldShowStoppedNotice ? (
             <div
               data-testid="assistant-stopped-notice"
-              className="mb-3 w-full pb-1 text-xs text-text-muted"
+              className={
+                subagentLabel
+                  ? 'subagent-status-line mb-2 flex w-full items-center gap-2 text-xs text-text-muted'
+                  : 'mb-3 w-full pb-1 text-xs text-text-muted'
+              }
             >
               {stoppedElapsedDuration
                 ? t('assistant_status.stopped_after', {
                     duration: stoppedElapsedDuration,
                   })
                 : t('assistant_status.stopped')}
+              {subagentLabel}
             </div>
           ) : null}
           {showProcessingStatus &&
@@ -551,29 +613,52 @@ function AssistantMessageContent({
           !isCancelled &&
           !usesFinalProcessingShell ? (
             <div
-              className="mb-3 w-full pb-2 text-sm text-text-muted"
+              className={
+                subagentLabel
+                  ? 'subagent-status-line mb-2 flex w-full items-center gap-2 text-sm text-text-muted'
+                  : 'mb-3 w-full pb-2 text-sm text-text-muted'
+              }
               data-testid="live-processing-timeline"
             >
-              {processingDurationLabel}
+              <span className="shrink-0">{processingDurationLabel}</span>
+              {subagentLabel}
             </div>
           ) : null}
           {usesFinalProcessingShell ? (
-            <div className="mb-3 min-w-0 w-full pb-2" data-testid="final-processing-timeline">
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="final-processing-toggle"
-                aria-expanded={isFinalProcessingExpanded}
-                className="flex min-h-8 items-center gap-1 text-sm text-text-muted hover:text-text-secondary"
-                onClick={toggleFinalProcessing}
+            <div
+              className={
+                subagentLabel
+                  ? 'mb-2 min-w-0 w-full'
+                  : isFinalProcessingExpanded
+                    ? 'mb-3 min-w-0 w-full'
+                    : 'mb-3 min-w-0 w-full pb-2'
+              }
+              data-testid="final-processing-timeline"
+            >
+              <div
+                className={
+                  subagentLabel
+                    ? 'subagent-status-line flex min-w-0 items-center gap-2 text-sm text-text-muted'
+                    : 'contents'
+                }
               >
-                {processingDurationLabel}
-                <ChevronDown
-                  className={`h-4 w-4 transition-transform ${isFinalProcessingExpanded ? '' : '-rotate-90'}`}
-                  strokeWidth={2}
-                  aria-hidden="true"
-                />
-              </ControlButton>
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="final-processing-toggle"
+                  aria-expanded={isFinalProcessingExpanded}
+                  className="processing-toggle flex min-h-8 shrink-0 items-center gap-1 text-sm text-text-muted hover:text-text-secondary"
+                  onClick={toggleFinalProcessing}
+                >
+                  {processingDurationLabel}
+                  <ChevronDown
+                    className={`h-4 w-4 transition-transform ${isFinalProcessingExpanded ? '' : '-rotate-90'}`}
+                    strokeWidth={2}
+                    aria-hidden="true"
+                  />
+                </ControlButton>
+                {subagentLabel}
+              </div>
               {isFinalProcessingExpanded ? <div className="mt-1">{processingTimeline}</div> : null}
             </div>
           ) : hasProcessingAfterContent ? (
@@ -581,19 +666,20 @@ function AssistantMessageContent({
           ) : (
             processingTimeline
           )}
-          {displayBlocks.map(block =>
-            block.type === 'tool' && block.mcpServer ? (
-              <Fragment key={`mcp-app:${block.id}`}>
-                {interactions.renderMcpApp?.(block, message.turnId)}
-              </Fragment>
-            ) : null
-          )}
+          {mcpBlocks.map(block => (
+            <Fragment key={`mcp-app:${block.id}`}>
+              {interactions.renderMcpApp?.(block, message.turnId)}
+            </Fragment>
+          ))}
           {showProcessingStatus && shouldShowThinking && !hasVisibleContent && (
             <AssistantThinkingIndicator content={thinkingContent} />
           )}
           {generatedImages.length > 0 ? (
             <GeneratedImageGallery services={imageServices} images={generatedImages} />
           ) : null}
+          {renderProjection.auth?.content === '' && !isStreaming && (
+            <p className="text-sm text-text-secondary">{t('authorization_requested')}</p>
+          )}
           {hasVisibleContent && !hasProcessingAfterContent ? (
             <div
               data-runtime-item-id={getLastAssistantTextItemId(message.runtimeDisplayItems)}
@@ -601,7 +687,7 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={renderProjection.finalRegion.id}
             >
-              {renderMessageContent(visibleContent)}
+              {renderMessageContent(visibleContent, true)}
             </div>
           ) : null}
           {canShowFinalArtifacts && hasVisibleContent && webSearchSources.length > 0 && (
@@ -651,6 +737,8 @@ function AssistantMessageContent({
           (hasVisibleContent || message.status === 'failed') && (
             <MessageHoverActions
               message={message}
+              copyContent={renderProjection.auth?.content}
+              forwardContent={visibleContent}
               align="left"
               visible={areHoverActionsVisible}
               onFork={onFork}

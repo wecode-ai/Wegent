@@ -4,14 +4,20 @@ import type { AssistantInteractionRequest } from '@wegent/collaboration'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
 import { type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import type { ConversationModelControls } from './conversationModelControls'
-import { type ReactNode } from 'react'
+import { type ReactNode, type RefObject } from 'react'
 import { type RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'
-import type { ProjectWorkControls } from '@/components/chat/ChatInput'
+import type { ChatInputHandle, ProjectWorkControls } from '@/components/chat/ChatInput'
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
+import type { AssistantMessageMotion } from './assistantMessageMotion'
+import type { ExternalProjectDirectory } from '@/features/todo/standInExternalApproval'
 export interface TemporaryChatPanelProps {
+  externalProjects?: ExternalProjectDirectory
   currentProject: ProjectWithTasks | null
+  projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   source: RuntimeTaskAddress | null
+  catalogWorkspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'> | null
   instanceId: string
   testId?: string
   initialInput?: string
@@ -52,8 +58,12 @@ export interface TemporaryChatPanelProps {
   showModelSelector?: boolean
   hideProcessing?: boolean
   isAssistantView?: boolean
+  isDefaultAssistant?: boolean
+  initialAssistantMessageMotion?: AssistantMessageMotion
   markReadWhenActive?: boolean
   nativeConversation?: boolean
+  allowExecutionToolSwitch?: boolean
+  allowConversationToolSelection?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean
@@ -65,17 +75,21 @@ export interface TemporaryChatPanelProps {
   /** Keep approvals and user-input cards interactive even when readOnly hides the composer. */
   allowRequestUserInput?: boolean
   active?: boolean
+  searchActive?: boolean
+  requireFindFocus?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   composerHeader?: ReactNode
+  assistantEditorRef?: RefObject<ChatInputHandle | null>
   renderComposerToolbarLeading?(starterVisible: boolean): ReactNode
   renderStarter?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
   starterOpen?: boolean
   onValidSubmit?(): void
   timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
+  renderActivityResult?: ScrollableMessageAreaProps['renderActivityResult']
   renderMessageGaps?: (messages: WorkbenchMessage[]) => ReadonlyMap<string, ReactNode>
   onRestoreConversation?: () => void
   onFillSelectionToAnswer?: (text: string) => void

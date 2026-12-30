@@ -84,3 +84,31 @@ export function gitAccountSettingsUrl(
     return null
   }
 }
+
+export function isGitlabCliTarget(target: {
+  pluginKey: string | null
+  connectorSlug: string
+  instance?: string
+}): boolean {
+  if (
+    !(
+      target.pluginKey === 'gitlab' &&
+      /^wework-gitlab-cli-[a-f0-9]{64}$/.test(target.connectorSlug) &&
+      target.instance
+    )
+  )
+    return false
+  try {
+    const url = new URL(target.instance)
+    return (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      url.pathname === '/' &&
+      !url.search &&
+      !url.hash
+    )
+  } catch {
+    return false
+  }
+}

@@ -35,9 +35,16 @@ export interface SocketClientState {
 export type SocketClientStateListener = (state: SocketClientState) => void
 export type SocketReconnectCallback = () => void
 
+/** Credentials rotate within one signed-in session. Ending the session revokes its transports. */
+export interface SocketAccount {
+  signal: AbortSignal
+  onRefresh: (notify: () => void) => () => void
+}
+
 export interface AuthenticatedSocketClientOptions {
   socketBaseUrl: () => string | Promise<string>
   getToken: () => string | null
+  account?: SocketAccount
   namespace?: string
   path?: string
   timeout?: number
@@ -115,6 +122,8 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
   private hasConnectionHistory = false
   private notifyOnNextConnect = false
   private lastReconnectNotificationAt = 0
+  private stopWaitingForRefresh?: () => void
+  private readonly endAccount = () => this.dispose()
 
   private state: SocketClientState = {
     socket: null,
@@ -182,11 +191,13 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
   }
 
   async connect(token?: string, notifyReconnectOnConnect = false): Promise<void> {
+    this.options.account?.signal.throwIfAborted()
     if (this.rawSocket?.connected || this.isConnecting || this.connectRequestPending) {
       return
     }
 
     const generationAtStart = this.connectGeneration
+    this.clearRefreshListener()
     this.clearReconnectTimer()
     this.notifyOnNextConnect = this.notifyOnNextConnect || notifyReconnectOnConnect
     this.connectRequestPending = true
@@ -194,10 +205,12 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
     try {
       const resolvedToken = token ?? this.options.getToken()
       if (!resolvedToken) {
+        if (this.options.account) throw new Error('Socket account is unavailable')
         this.options.logger?.error?.('[Socket.IO] No token found, skipping connection')
         return
       }
 
+      this.options.account?.signal.addEventListener('abort', this.endAccount, { once: true })
       const socketBaseUrl = await this.options.socketBaseUrl()
       if (generationAtStart !== this.connectGeneration) {
         return
@@ -222,10 +235,13 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
   }
 
   async ensureConnected(): Promise<void> {
+    const signal = this.options.account?.signal
+    signal?.throwIfAborted()
     if (this.rawSocket?.connected) {
       return
     }
     await this.connect(undefined, this.hasConnectionHistory)
+    signal?.throwIfAborted()
     if (this.rawSocket?.connected) {
       return
     }
@@ -239,20 +255,28 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
           reject(state.connectionError)
         }
       }
+      const onAbort = () => {
+        finish()
+        reject(signal?.reason)
+      }
       const finish = () => {
         globalThis.clearTimeout(timeout)
         this.stateListeners.delete(onState)
+        signal?.removeEventListener('abort', onAbort)
       }
       const timeout = globalThis.setTimeout(() => {
         finish()
         reject(new Error(`Socket.IO connection timed out after ${this.options.timeout}ms`))
       }, this.options.timeout)
       this.stateListeners.add(onState)
+      signal?.addEventListener('abort', onAbort, { once: true })
       onState(this.state)
     })
   }
 
   disconnect(): void {
+    this.clearRefreshListener()
+    this.options.account?.signal.removeEventListener('abort', this.endAccount)
     this.connectGeneration += 1
     this.intentionalDisconnect = true
     this.clearReconnectTimer()
@@ -295,7 +319,7 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
     }) as unknown as RawSocket
 
     this.rawSocket = socket
-    this.bindInternalSocketHandlers(socket)
+    this.bindInternalSocketHandlers(socket, token)
     this.bindFacadeListeners(socket)
     this.updateState({
       socket: socket as Socket,
@@ -305,7 +329,7 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
     socket.connect()
   }
 
-  private bindInternalSocketHandlers(socket: RawSocket): void {
+  private bindInternalSocketHandlers(socket: RawSocket, token: string): void {
     socket.on('connect', () => {
       if (this.rawSocket !== socket) {
         return
@@ -359,6 +383,7 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
       if (this.options.isAuthError(error)) {
         this.intentionalDisconnect = true
         this.options.onAuthError?.(error)
+        this.resumeSubscriptionsAfterRefresh(socket, token)
         return
       }
 
@@ -383,6 +408,30 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
     }
   }
 
+  // A failed handshake stops Socket.IO retries. Only live subscriptions need a
+  // wakeup on token rotation. Individual RPCs are never replayed.
+  private resumeSubscriptionsAfterRefresh(socket: RawSocket, rejectedToken: string) {
+    const { account, getToken } = this.options
+    if (!account || account.signal.aborted || this.rawSocket !== socket) return
+    if (!this.reconnectCallbacks.size && !this.socketListeners.size) return
+    this.clearRefreshListener()
+    const resume = () => {
+      this.clearRefreshListener()
+      if (account.signal.aborted || this.rawSocket !== socket || socket.connected) return
+      if (!this.reconnectCallbacks.size && !this.socketListeners.size) return
+      const current = getToken()
+      if (current && current !== rejectedToken) void this.connect(current, true)
+    }
+    // Rotation can also finish while the previous handshake is in flight.
+    if (getToken() !== rejectedToken) resume()
+    else this.stopWaitingForRefresh = account.onRefresh(resume)
+  }
+
+  private clearRefreshListener() {
+    this.stopWaitingForRefresh?.()
+    this.stopWaitingForRefresh = undefined
+  }
+
   private addFacadeListener<TArgs extends unknown[]>(
     event: string,
     handler: (...args: TArgs) => void
@@ -399,7 +448,9 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
     handler: (...args: TArgs) => void
   ): void {
     const socketHandler = handler as unknown as SocketHandler
-    this.socketListeners.get(event)?.delete(socketHandler)
+    const handlers = this.socketListeners.get(event)
+    handlers?.delete(socketHandler)
+    if (!handlers?.size) this.socketListeners.delete(event)
     this.rawSocket?.off(event, socketHandler)
   }
 

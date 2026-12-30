@@ -65,6 +65,8 @@ export interface DeviceInfo {
 }
 
 export interface DeviceRuntimeRoute {
+  /** Source device record before routes for the same runtime are merged. */
+  record_id?: number
   kind: DeviceRuntimeRouteKind
   device_id: string
   runtime_device_id: string
@@ -132,6 +134,7 @@ export interface RuntimeProjectEditingCapability {
 
 export interface RuntimeFeatureSet {
   schemaVersion: number
+  codexAvailable?: boolean
   connectionEvents?: { protocolVersion: number } | null
   remoteTaskAccess?: { version: number; enabled: boolean; taskCreation?: boolean } | null
   interactiveSessions?: RuntimeInteractiveSessionCapability | null

@@ -15,7 +15,7 @@ use brz_mysql::MysqlResult;
 use serde_json::Value;
 
 use crate::plugins_marketplace::db::{InstalledKindRow, PluginReleaseRow, PluginRow};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::auto_update::{
     apply_manifest_account_auth, kind_name, marketplace_name_for_visibility, source_label,
@@ -31,7 +31,7 @@ fn now_literal() -> String {
         .to_string()
 }
 
-pub(super) async fn write_kind<Q: MysqlQuery>(
+pub(super) async fn write_kind<Q: MysqlExecutor>(
     mysql: &mut Q,
     row: &InstalledKindRow,
     document: &Value,
@@ -59,7 +59,7 @@ pub(super) async fn write_kind<Q: MysqlQuery>(
 }
 
 /// `_apply_catalog_ref_to_installed_kind`.
-pub(super) async fn apply_catalog_ref_to_installed_kind<Q: MysqlQuery>(
+pub(super) async fn apply_catalog_ref_to_installed_kind<Q: MysqlExecutor>(
     mysql: &mut Q,
     row: &InstalledKindRow,
     plugin: &PluginRow,
@@ -207,7 +207,7 @@ pub(super) fn detach_stale_catalog_ref(document: &mut Value) {
 }
 
 /// `_deactivate_orphaned_catalog_install`.
-pub(super) async fn deactivate_orphaned_catalog_install<Q: MysqlQuery>(
+pub(super) async fn deactivate_orphaned_catalog_install<Q: MysqlExecutor>(
     mysql: &mut Q,
     row: &InstalledKindRow,
 ) -> MysqlResult<()> {
@@ -224,7 +224,7 @@ pub(super) async fn deactivate_orphaned_catalog_install<Q: MysqlQuery>(
 }
 
 /// `_deactivate_duplicate_installed_kind`. Returns whether the row changed.
-pub(super) async fn deactivate_duplicate_installed_kind<Q: MysqlQuery>(
+pub(super) async fn deactivate_duplicate_installed_kind<Q: MysqlExecutor>(
     mysql: &mut Q,
     row: &InstalledKindRow,
 ) -> MysqlResult<bool> {
@@ -246,7 +246,7 @@ pub(super) async fn deactivate_duplicate_installed_kind<Q: MysqlQuery>(
 }
 
 /// `_clear_device_installations`.
-pub(super) async fn clear_device_installations<Q: MysqlQuery>(
+pub(super) async fn clear_device_installations<Q: MysqlExecutor>(
     mysql: &mut Q,
     installed_kind_id: i64,
 ) -> MysqlResult<()> {
@@ -257,7 +257,7 @@ pub(super) async fn clear_device_installations<Q: MysqlQuery>(
 }
 
 /// `_reset_failed_device_installations`.
-pub(super) async fn reset_failed_device_installations<Q: MysqlQuery>(
+pub(super) async fn reset_failed_device_installations<Q: MysqlExecutor>(
     mysql: &mut Q,
     installed_kind_id: i64,
     release_id: i64,

@@ -409,7 +409,7 @@ with SHA-512. Prepared desktop resources live under `wework/resources/`.
 icons, and runtime descriptors into the application resources. Do not maintain
 a second desktop resource tree or manifest.
 
-The current pin is Codex `0.171.0`, supporting `gpt-6.2-sol` and `gpt-6.2-astra`. Codex `0.152` disables
+The current pin is Codex `0.177.3`, whose bundled catalog includes `gpt-6.3-astra`. Codex `0.152` disables
 `tools.update_plan.enabled` by default, while Wework consumes the corresponding
 plan events to render plan blocks, so the Executor must enable the tool
 explicitly when launching Codex. Desktop E2E verifies the lockfile binary by
@@ -461,8 +461,10 @@ incremental builds. A running renderer may still request hashed assets from the
 previous generation, and deleting them while the next generation is being
 written can leave the window blank.
 
-Each build publishes `.wework-build-id` only after Vite finishes the bundle,
-the build result is closed, and file-viewer metadata is normalized. Core DSH
+The watcher runs each Vite build in a fresh child process, one at a time.
+When the child exits, the OS reclaims bundler and plugin memory. The watcher
+publishes `.wework-build-id` only after the child exits successfully and
+file-viewer metadata is normalized. Core DSH
 uses this marker as the published build ID, so the page reloads only after the
 marker changes instead of treating an intermediate `index.html` write as a
 loadable generation.

@@ -6,16 +6,11 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { createPortal } from 'react-dom'
 
 import {
-  deleteLocalCodexModelCatalogOverride,
-  getLocalCodexModelCatalogOverrides,
-  saveLocalCodexModelCatalogOverride,
-  type CodexModelCatalogOverride,
-} from '@/api/local/codexOfficialModels'
-
-import type {
-  CodexOfficialModel,
-  CodexOfficialModelList,
-} from '@/features/model-settings/codexOfficialModels'
+  resolveRuntimeProviderExtension,
+  type RuntimeModelCatalogOverride as CodexModelCatalogOverride,
+  type RuntimeOfficialModel as CodexOfficialModel,
+  type RuntimeOfficialModelList as CodexOfficialModelList,
+} from '@/providers'
 
 import { type LocalModelCatalogEntry } from '@/features/model-settings/localModelCatalog'
 
@@ -255,7 +250,9 @@ function CodexCatalogEditorDialog({
 function createCatalogResource(slugKey: string) {
   const slugs = JSON.parse(slugKey) as string[]
   const query = createAsyncResource('codex/catalog-overrides', async () => {
-    const entries = slugs.length ? await getLocalCodexModelCatalogOverrides(slugs) : []
+    const entries = slugs.length
+      ? await resolveRuntimeProviderExtension('officialModels').getCatalogOverrides(slugs)
+      : []
     return new Map(entries.map(entry => [entry.slug, entry]))
   })
   return { ...query, pending: new Set<string>() }
@@ -342,10 +339,10 @@ export function CodexOfficialModelsSection({
   }, [])
 
   const restartAfterCatalogChange = async (slug: string): Promise<boolean> => {
-    const restart = await requestLocalExecutor<{
-      restarted: boolean
-      requiresConfirmation: boolean
-    }>('runtime.codex.app_server.restart', { ifIdle: true })
+    const restart = await resolveRuntimeProviderExtension('lifecycle').restartRuntime(
+      requestLocalExecutor,
+      { ifIdle: true, catalogModelId: slug }
+    )
     if (!resource.hasSubscribers()) return false
     if (restart.restarted) {
       patchOperations({ pendingCatalogRestart: null, catalogRestartConfirmation: null })
@@ -364,7 +361,10 @@ export function CodexOfficialModelsSection({
     resource.pending.add('save')
     patchOperations({ savingCatalog: true, catalogEditorError: null })
     try {
-      await saveLocalCodexModelCatalogOverride(editingCatalog.catalog.slug, entry)
+      await resolveRuntimeProviderExtension('officialModels').saveCatalogOverride(
+        editingCatalog.catalog.slug,
+        entry
+      )
       if (!resource.hasSubscribers()) return
       const slug = editingCatalog.catalog.slug
       const applied = await restartAfterCatalogChange(slug)
@@ -388,7 +388,7 @@ export function CodexOfficialModelsSection({
     resource.pending.add(key)
     patchOperations({ catalogError: null })
     try {
-      await deleteLocalCodexModelCatalogOverride(slug)
+      await resolveRuntimeProviderExtension('officialModels').deleteCatalogOverride(slug)
       if (!resource.hasSubscribers()) return
       await restartAfterCatalogChange(slug)
       await loadCatalogModels()
@@ -402,11 +402,14 @@ export function CodexOfficialModelsSection({
   }
 
   const confirmCatalogRestart = async () => {
-    if (resource.pending.has('restart')) return
+    if (!catalogRestartConfirmation || resource.pending.has('restart')) return
     resource.pending.add('restart')
     patchOperations({ restartingCatalog: true, catalogError: null })
     try {
-      await requestLocalExecutor('runtime.codex.app_server.restart', { force: true })
+      await resolveRuntimeProviderExtension('lifecycle').restartRuntime(requestLocalExecutor, {
+        force: true,
+        catalogModelId: catalogRestartConfirmation,
+      })
       if (!resource.hasSubscribers()) return
       patchOperations({ pendingCatalogRestart: null })
       patchOperations({ catalogRestartConfirmation: null })
@@ -453,7 +456,6 @@ export function CodexOfficialModelsSection({
           disabled={loading}
           className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={t('workbench.runtime_config_refresh')}
-          title={t('workbench.runtime_config_refresh')}
         >
           {loading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -603,10 +605,8 @@ export function CodexOfficialModelsSection({
                                   })
                                 }}
                                 disabled={!catalog || catalogLoading}
-                                title={
-                                  catalog
-                                    ? t('workbench.codex_catalog_edit')
-                                    : t('workbench.codex_catalog_unavailable')
+                                tooltip={
+                                  catalog ? undefined : t('workbench.codex_catalog_unavailable')
                                 }
                                 className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-sm text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
                               >

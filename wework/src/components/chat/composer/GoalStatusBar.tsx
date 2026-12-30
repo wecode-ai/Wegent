@@ -123,7 +123,6 @@ export function GoalStatusBar({
           disabled={!onEditGoal}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-background/70 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
           aria-label={t('workbench.goal_edit', '编辑目标')}
-          title={t('workbench.goal_edit', '编辑目标')}
         >
           <Pencil className="h-3.5 w-3.5" />
         </ControlButton>
@@ -133,7 +132,6 @@ export function GoalStatusBar({
           onClick={onClearGoal}
           disabled={!onClearGoal}
           aria-label={t('workbench.goal_clear', '删除目标')}
-          title={t('workbench.goal_clear', '删除目标')}
           density="compact"
         />
       </div>
@@ -146,7 +144,6 @@ export function GoalStatusBar({
           disabled={!toggleAction}
           className="group/goal-toggle flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-background/70 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
           aria-label={toggleLabel}
-          title={toggleLabel}
         >
           {resumable ? (
             <ToggleIcon className="h-3.5 w-3.5" />

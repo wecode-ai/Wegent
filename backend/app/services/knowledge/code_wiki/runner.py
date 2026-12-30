@@ -31,6 +31,8 @@ from sqlalchemy.orm import Session
 
 from app.core.wiki_config import wiki_settings
 from app.db.session import SessionLocal
+from app.ipc import launch as task_ipc
+from app.ipc import teams as team_ipc
 from app.models.kind import Kind
 from app.models.user import User
 from app.models.wiki import WikiGeneration, WikiGenerationStatus
@@ -77,7 +79,6 @@ from app.services.knowledge.code_wiki.version_store import (
     BACKGROUND_EXECUTION_EXT_KEY,
     BACKGROUND_EXECUTION_TIMEOUT_EXT_KEY,
 )
-from app.services.readers import KindType, kindReader
 
 logger = logging.getLogger(__name__)
 
@@ -335,9 +336,7 @@ def start_run(
     }
     reviewer_agent_type = ""
     section_writer_agent_type = ""
-    collaboration_model = str(
-        ((team.json or {}).get("spec") or {}).get("collaborationModel", "")
-    )
+    collaboration_model = team.collaboration_model
     if full and strategy.requires_plan_review(collaboration_model=collaboration_model):
         reviewer_agent_type = _reviewer_agent_type(db, team)
         section_writer_agent_type = _optional_member_agent_type(db, team, "writer")
@@ -515,7 +514,7 @@ def _resolve_execution_context(
     user: User,
     *,
     strategy: ResolvedGenerationStrategy,
-) -> tuple[Kind, User]:
+) -> tuple[team_ipc.Team, User]:
     """Find the team that runs code wikis, and the user it runs as.
 
     By default the owner executes it; an explicitly configured future runner replaces
@@ -527,8 +526,6 @@ def _resolve_execution_context(
     carries the prompt and the tools the agent gets, so letting the caller choose it
     would let them choose those.
     """
-    from app.services.adapters.team_kinds import team_kinds_service
-
     configured_user_id = (
         (knowledge_base.json or {}).get("spec", {}).get("executionPrincipalUserId")
     )
@@ -559,12 +556,8 @@ def _resolve_execution_context(
     team_name = strategy.team_ref.name
     team_namespace = strategy.team_ref.namespace
 
-    team = team_kinds_service.get_team_by_name_and_namespace(
-        db=db,
-        team_name=team_name,
-        team_namespace=team_namespace,
-        user_id=task_user.id,
-    )
+    key = (team_namespace, team_name)
+    team = team_ipc.resolve_teams(db, task_user.id, [key])[key]
     if not team:
         raise CodeWikiRunError(
             f"Code wiki team '{team_namespace}/{team_name}' was not found for user "
@@ -581,19 +574,14 @@ def strategy_team_readiness_many(
     strategies: Sequence[ResolvedGenerationStrategy],
 ) -> Dict[str, str]:
     """Check several strategy bindings while resolving each Team only once."""
-    from app.services.adapters.team_kinds import team_kinds_service
-
-    teams: Dict[tuple[str, str], Optional[Kind]] = {}
+    teams = team_ipc.resolve_teams(
+        db,
+        user.id,
+        ((item.team_ref.namespace, item.team_ref.name) for item in strategies),
+    )
     readiness: Dict[str, str] = {}
     for strategy in strategies:
         team_key = (strategy.team_ref.namespace, strategy.team_ref.name)
-        if team_key not in teams:
-            teams[team_key] = team_kinds_service.get_team_by_name_and_namespace(
-                db=db,
-                team_name=strategy.team_ref.name,
-                team_namespace=strategy.team_ref.namespace,
-                user_id=user.id,
-            )
         readiness[strategy.strategy_id] = _strategy_team_readiness(
             db, strategy, teams[team_key]
         )
@@ -613,7 +601,7 @@ def strategy_team_readiness(
 
 
 def _strategy_team_readiness(
-    db: Session, strategy: ResolvedGenerationStrategy, team: Optional[Kind]
+    db: Session, strategy: ResolvedGenerationStrategy, team: team_ipc.Team | None
 ) -> str:
     if team is None:
         return (
@@ -621,9 +609,7 @@ def _strategy_team_readiness(
             "available"
         )
     try:
-        collaboration_model = str(
-            ((team.json or {}).get("spec") or {}).get("collaborationModel", "")
-        )
+        collaboration_model = team.collaboration_model
         if strategy.requires_plan_review(collaboration_model=collaboration_model):
             _reviewer_agent_type(db, team)
         if strategy.requires_section_writer:
@@ -633,48 +619,29 @@ def _strategy_team_readiness(
     return ""
 
 
-def _reviewer_agent_type(db: Session, team: Kind) -> str:
+def _reviewer_agent_type(db: Session, team: team_ipc.Team) -> str:
     """Resolve the exact Claude Code subagent type written by the Executor."""
-    members = ((team.json or {}).get("spec") or {}).get("members") or []
-    reviewer = next(
-        (member for member in members if member.get("role") == "reviewer"),
-        None,
-    )
-    if reviewer is None:
+    if "reviewer" not in team.members:
         raise CodeWikiRunError("Coordinate Code Wiki Team has no Reviewer Bot")
-    reviewer_ref = reviewer.get("botRef") or {}
-    bot = kindReader.get_by_name_and_namespace(
-        db,
-        team.user_id,
-        KindType.BOT,
-        reviewer_ref.get("namespace", "default"),
-        reviewer_ref.get("name", ""),
-    )
+    bot = team.members["reviewer"]
     if bot is None:
         raise CodeWikiRunError("Coordinate Code Wiki Reviewer Bot was not found")
     return _claude_subagent_type(bot.name, bot.id)
 
 
-def _optional_member_agent_type(db: Session, team: Kind, role: str) -> str:
+def _optional_member_agent_type(db: Session, team: team_ipc.Team, role: str) -> str:
     """Resolve an optional Claude Code member used by an adaptive workflow."""
-    members = ((team.json or {}).get("spec") or {}).get("members") or []
-    member = next((item for item in members if item.get("role") == role), None)
-    if member is None:
+    if role not in team.members:
         return ""
-    bot_ref = member.get("botRef") or {}
-    bot = kindReader.get_by_name_and_namespace(
-        db,
-        team.user_id,
-        KindType.BOT,
-        bot_ref.get("namespace", "default"),
-        bot_ref.get("name", ""),
-    )
+    bot = team.members[role]
     if bot is None:
         raise CodeWikiRunError(f"Coordinate Code Wiki {role.title()} Bot was not found")
     return _claude_subagent_type(bot.name, bot.id)
 
 
-def _required_member_agent_type(db: Session, team: Kind, role: str, label: str) -> str:
+def _required_member_agent_type(
+    db: Session, team: team_ipc.Team, role: str, label: str
+) -> str:
     """Resolve a member whose strategy cannot execute without it."""
     agent_type = _optional_member_agent_type(db, team, role)
     if not agent_type:
@@ -759,16 +726,14 @@ def _create_task(
     model_ref: Optional[Dict[str, str]] = None,
 ) -> int:
     """Create the task that runs the agent, failing the run if it cannot be."""
-    from app.services.adapters.task_kinds import task_kinds_service
-
     try:
-        task_id = task_kinds_service.create_task_id(db, task_user.id)
-        # The placeholder is committed by create_task_id. Persist the reverse link
-        # before create_task_or_append can dispatch it, so an immediate callback can
+        task_id = task_ipc.reserve(db, task_user.id)
+        # The task service has committed the placeholder. Persist the reverse link
+        # before Rust can dispatch it, so an immediate callback can
         # recover the scheduler execution through this generation.
         generation.task_id = task_id
         db.commit()
-        task_kinds_service.create_task_or_append(
+        task_ipc.launch_reserved(
             db=db,
             obj_in=TaskCreate(
                 title=f"Code wiki: {source.project_name}",
@@ -791,7 +756,7 @@ def _create_task(
                 model_id=(model_ref or {}).get("name"),
                 force_override_bot_model_type=(model_ref or {}).get("type"),
             ),
-            user=task_user,
+            user_id=task_user.id,
             task_id=task_id,
             # Not part of the request body it builds: "hidden from the conversation
             # list" is something this run decides about its own task, not something
@@ -818,8 +783,14 @@ def _fail_without_a_task(
     a wiki refusing to regenerate over a configuration error visible right now.
     """
     db.rollback()
-    live = db.get(WikiGeneration, generation.id)
-    if live is None:
+    # A lost dispatch acknowledgement can race a terminal callback. Never
+    # overwrite a completed run or send a second failure report for one.
+    live = db.get(WikiGeneration, generation.id, with_for_update=True)
+    if live is None or live.status not in (
+        WikiGenerationStatus.PENDING,
+        WikiGenerationStatus.RUNNING,
+    ):
+        db.rollback()
         return
     live.status = WikiGenerationStatus.FAILED
     live.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)

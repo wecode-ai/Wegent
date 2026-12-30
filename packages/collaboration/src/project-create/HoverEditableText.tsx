@@ -1,7 +1,14 @@
 import { TextField as ControlInput } from '../controls/TextField'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { Button as UiButton } from '@ui-sdk/react/button'
-import { useCallback, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import {
+  useCallback,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FocusEvent,
+  type KeyboardEvent,
+} from 'react'
 import { Pencil } from 'lucide-react'
 
 export function HoverEditableText({
@@ -38,7 +45,10 @@ export function HoverEditableText({
       'aria-label': ariaLabel,
       onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
         onChange(event.target.value),
-      onBlur: () => setEditing(false),
+      onBlur: (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        if (!event.relatedTarget && !event.currentTarget.ownerDocument.hasFocus()) return
+        setEditing(false)
+      },
       onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         if (event.key === 'Escape' || (!multiline && event.key === 'Enter')) {
           event.preventDefault()
@@ -58,12 +68,7 @@ export function HoverEditableText({
       <ControlInput {...sharedProps} className="collaboration-project-create-inline-input" />
     )
   }
-  const textClassName = [
-    !value && placeholder ? 'is-placeholder' : '',
-    activateOnTextClick ? 'is-clickable' : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
+  const placeholderClassName = !value && placeholder ? 'is-placeholder' : undefined
   return (
     <span
       className={`collaboration-project-create-hover-editable${
@@ -71,17 +76,19 @@ export function HoverEditableText({
       }`}
     >
       {activateOnTextClick ? (
-        <UiButton
-          render={
-            <span className={textClassName} data-testid={testId}>
-              {value || placeholder}
-            </span>
-          }
-          aria-label={ariaLabel}
-          onClick={() => setEditing(true)}
-        />
+        <span className={placeholderClassName}>
+          <UiButton
+            type="button"
+            className="collaboration-project-create-editable-title"
+            data-testid={testId}
+            aria-label={ariaLabel}
+            onClick={() => setEditing(true)}
+          >
+            {value || placeholder}
+          </UiButton>
+        </span>
       ) : (
-        <span className={textClassName} data-testid={testId}>
+        <span className={placeholderClassName} data-testid={testId}>
           {value || placeholder}
         </span>
       )}

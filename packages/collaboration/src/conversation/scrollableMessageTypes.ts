@@ -8,7 +8,6 @@ import type {
 } from '@wegent/chat-core/runtime'
 import type {
   RuntimeConversationTurn,
-  SubagentBlock,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
@@ -50,17 +49,20 @@ export interface ScrollableMessageAreaProps extends Pick<
   | 'renderVisualization'
 > {
   messages: WorkbenchMessage[]
+  renderActivityResult?: MessageListProps['renderActivityResult']
   renderGapAfterMessage?: MessageListProps['renderGapAfterMessage']
   turns?: RuntimeConversationTurn[]
   loading?: boolean
   historyError?: ReactNode
   isWaitingForAssistant?: boolean
   waitingIndicatorStyle?: MessageListProps['waitingIndicatorStyle']
+  animatedUserMessage?: MessageListProps['animatedUserMessage']
   hasMoreBefore?: boolean
   beforeCursor?: string | null
   loadingMoreBefore?: boolean
   historyLoadingMode?: 'automatic' | 'manual'
   turnNavigation?: RuntimeTurnNavigationItem[]
+  onRequestTurnNavigation?: () => void
   loadedTranscriptRanges?: RuntimeTranscriptRange[]
   className?: string
   scrollerClassName?: string
@@ -103,12 +105,12 @@ export interface ScrollableMessageAreaProps extends Pick<
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: MessageListProps['onOpenSubagent']
   onEditLastUserMessage?: (
     message: WorkbenchMessage,
     content: string
   ) => Promise<boolean | void> | boolean | void
-  canEditLastUserMessage?: boolean
+  canEditLastUserMessage?: boolean | ((message: WorkbenchMessage) => boolean)
   onForkMessage?: (message: WorkbenchMessage) => Promise<void> | void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
@@ -118,7 +120,8 @@ export interface ScrollableMessageAreaProps extends Pick<
   onFillSelectionToAnswer?: (text: string) => void
   autoScrollSuspended?: boolean
   searchTarget?: ConversationSearchTarget | null
-  messageTarget?: ConversationMessageTarget
+  /** An explicit destination takes priority over inferred follow intent during history loading. */
+  messageTarget?: ConversationMessageTarget | 'latest'
   searchNavigationPaused?: boolean
   onSearchNavigationFailure?: (target: ConversationSearchTarget) => void
   onLoadMoreBefore?: () => Promise<void> | void

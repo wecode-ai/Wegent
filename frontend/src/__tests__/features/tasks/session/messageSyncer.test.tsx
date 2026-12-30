@@ -75,6 +75,43 @@ describe('useMessageSyncer', () => {
     })
   })
 
+  it('leaves an idle group task ready to send after a plain message is accepted', async () => {
+    sendChatMessage.mockResolvedValue({
+      task_id: 43,
+      subtask_id: 46,
+      message_id: 3,
+      assistant_scheduled: false,
+    })
+    joinTask.mockResolvedValue({})
+    const machine = new TaskStateMachine(43, {
+      joinTask: jest.fn().mockResolvedValue({ subtasks: [] }),
+      isConnected: () => true,
+    })
+    machine.handleTaskStatus('COMPLETED')
+    const { result } = renderHook(() =>
+      useMessageSyncer({
+        getMachine: () => machine,
+        ensureMachine: () => machine,
+        onTaskIdResolved: jest.fn(),
+      })
+    )
+
+    await act(async () => {
+      await result.current.sendMessage({
+        task_id: 43,
+        team_id: 99,
+        message: 'hello everyone',
+        is_group_chat: true,
+      })
+    })
+
+    expect(machine.getState().derived.blocksQueuedDispatch).toBe(false)
+    expect(machine.getState().derived.isStreaming).toBe(false)
+    expect(Array.from(machine.getState().messages.values())).toEqual([
+      expect.objectContaining({ type: 'user', status: 'completed', subtaskId: 46 }),
+    ])
+  })
+
   it('uses the live socket transport when the React connection snapshot is stale', async () => {
     sendChatMessage.mockResolvedValue({
       task_id: 43,

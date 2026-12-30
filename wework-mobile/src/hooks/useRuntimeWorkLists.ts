@@ -1,9 +1,13 @@
-import { useCallback, type RefObject } from 'react'
+import { useCallback, useEffect, type RefObject } from 'react'
 import { mergeRuntimeWorkForDevices } from '@/domain/work'
 import type { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type { RuntimeStream } from '@/services/runtimeStream'
-import { beginMobileDiagnostic, recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
+import {
+  beginMobileDiagnostic,
+  recordMobileDiagnostic,
+  recordMobileDiagnosticFailure,
+} from '@/services/mobileDiagnostics'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
 import { messageFrom } from './mobileRuntimeHelpers'
@@ -150,4 +154,30 @@ export function useRuntimeWorkLists({
   )
 
   return { commitDeviceWork, reloadWork, reloadAllWork }
+}
+
+export function useListDiagnostics(state: {
+  cacheReady: boolean
+  phoneState: string
+  cloudConnected: boolean
+  hasSelection: boolean
+  snapshotReady: boolean
+  loading: boolean
+  devices: number
+  conversations: number
+  failures: number
+}) {
+  useEffect(() => {
+    recordMobileDiagnostic('[MobileStartup] List prerequisites', state)
+  }, [
+    state.cacheReady,
+    state.phoneState,
+    state.cloudConnected,
+    state.hasSelection,
+    state.snapshotReady,
+    state.loading,
+    state.devices,
+    state.conversations,
+    state.failures,
+  ])
 }

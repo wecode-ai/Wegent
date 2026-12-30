@@ -11,7 +11,7 @@ export async function completeCommandOnProcessExit(result, processId, timeoutMs)
     const deadline = Date.now() + timeoutMs
     while (processIsAlive(processId)) {
       if (Date.now() >= deadline) {
-        if (process.platform === 'darwin') {
+        if (process.platform === 'darwin' || process.platform === 'linux') {
           try {
             const state = execFileSync(
               '/bin/ps',
@@ -23,7 +23,7 @@ export async function completeCommandOnProcessExit(result, processId, timeoutMs)
             console.error('[desktop-e2e-exit] state query failed', error.code)
           }
         }
-        assert.fail(`The upgraded host ${processId} did not quit before restart`)
+        assert.fail(`The desktop host ${processId} did not quit before restart`)
       }
       await delay(25)
       if (cancelled) return

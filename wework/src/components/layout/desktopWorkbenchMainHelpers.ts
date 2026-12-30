@@ -1,6 +1,9 @@
+import type { ReactNode } from 'react'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import type { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
 import type { EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
+import { browserDiagnosticOrigin } from '@/lib/browser-url'
+import { registerBrowserStates } from '@/features/browser-tabs/browserMentions'
 import { isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import { isWorkspaceFileTab, type WorkspaceFileTabs } from './workspace-panels/workspaceFileTabs'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
@@ -19,12 +22,11 @@ import {
   type RightWorkspaceExtensionTabState,
 } from './workspace-panels/rightWorkspaceDshSidebar'
 import { getPlatform } from '@/lib/platform'
-import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
+import { getWorkbenchPaneKey, type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { WorkbenchSplitGroupsController } from './useWorkbenchSplitGroups'
 import { type DesktopReviewState } from './desktopWorkbenchPaneTypes'
 import type { RuntimeTaskAddress, RuntimeTaskForkRequest } from '@/types/api'
-import { nestWorkbenchProcessingBlocks, projectWorkbenchSubagentActivity } from '@wegent/chat-core'
-import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
+import type { WorkbenchMessage } from '@/types/workbench'
 import type {
   LocalHarnessSessionRegistrationOptions,
   LocalHarnessWorkbenchSession,
@@ -46,7 +48,10 @@ export const RIGHT_PANEL_VAR_TRANSITION_CLASS = 'right-panel-var-transition'
 export const DOCKED_ENVIRONMENT_INFO_WIDTH = 320
 export const MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO = 680
 export function runtimeTaskForkModelOptions(
-  projectChat: ProjectChatControls
+  projectChat: Pick<
+    ProjectChatControls,
+    'getSelectedModel' | 'getSelectedModelOptions' | 'selectedModel' | 'selectedModelOptions'
+  >
 ): Pick<RuntimeTaskForkRequest, 'modelSelection'> {
   const selectedModel = projectChat.getSelectedModel?.() ?? projectChat.selectedModel
   const selectedModelOptions =
@@ -61,7 +66,6 @@ export function runtimeTaskForkModelOptions(
     },
   }
 }
-export const MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS = 'pl-2'
 export const CONVERSATION_COMPOSER_FOCUS_EXCLUSION_SELECTOR = [
   'a',
   'button',
@@ -157,66 +161,6 @@ export function findSelectedAssistantPlanContent(
 
   return null
 }
-type ConversationBlocks = NonNullable<WorkbenchMessage['blocks']>
-
-const subagentConversationBlocks = new WeakMap<ConversationBlocks, ConversationBlocks>()
-const noSubagentConversationBlocks: ConversationBlocks = []
-
-function readSubagentConversationBlocks(blocks: WorkbenchMessage['blocks']): ConversationBlocks {
-  if (!blocks?.length) return noSubagentConversationBlocks
-  const cached = subagentConversationBlocks.get(blocks)
-  if (cached) return cached
-
-  const projected = projectWorkbenchSubagentActivity(blocks)
-  // Only subagent nodes are consumed by the sidebar. Ordinary tool blocks
-  // do not need to be deduplicated or assembled into a tree.
-  const result = projected.some(block => block.type === 'subagent')
-    ? nestWorkbenchProcessingBlocks(projected)
-    : noSubagentConversationBlocks
-  subagentConversationBlocks.set(blocks, result)
-  return result
-}
-
-export function findSelectedSubagentConversation(
-  messages: WorkbenchMessage[],
-  conversationId: string | null
-): SubagentBlock | null {
-  if (!conversationId) return null
-
-  const getConversationId = (block: SubagentBlock) =>
-    block.agentThreadId ?? block.agentId ?? block.id
-  const findInBlocks = (blocks: SubagentBlock['children']): SubagentBlock | null => {
-    for (const block of blocks ?? []) {
-      if (block.type !== 'subagent') continue
-      if (getConversationId(block) === conversationId) return block
-      const nested = findInBlocks(block.children)
-      if (nested) return nested
-    }
-    return null
-  }
-
-  for (const message of messages) {
-    const found = findInBlocks(readSubagentConversationBlocks(message.blocks))
-    if (found) return found
-  }
-  return null
-}
-export function collectSubagentConversations(messages: WorkbenchMessage[]): SubagentBlock[] {
-  const conversations = new Map<string, SubagentBlock>()
-  const collect = (blocks: SubagentBlock['children']) => {
-    for (const block of blocks ?? []) {
-      if (block.type !== 'subagent') continue
-      const conversationId = block.agentThreadId ?? block.agentId ?? block.id
-      conversations.set(conversationId, block)
-      collect(block.children)
-    }
-  }
-
-  for (const message of messages) {
-    collect(readSubagentConversationBlocks(message.blocks))
-  }
-  return Array.from(conversations.values())
-}
 export function createBottomPanelWorkspaceKey({
   currentRuntimeTask,
   workspaceProjectId,
@@ -289,7 +233,10 @@ export function getRightWorkspaceHarnessSessionId(tab: RightWorkspaceHarnessTab)
   return tab.slice('harness:'.length)
 }
 export function logBrowserOpenDiagnostic(stage: string, detail: Record<string, unknown> = {}) {
-  console.info(`[Wework][browser-open] ${stage}`, detail)
+  console.info(`[Wework][browser-open] ${stage}`, {
+    ...detail,
+    url: typeof detail.url === 'string' ? browserDiagnosticOrigin(detail.url) : null,
+  })
 }
 export function normalizeRightWorkspaceBrowserState(
   tab: RightWorkspaceBrowserTab,
@@ -299,6 +246,8 @@ export function normalizeRightWorkspaceBrowserState(
   return {
     label: state?.label ?? label,
     nativeLabel: state?.nativeLabel ?? null,
+    ...(state?.customTitle ? { customTitle: state.customTitle } : {}),
+    ...(state?.pinned ? { pinned: true } : {}),
     browserSessionId: state?.browserSessionId ?? getRightWorkspaceBrowserLabelSuffix(tab),
     url: state?.url ?? null,
     title: state?.title ?? null,
@@ -338,6 +287,7 @@ export function createInitialBrowserWorkspaceState({
     RightWorkspacePanelTab | 'browser'
   >
   const states: Partial<Record<RightWorkspaceBrowserTab, RightWorkspaceBrowserState>> = {}
+  const browserKeys = new Set<string>()
   let maxSequence = 0
 
   restoredTabs.forEach((restoredTab, index) => {
@@ -353,20 +303,27 @@ export function createInitialBrowserWorkspaceState({
       restoredStates[tab] ?? (restoredTab === 'browser' ? restoredStates['browser:1'] : undefined),
       legacyLabel
     )
+    states[tab].ownerLabel = defaultEmbeddedBrowserLabel
+    browserKeys.add(tab)
     maxSequence = Math.max(maxSequence, getRightWorkspaceBrowserNumericSuffix(tab), index + 1)
   })
 
+  registerBrowserStates(states, browserKeys)
   return { states, maxSequence }
 }
+type WorkbenchPresentation = 'workbench' | 'focused' | 'popout'
+
 export interface DesktopWorkbenchMainProps {
   activePane: WorkbenchPaneIdentity
+  assistantSurface?: { active: boolean; render(rightWorkspaceAction: ReactNode): ReactNode }
   splitGroups?: WorkbenchSplitGroupsController
   localHarnessSessions?: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId?: string | null
   visible?: boolean
+  retainTaskPanes?: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  presentation?: 'workbench' | 'popout'
+  presentation?: WorkbenchPresentation
   onSidebarCollapsedChange: (collapsed: boolean) => void
   onLocalHarnessSessionStarted?: (
     session: LocalHarnessWorkbenchSession,
@@ -375,21 +332,26 @@ export interface DesktopWorkbenchMainProps {
   onLocalHarnessSessionClose?: (sessionId: string) => void | Promise<void>
   onLocalHarnessSessionExit?: (sessionId: string) => void
 }
-export function sanitizeEmbeddedBrowserLabelSegment(value: string) {
-  return value
-    .trim()
-    .split('')
-    .map(character => (/^[a-zA-Z0-9_-]$/.test(character) ? character : '-'))
-    .join('')
+export function browserLabelForTask(value: string) {
+  return `workspace-browser-${value.trim().replace(/[^a-zA-Z0-9_-]/g, '-')}`
+}
+
+export function getWorkbenchPaneBrowserLabel(
+  pane: WorkbenchPaneIdentity,
+  paneKey = getWorkbenchPaneKey(pane)
+): string {
+  const segment = pane.currentRuntimeTask?.taskId ?? paneKey
+  return browserLabelForTask(segment)
 }
 
 export interface DesktopWorkbenchPaneProps {
   workspaceSource: ReturnType<typeof createDesktopWorkbenchWorkspaceSource>
   pane: WorkbenchPaneIdentity
+  renderAssistantContent?: (rightWorkspaceAction: ReactNode) => ReactNode
   workbenchVisible: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  presentation: 'workbench' | 'popout'
+  presentation: WorkbenchPresentation
   workspaceSessionApi?: WorkspaceSessionApi
   environmentInfoVisibilityByPane: Record<string, EnvironmentInfoVisibilityState>
   onSidebarCollapsedChange: (collapsed: boolean) => void

@@ -1,11 +1,9 @@
 import { createPluginRecoveryNotice } from './pluginRecoveryNotice'
 import type { PluginMarketplaceItem, PluginAccessResponse } from '@/types/api'
 import { restorePluginComponentState } from '@/features/plugins/pluginSettingsRequest'
-import {
-  createLocalCodexPluginApi,
-  peekLocalCodexPluginsReadState,
-  clearLocalCodexPluginsReadStateCache,
-} from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension, type RuntimeLocalPluginApi } from '@/providers'
+
+const getPluginService = () => resolveRuntimeProviderExtension('plugins')
 import type { createLocalDevicePluginApi } from '@/features/plugins/pluginDeviceApi'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import {
@@ -48,13 +46,17 @@ import { applyLivePluginCatalog } from './pluginCatalogApplyLive'
 import {
   readPersonalMarketplaceForCloudRefresh,
   mergeCloudMarketplaceRefresh,
+  reconcileMissingInstallations,
 } from './pluginCatalogRefresh'
-import { pluginInventoryReadIsCurrent } from '@/features/plugins/pluginInventory'
+import {
+  pluginInstallationReadIsCurrent,
+  pluginInventoryReadIsCurrent,
+} from '@/features/plugins/pluginInventory'
 import { recordPluginCatalogRevalidation } from '@/features/plugins/pluginRefreshDiagnostics'
 
 export interface PluginCatalogInput {
   pluginApi: ReturnType<typeof createLocalDevicePluginApi>
-  localPluginApi: ReturnType<typeof createLocalCodexPluginApi>
+  localPluginApi: RuntimeLocalPluginApi
   cloudMarketplaceAvailable: boolean
   recoveryScopeKey?: string
   cloudToken: string | null | undefined
@@ -125,7 +127,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   const device = initial.knownExecutorDeviceId
   const account = getPluginMarketplaceCache(key)
   const cached = device && account?.deviceId !== device ? null : account
-  const peek = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
+  const peek = getPluginService().peekReadState({ mergeAllMarketplaces: true })
   const local = device && peek?.deviceId !== device ? null : peek
   const installed = (cached?.installedPlugins ?? []).map(toInstalledPluginItem)
   const warm = mergeWarmMarketplaceItems(cached, local)
@@ -169,6 +171,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   let stopLocal: (() => void) | undefined
   let localRequestKey = ''
   let cloudTimer: ReturnType<typeof setInterval> | undefined
+  let cloudRead = 0
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let scheduled = false
   let requestedTick = -1
@@ -305,17 +308,21 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   }
   const refresh = (manual: boolean, reloadLocal = true) => {
     if (!listeners.size) return
+    cloudRead++
     if (manual) {
       const prefix = `${key}:${state.currentDeviceId}:`
       for (const attempt of context.ledger.autoUpdateAttemptKeys)
         if (attempt.startsWith(prefix)) context.ledger.autoUpdateAttemptKeys.delete(attempt)
-      clearLocalCodexPluginsReadStateCache()
-      context.ledger.manualReconciliationTick = {
-        tick: state.marketplaceRefreshTick + 1,
-        accountKey: key,
-        deviceId: state.currentDeviceId,
-        isCurrent: captureScope(),
-      }
+      getPluginService().clearReadStateCache()
+      context.ledger.manualReconciliationTick =
+        input.cloudMarketplaceAvailable && input.cloudToken
+          ? {
+              tick: state.marketplaceRefreshTick + 1,
+              accountKey: key,
+              deviceId: state.currentDeviceId,
+              isCurrent: captureScope(),
+            }
+          : null
     }
     context.ledger.skipLocalCatalogReconcile = !reloadLocal
     stopRead?.()
@@ -328,23 +335,46 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   }
   const revalidateCloud = () => {
     if (!input.cloudMarketplaceAvailable || !listeners.size) return
-    const isCurrent = captureScope()
+    const generation = ++cloudRead
+    const inScope = captureScope()
     const inventory = getPluginMarketplaceCache(key)
-    void Promise.all([
+    const isCurrent = () =>
+      generation === cloudRead && inScope() && pluginInventoryReadIsCurrent(key, inventory)
+    return Promise.all([
       input.pluginApi.listMarketplacePlugins({ deviceId: state.currentDeviceId || undefined }),
       readPersonalMarketplaceForCloudRefresh(),
     ])
-      .then(([response, personal]) => {
-        if (!isCurrent() || !pluginInventoryReadIsCurrent(key, inventory)) return
+      .then(async ([response, personal]) => {
+        if (!isCurrent()) return
+        const previous = state.installedPlugins.map(item => item.raw)
+        const busy = () => input.pluginMutationInFlight || input.isReconcilingPlugins
+        const installed =
+          !inventory || busy()
+            ? previous
+            : await reconcileMissingInstallations(previous, response, () =>
+                input.pluginApi.listInstalledPlugins(state.currentDeviceId)
+              )
+        const installationChanged = installed !== previous
+        if (!isCurrent()) return
+        if (installationChanged && (busy() || !pluginInstallationReadIsCurrent(key, inventory)))
+          return
         const items = mergeCloudMarketplaceRefresh(
           state.pluginMarketplaceState.items,
           response.items,
-          state.installedPlugins.map(item => item.raw),
+          installed,
           personal
         )
         const cached = getPluginMarketplaceCache(key)
         if (cached)
-          setPluginMarketplaceCache({ ...cached, marketplaceItems: items, fetchedAt: Date.now() })
+          setPluginMarketplaceCache(
+            {
+              ...cached,
+              marketplaceItems: items,
+              fetchedAt: Date.now(),
+              ...(installationChanged ? { installedPlugins: installed } : {}),
+            },
+            { mutation: installationChanged }
+          )
         if (!sameMarketplaceItems(state.marketplaceCatalogState.items, items))
           publish({
             marketplaceCatalogState: { ...state.marketplaceCatalogState, items, error: null },
@@ -400,7 +430,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
         localRequestKey = ''
         context.ledger.deferredCodexCatalogRequest = ''
         const cached = getPluginMarketplaceCache(key)
-        const peek = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
+        const peek = getPluginService().peekReadState({ mergeAllMarketplaces: true })
         const matchingPeek = device && peek?.deviceId !== device ? null : peek
         const options = mergeWarmMarketplaceOptions(
           cached,
@@ -486,19 +516,19 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
     },
     acceptLocalMarketplaces: context.applyLocalMarketplaceState,
     applyMarketplaceAccess(id: string | number, access: PluginAccessResponse) {
+      const pluginId = String(id)
       publish({
         marketplaceCatalogState: {
           ...state.marketplaceCatalogState,
           items: state.marketplaceCatalogState.items.map(item =>
-            item.id === id
+            item.id === id || item.id === pluginId
               ? {
                   ...item,
                   allowCopy: access.allowCopy,
                   grantUserCount: access.targets.filter(target => target.entityType === 'user')
                     .length,
-                  grantNamespaceCount: access.targets.filter(
-                    target => target.entityType === 'namespace'
-                  ).length,
+                  grantNamespaceCount: access.targets.filter(target => target.entityType !== 'user')
+                    .length,
                 }
               : item
           ),

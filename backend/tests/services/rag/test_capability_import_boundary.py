@@ -15,7 +15,7 @@ from pathlib import Path
 from tests.services.rag.execution_kernel_dependencies import EXECUTION_KERNEL_MODULES
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
-SCANNED_SOURCE_DIRS = ("app", "tests", "scripts", "alembic", "integration_checks")
+SCANNED_SOURCE_DIRS = ("app", "tests", "scripts", "integration_checks")
 STORAGE_FACTORY_MODULE = "knowledge_engine.storage.factory"
 
 EXECUTION_KERNEL_IMPORT = re.compile(
@@ -30,7 +30,6 @@ import sys
 for module_name in (
     "app.api.endpoints.adapter.retrievers",
     "app.services.rag.runtime_resolver",
-    "app.services.model_embedding_dimension",
 ):
     importlib.import_module(module_name)
 
@@ -59,6 +58,12 @@ class BlockExecutionKernel:
 
 sys.meta_path.insert(0, BlockExecutionKernel())
 importlib.import_module("app.main")
+from sqlalchemy.orm import configure_mappers
+from app.db.base import Base
+configure_mappers()
+assert "knowledge_documents" in Base.metadata.tables
+for module in ("app.models.delivery", "app.models.plugin_marketplace"):
+    assert module not in sys.modules, module
 print("APP_IMPORT_OK")
 """
 

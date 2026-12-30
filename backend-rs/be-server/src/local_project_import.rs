@@ -1,11 +1,12 @@
 //! Import shared project content without importing private execution identities or credentials.
+use brz_mysql::MysqlService;
 use std::collections::HashSet;
 
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::{auth::SessionUser, http_compat::FastApiError};
 
 mod model;
 use model::{Import, datetime, hash, mapped_id};
@@ -33,7 +34,8 @@ fn invalid(message: &str) -> FastApiError {
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/import-local")]
 #[tracing::instrument(skip_all, name = "collaboration.import_local_project")]
 async fn import_local_project(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     #[auth] user: SessionUser,
     project_id: &str,
     body: Import,
@@ -41,7 +43,7 @@ async fn import_local_project(
     let number = project_id
         .parse::<i64>()
         .map_err(|_| invalid("Invalid project"))?;
-    let access = crate::cloud_projects::authorized_project(&state.mysql, number, user.0.id)
+    let access = crate::cloud_projects::authorized_project(mysql, number, user.0.id)
         .await
         .map_err(storage)?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
@@ -57,7 +59,7 @@ async fn import_local_project(
     // Object keys include the content digest, so a failed or concurrent import never changes a committed object.
     for (file, bytes) in body.attachments.iter().zip(&files) {
         let key = format!("{prefix}/{}", mapped_id(project_id, "attachment", &file.id));
-        crate::delivery_storage::write_object(&state.attachment_http, &key, bytes)
+        crate::delivery_storage::write_object(attachment_http, &key, bytes)
             .await
             .map_err(|_| {
                 FastApiError::detail(
@@ -66,7 +68,7 @@ async fn import_local_project(
                 )
             })?;
     }
-    let imported = state.mysql.with_transaction(async |tx| {
+    let imported = mysql.with_transaction(async |tx| {
         let target: Option<Target> = tx.fetch_optional("SELECT metadata, created_by_user_id FROM loop_items WHERE id=? AND resource_type='project' AND status='active' FOR UPDATE", (project_id,)).await?;
         let Some(target) = target else { return Ok(false); };
         let access: Option<MysqlRow> = tx.fetch_optional(crate::cloud_projects::project_access_statement(user.0.id, Some(number), None), ()).await?;
@@ -284,14 +286,14 @@ async fn insert_files<T: MysqlTransaction>(
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/import-local")]
 async fn import_status(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     project_id: &str,
 ) -> Result<Value, FastApiError> {
     let number = project_id
         .parse::<i64>()
         .map_err(|_| invalid("Invalid project"))?;
-    let access = crate::cloud_projects::authorized_project(&state.mysql, number, user.0.id)
+    let access = crate::cloud_projects::authorized_project(mysql, number, user.0.id)
         .await
         .map_err(storage)?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
@@ -301,7 +303,7 @@ async fn import_status(
             "Project not found",
         ));
     }
-    let row:Option<Target>=state.mysql.fetch_optional("SELECT metadata,created_by_user_id FROM loop_items WHERE id=? AND resource_type='project' AND status='active'",(project_id,)).await.map_err(|_|FastApiError::internal())?;
+    let row:Option<Target>=mysql.fetch_optional("SELECT metadata,created_by_user_id FROM loop_items WHERE id=? AND resource_type='project' AND status='active'",(project_id,)).await.map_err(|_|FastApiError::internal())?;
     let marker = row
         .and_then(|row| row.metadata)
         .map(|json| json.0["local_project_import"].clone())

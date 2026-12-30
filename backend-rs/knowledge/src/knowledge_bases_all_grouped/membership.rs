@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Membership resolution for `GET /api/knowledge-bases/all-grouped`:
+//! Membership resolution for grouped knowledge bases:
 //! `iter_user_groups_with_roles`, the effective-role computation, and the
 //! entity-authorized knowledge-base collection.
 use std::collections::{HashMap, HashSet};

@@ -13,11 +13,14 @@ pub mod public_model_access;
 pub mod quick_access;
 pub mod quick_launch;
 pub mod recent_teams;
+pub mod share;
 pub mod share_info;
 pub mod team_conversion;
+pub mod team_detail;
 pub mod team_skills;
 pub mod team_union;
 pub mod team_union_lookups;
 pub mod teams_repository;
 
 mod handler;
+pub use handler::{NamespaceContext, resolve_namespace_context};

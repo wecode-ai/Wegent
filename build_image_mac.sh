@@ -77,6 +77,12 @@ else
     echo "Building images with version $VERSION (use --push or -p to also push images)..."
 fi
 
+WEWORK_SOURCE_SHA="${WEWORK_SOURCE_SHA:-$(git rev-parse HEAD)}"
+if [[ ! "$WEWORK_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
+    echo "Error: WEWORK_SOURCE_SHA must be a 40-64 character hexadecimal commit SHA"
+    exit 1
+fi
+
 # Stage externally maintained optional plugins when their source is available.
 if ! pnpm prepare:builtin-plugins; then
     echo "Error: failed to stage configured built-in plugins"
@@ -84,7 +90,7 @@ if ! pnpm prepare:builtin-plugins; then
 fi
 
 # Build backend image
-docker build --network=host ${PUSH_FLAG} -t ghcr.io/wecode-ai/wegent-backend:${VERSION} -f docker/backend/Dockerfile .
+docker build --network=host ${PUSH_FLAG} --build-arg "WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA}" -t ghcr.io/wecode-ai/wegent-backend:${VERSION} -f docker/backend/Dockerfile .
 
 # Build frontend image
 docker build --network=host ${PUSH_FLAG} -t ghcr.io/wecode-ai/wegent-web:${VERSION} -f docker/frontend/Dockerfile .

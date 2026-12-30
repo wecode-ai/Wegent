@@ -1,3 +1,9 @@
+export {
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
+  supportedRuntimeCommandApprovals,
+} from "./providers/acp/permissions";
+
 export const RUNTIME_PERMISSION_MODE_OPTION = "permissionMode";
 
 export type RuntimePermissionMode =
@@ -29,6 +35,21 @@ export function runtimePermissionProfile(mode: RuntimePermissionMode): string {
       return ":workspace";
     case "full-access":
       return ":danger-full-access";
+  }
+}
+
+export function runtimePermissionModeFromProfile(
+  profile: unknown,
+): RuntimePermissionMode | null {
+  switch (profile) {
+    case ":read-only":
+      return "read-only";
+    case ":workspace":
+      return "workspace-write";
+    case ":danger-full-access":
+      return "full-access";
+    default:
+      return null;
   }
 }
 

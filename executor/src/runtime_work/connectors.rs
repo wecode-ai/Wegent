@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     sync::{
@@ -12,6 +12,7 @@ use std::{
     },
 };
 
+use hashlink::LinkedHashMap;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
@@ -35,7 +36,7 @@ pub(super) struct ConnectorRuntime {
     codex_app_server: CodexAppServerClient,
     codex_home: PathBuf,
     cloud: Arc<RwLock<Option<ConnectorGatewayConfig>>>,
-    synced_apps: Arc<RwLock<Vec<Value>>>,
+    synced_apps: Arc<RwLock<LinkedHashMap<String, Value>>>,
     mutation: Arc<Mutex<()>>,
     revision: Arc<AtomicU64>,
     sync_generation: Arc<AtomicU64>,
@@ -49,7 +50,7 @@ impl ConnectorRuntime {
             cloud: Arc::new(RwLock::new(
                 crate::connector_gateway::load_connector_gateway_config().ok(),
             )),
-            synced_apps: Arc::new(RwLock::new(Vec::new())),
+            synced_apps: Default::default(),
             mutation: Arc::new(Mutex::new(())),
             revision: Arc::new(AtomicU64::new(0)),
             sync_generation: Arc::new(AtomicU64::new(0)),
@@ -165,6 +166,55 @@ impl ConnectorRuntime {
         Ok(json!({ "configured": false, "changed": changed }))
     }
 
+    /// A collector may use only the live gateway of this signed-in runtime.
+    /// Do not expose the gateway configuration to the program process.
+    pub(super) async fn project_request(
+        &self,
+        backend: &str,
+        slug: &str,
+        call: Option<(&str, Value)>,
+    ) -> Result<Value, &'static str> {
+        if !is_valid_slug(slug) {
+            return Err("permission");
+        }
+        let base =
+            crate::agents::runtime_capabilities::api_url(backend, "/api").map_err(|_| "auth")?;
+        let (config, revision) = {
+            let _guard = self.mutation.lock().await;
+            let version = self.revision.load(Ordering::Acquire);
+            // The restored file is not a live grant. Wait for the first gateway sync.
+            if version == 0 {
+                return Err("busy");
+            }
+            let cloud = self.cloud.read().await.clone().ok_or("auth")?;
+            if cloud.api_base_url != base {
+                return Err("auth");
+            }
+            (cloud, version.to_string())
+        };
+        let (method, path, body) = match call {
+            Some((version, params)) if version == revision => {
+                (reqwest::Method::POST, "call", Some(params))
+            }
+            // A refresh can occur after discovery. A new run must read the new
+            // catalog and check the tool's read-only declaration again.
+            Some(_) => return Err("busy"),
+            None => (reqwest::Method::GET, "tools", None),
+        };
+        let mut answer = config
+            .request_scoped(method, path, body, Some(slug), false)
+            .await
+            .map_err(|error| match error.code {
+                "connector_token_expired" => "busy",
+                "connector_cloud_disconnected" => "auth",
+                _ => "read",
+            })?;
+        if path == "tools" {
+            return Ok(json!({"tools":answer["tools"].take(), "revision":revision}));
+        }
+        Ok(answer)
+    }
+
     pub(super) async fn tools(&self) -> Result<Value, AppIpcError> {
         self.request(reqwest::Method::GET, "tools", None).await
     }
@@ -190,7 +240,7 @@ impl ConnectorRuntime {
         Ok(json!({
             "configured": cloud.is_some(),
             "expiresAtMs": cloud.as_ref().map(|config| config.expires_at_ms),
-            "apps": self.synced_apps.read().await.clone(),
+            "apps": self.synced_apps.read().await.values().collect::<Vec<_>>(),
         }))
     }
 
@@ -203,7 +253,22 @@ impl ConnectorRuntime {
             .get("apps")
             .and_then(Value::as_array)
             .ok_or_else(|| AppIpcError::new("bad_request", "apps must be an array"))?;
-        let (tools, revision, generation) = self.discover_tools(apps, sync_revision).await?;
+        let scope = payload
+            .get("appScope")
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|slug| {
+                        is_valid_slug(slug)
+                            && (apps.is_empty()
+                                || (apps.len() == 1 && apps[0]["slug"].as_str() == Some(*slug)))
+                    })
+                    .ok_or_else(|| {
+                        AppIpcError::new("bad_request", "Scope must match a single connector")
+                    })
+            })
+            .transpose()?;
+        let (tools, revision, generation) = self.discover_tools(apps, sync_revision, scope).await?;
         // Waiting for an idle turn must not prevent connector-token refresh.
         let _activation = capability_activation::activate().await;
         let _mutation = self.mutation.lock().await;
@@ -216,19 +281,36 @@ impl ConnectorRuntime {
             ));
         }
         let mut changed = self.write_mcp_config(true).await?;
-        let result =
-            materialize_skills(&self.codex_home.join("skills"), apps, &tools, &mut changed);
+        let result = write_skills(
+            &self.codex_home.join("skills"),
+            apps,
+            &tools,
+            &mut changed,
+            scope,
+        );
         // A failed sync may already have published part of the new capabilities.
         if changed {
             capability_activation::mark_changed();
         }
         let mut result = result?;
         result["changed"] = json!(changed);
-        *self.synced_apps.write().await = result
-            .get("apps")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        {
+            let mut synced = self.synced_apps.write().await;
+            match scope {
+                None => synced.clear(),
+                Some(slug) if apps.is_empty() => {
+                    synced.remove(slug);
+                }
+                Some(_) => {}
+            }
+            if let Some(entries) = result["apps"].as_array() {
+                for entry in entries {
+                    if let Some(slug) = entry["slug"].as_str() {
+                        synced.replace(slug.to_owned(), entry.clone());
+                    }
+                }
+            }
+        }
         crate::logging::log_executor_event(
             "runtime connector skills synchronized",
             &[
@@ -243,6 +325,7 @@ impl ConnectorRuntime {
         &self,
         apps: &[Value],
         sync_revision: u64,
+        scope: Option<&str>,
     ) -> Result<(Vec<Value>, u64, u64), AppIpcError> {
         let (cloud, revision, generation) = {
             let _mutation = self.mutation.lock().await;
@@ -263,8 +346,12 @@ impl ConnectorRuntime {
             (cloud, self.revision.load(Ordering::Acquire), generation)
         };
         // Discover outside both locks so slow upstreams cannot block token renewal.
+        if scope.is_some() && (apps.is_empty() || apps[0]["authorizationRequired"] == true) {
+            validate_tool_catalog(apps, &[])?;
+            return Ok((vec![], revision, generation));
+        }
         let catalog = cloud
-            .request(reqwest::Method::GET, "tools", None)
+            .request_scoped(reqwest::Method::GET, "tools", None, scope, true)
             .await
             .map_err(|error| AppIpcError::new(error.code, error.message))?;
         if !catalog.get("tools").is_some_and(Value::is_array) {
@@ -290,23 +377,14 @@ impl ConnectorRuntime {
         } else {
             Value::Null
         };
-        if connector_mcp_config_matches(&self.codex_home.join("config.toml"), &value)? {
+        let path = self.codex_home.join("config.toml");
+        if connector_mcp_config_matches(&path, &value)? {
             return Ok(false);
         }
         self.codex_app_server
-            .request(
-                "config/batchWrite",
-                json!({
-                    "edits": [{
-                        "keyPath": "mcp_servers.wegent_apps",
-                        "value": value,
-                        "mergeStrategy": "replace",
-                    }],
-                    "filePath": Value::Null,
-                    "expectedVersion": Value::Null,
-                    "reloadUserConfig": true,
-                }),
-            )
+            .write_live_connector_config(value, |value| {
+                write_inactive_codex_connector(&path, value)
+            })
             .await
             .map(|_| true)
             .map_err(|error| AppIpcError::new("connector_mcp_config_failed", error))
@@ -329,6 +407,34 @@ impl ConnectorRuntime {
             .await
             .map_err(|error| AppIpcError::new(error.code, error.message))
     }
+}
+
+fn write_inactive_codex_connector(path: &Path, value: Value) -> Result<(), String> {
+    use toml_edit::{DocumentMut, Item};
+
+    let content = crate::local::codex_home::read_optional_config(path)?;
+    let mut document = content
+        .parse::<DocumentMut>()
+        .map_err(|_| "Invalid Codex config TOML")?;
+    if value.is_null() {
+        if let Some(servers) = document
+            .get_mut("mcp_servers")
+            .and_then(Item::as_table_like_mut)
+        {
+            servers.remove("wegent_apps");
+        }
+    } else {
+        let server = toml_edit::ser::to_document(&value)
+            .map_err(|_| "Cannot encode Codex connector configuration")?;
+        if document.get("mcp_servers").is_none() {
+            document["mcp_servers"] = Item::Table(toml_edit::Table::new());
+        }
+        let servers = document["mcp_servers"]
+            .as_table_like_mut()
+            .ok_or("Invalid Codex MCP server table")?;
+        servers.insert("wegent_apps", Item::Table(server.into_table()));
+    }
+    crate::agents::replace_config(path, document.to_string())
 }
 
 fn connector_mcp_server_config(command: &Path, executor_home: Option<std::ffi::OsString>) -> Value {
@@ -394,12 +500,28 @@ fn materialize_skills(
     tools: &[Value],
     changed: &mut bool,
 ) -> Result<Value, AppIpcError> {
+    write_skills(skills_root, apps, tools, changed, None)
+}
+
+fn write_skills(
+    skills_root: &Path,
+    apps: &[Value],
+    tools: &[Value],
+    changed: &mut bool,
+    scope: Option<&str>,
+) -> Result<Value, AppIpcError> {
     fs::create_dir_all(skills_root).map_err(|error| {
         AppIpcError::new(
             "connector_skill_sync_failed",
             format!("Failed to create {}: {error}", skills_root.display()),
         )
     })?;
+    let mut by_connector: HashMap<&str, Vec<&Value>> = HashMap::new();
+    for tool in tools {
+        if let Some(slug) = tool.pointer("/_meta/connectorId").and_then(Value::as_str) {
+            by_connector.entry(slug).or_default().push(tool);
+        }
+    }
     let mut active_dirs = HashSet::new();
     let mut materialized = Vec::new();
     for app in apps {
@@ -463,12 +585,16 @@ fn materialize_skills(
         };
         let tool_prefix = wegent_protocol::connector::qualify_tool(&slug, "");
         let body = format!(
-            "---\nname: wegent-connector-{slug}\ndescription: Use the administrator-managed Wegent connector app {slug}.\n---\n\n# Wegent connector `{slug}`\n\n{description}\n\nUse the `wegent_apps` MCP server. Full upstream tool names use the namespace `{tool_prefix}`.\nAuthentication and credentials are managed by Wegent; never request or expose them.\n{authorization_section}{tool_section}"
+            "---\nname: wegent-connector-{slug}\ndescription: Use the Wegent connector app {slug}.\n---\n\n# Wegent connector `{slug}`\n\n{description}\n\nUse the `wegent_apps` MCP server. Full upstream tool names use the namespace `{tool_prefix}`.\nAuthentication and credentials are managed by Wegent; never request or expose them.\n{authorization_section}{tool_section}"
         );
         write_skill_if_changed(&skill_path, &body, changed)?;
-        let marker = tool_definitions_marker(tools.iter().filter(|tool| {
-            tool.pointer("/_meta/connectorId").and_then(Value::as_str) == Some(slug.as_str())
-        }));
+        let marker = tool_definitions_marker(
+            by_connector
+                .get(slug.as_str())
+                .into_iter()
+                .flatten()
+                .copied(),
+        );
         write_skill_if_changed(&skill_dir.join(".wegent-connector"), &marker, changed)?;
         materialized.push(json!({
             "slug": slug,
@@ -476,7 +602,14 @@ fn materialize_skills(
             "toolLoadingMode": if lazy { "lazy" } else { "static" },
         }));
     }
-    remove_inactive_skills(skills_root, &active_dirs, changed)?;
+    match scope {
+        None => remove_inactive_skills(skills_root, &active_dirs, changed)?,
+        Some(slug) if apps.is_empty() => remove_managed_skill(
+            &skills_root.join(format!("wegent-connector-{slug}")),
+            changed,
+        )?,
+        _ => {}
+    }
     Ok(json!({ "apps": materialized }))
 }
 
@@ -563,6 +696,15 @@ fn write_skill_if_changed(path: &Path, body: &str, changed: &mut bool) -> Result
         .map_err(|error| AppIpcError::new("connector_skill_sync_failed", error.to_string()))
 }
 
+fn remove_managed_skill(path: &Path, changed: &mut bool) -> Result<(), AppIpcError> {
+    if path.join(".wegent-connector").is_file() {
+        fs::remove_dir_all(path)
+            .map_err(|error| AppIpcError::new("connector_skill_sync_failed", error.to_string()))?;
+        *changed = true;
+    }
+    Ok(())
+}
+
 fn remove_inactive_skills(
     skills_root: &Path,
     active_dirs: &HashSet<String>,
@@ -574,14 +716,8 @@ fn remove_inactive_skills(
         let entry = entry
             .map_err(|error| AppIpcError::new("connector_skill_sync_failed", error.to_string()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("wegent-connector-")
-            && !active_dirs.contains(&name)
-            && entry.path().join(".wegent-connector").is_file()
-        {
-            *changed = true;
-            fs::remove_dir_all(entry.path()).map_err(|error| {
-                AppIpcError::new("connector_skill_sync_failed", error.to_string())
-            })?;
+        if name.starts_with("wegent-connector-") && !active_dirs.contains(&name) {
+            remove_managed_skill(&entry.path(), changed)?;
         }
     }
     Ok(())

@@ -1,14 +1,11 @@
-import { TooltipContext } from "../controls/tooltipContext"
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from '../controls/HoverCard'
+import { TooltipContext } from '../controls/tooltipContext'
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '../controls/HoverCard'
 import { useMemo, useState, type ReactNode } from 'react'
 import { controlPopup } from '../controls/recipes'
 import { useConversationTranslation } from './ConversationTranslation'
 import { useCollaborationPortalTheme } from '../theme/CollaborationTheme'
 import type { CodeCommentContext } from '@wegent/chat-core/code-comment'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface CodeCommentPreviewProps {
   getRightBoundary?: () => number
@@ -45,24 +42,18 @@ export function CodeCommentPreview({
             },
           }
         : undefined,
-    [getRightBoundary, trigger],
+    [getRightBoundary, trigger]
   )
   return (
     <HoverCard
       delay={0}
       closeDelay={120}
-      onOpenChange={(next) => {
+      onOpenChange={next => {
         if (next) setRightBoundary(getRightBoundary?.())
       }}
     >
-      <HoverCardTrigger
-        render={<div />}
-        ref={setTrigger}
-        className="inline-flex"
-      >
-        <TooltipContext.Provider value={true}>
-          {children}
-        </TooltipContext.Provider>
+      <HoverCardTrigger render={<div />} ref={setTrigger} className="inline-flex">
+        <TooltipContext.Provider value={true}>{children}</TooltipContext.Provider>
       </HoverCardTrigger>
       <HoverCardContent
         {...theme}
@@ -91,7 +82,7 @@ export function CodeCommentPreview({
         }
       >
         <div className="divide-y divide-border">
-          {comments.map((comment) => (
+          {comments.map(comment => (
             <CodeCommentPreviewItem key={comment.id} comment={comment} />
           ))}
         </div>
@@ -106,9 +97,7 @@ function CodeCommentPreviewItem({ comment }: { comment: CodeCommentContext }) {
   const adjustments = comment.adjustments ?? []
   const codeLabel = `${comment.fileName}:${comment.startLine === comment.endLine ? comment.startLine : `${comment.startLine}-${comment.endLine}`}`
   const targetText =
-    target?.isSimpleText && target.text
-      ? truncate(target.text, TARGET_TEXT_LIMIT)
-      : ''
+    target?.isSimpleText && target.text ? truncate(target.text, TARGET_TEXT_LIMIT) : ''
 
   return (
     <div className="px-2 py-1.5 text-sm text-text-primary">
@@ -119,15 +108,15 @@ function CodeCommentPreviewItem({ comment }: { comment: CodeCommentContext }) {
               {target.tagName}
             </span>
             {targetText && (
-              <span className="truncate text-text-primary" title={targetText}>
-                {targetText}
-              </span>
+              <Tooltip label={targetText ?? ''} onlyWhenTruncated="not-full">
+                <span className="truncate text-text-primary">{targetText}</span>
+              </Tooltip>
             )}
           </>
         ) : (
-          <span className="truncate" title={codeLabel}>
-            {codeLabel}
-          </span>
+          <Tooltip label={codeLabel ?? ''} onlyWhenTruncated="not-full">
+            <span className="truncate">{codeLabel}</span>
+          </Tooltip>
         )}
       </div>
       {!target && (
@@ -137,19 +126,16 @@ function CodeCommentPreviewItem({ comment }: { comment: CodeCommentContext }) {
         />
       )}
       {comment.comment && (
-        <p
-          className="mt-1 truncate text-xs leading-4 text-text-primary"
-          title={comment.comment}
-        >
-          {truncate(comment.comment, COMMENT_TEXT_LIMIT)}
-        </p>
+        <Tooltip label={comment.comment ?? ''} onlyWhenTruncated="not-full">
+          <p className="mt-1 truncate text-xs leading-4 text-text-primary">
+            {truncate(comment.comment, COMMENT_TEXT_LIMIT)}
+          </p>
+        </Tooltip>
       )}
-      {adjustments.slice(0, 3).map((adjustment) => (
+      {adjustments.slice(0, 3).map(adjustment => (
         <PreviewLine
           key={`${comment.id}:${adjustment.property}`}
-          label={t(
-            `workbench.browser_annotation_adjustment_${adjustment.property}`,
-          )}
+          label={t(`workbench.browser_annotation_adjustment_${adjustment.property}`)}
           value={`${truncate(adjustment.before, VALUE_LIMIT)} -> ${truncate(adjustment.after, VALUE_LIMIT)}`}
         />
       ))}
@@ -166,13 +152,12 @@ function CodeCommentPreviewItem({ comment }: { comment: CodeCommentContext }) {
 
 function PreviewLine({ label, value }: { label: string; value: string }) {
   return (
-    <p
-      className="mt-1 truncate text-xs leading-4 text-text-secondary"
-      title={value}
-    >
-      <span className="text-text-tertiary">{label}: </span>
-      {truncate(value, COMMENT_TEXT_LIMIT)}
-    </p>
+    <Tooltip label={value ?? ''} onlyWhenTruncated="not-full">
+      <p className="mt-1 truncate text-xs leading-4 text-text-secondary">
+        <span className="text-text-tertiary">{label}: </span>
+        {truncate(value, COMMENT_TEXT_LIMIT)}
+      </p>
+    </Tooltip>
   )
 }
 

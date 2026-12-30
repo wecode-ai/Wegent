@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+WORKSPACE_RESTORE_PENDING = "workspace_restore_pending"
+
 
 class SandboxStatus(str, Enum):
     """Sandbox lifecycle states (following K8s Pod status pattern).
@@ -236,6 +238,11 @@ class Sandbox:
     # Default timeout in seconds (30 minutes)
     DEFAULT_TIMEOUT = 1800
 
+    @staticmethod
+    def provisional_container_name(sandbox_id: str, user_name: str) -> str:
+        """Name stored before the executor publishes its runtime identity."""
+        return f"wegent-task-{user_name}-{sandbox_id[:8]}"
+
     @classmethod
     def create(
         cls,
@@ -268,7 +275,7 @@ class Sandbox:
         now = time.time()
         return cls(
             sandbox_id=sandbox_id,
-            container_name=f"wegent-task-{user_name}-{sandbox_id[:8]}",
+            container_name=cls.provisional_container_name(sandbox_id, user_name),
             shell_type=shell_type,
             user_id=user_id,
             user_name=user_name,
@@ -305,6 +312,21 @@ class Sandbox:
     def set_terminated(self) -> None:
         """Mark sandbox as terminated."""
         self.status = SandboxStatus.TERMINATED
+
+    @property
+    def is_restore_only_record(self) -> bool:
+        return self.is_restore_only_state(
+            self.status, self.cleanup_container_removed, self.metadata
+        )
+
+    @staticmethod
+    def is_restore_only_state(
+        status: str | None, container_removed: bool, metadata: dict
+    ) -> bool:
+        return bool(metadata.get(WORKSPACE_RESTORE_PENDING)) and (
+            status == SandboxStatus.TERMINATED
+            or (status == SandboxStatus.TERMINATING and container_removed)
+        )
 
     def touch(self) -> None:
         """Update last activity timestamp."""

@@ -24,6 +24,8 @@ export async function stopBoundStandIn(control, timeoutMs, capture) {
   if (capture) {
     await control.command('waitFor', testId('stand-in-instance-stop'), { timeoutMs })
     await capture('device-flow-01-active.png')
+    await control.command('clickWhenEnabled', testId('cloud-work-filter-offline'), { timeoutMs })
+    await control.command('waitFor', testId('stand-in-instance-stop'), { timeoutMs })
   }
   await control.command('clickWhenEnabled', testId('stand-in-instance-stop'), { timeoutMs })
   if (capture) {

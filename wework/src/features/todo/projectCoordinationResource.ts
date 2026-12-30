@@ -1,4 +1,5 @@
 import type { AsyncResourceSnapshot } from '@wegent/chat-core/async-resource'
+import type { ProjectChatClient } from '@wegent/chat-core'
 import type {
   StandInExecutorApi,
   ProjectCoordinationState,
@@ -17,7 +18,8 @@ export function createProjectCoordinationResource(
   api: StandInExecutorApi,
   userId: number,
   deviceId: string,
-  target: { projectId: string; projectStore: 'local' | 'cloud'; groupId: string }
+  target: { projectId: string; projectStore: 'local' | 'cloud'; groupId: string },
+  projectChatClient?: ProjectChatClient
 ) {
   let snapshot: AsyncResourceSnapshot<ProjectCoordinationSnapshot> = {
     status: 'idle',
@@ -26,7 +28,10 @@ export function createProjectCoordinationResource(
     error: undefined,
   }
   let generation = 0
+  let reloadInProgress = false
+  let reloadRequested = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let releaseChanges: (() => void) | undefined
   const listeners = new Set<() => void>()
   const publish = (next: typeof snapshot) => {
     snapshot = next
@@ -42,6 +47,7 @@ export function createProjectCoordinationResource(
     clearTimeout(timer)
     if (!listeners.size) return
     const revision = ++generation
+    reloadInProgress = true
     publish({ ...snapshot, status: 'loading' })
     if (!current(revision)) return
     try {
@@ -58,7 +64,14 @@ export function createProjectCoordinationResource(
       publish({
         status: mine ? 'loading' : 'ready',
         settled: true,
-        data: { state, mine },
+        data: {
+          state,
+          mine,
+          processing:
+            mine && snapshot.data?.state.binding?.generation === state.binding?.generation
+              ? snapshot.data?.processing
+              : undefined,
+        },
         error: undefined,
       })
       if (!mine || !current(revision)) return
@@ -84,14 +97,55 @@ export function createProjectCoordinationResource(
     } catch (error) {
       if (current(revision)) publish({ ...snapshot, status: 'error', settled: true, error })
     } finally {
-      if (current(revision)) schedule(revision)
+      if (current(revision)) {
+        reloadInProgress = false
+        if (reloadRequested) {
+          reloadRequested = false
+          void reload()
+        } else schedule(revision)
+      }
     }
   }
-  return {
+  const subscribeToChanges = () => {
+    if (target.projectStore !== 'cloud' || !projectChatClient?.subscribeLoopItemChanges) return
+    let active = true
+    let release: (() => void) | undefined
+    void projectChatClient
+      .subscribeLoopItemChanges(event => {
+        if (
+          !active ||
+          event.projectId !== target.projectId ||
+          event.reason !== 'project_coordination_dispatch'
+        ) {
+          return
+        }
+        if (reloadInProgress) reloadRequested = true
+        else void reload()
+      })
+      .then(unsubscribe => {
+        if (active) release = unsubscribe
+        else unsubscribe()
+      })
+      .catch(error => {
+        if (active) console.warn('[Wework] Coordination change subscription failed', error)
+      })
+    return () => {
+      active = false
+      release?.()
+    }
+  }
+  const resource = {
     key: JSON.stringify([userId, deviceId, target]),
     getSnapshot: () => snapshot,
     hasSubscribers: () => listeners.size > 0,
     reload,
+    async checkProcessing() {
+      const revision = generation
+      const processing = await api.projectProcessing(userId, deviceId, target, true)
+      if (current(revision) && !reloadInProgress) {
+        resource.update(data => data && { ...data, processing, processingError: undefined })
+      }
+    },
     update(
       change: (
         data: ProjectCoordinationSnapshot | undefined
@@ -99,21 +153,31 @@ export function createProjectCoordinationResource(
     ) {
       if (!listeners.size) return
       const revision = ++generation
+      reloadInProgress = false
+      reloadRequested = false
       clearTimeout(timer)
       publish({ status: 'ready', settled: true, data: change(snapshot.data), error: undefined })
       schedule(revision)
     },
     subscribe(listener: () => void) {
       listeners.add(listener)
-      if (listeners.size === 1 && snapshot.status !== 'ready') void reload()
-      else if (listeners.size === 1) schedule(generation)
+      if (listeners.size === 1) {
+        releaseChanges = subscribeToChanges()
+        if (snapshot.status !== 'ready') void reload()
+        else schedule(generation)
+      }
       return () => {
         listeners.delete(listener)
         if (!listeners.size) {
+          releaseChanges?.()
+          releaseChanges = undefined
           generation += 1
+          reloadInProgress = false
+          reloadRequested = false
           clearTimeout(timer)
         }
       }
     },
   }
+  return resource
 }

@@ -2,46 +2,27 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/runtime_rpc.rs"]
+mod runtime_rpc;
+use runtime_rpc::{temp_path, RuntimeRpc};
+
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
-use wegent_executor::{local::app_ipc::RuntimeWorkHandler, runtime_work::RuntimeWorkRpcHandler};
+use wegent_executor::runtime_work::RuntimeWorkRpcHandler;
 
 async fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().await
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 #[tokio::test]
@@ -49,22 +30,20 @@ async fn runtime_transcript_preserves_assistant_file_changes_from_codex_items() 
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-file-changes-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-file-changes-home", "dir"),
     );
     let fake_codex = write_fake_codex(&temp_path("runtime-file-changes-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "runtimeHandle": {"threadId": "thread-1"}
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should succeed");
 
@@ -85,23 +64,21 @@ async fn runtime_transcript_normalizes_codex_file_change_items_without_backend_s
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-codex-file-change-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-codex-file-change-home", "dir"),
     );
     let fake_codex =
         write_fake_file_change_codex(&temp_path("runtime-codex-file-change-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "runtimeHandle": {"threadId": "thread-1"}
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should succeed");
 
@@ -147,22 +124,20 @@ async fn runtime_transcript_normalizes_codex_rich_turn_items() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-rich-transcript-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rich-transcript-home", "dir"),
     );
     let fake_codex = write_fake_rich_codex(&temp_path("runtime-rich-transcript-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "runtimeHandle": {"threadId": "thread-1"}
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should succeed");
 
@@ -173,7 +148,7 @@ async fn runtime_transcript_normalizes_codex_rich_turn_items() {
     assert_eq!(assistant["subtaskId"], "turn-rich");
     assert_eq!(assistant["blocks"].as_array().unwrap().len(), 5);
     assert_eq!(assistant["blocks"][0]["type"], "thinking");
-    assert_eq!(assistant["blocks"][1]["type"], "text");
+    assert_eq!(assistant["blocks"][1]["type"], "thinking");
     assert_eq!(assistant["blocks"][1]["content"], "I checked the files.");
     assert_eq!(assistant["blocks"][2]["tool_name"], "exec_command");
     assert_eq!(assistant["blocks"][2]["tool_output"], "ok");
@@ -213,22 +188,20 @@ async fn runtime_transcript_preserves_codex_web_search_actions() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-web-search-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-web-search-home", "dir"),
     );
     let fake_codex = write_fake_web_search_codex(&temp_path("runtime-web-search-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "runtimeHandle": {"threadId": "thread-1"}
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should succeed");
 
@@ -237,7 +210,8 @@ async fn runtime_transcript_preserves_codex_web_search_actions() {
     assert_eq!(assistant["role"], "assistant");
     assert_eq!(assistant["content"], "Done");
     assert_eq!(assistant["blocks"].as_array().unwrap().len(), 3);
-    assert_eq!(assistant["blocks"][0]["type"], "text");
+    assert_eq!(assistant["blocks"][0]["type"], "thinking");
+    assert_eq!(assistant["blocks"][0]["content"], "I will search the web.");
     assert_eq!(assistant["blocks"][1]["type"], "tool");
     assert_eq!(assistant["blocks"][1]["tool_name"], "web_search");
     assert_eq!(assistant["blocks"][1]["tool_input"]["type"], "search");
@@ -262,9 +236,7 @@ async fn runtime_transcript_keeps_interrupted_commentary_visible() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-interrupted-commentary-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interrupted-commentary-home", "dir"),
     );
     let fake_codex = write_fake_interrupted_commentary_codex(&temp_path(
         "runtime-interrupted-commentary-log",
@@ -273,15 +245,15 @@ async fn runtime_transcript_keeps_interrupted_commentary_visible() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "includeFullContent": true
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should succeed");
 
@@ -307,23 +279,21 @@ async fn runtime_transcript_merges_multiple_codex_file_change_items_in_one_turn(
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-merged-file-changes-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-merged-file-changes-home", "dir"),
     );
     let fake_codex =
         write_fake_multi_patch_codex(&temp_path("runtime-merged-file-changes-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "runtimeHandle": {"threadId": "thread-1"}
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should succeed");
 
@@ -365,24 +335,22 @@ async fn runtime_transcript_accumulates_codex_file_changes_and_uses_move_target_
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-accumulated-file-changes-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-accumulated-file-changes-home", "dir"),
     );
     let log_path = temp_path("runtime-accumulated-file-changes-log", "jsonl");
     let fake_codex = write_fake_accumulated_file_changes_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "includeFullContent": true
-            }
-        }))
+            }),
+        )
         .await
         .expect("transcript should succeed");
 
@@ -958,17 +926,7 @@ fn write_fake_transcript_codex(prefix: &str, log_path: &Path, mut thread: Value)
         &turn_page_response_cases,
         &item_response_cases,
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1102,15 +1060,4 @@ fn read_json_lines(path: &Path) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect()
-}
-
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
 }

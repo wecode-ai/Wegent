@@ -235,8 +235,8 @@ checkpoint 并发上限保持 4。保留的 Core 性能基准分片以及 Cloud 
   `prepareApp`，需要重启时用 runner 通过 `setRestartDesktopApp` 提供的函数。
   该函数会等控制器重新连接并检查设备身份。普通发布包冷启动使用分阶段就绪检查。
 - 在 `e2e/desktop/modules/workspace-flows.mjs` 中复用
-  `createLocalCollaborationProject` 准备已有的本地项目，或用
-  `completeLocalCollaborationFolderImport` 驱动目录导入界面。两个入口共用隔离的 Git 仓库准备。
+  `createLocalCollaborationProject` 准备历史本地项目。已有隔离 Git 仓库的场景可用
+  `importLegacyCollaborationProject` 直接写入历史记录。协作页只创建云端项目。
   验证云协作项目时，可以用 `workspace-agent-setup.mjs` 的
   `createWorkspaceAndProject` 完成创建并等到看板就绪。
 - 创建资源后立即记录对应的清理动作。需要逐项释放资源时，从
@@ -904,7 +904,7 @@ Windows 上工作树的 `.git` 文件可能带隐藏属性，Node 默认的 `wri
 
 打开项目设置时，直接等待并点击当前项目的编辑或重命名入口。侧栏根据项目的状态所属设备和来源选择菜单标识，不能根据菜单尚未渲染时的即时快照猜选入口。云端项目保存、重启和设置恢复断言保持不变。
 
-macOS 本地验证云端项目状态文件时，运行中的 ChatGPT 或 Codex 桌面应用会触发既有的状态写入保护。在 HOME 和 Codex Home 均位于独立测试结果目录的 runner 中，可用 `WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH=1` 验证状态实际落盘。
+验证云端项目持久化时，从所属设备的 Executor Home 读取 `runtime-work/project-state.json`，并在桌面重启后复核本机镜像。迁移测试把旧 Codex 状态与待处理日志放在独立测试目录，核对导入后两个旧文件内容保持原样。
 
 CI 可以把 Wework E2E 作为独立 job：
 

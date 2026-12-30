@@ -88,7 +88,9 @@ fn selected_current_sources(
 
 impl RuntimeWorkRpcHandler {
     fn primary_read_sources(&self, user: i64, parent: &str) -> Result<Vec<Value>, AppIpcError> {
-        let actor = self.local_task_link(parent).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(parent)
+            .ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         if !self.matches_identity_conversation(user, None, &origin["conversationScope"], parent)
             || actor.ephemeral
@@ -156,7 +158,9 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let actor = self.local_task_link(&child.task_id).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(&child.task_id)
+            .ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         let saved = &actor.runtime_handle["executionRequest"];
         if origin["type"] == "stand_in_schedule" && origin["scheduledSourceRead"] == true {
@@ -453,7 +457,7 @@ mod tests {
         assert!(handler.remove_queued_turn(&child.task_id).await.unwrap());
         handler
             .store
-            .update_task(&child.task_id, |link| {
+            .update_task_with_transcript(&child.task_id, |link| {
                 super::super::execution_control::settle_local_execution_link(
                     link,
                     Some("child-thread".into()),
@@ -480,118 +484,109 @@ mod tests {
             "WEGENT_STANDALONE_WORKSPACE_ROOT",
             root.path().to_str().unwrap(),
         );
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let child = create(&handler, &parent, &source, Some(&handler.device_id)).await;
-                complete_first_attempt(&handler, &child).await;
-                handler
-                    .store
-                    .update_task(&child.task_id, |link| {
-                        link.runtime_handle["executionRequest"]["submittedModelBinding"] =
-                            json!({"kind": "submitted_interface"});
-                    })
-                    .unwrap();
-                let args = json!({
-                    "taskId":child.task_id,
-                    "requestId":"continue-without-credentials",
-                    "message":"Continue",
-                });
-                let caller = Some("owner-read-request");
-                let processing =
-                    handler.task_send_gate(&format!("stand-in-processing:{}", parent.user));
-                let recovery = processing.lock().await;
-                let continuation = handler.stand_in_task_operation_from_command(
-                    parent.clone(),
-                    "continue_task",
-                    args.clone(),
-                    caller,
-                );
-                tokio::pin!(continuation);
-                assert!(futures_util::poll!(&mut continuation).is_pending());
-                let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-                let before = store
-                    .stand_in_role_request(&child.task_id, parent.user)
+        crate::test_env::runtime().block_on(async {
+            let child = create(&handler, &parent, &source, Some(&handler.device_id)).await;
+            complete_first_attempt(&handler, &child).await;
+            handler
+                .store
+                .update_task(&child.task_id, |link| {
+                    link.runtime_handle["executionRequest"]["submittedModelBinding"] =
+                        json!({"kind": "submitted_interface"});
+                })
+                .unwrap();
+            let args = json!({
+                "taskId":child.task_id,
+                "requestId":"continue-without-credentials",
+                "message":"Continue",
+            });
+            let caller = Some("owner-read-request");
+            let processing =
+                handler.task_send_gate(&format!("stand-in-processing:{}", parent.user));
+            let recovery = processing.lock().await;
+            let continuation = handler.stand_in_task_operation_from_command(
+                parent.clone(),
+                "continue_task",
+                args.clone(),
+                caller,
+            );
+            tokio::pin!(continuation);
+            assert!(futures_util::poll!(&mut continuation).is_pending());
+            let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+            let before = store
+                .stand_in_role_request(&child.task_id, parent.user)
+                .unwrap()
+                .unwrap();
+            // The initial owner-side reservation omits its generation.
+            assert!(before["attempt"].is_null() || before["attempt"] == 0);
+            drop(recovery);
+            let accepted = continuation.await.unwrap();
+            assert_eq!(accepted["accepted"], true);
+            assert_eq!(accepted["attempt"], 1);
+            let replay = handler
+                .stand_in_task_operation_from_command(parent.clone(), "continue_task", args, caller)
+                .await
+                .unwrap();
+            assert_eq!(replay["alreadyAccepted"], true);
+            assert_eq!(replay["accepted"], false);
+            assert_eq!(replay["attempt"], 1);
+            assert_eq!(replay["errorCode"], "RUNNER_MODEL_UNAVAILABLE");
+            let load_attempt = || {
+                store
+                    .stand_in_role_request(&child.task_id, child.user)
                     .unwrap()
-                    .unwrap();
-                // The initial owner-side reservation omits its generation.
-                assert!(before["attempt"].is_null() || before["attempt"] == 0);
-                drop(recovery);
-                let accepted = continuation.await.unwrap();
-                assert_eq!(accepted["accepted"], true);
-                assert_eq!(accepted["attempt"], 1);
-                let replay = handler
-                    .stand_in_task_operation_from_command(
-                        parent.clone(),
-                        "continue_task",
-                        args,
-                        caller,
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(replay["alreadyAccepted"], true);
-                assert_eq!(replay["accepted"], false);
-                assert_eq!(replay["attempt"], 1);
-                assert_eq!(replay["errorCode"], "RUNNER_MODEL_UNAVAILABLE");
-                let load_attempt = || {
-                    store
-                        .stand_in_role_request(&child.task_id, child.user)
-                        .unwrap()
-                        .unwrap()
-                };
-                let failed = load_attempt();
+                    .unwrap()
+            };
+            let failed = load_attempt();
+            handler
+                .publish_role_dispatch_failure(&store, child.user, &child.task_id, &failed)
+                .await
+                .unwrap();
+            let waiting = load_attempt();
+            assert_eq!(waiting["resultStatus"], "waiting_for_parent");
+            assert!(waiting["resultReceipt"].is_null());
+            let parent_id = &parent.task_id;
+            handler
+                .store
+                .update_task_with_transcript(parent_id, |link| {
+                    super::super::execution_control::settle_local_execution_link(
+                        link,
+                        Some("parent-thread".into()),
+                        "done",
+                    );
+                })
+                .unwrap();
+            for _ in 0..2 {
                 handler
                     .publish_role_dispatch_failure(&store, child.user, &child.task_id, &failed)
                     .await
                     .unwrap();
-                let waiting = load_attempt();
-                assert_eq!(waiting["resultStatus"], "waiting_for_parent");
-                assert!(waiting["resultReceipt"].is_null());
-                let parent_id = &parent.task_id;
-                handler
-                    .store
-                    .update_task(parent_id, |link| {
-                        super::super::execution_control::settle_local_execution_link(
-                            link,
-                            Some("parent-thread".into()),
-                            "done",
-                        );
+            }
+            let published = load_attempt();
+            assert_eq!(published["resultStatus"], "failed");
+            let receipt = published["resultReceipt"].as_str().unwrap();
+            assert!(handler
+                .parent_role_result_receipt(parent_id, child.user, receipt)
+                .await
+                .unwrap()
+                .is_some());
+            let queued_results = {
+                let scheduler = handler.turn_scheduler.lock().unwrap();
+                scheduler
+                    .queued_turns
+                    .iter()
+                    .filter(|turn| {
+                        turn.local_task_id == *parent_id
+                            && turn.request.extra["runtime_command_id"] == receipt
                     })
-                    .unwrap();
-                for _ in 0..2 {
-                    handler
-                        .publish_role_dispatch_failure(&store, child.user, &child.task_id, &failed)
-                        .await
-                        .unwrap();
-                }
-                let published = load_attempt();
-                assert_eq!(published["resultStatus"], "failed");
-                let receipt = published["resultReceipt"].as_str().unwrap();
-                assert!(handler
-                    .parent_role_result_receipt(parent_id, child.user, receipt)
-                    .await
-                    .unwrap()
-                    .is_some());
-                let queued_results = {
-                    let scheduler = handler.turn_scheduler.lock().unwrap();
-                    scheduler
-                        .queued_turns
-                        .iter()
-                        .filter(|turn| {
-                            turn.local_task_id == *parent_id
-                                && turn.request.extra["runtime_command_id"] == receipt
-                        })
-                        .count()
-                };
-                assert_eq!(queued_results, 1);
-                handler
-                    .codex_app_server
-                    .request("test/stop", json!({}))
-                    .await
-                    .unwrap();
-            });
+                    .count()
+            };
+            assert_eq!(queued_results, 1);
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+        });
     }
 
     #[test]
@@ -673,8 +668,8 @@ mod tests {
             "permission_denied"
         );
         let continued = handler.stand_in_task_operation_from_command(
-            parent, "continue_task",
-            followup,
+            parent.clone(), "continue_task",
+            followup.clone(),
             caller,
         ).await.unwrap();
         assert_eq!(continued["accepted"], true);
@@ -692,10 +687,23 @@ mod tests {
             queued.extra["standInDelegation"]["readSources"],
             json!([source_ref(&source).unwrap()])
         );
+        handler.store.record_shell_message(
+            &child.task_id,
+            "followup-turn",
+            None,
+            Some(json!({"clientUserMessageId":format!("stand-in:{}:same-scope", parent.task_id)})),
+            |_| (),
+        ).unwrap();
+        let reads = handler.store.full_task_read_count();
+        let duplicate = handler.stand_in_task_operation_from_command(parent.clone(), "continue_task", followup.clone(), caller).await.unwrap();
+        assert_eq!(duplicate["alreadyAccepted"], true);
+        assert_eq!(handler.store.full_task_read_count(), reads);
         let mut settings = store.personal_stand_in(0, "mac").unwrap();
         settings["primary"]["connections"] = json!([]);
         store.save_personal_stand_in(0, "mac", settings).unwrap();
         assert!(handler.delegated_read_sources(&child).is_err());
+        let revoked = handler.stand_in_task_operation(parent, "continue_task", followup).await.unwrap_err();
+        assert_eq!(revoked.code, "permission_denied");
         handler.codex_app_server.request("test/stop", json!({})).await.unwrap();
         });
     }
@@ -710,66 +718,62 @@ mod tests {
             "WEGENT_STANDALONE_WORKSPACE_ROOT",
             root.path().to_str().unwrap(),
         );
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let child = create(&handler, &parent, &source, None).await;
-                let original = handler.local_task_link(&child.task_id).unwrap();
-                for (field, value) in [
-                    ("userId", json!(8)),
-                    ("deviceId", json!("foreign")),
-                    ("standInId", json!("other")),
-                    ("sourceTaskId", json!("foreign-parent")),
-                    ("type", json!("issue_dispatch")),
-                ] {
-                    handler.store.update_task(&child.task_id, |link| {
-                        link.runtime_handle["origin"][field] = value.clone()
-                    });
-                    assert!(handler.delegated_read_sources(&child).is_err(), "{field}");
-                    handler.upsert_local_task(original.clone());
-                }
+        crate::test_env::runtime().block_on(async {
+            let child = create(&handler, &parent, &source, None).await;
+            let original = handler.local_task_link(&child.task_id).unwrap();
+            for (field, value) in [
+                ("userId", json!(8)),
+                ("deviceId", json!("foreign")),
+                ("standInId", json!("other")),
+                ("sourceTaskId", json!("foreign-parent")),
+                ("type", json!("issue_dispatch")),
+            ] {
                 handler.store.update_task(&child.task_id, |link| {
-                    link.runtime_handle["executionRequest"]["user_id"] = json!(8)
+                    link.runtime_handle["origin"][field] = value.clone()
                 });
-                assert!(handler.delegated_read_sources(&child).is_err());
-                handler.upsert_local_task(original);
-                let actor = handler.local_task_link(&parent.task_id).unwrap();
-                for (field, value) in [
-                    ("userId", json!(8)),
-                    ("deviceId", json!("foreign")),
-                    ("standInId", json!("other")),
-                    ("standInId", json!(3)),
-                    ("type", json!("connection_work")),
-                ] {
-                    handler.store.update_task(&parent.task_id, |link| {
-                        link.runtime_handle["origin"][field] = value.clone()
-                    });
-                    assert!(
-                        handler.delegated_read_sources(&child).is_err(),
-                        "parent {field}"
-                    );
-                    handler.upsert_local_task(actor.clone());
-                }
-                for key in KEYS {
-                    let mut foreign = source_ref(&source).unwrap();
-                    foreign[key] = json!("other");
-                    assert!(handler
-                        .stand_in_task_operation(
-                            child.clone(),
-                            "authorize_delegated_source_read",
-                            foreign
-                        )
-                        .await
-                        .is_err());
-                }
-                handler
-                    .codex_app_server
-                    .request("test/stop", json!({}))
-                    .await
-                    .unwrap();
+                assert!(handler.delegated_read_sources(&child).is_err(), "{field}");
+                handler.upsert_local_task(original.clone());
+            }
+            handler.store.update_task(&child.task_id, |link| {
+                link.runtime_handle["executionRequest"]["user_id"] = json!(8)
             });
+            assert!(handler.delegated_read_sources(&child).is_err());
+            handler.upsert_local_task(original);
+            let actor = handler.local_task_link(&parent.task_id).unwrap();
+            for (field, value) in [
+                ("userId", json!(8)),
+                ("deviceId", json!("foreign")),
+                ("standInId", json!("other")),
+                ("standInId", json!(3)),
+                ("type", json!("connection_work")),
+            ] {
+                handler.store.update_task(&parent.task_id, |link| {
+                    link.runtime_handle["origin"][field] = value.clone()
+                });
+                assert!(
+                    handler.delegated_read_sources(&child).is_err(),
+                    "parent {field}"
+                );
+                handler.upsert_local_task(actor.clone());
+            }
+            for key in KEYS {
+                let mut foreign = source_ref(&source).unwrap();
+                foreign[key] = json!("other");
+                assert!(handler
+                    .stand_in_task_operation(
+                        child.clone(),
+                        "authorize_delegated_source_read",
+                        foreign
+                    )
+                    .await
+                    .is_err());
+            }
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+        });
     }
 
     #[test]

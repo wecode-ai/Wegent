@@ -76,7 +76,11 @@ import {
   withTimeout,
 } from './shared.mjs'
 
-import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import {
+  captureVerificationScreenshot,
+  stopRuntimeResponse,
+  waitForWorkbenchDebugState,
+} from './workspace-flows.mjs'
 
 function activeTranscriptSelector() {
   return (
@@ -1074,6 +1078,12 @@ async function verifyEnvironmentPanelScrollStability(control) {
   const scrollerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-content"]`
   const environmentPanelSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-panel-container"]`
   const environmentButtonSelector = '[data-testid="environment-info-button"]'
+  // Native resize completion precedes the renderer's ResizeObserver update.
+  // Wait for docking before deciding whether its automatically pinned panel is open.
+  await control.command('waitFor', `${environmentPanelSelector}[data-docked="true"]`, {
+    stableMs: COMPOSER_READY_STABILITY_MS,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   if (
     Number(
       await control.command(
@@ -1558,10 +1568,7 @@ async function startPausedQueueCase({
 }
 
 async function pauseQueuedConversation(control) {
-  await control.command('click', '[data-testid="pause-response-button"]')
-  await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await stopRuntimeResponse(control)
   await control.command('waitFor', '[data-testid="resume-queue-button"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1669,8 +1676,9 @@ async function verifyPausedQueueLifecycle(options) {
     )
     await waitForWorkbenchDebugState(
       control,
-      snapshot => (snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask)
-        ?.taskId === backgroundTask.taskId,
+      snapshot =>
+        (snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask)?.taskId ===
+        backgroundTask.taskId,
       'The drained cloud task did not become active after reopening'
     )
     const restored = await options.verifySubmittedTask()
@@ -1834,19 +1842,23 @@ async function verifyLastUserMessageEdit({
   })
   await selectE2EModel(control)
 
-  await control.command(
-    'hover',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"] [data-testid="message-hover-region"]`
-  )
-  await control.command('waitFor', '[data-testid="edit-message-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('click', '[data-testid="edit-message-button"]')
-  await control.command('waitFor', '[data-testid="edit-user-message-textarea"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  const openMessageEditor = async () => {
+    await control.command(
+      'hover',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"] [data-testid="message-hover-region"]`
+    )
+    await control.command('waitFor', '[data-testid="edit-message-button"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('click', '[data-testid="edit-message-button"]')
+    await control.command('waitFor', '[data-testid="edit-user-message-textarea"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
+  await openMessageEditor()
+  const editedPrompt = '    ' + MESSAGE_EDIT_UPDATED_PROMPT + '\n        run()  '
   await control.command('fill', '[data-testid="edit-user-message-textarea"]', {
-    value: MESSAGE_EDIT_UPDATED_PROMPT,
+    value: editedPrompt,
   })
   await control.command('clickWhenEnabled', '[data-testid="submit-edit-user-message-button"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1901,6 +1913,12 @@ async function verifyLastUserMessageEdit({
   )
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_PROMPT), false)
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT), false)
+  await openMessageEditor()
+  assert.equal(
+    await control.command('getValue', '[data-testid="edit-user-message-textarea"]'),
+    editedPrompt
+  )
+  await control.command('click', '[data-testid="cancel-edit-user-message-button"]')
   return taskId
 }
 

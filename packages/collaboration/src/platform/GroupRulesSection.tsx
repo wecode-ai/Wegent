@@ -7,17 +7,18 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 import { GroupSettingsSection } from './GroupSettingsSection'
+import { participantKey, stageAssignee } from './agentTeamRoles'
 import type { GroupConfigurationModel } from './WorkspaceResourceConfiguration'
 
 export function GroupRulesSection({ model }: { model: GroupConfigurationModel }) {
   const {
     canManage,
-    candidates,
-    displayName,
+    candidatesByKey,
     draftInstructions,
     draftMembers,
+    draftMembersByKey,
+    draftLeader,
     draftStages,
-    executableDraftMemberIds,
     executableDraftMembers,
     insertRuleMention,
     locale,
@@ -49,7 +50,7 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
             placeholder={
               locale === 'zh-CN'
                 ? '说明如何协作，使用 @ 指定负责成员'
-                : 'Describe how the group collaborates and use @ to assign members'
+                : 'Describe how members collaborate and use @ to assign work'
             }
             onChange={event => {
               const nextValue = event.target.value
@@ -77,10 +78,9 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
             data-testid="collaboration-group-rule-mention-menu"
           >
             {draftMembers.map(member => {
-              const candidate = candidates.find(
-                item => item.kind === member.kind && item.id === member.id
-              )
-              if (!candidate) return null
+              const entry = candidatesByKey.get(participantKey(member))
+              if (!entry) return null
+              const { candidate, label } = entry
               return (
                 <ControlButton
                   variant="unstyled"
@@ -90,7 +90,7 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
                   onClick={() => insertRuleMention(candidate)}
                 >
                   <span>{candidate.name.slice(0, 1).toUpperCase()}</span>
-                  <strong>{candidate.name}</strong>
+                  <strong>{label}</strong>
                   <small>{member.responsibility}</small>
                 </ControlButton>
               )
@@ -195,6 +195,7 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
                               ? {
                                   ...candidate,
                                   description: event.target.value,
+                                  linkedRole: false,
                                 }
                               : candidate
                           )
@@ -206,26 +207,22 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
                     <span className="mb-1 block">{locale === 'zh-CN' ? '执行者' : 'Executor'}</span>
                     <SelectRoot
                       value={normalizeSelectValue(
-                        stage.assignee &&
-                          executableDraftMemberIds.has(
-                            `${stage.assignee.kind}:${stage.assignee.id}`
-                          )
-                          ? `${stage.assignee.kind}:${stage.assignee.id}`
+                        stage.assignee && participantKey(stage.assignee) !== draftLeader
+                          ? participantKey(stage.assignee)
                           : ''
                       )}
                       disabled={!canManage}
                       onValueChange={selectedValue => {
                         if (selectedValue === null) return
-                        const [kind, id] = selectedValue.split(':')
-                        const member = draftMembers.find(
-                          candidate => candidate.kind === kind && candidate.id === id
-                        )
+                        const member = draftMembersByKey.get(selectedValue)
                         setDraftStages(current =>
                           current.map(candidate =>
                             candidate.id === stage.id
                               ? {
                                   ...candidate,
-                                  assignee: member ? { ...member } : null,
+                                  assignee: member ? stageAssignee(member) : null,
+                                  independentDuty: false,
+                                  linkedRole: false,
                                 }
                               : candidate
                           )
@@ -238,12 +235,9 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
                       />
                       <SelectContent>
                         <SelectItem value="">{messages.leaderAssignment}</SelectItem>
-                        {executableDraftMembers.map(member => (
-                          <SelectItem
-                            key={`${member.kind}:${member.id}`}
-                            value={String(`${member.kind}:${member.id}`)}
-                          >
-                            @{displayName(member.kind, member.id)}
+                        {executableDraftMembers.map(({ candidate, label }) => (
+                          <SelectItem key={candidate.value} value={candidate.value}>
+                            @{label}
                           </SelectItem>
                         ))}
                       </SelectContent>

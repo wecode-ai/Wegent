@@ -27,6 +27,12 @@ The viewer reuses existing xterm themes, fonts and link handling. It displays to
 
 The frontend sends `runtime.tasks.background_terminals.clean` to the executor addressed by the current task. That executor invokes Codex `thread/backgroundTerminals/clean`. Unsupported runtimes must not expose an actionable stop control. Device and execution failures must reach the UI rather than reporting a successful cleanup.
 
+## Stopping a turn
+
+Codex keeps commands that outlive their yield window running after `turn/interrupt`. If a command is running in the cancelled turn (including one started during cancellation), or an earlier cleanup needs a retry, the executor calls `thread/backgroundTerminals/clean`. This stops every background terminal on the thread, including development servers from earlier turns. Otherwise, stopping a turn preserves earlier background terminals.
+
+Once the executor holds the task send lock, interruption, waiting for the cleanup lock and terminal cleanup share one deadline. If the stop is unconfirmed, the executor returns `cleanupPending: true`. The workbench prompts the user to check **Background processes** in the environment summary and choose **Stop all background terminals** if necessary. The executor records unfinished terminal cleanup for the next stop to retry.
+
 ## Verification
 
 Focused tests cover turn completion, output deltas, partial metadata, process exit, stale snapshot merging, cleanup failure and device routing. The `background-terminals` desktop checkpoint is registered in the existing CI runner. It uses real Electron, executor, Codex and persistent shell processes; only model responses are provided by a test service.

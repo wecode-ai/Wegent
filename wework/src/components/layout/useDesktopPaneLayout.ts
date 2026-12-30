@@ -3,12 +3,13 @@ import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { WorkspaceFileOpenRequest } from '@/types/workspace-files'
-import {
-  type RightWorkspacePanelTab,
-  type RightWorkspacePanelHandle,
+import type {
+  RightWorkspacePanelHandle,
+  RightWorkspacePanelTab,
 } from './workspace-panels/RightWorkspacePanel'
 import { isRightWorkspaceExtensionTab } from './workspace-panels/rightWorkspaceDshSidebar'
 import {
+  RIGHT_SPLIT_MAIN_MIN_WIDTH,
   RIGHT_SPLIT_PANEL_MIN_WIDTH,
   RIGHT_WORKSPACE_COMPACT_PANEL_DEFAULT_WIDTH,
   useResizableRightSplitChat,
@@ -157,6 +158,7 @@ export function useDesktopPaneLayout({
     width: rightSplitChatWidth,
     resizing: rightSplitResizing,
     handleResizeStart: handleRightSplitResizeStart,
+    handleKeyDown: handleRightSplitResizeKeyDown,
   } = useResizableRightSplitChat({
     containerRef: workbenchMainRef,
     onCollapse: closeRightPanel,
@@ -177,28 +179,26 @@ export function useDesktopPaneLayout({
     openFileRequest?.attachment ||
     Object.keys(fileTabs).length
   )
-  const effectiveRightPanelTabs = useMemo<RightWorkspacePanelTab[]>(() => {
-    const availableContextTabs = workItemContextAvailable
-      ? rightPanelTabs
-      : rightPanelTabs.filter(tab => tab !== 'work-item')
-    const workspaceTabs = canBrowseFiles
-      ? availableContextTabs
-      : availableContextTabs.filter(tab => tab !== 'files')
-    const permittedTabs = temporaryChatAvailable
-      ? workspaceTabs
-      : workspaceTabs.filter(tab => !tab.startsWith('chat:'))
-    if (
-      rightPanelView === 'launcher' ||
-      (!canBrowseFiles && rightPanelView === 'files') ||
-      (!temporaryChatAvailable && rightPanelView.startsWith('chat:'))
-    ) {
-      return permittedTabs
-    }
-    return permittedTabs.includes(rightPanelView)
-      ? permittedTabs
-      : [...permittedTabs, rightPanelView]
+  const isRightPanelTabAvailable = useCallback(
+    (tab: RightWorkspacePanelTab) =>
+      (workItemContextAvailable || tab !== 'work-item') &&
+      (canBrowseFiles || tab !== 'files') &&
+      (temporaryChatAvailable || !tab.startsWith('chat:')),
+    [canBrowseFiles, temporaryChatAvailable, workItemContextAvailable]
+  )
+  const effectiveRightPanelTabs = useMemo(() => {
+    const permittedTabs =
+      workItemContextAvailable && canBrowseFiles && temporaryChatAvailable
+        ? rightPanelTabs
+        : rightPanelTabs.filter(isRightPanelTabAvailable)
+    return rightPanelView !== 'launcher' &&
+      isRightPanelTabAvailable(rightPanelView) &&
+      !permittedTabs.includes(rightPanelView)
+      ? [...permittedTabs, rightPanelView]
+      : permittedTabs
   }, [
     canBrowseFiles,
+    isRightPanelTabAvailable,
     rightPanelTabs,
     rightPanelView,
     temporaryChatAvailable,
@@ -344,8 +344,8 @@ export function useDesktopPaneLayout({
     : rightPanelTargetPx
       ? `${rightPanelTargetPx}px`
       : '100%'
-  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSlideOpen ? '7rem' : '5rem'
-  const rightPanelTabBarWidth = `calc(${rightPanelWidth} - 7rem)`
+  // Reserve 2px before the group, 28px per button, 4px between peers and 6px at the edge.
+  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSlideOpen ? '6.25rem' : '4.25rem'
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')
   const suppressLauncherOnExit =
@@ -386,6 +386,12 @@ export function useDesktopPaneLayout({
     environmentInfoPanelElement,
     setEnvironmentInfoPanelRef,
     handleRightSplitResizeStart,
+    handleRightSplitResizeKeyDown,
+    rightPanelMinWidth: RIGHT_SPLIT_PANEL_MIN_WIDTH,
+    rightPanelMaxWidth: Math.max(
+      RIGHT_SPLIT_PANEL_MIN_WIDTH,
+      Math.round(workbenchContentWidth - RIGHT_SPLIT_MAIN_MIN_WIDTH)
+    ),
     rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,
@@ -416,10 +422,10 @@ export function useDesktopPaneLayout({
     rightPanelShellWidth,
     rightPanelInnerWidth,
     rightTitlebarActionsWidth,
-    rightPanelTabBarWidth,
     temporaryChatAvailable,
     canBrowseFiles,
     effectiveRightPanelTabs,
+    isRightPanelTabAvailable,
     effectiveRightPanelView,
     temporaryChatExpanded,
     shouldRenderRightPanel,

@@ -4,7 +4,9 @@ import { createRequire } from 'node:module'
 import { chmod, cp, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createBridgeScenario } from './stand-in-plugin-bridge.scenario.mjs'
+import { createRemoteCalendarCheck } from '../modules/conversation-event-docker-calendar.mjs'
 import { createConversationEventDocker } from '../modules/conversation-event-docker.mjs'
+import { createRemoteDockerDingTalkCheck } from '../modules/conversation-event-docker-dingtalk.mjs'
 import { createConversationEventModel } from '../modules/conversation-event-model.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
@@ -26,10 +28,15 @@ const PROVIDER = '@test/connection-source/records'
 
 // Backend, device routing, Docker, DSH, MCP and native sessions are real; only the model is simulated.
 export function createDesktopScenario(options) {
-  const base = createBridgeScenario(options)
+  const base = createBridgeScenario(options, {
+    includeListProvider: false,
+    includeRecordAction: false,
+  })
   const { resultDir, workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs, captureScreenshot } =
     options
   const model = createConversationEventModel({ markerPrefix: MARKER, providerId: PROVIDER })
+  const calendar = createRemoteCalendarCheck(options)
+  const dockerDingTalk = createRemoteDockerDingTalkCheck(options)
   const deviceId = `wework-event-docker-${randomUUID()}`
   let cloud
   let docker
@@ -239,7 +246,7 @@ export function createDesktopScenario(options) {
   return {
     requiresCloudEnvironment: true,
     backendEnv: {
-      WEGENT_RS_JOB_ALLOWLIST: 'runtime_observation_collectors,runtime_observation_deliveries',
+      WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED: 'true',
       SCHEDULED_TASKS_ENABLED: 'true',
       EMBEDDED_CELERY_ENABLED: 'true',
     },
@@ -260,12 +267,15 @@ export function createDesktopScenario(options) {
       declaration.dependencies['source-copy'] = structuredClone(declaration.dependencies.source)
       declaration.providers[0].uses.push('source-copy')
       await writeFile(adapterPath, JSON.stringify(adapter))
+      await dockerDingTalk.prepareApp(context)
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
+      if (calendar.handleHttp(body, response)) return true
+      if (dockerDingTalk.handleHttp(body, response)) return true
       if (!modelRequestTexts(body).includes(MARKER)) return false
       modelRequests++
       const id = `remote-docker-event-${modelRequests}`
@@ -289,6 +299,7 @@ export function createDesktopScenario(options) {
         workspacePath,
         timeoutMs: workbenchReadyTimeoutMs,
         deviceId,
+        extraEnvironment: dockerDingTalk.dockerEnvironment,
       })
       const pluginPath = join(resultDir, 'connection-marketplace/source/.codex-plugin/plugin.json')
       const plugin = JSON.parse(await readFile(pluginPath, 'utf8'))
@@ -312,6 +323,15 @@ export function createDesktopScenario(options) {
       const catalog = await rpc('runtime.runner.catalog', {})
       const selectedModel = catalog.models.find(item => item.runtime === 'codex' && item.is_default)
       assert.ok(selectedModel)
+      const owner = await backend('/api/users/me')
+      await dockerDingTalk.verify({
+        rpc,
+        deviceId,
+        selectedModel,
+        userId: owner.id,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await calendar.prepare(rpc, owner.id, selectedModel)
       for (const story of ['ordinary', 'goal', 'pause', 'cancel']) {
         phase = story
         const taskId = `remote-event-${phase}-${randomUUID()}`
@@ -411,6 +431,7 @@ export function createDesktopScenario(options) {
         const requestsBefore = modelRequests
         const oldDevice = await cloud.device(deviceId)
         assert.equal(await docker.destroy(), containerId)
+        if (phase === 'ordinary') await calendar.seed(docker, owner.id)
         const summaryToggle = '[data-testid="environment-info-button"]'
         if (
           (await control.command('getAttribute', summaryToggle, { value: 'aria-expanded' })) ===
@@ -553,6 +574,9 @@ export function createDesktopScenario(options) {
             'A duplicate source record must produce exactly one new native turn'
           )
         }
+        if (phase === 'ordinary') await calendar.verifyQueued(docker, owner.id)
+        if (phase === 'goal') await calendar.verifyExecution(docker, rpc, owner.id)
+        if (phase === 'pause') calendar.verifyNoReplay()
         evidence.push({
           phase,
           originalContainer: containerId,

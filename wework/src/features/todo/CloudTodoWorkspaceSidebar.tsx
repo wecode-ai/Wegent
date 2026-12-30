@@ -5,6 +5,7 @@ import { ProjectSpaceSidebar } from '@wegent/collaboration'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { DesktopSidebarAccount } from '@/components/layout/DesktopSidebarAccount'
 import { DesktopSidebarHeader } from '@/components/layout/DesktopSidebarPrimitives'
+import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { Tooltip } from '@/components/ui/tooltip'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
@@ -45,7 +46,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
       {!embedded ? (
         <aside
           className={cn(
-            'relative shrink-0 overflow-hidden border-r border-border bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200 wework:border-black/[0.08]',
+            'relative shrink-0 select-none overflow-hidden border-r border-border bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200 wework:border-black/[0.08]',
             sidebarCollapsed ? 'w-0 border-r-0' : 'w-[240px]'
           )}
         >
@@ -58,7 +59,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
                     <DesktopWindowControls
                       sidebarCollapsed={false}
                       onToggleSidebar={() => setSidebarCollapsed(true)}
-                      className="gap-0"
+                      buttonClassName={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
                       toggleTestId="cloud-todo-collapse-sidebar"
                     />
                     <Tooltip label={t('workbench.search')} side="bottom" align="end">
@@ -67,7 +68,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
                         type="button"
                         data-testid="cloud-search-toggle"
                         onClick={() => setGlobalSearchOpen(true)}
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500"
+                        className={SIDEBAR_HEADER_ICON_BUTTON_CLASS}
                         aria-label={t('workbench.search')}
                       >
                         <Search className="h-4 w-4" />
@@ -82,7 +83,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
                 icon: <Plus className="h-4 w-4 text-current" />,
                 label: isMyTasksBoard
                   ? t('todo.new_task', '新建任务')
-                  : t('todo.new_issue', '新建 Issue'),
+                  : t('todo.new_issue', '新建事项'),
                 testId: 'cloud-create-issue',
                 selected: issueComposerOpen || createTodoOpen,
                 onClick: () => openIssueCreation(),

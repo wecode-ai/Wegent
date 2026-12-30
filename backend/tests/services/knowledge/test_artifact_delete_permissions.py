@@ -30,8 +30,6 @@ def _service() -> tuple[ArtifactService, MagicMock]:
         SimpleNamespace(id=7),
         repository,
         launcher=AsyncMock(),
-        task_resource_store=MagicMock(),
-        subtask_resource_store=MagicMock(),
     )
     return service, repository
 

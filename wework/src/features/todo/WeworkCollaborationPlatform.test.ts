@@ -1,9 +1,23 @@
+import { subscribeBusinessEvents } from '@/telemetry/businessEvents'
+import { telemetryFeatureForLocation } from '@/telemetry/routes'
+import type { PersonalIssuesApi } from '@/api/personalIssues'
+import {
+  createCollaborationVisit,
+  observePersonalIssues,
+  observeTaskSharing,
+  observeWorkspace,
+} from './collaborationTelemetry'
+import { initialLocation } from './weworkCollaborationRuntime'
+import { RunnerSelectionHost } from '@wegent/collaboration'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { ApiError } from '@/api/http'
 import { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
+import { createLocalDeliveryApi, projectRecords } from './WeworkCollaborationPlatform.testFixtures'
 import { createPersonalHomeTaskDraftStore } from './personalHomeTaskDrafts'
+import { createWorkingMethodsRefresh } from './workingMethodsRefresh'
 import { createWeworkProjectSession, type ProjectSessionInput } from './weworkProjectSession'
 import {
   CloudConnectionContext,
@@ -18,11 +32,17 @@ import type {
 } from '@/features/workbench/workbenchServices'
 import i18n from '@/i18n'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import type {
-  CollaborationApp,
-  CollaborationPlatformLocation,
-  SharedWorkspaceApi,
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import {
+  cloudRunnerModels,
+  runnerModelKey,
+  runnerModelIdentity,
+  createSharedWorkspaceHttpApi,
+  mapCollaborationOwnedAgentDto,
+  type CollaborationApp,
+  type CollaborationPlatformLocation,
+  type SharedWorkspaceApi,
 } from '@wegent/collaboration'
 import {
   createElement,
@@ -259,13 +279,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
           workspaceLocations?: readonly ('local' | 'cloud')[]
         }
         navigate(next: CollaborationPlatformLocation): void
-        renderProjectImporter?: (input: {
-          workspace: Record<string, unknown>
-          mode: 'folder' | 'existing'
-          projects: Record<string, unknown>[]
-          onClose(): void
-          onImported(project: Record<string, unknown>): Promise<void>
-        }) => ReactNode
       }
       navigationApis?: SharedWorkspaceApi[]
       refreshKey?: string
@@ -275,7 +288,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       }): ReactNode
     }) => {
       const [showLocalProject, setShowLocalProject] = useState(false)
-      const [showProjectImporter, setShowProjectImporter] = useState(false)
       return createElement(
         'div',
         {
@@ -321,15 +333,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
             type: 'button',
           },
           'Render local project'
-        ),
-        createElement(
-          'button',
-          {
-            'data-testid': 'collaboration-platform-import-local-project',
-            onClick: () => setShowProjectImporter(true),
-            type: 'button',
-          },
-          'Import local project'
         ),
         ...(['agents', 'teams', 'devices'] as const).map(destination =>
           createElement(
@@ -409,37 +412,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
                 name: 'Local workspace',
               },
             })
-          : null,
-        showProjectImporter
-          ? host.renderProjectImporter?.({
-              workspace: {
-                id: 'wework-local-workspace',
-                location: 'local',
-                name: 'Local workspace',
-              },
-              mode: 'existing',
-              projects: [
-                {
-                  id: 'local-project',
-                  metadata: {
-                    code_project_key: 'runtime-project',
-                    workspace_roots: ['/workspace/imported', 'c:/work/repo'],
-                  },
-                },
-              ],
-              onClose: () => setShowProjectImporter(false),
-              onImported: async project => {
-                setShowProjectImporter(false)
-                host.navigate({
-                  platformView: 'spaces',
-                  workspaceId: String(project.workspace_id),
-                  workspaceView: 'projects',
-                  projectId: String(project.id),
-                  projectView: 'board',
-                  issueId: null,
-                })
-              },
-            })
           : null
       )
     },
@@ -453,44 +425,6 @@ afterEach(() => {
   renderedProjectApis.clear()
   localStorage.clear()
 })
-
-function createLocalDeliveryApi() {
-  return {
-    listCloudProjects: vi.fn().mockResolvedValue({
-      items: [
-        {
-          id: DEFAULT_WORK_ITEM_PROJECT_ID,
-          project_key: 'WORK',
-          name: 'My Tasks',
-          project_store: 'local',
-          metadata: { system_kind: 'default_work_items' },
-          collaboration_groups: [],
-        },
-        {
-          id: 'local-project',
-          name: 'Local project',
-          project_store: 'local',
-          metadata: { code_project_key: 'runtime-project' },
-        },
-      ],
-    }),
-    getBoardSnapshot: vi.fn().mockResolvedValue({
-      items: [],
-      task_bindings: [],
-      members: [],
-      agents: [],
-    }),
-    importLocalCodeProject: vi.fn().mockResolvedValue({
-      id: 'local-project',
-      name: 'Local project',
-      project_store: 'local',
-      metadata: {
-        code_project_key: 'runtime-project',
-        workspace_roots: ['/workspace/imported'],
-      },
-    }),
-  } as unknown as LocalProjectSpaceApi
-}
 
 function createLocalDetailServices() {
   return {
@@ -561,6 +495,260 @@ function createHomeDraft() {
 }
 
 describe('Wework collaboration workspace API', () => {
+  it('counts only visible Issue visits across deep-link hydration and keeps resource IDs local', () => {
+    expect(telemetryFeatureForLocation('/todo', '')).toBe('collaboration')
+    expect(
+      telemetryFeatureForLocation('/todo', '?projectId=' + DEFAULT_WORK_ITEM_PROJECT_ID)
+    ).not.toBe('collaboration')
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    try {
+      const visit = createCollaborationVisit()
+      const issue = { ...initialLocation, projectId: 'private', issueId: 'first' }
+      visit(issue, { workspaceActive: false })
+      expect(events).toEqual([])
+      visit(issue, {})
+      visit({ ...issue, workspaceId: 'resolved' }, {})
+      visit({ ...issue, issueId: 'second' }, {})
+      expect(events).toEqual(
+        Array(2).fill({
+          name: 'collaboration_view_opened',
+          properties: { source: 'local', view: 'issue' },
+        })
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('separates task share destinations without collecting content or identities', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    const api = observeTaskSharing({
+      comment: async () => ({ id: 'comment' }),
+      addCollaborator: vi.fn().mockResolvedValue({}),
+      createShared: async () => ({
+        id: 'private',
+        title: 'private',
+        project_id: null,
+        restricted: false,
+      }),
+    } as unknown as PersonalIssuesApi)
+    try {
+      for (const [projectId, participants, action] of [
+        [undefined, [], 'task_share_private'],
+        [undefined, [2], 'task_share_invited'],
+        ['project', [2], 'task_share_project'],
+      ] as const) {
+        await api.createShared(
+          'request',
+          { device_id: 'device', task_id: 'task', title: 'private' },
+          {
+            title: 'title',
+            description: 'private',
+            participants: [...participants],
+            assignee_id: null,
+            archived: false,
+            status: 'pending',
+            priority: 'medium',
+            due_at: null,
+          },
+          [],
+          projectId
+        )
+        await Promise.resolve()
+        expect(events.splice(0)).toEqual(
+          ['requested', 'succeeded'].map(stage => ({
+            name: 'collaboration_action',
+            properties: { source: 'cloud', action, stage },
+          }))
+        )
+      }
+      // The same dialog remains open on the new issue after a non-project share.
+      await api.comment('private', 'private')
+      await api.addCollaborator('private', 2)
+      await Promise.resolve()
+      expect(events).toEqual([])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('distinguishes confirmed assignments, unverified shares and refused shares', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => {
+      if (event.name === 'collaboration_funnel') events.push(event.properties)
+    })
+    const input = {
+      title: 'private',
+      description: 'private',
+      participants: [] as number[],
+      assignee_id: 1,
+      archived: false,
+      status: 'pending',
+      priority: 'medium',
+      due_at: null,
+    } as const
+    const source = { device_id: 'device', task_id: 'task', title: 'private' }
+    const createShared = vi.fn().mockResolvedValue({
+      id: 'private',
+      title: 'private',
+      project_id: null,
+      restricted: false,
+    })
+    const api = observeTaskSharing({ createShared } as unknown as PersonalIssuesApi, 1)
+    try {
+      await api.createShared('key', source, input, [], 'project')
+      await api.createShared(
+        'key',
+        source,
+        {
+          ...input,
+          resource_participants: [{ kind: 'agent', id: 2 }],
+        },
+        []
+      )
+      const shared = { ...input, participants: [2] }
+      await api.createShared('key', undefined, shared, [])
+      await Promise.resolve()
+      expect(events).toEqual([])
+      await api.createShared('key', source, shared, [])
+      createShared.mockRejectedValueOnce(new Error('private failure'))
+      await expect(api.createShared('key', source, shared, [])).rejects.toThrow('private failure')
+      const original = { id: 'issue', version: 2, assignee_user_id: 1, status: 'pending' }
+      const stale = deferred<typeof original>()
+      const saved = Promise.resolve({ id: 'issue', assignee_id: 2, status: 'pending' })
+      const personal = observePersonalIssues(
+        {
+          issueDetail: () => stale.promise,
+          updateDetail: async () => ({ detail: { ...original, version: 3 } }),
+          updateWithParticipants: () => saved,
+          create: async () => ({
+            creator_id: 1,
+            assignee_id: 1,
+            people: { 1: 'Owner', 2: 'A', 3: 'B', 5: 'C' },
+            metadata: { participants: [2, 3, 5], direct_participants: [5, 2, 3] },
+          }),
+        } as unknown as PersonalIssuesApi,
+        1
+      )
+      // A detail read started before a save can resolve after the saved revision.
+      const pendingRead = personal.issueDetail('issue')
+      await personal.updateDetail('issue', { version: 2, title: 'edited' })
+      stale.resolve(original)
+      await pendingRead
+      const update = personal.updateWithParticipants('issue', {
+        ...shared,
+        assignee_id: 2,
+        version: 3,
+      })
+      expect(update).toBe(saved)
+      await update
+      await personal.create({ ...input, participants: [3, 5, 2] })
+      await Promise.resolve()
+      expect(events).toEqual(
+        [
+          'handoff_requested',
+          'handoff_unconfirmed',
+          'handoff_requested',
+          'handoff_failed',
+          'handoff_requested',
+          'handoff_succeeded',
+          'handoff_requested',
+          'handoff_succeeded',
+        ].map(step => ({ source: 'cloud', step }))
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('separates successful handoffs from status changes on an incoming issue', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => {
+      if (event.name === 'collaboration_funnel') events.push(event.properties)
+    })
+    const change = {
+      by_user_id: 2,
+      trigger: 'user_update',
+      from_status: 'pending',
+      to_status: 'completed',
+    }
+    const issue = {
+      created_by_user_id: 1,
+      status: 'completed',
+      status_history: [change],
+      assignee_user_id: 2,
+    }
+    const api = {
+      projects: {},
+      issues: { assign: async () => issue, update: async () => issue },
+    } as unknown as SharedWorkspaceApi
+    try {
+      const sender = observeWorkspace(api, 'cloud', 1)
+      const recipient = observeWorkspace(api, 'cloud', 2)
+      const assign = { version: 1, assigneeType: 'user', assigneeId: '2' } as const
+      await sender.issues.assign('project', 'issue', assign)
+      await sender.issues.assign('project', 'issue', { ...assign, assigneeId: '3' })
+      await recipient.issues.assign('project', 'issue', assign)
+      await sender.issues.update('issue', { version: 2, status: 'completed' })
+      await recipient.issues.update('issue', { version: 2, status: 'completed' })
+      // A conflict retry can re-read a completion made in another window by the same user.
+      const detail = { ...issue, id: 'personal', version: 3 }
+      const personal = observePersonalIssues(
+        {
+          issueDetail: async () => detail,
+          updateDetail: async () => ({ detail: { ...detail, version: 4 } }),
+        } as unknown as PersonalIssuesApi,
+        2
+      )
+      await personal.issueDetail('personal')
+      await personal.updateDetail('personal', { version: 3, status: 'completed' })
+      await Promise.resolve()
+      expect(events).toEqual(
+        [
+          'handoff_requested',
+          'handoff_succeeded',
+          'handoff_requested',
+          'handoff_unconfirmed',
+          'peer_completed',
+        ].map(step => ({
+          source: 'cloud',
+          step,
+        }))
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('keeps the rejected comment promise and reports no comment text or error details', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    try {
+      const failure = new Error('private failure')
+      const pending = Promise.reject(failure)
+      const api = observeWorkspace(
+        {
+          projects: {},
+          comments: { create: () => pending },
+        } as unknown as SharedWorkspaceApi,
+        'cloud'
+      )
+      const result = api.comments.create('private-id', 'private text')
+      expect(result).toBe(pending)
+      await expect(result).rejects.toBe(failure)
+      expect(events).toEqual(
+        ['requested', 'failed'].map(stage => ({
+          name: 'collaboration_action',
+          properties: { source: 'cloud', action: 'issue_comment', stage },
+        }))
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('opens the linked group execution with Issue scope when its device alias is unavailable', async () => {
     const project = { id: 'project', project_store: 'backend' } as ProjectSessionInput['project']
     const address = { deviceId: 'runtime-alias', taskId: 'group-member-task' }
@@ -695,6 +883,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn(async () => []),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn(async (_projectId: string, input: Record<string, unknown>) => ({
           id: 'LA-default',
           projectId: 'default-work-items',
@@ -729,24 +919,27 @@ describe('Wework collaboration workspace API', () => {
       update: vi.fn().mockRejectedValue(new Error('Local Issue sent to cloud')),
       archive: vi.fn().mockRejectedValue(new Error('Local Issue sent to cloud')),
     }
-    vi.mocked(localDeliveryApi.listCloudProjects).mockResolvedValue({
-      items: [
-        {
-          id: 'local-project',
-          name: 'Local project',
-          project_store: 'local',
-          automatic_processing_rules: [
-            {
-              id: 'local-automation',
-              projectId: 'local-project',
-              name: 'Local automation',
-              enabled: true,
-              version: 1,
-            },
-          ],
-        },
-      ],
-    } as never)
+    Object.assign(
+      localDeliveryApi,
+      projectRecords({
+        items: [
+          {
+            id: 'local-project',
+            name: 'Local project',
+            project_store: 'local',
+            automatic_processing_rules: [
+              {
+                id: 'local-automation',
+                projectId: 'local-project',
+                name: 'Local automation',
+                enabled: true,
+                version: 1,
+              },
+            ],
+          },
+        ],
+      })
+    )
     const getAgent = vi.fn(async () => ({
       teamId: 91,
       botId: 92,
@@ -889,6 +1082,45 @@ describe('Wework collaboration workspace API', () => {
     expect(getProject).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent('workspace')
   })
+
+  it.each([
+    [403, undefined, true],
+    [404, undefined, true],
+    [403, 'invited-issue', false],
+    [500, undefined, false],
+  ] as const)(
+    'handles a restored board returning %s with focus %s',
+    async (status, focusedItemId, reset) => {
+      const onActiveProjectChange = vi.fn()
+      const get = vi.fn().mockRejectedValue(new ApiError('Project lookup failed', status))
+      render(
+        createElement(WeworkCollaborationPlatform, {
+          homeDraft: createHomeDraft(),
+          user: { id: 2, user_name: 'member', email: 'member@example.org' } as never,
+          localProjects: [],
+          services: { sharedWorkspaceApi: { projects: { get } } } as never,
+          activeProjectRef: { projectStore: 'backend', projectId: 'previous-project' },
+          focusedItemId,
+          onActiveProjectChange,
+        })
+      )
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(get).toHaveBeenCalledWith('previous-project')
+      if (reset) {
+        expect(onActiveProjectChange).toHaveBeenCalledWith(null)
+        expect(screen.getByTestId('collaboration-platform-location')).not.toHaveTextContent(
+          'previous-project'
+        )
+      } else {
+        expect(onActiveProjectChange).not.toHaveBeenCalled()
+        expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent(
+          'previous-project'
+        )
+      }
+    }
+  )
 
   it('resumes controlled project synchronization after navigation loading fails', async () => {
     const getProject = vi.fn(async (projectId: string) => {
@@ -1199,6 +1431,23 @@ describe('Wework collaboration workspace API', () => {
         backendTaskId: null,
         linkedAt: '2026-10-20T00:00:00Z',
       }
+      const lifecycle = new RuntimeTaskLifecycleStore()
+      if (status === 'active') {
+        lifecycle.syncRuntimeWork(
+          runtimeWork(
+            [
+              runtimeTask({
+                taskId: binding.taskId,
+                status: 'running',
+                running: true,
+                interactionStatus: 'waitingForUserInput',
+              }),
+              runtimeTask({ taskId: 'unrelated-task', status: 'running', running: true }),
+            ],
+            binding.deviceId
+          )
+        )
+      }
       const pendingRead = deferred<{ success: boolean; code?: string }>()
       const listBindings = vi
         .fn()
@@ -1236,6 +1485,7 @@ describe('Wework collaboration workspace API', () => {
             issueId: issue.id,
           },
           project: project as never,
+          runtimeTaskLifecycle: lifecycle.getSnapshot(),
           runtimePort: { bindTask: vi.fn(), unbindTask: vi.fn() },
           services: {
             standInApi: {
@@ -1257,7 +1507,7 @@ describe('Wework collaboration workspace API', () => {
           issue,
           allIssues: [issue],
           assignments: [],
-          taskBindings: [],
+          taskBindings: status === 'active' ? [binding] : [],
           onChange: vi.fn(),
           onClose: vi.fn(),
           onCreateTask: vi.fn(),
@@ -1271,6 +1521,11 @@ describe('Wework collaboration workspace API', () => {
         }
       const editor = detail().props.children(vi.fn())
       expect(editor.props.existingTaskSource?.port.bindTask).toBeTypeOf('function')
+      if (status === 'active') {
+        expect(editor.props.taskExecutionStates).toEqual({
+          [binding.id]: { status: 'running', waitingForUserInput: true },
+        })
+      }
       if (status === 'activity') {
         expect(editor.props.onOpenRuntimeTask).toBeTypeOf('function')
         await act(async () => {
@@ -1751,6 +2006,26 @@ describe('Wework collaboration workspace API', () => {
     ).toHaveAttribute('data-refresh-key', '2')
   })
 
+  it.each(['failed', 'cancelled'] as const)(
+    'refreshes saved responsibilities once when a review ends as %s after a write',
+    outcome => {
+      const store = new RuntimeTaskLifecycleStore('review-' + outcome)
+      const review = createWorkingMethodsRefresh(store)
+      const address = { deviceId: 'local', taskId: 'review' }
+      const snapshots: string[] = []
+      let saved = 'original'
+      const stop = review.subscribeWorkingMethods(() => snapshots.push(saved))
+      review.onReviewAddress(address)
+      store.turnStarted(address, 'turn-1')
+      saved = 'updated'
+      expect(snapshots).toEqual([])
+      store.turnSettled(address, 'turn-1', outcome)
+      store.executorSettled(address)
+      stop()
+      expect(snapshots).toEqual(['updated'])
+    }
+  )
+
   it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {
     vi.useFakeTimers()
     const lifecycleStore = new RuntimeTaskLifecycleStore('local-board-refresh-scope')
@@ -2105,6 +2380,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn(async () => []),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault,
         create: vi.fn(),
         update: vi.fn(),
@@ -2135,6 +2412,37 @@ describe('Wework collaboration workspace API', () => {
     warning.mockRestore()
   })
 
+  it('advertises the installed runtimes only on the matching local environment', async () => {
+    const details = createLocalDetailServices()
+    const listInventory = vi
+      .fn()
+      .mockResolvedValue([{ device_key: 'local-device', runtimes: ['acp'] }])
+    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, {
+      ...details,
+      deviceApi: {
+        ...details.deviceApi,
+        listDevices: vi.fn().mockResolvedValue([
+          { id: 7, device_id: 'local-device', device_type: 'local', status: 'online' },
+          { id: 8, device_id: 'other-device', device_type: 'app', status: 'online' },
+          { id: 9, device_id: 'remote-device', device_type: 'remote', status: 'online' },
+        ]),
+      },
+      localProjectChatAgentApi: createLocalProjectChatAgentApi(
+        vi.fn(),
+        1,
+        undefined,
+        undefined,
+        listInventory
+      ),
+    })!
+
+    await expect(api.projects.listExecutionEnvironments!('local-project')).resolves.toMatchObject([
+      { device_key: 'local-device', coding_tools: ['acp'] },
+      { device_key: 'other-device', coding_tools: [] },
+    ])
+    expect(listInventory).toHaveBeenCalledExactlyOnceWith(undefined)
+  })
+
   it('initializes the latest persisted local environment when the rendered version is stale', async () => {
     const executionEnvironment = {
       repositories: [],
@@ -2151,7 +2459,7 @@ describe('Wework collaboration workspace API', () => {
       }))
     const delivery = {
       ...createLocalDeliveryApi(),
-      listCloudProjects: vi.fn().mockResolvedValue({
+      ...projectRecords({
         items: [
           {
             id: DEFAULT_WORK_ITEM_PROJECT_ID,
@@ -2230,7 +2538,7 @@ describe('Wework collaboration workspace API', () => {
     })
     const delivery = {
       ...createLocalDeliveryApi(),
-      listCloudProjects: vi.fn().mockResolvedValue({
+      ...projectRecords({
         items: [
           {
             id: DEFAULT_WORK_ITEM_PROJECT_ID,
@@ -2273,6 +2581,108 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
+  it.each([
+    ['stale', 'native'],
+    ['stale', 'cloud'],
+    ['missing', 'native'],
+  ])('configures a %s automation model with %s', async (initial, source) => {
+    const model = {
+      source: 'native',
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'available',
+    } as const
+    const cloud = {
+      name: 'replacement',
+      type: 'public',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai', apiFormat: 'chat/completions' },
+    } as const
+    const replacement = source === 'cloud' ? cloudRunnerModels([cloud])[0] : model
+    const pending = deferred<(typeof cloud)[]>()
+    const listModels = vi.fn(async () => [cloud])
+    if (initial === 'missing') listModels.mockReturnValueOnce(pending.promise)
+    else listModels.mockRejectedValueOnce(new Error('Offline'))
+    const rule = {
+      id: 'rule',
+      version: 1,
+      targetKind: 'agent',
+      targetId: 'agent',
+      enabled: false,
+      runnerSelection:
+        initial === 'stale' ? { model: { ...model, model_id: 'removed' } } : undefined,
+    }
+    const project = {
+      id: 'local-project',
+      name: 'Local',
+      project_store: 'local',
+      version: 1,
+      automatic_processing_rules: [rule],
+    }
+    const updateCloudProject = vi.fn(async () => ({ ...project, version: 2 }))
+    const delivery = {
+      getCloudProject: async () => project,
+      updateCloudProject,
+    } as unknown as DeliveryApi
+    const details = {
+      localProjectChatAgentApi: {
+        listModels,
+        list: async () => [
+          {
+            id: 'agent',
+            runtime: 'codex',
+            executionPolicy: { mode: 'fixed', environment_id: 'device' },
+            modelPolicy: { mode: 'user_select' },
+          },
+        ],
+        listRunnerEnvironments: async () => [
+          { id: 'device', project_authorized: true, status: 'online', models: [model] },
+        ],
+      },
+    } as unknown as ProjectSpaceDetailServices
+    const api = createLocalWorkspaceApi(delivery, 1, 'admin', null, details)!.automations!
+    const view = render(createElement(RunnerSelectionHost))
+    try {
+      await expect(
+        api.update(project.id, rule.id, {
+          version: 1,
+          enabled: true,
+          runnerSelection: { model: { ...model, model_id: 'invalid' } },
+        })
+      ).rejects.toThrow('RUNNER_MODEL_UNAVAILABLE')
+      expect(screen.queryByTestId('runner-selection-dialog')).toBeNull()
+      expect(updateCloudProject).not.toHaveBeenCalled()
+      const save = api.update(project.id, rule.id, { version: 1, enabled: true })
+      if (initial === 'missing') await waitFor(() => expect(listModels).toHaveBeenCalledOnce())
+      else await screen.findByTestId('runner-selection-retry-cloud-models')
+      await waitFor(() => expect(screen.getByTestId('runner-selection-model')).toBeEnabled())
+      if (source === 'cloud') {
+        fireEvent.click(screen.getByTestId('runner-selection-retry-cloud-models'))
+        await waitFor(() =>
+          expect(screen.queryByTestId('runner-selection-retry-cloud-models')).toBeNull()
+        )
+      }
+      const user = userEvent.setup()
+      await user.click(screen.getByTestId('runner-selection-model'))
+      const option = await screen.findByTestId(
+        'runner-selection-model-option-' + runnerModelKey(replacement)
+      )
+      await user.click(option)
+      await user.click(screen.getByTestId('runner-selection-confirm'))
+      expect(screen.queryByTestId('runner-selection-dialog')).toBeNull()
+      await expect(save).resolves.toMatchObject({
+        enabled: true,
+        runnerSelection: { model: runnerModelIdentity(replacement) },
+      })
+      expect(listModels).toHaveBeenCalledTimes(source === 'cloud' ? 2 : 1)
+      expect(updateCloudProject).toHaveBeenCalledOnce()
+    } finally {
+      view.unmount()
+      pending.resolve([])
+    }
+  })
+
   it('routes local automatic processing CRUD through the combined platform API', async () => {
     let project = {
       id: 'local-project',
@@ -2283,6 +2693,7 @@ describe('Wework collaboration workspace API', () => {
     }
     const deliveryApi = {
       listCloudProjects: vi.fn(async () => ({ items: [project] })),
+      getCloudProject: vi.fn(async () => project),
       updateCloudProject: vi.fn(async (_projectId: string, input: Record<string, unknown>) => {
         project = {
           ...project,
@@ -2334,12 +2745,15 @@ describe('Wework collaboration workspace API', () => {
 
     const updated = await api?.automations?.update('local-project', created!.id, {
       name: '更新后的自动处理',
+      targetId: 'agent-2',
       version: created!.version,
     })
 
     expect(updated).toMatchObject({
       id: created!.id,
       name: '更新后的自动处理',
+      targetId: 'agent-2',
+      targetName: 'agent-2',
       version: 2,
     })
     await expect(api?.automations?.remove('local-project', created!.id)).resolves.toEqual({
@@ -2488,8 +2902,10 @@ describe('Wework collaboration workspace API', () => {
     expect(listCloudIssues).not.toHaveBeenCalled()
   })
 
-  it('does not route local Issue lookup failures to the cloud API', async () => {
-    const localFailure = new ApiError('Local Issue storage is unavailable', 500)
+  it.each([
+    new ApiError('Local Issue storage is unavailable', 500),
+    new DshExecutorTransportError('runtime_unavailable', 'Local task not found', true),
+  ])('does not route local Issue lookup failures to the cloud API: %s', async localFailure => {
     const localDeliveryApi = {
       ...createLocalDeliveryApi(),
       getLoopItem: vi.fn().mockRejectedValue(localFailure),
@@ -2510,7 +2926,10 @@ describe('Wework collaboration workspace API', () => {
     expect(getCloudIssue).not.toHaveBeenCalled()
   })
 
-  it('uses the cloud API when a local Issue lookup reports not found', async () => {
+  it.each([
+    new ApiError('Issue not found', 404),
+    new DshExecutorTransportError('not_found', 'task not found'),
+  ])('uses the cloud API when a local Issue lookup reports not found: %s', async missing => {
     const cloudIssue = {
       id: 'cloud-issue',
       cloud_project_id: 'cloud-project',
@@ -2518,7 +2937,7 @@ describe('Wework collaboration workspace API', () => {
     }
     const localDeliveryApi = {
       ...createLocalDeliveryApi(),
-      getLoopItem: vi.fn().mockRejectedValue(new Error('Local task not found')),
+      getLoopItem: vi.fn().mockRejectedValue(missing),
     } as unknown as DeliveryApi
     const getCloudIssue = vi.fn().mockResolvedValue(cloudIssue)
     const api = createWeworkPlatformApi(
@@ -2557,7 +2976,7 @@ describe('Wework collaboration workspace API', () => {
       } as unknown as SharedWorkspaceApi,
       createLocalWorkspaceApi(
         {
-          listCloudProjects: vi.fn(async () => ({ items: records })),
+          ...projectRecords({ items: records }),
           updateCloudProject: update,
         } as unknown as DeliveryApi,
         1,
@@ -2618,15 +3037,15 @@ describe('Wework collaboration workspace API', () => {
     }
     const adopted = { ...original, id: 'adopted', name: 'Adopted' }
     let project = { id: 'local-project', version: 1, collaboration_groups: [original] }
-    const list = vi.fn(async () => ({ items: [project] }))
-    list.mockImplementationOnce(async () => {
+    const getCloudProject = vi.fn(async () => project)
+    getCloudProject.mockImplementationOnce(async () => {
       const snapshot = project
       project = { ...project, version: 2, collaboration_groups: [original, adopted] }
-      return { items: [snapshot] }
+      return snapshot
     })
     const api = createLocalWorkspaceApi(
       {
-        listCloudProjects: list,
+        getCloudProject,
         updateCloudProject: async (_id: string, input: typeof project) => {
           if (input.version !== project.version) throw new Error('Project version conflict')
           project = {
@@ -2680,18 +3099,94 @@ describe('Wework collaboration workspace API', () => {
     ])
   })
 
+  it('checks editor runtimes during discovery without hiding shared or project agents', async () => {
+    const agents = [
+      { team_id: 1, name: 'a', runtime: 'Chat' },
+      { team_id: 2, name: 'missing-bot', runtime: '' },
+      { team_id: 3, name: 'no-shell', runtime: null, shared: false },
+      { team_id: 4, name: 'unknown', status: 'available' },
+      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available', completed_tasks_30d: 7 },
+      { team_id: 6, name: 'claude', runtime: 'ClaudeCode' },
+      { team_id: 7, name: 'acp', runtime: 'ACP' },
+      {
+        team_id: 8,
+        name: 'shared',
+        runtime: null,
+        shared: true,
+        can_delegate: true,
+        can_maintain: true,
+      },
+    ]
+    const get = vi.fn().mockResolvedValue({ agents, execution_environments: [] })
+    const cloud = createSharedWorkspaceHttpApi({
+      get,
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    })
+    const api = createWeworkPlatformApi(
+      cloud as unknown as SharedWorkspaceApi,
+      {
+        resources: {
+          list: async () => ({
+            agents: [
+              { id: 'local', name: 'local', runtime: 'claude_code' },
+              { id: 'unsupported', name: 'unsupported', runtime: 'Chat' },
+            ],
+            execution_environments: [],
+          }),
+        },
+      } as unknown as SharedWorkspaceApi
+    )!
+    const market = await api.resources!.list({ market: true })
+    expect(market.agents).toMatchObject([
+      { id: 'local', location: 'local' },
+      { name: 'codex', status: 'available' },
+      { name: 'claude' },
+      { name: 'acp' },
+      { name: 'shared', shared: true, canDelegate: true, canMaintain: true },
+    ])
+    expect(get).toHaveBeenCalledExactlyOnceWith('/v1/resources?catalog=agents')
+    const discovery = await api.resources!.list({ market: true, discovery: true })
+    expect(discovery.agents.map(agent => agent.name)).toEqual(['codex', 'claude', 'acp', 'shared'])
+    expect(discovery.agents[0].completedTasks30d).toBe(7)
+    expect(get).toHaveBeenLastCalledWith('/v1/resources?catalog=agents&include_activity=true')
+    const project = await api.resources!.list({ market: true, projectId: 'project' })
+    expect(project.agents).toEqual(agents.map(mapCollaborationOwnedAgentDto))
+  })
+
   it('keeps the local resource catalog available when default-Agent provisioning fails', async () => {
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const detailServices = {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockRejectedValue(new Error('list unavailable')),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn().mockRejectedValue(new Error('agent unavailable')),
         create: vi.fn(),
       },
     } as unknown as ProjectSpaceDetailServices
     const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)!
 
+    const combined = createWeworkPlatformApi(
+      {
+        workspaces: {},
+        resources: {
+          list: async () => ({
+            agents: [{ id: 'cloud', runtime: 'Codex' }],
+            execution_environments: [],
+          }),
+        },
+      } as unknown as SharedWorkspaceApi,
+      api
+    )
+    await expect(combined!.resources!.list({ market: true })).resolves.toMatchObject({
+      agents: [{ id: 'cloud' }],
+      unavailableSource: 'local',
+    })
+    expect(detailServices.localProjectChatAgentApi!.ensureDefault).not.toHaveBeenCalled()
+    diagnostic.mockClear()
     await expect(api.resources!.list()).resolves.toMatchObject({ agents: [] })
     expect(
       diagnostic.mock.calls.map(([prefix, record]) => [prefix, JSON.parse(String(record))])
@@ -2727,6 +3222,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([]),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['acp']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['acp'] }]),
         ensureDefault,
         create: vi.fn(),
       },
@@ -2739,13 +3236,16 @@ describe('Wework collaboration workspace API', () => {
       id: 'LA-default',
       name: 'current-device-agent',
       displayName: '当前设备智能体',
-      runtime: 'codex',
+      runtime: 'acp',
       status: 'active',
       version: 1,
     })
 
     await expect(Promise.all([resources, workspaceAgents])).resolves.toHaveLength(2)
-    expect(ensureDefault).toHaveBeenCalledOnce()
+    expect(ensureDefault).toHaveBeenCalledExactlyOnceWith(
+      DEFAULT_WORK_ITEM_PROJECT_ID,
+      expect.objectContaining({ runtime: 'acp' })
+    )
   })
 
   it.each(['current-device-agent'])(
@@ -2804,6 +3304,7 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([defaultAgent]),
+        listEnvironments: vi.fn().mockResolvedValue([]),
         ensureDefault: vi.fn(),
         create: vi.fn(),
         archive,
@@ -2839,11 +3340,14 @@ describe('Wework collaboration workspace API', () => {
       id: 'LA-default',
       name: 'current-device-agent',
       displayName: '当前设备智能体',
+      executionPolicy: { mode: 'user_select' },
     }
     const detailServices = {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([localAgent]),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn(async () => defaultAgent),
         create: vi.fn(),
       },
@@ -2861,8 +3365,8 @@ describe('Wework collaboration workspace API', () => {
 
     await expect(api?.resources?.list()).resolves.toMatchObject({
       agents: [
-        { id: 'LA-local', location: 'local' },
-        { id: 'LA-default', location: 'local', deletable: false },
+        { id: 'LA-local', location: 'local', hasFixedDevice: true },
+        { id: 'LA-default', location: 'local', deletable: false, hasFixedDevice: false },
       ],
     })
   })
@@ -3023,23 +3527,26 @@ describe('Wework collaboration workspace API', () => {
 
   it('filters the system My Tasks project from local and cloud collaboration lists', async () => {
     const localDeliveryApi = createLocalDeliveryApi()
-    vi.mocked(localDeliveryApi.listCloudProjects).mockResolvedValue({
-      items: [
-        {
-          id: 'default-work-items',
-          project_key: 'WORK',
-          name: '我的任务',
-          project_store: 'local',
-          metadata: { system_kind: 'default_work_items' },
-        },
-        {
-          id: 'local-project',
-          project_key: 'LOCAL',
-          name: 'Local project',
-          project_store: 'local',
-        },
-      ],
-    } as never)
+    Object.assign(
+      localDeliveryApi,
+      projectRecords({
+        items: [
+          {
+            id: 'default-work-items',
+            project_key: 'WORK',
+            name: '我的任务',
+            project_store: 'local',
+            metadata: { system_kind: 'default_work_items' },
+          },
+          {
+            id: 'local-project',
+            project_key: 'LOCAL',
+            name: 'Local project',
+            project_store: 'local',
+          },
+        ],
+      })
+    )
     const listCloudProjects = vi.fn().mockResolvedValue([
       {
         id: 'default-work-items',

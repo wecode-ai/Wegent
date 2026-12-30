@@ -85,12 +85,13 @@ describe("Issue creation through the task composer port", () => {
             members={members}
             agents={
               [
-                { id: "agent-1", name: "研发助手", status: "active" },
+                { id: 'agent-1', name: 'dev', displayName: '研发助手', status: 'active', wegentTeamId: 91 },
+                { id: 'revoked', name: '不可用', team_id: 92, can_use: false },
               ] as import("../ports/SharedWorkspaceApi").WorkspaceProjectAgent[]
             }
             groups={
               [
-                { id: "squad-1", name: "交付小队" },
+                { id: "squad-1", name: "交付小队", leader: { kind: "agent", id: "42", name: "交付助手", responsibility: "交付" } },
               ] as import("../types").CollaborationGroup[]
             }
             projects={[]}
@@ -193,9 +194,11 @@ describe("Issue creation through the task composer port", () => {
         null,
         [file],
       );
+      expect(port!.members.filter(item => item.type === 'agent').map(item => item.metaLabel))
+        .toEqual(['Wegent 智能体'])
       for (const [kind, id, title] of [
         ["agent", "agent-1", "研发助手"],
-        ["group", "squad-1", "交付小队"],
+        ["group", "squad-1", "交付助手"],
       ] as const) {
         const candidate = port!.members.find((item) => item.type === kind)!;
         expect(parseComposerMentions(candidate.reference!)[0].label).toBe(

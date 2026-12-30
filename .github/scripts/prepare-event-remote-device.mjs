@@ -55,11 +55,16 @@ try {
     dshRoot: resolve("wework/dsh"),
     nodeExecutable: process.execPath,
     destination: join(directory, "connection-runtime"),
+    preparedCollectors: join(artifact, "e2e-client", "collectors"),
   });
   await rm(unpacked, { recursive: true });
   await cp(
     join(artifact, "electron-app/resources/bin/wegent-executor"),
     join(directory, "executor"),
+  );
+  await cp(
+    join(artifact, "electron-app/resources/bin/dws"),
+    join(directory, "dws"),
   );
   await cp(
     join(artifact, "codex/x86_64-unknown-linux-gnu"),
@@ -94,6 +99,21 @@ try {
     image,
     "--version",
   ]);
+  const { stdout: dwsVersionRaw } = await execute("docker", [
+    "run",
+    "--rm",
+    "--entrypoint",
+    "/opt/wegent/dws",
+    image,
+    "version",
+    "--format",
+    "json",
+  ]);
+  const dwsVersion = JSON.parse(dwsVersionRaw);
+  assert.ok(
+    typeof dwsVersion?.version === "string" && dwsVersion.version.length > 0,
+    `Bundled Docker dws version check failed: ${dwsVersionRaw}`,
+  );
 } finally {
   await rm(directory, { recursive: true, force: true });
   if (baseTagged) await execute("docker", ["image", "rm", localBase]);

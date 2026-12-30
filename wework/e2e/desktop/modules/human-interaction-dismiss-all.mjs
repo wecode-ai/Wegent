@@ -1,3 +1,5 @@
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { openSidebarTools } from './sidebar-tools.mjs'
 import assert from 'node:assert/strict'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import {
@@ -55,8 +57,7 @@ export async function verifyDismissAll(control, timeoutMs, taskId) {
   const send = `${ORIGINAL} [data-testid="send-message-button"]:not(:disabled)`
   await control.command('waitFor', send)
   await control.command('click', send)
-  await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-  await control.command('click', `${PAGE} [data-testid="interactions-history"]`)
+  await openInteractionInbox(control, { showPending: true })
   await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
     text: '2',
     timeoutMs,
@@ -79,7 +80,11 @@ export async function verifyDismissAll(control, timeoutMs, taskId) {
     return transcript.messages.filter(message => message.role === 'user').map(message => message.id)
   }
   const before = await readUserMessages()
-  await control.command('click', `${PAGE} [data-testid="interactions-dismiss-all"]`)
+  const dismiss = '[data-testid="interactions-dismiss-all"]'
+  await control.command('waitFor', dismiss, { visible: false })
+  await openSidebarTools(control)
+  await control.command('clickWhenEnabled', dismiss, { visible: true })
+  await control.command('waitFor', dismiss, { visible: false })
   await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
     text: '0',
   })

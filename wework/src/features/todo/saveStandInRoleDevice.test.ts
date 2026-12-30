@@ -1,9 +1,19 @@
-import { newStandInRole, type StandInSourceConnection } from '@/api/personalStandIn'
+import {
+  newStandInRole,
+  type StandInRole,
+  type StandInSourceConnection,
+} from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { describe, expect, it, vi } from 'vitest'
 import { standInProfile } from './personalStandInSettings.testFixtures'
 import { PersonalAssistantSavePreflightError } from './personalAssistantDeviceSettings'
 import { saveStandInRoleDevice } from './saveStandInRoleDevice'
+import {
+  ASSISTANT_MARKET_VIEW,
+  hasConnectionDraft,
+  planRoleSave,
+  rebaseConnectionDraft,
+} from './standInConnectionSettingsModel'
 
 const connection: StandInSourceConnection = {
   providerId: '@wegent/dsh-connection-git/github',
@@ -56,6 +66,38 @@ function fixture(status: string, options: { staleSource?: boolean; editedName?: 
     })
   return { move, save }
 }
+
+it('saves watches on the current assistant and keeps the pending move and unrelated edits', () => {
+  const saved: StandInRole = {
+    ...newStandInRole('source', 'role'),
+    name: 'Saved',
+    connections: [connection],
+  }
+  const watch = {
+    providerId: ASSISTANT_MARKET_VIEW,
+    profile: 'fixture',
+    kind: 'watch',
+    id: 'watch-1',
+    name: 'Watch',
+    policy: { automatic: true, askBeforeAct: true },
+  }
+  const paused = { ...connection, paused: true }
+  const draft: StandInRole = {
+    ...saved,
+    name: 'Draft',
+    executionDeviceId: 'target',
+    connections: [paused, watch],
+  }
+  const submission = planRoleSave(saved, draft, ASSISTANT_MARKET_VIEW, true)
+  expect(submission.kind).toBe('scope')
+  expect(submission.role).toEqual({ ...saved, enabled: true, connections: [connection, watch] })
+  const accepted = { ...submission.role, version: 2 }
+  const remaining = rebaseConnectionDraft(draft, saved, accepted, ASSISTANT_MARKET_VIEW)
+  expect(remaining).toEqual({ ...draft, enabled: true, version: 2, connections: [watch, paused] })
+  expect(hasConnectionDraft(remaining, accepted, ASSISTANT_MARKET_VIEW)).toBe(false)
+  expect(planRoleSave(accepted, remaining, null, true)).toEqual({ kind: 'move', role: remaining })
+  expect(planRoleSave(accepted, remaining, connection.providerId, true).kind).toBe('move')
+})
 
 describe('moving a role with a bound webhook', () => {
   it('rejects a stale source before staging any destination settings', async () => {

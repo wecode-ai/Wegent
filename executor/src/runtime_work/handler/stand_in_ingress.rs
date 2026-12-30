@@ -1,10 +1,13 @@
 //! Every connected identity receives source messages under its saved session policy.
+mod connector_watch;
+
 use super::stand_in::settings_error;
 use super::*;
 use crate::runtime_work::connection_host::{assistant_scope, call_scoped, is_temporary_provider};
 use crate::task_runtime::personal_stand_in::{
     requires_dingtalk_delegation, source_collection_namespace, source_provider,
     stand_in_collection_connection, stand_in_connection, stand_in_identities,
+    CONNECTOR_MARKET_PROVIDER,
 };
 use crate::task_runtime::stand_in_projection::project_visible_work;
 
@@ -19,6 +22,7 @@ enum ConnectionSubscriber {
 
 #[derive(Default)]
 pub(super) struct ConnectionSubscribers {
+    watches: connector_watch::Schedule,
     maintenance_at: i64,
     jobs: [Option<tokio::task::JoinHandle<()>>; 5],
 }
@@ -35,13 +39,28 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let handler = self.clone();
+        runtime.spawn(self.clone().run_timer_schedule());
+        let mut released = self.ci_turn_released.subscribe();
         runtime.spawn(async move {
             loop {
-                handler.connection_observation_wakeup.notified().await;
-                if let Err(error) = handler
-                    .dispatch_conversation_connection_events(false, false)
-                    .await
-                {
+                let task = tokio::select! {
+                    _ = handler.connection_observation_wakeup.notified() => None,
+                    next = released.recv() => match next {
+                        Ok(task) => Some(task),
+                        // Notifications are hints. Replay durable wakeups on overflow.
+                        Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                };
+                let result = match task {
+                    Some(task) => handler.dispatch_released_ci_waits(&task).await,
+                    None => {
+                        handler
+                            .dispatch_conversation_connection_events(false, false)
+                            .await
+                    }
+                };
+                if let Err(error) = result {
                     log_executor_event("Connection event delivery failed", &[("code", error.code)]);
                 }
             }
@@ -135,6 +154,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn poll_connection_stand_ins(&self) -> Result<(), AppIpcError> {
+        self.reconcile_watch_account();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         for settings in store
             .all_personal_stand_ins(&self.device_id)
@@ -149,7 +169,7 @@ impl RuntimeWorkRpcHandler {
                 .filter(|role| self.stand_in_role_runs_here(role))
                 .cloned()
                 .collect();
-            let sources = collection_sources(&receiving);
+            let mut sources = collection_sources(&receiving);
             if !sources.is_empty() {
                 if let Err(error) = self.verify_local_stand_in_owner(user) {
                     log_executor_event(
@@ -161,6 +181,7 @@ impl RuntimeWorkRpcHandler {
             }
             let store_ref = &store;
             let version = &settings["version"];
+            self.schedule_watches(&store, user, version, &mut sources)?;
             let mut collection = stream::iter(sources.into_values())
                 .map(|(source, roles)| async move {
                     self.poll_stand_in_connection_source(store_ref, user, &source, &roles, version)
@@ -239,25 +260,30 @@ impl RuntimeWorkRpcHandler {
         source: &Value,
         roles: &[Value],
         version: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<Option<i64>, AppIpcError> {
         let mut state = store
             .stand_in_source(user, source)
             .map_err(settings_error)?;
-        if ["enabledAfter", "generation", "subscriptionId"]
-            .into_iter()
-            .any(|key| state["source"][key] != source[key])
-        {
+        if !connector_watch::same_checkpoint_source(&state["source"], source) {
             state = Value::Null;
+        }
+        if connector_watch::pending(source, &state) {
+            return Ok(state["checkpoint"]["nextDueMs"].as_i64());
         }
         // Older versions could leave this source waiting an hour on the same timed-out query.
         let legacy_timeout = is_dingtalk_group_timeout(source, &state["error"]["code"])
             && state["checkpoint"]["windowMinutes"].is_null();
         if !legacy_timeout && collection_retry_pending(&state, version) {
-            return Ok(());
+            return Ok(state["retryAt"].as_i64());
         }
         let outcome = self
             .collect_connection_source(store, user, source, roles, &state, version)
             .await;
+        if source_provider(source) == CONNECTOR_MARKET_PROVIDER
+            && self.watch_account() != Some(user)
+        {
+            return Ok(None);
+        }
         save_collection_result(store, user, source, version, &state, outcome)
     }
 
@@ -271,7 +297,7 @@ impl RuntimeWorkRpcHandler {
         settings_version: &Value,
     ) -> Result<Value, AppIpcError> {
         let _stage = super::stand_in_diagnostics::CoordinationStage::start(user, "collect_source");
-        let checkpoint = state.get("checkpoint").cloned().unwrap_or_else(|| {
+        let mut checkpoint = state.get("checkpoint").cloned().unwrap_or_else(|| {
             if source_provider(source) == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
                 && state["after"].is_string()
             {
@@ -284,6 +310,19 @@ impl RuntimeWorkRpcHandler {
                 Value::Null
             }
         });
+        let mut gaps = state["collectionGaps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if is_dingtalk_all_message_group(source) {
+            bound_dingtalk_group_recovery(
+                source,
+                &mut checkpoint,
+                &mut gaps,
+                chrono::Utc::now(),
+                is_dingtalk_group_timeout(source, &state["error"]["code"]),
+            );
+        }
         let provider = source_provider(source);
         let scope = if is_temporary_provider(provider) {
             let [role] = roles else {
@@ -296,13 +335,20 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let page = call_scoped(
-            "collectObservation",
-            Some(provider),
-            json!({"source":source,"checkpoint":checkpoint}),
-            scope.as_deref(),
-        )
-        .await?;
+        let page = if provider == CONNECTOR_MARKET_PROVIDER {
+            connector_watch::validate_version(store, user, settings_version)?;
+            self.observe_connector(store, user, source, roles, &checkpoint)
+                .await
+                .map_err(|error| error.with_retry_after_ms(connector_watch::INTERVAL_MS))?
+        } else {
+            call_scoped(
+                "collectObservation",
+                Some(provider),
+                json!({"source":source,"checkpoint":checkpoint}),
+                scope.as_deref(),
+            )
+            .await?
+        };
         let messages = page["events"]
             .as_array()
             .ok_or_else(|| {
@@ -315,8 +361,24 @@ impl RuntimeWorkRpcHandler {
                 "Missing connection checkpoint",
             )
         })?;
-        validate_collection_version(store, user, &self.device_id, settings_version)?;
-        let next = json!({"checkpoint":checkpoint});
+        if let Some(gap) = page.get("coverageGap").filter(|gap| gap.is_object()) {
+            if gaps.last() != Some(gap) {
+                gaps.push(gap.clone());
+                if gaps.len() > 20 {
+                    let excess = gaps.len() - 20;
+                    gaps.drain(0..excess);
+                }
+            }
+        }
+        if provider == CONNECTOR_MARKET_PROVIDER {
+            connector_watch::validate_version(store, user, settings_version)?;
+        } else {
+            validate_collection_version(store, user, &self.device_id, settings_version)?;
+        }
+        let mut next = json!({"checkpoint":checkpoint});
+        if !gaps.is_empty() {
+            next["collectionGaps"] = Value::Array(gaps);
+        }
         let event_count = messages.len();
         let page = (messages, next);
         let next = self
@@ -346,9 +408,11 @@ impl RuntimeWorkRpcHandler {
         roles: &[Value],
         page: (Vec<Value>, Value),
     ) -> Result<Value, AppIpcError> {
-        let (messages, next) = page;
+        let (messages, mut next) = page;
+        let has_gaps = next["collectionGaps"].is_array();
+        let mut gaps_stored = false;
         let mut failure = None;
-        for message in messages {
+        for mut message in messages {
             let concrete = concrete_connection_source(source, &message)?;
             let source = &concrete;
             if git_message_is_echo(store, user, source, &message)? {
@@ -366,6 +430,7 @@ impl RuntimeWorkRpcHandler {
             LocalTaskStore::validate_connection_message_version(&message)
                 .map_err(settings_error)?;
             message_time(&message["at"])?;
+            let mut gaps_attached = false;
             let mut manual_roles = Vec::new();
             let mut matched = false;
             for role in roles {
@@ -398,6 +463,10 @@ impl RuntimeWorkRpcHandler {
                     );
                     continue;
                 }
+                if has_gaps && !gaps_attached {
+                    message["collectionGaps"] = next["collectionGaps"].clone();
+                    gaps_attached = true;
+                }
                 if grant["policy"]["automatic"] != true {
                     log_dingtalk_group_intake(source, &message, role_id, "manual_only");
                     manual_roles.push(role);
@@ -426,6 +495,9 @@ impl RuntimeWorkRpcHandler {
                         log_dingtalk_group_intake(source, &message, role_id, "enqueue_failed");
                         settings_error(error)
                     })?;
+                gaps_stored |= !gaps_stored
+                    && gaps_attached
+                    && record["message"]["collectionGaps"] == message["collectionGaps"];
                 log_dingtalk_group_intake(
                     source,
                     &message,
@@ -437,21 +509,27 @@ impl RuntimeWorkRpcHandler {
                 log_dingtalk_group_intake(source, &message, "", "no_matching_subscription");
             }
             for role in manual_roles {
-                if let Err(error) = self
+                match self
                     .collect_connection_message(store, user, role, source, &message)
                     .await
                 {
-                    log_executor_event(
-                        "Connection message persistence failed",
-                        &[
-                            ("role_id", role["id"].to_string()),
-                            ("message_id", message["id"].to_string()),
-                            ("error", error.message.clone()),
-                        ],
-                    );
-                    failure.get_or_insert(error);
+                    Ok(stored) => gaps_stored |= stored,
+                    Err(error) => {
+                        log_executor_event(
+                            "Connection message persistence failed",
+                            &[
+                                ("role_id", role["id"].to_string()),
+                                ("message_id", message["id"].to_string()),
+                                ("error", error.message.clone()),
+                            ],
+                        );
+                        failure.get_or_insert(error);
+                    }
                 }
             }
+        }
+        if gaps_stored {
+            next.as_object_mut().unwrap().remove("collectionGaps");
         }
         failure.map_or(Ok(next), Err)
     }
@@ -463,10 +541,10 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         source: &Value,
         message: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<bool, AppIpcError> {
         let role_id = role["id"].as_str().unwrap_or_default();
         if git_message_is_echo(store, user, source, message)? {
-            return Ok(());
+            return Ok(false);
         }
         let target = self.connection_session_target(store, user, role, source, message)?;
         let connection = stand_in_collection_connection(role, source)
@@ -483,10 +561,17 @@ impl RuntimeWorkRpcHandler {
                 )
                 .map_err(settings_error)?;
         }
-        store
-            .ingest_stand_in_message(user, role_id, &connection, message, target.as_deref())
+        let (_, stored) = store
+            .ingest_stand_in_message_with_record(
+                user,
+                role_id,
+                &connection,
+                message,
+                target.as_deref(),
+            )
             .map_err(settings_error)?;
-        Ok(())
+        Ok(message["collectionGaps"].is_array()
+            && stored["collectionGaps"] == message["collectionGaps"])
     }
 }
 
@@ -500,6 +585,15 @@ fn concrete_role_grant(grant: &Value, source: &Value) -> Value {
     scoped
 }
 
+fn collection_source_key(source: &Value) -> String {
+    json!([
+        source_collection_namespace(source),
+        source["kind"],
+        source["id"]
+    ])
+    .to_string()
+}
+
 fn collection_sources(
     identities: &[Value],
 ) -> std::collections::BTreeMap<String, (Value, Vec<Value>)> {
@@ -509,22 +603,19 @@ fn collection_sources(
         .filter(|identity| identity["enabled"] == true)
     {
         for source in identity["connections"].as_array().into_iter().flatten() {
-            if requires_dingtalk_delegation(identity, source) {
+            let watch = source_provider(source) == CONNECTOR_MARKET_PROVIDER;
+            if requires_dingtalk_delegation(identity, source)
+                || (watch && source["policy"]["automatic"] != true)
+            {
                 continue;
             }
-            let key = json!([
-                source_collection_namespace(source),
-                source["kind"],
-                source["id"]
-            ])
-            .to_string();
             let entry = sources
-                .entry(key)
+                .entry(collection_source_key(source))
                 .or_insert_with(|| (source.clone(), Vec::new()));
             if source["enabledAfter"].as_str() < entry.0["enabledAfter"].as_str() {
                 entry.0 = source.clone();
             }
-            entry.1.push(identity.clone());
+            entry.1.push(connector_watch::recipient(identity, source));
         }
     }
     sources
@@ -583,44 +674,76 @@ fn log_dingtalk_group_intake(source: &Value, message: &Value, role_id: &str, out
 }
 
 fn is_dingtalk_group_timeout(source: &Value, code: &Value) -> bool {
-    is_dingtalk_group(source)
-        && source["collectionKey"] == "all-messages"
-        && code == "request_timeout"
+    is_dingtalk_all_message_group(source) && code == "request_timeout"
 }
 
-fn recover_dingtalk_group_checkpoint(
+fn is_dingtalk_all_message_group(source: &Value) -> bool {
+    is_dingtalk_group(source) && source["collectionKey"] == "all-messages"
+}
+
+fn bound_dingtalk_group_recovery(
     source: &Value,
-    state: &mut Value,
+    checkpoint: &mut Value,
+    gaps: &mut Vec<Value>,
     now: chrono::DateTime<chrono::Utc>,
+    timed_out: bool,
 ) {
+    let cutoff = now - chrono::Duration::minutes(5);
+    if let Some(until) = checkpoint["until"].as_str() {
+        // Finish normal pagination. A page that timed out may have aged out of recovery.
+        if !timed_out
+            || chrono::DateTime::parse_from_rfc3339(until).is_ok_and(|until| until >= cutoff)
+        {
+            return;
+        }
+    }
+    let after = checkpoint["after"]
+        .as_str()
+        .or_else(|| source["enabledAfter"].as_str());
+    let Some(after) = after.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()) else {
+        return;
+    };
+    if after >= cutoff {
+        return;
+    }
+    let until = cutoff.to_rfc3339();
+    if let Some(previous) = gaps.last_mut().filter(|gap| {
+        gap["until"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            == Some(after)
+    }) {
+        previous["until"] = json!(until);
+    } else {
+        gaps.push(
+            json!({"from":after.to_rfc3339(),"until":until,"reason":"recovery_window_limit"}),
+        );
+    }
+    let window = checkpoint["windowMinutes"].clone();
+    *checkpoint = json!({"after":until,"cursor":"0"});
+    if window.is_number() {
+        checkpoint["windowMinutes"] = window;
+    }
+}
+
+fn recover_dingtalk_group_checkpoint(source: &Value, state: &mut Value) {
     let checkpoint = &state["checkpoint"];
+    let minutes = match checkpoint["windowMinutes"].as_u64() {
+        Some(1) => return,
+        Some(5) => 1,
+        _ => 5,
+    };
     let after = checkpoint["after"]
         .as_str()
         .or_else(|| state["after"].as_str())
         .unwrap_or_else(|| source["enabledAfter"].as_str().unwrap_or_default());
-    let window = checkpoint["windowMinutes"].as_u64().unwrap_or(15);
-    let (minutes, backlog_cutoff) = match window {
-        1 => (1, Some(now - chrono::Duration::minutes(1))),
-        5 => (1, Some(now - chrono::Duration::minutes(5))),
-        _ => (5, None),
-    };
-    if let Some(cutoff) = backlog_cutoff.filter(|cutoff| {
-        chrono::DateTime::parse_from_rfc3339(after).is_ok_and(|start| start < *cutoff)
-    }) {
-        log_executor_event(
-            "DingTalk group collection skipped timed-out backlog",
-            &[
-                ("group_id", source["id"].to_string()),
-                ("from", after.to_owned()),
-                ("until", cutoff.to_rfc3339()),
-            ],
-        );
-        state["checkpoint"] =
-            json!({"after":cutoff.to_rfc3339(),"cursor":"0","windowMinutes":minutes});
-    } else if window != minutes {
-        // A cursor belongs to its original time window. Replay from the same start when shrinking.
-        state["checkpoint"] = json!({"after":after,"cursor":"0","windowMinutes":minutes});
-    }
+    let mut next = checkpoint.as_object().cloned().unwrap_or_default();
+    // A cursor belongs to its original query window.
+    next.remove("until");
+    next.insert("after".into(), json!(after));
+    next.insert("cursor".into(), json!("0"));
+    next.insert("windowMinutes".into(), json!(minutes));
+    state["checkpoint"] = Value::Object(next);
 }
 
 fn save_collection_result(
@@ -630,11 +753,12 @@ fn save_collection_result(
     version: &Value,
     state: &Value,
     outcome: Result<Value, AppIpcError>,
-) -> Result<(), AppIpcError> {
+) -> Result<Option<i64>, AppIpcError> {
     let mut next = match outcome {
         Ok(next) => next,
         // Startup and host restarts must not latch a source error until settings change.
-        Err(error) if error.code == "connection_host_unavailable" => return Ok(()),
+        Err(error) if error.code == "connection_host_unavailable" => return Ok(None),
+        Err(error) if connector_watch::defer_to_next_cycle(source, &error.code) => return Ok(None),
         Err(error) => {
             let mut next = if state.is_object() {
                 state.clone()
@@ -657,7 +781,7 @@ fn save_collection_result(
                 next["failures"] = json!(failures);
                 let group_timeout = is_dingtalk_group_timeout(source, &next["error"]["code"]);
                 if group_timeout {
-                    recover_dingtalk_group_checkpoint(source, &mut next, now);
+                    recover_dingtalk_group_checkpoint(source, &mut next);
                 }
                 let direct_read = source_provider(source)
                     == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
@@ -704,7 +828,9 @@ fn save_collection_result(
     store
         .save_stand_in_source(user, source, &next)
         .map_err(settings_error)?;
-    Ok(())
+    Ok(next["retryAt"]
+        .as_i64()
+        .or_else(|| next["checkpoint"]["nextDueMs"].as_i64()))
 }
 
 fn validate_collection_version(
@@ -748,8 +874,11 @@ pub(super) fn git_message_is_echo(
 
 // Keep existing intake policy separate from generic subscription initialization receipts.
 pub(super) fn source_accepts_message(source: &Value, message: &Value) -> bool {
-    if source_provider(source) == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-        || (source_provider(source).starts_with(super::super::git_connections::PACKAGE)
+    let provider = source_provider(source);
+    if provider == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
+        || (provider != CONNECTOR_MARKET_PROVIDER
+            && crate::runtime_work::connection_host::uses_ordered_activation(provider))
+        || (provider.starts_with(super::super::git_connections::PACKAGE)
             && super::super::git_connections::uses_webhook(source))
     {
         let boundary = &source["boundary"];
@@ -827,6 +956,41 @@ mod ordered_email_tests {
         assert!(!source_accepts_message(&source, &message));
         source.as_object_mut().unwrap().remove("boundary");
         assert!(!source_accepts_message(&source, &message));
+    }
+
+    #[test]
+    fn dynamic_ordered_activation_provider_uses_boundary_gate() {
+        let _lock = crate::test_env::lock();
+        let manifest = json!({
+            "name": "@example/ordered-mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "activationMode": "ordered"
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        let source = json!({
+            "providerId": "@example/ordered-mail/inbox",
+            "boundary": {"partition": "p1", "sequence": 10},
+            "enabledAfter": "2026-11-04T00:00:00.500Z"
+        });
+        assert!(source_accepts_message(
+            &source,
+            &json!({"at": "2026-11-04T00:00:00Z", "position": {"partition": "p1", "sequence": 11}})
+        ));
+        assert!(!source_accepts_message(
+            &source,
+            &json!({"at": "2026-11-04T00:00:01Z", "position": {"partition": "p1", "sequence": 10}})
+        ));
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 }
 

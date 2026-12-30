@@ -9,17 +9,25 @@ import {
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { useState } from 'react'
-import type { IndependentIssueDialogProps } from '@wegent/collaboration/platform'
+import { selectedIssueRun, type IssueRunDraft, type IssueRunSession } from './issueRunDraft'
 import { AiChatModal } from './AiChatModal'
+import type { IndependentIssueDialogProps } from '@wegent/collaboration/platform'
 import { IssueExistingTaskAction } from './IssueExistingTaskAction'
 import { prepareIssueRuntimeTask } from './prepareIssueRuntimeTask'
 
 export function useIndependentIssueTaskActions(
-  api: PersonalIssuesApi
+  api: PersonalIssuesApi,
+  session: IssueRunSession,
+  run: IssueRunDraft | undefined,
+  reset: () => void
 ): IndependentIssueDialogProps['taskActions'] {
   const workbench = useWorkbench()
   const { t } = useTranslation('common')
-  const [selection, setSelection] = useState<{ issueId: string; resource: string }>()
+  const [selection, setSelection] = useState<{
+    issueId: string
+    resource: string
+    teamId?: number
+  }>()
   const port = workbench.services.workspaceRuntimePort
   if (!port) return undefined
 
@@ -82,11 +90,23 @@ export function useIndependentIssueTaskActions(
     },
     renderConversation(issue, task, close, refresh) {
       const { resources, selected } = selectedResource(issue)
-      const resource = resources.find(item => resourceKey(item) === selected)
+      const participant = resources.find(item => resourceKey(item) === selected)
+      const resource =
+        participant &&
+        selection?.issueId === issue.id &&
+        selection.resource === selected &&
+        selection.teamId
+          ? { ...participant, team_id: selection.teamId }
+          : participant
       const execution = task?.executionContext
       return (
         <AiChatModal
           key={task?.id ?? issue.id}
+          issueRun={
+            !task && resource
+              ? { session, resource, draft: selectedIssueRun(run, resource), reset }
+              : undefined
+          }
           open
           embedded
           task={issue}
@@ -120,6 +140,16 @@ export function useIndependentIssueTaskActions(
                     resource.id
                   )
                   if (!processing.team_id) throw new Error(t('independentIssues.taskFailed'))
+                  if (resource.kind === 'group' && processing.team_id !== resource.team_id) {
+                    // The Issue stores the original leader. Recheck the new leader before dispatch.
+                    const teamId = processing.team_id
+                    setSelection(current =>
+                      current === selection
+                        ? { issueId: issue.id, resource: selected, teamId }
+                        : current
+                    )
+                    throw new Error(t('independentIssues.groupLeaderChanged'))
+                  }
                   return {
                     message: processing.instructions
                       ? [message, processing.name, processing.instructions].join('\n\n')

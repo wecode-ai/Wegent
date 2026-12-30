@@ -1,33 +1,27 @@
 import { useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import {
-  getLocalCodexTransport,
-  saveLocalCodexTransport,
-  type LocalCodexTransport,
-} from '@/features/model-settings/localCodexSettings'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { SettingsRow, SettingsSegmentedControl } from '@/components/settings/settings-ui'
 
-const transportOptions = [
-  { value: 'http', label: 'HTTP', testId: 'local-codex-transport-http' },
-  { value: 'websocket', label: 'WebSocket', testId: 'local-codex-transport-websocket' },
-] as const
-
 export function LocalCodexTransportSettings() {
   const { t } = useTranslation('common')
-  const [resource] = useState(() => createAsyncResource('codex/transport', getLocalCodexTransport))
+  const settingsService = resolveRuntimeProviderExtension('settings')
+  const [resource] = useState(() =>
+    createAsyncResource('codex/transport', () => settingsService.getTransport())
+  )
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
   const [saving, setSaving] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const label = t('workbench.local_codex_transport_title')
 
-  const changeTransport = async (transport: LocalCodexTransport) => {
+  const changeTransport = async (transport: string) => {
     if (saving || transport === snapshot.data) return
     setSaving(true)
     setSaveFailed(false)
     try {
-      await saveLocalCodexTransport(transport)
+      await settingsService.saveTransport(transport)
       resource.update(() => transport)
     } catch {
       setSaveFailed(true)
@@ -70,7 +64,7 @@ export function LocalCodexTransportSettings() {
         <SettingsSegmentedControl
           label={label}
           value={snapshot.data ?? ''}
-          options={transportOptions}
+          options={settingsService.supportedTransports}
           disabled={snapshot.status !== 'ready' || saving}
           onChange={transport => {
             if (transport) void changeTransport(transport)

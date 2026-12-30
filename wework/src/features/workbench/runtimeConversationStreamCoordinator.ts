@@ -1,10 +1,13 @@
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { scheduleDeferredLoad } from '@/lib/scheduleDeferredLoad'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { WorkbenchServices } from './workbenchServices'
+import { getRuntimeConversationTurns } from './runtimeConversationCache'
 import {
   createRuntimeConversationStreamHandlers,
   type RuntimeConversationStreamHandlers,
 } from './runtimePaneMessages'
+import { clearRuntimeTokenMetrics } from '@wegent/chat-core/runtime-token-metrics'
 
 interface Registration {
   active: boolean
@@ -122,12 +125,15 @@ function activeHandlers(coordinator: Coordinator): RuntimeConversationStreamHand
 }
 
 function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers {
-  return createRuntimeConversationStreamHandlers({
+  const handlers = {
+    getTurns: getRuntimeConversationTurns,
     onMessageAction: (...args) => activeHandlers(coordinator)?.onMessageAction(...args),
     onGuidanceApplied: (...args) => activeHandlers(coordinator)?.onGuidanceApplied?.(...args),
     onAssistantStart: (...args) => activeHandlers(coordinator)?.onAssistantStart?.(...args),
     onAssistantFirstToken: (...args) =>
       activeHandlers(coordinator)?.onAssistantFirstToken?.(...args),
+    onAssistantOutputDelta: (...args) =>
+      activeHandlers(coordinator)?.onAssistantOutputDelta?.(...args),
     onAssistantResponseSize: (...args) =>
       activeHandlers(coordinator)?.onAssistantResponseSize?.(...args),
     onAssistantSettled: (...args) => {
@@ -136,6 +142,14 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     },
     onContextUsageUpdated: (...args) =>
       activeHandlers(coordinator)?.onContextUsageUpdated?.(...args),
+    onAssistantUsageUpdated: (...args) =>
+      activeHandlers(coordinator)?.onAssistantUsageUpdated?.(...args),
+    onAssistantGenerationStarted: (...args) =>
+      activeHandlers(coordinator)?.onAssistantGenerationStarted?.(...args),
+    onAssistantOutputObserved: (...args) =>
+      activeHandlers(coordinator)?.onAssistantOutputObserved?.(...args),
+    onAssistantToolSettled: (...args) =>
+      activeHandlers(coordinator)?.onAssistantToolSettled?.(...args),
     onSubagentActivity: (...args) => activeHandlers(coordinator)?.onSubagentActivity?.(...args),
     onRuntimeTaskTitleUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTaskTitleUpdated?.(...args),
@@ -143,11 +157,65 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onRuntimeGoalCleared: (...args) => activeHandlers(coordinator)?.onRuntimeGoalCleared?.(...args),
     onRuntimeSupervisorUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeSupervisorUpdated?.(...args),
+    onRuntimeTaskHandoff: (...args) => activeHandlers(coordinator)?.onRuntimeTaskHandoff?.(...args),
     onRuntimeTurnUpdated: (...args) => activeHandlers(coordinator)?.onRuntimeTurnUpdated?.(...args),
     onRuntimePlanUpdated: (...args) => activeHandlers(coordinator)?.onRuntimePlanUpdated?.(...args),
     onRuntimeTransportReplaced: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTransportReplaced?.(...args),
+    onAssistantRecovered: (...args) => {
+      const [address] = args
+      activeHandlers(coordinator)?.onAssistantRecovered?.(...args)
+      clearRuntimeTokenMetrics(address)
+    },
+  } satisfies RuntimeConversationStreamHandlers
+  return import.meta.env.VITE_WEWORK_E2E === 'true'
+    ? profileConversationStarts(handlers)
+    : createRuntimeConversationStreamHandlers(handlers)
+}
+
+// Use the same renderer clock as executor-turn-delivery-timing. A replay may
+// skip some phases, so record only callbacks that actually ran.
+function profileConversationStarts(
+  handlers: RuntimeConversationStreamHandlers & { getTurns: typeof getRuntimeConversationTurns }
+): ChatStreamHandlers {
+  let timing: Record<string, number> | undefined
+  const stream = createRuntimeConversationStreamHandlers({
+    ...handlers,
+    onRuntimeTurnUpdated: (...args) => {
+      if (timing) timing.routedAt = performance.now()
+      handlers.onRuntimeTurnUpdated?.(...args)
+    },
+    getTurns: address => {
+      if (timing) timing.lookupAt = performance.now()
+      const turns = handlers.getTurns(address)
+      if (timing) timing.lookupEndedAt = performance.now()
+      return turns
+    },
+    onAssistantStart: (...args) => {
+      if (timing) timing.assistantAt = performance.now()
+      handlers.onAssistantStart?.(...args)
+      if (timing) timing.assistantEndedAt = performance.now()
+    },
   })
+  const dispatch = stream.onRuntimeTurnUpdated
+  stream.onRuntimeTurnUpdated = payload => {
+    const outer = timing
+    const current = payload.status === 'started' ? { startedAt: performance.now() } : undefined
+    timing = current
+    try {
+      dispatch?.(payload)
+    } finally {
+      timing = outer
+      if (current) {
+        const endedAt = performance.now()
+        if (endedAt - current.startedAt >= 16)
+          scheduleDeferredLoad(() =>
+            logRuntimeTaskCreateStage('slow-conversation-start', { ...current, endedAt })
+          )
+      }
+    }
+  }
+  return stream
 }
 
 function logCoordinatorStage(action: string, details: Record<string, unknown> = {}): void {

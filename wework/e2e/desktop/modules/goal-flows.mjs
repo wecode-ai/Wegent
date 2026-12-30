@@ -1,4 +1,5 @@
 import { waitForNewTaskRow, waitForSnapshot } from './conversation-layout.mjs'
+import { requestExecutor } from './executor-rpc.mjs'
 
 import {
   activeTranscriptSelector,
@@ -20,6 +21,7 @@ import {
   COMPOSER_READY_STABILITY_MS,
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_PUBLIC_MODEL_NAME,
+  SUPERVISOR_MODEL_KEY,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   DEFAULT_STEP_TIMEOUT_MS,
@@ -64,7 +66,6 @@ import { prepareGoalCompletionRace } from './goal-completion-race.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 import { verifyGoalDraftNavigation } from './goal-draft-flows.mjs'
 
-const SUPERVISOR_MODEL_KEY = `public:${CLOUD_PUBLIC_MODEL_NAME}:default:0`
 const NOTIFICATIONS_BUTTON = '[data-testid="wework-notifications-button"]'
 
 async function verifyMissingGoalSnapshotReconciliation({
@@ -801,6 +802,20 @@ async function verifyTaskSupervisorLifecycle({
   await control.command('waitFor', '[data-testid="task-supervisor-toggle-button"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  const menu = await control.command('getText', '[data-testid="add-context-menu"]')
+  assert.match(
+    menu,
+    /让另一个 AI 定时检查并纠正任务|Have another AI periodically review and correct the task/
+  )
+  const plan = await control.command('getText', '[data-testid="set-plan-mode-button"]')
+  assert.ok(plan.includes('/plan'), 'Plan mode must show its slash command')
+  assert.match(plan, /开启计划模式|Enable plan mode/)
+  const goal = await control.command('getText', '[data-testid="set-goal-button"]')
+  assert.ok(goal.includes('/goal'), 'Set a goal must show its slash command')
+  assert.match(
+    goal,
+    /设置 WeWork 将持续努力实现的目标|Set a goal for WeWork to keep working toward/
+  )
   await control.command('click', '[data-testid="task-supervisor-toggle-button"]')
   await control.command('waitFor', '[data-testid="task-supervisor-model"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1042,6 +1057,64 @@ async function verifyTaskSupervisorLifecycle({
     text: '下次巡检',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  if (!readRuntimeTask) {
+    await control.command('clickWhenEnabled', '[data-testid="task-supervisor-close-button"]')
+    await verifyLocalSupervisorTargetEdit(control, supervisorTaskId)
+  }
+}
+
+async function verifyLocalSupervisorTargetEdit(control, taskId) {
+  // Only the executor API can opt in to untracked files. Edit the saved settings in the UI.
+  const rpc = (action, params = {}) =>
+    requestExecutor(
+      control,
+      `runtime.tasks.supervisor.${action}`,
+      { taskId, ...params },
+      DEFAULT_STEP_TIMEOUT_MS
+    )
+  const filePaths = ['src/a,b.rs', 'docs/user notes.md']
+  const { supervisor } = await rpc('set', {
+    mode: 'suggest',
+    triggerMode: 'manual',
+    reviewTargets: { filePaths, includeUntracked: true },
+    dataEgressAcknowledged: true,
+  })
+  assert.deepEqual(supervisor.reviewTargets.filePaths, filePaths)
+  assert.equal(supervisor.reviewTargets.includeUntracked, true)
+  for (const clearPaths of [false, true]) {
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`
+    )
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="add-context-menu"] [data-testid="task-supervisor-toggle-button"]'
+    )
+    await control.command(
+      'waitFor',
+      '[data-testid="task-supervisor-trigger-mode"] [data-value="manual"]'
+    )
+    if (clearPaths) {
+      await control.command('fill', '[data-testid="task-supervisor-focus-paths"]', { value: '' })
+    }
+    const instructions = clearPaths
+      ? `${SUPERVISOR_PRINCIPLES} Check new files.`
+      : `${SUPERVISOR_PRINCIPLES} Check selected paths.`
+    await control.command('fill', '[data-testid="task-supervisor-instructions"]', {
+      value: instructions,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="task-supervisor-save-button"]')
+    await control.command('waitFor', '[data-testid="task-supervisor-dialog-overlay"]', {
+      visible: false,
+    })
+    const { supervisor: saved } = await rpc('get')
+    assert.equal(saved.instructions, instructions)
+    assert.equal(saved.triggerMode, 'manual')
+    assert.deepEqual(
+      saved.reviewTargets,
+      clearPaths ? { includeUntracked: true } : { filePaths, includeUntracked: true }
+    )
+  }
 }
 
 const NEW_GOAL_CHAT_SELECTOR = '[data-testid="new-chat-button"]'
@@ -1247,7 +1320,8 @@ async function verifyGoalRestartRecoveryLifecycle({
           `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
             {
               currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
-              lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
+              lifecycleCurrentTaskRunning:
+                debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
               goal: debugSnapshot.pane?.goal ?? null,
               goalContinuing: debugSnapshot.pane?.goalContinuing ?? null,
               goalDraftActive: debugSnapshot.pane?.goalDraftActive ?? null,
@@ -1321,7 +1395,8 @@ async function verifyGoalRestartRecoveryLifecycle({
           `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
             {
               currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
-              lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
+              lifecycleCurrentTaskRunning:
+                debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
               runningState: debugSnapshot.workbench?.runningState ?? null,
               activeTask: debugSnapshot.workbench?.activeTask ?? null,
               goal: debugSnapshot.pane?.goal ?? null,
@@ -1375,14 +1450,18 @@ async function verifyGoalRestartRecoveryLifecycle({
         'active',
         'Restarting Wework discarded the persisted Goal'
       )
-      await captureVerificationScreenshot(control, 'goal-restart-03-opened-automatically-running.png')
+      await captureVerificationScreenshot(
+        control,
+        'goal-restart-03-opened-automatically-running.png'
+      )
       return {
         ...recovered,
         completionText: recoveringCompletionText,
         release: () => releaseGoalRestartTask(control, recoveringTaskId, blockerTaskId),
       }
     },
-    afterUnread: () => captureVerificationScreenshot(control, 'goal-restart-04-completed-unread.png'),
+    afterUnread: () =>
+      captureVerificationScreenshot(control, 'goal-restart-04-completed-unread.png'),
     async verifySettlement(recovered) {
       await waitForSnapshot(
         control,
@@ -1483,7 +1562,8 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     newChatSelector,
     verifyTaskOwner,
     scenario: 'cloud_goal_restart',
-    continuationMissing: 'The cloud Goal did not enter automatic continuation before Wework restarted',
+    continuationMissing:
+      'The cloud Goal did not enter automatic continuation before Wework restarted',
     runningMissing: 'The cloud Goal was not visibly running before Wework restarted',
     async beforeRestart() {
       await control.command('fill', composerSelector, { value: draft })

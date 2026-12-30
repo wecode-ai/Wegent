@@ -13,6 +13,7 @@ export interface CreateTeamRequest {
   name: string
   displayName?: string | null
   description?: string
+  collaboration_category?: string
   bots?: TeamBot[]
   workflow?: Record<string, unknown>
   bind_mode?: TaskType[]

@@ -6,5 +6,5 @@
 mod metadata;
 mod package;
 
-pub use metadata::{components, interface};
-pub use package::{File, MAXIMUM, Package, equivalent, normalize, prepare};
+pub use metadata::{components, interface, skill_frontmatter};
+pub use package::{File, MAXIMUM, Package, equivalent, normalize, prepare, scan};

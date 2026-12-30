@@ -12,7 +12,16 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let origin = &link.runtime_handle["origin"];
         let Some(source) = origin["generatedIssueTitle"].as_str() else {
-            return Ok(());
+            return LocalTaskStore::open(self.task_store_path.as_ref())
+                .and_then(|store| {
+                    store.rename_derived_work_item(
+                        &self.device_id,
+                        &link.local_task_id,
+                        &link.title,
+                        title,
+                    )
+                })
+                .map_err(|error| AppIpcError::new("issue_title_update_failed", error.to_string()));
         };
         let (Some(project), Some(issue)) = (
             origin["cloudProjectId"].as_str(),

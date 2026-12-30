@@ -12,6 +12,7 @@ import type { SharedIssueDetailTaskBinding } from '@wegent/collaboration'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useContext, useRef, useState } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface ApprovalProps {
   task: SharedIssueDetailTaskBinding
@@ -29,9 +30,11 @@ export function IssueTaskApprovalSummary({ task, project }: ApprovalProps) {
   const command = useRuntimeInteractions()?.pendingCommandApproval?.(taskAddress(task), project)
     ?.payload.command
   return command ? (
-    <span title={command}>
-      {t('todo.issue_approval_run_command')} <code>{command}</code>
-    </span>
+    <Tooltip label={command ?? ''} onlyWhenTruncated="not-full">
+      <span>
+        {t('todo.issue_approval_run_command')} <code>{command}</code>
+      </span>
+    </Tooltip>
   ) : (
     task.task_title
   )

@@ -1,3 +1,4 @@
+import { findRuntimeWorkProject } from '@/lib/workspace-target'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createCommitMessageGenerator } from '@/api/commitMessage'
 import { type RuntimeProjectUpdate } from '@/lib/runtime-project-update'
@@ -187,7 +188,6 @@ export function useWorkbenchProjectActions({
       const response = await executorClient.runtime.upsertLocalRuntimeProject({
         ...data,
         projectKey: crypto.randomUUID(),
-        runtime: 'codex',
       })
       if (!response.accepted) {
         throw new Error(response.error || 'Failed to create local project')
@@ -280,15 +280,12 @@ export function useWorkbenchProjectActions({
         null
       )
       if (runtimeWorkspace) {
-        const runtimeProject = state.runtimeWork?.projects.find(
-          item => runtimeProjectUiId(item.project) === projectId
-        )?.project
+        const runtimeProject = findRuntimeWorkProject(state.runtimeWork, projectId)?.project
         const renamePrimaryProject = () =>
           executorClient.runtime.renameRuntimeWorkspace({
             deviceId: runtimeWorkspace.deviceId,
             projectKey: runtimeProject?.key,
             workspacePath: runtimeWorkspace.workspacePath,
-            runtime: 'codex',
             name,
           })
         const primaryTargetsRemoteProjectState =
@@ -313,7 +310,6 @@ export function useWorkbenchProjectActions({
               deviceId: runtimeProject.stateDeviceId!,
               projectKey: runtimeProject.sidebarStateKey,
               workspacePath: runtimeWorkspace.workspacePath,
-              runtime: 'codex',
               name,
             })
           )
@@ -335,7 +331,10 @@ export function useWorkbenchProjectActions({
   )
 
   const updateLocalRuntimeProject = useCallback(
-    async (data: ProjectEditingSave) => {
+    async (
+      data: ProjectEditingSave,
+      onConfirmed?: (project: Awaited<ReturnType<typeof saveProjectOnOwningRuntime>>) => void
+    ) => {
       const device = findWorkbenchDevice(state.devices, data.deviceId)
       if (!device || (device.status !== 'online' && device.status !== 'busy')) {
         throw new Error(t('workbench.project_device_offline_settings'))
@@ -408,6 +407,7 @@ export function useWorkbenchProjectActions({
       })
 
       await refreshWorkLists()
+      onConfirmed?.(update)
     },
     [
       clearRemoteProjectSyncRemoval,
@@ -434,9 +434,7 @@ export function useWorkbenchProjectActions({
       )
       if (!runtimeWorkspace) return false
 
-      const projectWork = state.runtimeWork?.projects.find(
-        item => runtimeProjectUiId(item.project) === projectId
-      )
+      const projectWork = findRuntimeWorkProject(state.runtimeWork, projectId)
       if (!projectWork) return false
       const runtimeProject = projectWork.project
       const syncTarget = getRuntimeProjectSyncTarget(projectWork)
@@ -447,7 +445,6 @@ export function useWorkbenchProjectActions({
           deviceId: runtimeWorkspace.deviceId,
           projectKey: runtimeProject?.key,
           workspacePath: runtimeWorkspace.workspacePath,
-          runtime: 'codex',
         })
       const primaryTargetsRemoteProjectState =
         Boolean(runtimeProject?.sidebarStateKey) &&
@@ -477,7 +474,6 @@ export function useWorkbenchProjectActions({
               deviceId: runtimeProject.stateDeviceId!,
               projectKey: runtimeProject.sidebarStateKey,
               workspacePath: runtimeWorkspace.workspacePath,
-              runtime: 'codex',
             })
           )
           if (!response.accepted) {
@@ -549,7 +545,6 @@ export function useWorkbenchProjectActions({
         deviceId: standaloneDeviceId,
         projectKey: standaloneRuntimeProjectKey(standaloneWorkspacePath),
         workspacePath: standaloneWorkspacePath,
-        runtime: 'codex',
       })
       if (!response.accepted) {
         const message = response.error || 'Failed to remove runtime workspace'
@@ -622,10 +617,17 @@ export function useWorkbenchProjectActions({
 
   const setRuntimeProjectPinned = useCallback(
     async (data: RuntimeProjectPinRequest) => {
-      await executorClient.runtime.setRuntimeProjectPinned(data)
+      const identity = await services.getLocalRuntimeSidebarIdentity?.()
+      const options =
+        identity && data.deviceId === identity.deviceId
+          ? { localSidebarIdentity: identity }
+          : undefined
+      await (options
+        ? executorClient.runtime.setRuntimeProjectPinned(data, options)
+        : executorClient.runtime.setRuntimeProjectPinned(data))
       await refreshWorkLists()
     },
-    [executorClient, refreshWorkLists]
+    [executorClient, refreshWorkLists, services]
   )
 
   const setRuntimeProjectAppearance = useCallback(

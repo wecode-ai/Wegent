@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "serviceStatus",
+  "name": "服务健康检查 · 原生 JavaScript",
+  "sources": [
+    {
+      "id": "service",
+      "kind": "http",
+      "url": "http://127.0.0.1:8000/api/startup",
+      "format": "response"
+    }
+  ],
+  "program": "async ({ call, run, state, project }) => {\n  const { status, body } = await call('sources.read', { id: 'service' })\n  const health = status === 200 ? JSON.parse(body).status : 'unavailable'\n  if (run.mode === 'preview') {\n    await call('debug.inspect', { label: '启动检查', value: { status, health } })\n  }\n  return { state: {\n    runs: (state.runs ?? 0) + 1,\n    httpStatus: status,\n    health,\n    observedAt: project.now,\n    lastChange: state.health === health ? state.lastChange : project.now\n  } }\n}"
+}

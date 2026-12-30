@@ -7,12 +7,40 @@ use async_trait::async_trait;
 
 use crate::erp_types::{EmployeeInfo, EmployeeSearchOutcome};
 
+/// Directory fields a deployment chooses to expose next to an account.
+#[derive(Default)]
+pub struct AccountPresentation {
+    pub label: Option<String>,
+}
+
 /// Provider contract for an optional employee directory.
 ///
 /// The standalone application leaves the extension unconfigured. Applications
 /// with a directory can supply an implementation at startup.
 #[async_trait]
 pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Sync {
+    /// All organization IDs for indexed resource membership checks.
+    async fn membership_ids(
+        &self,
+        _redis: Option<&R>,
+        _user_id: i64,
+    ) -> brz_mysql::MysqlResult<Option<Vec<String>>> {
+        Ok(None)
+    }
+
+    /// Read locally cached profiles for a collection of accounts without an upstream sync.
+    async fn cached_profiles(
+        &self,
+        _users: &[i64],
+    ) -> brz_mysql::MysqlResult<std::collections::HashMap<i64, AccountPresentation>> {
+        Ok(Default::default())
+    }
+
+    /// Resolve the corporate mailbox of a provider-verified staff identifier.
+    async fn staff_email(&self, _staff_id: &str) -> Option<String> {
+        None
+    }
+
     /// Read an employee identifier from the configured directory.
     async fn employee_id(&self, _user_id: i64) -> brz_mysql::MysqlResult<Option<String>> {
         Ok(None)
@@ -73,6 +101,11 @@ pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Syn
             Some(employee) => EmployeeSearchOutcome::Found(employee),
             None => EmployeeSearchOutcome::Unavailable,
         }
+    }
+
+    /// Resolve an exact email without treating an unavailable directory as a confirmed miss.
+    async fn lookup_employee_by_email(&self, _email: &str) -> EmployeeSearchOutcome {
+        EmployeeSearchOutcome::Unavailable
     }
 
     /// Entity type exposed by this directory provider. Open-source builds

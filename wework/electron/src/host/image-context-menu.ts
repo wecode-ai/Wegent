@@ -14,6 +14,7 @@ export interface NativeContextMenuParams {
   isEditable?: boolean
   linkURL?: string
   mediaType: string
+  pageURL?: string
   selectionText: string
   srcURL?: string
   x: number
@@ -62,11 +63,15 @@ export interface NativeContextMenuActions {
   inspect: (x: number, y: number) => void
   openExternal: (url: string) => void
   openImage: (image: ImageContext) => Promise<void>
+  prepareDraftImage?: (sourceUrl: string) => () => void
+  openLinkInNewWindow?: (url: string) => void
   openLinkInNewTab: (url: string) => void
+  printPage?: () => Promise<void> | void
   reloadPage: () => void
   reportError: (action: string, error: unknown) => void
   requestAnnotation?: (mode: 'quick' | 'batch', x: number, y: number) => void
   resolveImageContext: (params: NativeContextMenuParams) => Promise<ImageContext | null>
+  savePageAs?: () => Promise<void> | void
   saveUrlAs?: (url: string) => void
   showItemInFolder: (path: string) => void
 }
@@ -75,6 +80,7 @@ export interface NativeContextMenuState {
   canGoBack: boolean
   canGoForward: boolean
   canReload?: boolean
+  pageUrl?: string
 }
 
 export type NativeContextMenuMode = 'app' | 'browser'
@@ -83,6 +89,7 @@ interface NativeContextMenuLabels {
   annotate: string
   back: string
   copy: string
+  attachImage: string
   copyImage: string
   copyImageAddress: string
   copyLink: string
@@ -94,22 +101,28 @@ interface NativeContextMenuLabels {
   openExternalBrowser: string
   openImage: string
   openImageInNewTab: string
+  openLinkInNewWindow: string
   openLinkInNewTab: string
   paste: string
+  print: string
   quickAnnotate: string
   redo: string
   reload: string
   saveImageAs: string
   saveLinkAs: string
+  savePageAs: string
+  searchWeb: (preview: string) => string
   selectAll: string
   showItemInFolder: string
   undo: string
+  viewPageSource: string
 }
 
 const ZH_CN_LABELS: NativeContextMenuLabels = {
   annotate: '评论',
   back: '返回',
   copy: '复制',
+  attachImage: '添加图片到对话草稿',
   copyImage: '复制图片',
   copyImageAddress: '复制图片地址',
   copyLink: '复制链接地址',
@@ -121,22 +134,28 @@ const ZH_CN_LABELS: NativeContextMenuLabels = {
   openExternalBrowser: '在外部浏览器中打开',
   openImage: '在系统默认应用中打开',
   openImageInNewTab: '在新标签页中打开图片',
+  openLinkInNewWindow: '在新窗口中打开链接',
   openLinkInNewTab: '在新标签页中打开链接',
   paste: '粘贴',
+  print: '打印...',
   quickAnnotate: '快速评论',
   redo: '重做',
   reload: '重新加载',
   saveImageAs: '图片存储为...',
   saveLinkAs: '链接存储为...',
+  savePageAs: '网页存储为...',
+  searchWeb: preview => `使用 Google 搜索“${preview}”`,
   selectAll: '全选',
   showItemInFolder: '在 Finder / 文件资源管理器中显示',
   undo: '撤销',
+  viewPageSource: '查看网页源代码',
 }
 
 const EN_LABELS: NativeContextMenuLabels = {
   annotate: 'Annotate',
   back: 'Back',
   copy: 'Copy',
+  attachImage: 'Add Image to Draft',
   copyImage: 'Copy Image',
   copyImageAddress: 'Copy Image Address',
   copyLink: 'Copy Link Address',
@@ -148,16 +167,21 @@ const EN_LABELS: NativeContextMenuLabels = {
   openExternalBrowser: 'Open in External Browser',
   openImage: 'Open in Default Application',
   openImageInNewTab: 'Open Image in New Tab',
+  openLinkInNewWindow: 'Open Link in New Window',
   openLinkInNewTab: 'Open Link in New Tab',
   paste: 'Paste',
+  print: 'Print...',
   quickAnnotate: 'Quick annotate',
   redo: 'Redo',
   reload: 'Reload',
   saveImageAs: 'Save Image As...',
   saveLinkAs: 'Save Link As...',
+  savePageAs: 'Save Page As...',
+  searchWeb: preview => `Search Google for "${preview}"`,
   selectAll: 'Select All',
   showItemInFolder: 'Show in Finder / File Explorer',
   undo: 'Undo',
+  viewPageSource: 'View Page Source',
 }
 
 function labelsForLanguage(language: string): NativeContextMenuLabels {
@@ -182,6 +206,47 @@ function externalUrl(value: string | null | undefined): string | null {
   }
 }
 
+function cleanWebPageUrl(value: string | null | undefined): string | null {
+  const safe = externalUrl(value)
+  if (!safe) return null
+  try {
+    const parsed = new URL(safe)
+    if (parsed.username || parsed.password) return null
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+function viewSourceUrl(value: string | null | undefined): string | null {
+  const safe = cleanWebPageUrl(value)
+  return safe ? `view-source:${safe}` : null
+}
+
+const MAX_SEARCH_PREVIEW_CHARS = 24
+
+function formatSelectionPreview(selectionText: string): string {
+  const normalized = selectionText.trim().replace(/\s+/g, ' ')
+  return normalized.length > MAX_SEARCH_PREVIEW_CHARS
+    ? `${normalized.slice(0, MAX_SEARCH_PREVIEW_CHARS)}…`
+    : normalized
+}
+
+function webSearchUrl(selectionText: string): string {
+  return `https://www.google.com/search?${new URLSearchParams({ q: selectionText.trim() })}`
+}
+
+function searchSelectionMenuItem(
+  selectionText: string,
+  actions: NativeContextMenuActions,
+  labels: NativeContextMenuLabels
+): NativeContextMenuItem {
+  return {
+    label: labels.searchWeb(formatSelectionPreview(selectionText)),
+    click: () => actions.openLinkInNewTab(webSearchUrl(selectionText)),
+  }
+}
+
 function withSeparators(groups: NativeContextMenuItem[][]): NativeContextMenuItem[] {
   const items: NativeContextMenuItem[] = []
   for (const group of groups) {
@@ -202,25 +267,12 @@ function linkMenuGroup(
       label: labels.openLinkInNewTab,
       click: () => actions.openLinkInNewTab(url),
     },
+    ...(actions.openLinkInNewWindow
+      ? [{ label: labels.openLinkInNewWindow, click: () => actions.openLinkInNewWindow?.(url) }]
+      : []),
     {
       label: labels.openExternalBrowser,
       click: () => actions.openExternal(url),
-    },
-  ]
-}
-
-function navigationMenuGroup(
-  actions: NativeContextMenuActions,
-  labels: NativeContextMenuLabels
-): NativeContextMenuItem[] {
-  const state = actions.getState()
-  return [
-    { label: labels.back, enabled: state.canGoBack, click: () => actions.goBack() },
-    { label: labels.forward, enabled: state.canGoForward, click: () => actions.goForward() },
-    {
-      label: labels.reload,
-      ...(state.canReload !== undefined ? { enabled: state.canReload } : {}),
-      click: () => actions.reloadPage(),
     },
   ]
 }
@@ -279,6 +331,13 @@ function browserImageMenuItems(
 ): NativeContextMenuItem[] {
   const sourceUrl = externalUrl(params.srcURL)
   const items: NativeContextMenuItem[] = []
+  if (
+    actions.prepareDraftImage &&
+    params.srcURL &&
+    /^(https?:|data:image\/|blob:)/i.test(params.srcURL)
+  ) {
+    items.push({ label: labels.attachImage, click: actions.prepareDraftImage(params.srcURL) })
+  }
   if (sourceUrl) {
     items.push(
       {
@@ -373,7 +432,12 @@ function showBrowserContextMenu(
     const copyGroup: NativeContextMenuItem[] = [
       { label: labels.copyLink, click: () => actions.copyLink(linkUrl) },
     ]
-    if (hasSelection) copyGroup.push(copyMenuItem(contents, labels))
+    if (hasSelection) {
+      copyGroup.push(
+        copyMenuItem(contents, labels),
+        searchSelectionMenuItem(params.selectionText, actions, labels)
+      )
+    }
     groups.push(copyGroup)
     groups.push([
       {
@@ -385,14 +449,70 @@ function showBrowserContextMenu(
     if (isImage) {
       groups.push(browserImageMenuItems(contents, params, actions, labels))
     }
+    groups.push(inspectMenuGroup(actions, labels, params))
   } else if (isImage) {
     groups.push(browserImageMenuItems(contents, params, actions, labels))
+    groups.push(inspectMenuGroup(actions, labels, params))
   } else if (hasSelection) {
-    groups.push([copyMenuItem(contents, labels)])
+    groups.push([
+      copyMenuItem(contents, labels),
+      searchSelectionMenuItem(params.selectionText, actions, labels),
+    ])
+    groups.push(inspectMenuGroup(actions, labels, params))
   } else {
-    groups.push(navigationMenuGroup(actions, labels))
+    const state = actions.getState()
+    const pageUrl = params.pageURL || state.pageUrl
+    const webPageUrl = cleanWebPageUrl(pageUrl)
+    const sourceUrl = viewSourceUrl(pageUrl)
+    groups.push([
+      { label: labels.back, enabled: state.canGoBack, click: () => actions.goBack() },
+      { label: labels.forward, enabled: state.canGoForward, click: () => actions.goForward() },
+      {
+        label: labels.reload,
+        ...(state.canReload !== undefined ? { enabled: state.canReload } : {}),
+        click: () => actions.reloadPage(),
+      },
+    ])
+    const pageActions: NativeContextMenuItem[] = []
+    if (actions.savePageAs && webPageUrl) {
+      const savePageAs = actions.savePageAs
+      pageActions.push({
+        label: labels.savePageAs,
+        click: () =>
+          runAsyncAction(
+            'save-page-as',
+            async () => {
+              await savePageAs()
+            },
+            actions.reportError
+          ),
+      })
+    }
+    if (actions.printPage && state.canReload !== false && (webPageUrl || pageUrl)) {
+      const printPage = actions.printPage
+      pageActions.push({
+        label: labels.print,
+        click: () =>
+          runAsyncAction(
+            'print-page',
+            async () => {
+              await printPage()
+            },
+            actions.reportError
+          ),
+      })
+    }
+    if (pageActions.length > 0) groups.push(pageActions)
+    const developerGroup: NativeContextMenuItem[] = []
+    if (sourceUrl) {
+      developerGroup.push({
+        label: labels.viewPageSource,
+        click: () => actions.openLinkInNewTab(sourceUrl),
+      })
+    }
+    developerGroup.push(...inspectMenuGroup(actions, labels, params))
+    groups.push(developerGroup)
   }
-  groups.push(inspectMenuGroup(actions, labels, params))
 
   const items = withSeparators(groups)
   if (items.length === 0) return
@@ -411,7 +531,12 @@ async function showContextMenu(
   if (params.isEditable) {
     const full = mode === 'app'
     const groups: NativeContextMenuItem[][] = [editMenuItems(contents, params, labels, full)]
-    if (!full) groups.push(inspectMenuGroup(actions, labels, params))
+    if (!full) {
+      if (params.selectionText.trim().length > 0) {
+        groups.push([searchSelectionMenuItem(params.selectionText, actions, labels)])
+      }
+      groups.push(inspectMenuGroup(actions, labels, params))
+    }
     buildMenu(withSeparators(groups)).popup({ frame })
     return
   }

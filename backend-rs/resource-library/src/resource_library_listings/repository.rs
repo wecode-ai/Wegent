@@ -210,16 +210,13 @@ pub struct PresenceRow {
 #[derive(Debug, FromMysqlRow)]
 pub struct PublishedRow {
     pub marketplace_resources_kind_id: i64,
-    #[allow(dead_code, reason = "selected to match the source column list")]
     pub marketplace_resources_owner_user_id: i64,
-    #[allow(dead_code, reason = "selected to match the source column list")]
     pub marketplace_resources_resource_type: String,
     #[allow(dead_code, reason = "selected to match the source column list")]
     pub marketplace_resources_recommendation_score: i64,
     pub marketplace_resources_install_count: i64,
     #[allow(dead_code, reason = "selected to match the source column list")]
     pub marketplace_resources_published_at: Option<NaiveDateTime>,
-    #[allow(dead_code, reason = "selected to match the source column list")]
     pub marketplace_resources_updated_at: NaiveDateTime,
 }
 
@@ -495,16 +492,18 @@ where
         .await
 }
 
-/// `_get_active_skill`.
-pub async fn fetch_active_skill<M>(mysql: &M, skill_id: i64) -> MysqlResult<Option<KindRow>>
-where
-    M: Mysql,
-{
+/// Read the canonical active binding without scanning the caller's other bindings.
+pub(super) async fn fetch_user_default_binding(
+    mysql: &impl Mysql,
+    user_id: i64,
+    skill_id: i64,
+) -> MysqlResult<Option<KindRow>> {
     mysql
         .fetch_optional(
             format!(
-                "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {skill_id} \
-                 AND kinds.kind = 'Skill' AND kinds.is_active = true \n LIMIT 1"
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = {user_id} \
+             AND kinds.kind = 'SkillBinding' AND kinds.namespace = 'default' \
+             AND kinds.name = 'user-{user_id}-skill-{skill_id}' AND kinds.is_active = true LIMIT 1"
             ),
             (),
         )
@@ -552,7 +551,11 @@ where
     mysql
         .fetch_all(
             format!(
-                "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name \n\
+                "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name, \
+                 namespace.display_name AS namespace_display_name, namespace.owner_user_id AS namespace_owner_user_id, \
+                 namespace.visibility AS namespace_visibility, namespace.description AS namespace_description, \
+                 namespace.level AS namespace_level, namespace.is_active AS namespace_is_active, \
+                 namespace.created_at AS namespace_created_at, namespace.updated_at AS namespace_updated_at \n\
                  FROM namespace \nWHERE namespace.id IN ({}) AND namespace.is_active IS true \
                  ORDER BY namespace.id",
                 ids.iter()

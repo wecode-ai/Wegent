@@ -16,12 +16,25 @@ use crate::{
             CapabilitySyncHandler, GlobalCapabilityReporter, ManagedCapabilityManifest,
             SkillSyncSpec,
         },
+        plugin_import::PluginAccountScope,
         plugin_recovery::default_plugin_store,
     },
     services::workbench::stage_skill_archive,
 };
 
 use super::LocalBackendConfig;
+
+pub(super) async fn verified_capability_scope<'a>(
+    cached: &'a tokio::sync::OnceCell<PluginAccountScope>,
+    config: &LocalBackendConfig,
+) -> Result<&'a PluginAccountScope, String> {
+    cached
+        .get_or_try_init(|| async {
+            let account = capability_sync_account(config).await?;
+            PluginAccountScope::new(config.backend_url.as_str(), account)
+        })
+        .await
+}
 
 pub(super) async fn capability_sync_account(config: &LocalBackendConfig) -> Result<i64, String> {
     if !config.auth_token.starts_with("wg-") {
@@ -118,6 +131,9 @@ pub trait CapabilitySyncRpcHandler: Send + Sync + 'static {
     fn bind_account_scope(&self, _backend_url: &str, _user_id: i64) -> Result<(), String> {
         Ok(())
     }
+    fn healthy_plugin_revision(&self, _device_id: &str) -> Option<u64> {
+        None
+    }
     fn local_plugin_digest(&self) -> Option<String> {
         None
     }
@@ -165,6 +181,9 @@ where
     }
     fn invalidate_connection(&self) {
         CapabilitySyncHandler::invalidate_connection(self);
+    }
+    fn healthy_plugin_revision(&self, device_id: &str) -> Option<u64> {
+        CapabilitySyncHandler::healthy_plugin_revision(self, device_id)
     }
     fn local_plugin_digest(&self) -> Option<String> {
         CapabilitySyncHandler::local_plugin_digest(self).ok()

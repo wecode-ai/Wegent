@@ -43,6 +43,7 @@ const ERROR_DEFINITIONS = {
   image_too_large: { category: 'input', retryPolicy: 'after_change' },
   model_protocol_error: { category: 'input', retryPolicy: 'after_change' },
   invalid_role: { category: 'input', retryPolicy: 'after_change' },
+  team_tool_permissions_conflict: { category: 'access', retryPolicy: 'after_change' },
   permission_denied: { category: 'access', retryPolicy: 'after_change' },
   tool_execution_failed: { category: 'tool', retryPolicy: 'unknown' },
   connector_unavailable: { category: 'tool', retryPolicy: 'after_backoff' },
@@ -125,6 +126,16 @@ function isRetryPolicy(policy: unknown): policy is RetryPolicy {
 }
 
 const MESSAGE_RULES: ReadonlyArray<readonly [ErrorType, ReadonlyArray<string | RegExp>]> = [
+  [
+    'team_tool_permissions_conflict',
+    [
+      'native subagents cannot isolate distinct bot tool grants',
+      'claudecode coordinate mcp roles require claudecode',
+      'recompile this team request to obtain current per-bot tool grants',
+      'claudecode cannot reliably exclude a parent mcp',
+      'claude native team cannot enforce the',
+    ],
+  ],
   ['skills_unmanaged_entries', ['agent skills directory contains unmanaged entries']],
   [
     'context_length_exceeded',

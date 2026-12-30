@@ -20,7 +20,7 @@ from collections.abc import Iterator
 from typing import Any, Awaitable, Callable, Optional, Set
 
 from langchain_core.callbacks import CallbackManagerForToolRun
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 logger = logging.getLogger(__name__)
@@ -64,11 +64,12 @@ class LazySkillProviderTool(BaseTool):
             description=description
             or f"Tool '{tool_name}' from skill '{skill_name}'. Load the skill before use.",
             skill_name=skill_name,
+            handle_tool_error=True,
         )
         self._load_skill_tool = load_skill_tool
 
     def _to_args_and_kwargs(
-        self, tool_input: Any, *args: Any, **kwargs: Any
+        self, tool_input: Any, tool_call_id: str | None
     ) -> tuple[tuple, dict]:
         """Forward all model-provided arguments to the proxy implementation.
 
@@ -79,11 +80,13 @@ class LazySkillProviderTool(BaseTool):
         Returning the raw input preserves them so the concrete tool can validate.
         """
         if isinstance(tool_input, dict):
-            return (), dict(tool_input)
-        return super()._to_args_and_kwargs(tool_input, *args, **kwargs)
+            return (tool_call_id,), dict(tool_input)
+        return super()._to_args_and_kwargs(tool_input, tool_call_id)
 
     def _run(
         self,
+        tool_call_id: str | None = None,
+        /,
         run_manager: CallbackManagerForToolRun | None = None,
         **kwargs: Any,
     ) -> str:
@@ -95,6 +98,8 @@ class LazySkillProviderTool(BaseTool):
 
     async def _arun(
         self,
+        tool_call_id: str | None = None,
+        /,
         run_manager: CallbackManagerForToolRun | None = None,
         **kwargs: Any,
     ) -> Any:
@@ -103,9 +108,23 @@ class LazySkillProviderTool(BaseTool):
             self.skill_name, self.name
         )
         if actual_tool is None or actual_tool is self:
-            return (
+            raise ToolException(
                 f"Tool '{self.name}' for skill '{self.skill_name}' is not available "
                 "after loading the skill."
+            )
+        if (
+            tool_call_id
+            and getattr(actual_tool, "_wegent_tool_protocol", None) == "mcp_call"
+        ):
+            # Emit one lifecycle from the proxy while retaining the provider result.
+            return await actual_tool.ainvoke(
+                {
+                    "type": "tool_call",
+                    "id": tool_call_id,
+                    "name": self.name,
+                    "args": kwargs,
+                },
+                config={"callbacks": []},
             )
         return await actual_tool.ainvoke(kwargs)
 

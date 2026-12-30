@@ -13,7 +13,7 @@ const NAMED_CODE_KEYS = new Set([
 export function parseDesktopControlKey(value: string): KeyboardEventInit {
   if (value === '+') return { key: '+' }
   const parts = value.split('+').filter(Boolean)
-  const keyPart = [...parts].reverse().find(part => !MODIFIER_KEYS.has(part)) ?? ''
+  const keyPart = parts.findLast(part => !MODIFIER_KEYS.has(part)) ?? parts.at(-1) ?? ''
   const key =
     keyPart === 'Plus' ? '+' : keyPart === 'Minus' ? '-' : keyPart === 'Space' ? ' ' : keyPart
 

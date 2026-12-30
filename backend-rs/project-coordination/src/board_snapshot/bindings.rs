@@ -25,11 +25,14 @@ pub fn datetime_string(value: Option<NaiveDateTime>) -> Option<String> {
 /// One `LoopItemTaskBindingResponse` row.
 #[derive(Debug, Serialize)]
 pub struct BindingResponse {
+    /// `LoopItemTaskBinding.stand_in_pending`: the metadata boolean when
+    /// present, else `null` (the schema's first declared field).
+    stand_in_pending: Option<bool>,
     id: String,
     cloud_project_id: String,
     loop_item_id: Option<String>,
     task_user_id: i32,
-    device_id: String,
+    device_id: Option<String>,
     task_id: String,
     task_title: Option<String>,
     backend_task_id: Option<i64>,
@@ -57,8 +60,9 @@ pub struct BindingResponse {
 /// Serialize one `LoopItemTaskBindingResponse`.
 pub fn binding_response(binding: &BindingRow) -> BindingResponse {
     BindingResponse {
+        stand_in_pending: binding.stand_in_pending(),
         id: binding.id.clone(),
-        cloud_project_id: binding.cloud_project_id.clone(),
+        cloud_project_id: binding.cloud_project_id.clone().unwrap_or_default(),
         loop_item_id: normalize_empty_text(binding.loop_item_id.as_deref()),
         task_user_id: binding.task_user_id,
         device_id: binding.device_id.clone(),
@@ -107,10 +111,10 @@ mod tests {
     fn binding_response_normalizes_null_and_zero_backend_task_ids() {
         let mut binding = BindingRow {
             id: "5336494559207636217".to_string(),
-            cloud_project_id: "p".to_string(),
+            cloud_project_id: None,
             loop_item_id: Some(String::new()),
             task_user_id: 52,
-            device_id: "dev".to_string(),
+            device_id: None,
             task_id: "t".to_string(),
             task_title: Some(String::new()),
             backend_task_id: Some(0),
@@ -121,9 +125,16 @@ mod tests {
         };
         let value = serde_json::to_value(binding_response(&binding)).unwrap();
         assert_eq!(value["backend_task_id"], serde_json::Value::Null);
+        assert_eq!(binding_response(&binding).cloud_project_id, "");
+        assert_eq!(value["device_id"], serde_json::Value::Null);
         assert_eq!(value["loop_item_id"], serde_json::Value::Null);
         assert_eq!(value["task_title"], serde_json::Value::Null);
         assert_eq!(value["workflow_node_id"], serde_json::Value::Null);
+        binding.metadata = Some(Json(serde_json::from_str("null").unwrap()));
+        assert_eq!(
+            serde_json::to_value(binding_response(&binding)).unwrap(),
+            value
+        );
         for (stored, expected) in [(None, None), (Some(0), None), (Some(42), Some(42))] {
             binding.backend_task_id = stored;
             assert_eq!(binding_response(&binding).backend_task_id, expected);
@@ -137,10 +148,10 @@ mod tests {
         // the recorded board-snapshot body does not carry.
         let binding = BindingRow {
             id: "1".to_string(),
-            cloud_project_id: "p".to_string(),
+            cloud_project_id: Some("p".to_string()),
             loop_item_id: Some("item".to_string()),
             task_user_id: 1,
-            device_id: "d".to_string(),
+            device_id: Some("d".to_string()),
             task_id: "t".to_string(),
             task_title: None,
             backend_task_id: Some(0),
@@ -163,13 +174,60 @@ mod tests {
     }
 
     #[test]
+    fn binding_response_projects_stand_in_pending_from_metadata_booleans() {
+        // `LoopItemTaskBinding.stand_in_pending`: the metadata value maps to
+        // the response only when it is a JSON boolean; every other stored
+        // type is `null` (`isinstance(value, bool)`).
+        let mut binding = BindingRow {
+            id: "1".to_string(),
+            cloud_project_id: Some("p".to_string()),
+            loop_item_id: Some("item".to_string()),
+            task_user_id: 1,
+            device_id: Some("d".to_string()),
+            task_id: "t".to_string(),
+            task_title: None,
+            backend_task_id: Some(0),
+            linked_by_user_id: 1,
+            linked_at: None,
+            unlinked_at: None,
+            metadata: None,
+        };
+        let value = serde_json::to_value(binding_response(&binding)).unwrap();
+        // `stand_in_pending` is declared first and the schema always emits
+        // every field, so the recorded row carries 20 keys.
+        assert_eq!(value.as_object().expect("object").len(), 20);
+        assert_eq!(
+            value
+                .as_object()
+                .expect("object")
+                .keys()
+                .next()
+                .map(String::as_str),
+            Some("stand_in_pending")
+        );
+        assert_eq!(value["stand_in_pending"], serde_json::Value::Null);
+        for (stored, expected) in [
+            (json!(false), json!(false)),
+            (json!(true), json!(true)),
+            (json!(1), serde_json::Value::Null),
+            (json!("true"), serde_json::Value::Null),
+        ] {
+            binding.metadata = Some(Json(
+                serde_json::from_value(json!({ "stand_in_pending": stored })).unwrap(),
+            ));
+            let value = serde_json::to_value(binding_response(&binding)).unwrap();
+            assert_eq!(value["stand_in_pending"], expected);
+        }
+    }
+
+    #[test]
     fn binding_response_keeps_real_unlinked_at() {
         let mut binding = BindingRow {
             id: "1".to_string(),
-            cloud_project_id: "p".to_string(),
+            cloud_project_id: Some("p".to_string()),
             loop_item_id: Some("item".to_string()),
             task_user_id: 1,
-            device_id: "d".to_string(),
+            device_id: Some("d".to_string()),
             task_id: "t".to_string(),
             task_title: None,
             backend_task_id: Some(0),

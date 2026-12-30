@@ -7,6 +7,7 @@ use wegent_local_task_store::StandInProfileDraft;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
 pub(super) const EXPECTED: &str = "standInExpectedOwnerRequest";
+pub(super) const ISSUE_COORDINATION_COMMAND: &str = "standInIssueCoordinationCommand";
 
 fn owner_command_conversation_identity(origin: &Value) -> Option<String> {
     if origin["type"] != "stand_in_identity" {
@@ -64,6 +65,16 @@ fn project_owner_state(current: &Value, incoming: &Value) -> Option<Value> {
     }
 }
 
+pub(super) fn stale_native_resume(link: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
+    request.extra.get(RESUME_MARKER) == Some(&Value::Bool(true))
+        && (!request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+            .is_some_and(|command| matches_parent_turn(link, command))
+            || native_resume_owner(link).as_ref() != request.extra.get(EXPECTED))
+}
+
 fn native_resume_owner(link: &RuntimeTaskLink) -> Option<Value> {
     let persisted = &link.runtime_handle[OWNER];
     let profile = &link.runtime_handle["executionRequest"][OWNER];
@@ -76,6 +87,37 @@ fn native_resume_owner(link: &RuntimeTaskLink) -> Option<Value> {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn stamp_direct_issue_coordination(&self, request: &mut ExecutionRequest) {
+        if !super::automatic_turns::is_automatic_input(request)
+            && !request
+                .extra
+                .get("source")
+                .is_some_and(|source| source["source"] == "im")
+            && request.extra.get("issueFeedbackId").is_none()
+            && request
+                .extra
+                .get("resource_event_keys")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            && request
+                .extra
+                .get("origin")
+                .and_then(super::stand_in_role_delegation::issue_coordination_scope)
+                .is_some()
+        {
+            if let Some(command) = request
+                .extra
+                .get("runtime_command_id")
+                .filter(|command| command.is_string())
+                .cloned()
+            {
+                request
+                    .extra
+                    .insert(ISSUE_COORDINATION_COMMAND.into(), command);
+            }
+        }
+    }
+
     pub(super) fn current_stand_in_owner_request(&self, task: &str) -> Option<Value> {
         let link = self.local_task_link(task)?;
         let mut candidates = vec![
@@ -135,6 +177,7 @@ impl RuntimeWorkRpcHandler {
             .filter(|owner| !owner.is_null());
         request.extra.remove(OWNER);
         request.extra.remove(RESUME_MARKER);
+        request.extra.remove(ISSUE_COORDINATION_COMMAND);
         let native_completion = activity
             && request
                 .extra
@@ -146,8 +189,46 @@ impl RuntimeWorkRpcHandler {
         }
         if !activity {
             request.extra.remove("standInRoleResultRoot");
+            request.extra.remove("standInRoleResultTaskId");
+            request.extra.remove("standInRoleResultAttempt");
         }
         let origin = request.extra.get("origin").cloned().unwrap_or(Value::Null);
+        if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(&origin)
+            && !activity
+            && direct_owner_input
+            && matches!(origin["trigger"].as_str(), Some("assignment" | "manual"))
+            && origin["triggerCommentId"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            && super::stand_in_role_delegation::issue_coordination_scope(&origin).is_some()
+            && request.extra.get("issueFeedbackId").is_none()
+            && request
+                .extra
+                .get("resource_event_keys")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        {
+            let direct = !super::automatic_turns::is_automatic_input(request)
+                && !request
+                    .extra
+                    .get("source")
+                    .is_some_and(|source| source["source"] == "im");
+            if let Some(command) = request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+            {
+                let assignment = super::stand_in_execution::assignment_wake_command(
+                    task,
+                    &origin["humanAssignmentId"],
+                );
+                if direct || command == assignment {
+                    request
+                        .extra
+                        .insert(ISSUE_COORDINATION_COMMAND.into(), json!(command));
+                }
+            }
+        }
         if origin["type"] != "stand_in_identity" {
             return Ok(());
         }
@@ -344,14 +425,7 @@ impl RuntimeWorkRpcHandler {
         if request.extra.get(RESUME_MARKER) == Some(&Value::Bool(true)) {
             return self
                 .store
-                .read_loaded_task(task, |link| {
-                    request
-                        .extra
-                        .get("runtime_command_id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|command| matches_parent_turn(link, command))
-                        && native_resume_owner(link).as_ref() == request.extra.get(EXPECTED)
-                })
+                .read_loaded_task(task, |link| !stale_native_resume(link, request))
                 .unwrap_or(false);
         }
         request.extra.get(EXPECTED).is_none_or(|expected| {
@@ -406,6 +480,16 @@ impl RuntimeWorkRpcHandler {
                 "continueCurrentRequest must be a boolean",
             ));
         }
+        let target_primary_device = match args.get("primaryExecutionDeviceId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id.as_str()),
+            Some(_) => {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "primaryExecutionDeviceId must be a string",
+                ));
+            }
+        };
         let continuation = (args["continueCurrentRequest"] == true)
             .then(|| self.current_stand_in_owner_request(task))
             .flatten()
@@ -434,16 +518,17 @@ impl RuntimeWorkRpcHandler {
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let mut proposal = store
-            .propose_stand_in_profile(
+            .propose_stand_in_profile_with_target_device(
                 identity.user,
                 &self.device_id,
                 identity.role.as_deref(),
                 args["summary"].as_str().unwrap_or_default(),
                 draft,
                 continuation.clone(),
+                target_primary_device,
             )
             .map_err(super::stand_in::settings_error)?;
-        proposal["willContinueCurrentRequest"] = json!(continuation.is_some());
+        proposal["willContinueCurrentRequest"] = json!(proposal["continuation"].is_object());
         Ok(proposal)
     }
 

@@ -1,8 +1,8 @@
 //! Verify the executable part of an owner-exported Team against project-owned references.
 use crate::sql_support::{StatementArg, placeholders};
 use crate::{
+    permissions::ResourceLookup,
     responses::create::{ghost, model_config, resolution, shell},
-    state::AppState,
 };
 use brz_mysql::{MysqlResult, MysqlTransaction};
 use serde::Deserialize;
@@ -97,7 +97,7 @@ impl Preview {
 impl PortableTeam {
     pub(super) async fn matches_config(
         &self,
-        state: &AppState,
+        lookup: ResourceLookup<'_>,
         agent: &Node,
         preview: &mut Preview,
     ) -> MysqlResult<bool> {
@@ -105,7 +105,7 @@ impl PortableTeam {
             return Ok(false);
         };
         let config = &agent.metadata.0;
-        let Some(team) = resolution::team_by_id(&state.mysql, id).await? else {
+        let Some(team) = resolution::team_by_id(lookup.mysql, id).await? else {
             return Ok(false);
         };
         if config["runtime"] != "wegent"
@@ -134,7 +134,7 @@ impl PortableTeam {
             return Ok(false);
         }
         let resolved_bots = resolution::execution_member_rows(
-            &state.mysql,
+            lookup.mysql,
             team.user_id,
             resolution::ExecutionMemberKind::Bot,
             &references,
@@ -162,7 +162,7 @@ impl PortableTeam {
             ));
         }
         let ghosts = resolution::execution_member_rows(
-            &state.mysql,
+            lookup.mysql,
             team.user_id,
             resolution::ExecutionMemberKind::PromptGhost,
             &ghost_refs,
@@ -171,10 +171,9 @@ impl PortableTeam {
         if ghosts.len() != references.len() {
             return Ok(false);
         }
-        let resolvers = state.entity_resolvers.for_execution();
+        let resolvers = lookup.entity_resolvers.for_execution();
         let shells =
-            shell::resolve_shells(&state.mysql, &resolvers, state.redis.as_ref(), &shell_refs)
-                .await?;
+            shell::resolve_shells(lookup.mysql, &resolvers, lookup.redis, &shell_refs).await?;
         let mut leader_policy = None;
         for (index, (bot, ghost)) in resolved_bots.into_iter().zip(ghosts).enumerate() {
             let portable = &self.bot[index];

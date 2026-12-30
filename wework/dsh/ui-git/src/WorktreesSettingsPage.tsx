@@ -35,6 +35,7 @@ import {
   createWorktreeSettingsResource,
   type WorktreeSettingsChange,
 } from './worktreeSettingsResource'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 type RuntimeWorkApi = NonNullable<WorkbenchServices['runtimeWorkApi']>
 
@@ -92,9 +93,9 @@ function WorktreeRow({
               {t('workbench.worktrees_row_title')}
             </div>
           </div>
-          <div className="mt-1 truncate text-xs text-text-secondary" title={item.path}>
-            {item.path}
-          </div>
+          <Tooltip label={item.path ?? ''} onlyWhenTruncated="not-full">
+            <div className="mt-1 truncate text-xs text-text-secondary">{item.path}</div>
+          </Tooltip>
           {item.lastError && (
             <div
               data-testid="worktree-error"
@@ -496,12 +497,14 @@ export function WorktreesSettingsPage({
                   data-testid="worktree-project-header"
                   className="mb-4 flex min-w-0 items-center justify-between gap-3"
                 >
-                  <h3
-                    className="truncate text-sm text-text-primary"
-                    title={group.sourcePath || group.name}
+                  <Tooltip
+                    label={(group.sourcePath || group.name) ?? ''}
+                    onlyWhenTruncated="not-full"
                   >
-                    {group.sourcePath || group.name}
-                  </h3>
+                    <h3 className="truncate text-sm text-text-primary">
+                      {group.sourcePath || group.name}
+                    </h3>
+                  </Tooltip>
                   {index === 0 && (
                     <ControlButton
                       variant="unstyled"

@@ -80,7 +80,7 @@ async fn owned_request(
     result
 }
 
-fn validate_request(payload: &Value) -> Result<(), AppIpcError> {
+pub(super) fn validate_request(payload: &Value) -> Result<(), AppIpcError> {
     let string = |value: &Value| {
         value
             .as_str()

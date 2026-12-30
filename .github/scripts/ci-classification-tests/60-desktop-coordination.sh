@@ -111,6 +111,26 @@ wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/support/cloud-restart-backend.py"
 
+assert_desktop_case "cloud sidebar project flow selects cloud-project-creation coverage" \
+  'wework_desktop_e2e=true
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"cloud-project-creation"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+  "wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs"
+
+assert_desktop_case "CloudWorkPage selects onboarding, device lifecycle, and cloud-project-creation coverage" \
+  'wework_desktop_e2e=true
+wework_desktop_core_e2e=true
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-6","name":"Core / shard 6","segments":"remote-device-onboarding"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"cloud-project-creation"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"cloud-device-lifecycle"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+  "wework/dsh/ui-cloud-work/src/CloudWorkPage.tsx"
+
 assert_desktop_case "Control restart scene runs independently in the Cloud matrix" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=false
@@ -191,6 +211,18 @@ wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/modules/new-task-board-association.mjs"
 
+for module in collaboration-space-tools collaboration-batch-tools collaboration-issue-assignments; do
+  assert_desktop_case "$module selects the Issue MCP checkpoint on pull requests" \
+    'wework_desktop_e2e=true
+wework_desktop_core_e2e=true
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-6","name":"Core / shard 6","segments":"collaboration-issue-mcp-comments"}]}
+wework_desktop_cloud_e2e=false
+wework_desktop_cloud_e2e_matrix={"include":[]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+    --pull-request "wework/e2e/desktop/modules/$module.mjs"
+done
+
 assert_desktop_case "personal Issue permission regression is invoked by CI" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
@@ -202,10 +234,10 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/modules/personal-issue-access.mjs" \
   "wework/e2e/desktop/scenarios/collaboration-issue-mcp-comments.scenario.mjs"
 
-assert_desktop_case "shared real object storage selects plugin recovery and collaboration consumers" \
+assert_desktop_case "shared real object storage selects transcript sync, plugin recovery and collaboration consumers" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-6","name":"Core / shard 6","segments":"collaboration-issue-mcp-comments"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-5","name":"Core / shard 5","segments":"transcript-sync"},{"id":"core-6","name":"Core / shard 6","segments":"collaboration-issue-mcp-comments"}]}
 wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-write-coordination"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"plugin-runtime-route-refresh,plugin-background-sync-isolation,plugin-periodic-reconcile"}]}
 wework_desktop_other_e2e=false

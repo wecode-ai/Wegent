@@ -142,7 +142,17 @@ fn selected_auth(
         let slug = string_field(payload, "connectorSlug")
             .or_else(|| string_field(payload, "connector_slug"))
             .or_else(|| string_field(payload, "slug"));
-        parse_local_auth_spec(&manifest, slug.as_deref())
+        let spec = parse_local_auth_spec(&manifest, slug.as_deref())?;
+        if spec.managed_recovery_environment.is_some()
+            && payload["purpose"] == "local_with_sync"
+            && !health::prefers_local_login(&spec, payload)
+        {
+            return Err(AppIpcError::new(
+                "plugin_auth_invalid_request",
+                "Isolated recovery requires a managed authorization attempt",
+            ));
+        }
+        Ok(spec)
     })();
     diagnostics::log_event(json!({
         "stage": "package_selection", "status": if result.is_ok() { "ok" } else { "failed" },

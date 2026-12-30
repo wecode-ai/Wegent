@@ -8,6 +8,7 @@ use std::{
     sync::OnceLock,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::json;
 use wegent_executor::{
@@ -19,29 +20,6 @@ use wegent_executor::{
 fn env_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }
 
 #[tokio::test]
@@ -76,7 +54,7 @@ async fn claude_timeout_kills_process_before_late_side_effect() {
 async fn claude_timeout_does_not_persist_interrupted_session_id() {
     let _lock = env_lock().lock().await;
     let workspace_root = unique_dir("claude-timeout-session-root");
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _mode = EnvGuard::set("EXECUTOR_MODE", "docker");
     let engine = StreamProcessEngine::new(
         CommandSpec::new("sh").arg("-c").arg(

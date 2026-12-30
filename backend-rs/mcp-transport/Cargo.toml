@@ -13,7 +13,11 @@ futures-util = { workspace = true, features = ["std"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true, features = ["time"] }
+tracing = { workspace = true }
+wegent-backend-config.workspace = true
 wegent-http-compat = { workspace = true }
+wegent-identity.workspace = true
+wegent-python-compat.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

@@ -1,0 +1,25 @@
+diff --git a/setImmediate.js b/setImmediate.js
+index 3c1b06e6ecd7b98d9dbb20ba416fdfbb8919f5ba..dbe28f12efb79997230a5cb24c2de5a90f20d25d 100644
+--- a/setImmediate.js
++++ b/setImmediate.js
+@@ -164,14 +164,13 @@
+         // For Node.js before 0.9
+         installNextTickImplementation();
+-
++
+-    } else if (canUsePostMessage()) {
+-        // For non-IE10 modern browsers
+-        installPostMessageImplementation();
+-
+     } else if (global.MessageChannel) {
+-        // For web workers, where supported
++        // Keep immediate tasks off the browser window's shared message event.
+         installMessageChannelImplementation();
+-
++
++    } else if (canUsePostMessage()) {
++        installPostMessageImplementation();
++
+     } else if (doc && "onreadystatechange" in doc.createElement("script")) {
+         // For IE 6–8
+         installReadyStateChangeImplementation();

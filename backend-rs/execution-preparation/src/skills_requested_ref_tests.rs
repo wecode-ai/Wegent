@@ -199,6 +199,25 @@ async fn a_selected_skill_replaces_same_named_ghost_config_and_reference() {
     assert_eq!(result.skills[0]["skill_id"], 42);
     assert_eq!(result.skills[0]["prompt"], "Selected instructions");
     assert_eq!(preload_skill_refs(&result)["report-export"]["skill_id"], 42);
+
+    // A public-name lookup can resolve the same row already attached to
+    // the Ghost. The stale configuration must still be rebuilt.
+    result.skills[0]["prompt"] = json!("Stale instructions");
+    append_requested_skills(
+        &fixture.mysql,
+        &mut result,
+        &[json!({"name": "report-export", "is_public": true})],
+        17,
+        None,
+        &StubTokens,
+        "default",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.skills.len(), 1);
+    assert_eq!(result.skills[0]["prompt"], "Selected instructions");
+    assert_eq!(result.user_selected_skills, ["report-export"]);
 }
 
 /// `_get_bot_skills`' requested stage (`request_builder.py:1782-1810`) for a

@@ -31,6 +31,42 @@ function createTransport(): {
 }
 
 describe("createSharedWorkspaceHttpApi", () => {
+  it('uses the agent group directory and preserves distinct person and namespace identities', async () => {
+    const { transport, get, patch } = createTransport()
+    const access = createSharedWorkspaceHttpApi(transport).resources.agentAccess!
+    const group = { entity_type: 'namespace', entity_id: '12' } as const
+    const person = { entity_type: 'user', entity_id: '12' } as const
+    get
+      .mockResolvedValueOnce({ items: [], next_cursor: 'member:192' })
+      .mockResolvedValueOnce({ items: [{ ...group, display_name: 'R&D' }] })
+      .mockResolvedValueOnce({ items: [] })
+    const { signal } = new AbortController()
+    const first = await access.listGroups({ signal })
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/access-groups', { signal })
+    await access.listGroups({ q: 'R&D', cursor: first.next_cursor!, signal })
+    expect(get).toHaveBeenLastCalledWith(
+      '/v1/collaboration-agents/access-groups?q=R%26D&cursor=member%3A192',
+      { signal }
+    )
+    expect(get.mock.lastCall![1].signal).toBe(signal)
+    await access.list(42, { targets: [group, person] })
+    expect(get).toHaveBeenLastCalledWith(
+      '/v1/collaboration-agents/42/access?targets=namespace%3A12%2Cuser%3A12'
+    )
+    const changes = [{ ...group, role: 'Maintainer' as const }, { ...person, role: null }]
+    await access.resourceOptions!(undefined, signal, 'org/R&D')
+    expect(get).toHaveBeenLastCalledWith(
+      '/v1/collaboration-agents/resource-options?namespace=org%2FR%26D',
+      { signal }
+    )
+    await access.resourceOptions!(42, signal, 'ignored')
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/42/resource-options', { signal })
+    await access.projectOptions!(42, signal)
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/42/project-options', { signal })
+    await access.change(42, changes)
+    expect(patch).toHaveBeenCalledExactlyOnceWith('/v1/collaboration-agents/42/access', { changes })
+  })
+
   it("keeps project and personal metrics fresh and scoped to their endpoints", async () => {
     const { transport, get } = createTransport();
     const api = createSharedWorkspaceHttpApi(transport);
@@ -162,7 +198,8 @@ describe("createSharedWorkspaceHttpApi", () => {
     await api.resources.removeAgent?.({
       id: "team-kind-12",
       team_id: 12,
-      name: "review-agent",
+      name: 'Review',
+      technicalName: 'review-agent',
       owner_type: "user",
       owner_id: "8",
       owner_name: "王芳",
@@ -224,19 +261,33 @@ describe("createSharedWorkspaceHttpApi", () => {
       updated_at: "2026-09-14T00:00:00Z",
     };
     get.mockResolvedValueOnce({ items: [group] });
-    post.mockResolvedValue(group);
+    const templateSource = { name: '交付模板', version: '1.0.0' }
+    const agent = { kind: 'agent', id: 'a_b-1', responsibility: '核对发布清单' } as const
+    post.mockResolvedValueOnce(group).mockResolvedValueOnce({
+      ...group,
+      members: [...group.members, agent],
+      template_source: {
+        ...templateSource,
+        responsibilities: { [agent.id]: agent.responsibility },
+      },
+    })
     const api = createSharedWorkspaceHttpApi(transport);
 
     await expect(
       api.projects.listCollaborationGroups?.("project/1"),
     ).resolves.toMatchObject([{ owner_type: "workspace" }]);
     await api.projects.addCollaborationGroup?.("project/1", "group/1");
-    await api.projects.createCollaborationGroup?.("project/1", {
+    const created = await api.projects.createCollaborationGroup?.("project/1", {
       name: "项目协作组",
       leader: { kind: "human", id: "8" },
-      members: [{ kind: "human", id: "8" }],
+      members: [{ kind: "human", id: "8" }, agent],
       coordinationMode: "manager",
-    });
+      templateSource,
+    })
+    expect(created?.template_source).toEqual({
+      ...templateSource,
+      responsibilities: { 'a_b-1': agent.responsibility },
+    })
     await api.projects.removeCollaborationGroup?.("project/1", "group/1");
 
     expect(post).toHaveBeenNthCalledWith(
@@ -248,6 +299,7 @@ describe("createSharedWorkspaceHttpApi", () => {
       "/v1/cloud-projects/project%2F1/collaboration-groups",
       expect.objectContaining({
         coordination_mode: "manager",
+        template_source: templateSource,
       }),
     );
     expect(remove).toHaveBeenCalledWith(
@@ -648,61 +700,20 @@ it("routes assistant participation reads and backfills through Issue endpoints",
   );
 });
 
-it("routes assistant roster and risk-scoped dispatch through the project API", async () => {
+it("sends explicit user recipients without forwarding private routing data", async () => {
   const { transport, post } = createTransport();
-  const roster = {
-    id: "roster-1",
-    projectId: "project/1",
-    userId: 7,
-    userName: "Owner",
-    roleId: "review",
-    endpointRef: "local_wework:7:review",
-    endpointKind: "local_wework" as const,
-    displayName: "Reviewer",
-    enabled: true,
-    capabilityTags: ["review"],
-    autonomyPolicy: { automatic: true, askBeforeAct: false },
-    availability: "online" as const,
-    version: 1,
-  };
-  const rosterInput = {
-    userId: 7,
-    roleId: "review",
-    endpointRef: "local_wework:7:review",
-    displayName: "Reviewer",
-    enabled: true,
-    capabilityTags: ["review"],
-    autonomyPolicy: { automatic: true, askBeforeAct: false },
-    availability: "online" as const,
-  };
-  post.mockResolvedValueOnce(roster).mockResolvedValueOnce({
-    dispatchId: "dispatch-1",
-    intentId: "intent-1",
-    rootIssueId: "ISSUE-1",
-    managerUserId: 7,
-    children: [],
-    replayed: false,
-  });
   const api = createSharedWorkspaceHttpApi(transport);
-
-  await api.projects.saveAssistantRosterEntry("project/1", rosterInput);
-  await api.projects.createAssistantDispatch("project/1", {
+  const assignment = { userId: 7, brief: "Review", rosterEntryId: "private" };
+  const input = {
     intentId: "intent-1",
     goal: "Review the change",
-    riskLevel: "low",
-    confirmationState: "confirmed",
-    assignments: [{ rosterEntryId: "roster-1", userId: 7, brief: "Review" }],
-  });
-
-  expect(post).toHaveBeenNthCalledWith(
-    1,
-    "/v1/cloud-projects/project%2F1/assistant-roster",
-    rosterInput,
-  );
-  expect(post).toHaveBeenNthCalledWith(
-    2,
+    confirmationState: "confirmed" as const,
+    assignments: [assignment],
+  };
+  await api.projects.createMemberDispatch!("project/1", input);
+  expect(post).toHaveBeenCalledWith(
     "/v1/cloud-projects/project%2F1/assistant-dispatches",
-    expect.objectContaining({ riskLevel: "low", intentId: "intent-1" }),
+    { ...input, recipientType: "user", assignments: [{ userId: 7, brief: "Review" }] },
   );
 });
 

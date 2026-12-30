@@ -1,0 +1,29 @@
+{
+  "revision": "e58a37b2904c",
+  "parents": [
+    "d72be4c081af"
+  ],
+  "source": "20261219_e58a37b2904c_index_runtime_continuation.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_exec_runtime_continuation ON loop_item_executions (runtime_task_id, executor_owner_user_id, loop_item_id, cloud_project_id, runtime_device_id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_exec_runtime_continuation' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='loop_item_executions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=5 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_exec_runtime_continuation' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'runtime_task_id','executor_owner_user_id','loop_item_id','cloud_project_id','runtime_device_id') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=5)",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX idx_exec_runtime_continuation ON loop_item_executions"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_exec_runtime_continuation' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='loop_item_executions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=5 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_exec_runtime_continuation' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'runtime_task_id','executor_owner_user_id','loop_item_id','cloud_project_id','runtime_device_id') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=5)",
+        "nonzero": true
+      }
+    }
+  ]
+}

@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
+mod approved_commands;
+pub use approved_commands::{ApprovedCommandClaim, PendingApprovedCommand};
 mod assignment_receipts;
 pub mod board_receipts;
 mod code_projects;
@@ -27,6 +29,7 @@ mod sqlite_budget;
 pub mod sqlite_request_profile;
 mod stand_in_dispatches;
 mod stand_in_issue_follow;
+mod stand_in_report;
 mod stand_in_role_requests;
 pub use human_requests::IssueHumanRequestScope;
 mod issue_badges;
@@ -37,6 +40,9 @@ mod ordering;
 mod personal_team_project;
 #[path = "project_coordination.rs"]
 mod project_coordination;
+#[path = "project_coordination_source.rs"]
+mod project_coordination_source;
+pub use project_coordination_source::ProjectCoordinationChange;
 #[path = "project_coordination_commands.rs"]
 mod project_coordination_commands;
 mod project_coordinator;
@@ -44,6 +50,7 @@ mod project_coordinator;
 pub mod project_router_store;
 mod project_status;
 mod project_tags;
+mod project_team;
 
 use super::credentials::{encrypt_provider_config, update_provider_config};
 use super::model::{
@@ -97,13 +104,17 @@ mod stand_in_ghost_proposals;
 pub use stand_in_ghost_proposals::{GhostSampling, GHOST_LEARNING_AXES};
 #[path = "stand_in_proposals.rs"]
 mod stand_in_proposals;
-pub use stand_in_proposals::StandInProfileDraft;
+pub use stand_in_proposals::{ProposalResolveOptions, StandInProfileDraft};
 
 #[path = "stand_in_memories.rs"]
 mod stand_in_memories;
 #[path = "stand_in_memory_progress.rs"]
 mod stand_in_memory_progress;
 
+#[path = "assistant_message_delivery.rs"]
+mod assistant_message_delivery;
+#[path = "assistant_message_history.rs"]
+mod assistant_message_history;
 #[path = "stand_in_collected_observations.rs"]
 mod stand_in_collected_observations;
 #[path = "stand_in_inbox.rs"]
@@ -119,6 +130,8 @@ pub use stand_in_training_connections::{
     AcceptedReply, DeliveryRole, IdentityReplyItem, ObservedReply,
 };
 
+#[path = "stand_in_planning.rs"]
+mod stand_in_planning;
 #[path = "stand_in_processing.rs"]
 mod stand_in_processing;
 
@@ -141,7 +154,7 @@ mod coordination_arrangements;
 pub mod stand_in_telemetry;
 
 const LOCAL_SCHEMA_VERSION: i64 = 11;
-const DEFAULT_WORK_ITEM_PROJECT_ID: &str = "default-work-items";
+pub const DEFAULT_WORK_ITEM_PROJECT_ID: &str = "default-work-items";
 const DEFAULT_WORK_ITEM_PROJECT_KEY: &str = "WORK";
 const RUNTIME_PROJECTION_METADATA_KEY: &str = "runtime_projection";
 static LOCAL_TASK_STORE_INITIALIZATION: Mutex<()> = Mutex::new(());
@@ -160,8 +173,16 @@ pub enum TaskRuntimeError {
     TaskNotFound,
     #[error("task changed")]
     VersionConflict,
+    #[error("Local automation history is being prepared. Retry the same request after indexing.")]
+    AutomationHistoryIndexing,
+    #[error("Coordinator batch or tool is no longer available")]
+    StandInCoordinatorUnavailable,
+    #[error("Review the existing default assistant proposal before proposing another change")]
+    StandInProposalPending,
     #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
     StandInRoleTurnIncomplete,
+    #[error("The task that produced this result has advanced to a new attempt. Wait for its latest result before continuing other tasks. Changing requestId cannot refresh this result.")]
+    StandInRoleResultStale,
     #[error("An in-flight stand-in work has unreadable messages")]
     StandInIncompleteDispatch,
     #[error("This request reached its specialist task limit")]
@@ -183,6 +204,7 @@ pub enum TaskRuntimeError {
 #[derive(Clone)]
 pub struct LocalTaskStore {
     connection: Arc<Mutex<Connection>>,
+    agent_directory: Arc<Mutex<Option<project_team::Directory>>>,
     path: PathBuf,
 }
 
@@ -326,6 +348,7 @@ impl LocalTaskStore {
         if store_is_current(&connection)? {
             return Ok(Self {
                 connection: Arc::new(Mutex::new(connection)),
+                agent_directory: Default::default(),
                 path,
             });
         }
@@ -333,12 +356,16 @@ impl LocalTaskStore {
             LOCAL_TASK_STORE_INITIALIZATION.lock()
         })
         .map_err(|_| TaskRuntimeError::LockPoisoned)?;
-        trace("task_store.journal_mode", || {
-            connection.pragma_update(None, "journal_mode", "WAL")
-        })?;
-        trace("task_store.migrate", || migrate(&connection))?;
+        // A caller waiting for initialization can now observe the completed schema.
+        if !store_is_current(&connection)? {
+            trace("task_store.journal_mode", || {
+                connection.pragma_update(None, "journal_mode", "WAL")
+            })?;
+            trace("task_store.migrate", || migrate(&connection))?;
+        }
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            agent_directory: Default::default(),
             path,
         })
     }
@@ -429,7 +456,7 @@ pub(crate) fn numeric_id() -> String {
 
 struct CollaborationGroupExecutionInput<'a> {
     item_id: &'a str,
-    project_id: &'a str,
+    project: &'a LoopItem,
     group: &'a Value,
     issue_title: &'a str,
     issue_description: &'a str,
@@ -449,14 +476,14 @@ or explicitly update the Issue status. When updating the Issue status, use the \
 optional comment field when collaborators need an explanation. The Executor \
 already records manager and member runs in the Issue activity.";
 
+const PRIORITY_WEIGHTS: [(&str, i64); 4] =
+    [("low", 10), ("medium", 20), ("high", 30), ("urgent", 40)];
+
 fn priority_weight(priority: &str) -> i64 {
-    match priority {
-        "low" => 10,
-        "medium" => 20,
-        "high" => 30,
-        "urgent" => 40,
-        _ => 0,
-    }
+    PRIORITY_WEIGHTS
+        .iter()
+        .find_map(|&(name, weight)| (name == priority).then_some(weight))
+        .unwrap_or(0)
 }
 
 fn lease_expiry(now: &str, lease_seconds: u64) -> String {
@@ -488,6 +515,7 @@ mod project_migration;
 mod project_records;
 pub use project_migration::ProjectMigrationSnapshot;
 
+mod task_hierarchy;
 mod task_records;
 
 mod agent_records;
@@ -503,6 +531,7 @@ mod execution_completion;
 
 mod task_archive;
 
+mod binding_reconciliation;
 mod task_bindings;
 
 mod binding_rows;
@@ -549,7 +578,6 @@ use providers::local_project_metadata;
 use providers::project_key_for_create;
 use providers::project_store_key;
 use providers::provider_credential_config;
-use providers::require_parent;
 use providers::task_provider_key;
 pub use providers::validate_provider;
 use record_rows::comment_row;
@@ -562,6 +590,7 @@ use record_rows::map_execution;
 use record_rows::move_runtime_comment_task_to_in_progress;
 use schema::unused_project_key;
 use schema::{migrate, schema_is_current};
+use task_hierarchy::require_parent;
 use validation::validate_chat_agent_runtime;
 use validation::validate_mcp_servers;
 use validation::validate_name;

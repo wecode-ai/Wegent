@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.models.knowledge import DocumentStatus, KnowledgeDocument
 from app.models.subtask_context import ContextType, SubtaskContext
 from app.services.context.context_service import context_service
+from app.services.knowledge import subtask_contexts
 from app.services.knowledge.document_read_service import DocumentReadService
 from app.services.knowledge.document_text_sources import (
     DocumentTextSources,
@@ -163,7 +164,7 @@ class TestDocumentReadService:
                 return_value=_loaded_sources(documents, attachments),
             ),
             patch.multiple(
-                context_service,
+                subtask_contexts,
                 get_knowledge_base_context_map_by_subtask=mock_get_context_map,
                 create_knowledge_base_context_with_result=mock_create_context,
                 update_knowledge_base_kb_head_result=mock_update_context,
@@ -233,7 +234,7 @@ class TestDocumentReadService:
                 return_value=_loaded_sources(documents, attachments),
             ),
             patch.multiple(
-                context_service,
+                subtask_contexts,
                 get_knowledge_base_context_map_by_subtask=mock_get_context_map,
                 create_knowledge_base_context_with_result=mock_create_context,
                 update_knowledge_base_kb_head_result=mock_update_context,

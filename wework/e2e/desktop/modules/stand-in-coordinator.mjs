@@ -1,3 +1,5 @@
+import { selectDesktopView } from './workbench-navigation.mjs'
+import { returnFromProjectTeams } from './collaboration-project-navigation.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { verifyStandInScheduleActivity } from './stand-in-schedule-activity.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
@@ -8,7 +10,6 @@ import { requestExecutor } from './executor-rpc.mjs'
 import {
   createLocalCollaborationProject,
   selectAgentEnvironment,
-  selectCollaborationProjectView,
   setAgentRuntimeExpanded,
 } from './workspace-flows.mjs'
 import { selectE2EModel } from './shared.mjs'
@@ -352,7 +353,11 @@ export function createStandInCoordinatorVerification({
       await control.command('waitFor', 'html[data-theme="light"]')
       await rpc('runtime.automations.delete', { automationId: schedule.id })
 
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       const projects = await rpc('projects.list', {})
       const project = projects.find(row => row.name === PROJECT)
@@ -389,8 +394,10 @@ export function createStandInCoordinatorVerification({
         'policy:user_select',
         uiTimeoutMs
       )
-      await control.command('waitFor', '[data-testid="cloud-project-chat-agent-model"]:enabled')
-      await control.command('select', '[data-testid="cloud-project-chat-agent-model"]', {
+      const modelSelector = '[data-testid="cloud-project-chat-agent-model"]'
+      await control.command('scrollIntoView', modelSelector)
+      await control.command('waitFor', `${modelSelector}:enabled`)
+      await control.command('select', modelSelector, {
         value: 'user_select',
       })
       await control.command('clickWhenEnabled', '[data-testid="cloud-project-chat-agent-save"]')
@@ -420,7 +427,7 @@ export function createStandInCoordinatorVerification({
       assert.equal(group.leader.id, agent.id)
       assert.deepEqual(group.stages, [])
       await captureScreenshot(control, '25a-existing-leader-created-through-group-settings.png')
-      await selectCollaborationProjectView(control, CONTENT, 'board')
+      await returnFromProjectTeams(control, CONTENT, 'board')
       const other = await rpc('projects.create', { name: '隔离项目' })
       for (const [scope, content] of [
         [{ kind: 'personal' }, 'PERSONAL_MEMORY_MUST_NOT_LEAK'],
@@ -522,8 +529,14 @@ export function createStandInCoordinatorVerification({
         text: '交付小组 · 项目负责人',
       })
       await control.command('click', '[data-testid="project-coordinator-settings"]')
-      await control.command('waitFor', `[data-testid="collaboration-group-${group.id}"]`, {
+      const root = `${CONTENT} [data-testid="project-leader-agent:${agent.id}"]`
+      await control.command('waitFor', `${root} > div > span > strong`, {
         text: '项目负责人',
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', `${root} [data-testid="collaboration-group-${group.id}"]`, {
+        text: group.name,
+        timeoutMs: uiTimeoutMs,
       })
       await captureScreenshot(control, '30-existing-group-leader-settings.png')
     },

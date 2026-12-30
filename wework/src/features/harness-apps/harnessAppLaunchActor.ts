@@ -65,8 +65,7 @@ export function createHarnessAppLaunchActor() {
     launches.set(installationId, lifetime)
     void runHarnessAppRuntimeOperation(installationId, async () => {
       if (lifetime.closed) return
-      const installations = await harnessAppsApi.list()
-      const installation = installations.find(item => item.id === installationId)
+      const [installation] = await harnessAppsApi.list(installationId)
       if (lifetime.closed) return
       if (!installation) {
         unregisterHarnessAppTab(installationId)

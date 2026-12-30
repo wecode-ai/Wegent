@@ -29,6 +29,13 @@ const USER = 9001
 const GUIDE = '[data-testid="stand-in-onboarding"]'
 const CLIENT_TIME_ZONE = 'America/New_York'
 
+async function openAssistantEntry(control, selector) {
+  await control.command('waitFor', selector)
+  const { text } = JSON.parse(await control.command('snapshot', selector))
+  assert.doesNotMatch(text, /beta/i, `Unexpected Beta badge on ${selector}`)
+  await control.command('clickWhenEnabled', selector)
+}
+
 export function onboardingArrangementIds(items) {
   const memoryId = `stand-in-memory-review-${USER}`
   const memory = items.filter(item => item.id === memoryId)
@@ -259,9 +266,17 @@ export function createDesktopScenario(options) {
         onboardingArrangementIds((await rpc('runtime.automations.list', {})).items)
       const initialScheduleIds = await arrangementIds()
       await ensureExperimentalFeaturesDisabled(control)
-      await control.command('waitFor', '[data-testid="personal-stand-in-beta"]', { text: 'Beta' })
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await openAssistantEntry(control, '[data-testid="personal-stand-in-button"]')
       await verifyGuideExamples(control)
+      const tip = `${GUIDE} [data-testid="capability-tip"]`
+      await control.command('waitFor', tip, {
+        text: '我可以把任务交给你的其他电脑执行',
+        timeoutMs: 5000,
+      })
+      await control.command('clickWhenEnabled', `${tip} [data-testid="capability-tip-toggle"]`)
+      await control.command('waitFor', tip, { text: '允许远程访问本机任务', timeoutMs: 3000 })
+      await control.command('clickWhenEnabled', `${tip} [data-testid="capability-tip-dismiss"]`)
+      await control.command('waitFor', tip, { visible: false, timeoutMs: 3000 })
       await options.captureScreenshot(control, 'review-01-onboarding-desktop.png')
       await control.command('setMainWindowSize', 'body', {
         value: JSON.stringify({ width: 760, height: 850 }),
@@ -581,8 +596,7 @@ export function createDesktopScenario(options) {
         'clickWhenEnabled',
         inCollaborationSidebar(`[data-testid="collaboration-workspace-project-${project.id}"]`)
       )
-      await control.command('waitFor', '[data-testid="stand-in-project-beta"]', { text: 'Beta' })
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-open"]')
+      await openAssistantEntry(control, '[data-testid="stand-in-open"]')
       await control.command('waitFor', '[data-testid="stand-in-dialog"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
       await control.command('waitFor', '[data-testid="stand-in-dialog"]', { visible: false })

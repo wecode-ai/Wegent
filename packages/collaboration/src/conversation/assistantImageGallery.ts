@@ -50,8 +50,17 @@ export function prepareToolImageGallery(
   blocks: ProjectAssistantImageGalleryOptions['blocks'],
   fallbackAlt: string
 ) {
-  const images: GeneratedImageArtifact[] = []
   const identities = new Set<string>()
+  const images = collectToolImages(blocks, fallbackAlt, identities)
+  return { images, identities }
+}
+
+export function collectToolImages(
+  blocks: ProjectAssistantImageGalleryOptions['blocks'],
+  fallbackAlt: string,
+  identities: { has(key: string): boolean; add(key: string): void }
+) {
+  const images: GeneratedImageArtifact[] = []
   for (const image of getGeneratedImages(blocks, fallbackAlt)) {
     const identity = imageIdentity(image) ?? `native:${image.id}`
     const known = identities.has(identity)
@@ -64,7 +73,7 @@ export function prepareToolImageGallery(
     if (known) continue
     images.push(image)
   }
-  return { images, identities }
+  return images
 }
 
 /** Project owned local images once while preserving all other Markdown verbatim. */

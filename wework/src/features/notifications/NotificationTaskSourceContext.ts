@@ -6,7 +6,11 @@ import type { RuntimeTaskAddress, DeviceInfo } from '@/types/api'
 
 export type TaskSource = Pick<
   RuntimeTaskReminderState,
-  'items' | 'unreadTaskKeys' | 'markRuntimeTaskRead' | 'unreadMessageCounts'
+  | 'items'
+  | 'runningProjectIssues'
+  | 'unreadTaskKeys'
+  | 'markRuntimeTaskRead'
+  | 'unreadMessageCounts'
 > & {
   services?: WorkbenchServices
   devices?: DeviceInfo[]

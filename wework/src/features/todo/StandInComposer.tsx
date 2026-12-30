@@ -1,5 +1,7 @@
-import { type ReactNode, type Dispatch, type SetStateAction } from 'react'
+import { StandInProtectedOpenCodeModel } from './StandInProtectedOpenCodeModel'
+import { type ComponentProps, type ReactNode, type Dispatch, type SetStateAction } from 'react'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
+import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import { useStandInComposerDraft } from './useStandInComposerDraft'
 import { type WorkspaceStandInSettings } from '@wegent/collaboration'
 import { useProjectWorktreeAvailabilityProbe } from '@/components/layout/useProjectWorktreeAvailabilityProbe'
@@ -15,7 +17,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeProjectKey, runtimeProjectToProject } from '@/lib/runtime-project'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { StandInSettingsError } from './StandInSettingsLayout'
-import { standInModelOptions } from './useStandInConversationModel'
+import { standInModelOptions, standInPickerOptions } from './useStandInConversationModel'
 import { standInProjectWorkspace } from './useStandInRuntimeWork'
 
 type StandInComposerProps = {
@@ -24,17 +26,27 @@ type StandInComposerProps = {
   onSave(prompt: string, draft: WorkspaceStandInSettings): Promise<void | boolean>
   disabled: boolean
   submitDisabled: boolean
+  children?: (model: ModelSelectorProps['selectedModel']) => ReactNode
   deviceControl?: ReactNode
   runtimeWork?: RuntimeWorkListResponse | null
   devices: DeviceInfo[]
   services?: WorkbenchServices
   showPrompt?: boolean
+  protectedOpenCode?: Pick<
+    ComponentProps<typeof StandInProtectedOpenCodeModel>,
+    'value' | 'onChange'
+  >
 }
 
 /** Configuration uses the ordinary composer without starting a conversation. */
 export function StandInComposer(props: StandInComposerProps) {
   const configuration = useStandInComposerDraft(props.draft, props.services, props.showPrompt)
-  return <StandInComposerFields {...props} {...configuration} />
+  return (
+    <>
+      <StandInComposerFields {...props} {...configuration} />
+      {props.children?.(configuration.models.selectedModel)}
+    </>
+  )
 }
 
 /** Allows a draft owner to share the same resolved model with its external save action. */
@@ -49,6 +61,7 @@ export function StandInComposerFields({
   devices,
   services,
   showPrompt = true,
+  protectedOpenCode,
   models,
 }: StandInComposerProps & {
   models: ReturnType<typeof useStandInComposerDraft>['models']
@@ -68,6 +81,7 @@ export function StandInComposerFields({
           deviceId: draft.executionDeviceId,
           scope: 'workspace',
           workspacePath: workspace?.workspacePath ?? null,
+          runtime: draft.model?.runtime ?? models.selectedModel?.runtime?.family ?? undefined,
         }
       : null,
     services,
@@ -172,6 +186,10 @@ export function StandInComposerFields({
             {...projectWork}
             className="min-h-11 px-0 md:min-h-8"
             menuClassName="z-critical"
+            menuLabels={{
+              search: t('workbench.search_projects'),
+              noResults: t('workbench.project_search_no_results'),
+            }}
             showWorkSection={false}
           />
         </div>
@@ -196,6 +214,13 @@ export function StandInComposerFields({
           />
         </div>
       </div>
+      {protectedOpenCode && (
+        <StandInProtectedOpenCodeModel
+          {...protectedOpenCode}
+          catalog={models.cloudCatalog}
+          disabled={disabled}
+        />
+      )}
       {showPrompt && (
         <ComposerCatalogContext.Provider value={composerCatalog}>
           <BufferedChatInput
@@ -254,37 +279,15 @@ export function StandInModelFields({
   const { t } = useTranslation('common')
   return (
     <>
-      <ModelSelector
-        models={models.models}
+      <StandInModelPicker
+        draft={draft}
+        models={models}
         buttonTestId={buttonTestId}
         buttonClassName={buttonClassName}
-        getModelOptionId={models.getModelOptionId}
-        selectedModel={models.selectedModel}
-        selectedModelOptions={standInModelOptions(draft.modelOptions ?? {})}
         disabled={disabled}
         menuAlign={menuAlign}
         maxClosedWidth={maxClosedWidth}
-        onOpenChange={open => {
-          if (open) models.refresh()
-        }}
-        onSelectModel={model => onChange(current => ({ ...current, model: models.resolve(model) }))}
-        onSelectModelAndOptions={(model, options) =>
-          onChange(current => {
-            const modelOptions = standInModelOptions(current.modelOptions ?? {})
-            delete modelOptions.reasoning
-            return {
-              ...current,
-              model: models.resolve(model),
-              modelOptions: standInModelOptions({ ...modelOptions, ...options }),
-            }
-          })
-        }
-        onSelectModelOption={(key, value) =>
-          onChange(current => ({
-            ...current,
-            modelOptions: standInModelOptions({ ...current.modelOptions, [key]: value }),
-          }))
-        }
+        onChange={onChange}
       />
       {models.loading && (
         <p role="status" data-testid={loadingTestId} className="text-xs text-text-secondary">
@@ -296,5 +299,64 @@ export function StandInModelFields({
         retry={{ testId: retryTestId, disabled, onClick: models.refresh }}
       />
     </>
+  )
+}
+
+export function StandInModelPicker({
+  draft,
+  models,
+  onChange,
+  ...props
+}: Pick<StandInComposerProps, 'draft' | 'disabled'> &
+  Pick<
+    ModelSelectorProps,
+    | 'buttonTestId'
+    | 'buttonClassName'
+    | 'menuPlacement'
+    | 'menuAlign'
+    | 'menuClassName'
+    | 'maxClosedWidth'
+  > & {
+    models: ReturnType<typeof useStandInComposerDraft>['models']
+    onChange(update: (current: WorkspaceStandInSettings) => WorkspaceStandInSettings): void
+  }) {
+  return (
+    <ModelSelector
+      {...props}
+      models={models.models}
+      getModelOptionId={models.getModelOptionId}
+      selectedModel={models.selectedModel}
+      selectedModelOptions={standInPickerOptions(models.selectedModel, draft.modelOptions ?? {})}
+      onOpenChange={open => {
+        if (open) models.openPicker()
+      }}
+      onSelectModel={model => {
+        const identity = models.resolve(model)
+        if (model && !identity) return false
+        onChange(current => ({ ...current, model: identity }))
+      }}
+      onSelectModelAndOptions={(model, options) => {
+        const identity = models.resolve(model, options)
+        if (!identity) return false
+        onChange(current => {
+          const modelOptions = standInModelOptions(current.modelOptions ?? {})
+          delete modelOptions.reasoning
+          return {
+            ...current,
+            model: identity,
+            modelOptions: standInModelOptions({ ...modelOptions, ...options }),
+          }
+        })
+      }}
+      onSelectModelOption={(key, value) =>
+        onChange(current => {
+          const modelOptions = standInModelOptions({ ...current.modelOptions, [key]: value })
+          if (key !== 'reasoning' || !models.selectedModel?.config?.providerModelByReasoning)
+            return { ...current, modelOptions }
+          const model = models.resolve(models.selectedModel, modelOptions)
+          return model ? { ...current, model, modelOptions } : current
+        })
+      }
+    />
   )
 }

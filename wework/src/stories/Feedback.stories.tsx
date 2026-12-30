@@ -5,7 +5,6 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { HoverCard } from '@/components/ui/hover-card'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
 import { CompositedSpinner } from '@/components/common/CompositedSpinner'
-import { BetaBadge } from '@/components/common/BetaBadge'
 
 const meta = {
   title: 'Controls/Feedback',
@@ -63,7 +62,6 @@ export const Metadata: Story = {
       <div className="flex items-center gap-4">
         <span>{t('shortcut')}</span>
         <KeyboardShortcut value="Command+Shift+Enter" />
-        <BetaBadge testId="catalog-beta" />
       </div>
     )
   },

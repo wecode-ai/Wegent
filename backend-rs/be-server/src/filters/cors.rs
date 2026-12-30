@@ -81,7 +81,10 @@ pub(crate) fn server_config() -> brz_http_server::ServerConfig {
     brz_http_server::ServerConfig {
         request_timeout: REQUEST_TIMEOUT,
         max_request_body_bytes: MAX_REQUEST_BODY_BYTES,
-        max_in_flight_request_body_bytes: MAX_REQUEST_BODY_BYTES,
+        // The listener reserves body bytes until the handler returns headers.
+        // Allow a second upload while a large proxy request waits upstream,
+        // so one full-size body cannot monopolize admission for small requests.
+        max_in_flight_request_body_bytes: 2 * MAX_REQUEST_BODY_BYTES,
         // This loopback-only listener exports decisions to the public gateway.
         export_cors_policy: true,
         ..Default::default()
@@ -213,6 +216,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_utf8_is_rejected_before_app_headers_but_encoded_text_passes() {
+        for target in ["/api/検索", "/api/items?q=検索"] {
+            let raw = serve(&format!(
+                "GET {target} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://example.org\r\nConnection: close\r\n\r\n"
+            )).await;
+            assert!(raw.starts_with("HTTP/1.1 400"), "{raw}");
+            assert_eq!(
+                header_of(&raw, "content-type:"),
+                "text/plain; charset=utf-8"
+            );
+            assert_eq!(header_of(&raw, "x-request-id:"), "");
+            assert_eq!(header_of(&raw, "access-control-allow-origin:"), "");
+            assert_eq!(
+                raw.split_once("\r\n\r\n").unwrap().1,
+                "Invalid HTTP request received."
+            );
+        }
+        let raw = serve(
+            "GET /api/items?q=%E6%A4%9C%E7%B4%A2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        ).await;
+        assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+        assert!(!header_of(&raw, "x-request-id:").is_empty());
+    }
+
+    #[tokio::test]
     async fn adds_fastapi_compatible_headers_and_preserves_handler_headers() {
         let raw = serve(
             "GET /api/devices HTTP/1.1\r\n\
@@ -301,8 +329,8 @@ mod tests {
         );
         let configured = server_config();
         assert!(
-            configured.max_in_flight_request_body_bytes >= configured.max_request_body_bytes,
-            "the in-flight budget must admit at least one maximum-size upload"
+            configured.max_in_flight_request_body_bytes >= 2 * configured.max_request_body_bytes,
+            "the in-flight budget must admit two concurrent maximum-size uploads"
         );
         assert!(
             server_config().cors.is_none(),

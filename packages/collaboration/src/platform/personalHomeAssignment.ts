@@ -1,5 +1,27 @@
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 
+export function isHomeAssignee(
+  item: Pick<WorkspaceMyWorkItem, 'assignee_user_id'>,
+  viewer: string | number | ReadonlySet<string>
+): boolean {
+  if (item.assignee_user_id == null) return false
+  const id = String(item.assignee_user_id)
+  return typeof viewer === 'object' ? viewer.has(id) : id === String(viewer)
+}
+
+export function isOpenHomeAssignment(
+  item: Pick<WorkspaceMyWorkItem, 'status' | 'archived_at' | 'assignee_user_id'>,
+  viewer: string | number | ReadonlySet<string>
+): boolean {
+  return (
+    !item.archived_at &&
+    item.status !== 'completed' &&
+    item.status !== 'cancelled' &&
+    item.status !== 'archived' &&
+    isHomeAssignee(item, viewer)
+  )
+}
+
 /** Age belongs to the current human assignment, never the Issue's creation date. */
 export function personalHomeAssignmentAt(
   issue: WorkspaceMyWorkItem,

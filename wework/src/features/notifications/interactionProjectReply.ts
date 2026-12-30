@@ -114,7 +114,9 @@ export async function replyToInteractionProject(
     binding.projectId,
     binding.issueId,
     0,
-    () => undefined
+    () => undefined,
+    undefined,
+    { waitForSourceRootId: binding.rootCommentId }
   )
   try {
     const messages = subscription.snapshot.messages

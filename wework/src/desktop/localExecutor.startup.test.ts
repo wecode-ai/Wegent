@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { BackgroundQueueTimeoutError } from '@/api/dsh/backgroundRequests'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
@@ -6,7 +7,7 @@ import {
   subscribeDshExecutorEvents,
 } from '@/api/dsh/executorTransport'
 import { createLocalAppServices } from '@/api/local/localServices'
-import { getLocalCodexOfficialModels } from '@/api/local/codexOfficialModels'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { saveLocalProxyUrl } from '@/features/model-settings/localProxySettings'
 import {
   ensureLocalExecutorAvailable,
@@ -14,11 +15,12 @@ import {
   ensureBundledPluginInstalled,
   getInitializedBundledPluginMarketplace,
   getKnownLocalExecutorDeviceId,
+  maintainBundledPluginMarketplace,
   reconfigureLocalExecutor,
   requestLocalExecutor,
   resetLocalExecutorStateForTests,
 } from './localExecutor'
-import { deferred, mockStartup } from './localExecutor.test-fixtures'
+import { deferred, marketplace, mockStartup } from './localExecutor.test-fixtures'
 
 vi.mock('@/api/dsh/executorTransport', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/dsh/executorTransport')>()),
@@ -75,6 +77,63 @@ describe('local Codex startup admission', () => {
     expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
   })
 
+  test.each([true, false])(
+    'registers the idle marketplace according to Codex availability (%s)',
+    async codexAvailable => {
+      const mock = vi.mocked(describeDshExecutor)
+      const describe = mock.getMockImplementation()!
+      mock.mockImplementation(async () => ({
+        ...(await describe()),
+        runtime_features: { schemaVersion: 4, codexAvailable },
+      }))
+
+      await Promise.all([maintainBundledPluginMarketplace(), maintainBundledPluginMarketplace()])
+
+      expect(getInitializedBundledPluginMarketplace()).toEqual(marketplace)
+      expect(requestMock.mock.calls.map(([method]) => method)).toEqual([
+        'executor.plugins.initialize_bundled_marketplace',
+        ...(codexAvailable
+          ? [
+              'runtime.codex.runtime_config.update',
+              'runtime.codex.plugin.reconcile_bundled_marketplace',
+              'runtime.codex.plugin.sync_bundled',
+            ]
+          : []),
+      ])
+      if (codexAvailable) {
+        expect(requestMock).toHaveBeenCalledWith(
+          'runtime.codex.plugin.reconcile_bundled_marketplace',
+          {
+            marketplaceId: marketplace.id,
+            source: marketplace.path,
+          }
+        )
+      }
+    }
+  )
+
+  test('skips Codex configuration and startup when the executor describes no binary', async () => {
+    const mock = vi.mocked(describeDshExecutor)
+    const describe = mock.getMockImplementation()!
+    mock.mockImplementation(async () => ({
+      ...(await describe()),
+      runtime_features: { schemaVersion: 4, codexAvailable: false },
+    }))
+
+    await expect(ensureLocalExecutorStarted()).rejects.toMatchObject({
+      code: 'codex_not_installed',
+    })
+    expect(requestMock).not.toHaveBeenCalled()
+
+    requestMock.mockResolvedValue({ messages: [], turns: [], fullContent: false })
+    await requestLocalExecutor('runtime.tasks.transcript', { taskId: 'native-task' })
+    expect(requestMock).toHaveBeenCalledExactlyOnceWith('runtime.tasks.transcript', {
+      taskId: 'native-task',
+      transcriptProtocolVersion: 2,
+    })
+    expect(mock).toHaveBeenCalledOnce()
+  })
+
   test('forwards read cancellation through bounded transcript transport', async () => {
     const controller = new AbortController()
     requestMock.mockResolvedValue({ messages: [], turns: [], fullContent: false })
@@ -88,30 +147,51 @@ describe('local Codex startup admission', () => {
     )
   })
 
-  test.each(['request_timeout', 'request_cancelled', 'runtime_read_busy'])(
-    'keeps runtime readiness after an operation fails with %s',
-    async code => {
-      await ensureLocalExecutorStarted()
-      await ensureBundledPluginInstalled('smart-app-builder')
-      requestMock.mockRejectedValueOnce(new DshExecutorTransportError(code, code, true))
-      await expect(
-        requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' })
-      ).rejects.toThrow(code)
-      await ensureLocalExecutorStarted()
-      expect(describeDshExecutor).toHaveBeenCalledOnce()
-      expect(
-        requestMock.mock.calls.filter(([method]) => method === 'runtime.codex.ensure_started')
-      ).toHaveLength(1)
-    }
-  )
+  test.each([
+    ...['request_timeout', 'request_cancelled', 'runtime_read_busy'].map(
+      code => new DshExecutorTransportError(code, code, true)
+    ),
+    new BackgroundQueueTimeoutError(new DOMException('queue expired', 'TimeoutError')),
+  ])('keeps runtime readiness after an operation fails with $code', async error => {
+    await ensureLocalExecutorStarted()
+    await ensureBundledPluginInstalled('smart-app-builder')
+    requestMock.mockRejectedValueOnce(error)
+    await expect(
+      requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' })
+    ).rejects.toBe(error)
+    await ensureLocalExecutorStarted()
+    expect(describeDshExecutor).toHaveBeenCalledOnce()
+    expect(
+      requestMock.mock.calls.filter(([method]) => method === 'runtime.codex.ensure_started')
+    ).toHaveLength(1)
+  })
+
+  test('skips transcript IPC when the read was already cancelled', async () => {
+    await ensureLocalExecutorStarted()
+    await ensureBundledPluginInstalled('smart-app-builder')
+    const controller = new AbortController()
+    controller.abort()
+    requestMock.mockClear()
+
+    await expect(
+      requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' }, undefined, {
+        signal: controller.signal,
+      })
+    ).rejects.toBe(controller.signal.reason)
+    expect(requestMock).not.toHaveBeenCalled()
+    await ensureLocalExecutorStarted()
+    expect(describeDshExecutor).toHaveBeenCalledOnce()
+  })
 
   test('keeps runtime readiness after a native transcript abort', async () => {
     await ensureLocalExecutorStarted()
     await ensureBundledPluginInstalled('smart-app-builder')
     const controller = new AbortController()
-    controller.abort()
     const error = new DOMException('The operation was aborted', 'AbortError')
-    requestMock.mockRejectedValueOnce(error)
+    requestMock.mockImplementationOnce(async () => {
+      controller.abort()
+      throw error
+    })
 
     await expect(
       requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' }, undefined, {
@@ -130,8 +210,10 @@ describe('local Codex startup admission', () => {
     await ensureLocalExecutorStarted()
     await ensureBundledPluginInstalled('smart-app-builder')
     const controller = new AbortController()
-    controller.abort()
-    requestMock.mockRejectedValueOnce(new Error('IPC disconnected'))
+    requestMock.mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error('IPC disconnected')
+    })
 
     await expect(
       requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' }, undefined, {
@@ -159,7 +241,7 @@ describe('local Codex startup admission', () => {
     const requests = conversationMethods.map(method =>
       requestLocalExecutor(method, { taskId: 'task-1' })
     )
-    const catalogStartup = getLocalCodexOfficialModels()
+    const catalogStartup = resolveRuntimeProviderExtension('officialModels').getOfficialModels()
     await vi.waitFor(() =>
       expect(window.weworkElectronNetwork!.resolveProxy).toHaveBeenCalledOnce()
     )
@@ -189,8 +271,8 @@ describe('local Codex startup admission', () => {
     ).toHaveLength(1)
   })
 
-  test.each(['codex', 'claude_code'] as const)(
-    'the local service %s history entry configures the proxy without starting model execution',
+  test.each(['codex', 'claude_code', 'acp'] as const)(
+    'the local service %s history entry prepares only the required provider',
     async runtime => {
       saveLocalProxyUrl('http://127.0.0.1:7890')
       const services = createLocalAppServices({ subscribe: () => () => undefined })
@@ -205,7 +287,9 @@ describe('local Codex startup admission', () => {
         'runtime.tasks.transcript',
       ]
       expect(requestMock.mock.calls.filter(([method]) => startupMethods.includes(method))).toEqual([
-        ['runtime.codex.runtime_config.update', { proxyUrl: 'http://127.0.0.1:7890' }],
+        ...(runtime === 'codex'
+          ? [['runtime.codex.runtime_config.update', { proxyUrl: 'http://127.0.0.1:7890' }]]
+          : []),
         [
           'runtime.tasks.transcript',
           { deviceId: 'electron-device', taskId: 'task-1', runtime, transcriptProtocolVersion: 2 },

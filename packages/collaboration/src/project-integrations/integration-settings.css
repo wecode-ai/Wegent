@@ -1,0 +1,43 @@
+.integration-settings {
+  container: integrations / inline-size;
+}
+
+.integration-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 11rem 21rem;
+  align-items: center;
+  column-gap: 1rem;
+  row-gap: 0.75rem;
+}
+
+.integration-studio-fields {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+@container integrations (max-width: 47rem) {
+  .integration-columns {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .integration-column-heading {
+    display: none;
+  }
+
+  .integration-program-actions {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .integration-studio-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container integrations (max-width: 27rem) {
+  .integration-columns {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.375rem;
+  }
+}

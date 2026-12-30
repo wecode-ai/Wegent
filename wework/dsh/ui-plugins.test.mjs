@@ -10,7 +10,6 @@ const packages = [
   'ui-core-settings',
   'ui-plugin-center',
   'ui-applications',
-  'ui-collaboration-exp',
   'ui-automations',
   'ui-reply-predictions',
   'ui-cloud-work',

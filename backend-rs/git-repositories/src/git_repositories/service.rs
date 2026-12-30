@@ -26,7 +26,7 @@ use crate::git_repositories::providers::{self, MapError, Provider, ProviderEntry
 use crate::git_repositories::search;
 use crate::git_repositories::worker;
 use crate::http_compat::FastApiError;
-use crate::repository_tokens::RepositoryTokenResolver;
+use crate::repository_tokens::{RepositoryCredential, RepositoryTokenResolver};
 use brz_json::OpaqueJson;
 
 /// Bound on queued background full-fetch jobs. The source deduplicates work
@@ -42,18 +42,20 @@ pub struct GitRepositoriesService {
 }
 
 impl GitRepositoriesService {
+    pub(super) async fn clear_user_cache(&self, user: &UserRow) -> Vec<String> {
+        super::maintenance::clear_user_cache(self.cache.as_ref(), user.id, &user.git_info.0).await
+    }
+
     /// Refresh every configured domain directly, rather than reading cached pages.
     pub async fn refresh_user_repositories(
         &self,
-        resolver: &dyn RepositoryTokenResolver,
         user_id: i32,
         user_name: &str,
-        git_info: &OpaqueJson,
+        git_info: Vec<RepositoryCredential>,
     ) -> super::RepositoryRefreshReport {
         super::maintenance::refresh_user(
             &self.client,
             self.cache.as_ref(),
-            resolver,
             user_id,
             user_name,
             git_info,

@@ -19,6 +19,12 @@ mod replica;
 
 use super::super::test_support::CATALOG_SCHEMA as SCHEMA;
 
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL and Redis; included in the existing plugin-write CI suite"]
+async fn builtin_cloud_installations_converge_with_real_mysql() {
+    super::super::builtin_cloud::tests::mysql_contract().await;
+}
+
 fn registry() -> EntityResolvers<brz_redis::RedisService> {
     EntityResolvers::public(MysqlService::connect_lazy("mysql://unused@127.0.0.1/unused").unwrap())
 }

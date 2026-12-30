@@ -1,3 +1,5 @@
+import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
+import { verifyDeviceManagementScope } from './device-management.mjs'
 import {
   openProjectConversation,
   submitProjectConversation,
@@ -11,6 +13,7 @@ import {
   writeMatrixReport,
 } from './model-matrix-audit.mjs'
 import {
+  MATRIX_SKILL_NAME,
   MATRIX_SKILL_CANARY,
   MATRIX_UNUSED_SKILL_CANARY,
   MATRIX_SKILL_DESCRIPTION,
@@ -969,10 +972,10 @@ export async function verifyRemoteDockerCommandFlow(
   )
   if (interactiveSessions?.codeServer !== false) {
     const ideSelector = `[data-testid="connection-code-server-button-${generatedDeviceId}"]`
-    const backendLogOffset = (await readFile(cloudEnvironment.backendLogPath, 'utf8')).length
+    const backendLogOffset = (await readFile(cloudEnvironment.backendApiLogPath, 'utf8')).length
     await control.command('clickWhenEnabled', ideSelector)
     await waitForLogPattern(
-      cloudEnvironment.backendLogPath,
+      cloudEnvironment.backendApiLogPath,
       new RegExp(`/api/devices/${generatedDeviceId}/code-server`),
       {
         fromOffset: backendLogOffset,
@@ -1290,12 +1293,32 @@ export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, re
     text: '当前电脑',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  const allDevices = '[data-testid="cloud-work-filter-all"]'
+  const search = '[data-testid="cloud-work-device-search"]'
+  await control.command('waitFor', card(remoteDeviceId))
+  await control.command('waitFor', card(REMOTE_DOCKER_DEVICE_ID), { visible: false })
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-filter-offline"]')
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-device-type"]')
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-device-type-option-remote"]')
+  await control.command('waitFor', card(remoteDeviceId), { visible: false })
+  await control.command('waitFor', card(appCardId), { visible: false })
   await control.command(
     'waitFor',
     `${card(REMOTE_DOCKER_DEVICE_ID)} [data-testid="connection-device-status"]`,
     { text: '离线', timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
 
+  await control.command('clickWhenEnabled', allDevices)
+  await control.command('waitFor', card(remoteDeviceId))
+  await control.command('waitFor', card(appCardId), { visible: false })
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-device-type"]')
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-device-type-option-any"]')
+  await control.command('waitFor', card(appCardId))
+  await control.command('fill', search, { value: REMOTE_DOCKER_DEVICE_ID.toUpperCase() })
+  await control.command('waitFor', card(appCardId), { visible: false })
+  await control.command('waitFor', card(REMOTE_DOCKER_DEVICE_ID))
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-search-clear"]')
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-select-' + appCardId + '"]')
   await control.command('clickWhenEnabled', rename('button', appCardId))
   await control.command('fill', rename('input', appCardId), { value: '   ' })
   await assertDisabledControl(
@@ -1312,6 +1335,7 @@ export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, re
     [REMOTE_DOCKER_DEVICE_ID, 'Onboarding offline remote'],
   ]
   for (const [id, name] of renamedDevices) {
+    await control.command('clickWhenEnabled', '[data-testid="cloud-work-select-' + id + '"]')
     await control.command('clickWhenEnabled', rename('button', id))
     await control.command('fill', rename('input', id), { value: ` ${name} ` })
     await control.command('clickWhenEnabled', rename('save', id))
@@ -1320,14 +1344,21 @@ export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, re
 
   await control.command('navigate', 'body', { value: '/' })
   await openCloudWork()
+  await control.command('clickWhenEnabled', allDevices)
   for (const [id, name] of renamedDevices) {
     await control.command('waitFor', `${card(id)} h3`, { text: name })
     assert.equal(await readName(id), name, `The registered name was not persisted for ${id}`)
   }
+  await verifyDeviceManagementScope(control, {
+    remote: remoteDeviceId,
+    local: appDevice.app_device_id,
+    offline: REMOTE_DOCKER_DEVICE_ID,
+  })
   await control.command('navigate', 'body', { value: '/' })
 }
 
 async function verifyFailedCloudConnectionCanDisconnect(control) {
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     text: '云端工作',
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -1488,11 +1519,13 @@ async function verifyCloudProjectFlow(
   await control.command('waitFor', '[data-testid="plugins-workspace"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await openSidebarTools(control)
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     text: '云端工作',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-work-01-plugin-entry.png')
+  await closeSidebarTools(control)
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('waitFor', '[data-testid="cloud-work-page"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -1513,6 +1546,10 @@ async function verifyCloudProjectFlow(
     cloudWorkSnapshot.testIds.includes('general-settings-page'),
     false,
     'Clicking Cloud work from Plugins unexpectedly opened general settings'
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="cloud-work-select-' + CLOUD_DEVICE_ID + '"]'
   )
   await control.command('waitFor', `[data-testid="connection-device-metrics-${CLOUD_DEVICE_ID}"]`, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1724,14 +1761,21 @@ async function verifyCloudProjectFlow(
     expectedHistory
   )
   await captureVerificationScreenshot(control, 'cloud-06-follow-up-completed.png')
-  await verifyCompletedTurnFork({
-    completionText: CLOUD_COMPLETION_TEXT,
-    composerSelector,
-    control,
-    executorHome: cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
-    sourceTaskRowTestId: taskRowTestId,
-    workspacePath,
-  })
+  await withCloudRuntimeRequest(cloudEnvironment, request =>
+    verifyCompletedTurnFork({
+      completionText: CLOUD_COMPLETION_TEXT,
+      composerSelector,
+      control,
+      async readTask(taskId) {
+        const result = await request('runtime.tasks.get', { taskId }, CLOUD_DEVICE_ID)
+        assert.equal(result.success, true, result.error)
+        assert.equal(result.task?.taskId, taskId)
+        return result.task
+      },
+      sourceTaskRowTestId: taskRowTestId,
+      workspacePath,
+    })
+  )
   await verifyBackgroundTaskPlanRestoration({
     composerSelector,
     control,
@@ -2032,6 +2076,21 @@ async function verifyRetryFailureRestoration(control, composerSelector) {
   )
 }
 
+export async function prepareModelMatrixSkills(workspacePath) {
+  const skillPath = matrixSkillPath(workspacePath)
+  await mkdir(dirname(skillPath), { recursive: true })
+  await writeFile(
+    skillPath,
+    `---\nname: ${MATRIX_SKILL_NAME}\ndescription: ${MATRIX_SKILL_DESCRIPTION}\n---\n\n${MATRIX_SKILL_CANARY}\n`
+  )
+  const unusedSkillDirectory = join(workspacePath, '.agents', 'skills', 'model-matrix-unused')
+  await mkdir(unusedSkillDirectory, { recursive: true })
+  await writeFile(
+    join(unusedSkillDirectory, 'SKILL.md'),
+    `---\nname: model-matrix-unused\ndescription: An unrelated matrix fixture skill.\n---\n\n${MATRIX_UNUSED_SKILL_CANARY}\n`
+  )
+}
+
 async function verifyModelProtocolMatrix({
   cases,
   composerSelector,
@@ -2045,17 +2104,6 @@ async function verifyModelProtocolMatrix({
   workspacePath,
   collectFailures = false,
 }) {
-  await mkdir(join(workspacePath, '.agents', 'skills', 'model-matrix'), { recursive: true })
-  await writeFile(
-    matrixSkillPath(workspacePath),
-    `---\nname: model-matrix\ndescription: ${MATRIX_SKILL_DESCRIPTION}\n---\n\n${MATRIX_SKILL_CANARY}\n`
-  )
-  const unusedSkillDirectory = join(workspacePath, '.agents', 'skills', 'model-matrix-unused')
-  await mkdir(unusedSkillDirectory, { recursive: true })
-  await writeFile(
-    join(unusedSkillDirectory, 'SKILL.md'),
-    `---\nname: model-matrix-unused\ndescription: An unrelated matrix fixture skill.\n---\n\n${MATRIX_UNUSED_SKILL_CANARY}\n`
-  )
   let hasConfirmedCatalogSync = false
   const focusedCases = process.env.WEWORK_E2E_MODEL_MATRIX_CASES?.split(',')
   for (const [caseIndex, model] of cases.entries()) {

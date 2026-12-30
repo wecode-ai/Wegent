@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  issueAwaitsUser,
   issueWaitingSince,
   issueHumanAssignees,
   issueNeedsUser,
   issueParticipation,
+  pendingIssueHumanRequests,
+  pendingIssueReplyRecipients,
   standInProcessingActor,
   type IssueHumanRequest
 } from './issueParticipation'
@@ -27,6 +30,77 @@ const request: IssueHumanRequest = {
 }
 
 describe('Issue participation', () => {
+  it('waits for the named thread recipients until the manager resumes or the Issue closes', () => {
+    const pendingReply = {
+      threadId: 'thread',
+      questionId: 'comment',
+      recipients: [
+        { id: 8, name: 'Lee' },
+        { id: 9, name: 'Sam' }
+      ],
+      waitingSince: '2026-11-09T03:00:00Z'
+    }
+    const item = {
+      coordination: { pendingReply },
+      processing_actor: { kind: 'agent' as const, name: 'Manager' },
+      created_by_user_id: 7,
+      human_requests: [{ ...request, status: 'resolved' as const }]
+    }
+    expect(pendingIssueHumanRequests(item)).toEqual([])
+    expect(issueParticipation(item)).toBe('human')
+    expect(issueHumanAssignees(item)).toEqual(pendingReply.recipients)
+    expect(issueAwaitsUser(item, 7)).toBe(false)
+    expect(issueWaitingSince(item, 7)).toBeNull()
+    expect(issueAwaitsUser(item, [0, '9'])).toBe(true)
+    expect(issueWaitingSince(item, 8)).toBe(pendingReply.waitingSince)
+    expect(issueParticipation({ ...item, coordination: {} })).toBe('ai')
+    for (const status of ['completed', 'cancelled', 'archived']) {
+      expect(issueAwaitsUser({ ...item, status }, 8)).toBe(false)
+      expect(issueWaitingSince({ ...item, status }, 8)).toBeNull()
+    }
+  })
+  it('tracks the earliest open question for each recipient alongside human requests', () => {
+    const lee = { id: 8, name: 'Lee' }
+    const sam = { id: 9, name: 'Sam' }
+    const shared = {
+      threadId: 'qa',
+      questionId: 'scope',
+      recipients: [lee, sam],
+      waitingSince: '2026-11-09T03:00:00Z'
+    }
+    const earlier = {
+      threadId: 'development',
+      questionId: 'default',
+      recipients: [sam],
+      waitingSince: '2026-11-09T01:00:00Z'
+    }
+    const item = {
+      coordination: { pendingMemberReplies: [shared, earlier] },
+      execution_state: 'running',
+      created_by_user_id: 1,
+      human_requests: [{ ...request, waiting_since: '2026-11-08T01:00:00Z' }]
+    }
+    expect(pendingIssueReplyRecipients(item)).toEqual([lee, sam])
+    expect(issueHumanAssignees(item)).toEqual([lee, sam, { id: 7, name: 'Member' }])
+    expect(pendingIssueHumanRequests(item, 8)).toEqual([])
+    expect(pendingIssueHumanRequests(item, [0, '7'])).toEqual(item.human_requests)
+    expect(issueWaitingSince(item, 7)).toBe(item.human_requests[0].waiting_since)
+    expect(issueWaitingSince(item, 8)).toBe(shared.waitingSince)
+    expect(issueWaitingSince(item, [0, '9'])).toBe(earlier.waitingSince)
+    expect(issueAwaitsUser(item, 1)).toBe(false)
+    const remaining = {
+      execution_state: 'running',
+      coordination: { pendingMemberReplies: [shared] }
+    }
+    expect(issueAwaitsUser(remaining, 9)).toBe(true)
+    expect(issueWaitingSince(remaining, 9)).toBe(shared.waitingSince)
+    const onlySam = { ...remaining, coordination: { pendingMemberReplies: [earlier] } }
+    expect(issueAwaitsUser(onlySam, 8)).toBe(false)
+    expect(pendingIssueReplyRecipients(onlySam)).toEqual([sam])
+    const closed = { ...remaining, status: 'completed' }
+    expect(pendingIssueReplyRecipients(closed)).toEqual([])
+    expect(issueWaitingSince(closed, 8)).toBeNull()
+  })
   it('uses the exact current handoff, not unrelated update or creation times', () => {
     const current = {
       ...request,
@@ -67,6 +141,8 @@ describe('Issue participation', () => {
       human_requests: [current]
     }
     expect(issueHumanAssignees(item)).toEqual([{ id: 8, name: 'Leader' }])
+    expect(pendingIssueHumanRequests(item, 8)).toEqual([current])
+    expect(pendingIssueHumanRequests(item, 7)).toEqual([])
     expect(issueNeedsUser(item, 7)).toBe(false)
     expect(issueNeedsUser(item, 8)).toBe(true)
     expect(issueWaitingSince(item, 8)).toBe(current.waiting_since)
@@ -217,7 +293,7 @@ describe('Issue participation', () => {
     }
     expect(standInProcessingActor(handle, true)).toEqual({
       kind: 'stand_in',
-      name: '研发助理'
+      name: ''
     })
     expect(standInProcessingActor(handle, false)).toBeUndefined()
     expect(standInProcessingActor({ origin: { roleName: 'Not a stand-in' } }, true)).toBeUndefined()

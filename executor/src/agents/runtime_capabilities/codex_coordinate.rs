@@ -112,12 +112,7 @@ fn insert_definition(
     let Some(name) = name.as_str().filter(|name| !name.trim().is_empty()) else {
         return;
     };
-    if codex_mcp::is_managed_server(name)
-        || matches!(
-            name,
-            crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME | "wework_diagnostics"
-        )
-    {
+    if codex_mcp::is_host_mcp_server(name) {
         return;
     }
     if let Some(mut server) = server.as_object().cloned() {

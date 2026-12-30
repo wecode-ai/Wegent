@@ -1,0 +1,46 @@
+/* SPDX-FileCopyrightText: 2026 Weibo, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.header,
+.body {
+  font-size: calc(var(--text-base) + 0.5px);
+}
+
+.header {
+  min-height: 3.93em;
+  gap: 0.44em;
+  padding: 0.63em 1.28em;
+}
+
+.body {
+  max-width: 77em;
+  margin-inline: auto;
+  padding: 1.2em 1.65em 1.5em;
+}
+
+.scopes {
+  column-gap: 1.44em;
+}
+
+.body .scopes button {
+  font-size: 0.969em;
+  line-height: 1.4;
+  padding: 0.41em 0.04em 0.78em;
+  min-height: 2rem;
+}
+
+@media (max-width: 767px), (hover: none) {
+  .header,
+  .body {
+    padding-inline: 1rem;
+  }
+
+  .scopes {
+    column-gap: 1rem;
+  }
+
+  .body .scopes button {
+    min-height: 44px;
+  }
+}

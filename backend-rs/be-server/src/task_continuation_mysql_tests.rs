@@ -25,21 +25,29 @@ async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         VALUES (42,7,12,1,'','[9]','ASSISTANT','user-7','device-app-record-10',0,2,'COMPLETED',100,NOW(),NOW(),NOW(),'TEAM',0,0,?)",
         (Json(json!({"executor_session":{"agent":"Codex","botId":"9","threadId":"native-42"}})),)).await?;
     assert_eq!(
-        continuation_for(&state, 12, 7).await.unwrap(),
+        continuation_for(&state.mysql, &state.task_store, 12, 7)
+            .await
+            .unwrap(),
         json!({
             "team_id":1,"model_id":null,"model_type":null,"model_options":null,
             "user_id":7,"task_id":12,"device_id":"app-record-10","shell_type":"Codex","thread_id":"native-42","title":"Example","workspace_path":""
         })
     );
     assert_eq!(
-        continuation_for(&state, 12, 8).await.unwrap_err().status(),
+        continuation_for(&state.mysql, &state.task_store, 12, 8)
+            .await
+            .unwrap_err()
+            .status(),
         brz_http_server::StatusCode::NOT_FOUND
     );
     mysql
         .execute("UPDATE tasks SET json=JSON_OBJECT() WHERE id=12", ())
         .await?;
     assert_eq!(
-        continuation_for(&state, 12, 7).await.unwrap_err().status(),
+        continuation_for(&state.mysql, &state.task_store, 12, 7)
+            .await
+            .unwrap_err()
+            .status(),
         brz_http_server::StatusCode::NOT_FOUND
     );
     mysql.execute("UPDATE tasks SET json=JSON_OBJECT('spec', JSON_OBJECT('device_id','app-record-10')) WHERE id=12", ()).await?;
@@ -50,7 +58,10 @@ async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     ] {
         mysql.execute(mutation, ()).await?;
         assert_eq!(
-            continuation_for(&state, 12, 7).await.unwrap_err().status(),
+            continuation_for(&state.mysql, &state.task_store, 12, 7)
+                .await
+                .unwrap_err()
+                .status(),
             brz_http_server::StatusCode::NOT_FOUND
         );
     }

@@ -25,7 +25,7 @@ async fn create_response(
     // are resolved here, but the hit runs on the request transaction because
     // `get_current_user`'s post-commit `api_keys` refresh opens it first (see
     // `create_response_flow`).
-    let client_ip = client_ip(x_forwarded_for);
+    let client_ip = crate::rate_limit::client_ip(x_forwarded_for);
     let limit_key = principal
         .rate_limit_key()
         .map(str::to_owned)
@@ -43,13 +43,4 @@ async fn create_response(
             auto_delete_executor: auto_delete_executor.or(auto_delete_executor_dash),
         })
         .await
-}
-
-fn client_ip(x_forwarded_for: Option<&str>) -> String {
-    x_forwarded_for
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
 }

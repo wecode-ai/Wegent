@@ -61,6 +61,7 @@ class PackageTests(unittest.TestCase):
         metadata = {
             "target": target,
             "nativeProtocolVersion": 1,
+            "capabilities": ["download-source-image"],
             "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         }
         binary.with_name(binary.name + ".json").write_text(json.dumps(metadata))

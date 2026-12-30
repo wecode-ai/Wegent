@@ -6,7 +6,7 @@ import { waitForLocalStandInTask } from './stand-in-status-flows.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const RECEIPTS = `${CONTENT} [data-testid="issue-assignment-receipts"]`
-const STAND_IN_RECEIPT = `${RECEIPTS} [title^="助理已接收"]`
+const STAND_IN_RECEIPT = `${RECEIPTS} [data-tooltip-label*="助理已接收"]`
 
 export async function verifyIssueAssignmentReceipts(
   control,
@@ -280,6 +280,22 @@ async function verifyReceiptPermissions(
       dispatch: {
         state: 'blocked_policy',
         reasonCode: 'no_authorized_assistant',
+        observedAt: new Date().toISOString(),
+      },
+    },
+    403
+  )
+  // An unbound queue receipt still requires a device owned by the recipient.
+  await http(
+    authToken,
+    ack,
+    'POST',
+    {
+      kind: 'stand_in_state',
+      device_id: 'unowned',
+      dispatch: {
+        state: 'queued',
+        reasonCode: 'stand_in_busy',
         observedAt: new Date().toISOString(),
       },
     },

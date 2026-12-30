@@ -1,7 +1,7 @@
-version: '3.8'
+version: "3.8"
 
 # Docker Compose configuration for E2E testing environment
-# Usage: docker-compose -f docker-compose.e2e.yml up -d
+# Usage: WEWORK_SOURCE_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.e2e.yml up -d
 
 services:
   mysql-test:
@@ -43,8 +43,10 @@ services:
 
   backend-test:
     build:
-      context: ./backend
-      dockerfile: ../docker/backend/Dockerfile
+      context: .
+      dockerfile: docker/backend/Dockerfile
+      args:
+        WEWORK_SOURCE_SHA: ${WEWORK_SOURCE_SHA:-}
     environment:
       DATABASE_URL: mysql+pymysql://root:test123@mysql-test:3306/wegent_e2e
       REDIS_URL: redis://redis-test:6379/0

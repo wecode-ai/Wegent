@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { selectDesktopView } from './workbench-navigation.mjs'
 import { reloadMainWindow, waitForWorkbenchTask } from './workspace-flows.mjs'
 
 const MENU = '[data-testid="work-item-context-menu"]'
@@ -50,11 +51,7 @@ export function createProjectSpacePickerRegression({
   }
 
   async function openTask(control, address) {
-    await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-task"]', {
-      visible: true,
-      timeoutMs: uiTimeoutMs,
-    })
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+    await selectDesktopView(control, 'task', uiTimeoutMs)
     const query = new URLSearchParams(address)
     await control.command('navigate', 'body', { value: `/runtime-tasks?${query}` })
     await waitForWorkbenchTask(
@@ -193,7 +190,7 @@ export function createProjectSpacePickerRegression({
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
-      const boundContext = `[data-testid="project-space-context-pill"][title^=${JSON.stringify(targetIssue.title)}]`
+      const boundContext = `[data-testid="project-space-context-pill"][data-tooltip-label^=${JSON.stringify(targetIssue.title)}]`
       await control.command('waitFor', boundContext, { timeoutMs: uiTimeoutMs })
       const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const task = state.workbench?.currentRuntimeTask

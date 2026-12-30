@@ -3,12 +3,14 @@ import type {
   RuntimeWorkSearchRequest,
   RuntimeWorkSearchResponse,
 } from '@/types/api'
-import type { WorkbenchCloudSearchResultsDetail } from '@/features/workbench/workbenchCloudDataEvents'
+import {
+  rememberSearchResults,
+  type WorkbenchCloudSearchResultsDetail,
+} from '@/features/workbench/workbenchCloudDataEvents'
 import { isPersonalStandInConversation } from '@/lib/runtime-task-visibility'
 
 const SEARCH_DEBOUNCE_MS = 180
 const SEARCH_LIMIT = 20
-const SEARCH_CACHE_LIMIT = 20
 interface SearchSnapshot {
   query: string
   items: RuntimeWorkSearchItem[]
@@ -127,22 +129,6 @@ export function createWorkbenchSearchSession(
       itemsQuery = resultQuery
       publish({ items })
     },
-  }
-}
-
-function rememberSearchResults(
-  cache: Map<string, RuntimeWorkSearchItem[]>,
-  query: string,
-  items: RuntimeWorkSearchItem[]
-) {
-  if (cache.has(query)) {
-    cache.delete(query)
-  }
-  cache.set(query, items)
-  if (cache.size <= SEARCH_CACHE_LIMIT) return
-  const oldestKey = cache.keys().next().value
-  if (oldestKey) {
-    cache.delete(oldestKey)
   }
 }
 

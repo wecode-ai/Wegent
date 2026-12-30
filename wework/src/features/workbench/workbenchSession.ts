@@ -4,6 +4,13 @@ import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
 import { createWorkbenchRouteNavigation } from './workbenchRouteNavigation'
 import { createHarnessAppLaunchActor } from '@/features/harness-apps/harnessAppLaunchActor'
 import {
+  registerFeedbackRemoteRuntimeProvider,
+  unregisterFeedbackRemoteRuntimeProvider,
+  type FeedbackRemoteRuntimeProvider,
+} from '@/components/layout/activePaneDiagnostics'
+import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
+import {
   createWorkbenchDebugPublisher,
   type WorkbenchDiagnosticInput,
 } from './workbenchDebugPublisher'
@@ -13,6 +20,7 @@ import { EMPTY_RUNTIME_TASK_REMINDERS, type RuntimeTaskReminderState } from './r
 import { createCoreDshModelPublisher } from '@/features/dsh-models/coreDshModelPublisher'
 import { createWorkbenchTelemetry } from './workbenchTelemetry'
 import type { ExecutorClient } from '@/api/executorAccess'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import type { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
 import type { WorkspaceTabActivity } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import type { AiGenerationTelemetryInput } from './aiGenerationTelemetryService'
@@ -43,6 +51,7 @@ import { publishPluginInvocationCatalog } from '@/features/plugins/pluginInvocat
 import { consumeWorkbenchNewChatRequest } from '@/lib/workbenchComposerFocus'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import type { LocalDeviceApp, UnifiedModel } from '@/types/api'
+import type { RemoteHostRetentionPlan } from './workbenchCloudStatus'
 
 export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   appshotReceiver?: { onOpenWework(): void }
@@ -57,8 +66,11 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   telemetry: Omit<AiGenerationTelemetryInput, 'contextUsageByRuntimeTask'>
   executorClient: ExecutorClient
   getRemoteProjectRegistrations: ReturnType<typeof useGetRemoteProjectRegistrations>
+  getRemoteHostRetention?: () => RemoteHostRetentionPlan | undefined
+  getRemoteAccountScope?: () => string | undefined
   enqueueRemoteProjectStateMutation: ReturnType<typeof useEnqueueRemoteProjectStateMutation>
   isWorkspaceTabActive: WorkspaceTabActivity | null
+  temporaryProjectSession?: boolean
   syncRuntimeTaskLifecycle: boolean
   syncRemoteProjects: boolean
   consumePluginTrials: boolean
@@ -116,12 +128,13 @@ export function createWorkbenchSession(
     if (tabs && tabId) {
       if (!accountOwner || tabAccountOwners.get(tabs)?.get(tabId) !== accountOwner) return false
       const snapshot = tabs.getSessionSnapshot()
-      return snapshot.active && snapshot.state.tabs.some(tab => tab.id === tabId)
+      return snapshot.active && Boolean(workspaceTabForId(snapshot.state.tabs, tabId))
     }
     return observers > 0
   }
+  // A retained tab owns its session while hidden, but only a mounted view can activate it.
   const canNavigate = () => {
-    if (!isHeld()) return false
+    if (!observers || !isHeld()) return false
     if (tabs && tabId) return tabs.getSessionSnapshot().state.activeTabId === tabId
     return !tabId || !input?.isWorkspaceTabActive || input.isWorkspaceTabActive(tabId)
   }
@@ -150,11 +163,48 @@ export function createWorkbenchSession(
     canNavigate,
     canSyncLifecycle,
     ownershipKey,
-    canSyncRemote: () => isHeld() && Boolean(input?.syncRemoteProjects) && canNavigate(),
+    canSyncRemote: () => Boolean(input?.syncRemoteProjects) && canNavigate(),
   }
   const routeNavigation = createWorkbenchRouteNavigation(state, operations.stableOpenRuntimeTask)
   const harnessLauncher = createHarnessAppLaunchActor()
   const diagnostics = createWorkbenchDebugPublisher()
+  const feedbackRemoteRuntime: FeedbackRemoteRuntimeProvider = {
+    isActive: canNavigate,
+    getDevices: () => {
+      const devices = state.getSnapshot().state.devices
+      const knownLocalId = getKnownLocalExecutorDeviceId()
+      const localAliases = new Set<string>(knownLocalId ? [knownLocalId] : [])
+      for (const device of devices) {
+        if (device.device_type === 'local') {
+          for (const alias of getWorkbenchDeviceIds(device)) localAliases.add(alias)
+        }
+      }
+      return devices.map(device => {
+        const aliases = getWorkbenchDeviceIds(device)
+        const isLocal =
+          device.device_type === 'local' || aliases.some(alias => localAliases.has(alias))
+        return {
+          deviceId: device.device_id,
+          aliases,
+          isLocal,
+          name: device.name || device.device_id,
+          deviceType:
+            device.device_type === 'cloud' ||
+            device.device_type === 'remote' ||
+            device.device_type === 'app'
+              ? device.device_type
+              : 'local',
+          status: device.status,
+          executorVersion: device.executor_version ?? null,
+        }
+      })
+    },
+    tailDeviceLogs: (deviceId, options) => {
+      const tail = input?.services.tailRemoteDeviceLogs
+      if (!tail) return Promise.reject(new Error('Remote device diagnostics are unavailable'))
+      return tail(deviceId, options)
+    },
+  }
   const coreDshModels = createCoreDshModelPublisher()
   const workbenchTelemetry = createWorkbenchTelemetry(state)
   const ownerObservations = createWorkbenchOwnerObservations(state, tabId)
@@ -171,6 +221,7 @@ export function createWorkbenchSession(
     routeNavigation.stop()
     harnessLauncher.dispose()
     diagnostics.suspend()
+    unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     notifications.release()
     suspendAppshots()
     if (!running) return
@@ -178,6 +229,7 @@ export function createWorkbenchSession(
     ownerObservations.suspend()
     workbenchTelemetry.deactivate()
     coreDshModels.suspend()
+    input?.dataRefresh.source.stop()
     state.dispose()
     projects.suspend()
     streams?.dispose()
@@ -232,7 +284,12 @@ export function createWorkbenchSession(
       }
       return
     }
-    state.setLifecycleEnabled(canSyncLifecycle())
+    const staleInventory = state.setLifecycleEnabled(
+      canSyncLifecycle(),
+      input.dataRefresh.source.cloudReadPending
+    )
+    const active = canNavigate()
+    input.dataRefresh.source.setViewActive(active, staleInventory)
     if (!running) {
       running = true
       state.activate()
@@ -246,15 +303,15 @@ export function createWorkbenchSession(
       })
     } else streams?.update()
     if (observers) {
-      ownerObservations.observe(input.services, input.cloudConnected)
+      ownerObservations.observe(input.services, input.cloudConnected, active)
       workbenchTelemetry.activate()
       coreDshModels.update(input.coreDshModels, input.services.localHarnessModelApi)
     } else {
+      ownerObservations.suspend()
       workbenchTelemetry.deactivate()
       coreDshModels.suspend()
     }
     harnessLauncher.observe(input.harnessAppLaunch)
-    const active = canNavigate()
     const desiredApps = active && input.composerAppsSourceActive ? input.marketplaceCacheKey : ''
     if (desiredApps !== appsKey) {
       unbindApps?.()
@@ -294,18 +351,20 @@ export function createWorkbenchSession(
       previousReadyCallback = input.onStartupReadyChange
       input.onStartupReadyChange?.(ready)
     }
-    routeNavigation.update(observers > 0 && active && input.taskRouteActive === true, taskReminders)
-    if (observers && active && input.appshotReceiver) {
+    routeNavigation.update(active && input.taskRouteActive === true, taskReminders)
+    if (active) registerFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
+    else unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
+    if (active && input.appshotReceiver) {
       releaseAppshots ??= retainAppshotReceiver(
         () => {
-          if (observers && canNavigate()) inputs().appshotReceiver?.onOpenWework()
+          if (canNavigate()) inputs().appshotReceiver?.onOpenWework()
         },
         attachment => {
-          if (observers && canNavigate()) inputs().addAppshotAttachment(attachment)
+          if (canNavigate()) inputs().addAppshotAttachment(attachment)
         }
       )
     } else suspendAppshots()
-    notifications.setActive(observers > 0 && active)
+    notifications.setActive(active)
     projects.reconcile()
   }
   function startRequestedChat() {
@@ -322,13 +381,10 @@ export function createWorkbenchSession(
       canNavigate()
     )
   }
-  /** Committed child readers hold the same native owner as the Provider state observer. */
-  function acquire(next: WorkbenchSessionInput) {
+  function activateInput(next: WorkbenchSessionInput) {
     const previous = input
     input = next
     claimAccount()
-    observers += 1
-    observerVersion += 1
     if (!stopTabs && tabs) stopTabs = tabs.subscribeSession(reconcile)
     if (
       previous &&
@@ -339,8 +395,18 @@ export function createWorkbenchSession(
       state.resources.localAppsInflightRef.current = null
     }
     reconcile()
+    // Inventory belongs to the tab session. A hidden Activity only detaches its readers.
+    const { source, options } = next.dataRefresh
+    if (previous && previous.dataRefresh.source !== source) previous.dataRefresh.source.stop()
+    if (running) source.observe(options)
     diagnostics.update(isHeld() ? next.debugSnapshot : null)
     updateNotificationSource()
+  }
+  /** Provider and child readers share one activation but hold independent leases. */
+  function acquire(next: WorkbenchSessionInput) {
+    observers += 1
+    observerVersion += 1
+    if (observers === 1 || input !== next || !running) activateInput(next)
     let released = false
     return () => {
       if (released) return
@@ -350,17 +416,11 @@ export function createWorkbenchSession(
       if (!observers)
         queueMicrotask(() => {
           if (observerVersion !== version || observers) return
-          routeNavigation.stop()
+          // An iframe may outlive the provider borrowed for a project request.
+          if (input?.temporaryProjectSession || !tabs || !tabId || !isHeld()) return retire()
+          reconcile()
           diagnostics.suspend()
           notifications.release()
-          suspendAppshots()
-          workbenchTelemetry.deactivate()
-          coreDshModels.suspend()
-          if (!tabs || !tabId || !isHeld()) {
-            retire()
-            stopTabs?.()
-            stopTabs = null
-          }
         })
     }
   }

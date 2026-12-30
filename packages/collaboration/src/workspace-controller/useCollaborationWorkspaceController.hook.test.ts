@@ -174,7 +174,8 @@ function RenderControllerFixture(
   location: CollaborationLocation,
   myWorkEnabled?: boolean,
   initialProject?: CollaborationProject,
-  loadProjectOnLocation = true
+  loadProjectOnLocation = true,
+  onProjectChange?: (project: CollaborationProject) => void
 ): CollaborationWorkspaceController {
   hookRuntime.beginRender()
   const controller = useCollaborationWorkspaceController({
@@ -183,6 +184,7 @@ function RenderControllerFixture(
     messages,
     initialProject,
     loadProjectOnLocation,
+    onProjectChange,
     ...(myWorkEnabled === undefined ? {} : { myWorkEnabled }),
     pollIntervalMs: 0,
   })
@@ -263,6 +265,19 @@ describe('useCollaborationWorkspaceController location effects', () => {
       expect(controller.state.loading).toBe(false)
       expect(controller.state.selectedIssue).toBeNull()
     })
+  })
+
+  it.each([403, 404])('stops at an inaccessible Issue (%i) without loading the project', async status => {
+    const api = createApi()
+    api.issues.get = vi.fn().mockRejectedValue({ status })
+    const location = { projectId: projectA.id, issueId: issueA.id, view: 'board' as const }
+    const render = () => RenderControllerFixture(api, location).state
+    render()
+    await vi.waitFor(() => expect(render().selectedIssueLoad?.status).toBe('unavailable'))
+    expect(render().loading).toBe(false)
+    expect(render().error).toBeNull()
+    expect(api.projects.get).not.toHaveBeenCalled()
+    expect(api.issues.getBoardSnapshot).not.toHaveBeenCalled()
   })
 
   it('loads an invited Issue without requesting project authority', async () => {
@@ -377,6 +392,29 @@ describe('useCollaborationWorkspaceController location effects', () => {
     expect(api.issues.getBoardSnapshot).toHaveBeenCalledExactlyOnceWith(projectA.id)
   })
 
+  it('seeds a remounted board with the latest accepted settings revision', async () => {
+    const api = createApi()
+    const location = { projectId: projectA.id, issueId: null, view: 'manage' as const }
+    let cached = projectA
+    const settings = RenderControllerFixture(api, location, false, cached, true, next => {
+      cached = next
+    })
+    const managed = { ...projectA, version: 3, tags: ['managed'], access_role: 'Maintainer' as const }
+    settings.commands.replaceProject(managed)
+    // A membership change need not bump the project version.
+    const updated = { ...managed, access_role: 'Viewer' as const }
+    settings.commands.replaceProject(updated)
+    settings.commands.replaceProject({ ...projectA, version: 2 })
+    hookRuntime.reset()
+
+    const board = { ...location, view: 'board' as const }
+    RenderControllerFixture(api, board, false, cached)
+    await vi.waitFor(() => {
+      expect(RenderControllerFixture(api, board, false, cached).state.project).toEqual(updated)
+    })
+    expect(api.projects.get).not.toHaveBeenCalled()
+  })
+
   it('keeps the authorized initial project after the API scope resets', async () => {
     const firstApi = createApi()
     const nextApi = createApi()
@@ -435,6 +473,56 @@ describe('useCollaborationWorkspaceController location effects', () => {
     expect(controller.state.issues).toEqual([issueB])
   })
 
+  it('keeps authorized relations in the open detail across board and read updates until revalidated', async () => {
+    const api = createApi()
+    const location = {
+      projectId: projectA.id,
+      issueId: issueA.id,
+      view: 'board' as const,
+    }
+    const child = { ...issueB, parent_id: issueA.id, can_view_detail: true }
+    vi.mocked(api.issues.get).mockResolvedValueOnce({
+      ...issueA,
+      related_issues: [child],
+    })
+    const render = () => RenderControllerFixture(api, location)
+    render()
+    await vi.waitFor(() => expect(render().state.project?.id).toBe(projectA.id))
+    expect(render().state.issues).toEqual([issueA])
+    expect(render().state.selectedIssue?.related_issues).toEqual([child])
+    render().commands.confirmIssueRead({ ...issueA, is_unread: false })
+    expect(render().state.selectedIssue?.related_issues).toEqual([child])
+    vi.mocked(api.issues.get).mockResolvedValueOnce({
+      ...issueA,
+      related_issues: [],
+    })
+    await render().commands.loadSelectedIssue(issueA.id, projectA.id)
+    expect(render().state.selectedIssue?.related_issues).toEqual([])
+    vi.mocked(api.issues.get).mockResolvedValueOnce(issueB)
+    await render().commands.loadSelectedIssue(issueB.id, projectA.id)
+    expect(render().state.selectedIssueLoad?.status).toBe('unavailable')
+  })
+
+  it('archives the current project subtree and keeps the linked Issue in its own board', async () => {
+    const api = createApi()
+    const child = { ...issueB, parent_id: issueA.id }
+    const localChild = { ...issueA, id: 'local-child', parent_id: issueA.id }
+    vi.mocked(api.issues.getBoardSnapshot).mockImplementation(async id => ({
+      items: id === projectA.id ? [issueA, localChild] : [child],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    }))
+    const location = { projectId: projectA.id, issueId: null, view: 'board' as const }
+    const render = () => RenderControllerFixture(api, location)
+    render()
+    await vi.waitFor(() => expect(render().state.issues).toEqual([issueA, localChild]))
+    await render().commands.loadProjectSnapshot(projectB.id)
+    await render().commands.archiveIssue(issueA.id)
+    expect(render().state.issues).toEqual([])
+    expect(render().state.projectItems[projectB.id]).toEqual([child])
+  })
+
   it('clears the old issue immediately and rejects its response after switching issue IDs', async () => {
     const issueBResponse = deferred<CollaborationIssue>()
     const api = createApi()
@@ -468,7 +556,7 @@ describe('useCollaborationWorkspaceController location effects', () => {
       view: 'board',
     })
     expect(controller.state.selectedIssue).toBeNull()
-    expect(controller.state.attachments).toEqual([])
+    expect(api.attachments.list).not.toHaveBeenCalled()
     expect(controller.state.comments).toEqual([])
 
     RenderControllerFixture(api, {

@@ -57,7 +57,9 @@ export { ProgressBar, ProgressRing } from './ProgressBar'
 
 export { VirtualTree, type VirtualTreeProps } from './VirtualTree'
 
-export type { ControlAppearance, ControlDensity } from './recipes'
+export { panelActionRowLayout, type ControlAppearance, type ControlDensity } from './recipes'
+
+export { PanelActionRow, type PanelActionRowProps } from './PanelActionRow'
 
 export { DeleteIconButton, type DeleteIconButtonProps } from './DeleteIconButton'
 

@@ -271,7 +271,7 @@ it('clears a subscription error when a revision refresh succeeds', async () => {
   }
 })
 
-it('preserves live external replies between the refresh snapshot read and room join', async () => {
+it.each([false, true])('preserves live replies and accumulated deltas across refresh (effective page %s)', async effectivePage => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const container = document.createElement('div')
   const root = createRoot(container)
@@ -291,6 +291,9 @@ it('preserves live external replies between the refresh snapshot read and room j
     sender: { type: 'agent', id: 'runtime', name: 'Runtime' },
     status: 'streaming',
     content: 'First chunk',
+    traceRef: 'runtime-source',
+    traceState: 'restricted',
+    runtimeAddress: null,
   })
   const delta: ProjectChatMessage = {
     ...streaming,
@@ -305,6 +308,7 @@ it('preserves live external replies between the refresh snapshot read and room j
   const listeners = new Set<(message: ProjectChatMessage) => void>()
   const chunkListeners = new Set<(message: ProjectChatMessage) => void>()
   let subscriptions = 0
+  let receiveVerified: NonNullable<NonNullable<Parameters<ProjectChatClient['subscribe']>[5]>['onVerifiedMessage']> | undefined
   function emit(message: ProjectChatMessage) {
     if (joined.size) listeners.forEach(receive => receive(message))
   }
@@ -314,11 +318,7 @@ it('preserves live external replies between the refresh snapshot read and room j
       const receiveChunk = args[4]!
       listeners.add(receive)
       chunkListeners.add(receiveChunk)
-      const snapshot = {
-        messages: [progress, streaming],
-        latestSequence: 2,
-        currentUserId: '42',
-      }
+      receiveVerified = args[5]?.onVerifiedMessage
       if (++subscriptions > 1) {
         // The Backend has read the persisted progress but has not yet joined the room.
         refreshRead.resolve()
@@ -326,7 +326,12 @@ it('preserves live external replies between the refresh snapshot read and room j
       }
       joined.add(receive)
       return {
-        snapshot,
+        snapshot: {
+          messages: effectivePage && subscriptions > 1 ? [appended, delta] : [progress, streaming],
+          latestSequence: 2,
+          currentUserId: '42',
+          ...(effectivePage && subscriptions > 1 ? { supersededMessageIds: [appended.messageId, delta.messageId] } : {}),
+        },
         unsubscribe: () => {
           listeners.delete(receive)
           chunkListeners.delete(receiveChunk)
@@ -357,6 +362,8 @@ it('preserves live external replies between the refresh snapshot read and room j
     })
     expect(container.textContent).toBe(`${progress.content},${streaming.content}`)
     await act(async () => finishRefresh.resolve())
+    expect(container.textContent).toBe(`${appended.content},${streaming.content}${delta.content}`)
+    await act(async () => receiveVerified?.({ ...delta, traceState: 'available', runtimeAddress: { deviceId: 'device', taskId: 'runtime' }, metadata: { ...delta.metadata, workflow_task_title: 'Current task' } }, 'source'))
     expect(container.textContent).toBe(`${appended.content},${streaming.content}${delta.content}`)
     expect(joined.size).toBe(1)
     expect(listeners.size).toBe(1)
@@ -429,3 +436,85 @@ it('releases the retained room and discards buffered replies when a newer refres
   expect(unsubscribe).toHaveBeenCalledTimes(1)
   expect(unsubscribeOlder).toHaveBeenCalledTimes(1)
 })
+
+it.each(['available', 'restricted', 'live during refresh', 'verified older response'] as const)(
+  'reconciles a current viewer page independently of the retained message time (%s)',
+  async (access) => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const address = { deviceId: 'owned-device', taskId: 'reviewer-task' }
+    const retained = createMessage({
+      sender: { type: 'agent', id: '12', name: 'Reviewer' },
+      type: 'agent_chunk',
+      status: 'streaming',
+      traceRef: 'source',
+      traceState: access === 'restricted' ? 'available' : 'restricted',
+      runtimeAddress: access === 'restricted' ? address : null,
+      metadata: access === 'restricted' ? { workflow_task_title: 'Previous title' } : {},
+      content: access === 'restricted' ? 'Private process text' : 'Current activity',
+      updatedAt: '2026-09-25T00:00:02Z',
+    })
+    const page = createMessage({
+      ...retained,
+      traceState: access === 'restricted' ? 'restricted' : 'available',
+      runtimeAddress: access === 'restricted' ? null : address,
+      metadata: access === 'restricted' ? {} : { workflow_task_title: 'Reviewer task' },
+      content: '',
+      updatedAt: '2026-09-25T00:00:01Z',
+    })
+    let finishRefresh!: (subscription: unknown) => void
+    let receive!: (message: ProjectChatMessage) => void
+    let receiveVerified!: NonNullable<NonNullable<Parameters<ProjectChatClient['subscribe']>[5]>['onVerifiedMessage']>
+    const client = {
+      subscribe: vi
+        .fn()
+        .mockResolvedValueOnce({
+          snapshot: { messages: [retained] },
+          unsubscribe: vi.fn(),
+        })
+        .mockImplementationOnce((_projectId, _issueId, _afterSequence, onMessage, _onChunk, options) => {
+          receive = onMessage
+          receiveVerified = options.onVerifiedMessage
+          return new Promise((resolve) => {
+            finishRefresh = resolve
+          })
+        }),
+    } as unknown as ProjectChatClient
+    let current!: ReturnType<typeof useIssueProjectChat>
+    function Harness({ revision }: { revision: number }) {
+      current = useIssueProjectChat(client, 'project-1', 'issue-1', revision)
+      return <div>{String(current.messages[0]?.metadata.workflow_task_title ?? '')}</div>
+    }
+    try {
+      await act(async () => root.render(<Harness revision={4} />))
+      await act(async () => root.render(<Harness revision={5} />))
+      const live = {
+        ...retained,
+        content: 'Newer public activity',
+        updatedAt: '2026-09-25T00:00:03Z',
+      }
+      await act(async () => {
+        if (access === 'live during refresh') receive(live)
+        if (access === 'verified older response') {
+          receive({ ...retained, updatedAt: page.updatedAt })
+          receiveVerified(page, 'source')
+        }
+        finishRefresh({ snapshot: { messages: [page] }, unsubscribe: vi.fn() })
+      })
+      const granted = access === 'available' || access === 'verified older response'
+      expect(current.messages[0].traceState).toBe(granted ? 'available' : 'restricted')
+      expect(current.messages[0].runtimeAddress).toEqual(granted ? address : null)
+      expect(current.messages[0].status).toBe('streaming')
+      expect(current.messages[0].content).toBe(
+        granted ? retained.content : access === 'restricted' ? '' : live.content
+      )
+      expect(container.textContent).toBe(granted ? 'Reviewer task' : '')
+      expect(current.messages[0].updatedAt).toBe(
+        access === 'live during refresh' ? live.updatedAt : retained.updatedAt
+      )
+    } finally {
+      act(() => root.unmount())
+    }
+  }
+)

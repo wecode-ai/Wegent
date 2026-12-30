@@ -1,3 +1,5 @@
+import { PanelActionRow } from '@wegent/collaboration/controls/PanelActionRow'
+import { panelActionRowLayout } from '@wegent/collaboration/controls/recipes'
 import { createCommitFeedbackSource } from './commitFeedbackSource'
 import { BranchSelector } from '@/components/common/BranchSelector'
 import { ChangeRequestStatusIcon } from '@/components/common/ChangeRequestStatusIcon'
@@ -177,8 +179,7 @@ function GitEnvironmentSectionContent({
 
   if (!hasDiffStats && !hasGitInfo && !canShowBranchSelector) return null
 
-  const additions = info.additions || '+0'
-  const deletions = info.deletions || '-0'
+  const { additions, deletions } = info
   const branchLabel = info.branchName?.trim() || t('workbench.environment_branch_empty', '暂无分支')
   const changeRequest = info.changeRequest?.changeRequest
   const lookupState =
@@ -254,16 +255,14 @@ function GitEnvironmentSectionContent({
         data-testid="environment-git-section"
         className="space-y-0.5 border-t border-border pt-3"
       >
-        <ControlButton
-          variant="unstyled"
-          type="button"
+        <PanelActionRow
           data-testid="environment-changes-button"
           disabled={!onOpenChangesReview}
           onClick={() => {
             onOpenChangesReview?.()
             if (!docked) onClose?.()
           }}
-          className="flex h-9 w-full items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent"
+          className="disabled:cursor-default disabled:hover:bg-transparent"
         >
           <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary">
             <CircleDot className="h-[18px] w-[18px]" />
@@ -275,7 +274,7 @@ function GitEnvironmentSectionContent({
             <span className="text-green-500">{additions}</span>
             <span className="text-red-500">{deletions}</span>
           </span>
-        </ControlButton>
+        </PanelActionRow>
         {onListBranches && onCheckoutBranch ? (
           <BranchSelector
             variant="environment"
@@ -293,7 +292,10 @@ function GitEnvironmentSectionContent({
             {commitStatus === 'committing' ? (
               <div
                 data-testid="environment-commit-progress-row"
-                className="flex h-8 w-full items-center gap-3 rounded-md bg-hover text-left text-sm leading-[18px] text-text-secondary"
+                className={cn(
+                  panelActionRowLayout,
+                  'flex h-8 items-center gap-3 rounded-md bg-hover text-left text-sm leading-[18px] text-text-secondary'
+                )}
               >
                 <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                   <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -313,14 +315,12 @@ function GitEnvironmentSectionContent({
             ) : (
               <PopoverTrigger
                 render={
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
+                  <PanelActionRow
                     data-testid="environment-commit-button"
                     disabled={!onCommitChanges && !onCommitAndPushChanges && !onPushChanges}
                     aria-expanded={commitFormOpen}
                     className={cn(
-                      'flex h-8 w-full items-center gap-3 rounded-md text-left text-sm leading-[18px] text-text-primary hover:bg-hover disabled:cursor-not-allowed disabled:text-text-muted',
+                      'h-8 leading-[18px] disabled:cursor-not-allowed disabled:text-text-muted',
                       commitFormOpen && 'bg-hover'
                     )}
                   />
@@ -345,15 +345,13 @@ function GitEnvironmentSectionContent({
                 observation={info.changeRequestObservation}
               />
             ) : (
-              <ControlButton
-                variant="unstyled"
-                type="button"
+              <PanelActionRow
                 data-testid="create-pull-request-button"
                 disabled={!info.createPullRequestUrl}
                 onClick={() => {
                   if (info.createPullRequestUrl) void openExternalUrl(info.createPullRequestUrl)
                 }}
-                className="flex h-9 w-full items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-hover disabled:cursor-not-allowed disabled:text-text-muted"
+                className="disabled:cursor-not-allowed disabled:text-text-muted"
               >
                 <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary">
                   <GitPullRequest className="h-[18px] w-[18px]" />
@@ -363,7 +361,7 @@ function GitEnvironmentSectionContent({
                     ? t('workbench.environment_create_mr', '创建合并请求')
                     : t('workbench.environment_create_pr', '创建拉取请求')}
                 </span>
-              </ControlButton>
+              </PanelActionRow>
             )}
             {lookupFailed ||
             (info.changeRequestObservation &&
@@ -529,20 +527,19 @@ function ChangeRequestRow({
   const prefix = changeRequest.provider === 'gitlab' ? '!' : '#'
   const status = changeRequestVisualStatus(changeRequest)
   const statusLabel = t(`workbench.change_request_status_${status}`, status)
-  const checksStatus =
-    changeRequest.checks === 'success'
-      ? 'checks_passed'
-      : changeRequest.checks === 'failure'
-        ? 'checks_failed'
-        : changeRequest.checks === 'pending'
-          ? 'checks_pending'
-          : null
-  const checksLabel = checksStatus
-    ? t(`workbench.change_request_status_${checksStatus}`, checksStatus)
-    : ''
+
+  const statusTestId = status.startsWith('checks_')
+    ? 'change-request-checks'
+    : status === 'merge_conflict'
+      ? 'change-request-conflict'
+      : status.startsWith('merge_queue_')
+        ? 'change-request-merge-queue'
+        : undefined
 
   return (
-    <div className="flex h-9 w-full items-center gap-2 rounded-md hover:bg-hover">
+    <div
+      className={cn(panelActionRowLayout, 'flex h-9 items-center gap-2 rounded-md hover:bg-hover')}
+    >
       <ChangeRequestStatusIcon
         snapshot={{ changeRequest, observation, stale: observation?.stale }}
         testId="environment-change-request-status"
@@ -558,44 +555,24 @@ function ChangeRequestRow({
         onClick={() => {
           if (changeRequest.url) void openExternalUrl(changeRequest.url)
         }}
-        title={`${changeRequest.title} · ${statusLabel}`}
-        aria-label={`${prefix}${changeRequest.number} ${changeRequest.title}，${statusLabel}`}
-        className="flex h-9 min-w-0 flex-1 items-center text-left text-sm text-text-primary"
+        tooltip={`${changeRequest.title} · ${statusLabel}`}
+        className="flex h-9 min-w-0 flex-1 items-center gap-1.5 text-left text-sm text-text-primary"
       >
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span data-testid="change-request-number" className="shrink-0 font-medium">
-            {prefix}
-            {changeRequest.number}
-          </span>
-          <span
-            data-testid="change-request-title"
-            className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
-          >
-            {changeRequest.title}
-          </span>
-          <span
-            data-testid="change-request-state"
-            className="shrink-0 text-xs text-text-secondary"
-            aria-hidden="true"
-          >
-            {statusLabel}
-          </span>
-          {checksStatus && (status.startsWith('checks_') || status === 'merged') ? (
-            <span data-testid="change-request-checks" className="sr-only">
-              {checksLabel}
-            </span>
-          ) : null}
-          {status === 'merge_conflict' ? (
-            <span data-testid="change-request-conflict" className="sr-only">
-              {statusLabel}
-            </span>
-          ) : null}
-          {status.startsWith('merge_queue_') ? (
-            <span data-testid="change-request-merge-queue" className="sr-only">
-              {statusLabel}
-            </span>
-          ) : null}
+        <span data-testid="change-request-number" className="shrink-0 font-medium">
+          {prefix}
+          {changeRequest.number}
         </span>
+        <span data-testid="change-request-title" className="min-w-0 flex-1 truncate">
+          {changeRequest.title}
+        </span>
+        <span data-testid="change-request-state" className="sr-only">
+          <span data-testid={statusTestId}>{statusLabel}</span>
+        </span>
+        {status === 'merged' && changeRequest.checks !== 'unknown' && (
+          <span data-testid="change-request-checks" className="sr-only">
+            {t(`workbench.environment_change_request_checks_${changeRequest.checks}`)}
+          </span>
+        )}
       </ControlButton>
     </div>
   )

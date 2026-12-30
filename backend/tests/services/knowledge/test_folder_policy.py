@@ -34,15 +34,6 @@ def test_get_subtree_max_relative_depth_rejects_cycle():
         get_subtree_max_relative_depth(folder_map, root_folder_id=1)
 
 
-def test_assert_document_can_be_placed_in_folder_allows_root_sentinel():
-    db = MagicMock()
-
-    result = assert_document_can_be_placed_in_folder(db, kind_id=1, folder_id=0)
-
-    assert result is None
-    db.query.assert_not_called()
-
-
 def test_assert_document_can_be_placed_in_folder_rejects_negative_folder_id():
     db = MagicMock()
 

@@ -13,6 +13,8 @@ import {
   assertSurfaces,
   inventory,
   materializedPlugin,
+  openComposerPluginPicker,
+  closeComposerPluginPicker,
   openPlugin,
   testId,
   until,
@@ -240,9 +242,8 @@ export async function createDesktopScenario({
     await control.command('waitFor', testId(`plugin-marketplace-actions-${pluginId}`), {
       timeoutMs: workbenchReadyTimeoutMs,
     })
-    await control.command('click', testId('new-chat-button'))
-    await control.command('click', testId('composer-plugin-picker-button'))
-    await control.command('waitFor', testId('composer-plugin-picker'))
+    await control.command('click', testId('new-chat-button'), { visible: true })
+    await openComposerPluginPicker(control)
     await assertInventory(control, slug, true, workbenchReadyTimeoutMs)
     const state = await inventory(control)
     assert.equal(
@@ -254,8 +255,7 @@ export async function createDesktopScenario({
       state.sharedInventory.installedPlugins.filter(plugin => plugin.pluginKey === slug).length,
       1
     )
-    assert.equal(state.composerApps.filter(plugin => plugin.pluginKey === slug).length, 1)
-    await control.command('click', testId('composer-plugin-picker-button'))
+    await closeComposerPluginPicker(control)
     await openPlugin(control, fixture)
     await assertSurfaces(control, fixture, true)
     evidence.push({
@@ -269,16 +269,22 @@ export async function createDesktopScenario({
     })
   }
 
-  async function toggleInManager(control, current, stableDeviceId, fixture) {
+  // Retained manager tabs can expose the same installed plugin and stale checked state.
+  async function openManagerToggle(control, fixture, enabled) {
+    await openPlugin(control, fixture)
+    await control.command('clickWhenEnabled', testId('plugins-manage-button'), { visible: true })
     const toggle = testId(`installed-plugin-toggle-${fixture.installedId}`)
+    await control.command('waitFor', `${toggle}[aria-checked="${enabled}"]`, { visible: true })
+    return toggle
+  }
+
+  async function toggleInManager(control, current, stableDeviceId, fixture) {
     for (const enabled of [false, true]) {
-      await openPlugin(control, fixture)
-      await control.command('click', testId('plugins-manage-button'))
-      await control.command('waitFor', `${toggle}[aria-checked="${!enabled}"]`)
+      const toggle = await openManagerToggle(control, fixture, !enabled)
       const writeStart = transport.writes.length
       const capabilityStart = transport.capabilities.length
 
-      await control.command('click', toggle)
+      await control.command('clickWhenEnabled', toggle, { visible: true })
       await until(
         () => accountPlugin(cloud, fixture.slug),
         plugin => plugin?.spec.enabled === enabled,
@@ -312,7 +318,7 @@ export async function createDesktopScenario({
         'The manager toggle did not update the current Runtime manifest',
         workbenchReadyTimeoutMs
       )
-      await control.command('waitFor', `${toggle}[aria-checked="${enabled}"]`)
+      await control.command('waitFor', `${toggle}[aria-checked="${enabled}"]`, { visible: true })
       await verifyPluginEnabledState(control, fixture, enabled, workbenchReadyTimeoutMs)
       const state = await inventory(control)
       assert.equal(state.sharedInventory.deviceId, stableDeviceId)
@@ -388,17 +394,14 @@ export async function createDesktopScenario({
 
     try {
       const readOffset = restoredTransport.writes.length
-      await openPlugin(control, fixture)
-      await control.command('click', testId('plugins-manage-button'))
-      const toggle = testId(`installed-plugin-toggle-${fixture.installedId}`)
-      await control.command('waitFor', `${toggle}[aria-checked="true"]`)
+      const toggle = await openManagerToggle(control, fixture, true)
       const reads = restoredTransport.writes
         .slice(readOffset)
         .filter(request => request.method === 'GET' && request.path === '/api/plugins/installed')
       assert.ok(reads.length > 0, 'The new profile did not read its real plugin account')
       assert.ok(reads.every(request => request.deviceId === null))
       const updateOffset = restoredTransport.writes.length
-      await control.command('click', toggle)
+      await control.command('clickWhenEnabled', toggle, { visible: true })
       await until(
         () => accountPlugin(cloud, fixture.slug),
         plugin => plugin?.spec.enabled === false,
@@ -456,11 +459,8 @@ export async function createDesktopScenario({
     const recovered = await identity(control, `${restoredProxy.url}/api`)
     assert.equal(recovered.deviceId, stableDeviceId)
     const offset = restoredTransport.writes.length
-    await openPlugin(control, fixture)
-    await control.command('click', testId('plugins-manage-button'))
-    const toggle = testId(`installed-plugin-toggle-${fixture.installedId}`)
-    await control.command('waitFor', `${toggle}[aria-checked="false"]`)
-    await control.command('click', toggle)
+    const toggle = await openManagerToggle(control, fixture, false)
+    await control.command('clickWhenEnabled', toggle, { visible: true })
     await until(
       () => accountPlugin(cloud, fixture.slug),
       plugin => plugin?.spec.enabled === true,

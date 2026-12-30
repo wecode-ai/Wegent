@@ -19,14 +19,14 @@ use serde_json::{json, Value};
 use tokio::{
     io::AsyncWriteExt,
     process::{ChildStdin, Command},
-    sync::{broadcast, mpsc, oneshot, Mutex},
+    sync::{broadcast, mpsc, oneshot, Mutex, OwnedMutexGuard},
     time::{timeout, timeout_at, Instant},
 };
 
 use crate::{
     agents::{
         runtime_capabilities,
-        task_identity::{is_backend_task, task_identity_env, TASK_SCOPED_ENV_KEYS},
+        task_identity::{is_backend_task, shell_identity_env, TASK_SCOPED_ENV_KEYS},
     },
     attachments::{process_prompt, AttachmentPromptProcessor, AttachmentRecord},
     image_preprocessor::prepare_image_bytes_for_model_with_short_edge_limit,
@@ -36,7 +36,7 @@ use crate::{
     protocol::{ExecutionRequest, CODEX_FILES_MENTIONED_HEADER, CODEX_REQUEST_MARKER},
     runner::ExecutionOutcome,
     server::{
-        codex_model_catalog, executor_loopback_base_url,
+        codex_model_catalog,
         local_model_proxy::{self, LocalModelProxyUpstream, VisionSidecarUpstream},
     },
 };
@@ -66,8 +66,8 @@ const EXECUTOR_INTERNAL_ENV_KEYS: &[&str] = &[
     "WEWORK_CODEX_SUBSCRIPTION_ENABLED",
     "WEWORK_EXECUTOR_SIDECAR",
 ];
-const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str = "wework_computer";
-const WEWORK_COMPUTER_USE_RUNTIME_FILE: &str = "runtime/computer-use-bridge.json";
+pub(super) const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str =
+    crate::computer_use_mcp::WEWORK_COMPUTER_USE_MCP_SERVER_NAME;
 const CODEX_APPLY_PATCH_STREAMING_EVENTS_OVERRIDE: &str =
     "features.apply_patch_streaming_events=true";
 const CODEX_APPLY_PATCH_FREEFORM_OVERRIDE: &str = "features.apply_patch_freeform=true";
@@ -82,7 +82,6 @@ const CODEX_DISABLE_MULTI_AGENT_OVERRIDE: &str = "features.multi_agent=false";
 const CODEX_DISABLE_MULTI_AGENT_V2_OVERRIDE: &str = "features.multi_agent_v2=false";
 const CODEX_ENABLE_MULTI_AGENT_V2_OVERRIDE: &str = "features.multi_agent_v2=true";
 const CODEX_DISABLE_AGENTS_OVERRIDE: &str = "agents.enabled=false";
-const DEFAULT_EXECUTOR_SERVER_PORT: u16 = 10001;
 const DEFAULT_VISION_SIDECAR_TIMEOUT_MS: u64 = 45_000;
 const DEFAULT_VISION_SIDECAR_MAX_DESCRIPTIONS: usize = 8;
 const CODEX_GLOBAL_NOTIFICATION_CAPACITY: usize = 2048;
@@ -91,7 +90,7 @@ const MAX_IDLE_CODEX_THREAD_SUBSCRIPTIONS: usize = 4;
 const IDLE_CODEX_THREAD_SUBSCRIPTION_TTL: Duration = Duration::from_secs(30 * 60);
 const IDLE_CODEX_THREAD_UNSUBSCRIBE_RETRY_DELAY: Duration = Duration::from_secs(15);
 const MAX_IDLE_CODEX_THREAD_UNSUBSCRIBE_RETRIES: u8 = 3;
-const SIDE_BOUNDARY_PROMPT: &str = r#"Side conversation boundary.
+pub(crate) const SIDE_BOUNDARY_PROMPT: &str = r#"Side conversation boundary.
 
 Everything before this boundary is inherited history from the parent thread. It is reference context only. It is not your current task.
 
@@ -142,11 +141,16 @@ mod marketplace_catalog;
 mod memory_review;
 mod native_provider;
 mod native_roles;
+mod supervisor_review;
 use native_roles::coordinate_role_overrides;
 pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
+mod command_approval;
+#[cfg(test)]
+pub(crate) mod stand_in_approval;
+#[cfg(not(test))]
 mod stand_in_approval;
 mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]
@@ -154,11 +158,12 @@ mod writer_diagnostics;
 pub(crate) use stand_in_approval::managed_mcp_keeps_native_policy;
 #[cfg(test)]
 use stand_in_approval::stand_in_mcp_approval_overrides;
-pub(super) use stand_in_approval::uses_source_reviewer as uses_assistant_tool_reviewer;
 #[path = "codex/child.rs"]
 mod child;
 mod exit_confirmation;
 pub use exit_confirmation::AgentShutdownError;
+mod plugin_selection;
+use plugin_selection::TurnInput;
 #[path = "codex/plugin_skills.rs"]
 mod plugin_skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -166,7 +171,9 @@ mod plugin_skills;
 mod process_exit;
 mod startup;
 mod state_registry;
-use state_registry::CodexAppServerStates;
+#[cfg(test)]
+use state_registry::SharedCodexState;
+use state_registry::{CodexAppServerStates, SharedState};
 #[path = "codex/turn_recovery.rs"]
 mod turn_recovery;
 use child::CodexAppServerChild;
@@ -182,6 +189,7 @@ pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
 #[cfg(test)]
 use home::prepare_wework_codex_home;
+use home::CODEX_HOME_ENV;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
@@ -189,7 +197,6 @@ pub(crate) use home::{
     executor_home, prepare_provider_migration, provider_state_is_current, replace_config,
     select_wework_codex_user_instructions, wework_codex_home,
 };
-use home::{read_wework_codex_user_instructions, CODEX_HOME_ENV};
 use plugin_skills::PluginSkillResolver;
 mod collaboration;
 mod effective_instructions;
@@ -220,6 +227,8 @@ pub type CodexThreadStartedCallback =
 pub type CodexActiveTurnCallback = Box<dyn Fn(String, String) + Send + 'static>;
 pub type CodexActiveTurnFinishedCallback = Box<dyn Fn() + Send + 'static>;
 pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync + 'static>;
+pub type CodexInputDelivery =
+    Box<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync + 'static>;
 
 pub struct CodexScopedInputAdmission {
     pub(crate) prepare: Arc<dyn Fn() + Send + Sync>,
@@ -250,6 +259,7 @@ impl CodexScopedInputAdmission {
 #[derive(Default)]
 pub struct CodexAppServerTurnOptions {
     pub input_admission: Option<CodexInputAdmission>,
+    pub input_delivery: Option<CodexInputDelivery>,
     #[doc(hidden)]
     pub scoped_input_admission: Option<CodexScopedInputAdmission>,
     #[doc(hidden)]
@@ -262,6 +272,7 @@ pub struct CodexAppServerTurnOptions {
     pub direct_thread_id: Option<String>,
     pub fork_thread_id: Option<String>,
     pub fork_thread_path: Option<String>,
+    pub side_parent_conversation_id: Option<String>,
     pub resume_thread_id: Option<String>,
     pub resume_goal_only: bool,
     pub initial_thread_goal: Option<Value>,
@@ -391,7 +402,7 @@ pub(crate) use mcp_apps::CodexAppToolError;
 mod connection_mcp;
 
 #[path = "codex/mcp_config.rs"]
-mod mcp_config;
+pub(super) mod mcp_config;
 
 mod mcp_recovery;
 #[path = "codex/mcp_reload.rs"]
@@ -413,7 +424,7 @@ pub use standard_engine::CodexAppServerEngine;
 pub struct CodexAppServerClient {
     binary: String,
     home: Option<PathBuf>,
-    state: Arc<Mutex<CodexAppServerSharedState>>,
+    state: SharedState,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -481,6 +492,18 @@ impl CodexAppServerClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn detach_shutdown_state_for_test(&mut self) {
+        self.state = SharedCodexState::new(CodexAppServerSharedState::default());
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn simulate_executor_shutdown_for_test(&self) {
+        self.state.request_shutdown();
+        let mut state = self.state.lock().await;
+        stop_codex_app_server_process(&mut state, Some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)).await;
+    }
+
     pub fn new(binary: impl Into<String>) -> Self {
         let binary = resolve_codex_binary(&binary.into());
         Self {
@@ -508,12 +531,67 @@ impl CodexAppServerClient {
         })
     }
 
-    pub(crate) async fn executor_shutdown_requested(&self) -> bool {
-        self.state
-            .lock()
-            .await
-            .executor_shutdown_requested
-            .load(Ordering::Acquire)
+    pub(crate) async fn initialize_unregistered_home(&self, home: PathBuf) -> Result<(), String> {
+        if !home.is_absolute() {
+            return Err("Named Agent Home identity is incomplete".to_owned());
+        }
+        let shutdown_requested = self.state.shutdown_flag();
+        if shutdown_requested.load(Ordering::Acquire) {
+            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+        }
+        let config = CodexLaunchConfig {
+            env: BTreeMap::from([(
+                CODEX_HOME_ENV.to_owned(),
+                home.to_string_lossy().into_owned(),
+            )]),
+            ..Default::default()
+        };
+        let lease = home::acquire_named_home(&home)?;
+        let mut child =
+            spawn_codex_app_server_with_home(&self.binary, &config, &home, Some(lease)).await?;
+        let result = async {
+            let stdin = child.stdin.take().ok_or("Missing Codex bootstrap input")?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or("Missing Codex bootstrap output")?;
+            let mut rpc = JsonRpcConnection::new(
+                stdin,
+                CodexStdout::new(stdout, None),
+                1,
+                Arc::clone(&shutdown_requested),
+            );
+            let timeout = codex_rpc_timeout_seconds();
+            with_rpc_timeout_or_shutdown(
+                "initialize",
+                timeout,
+                &shutdown_requested,
+                rpc.request_ignoring_notifications("initialize", initialize_params()),
+            )
+            .await?;
+            with_rpc_timeout_or_shutdown(
+                "initialized",
+                timeout,
+                &shutdown_requested,
+                rpc.notify("initialized", json!({})),
+            )
+            .await?;
+            with_rpc_timeout_or_shutdown(
+                "thread/list",
+                timeout,
+                &shutdown_requested,
+                rpc.request_ignoring_notifications("thread/list", json!({"limit": 1})),
+            )
+            .await?;
+            Ok(())
+        }
+        .await;
+        terminate_codex_app_server_child(&mut child).await;
+        result
+    }
+
+    pub(crate) fn executor_shutdown_requested(&self) -> bool {
+        self.state.shutdown_requested()
     }
 
     pub(crate) fn history_clients(&self) -> Vec<(PathBuf, Self)> {
@@ -665,14 +743,27 @@ impl CodexAppServerClient {
             if !may_restart_active_thread && !state.active_threads.is_empty() {
                 return Ok(false);
             }
+            // A background RPC must not stop the process while a turn is
+            // preparing its thread, before it has registered active ownership.
+            if launch_config.is_none() && state.preparing_turns.count() != 0 {
+                return Ok(false);
+            }
             let pending_request_count = match state.process.as_ref() {
                 Some(process) => process.pending.lock().await.len(),
                 None => 0,
             };
-            let can_degrade = match state.active_threads.len() {
-                0 => true,
-                1 => thread_id.is_some_and(|id| state.active_threads.get(id) == Some(&1)),
-                _ => false,
+            let active_threads = state.active_threads_snapshot();
+            let can_degrade = if active_threads.is_empty() {
+                true
+            } else {
+                // A model action may restart its own thread only when it is the
+                // sole activity and has no native turn or Goal running.
+                may_restart_active_thread
+                    && thread_id.is_some_and(|expected| {
+                        active_threads.len() == 1
+                            && active_threads.get(expected) == Some(&1)
+                            && !state.thread_has_busy_native_work(expected)
+                    })
             };
             if !can_degrade {
                 return Ok(false);
@@ -730,25 +821,19 @@ impl CodexAppServerClient {
         response_rx: oneshot::Receiver<Result<Value, String>>,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
-        let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
-            request_id,
-            handle: handle.clone(),
-        });
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_admitted_message(message, admission).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
+        let shutdown_requested = handle.notifications.shutdown_flag();
+        let _read =
+            auth_mode::request_is_read_only(method).then(|| handle.pending_request(request_id));
+        handle
+            .dispatch_request(request_id, method, params, admission)
+            .await?;
 
-        with_rpc_timeout(method, timeout_seconds, async {
-            response_rx
-                .await
-                .map_err(|_| "codex app-server response channel closed".to_owned())?
-        })
+        with_rpc_timeout_or_shutdown(
+            method,
+            timeout_seconds,
+            &shutdown_requested,
+            receive_rpc_response(response_rx, &shutdown_requested),
+        )
         .await
     }
 
@@ -807,15 +892,67 @@ impl CodexAppServerClient {
     }
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
-        let timeout_seconds = codex_rpc_timeout_seconds();
-        let response_rx = self.start_existing_request(method, params).await?;
+        let (id, handle, response) = self
+            .prepare_request_with_process(false, None, method, &params)
+            .await?;
+        Self::send_request_and_wait(
+            method,
+            params,
+            codex_rpc_timeout_seconds(),
+            id,
+            handle,
+            response,
+            None,
+        )
+        .await
+    }
 
-        with_rpc_timeout(method, timeout_seconds, async {
-            response_rx
-                .await
-                .map_err(|_| "codex app-server response channel closed".to_owned())?
+    async fn read_existing_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_seconds: u64,
+    ) -> Result<Value, String> {
+        debug_assert!(auth_mode::request_is_read_only(method));
+        let shutdown = self.state.shutdown_flag();
+        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown, async {
+            let (id, handle, response) = self
+                .prepare_request_with_process(false, None, method, &params)
+                .await?;
+            let _read = handle.pending_request(id);
+            handle.dispatch_request(id, method, params, None).await?;
+            receive_rpc_response(response, &shutdown).await
         })
         .await
+    }
+
+    pub(crate) async fn write_live_connector_config(
+        &self,
+        value: Value,
+        write_without_process: impl FnOnce(Value) -> Result<(), String> + Send,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().await;
+        if state
+            .process
+            .as_mut()
+            .is_some_and(|process| process.has_exited())
+        {
+            stop_codex_app_server_process(&mut state, None).await;
+        }
+        if state.process.is_none() {
+            // Publish before releasing the lock that a new app-server must acquire to start.
+            return write_without_process(value);
+        }
+        drop(state);
+        self.request_existing(
+            "config/batchWrite",
+            json!({
+                "edits": [{"keyPath":"mcp_servers.wegent_apps","value":value,"mergeStrategy":"replace"}],
+                "reloadUserConfig": true,
+            }),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn start_existing_request(
@@ -826,15 +963,9 @@ impl CodexAppServerClient {
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, method, &params)
             .await?;
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_message(message).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
+        handle
+            .dispatch_request(request_id, method, params, None)
+            .await?;
         Ok(response_rx)
     }
 
@@ -908,16 +1039,11 @@ impl CodexAppServerClient {
         self.mutate_if_idle(None, mutation).await
     }
 
-    async fn mutate_if_idle<F, Fut, T>(
+    async fn lock_idle_state(
         &self,
-        auth_mode: Option<CodexAuthMode>,
-        mutation: F,
-    ) -> Result<T, CodexIdleMutationError>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<(T, bool), String>>,
+    ) -> Result<tokio::sync::MutexGuard<'_, CodexAppServerSharedState>, CodexIdleMutationError>
     {
-        let mut state = self.state.lock().await;
+        let state = self.state.lock().await;
         let pending_request_count = match state.process.as_ref() {
             Some(process) => process.pending.lock().await.len(),
             None => 0,
@@ -929,6 +1055,46 @@ impl CodexAppServerClient {
                 pending_request_count,
             });
         }
+        Ok(state)
+    }
+
+    /// Stop our own reader before requesting exclusive ownership of the managed Home.
+    pub(crate) async fn replace_idle_home_auth<T>(
+        &self,
+        busy: impl Fn() -> bool,
+        commit: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Option<T>, CodexIdleMutationError> {
+        let mut state = self.lock_idle_state().await?;
+        // An open app retains its MCP connection even between native requests.
+        if !state.mcp_app_sessions.is_empty() || busy() {
+            return Ok(None);
+        }
+        state.thread_generations.clear();
+        state.idle_thread_generations.clear();
+        stop_codex_app_server_process(&mut state, None).await;
+        let Some(_leases) = home::exclusive_home(&wework_codex_home(), false)
+            .map_err(CodexIdleMutationError::Update)?
+        else {
+            return Ok(None);
+        };
+        if busy() {
+            return Ok(None);
+        }
+        let result = commit().map_err(CodexIdleMutationError::Update)?;
+        state.auth_mode = CodexAuthMode::default();
+        Ok(Some(result))
+    }
+
+    async fn mutate_if_idle<F, Fut, T>(
+        &self,
+        auth_mode: Option<CodexAuthMode>,
+        mutation: F,
+    ) -> Result<T, CodexIdleMutationError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(T, bool), String>>,
+    {
+        let mut state = self.lock_idle_state().await?;
         let (result, changed) = mutation().await.map_err(CodexIdleMutationError::Update)?;
         if changed {
             if let Some(auth_mode) = auth_mode {
@@ -1038,55 +1204,39 @@ impl CodexAppServerClient {
         String,
     > {
         ensure_codex_mcp_endpoints().await?;
+        let config_edit = if edits_native_marketplace(method) {
+            Some(self.state.begin_marketplace_edit().await?)
+        } else {
+            None
+        };
         let mut state = self
             .state_for_auth_mode(launch_config.and_then(|config| config.auth_mode))
             .await?;
-        let empty_launch_environment = BTreeMap::new();
-        let launch_environment = launch_config
-            .map(|config| &config.env)
-            .unwrap_or(&empty_launch_environment);
-        let process_environment =
-            self.process_environment(&state.runtime_proxy_env, launch_environment);
-        let pending_request_count = match state.process.as_ref() {
-            Some(process) => process.pending.lock().await.len(),
-            None => 0,
-        };
-        let active_threads = state.active_threads_snapshot();
+        state.ensure_process_start_allowed()?;
         // Control and live-reload requests belong to the existing process.
         // Apply launch-environment changes only when a request may start a process.
-        if start_if_missing
-            && state.process.is_some()
-            && codex_process_environment_requires_restart(
-                "rpc_request",
-                &state.process_environment,
-                &process_environment,
-                &active_threads,
-                pending_request_count,
-            )
-        {
-            stop_codex_app_server_process(&mut state, None).await;
-        }
-        if state.process.is_none() {
-            if !start_if_missing {
-                return Err("codex app-server is not running".to_owned());
+        if start_if_missing {
+            let empty_launch_environment = BTreeMap::new();
+            let launch_environment = launch_config
+                .map(|config| &config.env)
+                .unwrap_or(&empty_launch_environment);
+            let process_environment =
+                self.process_environment(&state.runtime_proxy_env, launch_environment);
+            stop_for_environment_change(&mut state, "rpc_request", &process_environment).await;
+            if state.process.is_none() {
+                state.ensure_process_start_allowed()?;
+                let mut process_launch_config = launch_config.cloned().unwrap_or_default();
+                process_launch_config.env = process_environment.clone();
+                let (process, next_id) =
+                    start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
+                        .await?;
+                state.thread_context_configurations.clear();
+                state.process = Some(process);
+                state.process_environment = process_environment;
+                state.next_id = next_id;
             }
-            state.ensure_process_start_allowed()?;
-            let mut process_launch_config = launch_config.cloned().unwrap_or_default();
-            process_launch_config.env = process_environment.clone();
-            let (process, next_id) = start_persistent_codex_app_server(
-                &self.binary,
-                state.next_id,
-                state.private_turn.as_ref(),
-                &process_launch_config,
-                Arc::clone(&state.runtime_notifications),
-                state.auth_mode,
-                Arc::clone(&state.thread_activity_changed),
-            )
-            .await?;
-            state.thread_context_configurations.clear();
-            state.process = Some(process);
-            state.process_environment = process_environment;
-            state.next_id = next_id;
+        } else if state.process.is_none() {
+            return Err("codex app-server is not running".to_owned());
         }
 
         let request_id = state.next_id;
@@ -1102,6 +1252,7 @@ impl CodexAppServerClient {
             PendingCodexResponse {
                 method: method.to_owned(),
                 sender: tx,
+                _config_edit: config_edit,
                 native_request: handle
                     .notifications
                     .native_activity
@@ -1121,7 +1272,10 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
     ) -> Result<Value, String> {
         let request = request.clone();
-        let launch_config = prepare_codex_fork_launch_config(&request, thread_id).await?;
+        let mut launch_config =
+            prepare_codex_fork_launch_config(self, &request, thread_id, None).await?;
+        self.prepare_thread_policy(&request, &mut launch_config)
+            .await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
         params["lastTurnId"] = Value::String(last_turn_id.to_owned());
         let response = self
@@ -1150,12 +1304,11 @@ impl CodexAppServerClient {
 
     pub(crate) fn answer_routed_command_approval(
         &self,
-        request: &ExecutionRequest,
+        policy: CodexApprovalPolicy,
         message: &CodexNotification,
         cancelled: impl FnOnce() -> bool + Send + 'static,
     ) -> bool {
-        let Some(id) = automatic_command_approval_id(message, codex_auto_approve_commands(request))
-        else {
+        let Some(id) = automatic_command_approval_id(message, policy.automatic_commands) else {
             return false;
         };
         let client = self.clone();
@@ -1183,19 +1336,13 @@ impl CodexAppServerClient {
         let transport = self.existing_process().await?;
         if transport.notifications.process_generation == generation {
             transport
-                .answer_server_interaction_with(id, || {
+                .write_server_interaction(transport.lock_stdin().await?, id, || {
                     let decision = if cancelled() { "decline" } else { "accept" };
                     json!({"decision": decision})
                 })
                 .await?;
         }
         Ok(())
-    }
-
-    pub(crate) async fn subscribe_notifications(
-        &self,
-    ) -> Result<broadcast::Receiver<CodexNotification>, String> {
-        Ok(self.ensure_process().await?.notifications.subscribe_all())
     }
 
     pub(crate) async fn subscribe_runtime_notifications(
@@ -1256,6 +1403,14 @@ impl CodexAppServerClient {
     }
 
     async fn existing_process(&self) -> Result<CodexAppServerHandle, String> {
+        self.with_existing_process(CodexAppServerProcess::handle)
+            .await
+    }
+
+    async fn with_existing_process<T>(
+        &self,
+        inspect: impl FnOnce(&CodexAppServerProcess) -> T,
+    ) -> Result<T, String> {
         let mut state = self.state.lock().await;
         if state
             .process
@@ -1264,11 +1419,12 @@ impl CodexAppServerClient {
         {
             stop_codex_app_server_process(&mut state, None).await;
         }
-        Ok(state
+        state.ensure_process_start_allowed()?;
+        state
             .process
             .as_ref()
-            .ok_or_else(|| "codex app-server is not running".to_owned())?
-            .handle())
+            .map(inspect)
+            .ok_or_else(|| "codex app-server is not running".to_owned())
     }
 
     async fn mark_thread_active(&self, thread_id: &str) {
@@ -1407,14 +1563,25 @@ impl CodexAppServerClient {
             return Err("Native thread/unsubscribe returned no valid unload status; MCP authority was not reloaded".into());
         }
         if let Some(notifications) = closed.as_mut() {
-            with_rpc_timeout(
+            let shutdown_requested = self.state.shutdown_flag();
+            with_rpc_timeout_or_shutdown(
                 "thread/closed after MCP configuration change",
                 codex_rpc_timeout_seconds(),
+                &shutdown_requested,
                 async {
                     loop {
                         let message = notifications.recv().await.map_err(|error| {
-                            format!("Thread close notification unavailable: {error}")
+                            if shutdown_requested.load(Ordering::Acquire) {
+                                CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                            } else {
+                                format!("Thread close notification unavailable: {error}")
+                            }
                         })?;
+                        if message["method"] == "codex/app-server/exited"
+                            && shutdown_requested.load(Ordering::Acquire)
+                        {
+                            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                        }
                         if message["method"] == "thread/closed"
                             && message["params"]["threadId"] == thread_id
                         {
@@ -1465,11 +1632,13 @@ impl CodexAppServerClient {
             }
         }
 
-        let result = with_rpc_timeout("thread/unsubscribe", timeout_seconds, async {
-            response_rx
-                .await
-                .map_err(|_| "codex app-server response channel closed".to_owned())?
-        })
+        let shutdown_requested = self.state.shutdown_flag();
+        let result = with_rpc_timeout_or_shutdown(
+            "thread/unsubscribe",
+            timeout_seconds,
+            &shutdown_requested,
+            receive_rpc_response(response_rx, &shutdown_requested),
+        )
         .await;
         match result {
             Ok(_) => Ok(true),
@@ -1547,39 +1716,16 @@ impl CodexAppServerClient {
         let mut initialize_elapsed = None;
         let process_environment =
             self.process_environment(&state.runtime_proxy_env, &BTreeMap::new());
-        let pending_request_count = match state.process.as_ref() {
-            Some(process) => process.pending.lock().await.len(),
-            None => 0,
-        };
-        let active_threads = state.active_threads_snapshot();
-        if state.process.is_some()
-            && codex_process_environment_requires_restart(
-                "startup",
-                &state.process_environment,
-                &process_environment,
-                &active_threads,
-                pending_request_count,
-            )
-        {
-            stop_codex_app_server_process(&mut state, None).await;
-        }
+        stop_for_environment_change(&mut state, "startup", &process_environment).await;
+        state.ensure_process_start_allowed()?;
         if state.process.is_none() {
-            state.ensure_process_start_allowed()?;
             let launch_config = CodexLaunchConfig {
                 env: process_environment.clone(),
                 ..CodexLaunchConfig::default()
             };
             let initialize_started_at = Instant::now();
-            let (process, next_id) = start_persistent_codex_app_server(
-                &self.binary,
-                state.next_id,
-                state.private_turn.as_ref(),
-                &launch_config,
-                Arc::clone(&state.runtime_notifications),
-                state.auth_mode,
-                Arc::clone(&state.thread_activity_changed),
-            )
-            .await?;
+            let (process, next_id) =
+                start_persistent_codex_app_server(&self.binary, &state, &launch_config).await?;
             initialize_elapsed = Some(initialize_started_at.elapsed());
             state.thread_context_configurations.clear();
             state.process = Some(process);
@@ -1603,36 +1749,14 @@ impl CodexAppServerClient {
         let mut state = self.state_for_auth_mode(launch_config.auth_mode).await?;
         let process_environment =
             self.process_environment(&state.runtime_proxy_env, &launch_config.env);
-        let pending_request_count = match state.process.as_ref() {
-            Some(process) => process.pending.lock().await.len(),
-            None => 0,
-        };
-        let active_threads = state.active_threads_snapshot();
-        if state.process.is_some()
-            && codex_process_environment_requires_restart(
-                "turn_start",
-                &state.process_environment,
-                &process_environment,
-                &active_threads,
-                pending_request_count,
-            )
-        {
-            stop_codex_app_server_process(&mut state, None).await;
-        }
+        stop_for_environment_change(&mut state, "turn_start", &process_environment).await;
+        state.ensure_process_start_allowed()?;
         if state.process.is_none() {
-            state.ensure_process_start_allowed()?;
             let mut process_launch_config = launch_config.clone();
             process_launch_config.env = process_environment.clone();
-            let (process, next_id) = start_persistent_codex_app_server(
-                &self.binary,
-                state.next_id,
-                state.private_turn.as_ref(),
-                &process_launch_config,
-                Arc::clone(&state.runtime_notifications),
-                state.auth_mode,
-                Arc::clone(&state.thread_activity_changed),
-            )
-            .await?;
+            let (process, next_id) =
+                start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
+                    .await?;
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -1643,6 +1767,40 @@ impl CodexAppServerClient {
             .as_ref()
             .expect("persistent Codex app-server should be initialized")
             .handle())
+    }
+
+    async fn prepare_thread_policy(
+        &self,
+        request: &ExecutionRequest,
+        launch: &mut CodexLaunchConfig,
+    ) -> Result<(), String> {
+        // Startup can replace the installed skills. Snapshot them once, after
+        // process admission and before constructing any native thread params.
+        self.ensure_process_for_launch_config(launch).await?;
+        if request.extra.get("enable_tools") != Some(&Value::Bool(false)) {
+            if let Some(tool) = launch.project_search_tool.take() {
+                let params = json!({"cwd": request.cwd(), "includeLayers": false});
+                // A slow optional read must not hold up a turn for the full RPC timeout.
+                let result = self
+                    .read_existing_with_timeout("config/read", params, 1)
+                    .await;
+                launch.inherit_search_mode(
+                    tool,
+                    result.as_ref().ok().and_then(|value| value.get("config")),
+                );
+            }
+            host_skills::configure(&codex_home_for_launch_config(launch), launch);
+        }
+        effective_instructions::publish(request, launch)
+    }
+
+    async fn current_process_generation(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .await
+            .process
+            .as_ref()
+            .map(|process| process.notifications.process_generation)
     }
 }
 
@@ -1716,14 +1874,11 @@ fn shared_codex_app_server_states() -> &'static CodexAppServerStates {
     STATES.get_or_init(Default::default)
 }
 
-fn shared_codex_app_server_state(binary: &str) -> Arc<Mutex<CodexAppServerSharedState>> {
+fn shared_codex_app_server_state(binary: &str) -> SharedState {
     codex_app_server_state(binary, None)
 }
 
-fn codex_app_server_state(
-    binary: &str,
-    home: Option<PathBuf>,
-) -> Arc<Mutex<CodexAppServerSharedState>> {
+fn codex_app_server_state(binary: &str, home: Option<PathBuf>) -> SharedState {
     shared_codex_app_server_states().state(binary, home)
 }
 
@@ -1782,6 +1937,7 @@ async fn stop_codex_app_server_process(
     state.process_environment.clear();
     state.thread_context_configurations.clear();
     let Some(mut process) = state.process.take() else {
+        state.thread_activity_changed.notify_waiters();
         return false;
     };
     process.child.track_exit(&state.pending_process_exits);
@@ -1802,7 +1958,13 @@ async fn stop_codex_app_server_process(
         );
     };
     checkpoint("started");
-    if let Some(error) = pending_error {
+    let effective_pending_error = pending_error.or_else(|| {
+        state
+            .executor_shutdown_requested
+            .load(Ordering::Acquire)
+            .then_some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)
+    });
+    if let Some(error) = effective_pending_error {
         fail_all_pending(&process.pending, error.to_owned()).await;
     }
     process.reader_task.abort();
@@ -1846,6 +2008,9 @@ impl Default for CodexAppServerSharedState {
 }
 
 struct PendingCodexResponse {
+    // A caller timing out or dropping its receiver cannot stop a native edit.
+    // Keep the writer until dispatch fails, the reply arrives or the process exits.
+    _config_edit: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
     method: String,
     sender: oneshot::Sender<Result<Value, String>>,
     native_request: Option<CodexNativeRequest>,
@@ -1869,6 +2034,7 @@ struct CodexNotificationHub {
     mcp_recovery: Arc<mcp_recovery::McpRecovery>,
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
+    executor_shutdown_requested: Arc<AtomicBool>,
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -1878,12 +2044,14 @@ impl CodexNotificationHub {
         Self::for_runtime(
             Arc::new(StdMutex::new(Vec::new())),
             Arc::new(tokio::sync::Notify::new()),
+            Arc::new(AtomicBool::new(false)),
         )
     }
 
     fn for_runtime(
         runtime: RuntimeNotificationSubscribers,
         thread_activity_changed: Arc<tokio::sync::Notify>,
+        executor_shutdown_requested: Arc<AtomicBool>,
     ) -> Self {
         static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let (all, _) = broadcast::channel(CODEX_GLOBAL_NOTIFICATION_CAPACITY);
@@ -1897,8 +2065,17 @@ impl CodexNotificationHub {
             mcp_recovery: Arc::new(mcp_recovery::McpRecovery::default()),
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
+            executor_shutdown_requested,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn shutdown_requested(&self) -> bool {
+        self.executor_shutdown_requested.load(Ordering::Acquire)
+    }
+
+    fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.executor_shutdown_requested)
     }
 
     fn is_closed(&self) -> bool {
@@ -2064,17 +2241,29 @@ impl Drop for CodexAppServerProcess {
     }
 }
 
+fn edits_native_marketplace(method: &str) -> bool {
+    matches!(method, "marketplace/add" | "marketplace/remove")
+}
+
 struct PendingCodexRequest {
-    request_id: u64,
+    request_id: Option<u64>,
     handle: CodexAppServerHandle,
+}
+
+impl PendingCodexRequest {
+    fn dispatched(mut self) {
+        self.request_id = None;
+    }
 }
 
 impl Drop for PendingCodexRequest {
     fn drop(&mut self) {
-        // A cancelled read or configuration reload has no receiver. Its pending entry
-        // would indefinitely defer recovery of the invalidated process.
+        // An abandoned read or unsent edit must not indefinitely defer recovery.
+        let Some(request_id) = self.request_id else {
+            return;
+        };
         if let Ok(mut pending) = self.handle.pending.try_lock() {
-            if pending.remove(&self.request_id).is_some() {
+            if pending.remove(&request_id).is_some() {
                 self.handle
                     .notifications
                     .thread_activity_changed
@@ -2082,7 +2271,6 @@ impl Drop for PendingCodexRequest {
             }
         } else {
             let handle = self.handle.clone();
-            let request_id = self.request_id;
             tokio::spawn(async move { handle.remove_pending(request_id).await });
         }
     }
@@ -2096,26 +2284,60 @@ struct CodexAppServerHandle {
 }
 
 impl CodexAppServerHandle {
-    async fn write_message(&self, message: Value) -> Result<(), String> {
-        self.write_admitted_message(message, None).await
+    // Never interrupt a partial frame or terminate a shared process on behalf of
+    // one caller. A stalled writer must still let queued requests time out.
+    async fn lock_stdin(&self) -> Result<OwnedMutexGuard<ChildStdin>, String> {
+        if let Ok(writer) = Arc::clone(&self.stdin).try_lock_owned() {
+            return Ok(writer);
+        }
+        timeout(
+            Duration::from_secs(codex_rpc_timeout_seconds()),
+            Arc::clone(&self.stdin).lock_owned(),
+        )
+        .await
+        .map_err(|_| self.transport_error("timed out waiting for the Codex stdin writer".into()))
     }
 
-    async fn write_admitted_message(
+    fn pending_request(&self, request_id: u64) -> PendingCodexRequest {
+        PendingCodexRequest {
+            request_id: Some(request_id),
+            handle: self.clone(),
+        }
+    }
+
+    async fn dispatch_request(
         &self,
-        message: Value,
+        request_id: u64,
+        method: &str,
+        params: Value,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
+        let queued = self.pending_request(request_id);
+        let line =
+            Self::encode_message(json!({"method": method, "id": request_id, "params": params}))?;
+        let writer = self.admitted_stdin(admission).await?;
+        self.write_frame(writer, line, Some(queued)).await
+    }
+
+    async fn write_message(&self, message: Value) -> Result<(), String> {
         let line = Self::encode_message(message)?;
+        self.write_frame(self.lock_stdin().await?, line, None).await
+    }
+
+    async fn admitted_stdin(
+        &self,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<OwnedMutexGuard<ChildStdin>, String> {
         let Some(admission) = admission else {
-            return Self::write_line(&mut *self.stdin.lock().await, &line).await;
+            return self.lock_stdin().await;
         };
         for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
             admission.prepare().await?;
-            let mut writer = self.stdin.lock().await;
+            let writer = self.lock_stdin().await?;
             // This is the dispatch admission point. A changed index or busy
             // lifecycle gate must be resolved without holding the native writer.
             if (admission.try_admit)()? {
-                return Self::write_line(&mut writer, &line).await;
+                return Ok(writer);
             }
         }
         Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
@@ -2128,15 +2350,47 @@ impl CodexAppServerHandle {
         Ok(line)
     }
 
-    async fn write_line(stdin: &mut ChildStdin, line: &[u8]) -> Result<(), String> {
-        stdin
-            .write_all(line)
-            .await
-            .map_err(|error| format!("failed to write codex JSON-RPC message: {error}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|error| format!("failed to flush codex JSON-RPC message: {error}"))
+    fn shutdown_requested(&self) -> bool {
+        self.notifications.shutdown_requested()
+    }
+
+    fn transport_error(&self, error: String) -> String {
+        if self.shutdown_requested() {
+            CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        } else {
+            error
+        }
+    }
+
+    async fn write_frame(
+        &self,
+        mut stdin: OwnedMutexGuard<ChildStdin>,
+        line: Vec<u8>,
+        queued: Option<PendingCodexRequest>,
+    ) -> Result<(), String> {
+        let mut write = Box::pin(async move {
+            stdin
+                .write_all(&line)
+                .await
+                .map_err(|error| format!("failed to write codex JSON-RPC message: {error}"))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|error| format!("failed to flush codex JSON-RPC message: {error}"))?;
+            if let Some(request) = queued {
+                request.dispatched();
+            }
+            Ok(())
+        });
+        // Most frames fit immediately. If the pipe blocks, let the same write
+        // finish with the lock held even when its caller is cancelled.
+        let result = match futures_util::poll!(write.as_mut()) {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => tokio::spawn(write)
+                .await
+                .map_err(|error| format!("Codex JSON-RPC dispatch failed: {error}"))?,
+        };
+        result.map_err(|error| self.transport_error(error))
     }
 
     async fn remove_pending(&self, request_id: u64) {
@@ -2182,17 +2436,23 @@ impl CodexAppServerHandle {
         let transport = self.clone();
         let message = message.clone();
         tokio::spawn(async move {
-            tokio::select! {
+            // Expiry belongs to the transport, not to an individual RPC. A
+            // resolved interaction or process closure drops the settlement sender.
+            let writer = tokio::select! {
+                biased;
                 _ = wait_for_settlement => return,
-                _ = tokio::time::sleep_until(deadline) => {}
-            }
+                writer = async {
+                    tokio::time::sleep_until(deadline).await;
+                    Arc::clone(&transport.stdin).lock_owned().await
+                } => writer,
+            };
             let result = if native_approval {
                 codex_approval_result(&message, &Value::Null).expect("known approval method")
             } else {
                 json!({"action": "cancel"})
             };
             match transport
-                .answer_server_interaction(&request_id, result)
+                .write_server_interaction(writer, &request_id, || result)
                 .await
             {
                 Ok(true) => {
@@ -2232,38 +2492,57 @@ impl CodexAppServerHandle {
         request_id: &Value,
         result: Value,
     ) -> Result<bool, String> {
-        self.answer_server_interaction_with(request_id, || result)
+        self.write_server_interaction(self.lock_stdin().await?, request_id, || result)
             .await
     }
 
-    async fn answer_server_interaction_with(
+    async fn write_server_interaction(
         &self,
+        writer: OwnedMutexGuard<ChildStdin>,
         request_id: &Value,
         result: impl FnOnce() -> Value,
     ) -> Result<bool, String> {
-        let mut stdin = self.stdin.lock().await;
         if !self.take_server_interaction(request_id) {
             return Ok(false);
         }
         let line = Self::encode_message(json!({"id": request_id, "result": result()}))?;
-        Self::write_line(&mut stdin, &line).await?;
+        self.write_frame(writer, line, None).await?;
         Ok(true)
     }
 }
 
 async fn start_persistent_codex_app_server(
     binary: &str,
-    next_id: u64,
-    private_turn: Option<&(String, String)>,
+    state: &CodexAppServerSharedState,
     request_launch_config: &CodexLaunchConfig,
-    runtime_notifications: RuntimeNotificationSubscribers,
-    auth_mode: CodexAuthMode,
-    thread_activity_changed: Arc<tokio::sync::Notify>,
 ) -> Result<(CodexAppServerProcess, u64), String> {
+    let next_id = state.next_id;
+    let private_turn = state.private_turn.as_ref();
+    let runtime_notifications = Arc::clone(&state.runtime_notifications);
+    let auth_mode = state.auth_mode;
+    let thread_activity_changed = Arc::clone(&state.thread_activity_changed);
+    let executor_shutdown_requested = Arc::clone(&state.executor_shutdown_requested);
+    let map_startup_transport_error = |error: String| {
+        if executor_shutdown_requested.load(Ordering::Acquire) {
+            CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        } else {
+            error
+        }
+    };
     let mut launch_config = if private_turn.is_some() {
         request_launch_config.clone()
     } else {
-        persistent_codex_app_server_launch_config(request_launch_config)
+        let model_router = match codex_router_base_url() {
+            Ok(url) => Some(url),
+            Err(error) => {
+                log_executor_event(
+                    "Codex process model catalog unavailable",
+                    &[("error", error)],
+                );
+                None
+            }
+        };
+        persistent_codex_app_server_launch_config(request_launch_config, model_router.as_deref())
     };
     let requested_auth = if private_turn.is_some() {
         request_launch_config.auth_mode
@@ -2282,7 +2561,9 @@ async fn start_persistent_codex_app_server(
     let catalog = if private_turn.is_some() {
         None
     } else {
-        codex_model_catalog::prepare_process_catalog(&resolve_codex_binary(binary), &home).await?
+        codex_model_catalog::prepare_process_catalog(&resolve_codex_binary(binary), &home)
+            .await
+            .map_err(&map_startup_transport_error)?
     };
     if let Some(catalog) = &catalog {
         launch_config.config_overrides.push(format!(
@@ -2290,8 +2571,9 @@ async fn start_persistent_codex_app_server(
             toml_json_value(&json!(catalog.path()))
         ));
     }
-    let mut child =
-        spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease).await?;
+    let mut child = spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease)
+        .await
+        .map_err(&map_startup_transport_error)?;
     child.hold_catalog(catalog);
     let process_id = child.id().map(|id| id.to_string()).unwrap_or_default();
     log_executor_event(
@@ -2300,14 +2582,12 @@ async fn start_persistent_codex_app_server(
     );
     let result: Result<(ChildStdin, CodexStdout, u64), String> = async {
         let timeout_seconds = codex_rpc_timeout_seconds();
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "codex app-server stdin was not captured".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "codex app-server stdout was not captured".to_owned())?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            map_startup_transport_error("codex app-server stdin was not captured".to_owned())
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            map_startup_transport_error("codex app-server stdout was not captured".to_owned())
+        })?;
         let mut rpc = JsonRpcConnection::new(
             stdin,
             CodexStdout::new(
@@ -2315,17 +2595,21 @@ async fn start_persistent_codex_app_server(
                 private_turn.map(|(task, subtask)| (task.as_str(), subtask.as_str())),
             ),
             next_id,
+            Arc::clone(&executor_shutdown_requested),
         );
-        with_rpc_timeout(
+        with_rpc_timeout_or_shutdown(
             "initialize",
             timeout_seconds,
+            &executor_shutdown_requested,
             rpc.request_ignoring_notifications("initialize", initialize_params()),
         )
         .await?;
-        configure_codex_log_db_filter(wework_codex_home()).await;
-        with_rpc_timeout(
+        // A named process owns its log database independently of the shared home.
+        configure_codex_log_db_filter(home).await;
+        with_rpc_timeout_or_shutdown(
             "initialized",
             timeout_seconds,
+            &executor_shutdown_requested,
             rpc.notify("initialized", json!({})),
         )
         .await?;
@@ -2345,8 +2629,11 @@ async fn start_persistent_codex_app_server(
                 );
             }
             let pending = Arc::new(Mutex::new(HashMap::new()));
-            let notifications =
-                CodexNotificationHub::for_runtime(runtime_notifications, thread_activity_changed);
+            let notifications = CodexNotificationHub::for_runtime(
+                runtime_notifications,
+                thread_activity_changed,
+                executor_shutdown_requested,
+            );
             let stdin = Arc::new(Mutex::new(stdin));
             let reader_task = tokio::spawn(read_persistent_codex_app_server_stdout(
                 stdout,
@@ -2384,6 +2671,7 @@ async fn start_persistent_codex_app_server(
 
 fn persistent_codex_app_server_launch_config(
     request_launch_config: &CodexLaunchConfig,
+    model_router: Option<&str>,
 ) -> CodexLaunchConfig {
     let mut launch_config = CodexLaunchConfig {
         auth_mode: request_launch_config.auth_mode,
@@ -2392,15 +2680,26 @@ fn persistent_codex_app_server_launch_config(
     };
     // Account RPCs retain native auth while model discovery uses the local
     // merged catalog. Threads replace this whole table with their own profile.
-    launch_config
-        .config_overrides
-        .extend(native_provider::process_overrides());
+    if let Some(model_router) = model_router {
+        launch_config
+            .config_overrides
+            .extend(native_provider::process_overrides(model_router));
+    } else {
+        launch_config
+            .config_overrides
+            .push("features.api_key_model_discovery=false".to_owned());
+    }
     launch_config
         .config_overrides
         .push("features.goals=true".to_owned());
     launch_config
         .config_overrides
         .extend(codex_tool_orchestration_overrides());
+    // A yielded MCP call can still occupy the nested Code Mode dispatcher.
+    // Keep user questions on the independent, native model-tool path.
+    launch_config
+        .config_overrides
+        .push(r#"features.code_mode.direct_only_tool_namespaces=["message_user"]"#.to_owned());
     launch_config
         .config_overrides
         .extend(codex_runtime_default_config_overrides());
@@ -2413,17 +2712,6 @@ fn codex_tool_orchestration_overrides() -> Vec<String> {
         "features.code_mode_only=true".to_owned(),
         "features.code_mode_only_strict_3p_tools=true".to_owned(),
     ]
-}
-
-fn codex_router_provider_overrides() -> Vec<String> {
-    let (auth_command, auth_args) = codex_router_auth_command();
-    native_provider::api_overrides(codex_router_base_url(), auth_command, auth_args)
-}
-
-fn codex_router_base_url() -> String {
-    let local_base_url = executor_loopback_base_url()
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", executor_server_port()));
-    format!("{local_base_url}/v1/codex-router")
 }
 
 #[cfg(unix)]
@@ -2465,45 +2753,24 @@ async fn read_persistent_codex_app_server_stdout(
         let mut line = String::new();
         let message = match stdout.read_line(&mut line).await {
             Ok(0) => {
-                notify_shared_process_closed(
-                    notifications,
-                    "codex app-server exited while shared process was running",
-                )
-                .await;
-                fail_all_pending(
-                    pending,
-                    "codex app-server exited while shared process was running".to_owned(),
-                )
-                .await;
+                let reason = "codex app-server exited while shared process was running";
+                notify_shared_process_closed(notifications, reason).await;
+                fail_all_pending(pending, transport.transport_error(reason.to_owned())).await;
                 break;
             }
             Ok(_) => match serde_json::from_str::<Value>(&line) {
                 Ok(message) => message,
                 Err(error) => {
-                    notify_shared_process_closed(
-                        notifications,
-                        &format!("failed to parse codex JSON-RPC message: {error}"),
-                    )
-                    .await;
-                    fail_all_pending(
-                        pending,
-                        format!("failed to parse codex JSON-RPC message: {error}"),
-                    )
-                    .await;
+                    let reason = format!("failed to parse codex JSON-RPC message: {error}");
+                    notify_shared_process_closed(notifications, &reason).await;
+                    fail_all_pending(pending, transport.transport_error(reason)).await;
                     break;
                 }
             },
             Err(error) => {
-                notify_shared_process_closed(
-                    notifications,
-                    &format!("failed to read codex JSON-RPC message: {error}"),
-                )
-                .await;
-                fail_all_pending(
-                    pending,
-                    format!("failed to read codex JSON-RPC message: {error}"),
-                )
-                .await;
+                let reason = format!("failed to read codex JSON-RPC message: {error}");
+                notify_shared_process_closed(notifications, &reason).await;
+                fail_all_pending(pending, transport.transport_error(reason)).await;
                 break;
             }
         };
@@ -2795,8 +3062,18 @@ pub(crate) enum CodexTurnConnection<'a> {
     Private(&'a str),
 }
 
-impl CodexTurnConnection<'_> {
-    pub(crate) async fn run(
+impl<'a> CodexTurnConnection<'a> {
+    // Keep the turn state machine out of every enclosing future, including
+    // nested evaluations and their cancellation and timeout handlers.
+    pub(crate) fn run(
+        self,
+        request: ExecutionRequest,
+        options: CodexAppServerTurnOptions,
+    ) -> impl Future<Output = Result<CodexAppServerTurn, String>> + Send + 'a {
+        Box::pin(self.run_inner(request, options))
+    }
+
+    async fn run_inner(
         self,
         request: ExecutionRequest,
         options: CodexAppServerTurnOptions,
@@ -2811,16 +3088,24 @@ impl CodexTurnConnection<'_> {
         };
         // Tool registration is process-scoped in Codex. A shared process cannot
         // establish a no-tools boundary through thread overrides alone.
+        let supervisor = supervisor_review::applies(&request);
         if super::instance_home::request_home(&request).is_some()
             || coordinate_team(&request)
             || request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
             || memory_review::applies(&request)
+            || supervisor
         {
             let mut options = options;
             if let Some(thread_id) = options.direct_thread_id.take() {
                 options.resume_thread_id = Some(thread_id);
             }
-            let subscribers = Arc::clone(&client.state.lock().await.runtime_notifications);
+            // A review has no workbench thread. Its private hub still delivers the turn
+            // locally, without putting review events in the owner's pending route queue.
+            let subscribers = if supervisor {
+                Default::default()
+            } else {
+                Arc::clone(&client.state.lock().await.runtime_notifications)
+            };
             return run_private_codex_turn(client, request, options, subscribers).await;
         }
         drive_codex_turn(client, request, options, None, route_command_approvals).await
@@ -2856,6 +3141,7 @@ async fn drive_codex_turn(
     let CodexAppServerTurnOptions {
         mut event_goal,
         input_admission,
+        input_delivery,
         scoped_input_admission,
         gateway_credentials,
         recover_usage_limits,
@@ -2864,6 +3150,7 @@ async fn drive_codex_turn(
         direct_thread_id,
         fork_thread_id,
         fork_thread_path,
+        side_parent_conversation_id,
         resume_thread_id,
         resume_goal_only,
         initial_thread_goal,
@@ -2877,8 +3164,22 @@ async fn drive_codex_turn(
         defer_interactive_forms,
     } = options;
     let prepared = prepare_codex_execution_request(request, cancellation.as_mut()).await?;
-    let mut launch_config =
-        build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?;
+    struct GeneratedFilesCleanupGuard(Vec<PathBuf>);
+    impl Drop for GeneratedFilesCleanupGuard {
+        fn drop(&mut self) {
+            cleanup_generated_files(&self.0);
+        }
+    }
+    let _generated_files_guard = GeneratedFilesCleanupGuard(prepared.generated_files.clone());
+    // Isolated turns share the owner's config, but have their own process state.
+    let mut launch_config = build_codex_launch_config_for_prepared_request(
+        private_owner.unwrap_or(client),
+        &prepared,
+        gateway_credentials,
+        cancellation.as_mut(),
+    )
+    .await?;
+    let _source_lease = bind_dingtalk_source(&prepared.request, &mut launch_config.thread_config);
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);
     fields.push(("binary", client.binary.clone()));
     if let Some(cwd) = prepared.request.cwd() {
@@ -2897,16 +3198,24 @@ async fn drive_codex_turn(
     let mut early_request_context = None;
     let result: Result<CodexAppServerTurn, String> = async {
         let request = &prepared.request;
-        let awaits_initial_goal_turn = initial_thread_goal.is_some() && !request.ephemeral;
-        client
-            .ensure_process_for_launch_config(&launch_config)
-            .await?;
+        let initial_thread_goal = initial_thread_goal.filter(|_| !request.ephemeral);
+        client.prepare_thread_policy(request, &mut launch_config).await?;
+        ensure_codex_turn_not_cancelled(&mut cancellation)?;
         if let Some(admission) = event_goal.as_ref() {
             admission.before_resume(client, &launch_config).await?;
         }
         if let Some(admit) = input_admission.as_ref() { admit()?; }
         let mut state = CodexRunState::default();
         state.manager = launch_config.manager.clone();
+        let chat_shell = if private_owner.is_none() && direct_thread_id.is_none()
+            && fork_thread_id.is_none() && !request.uses_ephemeral_codex_thread()
+            && event_goal.is_none() && initial_thread_goal.is_none() && !resume_goal_only
+            && quota_resume.is_none() && interrupted_turn.is_none()
+        {
+            client.bind_chat_shell(request, &mut launch_config.thread_config, resume_thread_id.as_deref()).await
+        } else {
+            None
+        };
         let thread_plan = codex_thread_plan(
             direct_thread_id.as_deref(),
             fork_thread_id.as_deref(),
@@ -2917,10 +3226,13 @@ async fn drive_codex_turn(
         );
         // A new private process has no retained thread or subscription to unload.
         // Its writer gate is already held in the owner's registry.
-        let thread_admission = if private_owner.is_none() {
-            client.prepare_thread_admission(&thread_plan, request, &launch_config).await?
+        let (thread_admission, requested_thread_reloaded) = if private_owner.is_none() {
+            client
+                .prepare_thread_admission_with_decision(&thread_plan, request, &launch_config)
+                .await?
         } else {
-            None
+            // Isolated processes receive the current launch configuration directly.
+            (None, true)
         };
         if let Some(thread_id) = thread_id_to_activate_before_start(&thread_plan) {
             // Native resume may start an active Goal before returning its RPC
@@ -2947,30 +3259,37 @@ async fn drive_codex_turn(
             }
             CodexThreadStart::Direct(_) => None,
         };
-        let mut resolved_model = (None, None);
-        let thread_id = match thread_plan.start {
+        let previous_task_identity = match subscribed_thread_id.as_deref() {
+            Some(thread_id) => {
+                let state = client.state.lock().await;
+                state
+                    .thread_context_configurations
+                    .get(thread_id)
+                    .map(mcp_reload::task_identity_configuration)
+            }
+            None => None,
+        };
+        let process_generation = client.current_process_generation().await;
+        let mut process_restarted = false;
+        let (thread_id, response_model) = match thread_plan.start {
             CodexThreadStart::Direct(thread_id) => {
-                if let Some(process) = client.state.lock().await.process.as_ref() {
-                    resolved_model = process
-                        .notifications
-                        .native_activity
-                        .lock()
-                        .expect("native model registry lock")
-                        .model_identity(&thread_id);
-                }
                 let mut thread_fields = task_fields(&request.task_id, &request.subtask_id);
                 thread_fields.push(("operation", "thread/direct".to_owned()));
                 thread_fields.push(("thread_id", thread_id.clone()));
                 log_executor_event("codex shared thread request skipped", &thread_fields);
-                thread_id
+                (thread_id, None)
             }
             CodexThreadStart::Request { operation, params } => {
                 let mut thread_fields = task_fields(&request.task_id, &request.subtask_id);
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
+                let expected_reviewer = params
+                    .get("approvalsReviewer")
+                    .cloned()
+                    .unwrap_or_else(|| json!(stand_in_approval::native_reviewer(request)));
                 log_executor_event("codex shared thread request started", &thread_fields);
-                let response = client
-                    .request_for_launch_config_with_recovery(
+                let (mut response, restarted) = client
+                    .request_for_launch_config_with_recovery_decision(
                         operation,
                         params,
                         &launch_config,
@@ -2978,6 +3297,8 @@ async fn drive_codex_turn(
                         scoped_input_admission.as_ref(),
                     )
                     .await?;
+                process_restarted = restarted
+                    || client.current_process_generation().await != process_generation;
                 let thread_id = thread_id_from_response(
                     operation,
                     &response,
@@ -2998,17 +3319,14 @@ async fn drive_codex_turn(
                         ("reviewer", response["approvalsReviewer"].to_string()),
                         ("workspace_roots", response["runtimeWorkspaceRoots"].to_string()),
                     ]);
-                    if external_review
-                        && (response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
-                            || response["approvalsReviewer"] != json!(stand_in_approval::native_reviewer(request)))
-                    {
-                        return Err("Codex did not apply the required source permissions and reviewer".into());
+                    if external_review {
+                        validate_external_review_response(request, &expected_reviewer, &response)?;
                     }
                 }
-                resolved_model = native_activity::model_identity(&response);
+                launch_config.plugins.inherit(&mut response);
                 thread_fields.push(("thread_id", thread_id.clone()));
                 log_executor_event(if private_owner.is_some() { "codex thread request finished" } else { "codex shared thread request finished" }, &thread_fields);
-                thread_id
+                (thread_id, Some(native_activity::model_identity(&response)))
             }
         };
         if let Some(owner) = private_owner {
@@ -3026,14 +3344,23 @@ async fn drive_codex_turn(
             client.mark_thread_active(&thread_id).await;
             subscribed_thread_id = Some(thread_id.clone());
         }
-        if let Some(mcp_configuration) = requested_thread_configuration {
-            client
-                .state
-                .lock()
-                .await
-                .thread_context_configurations
-                .insert(thread_id.clone(), mcp_configuration);
-        }
+        let next_configuration = requested_thread_configuration.map(|mcp_configuration| {
+            let next_configuration = mcp_reload::thread_context_configuration_after_resume(
+                previous_task_identity.as_ref(),
+                mcp_configuration,
+                requested_thread_reloaded || process_restarted,
+            );
+            mcp_reload::log_thread_credential_record(&thread_id, &next_configuration);
+            next_configuration
+        });
+        // Resolve the model and its capabilities together before admitting new input.
+        let resolved_model = {
+            let mut server = client.state.lock().await;
+            if let Some(config) = next_configuration {
+                server.thread_context_configurations.insert(thread_id.clone(), config);
+            }
+            launch_config.resolve_turn_model(server.process.as_ref(), &thread_id, response_model)
+        };
         drop(thread_admission);
         state.set_root_thread_id(thread_id.clone());
         bind_local_proxy_thread(&launch_config, &thread_id)?;
@@ -3055,13 +3382,7 @@ async fn drive_codex_turn(
                 )
             }
         };
-        launch_config.thread_model = resolved_model.0.clone();
         if let Some(callback) = thread_started {
-            let resolved_model = native_activity::reporting_model_identity(
-                resolved_model,
-                codex_request_model(request),
-                launch_config.inference_model_provider.as_deref(),
-            );
             callback(thread_id.clone(), resolved_model.0, resolved_model.1)?;
         }
         notify_thread_started(notifications.as_ref(), &thread_id);
@@ -3070,7 +3391,7 @@ async fn drive_codex_turn(
                 .request(
                     client,
                     "thread/inject_items",
-                    side_boundary_inject_params(&thread_id),
+                    side_boundary_inject_params(&thread_id, side_parent_conversation_id.as_deref()),
                     &launch_config,
                 )
                 .await?;
@@ -3100,12 +3421,12 @@ async fn drive_codex_turn(
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(admit) = input_admission.as_ref() { admit()?; }
             if let Some(admit) = scoped_input_admission.as_ref() { admit.check().await?; }
+            if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             let response = admission.activate_shared(client, &launch_config, &mut turn_request_context, &thread_id).await?;
             sync_goal_status_from_response(&mut state, &response);
-        } else if awaits_initial_goal_turn {
-            if let Some(settings_params) =
-                thread_collaboration_mode_update_params(&thread_id, request, &launch_config)
-            {
+        } else if let Some(goal) = &initial_thread_goal {
+            let (goal_params, settings) = initial_goal_params(&thread_id, request, &launch_config, goal)?;
+            if let Some(settings_params) = settings {
                 turn_request_context
                     .request(
                         client,
@@ -3115,11 +3436,9 @@ async fn drive_codex_turn(
                     )
                     .await?;
             }
-            let goal = initial_thread_goal
-                .as_ref()
-                .expect("initial goal must exist when awaiting its turn");
-            let goal_params = thread_goal_set_params(&thread_id, goal)?;
             // Setting an active Goal can start inference immediately.
+            ensure_codex_turn_not_cancelled(&mut cancellation)?;
+            if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             if let Some(params) = initial_goal_image_params(&thread_id, &request.prompt).await? {
                 client
                     .request_for_launch_config_once("thread/inject_items", params, &launch_config)
@@ -3161,6 +3480,7 @@ async fn drive_codex_turn(
         let mut restored_quota_goal = false;
         if let Some(goal) = quota_resume.as_ref().and_then(|recovery| recovery.goal.as_ref()) {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
+            if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             let (response, restored) = startup::wait_for_shared_startup(
                 client,
                 &thread_id,
@@ -3181,10 +3501,10 @@ async fn drive_codex_turn(
         }
         // A one-shot native process can exit immediately after emitting turn/completed.
         // Hold its mailbox while delivering the buffered turn, including after EOF.
-        let runtime_notifications = client.existing_process().await?.notifications;
+        let runtime_notifications = client.with_existing_process(|process| process.notifications.clone()).await?;
         let wait_for_goal_continuation = state.goal_is_active();
         let expected_client_user_message_id = request_client_user_message_id(request);
-        let mcp_tool_approval = codex_mcp_tool_approval(request);
+        let approvals = CodexApprovalPolicy::resolve(request);
 
         if let Some(previous_turn) = interrupted_turn.as_deref() {
             let settled = startup::wait_for_shared_startup(
@@ -3201,13 +3521,29 @@ async fn drive_codex_turn(
         }
         let continuation = quota_resume.is_some() || interrupted_turn.is_some();
         let mut turn_fields = codex_turn_fields(request, &thread_id);
-        let active_turn_id = if awaits_initial_goal_turn || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
+        let active_turn_id = if initial_thread_goal.is_some() || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
+            if resume_goal_only {
+                if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
+            }
             log_executor_event("codex shared goal turn awaiting", &turn_fields);
             None
         } else {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(admit) = input_admission.as_ref() { admit()?; }
             let turn_input = turn_input(&request.prompt);
+            if let Some(deliver) = input_delivery.as_ref() {
+                if let Some(admit) = scoped_input_admission.as_ref() { admit.check().await?; }
+                let text = match turn_input.as_slice() {
+                    [item] if item["type"] == "text" && !continuation && !wait_for_goal_continuation => {
+                        item["text"].as_str()
+                    }
+                    _ => None,
+                };
+                deliver(&thread_id, text)?;
+            }
+            if let Some(key) = chat_shell.filter(|_| !wait_for_goal_continuation && !process_restarted) {
+                runtime_notifications.native_activity.lock().expect("native activity").watch_chat_shell(&thread_id, key);
+            }
             turn_fields.push(("input_items", turn_input.len().to_string()));
             log_executor_event("codex shared turn request started", &turn_fields);
             let turn_start_response = startup::wait_for_shared_startup(
@@ -3274,10 +3610,8 @@ async fn drive_codex_turn(
                 overload_turn_recovering,
                 scoped_input_admission,
                 wait_for_goal_continuation,
-                mcp_tool_approval,
-                auto_approve_commands: codex_auto_approve_commands(request),
+                approvals,
                 route_command_approvals,
-                stand_in_single_approval: stand_in_approval::requires_single_approval(request),
             },
         )
         .await;
@@ -3320,7 +3654,7 @@ async fn drive_codex_turn(
         failed_fields.push(("error_len", error.len().to_string()));
         log_executor_event("codex shared app-server turn failed", &failed_fields);
     }
-    cleanup_generated_files(&prepared.generated_files);
+    drop(_generated_files_guard);
     result
 }
 
@@ -3445,10 +3779,8 @@ struct SharedTurnNotificationOptions {
     active_turn_started: Option<CodexActiveTurnCallback>,
     active_turn_finished: Option<CodexActiveTurnFinishedCallback>,
     wait_for_goal_continuation: bool,
-    mcp_tool_approval: McpToolApproval,
-    auto_approve_commands: bool,
+    approvals: CodexApprovalPolicy,
     route_command_approvals: bool,
-    stand_in_single_approval: bool,
 }
 
 async fn read_shared_turn_notifications(
@@ -3638,7 +3970,7 @@ async fn read_shared_turn_notifications(
         };
         let executor_shutdown_requested =
             matches!(received, Err(broadcast::error::RecvError::Closed))
-                && client.executor_shutdown_requested().await;
+                && client.executor_shutdown_requested();
         let notification = shared_notification_result(
             received,
             last_outcome.clone(),
@@ -3667,7 +3999,7 @@ async fn read_shared_turn_notifications(
         if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
             return stopped_shared_turn_outcome(
                 last_outcome,
-                client.executor_shutdown_requested().await,
+                client.executor_shutdown_requested(),
                 state.goal_is_active(),
                 message
                     .get("params")
@@ -3855,7 +4187,9 @@ async fn read_shared_turn_notifications(
                 }
             }
         }
-        if let Some(id) = automatic_command_approval_id(&message, options.auto_approve_commands) {
+        if let Some(id) =
+            automatic_command_approval_id(&message, options.approvals.automatic_commands)
+        {
             if !options.route_command_approvals {
                 client
                     .answer_automatic_command_approval(&id, message.process_generation(), || {
@@ -3865,10 +4199,8 @@ async fn read_shared_turn_notifications(
             }
             continue;
         }
-        let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve();
-        let single_approval = options.stand_in_single_approval;
-        if prepare_runtime_notification(&mut message, auto_approve_mcp_tool_calls, single_approval)
-        {
+        let auto_approve_mcp_tool_calls = options.approvals.prepare(&mut message).is_automatic();
+        if !auto_approve_mcp_tool_calls {
             if let Some(sender) = &options.notifications {
                 let _ = sender.send(message.clone());
             }
@@ -3882,12 +4214,25 @@ async fn read_shared_turn_notifications(
                 .as_str()
                 .ok_or("Form has no turn ID")?;
             interrupt_shared_turn(client, thread_id, turn_id).await?;
-            with_rpc_timeout(
+            let shutdown_requested = client.state.shutdown_flag();
+            with_rpc_timeout_or_shutdown(
                 "defer interactive form",
                 codex_rpc_timeout_seconds(),
+                &shutdown_requested,
                 async {
                     loop {
-                        let next = notification_rx.recv().await.map_err(|e| e.to_string())?;
+                        let next = notification_rx.recv().await.map_err(|error| {
+                            if shutdown_requested.load(Ordering::Acquire) {
+                                CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                            } else {
+                                error.to_string()
+                            }
+                        })?;
+                        if next["method"] == "codex/app-server/exited"
+                            && shutdown_requested.load(Ordering::Acquire)
+                        {
+                            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                        }
                         if next["method"] == "turn/completed"
                             && next["params"]["threadId"] == thread_id
                             && next["params"]["turn"]["id"] == turn_id
@@ -4479,7 +4824,7 @@ fn spawn_shared_mcp_server_elicitation_response(
     let correlation_key = interaction_value_key(&request_id)
         .ok_or_else(|| "mcpServer/elicitation/request has invalid JSON-RPC id".to_owned())?;
     // Keep settlement visibility identical to the initial request notification.
-    let visible = !(auto_approve_mcp_tool_calls && is_mcp_tool_call_approval_request(message));
+    let visible = !auto_approve_mcp_tool_calls;
     let client = client.clone();
     let message = message.clone();
     tokio::spawn(async move {
@@ -4752,11 +5097,15 @@ Nested tool results are discarded unless you emit them with text(...), notify(..
 After tools.exec_command, tools.apply_patch or other nested calls, call text(...) with textual or structured results; use image(...), audio(...) or generatedImage(...) for image, audio or generated-image content.
 Never repeat a command solely because its output is missing."#;
 
-fn codex_thread_developer_instructions(user_instructions: &str, task_instructions: &str) -> String {
+fn codex_thread_developer_instructions(
+    user_instructions: &str,
+    task_instructions: &str,
+    human_input_instructions: &str,
+) -> String {
     [
         user_instructions.trim(),
         task_instructions.trim(),
-        WEWORK_HUMAN_INPUT_INSTRUCTIONS,
+        human_input_instructions,
         WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS,
         WEWORK_SPACE_DEVELOPER_INSTRUCTIONS,
         runtime_capabilities::mcp_environment::AVAILABILITY_INSTRUCTIONS,
@@ -4871,13 +5220,30 @@ fn signal_codex_app_server_child(child: &mut CodexAppServerChild) {
     let _ = child.start_kill();
 }
 
-async fn with_rpc_timeout<T>(
+async fn receive_rpc_response(
+    response: oneshot::Receiver<Result<Value, String>>,
+    shutdown: &AtomicBool,
+) -> Result<Value, String> {
+    response.await.map_err(|_| {
+        if shutdown.load(Ordering::Acquire) {
+            CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        } else {
+            "codex app-server response channel closed".to_owned()
+        }
+    })?
+}
+
+async fn with_rpc_timeout_or_shutdown<T>(
     operation: &str,
     timeout_seconds: u64,
+    shutdown_requested: &AtomicBool,
     future: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     match timeout(Duration::from_secs(timeout_seconds), future).await {
         Ok(result) => result,
+        Err(_) if shutdown_requested.load(Ordering::Acquire) => {
+            Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+        }
         Err(_) => Err(format!(
             "codex app-server {operation} timed out after {timeout_seconds}s"
         )),
@@ -4939,6 +5305,8 @@ fn initialize_params() -> Value {
 
 #[derive(Debug, Clone, Default)]
 struct CodexLaunchConfig {
+    plugins: plugin_selection::PluginSelection,
+    project_search_tool: Option<plugin_selection::NativeTool>,
     manager: Option<Arc<manager_tools::ManagerTools>>,
     config_overrides: Vec<String>,
     thread_config: Map<String, Value>,
@@ -4948,6 +5316,7 @@ struct CodexLaunchConfig {
     auth_mode: Option<CodexAuthMode>,
     env: BTreeMap<String, String>,
     user_developer_instructions: String,
+    feedback_includes_diagnostics: Option<bool>,
     mcp_unavailable: bool,
     runtime_policy_root: Option<PathBuf>,
     runtime_skill_revisions: Option<String>,
@@ -5017,18 +5386,24 @@ fn build_codex_launch_config(request: &ExecutionRequest) -> Result<CodexLaunchCo
 fn build_codex_launch_config_for_fork(
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     // A fork owns its route even when the source is running or was opened after a restart.
     let route_scope = format!("fork:{source_thread_id}:{}", uuid::Uuid::new_v4());
-    build_codex_launch_config_with_route_scope(request, &route_scope, None)
+    build_codex_launch_config_with_route_scope(request, &route_scope, credentials)
 }
 
 async fn prepare_codex_fork_launch_config(
+    client: &CodexAppServerClient,
     request: &ExecutionRequest,
     source_thread_id: &str,
+    credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<CodexLaunchConfig, String> {
     ensure_codex_mcp_endpoints().await?;
-    build_codex_launch_config_for_fork(request, source_thread_id)
+    let _launch = crate::services::capability_activation::begin_execution().await;
+    let owner = client.for_request(request)?;
+    let _snapshot = owner.state.config_snapshot().await?;
+    build_codex_launch_config_for_fork(request, source_thread_id, credentials)
 }
 
 fn build_codex_launch_config_with_route_scope(
@@ -5043,17 +5418,20 @@ fn build_codex_launch_config_with_route_scope(
     let instance_home = super::instance_home::request_home(request);
     let has_instance_home = instance_home.is_some();
     let codex_home = instance_home.clone().unwrap_or_else(wework_codex_home);
+    let (user_config, _) = native_provider::read_config(&codex_home)?;
     let mut launch_config = CodexLaunchConfig {
         auth_mode: (!has_instance_home
             && is_official_codex_model(&request.model_config)
             && home::codex_subscription_enabled())
         .then_some(CodexAuthMode::LocalSubscription),
         thread_config,
-        user_developer_instructions: read_wework_codex_user_instructions(&codex_home)?,
+        user_developer_instructions: select_wework_codex_user_instructions(
+            user_config["instructions"].as_str().unwrap_or_default(),
+            user_config["developer_instructions"]
+                .as_str()
+                .unwrap_or_default(),
+        ),
         runtime_policy_root: Some(codex_home.join("runtime-policies")),
-        runtime_skill_revisions: (request.extra.get("enable_tools") != Some(&Value::Bool(false)))
-            .then(|| host_skills::runtime_skill_revisions(&codex_home))
-            .flatten(),
         effort: reasoning.effort.clone(),
         summary: reasoning.summary.clone(),
         env: runtime_proxy_env(&request.model_config),
@@ -5101,24 +5479,28 @@ fn build_codex_launch_config_with_route_scope(
     launch_config
         .config_overrides
         .extend(codex_model_config_overrides(&request.model_config));
-    launch_config
-        .config_overrides
-        .extend(project_plugin_config_overrides(request));
-
     if let Some(model) = &model {
         launch_config
             .config_overrides
             .push(format!("model={model}"));
     }
-
+    launch_config.thread_model = model;
     provider_routing::configure_request_provider(
         &mut launch_config,
         request,
+        &user_config,
         route_scope,
         gateway_credentials,
     )?;
+    launch_config
+        .config_overrides
+        .extend(project_plugin_config_overrides(
+            request,
+            &mut launch_config.plugins,
+        ));
 
     mcp_config::configure_task_mcp(request, &mut launch_config)?;
+    stand_in_approval::configure_identity_review(request, &mut launch_config);
 
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
@@ -5126,11 +5508,11 @@ fn build_codex_launch_config_with_route_scope(
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }
 
-    if memory_review::applies(request) {
-        memory_review::configure(&mut launch_config)?;
-    }
+    memory_review::configure(request, &mut launch_config)?;
+    supervisor_review::configure(request, &mut launch_config)?;
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
         || memory_review::applies(request)
+        || supervisor_review::applies(request)
     {
         if let Some(path) = request.extra.get("weworkTextModelCatalog") {
             launch_config
@@ -5152,23 +5534,30 @@ fn build_codex_launch_config_with_route_scope(
                 .chain(std::iter::once(thread.as_str())),
         )?;
     }
-    effective_instructions::publish(request, &launch_config)?;
     Ok(launch_config)
 }
 
-fn build_codex_launch_config_for_prepared_request(
+async fn build_codex_launch_config_for_prepared_request(
+    owner: &CodexAppServerClient,
     prepared: &PreparedCodexExecutionRequest,
     gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
+    cancellation: Option<&mut oneshot::Receiver<()>>,
 ) -> Result<CodexLaunchConfig, String> {
-    let config =
-        crate::artifact_workspace::bind(&prepared.request, prepared.request.cwd().map(Path::new))
-            .and_then(|()| {
-                build_codex_launch_config_with_route_scope(
-                    &prepared.request,
-                    &prepared.request.task_id,
-                    gateway_credentials,
-                )
-            });
+    let snapshot = owner.state.config_snapshot();
+    let snapshot = if let Some(cancel) = cancellation {
+        tokio::select! {
+            biased;
+            _ = cancel => Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned()),
+            result = snapshot => result,
+        }
+    } else {
+        snapshot.await
+    };
+    let config = snapshot.and_then(|_snapshot| {
+        let request = &prepared.request;
+        crate::artifact_workspace::bind(request, request.cwd().map(Path::new))?;
+        build_codex_launch_config_with_route_scope(request, &request.task_id, gateway_credentials)
+    });
     cleanup_generated_files_on_error(&prepared.generated_files, config)
 }
 
@@ -5182,6 +5571,19 @@ fn cleanup_generated_files_on_error<T>(
     result
 }
 
+#[cfg(test)]
+const TEST_CODEX_ROUTER_URL: &str = "http://127.0.0.1:1/v1/codex-router";
+
+fn codex_router_base_url() -> Result<String, String> {
+    #[cfg(test)]
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Ok(TEST_CODEX_ROUTER_URL.to_owned());
+    }
+    local_model_proxy::shared_model_proxy_url()
+        .map(|origin| format!("{origin}/v1/codex-router"))
+        .map_err(|error| format!("Could not open the local model proxy: {error}"))
+}
+
 fn configure_codex_router(
     launch_config: &mut CodexLaunchConfig,
     task_id: &str,
@@ -5190,7 +5592,8 @@ fn configure_codex_router(
     vision_sidecar: Option<VisionSidecarUpstream>,
     official_websocket: bool,
     gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
-) {
+) -> Result<(), String> {
+    let router_url = codex_router_base_url()?;
     let official_chatgpt = upstream.is_official_chatgpt_codex();
     log_executor_event(
         "codex local model router configuring",
@@ -5222,7 +5625,9 @@ fn configure_codex_router(
         local_token,
         official_chatgpt,
         official_websocket,
+        router_url,
     );
+    Ok(())
 }
 
 fn configure_codex_router_registration(
@@ -5230,6 +5635,7 @@ fn configure_codex_router_registration(
     local_token: String,
     official_chatgpt: bool,
     official_websocket: bool,
+    router_url: String,
 ) {
     let provider = codex_model_catalog::PROVIDER_ID;
     launch_config.local_proxy_registration = Some(Arc::new(LocalProxyRegistration(local_token)));
@@ -5244,16 +5650,21 @@ fn configure_codex_router_registration(
         launch_config
             .config_overrides
             .extend(native_provider::official_proxy_overrides(
-                format!("{}/{token}", codex_router_base_url()),
+                format!("{router_url}/{token}"),
                 official_websocket,
             ));
     } else {
         launch_config
             .config_overrides
             .push("forced_login_method=api".to_owned());
+        let (auth_command, auth_args) = codex_router_auth_command();
         launch_config
             .config_overrides
-            .extend(codex_router_provider_overrides());
+            .extend(native_provider::api_overrides(
+                router_url,
+                auth_command,
+                auth_args,
+            ));
     }
 }
 
@@ -5375,13 +5786,35 @@ fn explicit_codex_upstream(
         .expect("explicit model config should produce an upstream")
 }
 
+pub(crate) fn bind_dingtalk_source(
+    request: &ExecutionRequest,
+    config: &mut Map<String, Value>,
+) -> Option<crate::plugin_account_auth::broker::SourceLease> {
+    let (user, profile) = request.verified_dingtalk_source.as_ref()?;
+    if request.project_group_execution()
+        || coordinate_team(request)
+        || !external_work::applies(request)
+        || request.extra.get("enable_tools") == Some(&Value::Bool(false))
+    {
+        return None;
+    }
+    crate::plugin_account_auth::broker::SourceLease::dingtalk(*user, profile, |key, value| {
+        config.insert(
+            toml_key_path(&["shell_environment_policy", "set", key]),
+            Value::String(value.to_owned()),
+        );
+    })
+}
+
 pub(crate) fn task_identity_thread_config(request: &ExecutionRequest) -> Map<String, Value> {
     let restricted = crate::runtime_work::external_work_kind(request).is_some()
         || (coordinate_team(request)
             && crate::task_runtime::mcp::native_project_manager(request).unwrap_or(true));
     let mut config = external_work::permission_config(request);
     config.extend(
-        task_identity_env(request)
+        // Temporary threads never resume and retain their original environment.
+        // Keep their business broker available without reusing a chat bearer.
+        shell_identity_env(request, !request.uses_ephemeral_codex_thread())
             .into_iter()
             // External work can declare local files without inheriting account credentials.
             .filter(|(key, _)| {
@@ -5440,6 +5873,7 @@ fn codex_runtime_default_config_overrides() -> Vec<String> {
         "shell_environment_policy.exclude={}",
         toml_json_value(&json!([
             "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION",
+            "WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION",
             "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION",
             "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION",
             "WEWORK_DIAGNOSTICS_MCP_FILE",
@@ -5505,8 +5939,11 @@ fn codex_model_config_overrides(model_config: &Value) -> Vec<String> {
     overrides
 }
 
-fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
-    request
+fn project_plugin_config_overrides(
+    request: &ExecutionRequest,
+    selection: &mut plugin_selection::PluginSelection,
+) -> Vec<String> {
+    let ids = request
         .extra
         .get("project_plugin_ids")
         .or_else(|| request.extra.get("projectPluginIds"))
@@ -5522,9 +5959,12 @@ fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
                     || matches!(character, '-' | '_' | '.' | '@' | '/')
             })
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|plugin_id| format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]),))
+        .collect::<BTreeSet<_>>();
+    ids.into_iter()
+        .map(|plugin_id| {
+            selection.keep_available(plugin_id);
+            format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]))
+        })
         .collect()
 }
 
@@ -5712,13 +6152,6 @@ fn configured_codex_provider(
     })
 }
 
-fn executor_server_port() -> u16 {
-    env::var("PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(DEFAULT_EXECUTOR_SERVER_PORT)
-}
-
 fn thread_config(
     reasoning: &NormalizedReasoning,
     service_tier: Option<&str>,
@@ -5809,6 +6242,29 @@ fn codex_process_environment(
     environment.extend(launch_env.clone());
     replace_proxy_environment(&mut environment, runtime_proxy_env.clone());
     environment
+}
+
+async fn stop_for_environment_change(
+    state: &mut CodexAppServerSharedState,
+    source: &str,
+    requested: &BTreeMap<String, String>,
+) {
+    let Some(process) = state.process.as_ref() else {
+        return;
+    };
+    if &state.process_environment == requested {
+        return;
+    }
+    let pending = process.pending.lock().await.len();
+    if codex_process_environment_requires_restart(
+        source,
+        &state.process_environment,
+        requested,
+        &state.active_threads_snapshot(),
+        pending,
+    ) {
+        stop_codex_app_server_process(state, None).await;
+    }
 }
 
 fn codex_process_environment_requires_restart(
@@ -6174,14 +6630,18 @@ fn normalize_reasoning(value: Option<&Value>) -> NormalizedReasoning {
 
 fn normalize_reasoning_effort(value: Option<&str>) -> String {
     let aliased = normalize_reasoning_effort_alias(value.unwrap_or_default());
-    if matches!(
-        aliased.as_str(),
-        "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-    ) {
+    if is_codex_reasoning_effort(&aliased) {
         aliased
     } else {
         DEFAULT_REASONING_EFFORT.to_owned()
     }
+}
+
+pub(crate) fn is_codex_reasoning_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+    )
 }
 
 /// Canonicalize aliases without replacing unsupported or disabled values with a default.
@@ -6220,6 +6680,17 @@ fn configure_global_mcps(
     request: &ExecutionRequest,
     thread_config: &mut Map<String, Value>,
 ) -> Result<bool, String> {
+    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
+    let (mut servers, registry_unavailable) = global_mcp_templates(request, &requested);
+    let configured_count = servers.len();
+    runtime_capabilities::configure_codex_mcp_servers(&mut servers, request, thread_config)?;
+    Ok(registry_unavailable || configured_count != servers.len())
+}
+
+pub(super) fn global_mcp_templates(
+    request: &ExecutionRequest,
+    requested: &BTreeMap<String, Value>,
+) -> (BTreeMap<String, Value>, bool) {
     let records = runtime_capabilities::load_global_mcp_records();
     let registry_unavailable = records.is_err();
     let mcps = records.unwrap_or_else(|_| {
@@ -6230,8 +6701,7 @@ fn configure_global_mcps(
         );
         BTreeMap::new()
     });
-    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
-    let mut servers = mcps
+    let servers = mcps
         .into_iter()
         // Requested definitions replace matching globals even when unavailable.
         .filter(|(name, _)| !requested.contains_key(name))
@@ -6242,13 +6712,12 @@ fn configure_global_mcps(
                 .map(|server| (name, Value::Object(server.clone())))
         })
         .collect::<BTreeMap<_, _>>();
-    let configured_count = servers.len();
-    runtime_capabilities::configure_codex_mcp_servers(&mut servers, request, thread_config)?;
-    Ok(registry_unavailable || configured_count != servers.len())
+    (servers, registry_unavailable)
 }
 
 fn cdp_browser_mcp_config_overrides(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     let server_name = crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME;
     let key = toml_key_path(&["mcp_servers", server_name]);
@@ -6284,13 +6753,9 @@ fn cdp_browser_mcp_config_overrides(
         auth_env_name.to_owned(),
         format!("Bearer {}", endpoint.token),
     )]);
-    // Native approval is resolved from the run's task permission. The mutable
-    // Browser Full Control setting is checked at execution time by the host.
-    let default_approval_mode = if codex_has_full_access(request) {
-        "approve"
-    } else {
-        "writes"
-    };
+    let default_approval_mode = approvals
+        .mcp_server_mode(server_name)
+        .expect("host browser has a native approval mode");
     overrides.extend([
         format!("{key}.enabled=true"),
         format!("{key}.required=false"),
@@ -6331,23 +6796,32 @@ fn cdp_browser_mcp_config_overrides(
 }
 
 fn codex_base_process_environment() -> BTreeMap<String, String> {
-    let mut environment = BTreeMap::from([(
-        "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION".to_owned(),
-        format!(
-            "Bearer {}",
-            crate::browser_mcp::http::browser_mcp_process_token()
+    let mut environment = BTreeMap::from([
+        (
+            "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION".to_owned(),
+            format!(
+                "Bearer {}",
+                crate::browser_mcp::http::browser_mcp_process_token()
+            ),
         ),
-    )]);
+        (
+            "WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION".to_owned(),
+            format!(
+                "Bearer {}",
+                crate::computer_use_mcp::http::computer_use_mcp_process_token()
+            ),
+        ),
+    ]);
     if let Some(endpoint) = crate::task_runtime::mcp_http::space_mcp_http_endpoint() {
         environment.insert(
             "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION".to_owned(),
             format!("Bearer {}", endpoint.token),
         );
     }
-    if let Some((_, token)) = mcp_config::diagnostics_mcp_endpoint() {
+    if let Some(endpoint) = mcp_config::diagnostics_mcp_endpoint() {
         environment.insert(
             mcp_config::DIAGNOSTICS_MCP_AUTH_ENV.to_owned(),
-            format!("Bearer {token}"),
+            format!("Bearer {}", endpoint.token),
         );
     }
     // Auxiliary RPCs and turns must compare the same effective CLI directories.
@@ -6364,67 +6838,65 @@ fn codex_base_process_environment() -> BTreeMap<String, String> {
     environment
 }
 
-fn computer_use_mcp_config_overrides(task_id: &str) -> Vec<String> {
-    let path = executor_home().join(WEWORK_COMPUTER_USE_RUNTIME_FILE);
-    if crate::computer_use_mcp::read_bridge_record(&path).is_err() {
-        return Vec::new();
+fn computer_use_mcp_config_overrides(
+    request: &ExecutionRequest,
+    task_id: &str,
+) -> (Vec<String>, BTreeMap<String, String>) {
+    if !crate::computer_use_mcp::bridge_is_available() {
+        return (Vec::new(), BTreeMap::new());
     }
-    let command =
-        env::current_exe().unwrap_or_else(|_| executor_home().join("bin/wegent-executor"));
-    vec![
-        format!(
-            "{}=false",
-            toml_key_path(&[
-                "mcp_servers",
-                WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "required"
-            ])
-        ),
+    let Some(endpoint) = crate::computer_use_mcp::http::computer_use_mcp_http_endpoint() else {
+        runtime_capabilities::mcp_environment::log_server_unavailable(
+            request,
+            WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
+            "endpoint",
+        );
+        return (Vec::new(), BTreeMap::new());
+    };
+    let auth_env_name = "WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION";
+    let env = BTreeMap::from([(
+        auth_env_name.to_owned(),
+        format!("Bearer {}", endpoint.token),
+    )]);
+    let key = toml_key_path(&["mcp_servers", WEWORK_COMPUTER_USE_MCP_SERVER_NAME]);
+    let mut overrides = vec![
+        format!("{key}.enabled=true"),
+        format!("{key}.required=false"),
+        format!("{key}.url={}", toml_value(&endpoint.url)),
         format!(
             "{}={}",
             toml_key_path(&[
                 "mcp_servers",
                 WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "command"
+                "env_http_headers",
+                "Authorization"
             ]),
-            toml_value(&command.display().to_string())
+            toml_value(auth_env_name)
         ),
-        format!(
-            "{}={}",
-            toml_key_path(&["mcp_servers", WEWORK_COMPUTER_USE_MCP_SERVER_NAME, "args"]),
-            // Separate the native MCP pool by task because the process owns script state.
-            toml_json_value(&json!(["computer-use-mcp-server", path, task_id]))
-        ),
-        format!(
-            "{}=15",
-            toml_key_path(&[
-                "mcp_servers",
-                WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "startup_timeout_sec"
-            ])
-        ),
-        format!(
-            "{}=120",
-            toml_key_path(&[
-                "mcp_servers",
-                WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "tool_timeout_sec"
-            ])
-        ),
-        format!(
+        format!("{key}.startup_timeout_sec=15"),
+        format!("{key}.tool_timeout_sec=120"),
+        format!("{key}.default_tools_approval_mode={}", toml_value("writes")),
+    ];
+    let task_id = task_id.trim();
+    if !task_id.is_empty() {
+        // Separate the native MCP pool by task because each session owns script state.
+        overrides.push(format!(
             "{}={}",
             toml_key_path(&[
                 "mcp_servers",
                 WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "default_tools_approval_mode"
+                "http_headers",
+                "X-Wework-Computer-Task-Id"
             ]),
-            toml_value("writes")
-        ),
-    ]
+            toml_value(task_id)
+        ));
+    }
+    (overrides, env)
 }
 
 fn configure_managed_wework_mcp(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
     launch: &mut CodexLaunchConfig,
 ) -> Result<(), String> {
     crate::task_runtime::mcp::has_bound_issue_context(request)?;
@@ -6449,7 +6921,7 @@ fn configure_managed_wework_mcp(
     let configs =
         runtime_capabilities::managed_mcp_configs_for_shell(request, launch.manager.is_none())?;
     for (name, config) in configs {
-        configure_managed_mcp_server(request, name, config, launch);
+        configure_managed_mcp_server(request, approvals, name, config, launch);
     }
     launch.env.extend(env);
     Ok(())
@@ -6457,17 +6929,13 @@ fn configure_managed_wework_mcp(
 
 fn configure_managed_mcp_server(
     request: &ExecutionRequest,
+    approvals: CodexApprovalPolicy,
     server_name: &str,
     config: crate::task_runtime::mcp::SpaceMcpClientConfig,
     launch: &mut CodexLaunchConfig,
 ) {
     if server_name == crate::workbench_control::SERVER_NAME {
-        let execution = config
-            .headers
-            .get("X-Wework-Mcp-Context")
-            .ok_or_else(|| "Wework control MCP context is unavailable".to_owned())
-            .and_then(|handle| crate::task_runtime::mcp_http::retain_control_mcp_context(handle));
-        match execution {
+        match crate::task_runtime::mcp_http::retain_control_mcp_context(&config) {
             Ok(execution) => launch.control_mcp_execution = execution.map(Arc::new),
             Err(_) => {
                 runtime_capabilities::mcp_environment::log_server_unavailable(
@@ -6480,31 +6948,22 @@ fn configure_managed_mcp_server(
             }
         }
     }
-    append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
-    if stand_in_approval::uses_source_reviewer(request) && !external_work::applies(request) {
-        let mode = stand_in_approval::managed_server_approval_mode(
-            server_name,
-            stand_in_approval::native_reviewer(request),
-        );
-        let key = toml_key_path(&["mcp_servers", server_name]);
+    append_managed_mcp_config(server_name, config, approvals, &mut launch.config_overrides);
+    // A cold resume may immediately continue a Goal. Restore the tool restrictions
+    // without reselecting the thread's sandbox or reviewer from persisted metadata.
+    for (tool, mode) in CodexApprovalPolicy::mcp_tool_modes(request, server_name) {
         launch.config_overrides.push(format!(
-            "{key}.default_tools_approval_mode={}",
+            "{}={}",
+            toml_key_path(&["mcp_servers", server_name, "tools", tool, "approval_mode"]),
             toml_value(mode)
         ));
-        if server_name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME {
-            for (tool, mode) in stand_in_approval::stand_in_tool_modes(request) {
-                launch.config_overrides.push(format!(
-                    "{key}.tools.{tool}.approval_mode={}",
-                    toml_value(mode)
-                ));
-            }
-        }
     }
 }
 
 fn append_managed_mcp_config(
     server_name: &str,
     config: crate::task_runtime::mcp::SpaceMcpClientConfig,
+    approvals: CodexApprovalPolicy,
     overrides: &mut Vec<String>,
 ) {
     let key = toml_key_path(&["mcp_servers", server_name]);
@@ -6514,11 +6973,7 @@ fn append_managed_mcp_config(
         format!("{key}.url={}", toml_value(&config.url)),
         format!(
             "{key}.tool_timeout_sec={}",
-            if server_name == crate::workbench_control::SERVER_NAME {
-                crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
-            } else {
-                crate::task_runtime::mcp::SPACE_MCP_TOOL_TIMEOUT_SECONDS
-            }
+            crate::task_runtime::mcp::managed_tool_timeout_seconds(server_name)
         ),
     ]);
     for (header_name, header_value) in config.headers {
@@ -6545,15 +7000,18 @@ fn append_managed_mcp_config(
             ));
         }
     }
-    if config.auto_approve {
+    if let Some(mode) = approvals
+        .mcp_server_mode(server_name)
+        .filter(|_| config.auto_approve)
+    {
         overrides.push(format!(
             "{key}.default_tools_approval_mode={}",
-            toml_value("approve")
+            toml_value(mode)
         ));
     }
 }
 
-fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
+pub(super) fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
     let task_id = super::task_identity::effective_local_task_id(request);
     if task_id.is_empty() {
         return None;
@@ -6752,20 +7210,38 @@ pub(crate) async fn codex_guidance_input(request: &ExecutionRequest) -> Result<V
     Ok(input)
 }
 
-async fn ensure_codex_mcp_endpoints() -> Result<(), String> {
-    if crate::browser_mcp::bridge_is_available()
-        && crate::browser_mcp::http::ensure_browser_mcp_http_endpoint()
+pub(super) async fn ensure_codex_mcp_endpoints() -> Result<(), String> {
+    let browser = async {
+        if crate::browser_mcp::bridge_is_available()
+            && crate::browser_mcp::http::ensure_browser_mcp_http_endpoint()
+                .await
+                .is_err()
+        {
+            log_executor_event("browser MCP endpoint unavailable; execution continues", &[]);
+        }
+    };
+    let computer_use = async {
+        if !crate::computer_use_mcp::http::is_endpoint_active()
+            && crate::computer_use_mcp::bridge_is_available()
+            && crate::computer_use_mcp::http::ensure_computer_use_mcp_http_endpoint()
+                .await
+                .is_err()
+        {
+            log_executor_event(
+                "computer use MCP endpoint unavailable; execution continues",
+                &[],
+            );
+        }
+    };
+    let space = async {
+        if crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint()
             .await
             .is_err()
-    {
-        log_executor_event("browser MCP endpoint unavailable; execution continues", &[]);
-    }
-    if crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint()
-        .await
-        .is_err()
-    {
-        log_executor_event("Wework MCP endpoint unavailable; execution continues", &[]);
-    }
+        {
+            log_executor_event("Wework MCP endpoint unavailable; execution continues", &[]);
+        }
+    };
+    tokio::join!(browser, computer_use, space);
     Ok(())
 }
 
@@ -7227,10 +7703,11 @@ pub(crate) const CODEX_READ_ONLY_PERMISSION_PROFILE: &str = ":read-only";
 pub(crate) const CODEX_WORKSPACE_PERMISSION_PROFILE: &str = ":workspace";
 
 pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value {
-    let sandbox_approval = external_work::applies(request)
+    let sandbox_approval = command_approval::has_permission_selection(request)
+        || external_work::applies(request)
         || (!request.owner_stand_in_chat
             && crate::runtime_work::stand_in_requires_confirmation(request))
-        || codex_full_access_command_approval(request).is_some();
+        || codex_has_full_access(request);
     if sandbox_approval {
         json!({
             "granular": {
@@ -7246,58 +7723,14 @@ pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value
     }
 }
 
-fn codex_has_full_access(request: &ExecutionRequest) -> bool {
+pub(crate) fn codex_has_full_access(request: &ExecutionRequest) -> bool {
     codex_runtime_permission_profile(request) == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
 }
 
-#[derive(Clone, Copy)]
-enum McpToolApproval {
-    Native,
-    Automatic,
-}
-
-impl McpToolApproval {
-    fn auto_approve(self) -> bool {
-        match self {
-            Self::Native => false,
-            Self::Automatic => true,
-        }
-    }
-}
-
-fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
-    if !codex_has_full_access(request) || stand_in_approval::uses_source_reviewer(request) {
-        McpToolApproval::Native
-    } else {
-        McpToolApproval::Automatic
-    }
-}
-
-fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
-    if !codex_has_full_access(request) {
-        return None;
-    }
-    if let Some(permissions) = request.stand_in_task_permissions {
-        return Some(
-            permissions
-                .command_approval
-                .map_or("manual", |mode| mode.as_str()),
-        );
-    }
-    match request
-        .extra
-        .get("runtime_command_approval")
-        .and_then(Value::as_str)
-    {
-        Some(mode @ ("manual" | "ai" | "automatic")) => Some(mode),
-        _ => Some("ai"),
-    }
-}
+pub(crate) use command_approval::{codex_full_access_command_approval, CodexApprovalPolicy};
 
 pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
-    !external_work::git_work(request)
-        && !stand_in_approval::uses_source_reviewer(request)
-        && codex_full_access_command_approval(request) == Some("automatic")
+    CodexApprovalPolicy::resolve(request).automatic_commands
 }
 
 fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value> {
@@ -7324,30 +7757,22 @@ fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value
     }
 }
 
-pub(crate) fn prepare_codex_runtime_notification(
-    request: &ExecutionRequest,
-    message: &mut Value,
-) -> bool {
-    let mcp_approval = codex_mcp_tool_approval(request);
-    let auto_approve_mcp_tool_calls = mcp_approval.auto_approve();
-    let single_approval = stand_in_approval::requires_single_approval(request);
-    prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
-}
-
-fn prepare_runtime_notification(
-    message: &mut Value,
-    auto_approve_mcp_tool_calls: bool,
-    single_approval: bool,
-) -> bool {
-    if single_approval {
-        restrict_stand_in_approval(message);
-    }
-    !(auto_approve_mcp_tool_calls && is_mcp_tool_call_approval_request(message))
+#[cfg(test)]
+fn prepare_codex_runtime_notification(request: &ExecutionRequest, message: &mut Value) -> bool {
+    !CodexApprovalPolicy::resolve(request)
+        .prepare(message)
+        .is_automatic()
 }
 
 fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str {
+    if supervisor_review::applies(request) {
+        return CODEX_READ_ONLY_PERMISSION_PROFILE;
+    }
     if let Some(profile) = external_work::profile(request) {
         return profile;
+    }
+    if let Some(grant) = request.stand_in_task_permissions {
+        return profile_for_access(grant.permission_mode);
     }
     if !request.owner_stand_in_chat && crate::runtime_work::stand_in_requires_confirmation(request)
     {
@@ -7360,6 +7785,15 @@ fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str 
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         }
         _ => CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+    }
+}
+
+fn profile_for_access(access: crate::protocol::StandInPermissionMode) -> &'static str {
+    use crate::protocol::StandInPermissionMode::*;
+    match access {
+        ReadOnly => CODEX_READ_ONLY_PERMISSION_PROFILE,
+        WorkspaceWrite => CODEX_WORKSPACE_PERMISSION_PROFILE,
+        FullAccess => CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
     }
 }
 
@@ -7382,6 +7816,19 @@ fn insert_codex_runtime_permissions(
         "permissions".to_owned(),
         Value::String(codex_runtime_permission_profile(request).to_owned()),
     );
+}
+
+fn validate_external_review_response(
+    request: &ExecutionRequest,
+    expected_reviewer: &Value,
+    response: &Value,
+) -> Result<(), String> {
+    if response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
+        || response["approvalsReviewer"] != *expected_reviewer
+    {
+        return Err("Codex did not apply the required source permissions and reviewer".into());
+    }
+    Ok(())
 }
 
 fn insert_runtime_workspace_roots(
@@ -7495,7 +7942,22 @@ fn thread_fork_params(
     Value::Object(params)
 }
 
-fn side_boundary_inject_params(thread_id: &str) -> Value {
+fn side_boundary_inject_params(thread_id: &str, parent: Option<&str>) -> Value {
+    let handoff = match parent {
+        Some(id) => format!(
+            "Parent conversation_id: {id}\n\
+             Only when the user explicitly asks here to send something back or have the main chat act, \
+             use wework_control.continue_conversation with this exact conversation_id. \
+             Send one concise message identifying it as a side chat handoff, with the requested action \
+             and relevant conclusions. Use a unique request_key per delivery attempt. \
+             If delivery is uncertain, check get_operation and reuse the same key and arguments for any retry. \
+             Only after a confirmed rejection (delivery_status=rejected), use a fresh key when the user asks to send again. \
+             Never resend an accepted or queued message. \
+             A summary request alone stays here. If unavailable or denied, report that here. \
+             Distinguish queued or accepted delivery from completed work."
+        ),
+        None => "No verified parent conversation is available. Do not infer a target from inherited history or search results.".to_owned(),
+    };
     json!({
         "threadId": thread_id,
         "items": [{
@@ -7503,7 +7965,7 @@ fn side_boundary_inject_params(thread_id: &str) -> Value {
             "role": "user",
             "content": [{
                 "type": "input_text",
-                "text": SIDE_BOUNDARY_PROMPT,
+                "text": format!("{SIDE_BOUNDARY_PROMPT}\n\n{handoff}"),
             }],
         }],
     })
@@ -7559,7 +8021,12 @@ async fn initial_goal_image_params(
     }))
 }
 
-fn thread_goal_set_params(thread_id: &str, goal: &Value) -> Result<Value, String> {
+fn initial_goal_params(
+    thread_id: &str,
+    request: &ExecutionRequest,
+    launch_config: &CodexLaunchConfig,
+    goal: &Value,
+) -> Result<(Value, Option<Value>), String> {
     let objective = goal
         .get("objective")
         .and_then(Value::as_str)
@@ -7580,7 +8047,13 @@ fn thread_goal_set_params(thread_id: &str, goal: &Value) -> Result<Value, String
     if let Some(token_budget) = goal.get("tokenBudget").or_else(|| goal.get("token_budget")) {
         params.insert("tokenBudget".to_owned(), token_budget.clone());
     }
-    Ok(Value::Object(params))
+    // A Goal starts its own turn, so send any settings together before activation.
+    let mut settings = turn_settings(request, launch_config, TurnInput::Text(objective));
+    let update = (!settings.is_empty()).then(|| {
+        settings.insert("threadId".into(), json!(thread_id));
+        Value::Object(settings)
+    });
+    Ok((Value::Object(params), update))
 }
 
 fn thread_resume_params(
@@ -7611,15 +8084,17 @@ fn thread_resume_params(
     Value::Object(params)
 }
 
-fn thread_collaboration_mode_update_params(
-    thread_id: &str,
+fn turn_settings(
     request: &ExecutionRequest,
     launch_config: &CodexLaunchConfig,
-) -> Option<Value> {
-    Some(json!({
-        "threadId": thread_id,
-        "collaborationMode": codex_collaboration_mode_payload(request, launch_config)?,
-    }))
+    input: TurnInput<'_>,
+) -> Map<String, Value> {
+    let mut settings = Map::new();
+    launch_config.plugins.apply(input, &mut settings);
+    if let Some(mode) = codex_collaboration_mode_payload(request, launch_config) {
+        settings.insert("collaborationMode".into(), mode);
+    }
+    settings
 }
 
 fn insert_codex_developer_instructions(
@@ -7668,7 +8143,7 @@ fn turn_start_params(
     launch_config: &CodexLaunchConfig,
     input: Vec<Value>,
 ) -> Value {
-    let mut params = serde_json::Map::new();
+    let mut params = turn_settings(request, launch_config, TurnInput::Items(&input));
     params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
     params.insert("input".to_owned(), Value::Array(input));
     if let Some(client_user_message_id) = request_client_user_message_id(request) {
@@ -7698,9 +8173,6 @@ fn turn_start_params(
     }
     if let Some(summary) = &launch_config.summary {
         params.insert("summary".to_owned(), Value::String(summary.clone()));
-    }
-    if let Some(collaboration_mode) = codex_collaboration_mode_payload(request, launch_config) {
-        params.insert("collaborationMode".to_owned(), collaboration_mode);
     }
     if let Some(additional_context) = codex_additional_context(request, launch_config) {
         params.insert("additionalContext".to_owned(), additional_context);
@@ -8029,7 +8501,7 @@ fn response_id(message: &Value) -> Option<u64> {
     message.get("id").and_then(Value::as_u64)
 }
 
-fn response_result(message: Value) -> Result<Value, String> {
+fn response_result(mut message: Value) -> Result<Value, String> {
     if let Some(error) = message.get("error") {
         let message = error
             .get("message")
@@ -8045,7 +8517,10 @@ fn response_result(message: Value) -> Result<Value, String> {
         }
         return Err(message);
     }
-    Ok(message.get("result").cloned().unwrap_or_else(|| json!({})))
+    Ok(message
+        .get_mut("result")
+        .map(Value::take)
+        .unwrap_or_else(|| json!({})))
 }
 
 fn request_user_input_result(response: Value) -> Value {

@@ -17,6 +17,7 @@ import {
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { retryConversationHistory } from '../modules/stand-in-retry-history.mjs'
 import { createSubscriptionConfigRegression } from '../modules/stand-in-subscription-config.mjs'
+import { createCollaborationUnavailableModelSwitchRegression } from '../modules/stand-in-collaboration-model-switch.mjs'
 import {
   assistantMessage,
   createSse,
@@ -166,6 +167,11 @@ export function executionModelEvents(body, context) {
 export function createDesktopScenario(options) {
   const catalog = createCatalogScenario(options)
   const subscription = createSubscriptionConfigRegression()
+  const collaborationSwitch = createCollaborationUnavailableModelSwitchRegression({
+    marker,
+    subscription,
+    openExplicitModelMenu,
+  })
   const appEnvironment = {}
   let cloud, catalogProxy
   let userId
@@ -222,6 +228,7 @@ export function createDesktopScenario(options) {
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
       if (handleModelMaintenanceRequest(body, response)) return true
+      if (collaborationSwitch.handleHttp(request, response, url, body)) return true
       if (subscription.acceptsModelRequest(request, url, body)) {
         const latestUser = (body.input ?? []).filter(item => item.role === 'user').at(-1)
         const message = JSON.stringify(latestUser?.content ?? '')
@@ -795,6 +802,14 @@ export function createDesktopScenario(options) {
             'Both primary conversation and concrete work must reach the authenticated model'
           )
         }
+        await collaborationSwitch.verify(control, {
+          rpc,
+          userId,
+          setCatalogProvider,
+          nativeProvider: native.provider,
+          uiTimeoutMs: options.uiTimeoutMs,
+          modelResponseTimeoutMs: options.modelResponseTimeoutMs,
+        })
       } finally {
         legacyNativeSetup = false
         try {
@@ -827,6 +842,7 @@ export function createDesktopScenario(options) {
         recoveredHistory,
         calls: Object.fromEntries(calls),
         completed: Object.fromEntries(completed),
+        collaborationSwitch: collaborationSwitch.diagnostics(),
         catalogRequests: catalogProxy?.requests,
       }
     },

@@ -414,7 +414,8 @@ async fn delegated_worker_raw_catalog_is_readonly_and_roles_have_history_tools()
         &context,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .into_value();
     let names: Vec<_> = result["result"]["tools"]
         .as_array()
         .unwrap()
@@ -456,6 +457,7 @@ async fn delegated_worker_raw_catalog_is_readonly_and_roles_have_history_tools()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(names.contains(&"list_tasks".into()) && names.contains(&"read_task".into()));
+    assert!(names.contains(&"list_devices".into()));
     assert!(!names.contains(&"create_task".into()));
 }
 
@@ -472,6 +474,7 @@ fn source_bound_work_catalog_keeps_read_source_without_identity_configuration_to
         .expect("source work must retain its source-bound read capability");
     assert_eq!(read["annotations"]["readOnlyHint"], true);
     assert_eq!(read["inputSchema"]["required"], json!([]));
+    assert!(read["inputSchema"]["properties"].get("source").is_none());
     assert!(read["inputSchema"]["properties"].get("query").is_some());
     assert!(read["inputSchema"]["properties"].get("since").is_none());
     assert!(read["inputSchema"]["properties"].get("limit").is_none());
@@ -568,6 +571,7 @@ fn issue_delegation_tool_surface_exposes_role_delegation_and_issue_tools() {
         "list_delegate_roles",
         "list_role_tasks",
         "delegate_role_task",
+        "activate_prepared_role_task",
         "read_task",
         "follow_issue",
     ] {

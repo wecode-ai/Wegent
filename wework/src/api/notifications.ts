@@ -82,7 +82,9 @@ export function createNotificationsApi(client: HttpClient) {
     readAll: (): Promise<void> => client.post(`${path}/read-all`, {}),
     getPreferences: (): Promise<WeworkNotificationPreferences> => client.get(`${path}/preferences`),
     updatePreferences: (
-      data: WeworkNotificationPreferenceUpdate
-    ): Promise<WeworkNotificationPreferences> => client.put(`${path}/preferences`, data),
+      data: WeworkNotificationPreferenceUpdate,
+      signal?: AbortSignal
+    ): Promise<WeworkNotificationPreferences> =>
+      client.put(`${path}/preferences`, data, { signal }),
   }
 }

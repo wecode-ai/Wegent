@@ -14,38 +14,52 @@
 //! `_get_item_row` (absent or deleted -> 404 "TODO not found") followed by
 //! `_require_item_access` (`require_cloud_project_role(Viewer)` plus
 //! `can_view_item`), then lists the caller-owned binding rows newest first.
+use crate::config::AuthConfig;
+use brz_mysql::MysqlService;
 use chrono::NaiveDateTime;
 
 use super::http_error::HttpError;
 use super::loop_repository::{BindingRow, LoopItemRepository, datetime_is_unset};
 use crate::http_compat::FastApiError;
 use crate::loop_tasks::auth::FlexibleUser;
-use crate::state::AppState;
+use wegent_project_coordination::project_issues::IssueStore;
 
-/// GET /api/v1/loop-items/{item_id}/tasks: the loop-items free function,
-/// injecting the process-lifetime application state.
 #[brz_http_server::get("/api/v1/loop-items/:item_id/tasks")]
 async fn list_loop_item_tasks(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] http: &brz_http::Client,
+    #[inject(auth_config)] auth: &AuthConfig,
     item_id: &str,
     #[auth] current_user: FlexibleUser,
 ) -> Result<Vec<BindingResponse>, FastApiError> {
-    loop_item_tasks(state, item_id, current_user.id).await
+    loop_item_tasks(
+        IssueStore {
+            mysql,
+            credential_key: &auth.jwt_key,
+        },
+        http,
+        item_id,
+        current_user.id,
+    )
+    .await
 }
 
 /// Handler body for `GET /api/v1/loop-items/{item_id}/tasks`.
 pub(crate) async fn loop_item_tasks(
-    state: &AppState,
+    issues: IssueStore<'_>,
+    http: &brz_http::Client,
     item_id: &str,
     user_id: i32,
 ) -> Result<Vec<BindingResponse>, FastApiError> {
-    let scope = super::assignments::load_issue_scope(state, item_id, user_id)
-        .await?
-        .ok_or_else(HttpError::todo_not_found)?;
-    scope.require(&state.mysql, item_id, user_id).await?;
+    let scope = wegent_project_participation::issue_access::load_issue_scope(
+        issues, http, item_id, user_id,
+    )
+    .await?
+    .ok_or_else(HttpError::todo_not_found)?;
+    scope.require(issues.mysql, item_id, user_id).await?;
 
     // `list_task_bindings` rows.
-    let bindings = LoopItemRepository::new(&state.mysql)
+    let bindings = LoopItemRepository::new(issues.mysql)
         .list_task_bindings(item_id, user_id)
         .await
         .map_err(HttpError::internal)?;
@@ -82,7 +96,7 @@ pub(crate) struct BindingResponse {
     unlinked_at: Option<String>,
 }
 
-fn binding_response(binding: &BindingRow) -> BindingResponse {
+pub(crate) fn binding_response(binding: &BindingRow) -> BindingResponse {
     BindingResponse {
         stand_in_pending: binding.stand_in_pending(),
         stand_in_conversation_id: binding.stand_in_conversation_id(),

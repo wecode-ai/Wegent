@@ -25,7 +25,7 @@ export async function verifyModelCatalogRecovery(control, { resultDir, uiTimeout
   const originalPid = await currentExecutorPid(control)
   assert.ok(originalPid, 'The catalog executor must be running')
   const executorLogPath = join(resultDir, 'executor.log')
-  const logOffset = (await readFile(executorLogPath, 'utf8')).length
+  const restartRequestedAt = new Date().toISOString()
   const appLogPath = join(resultDir, 'app.log')
   const appLogOffset = (await readFile(appLogPath, 'utf8')).length
   let stopped = false
@@ -68,7 +68,7 @@ export async function verifyModelCatalogRecovery(control, { resultDir, uiTimeout
       control,
       originalPid,
       executorLogPath,
-      logOffset,
+      restartRequestedAt,
       timeoutMs: uiTimeoutMs,
     })
     await control.command('ensureLocalModelCatalogReady', 'body', { timeoutMs: uiTimeoutMs })

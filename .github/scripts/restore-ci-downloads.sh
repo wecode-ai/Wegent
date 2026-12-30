@@ -6,7 +6,15 @@ metadata="$(node .github/scripts/ci-prebuilt-images.mjs downloads "$owner")"
 image="$(node -p 'JSON.parse(process.argv[1]).restoreImage' "$metadata")"
 cache_root="${WEWORK_CI_DOWNLOAD_CACHE_DIR:-${HOME:?}/.cache/wegent}"
 marker="$cache_root/ci-downloads-image"
-if [[ -f "$marker" && "$(cat "$marker")" == "$image" ]]; then exit 0; fi
+report_downloads_ready() {
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "cache-hit=true" >> "$GITHUB_OUTPUT"; fi
+}
+if [[ -f "$marker" && "$(cat "$marker")" == "$image" &&
+      -d "$cache_root/codex" && -d "$cache_root/electron-zips" &&
+      -x "${RUNNER_TEMP:?}/wework-minio/bin/minio" ]]; then
+  report_downloads_ready
+  exit 0
+fi
 source "$(dirname "${BASH_SOURCE[0]}")/lib/apt-packages.sh"
 if ! command -v skopeo >/dev/null; then install_missing_apt_packages skopeo; fi
 command -v skopeo >/dev/null
@@ -42,4 +50,5 @@ cp -a "$temporary/codex" "$temporary/electron-zips" "$cache_root/"
 install -m 0755 "$temporary/minio/minio" "$RUNNER_TEMP/wework-minio/bin/minio"
 "$RUNNER_TEMP/wework-minio/bin/minio" --version
 printf '%s\n' "$image" > "$marker"
+report_downloads_ready
 echo "Restored prebuilt Electron, Codex and MinIO downloads: $image"

@@ -93,6 +93,9 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
+    // Prediction requests use this scenario's model key, too. The generic
+    // prediction handler expects the default desktop key and would return 401.
+    handlesReplyPredictions: true,
     setCloudEnvironment(cloud) {
       cloudEnvironment = cloud
     },
@@ -177,9 +180,9 @@ export function createDesktopScenario({
       if (!['/compat/responses', '/responses', '/v1/responses'].includes(url.pathname)) return false
       const body = await readRequestBody(request)
       if (![MODEL, `${MODEL}-native`].includes(body.model)) return false
+      assert.equal(request.headers.authorization, `Bearer ${API_KEY}`)
       if (handleEmptyReplyPrediction(body, response)) return true
       if (handleModelMaintenanceRequest(body, response)) return true
-      assert.equal(request.headers.authorization, `Bearer ${API_KEY}`)
       const native = body.model === `${MODEL}-native`
       if (body.tools?.some(tool => tool.name === 'wework_capability_probe')) {
         probeRequests += 1

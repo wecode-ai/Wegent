@@ -25,6 +25,8 @@
     "executor/src/runtime_work/handler/stand_in_training*.rs",
     "executor/src/runtime_work/handler/stand_in_ghost_evaluation.rs",
     "executor/crates/task-store/src/task_runtime/stand_in_ghost_proposals.rs",
+    "executor/crates/task-store/src/task_runtime/stand_in_ghost_history.rs",
+    "wework/src/features/todo/StandInReviewAdoption.tsx",
     "executor/crates/task-store/src/task_runtime/stand_in_training_cases.rs",
     "executor/src/runtime_work/handler/stand_in_ghost_samples.rs",
     "executor/crates/task-store/src/task_runtime/stand_in_ghost_sampling.rs",

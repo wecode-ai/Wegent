@@ -2,9 +2,9 @@ import { sdkSelectValue } from '../test/selectControl'
 // @vitest-environment jsdom
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import registry from '../../design-system/project-assistant-status.json'
 import { ProjectAssistantStatusPanel } from './ProjectAssistantStatusPanel'
 import { projectAssistantStatusChinese, projectAssistantStatusEnglish as copy } from './copy'
@@ -327,27 +327,15 @@ describe('hosting design component contracts', () => {
 })
 
 describe('design preview destinations', () => {
-  let container: HTMLDivElement
-  let root: Root
 
-  beforeEach(() => {
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot()
 
   it.each(['self', 'manager'] as const)(
     'invokes the optional %s retry and suppresses it while the read is in progress',
     async audience => {
       const onRetry = vi.fn()
       await act(async () =>
-        root.render(
+        view.root.render(
           <ProjectAssistantStatusPanel
             projectScope={projectScope}
             audience={audience}
@@ -357,13 +345,13 @@ describe('design preview destinations', () => {
         )
       )
       await act(async () =>
-        container
+        view.container
           .querySelector<HTMLButtonElement>('[data-testid="project-assistant-retry"]')!
           .click()
       )
       expect(onRetry).toHaveBeenCalledTimes(1)
       await act(async () =>
-        root.render(
+        view.root.render(
           <ProjectAssistantStatusPanel
             projectScope={projectScope}
             statusScope={projectScope}
@@ -379,9 +367,9 @@ describe('design preview destinations', () => {
           />
         )
       )
-      expect(container.textContent).toContain(copy.refreshing)
-      expect(container.textContent).toContain(copy.availabilityValues.online)
-      expect(container.querySelector('[data-testid="project-assistant-retry"]')).toBeNull()
+      expect(view.container.textContent).toContain(copy.refreshing)
+      expect(view.container.textContent).toContain(copy.availabilityValues.online)
+      expect(view.container.querySelector('[data-testid="project-assistant-retry"]')).toBeNull()
     }
   )
 
@@ -395,7 +383,7 @@ describe('design preview destinations', () => {
         local: boolean,
         loading: boolean
       ) =>
-        root.render(
+        view.root.render(
           <ProjectAssistantStatusPanel
             projectScope={selected}
             statusScope={responseScope}
@@ -414,19 +402,19 @@ describe('design preview destinations', () => {
           />
         )
       await act(async () => render(projectScope, projectScope, false, false))
-      expect(container.textContent).toContain(copy.availabilityValues.online)
+      expect(view.container.textContent).toContain(copy.availabilityValues.online)
       await act(async () => render(localScope, projectScope, false, true))
-      expect(container.textContent).toContain(copy.loading)
-      expect(container.textContent).not.toContain(copy.availabilityValues.online)
-      expect(container.querySelector('button')).toBeNull()
-      expect(container.querySelector('time')).toBeNull()
+      expect(view.container.textContent).toContain(copy.loading)
+      expect(view.container.textContent).not.toContain(copy.availabilityValues.online)
+      expect(view.container.querySelector('button')).toBeNull()
+      expect(view.container.querySelector('time')).toBeNull()
       await act(async () => render(localScope, localScope, true, false))
-      expect(container.textContent).toContain(copy.availabilityValues.offline)
+      expect(view.container.textContent).toContain(copy.availabilityValues.offline)
       // A late cloud response cannot be rendered as the selected local project's data.
       await act(async () => render(localScope, projectScope, false, false))
-      expect(container.textContent).toContain(copy.unknown)
-      expect(container.textContent).not.toContain(copy.availabilityValues.online)
-      expect(container.querySelector('button')).toBeNull()
+      expect(view.container.textContent).toContain(copy.unknown)
+      expect(view.container.textContent).not.toContain(copy.availabilityValues.online)
+      expect(view.container.querySelector('button')).toBeNull()
     }
   )
 
@@ -443,17 +431,17 @@ describe('design preview destinations', () => {
     'performs a visible synthetic retry for %s in %s without dispatching execution',
     async (scenario, locale) => {
       const labels = locale === 'zh-CN' ? projectAssistantStatusChinese : copy
-      await act(async () => root.render(meta.render({ scenario, locale })))
-      expect(container.textContent).toContain(labels.error)
-      const retry = container.querySelector<HTMLButtonElement>(
+      await act(async () => view.root.render(meta.render({ scenario, locale })))
+      expect(view.container.textContent).toContain(labels.error)
+      const retry = view.container.querySelector<HTMLButtonElement>(
         '[data-testid="project-assistant-retry"]'
       )!
       expect(retry.textContent).toBe(labels.retryAction)
       await act(async () => retry.click())
-      expect(container.querySelector('[data-testid="project-assistant-retry"]')).toBeNull()
-      expect(container.querySelector('[data-testid="project-assistant-sync-state"]')).toBeNull()
-      expect(container.textContent).toContain(labels.availabilityValues.online)
-      expect(container.querySelector('[data-testid="hosting-review-feedback"]')?.textContent).toBe(
+      expect(view.container.querySelector('[data-testid="project-assistant-retry"]')).toBeNull()
+      expect(view.container.querySelector('[data-testid="project-assistant-sync-state"]')).toBeNull()
+      expect(view.container.textContent).toContain(labels.availabilityValues.online)
+      expect(view.container.querySelector('[data-testid="hosting-review-feedback"]')?.textContent).toBe(
         locale === 'zh-CN'
           ? '合成同步已完成，未启动任何执行。'
           : 'Synthetic sync completed. No execution was started.'
@@ -468,36 +456,36 @@ describe('design preview destinations', () => {
   ] as const)(
     'opens a visible %s recovery destination and can return',
     async (scenario, destination) => {
-      await act(async () => root.render(meta.render({ scenario })))
+      await act(async () => view.root.render(meta.render({ scenario })))
       await act(async () =>
-        container
+        view.container
           .querySelector<HTMLButtonElement>('[data-testid="project-assistant-recovery"]')!
           .click()
       )
-      expect(container.querySelector(`[data-testid="hosting-demo-${destination}"]`)).not.toBeNull()
-      if (destination === 'receipt') expect(container.textContent).toContain('assignment-example')
+      expect(view.container.querySelector(`[data-testid="hosting-demo-${destination}"]`)).not.toBeNull()
+      if (destination === 'receipt') expect(view.container.textContent).toContain('assignment-example')
       await act(async () =>
-        container.querySelector<HTMLButtonElement>('[data-testid="hosting-demo-close"]')!.click()
+        view.container.querySelector<HTMLButtonElement>('[data-testid="hosting-demo-close"]')!.click()
       )
-      expect(container.querySelector(`[data-testid="hosting-demo-${destination}"]`)).toBeNull()
+      expect(view.container.querySelector(`[data-testid="hosting-demo-${destination}"]`)).toBeNull()
     }
   )
 
   it('switches scenario, content width, theme and entry without touching execution state', async () => {
-    await act(async () => root.render(meta.render({ scenario: 'waitingDevice' })))
+    await act(async () => view.root.render(meta.render({ scenario: 'waitingDevice' })))
     for (const [testId, value] of [
       ['hosting-review-scenario', 'pausedRunning'],
       ['hosting-review-width', '390'],
       ['hosting-review-theme', 'dark'],
       ['hosting-review-surface', 'assistant'],
     ]) {
-      const select = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!
+      const select = view.container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!
       await sdkSelectValue(select, value)
     }
-    expect(container.querySelector('[data-width="390"]')).not.toBeNull()
-    expect(container.querySelector('[data-theme="dark"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="hosting-preview-assistant"]')).not.toBeNull()
-    expect(container.textContent).toContain(copy.paused)
-    expect(container.textContent).toContain(copy.assignmentStates.running)
+    expect(view.container.querySelector('[data-width="390"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-theme="dark"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-testid="hosting-preview-assistant"]')).not.toBeNull()
+    expect(view.container.textContent).toContain(copy.paused)
+    expect(view.container.textContent).toContain(copy.assignmentStates.running)
   })
 })

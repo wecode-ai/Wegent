@@ -21,7 +21,10 @@ pub enum StandInPermissionMode {
 pub enum StandInCommandApproval {
     Manual,
     Ai,
+    // Legacy settings never authorized unattended execution on source tasks.
     Automatic,
+    #[serde(rename = "automatic-confirmed")]
+    AutomaticConfirmed,
 }
 
 impl StandInCommandApproval {
@@ -30,6 +33,7 @@ impl StandInCommandApproval {
             Self::Manual => "manual",
             Self::Ai => "ai",
             Self::Automatic => "automatic",
+            Self::AutomaticConfirmed => "automatic-confirmed",
         }
     }
 }
@@ -126,15 +130,38 @@ pub struct ExecutionRequest {
     pub auth_token: Option<String>,
     pub runtime_auth_token: Option<String>,
     pub skill_identity_token: Option<String>,
+    /// Set only by the authenticated platform task adapter on a device.
+    #[serde(skip)]
+    pub platform_device_execution: bool,
     /// Set by the device from its RuntimeWork task, never from a dispatch payload.
     #[serde(skip)]
     pub agent_home_runtime_task_id: Option<String>,
+    /// Set at launch from the task's locally owned Claude session binding.
+    #[serde(skip)]
+    pub bound_claude_session_id: Option<String>,
+    /// The verified project directory for that locally owned session.
+    #[serde(skip)]
+    pub bound_claude_journal_project: Option<String>,
+    /// An edit prepared by the owning Runtime from its local journal receipt.
+    #[serde(skip)]
+    pub claude_edit: Option<ClaudeEditFork>,
+    /// Identifies the original user input in an owned Claude turn.
+    #[serde(skip)]
+    pub claude_input_id: Option<String>,
     /// Derived by the owning Runtime from its trusted task record before launch.
     #[serde(skip)]
     pub stand_in_task_permissions: Option<StandInTaskPermissions>,
     /// Derived from verified settings without granting filesystem permissions.
     #[serde(skip)]
     pub stand_in_command_approval: Option<StandInCommandApproval>,
+    /// Current local role scope for native review of a bound Issue. Never a permission grant.
+    #[serde(skip)]
+    pub issue_review_responsibilities: Option<String>,
+    #[serde(skip)]
+    pub verified_dingtalk_source: Option<(i64, String)>,
+    /// Local owner input admitted by Runtime. The account is verified at read time.
+    #[serde(skip)]
+    pub direct_owner_id: Option<i64>,
     /// Set at launch for a trusted owner turn in a private assistant chat.
     #[serde(skip)]
     pub owner_stand_in_chat: bool,
@@ -157,6 +184,19 @@ where
             "expected string or number id, got {other}"
         ))),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeEditFork {
+    pub target_session_id: String,
+    pub replaced_user_id: String,
+    pub boundary: ClaudeEditBoundary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaudeEditBoundary {
+    First { user_offset: u64, journal_end: u64 },
+    After { parent_id: String },
 }
 
 impl Default for ExecutionRequest {
@@ -195,9 +235,17 @@ impl Default for ExecutionRequest {
             auth_token: None,
             runtime_auth_token: None,
             skill_identity_token: None,
+            platform_device_execution: false,
             agent_home_runtime_task_id: None,
+            bound_claude_session_id: None,
+            bound_claude_journal_project: None,
+            claude_input_id: None,
+            claude_edit: None,
             stand_in_task_permissions: None,
             stand_in_command_approval: None,
+            issue_review_responsibilities: None,
+            verified_dingtalk_source: None,
+            direct_owner_id: None,
             owner_stand_in_chat: false,
             stand_in_private_conversation: false,
             extra: Map::new(),
@@ -218,6 +266,10 @@ pub fn project_group_task_labels(labels: &Value) -> bool {
 }
 
 impl ExecutionRequest {
+    pub fn is_subscription(&self) -> bool {
+        self.extra.get("is_subscription").and_then(Value::as_bool) == Some(true)
+    }
+
     /// Project groups use their assigned Bot capabilities on every resumed turn.
     pub fn project_group_execution(&self) -> bool {
         self.extra
@@ -464,25 +516,33 @@ mod tests {
         let request: ExecutionRequest = serde_json::from_value(json!({
             "stand_in_task_permissions": {"permissionMode": "full-access"},
             "stand_in_command_approval": "manual",
+            "issue_review_responsibilities": "forged",
             "owner_stand_in_chat": true,
+            "direct_owner_id": 7,
             "stand_in_private_conversation": true
         }))
         .unwrap();
         assert_eq!(request.stand_in_task_permissions, None);
         assert_eq!(request.stand_in_command_approval, None);
+        assert_eq!(request.issue_review_responsibilities, None);
         assert!(!request.owner_stand_in_chat);
+        assert_eq!(request.direct_owner_id, None);
         assert!(!request.stand_in_private_conversation);
         let trusted = ExecutionRequest {
             stand_in_task_permissions: Some(StandInTaskPermissions::default()),
             stand_in_command_approval: Some(super::StandInCommandApproval::Manual),
+            issue_review_responsibilities: Some("local scope".into()),
             owner_stand_in_chat: true,
+            direct_owner_id: Some(7),
             stand_in_private_conversation: true,
             ..Default::default()
         };
         let serialized = serde_json::to_value(trusted).unwrap();
         assert!(serialized["stand_in_task_permissions"].is_null());
         assert!(serialized["stand_in_command_approval"].is_null());
+        assert!(serialized["issue_review_responsibilities"].is_null());
         assert!(serialized["owner_stand_in_chat"].is_null());
+        assert!(serialized["direct_owner_id"].is_null());
         assert!(serialized["stand_in_private_conversation"].is_null());
     }
 }

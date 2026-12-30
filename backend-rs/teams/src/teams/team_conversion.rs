@@ -43,30 +43,30 @@ pub(crate) struct Preloaded {
 /// `exclude_none` drops a null value, matching `dump_team_display_config`.
 #[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
-struct TeamDisplayConfigInput {
+pub(crate) struct TeamDisplayConfigInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     show_final_answer_only: Option<OpaqueJson>,
 }
 
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
-struct TeamSpecInput {
-    members: Option<Vec<Option<TeamMember>>>,
-    quick_phrases: Option<Vec<Option<String>>>,
+pub(crate) struct TeamSpecInput {
+    pub(crate) members: Option<Vec<Option<TeamMember>>>,
+    pub(crate) quick_phrases: Option<Vec<Option<String>>>,
     #[serde(rename = "modeSpec")]
-    mode_spec: Option<BTreeMap<String, Option<OpaqueJson>>>,
+    pub(crate) mode_spec: Option<BTreeMap<String, Option<OpaqueJson>>>,
     #[serde(rename = "displayConfig")]
-    display_config: Option<TeamDisplayConfigInput>,
+    pub(crate) display_config: Option<TeamDisplayConfigInput>,
     #[serde(rename = "inputPlaceholder")]
-    input_placeholder: Option<BTreeMap<String, Option<OpaqueJson>>>,
-    bind_mode: Option<OpaqueJson>,
-    description: Option<OpaqueJson>,
+    pub(crate) input_placeholder: Option<Placeholder>,
+    pub(crate) bind_mode: Option<OpaqueJson>,
+    pub(crate) description: Option<OpaqueJson>,
     #[serde(rename = "collaborationModel")]
-    collaboration_model: Option<String>,
-    icon: Option<OpaqueJson>,
+    pub(crate) collaboration_model: Option<String>,
+    pub(crate) icon: Option<OpaqueJson>,
     #[serde(rename = "requiresWorkspace")]
-    requires_workspace: Option<OpaqueJson>,
-    capability: Option<TeamCapabilityInput>,
+    pub(crate) requires_workspace: Option<OpaqueJson>,
+    pub(crate) capability: Option<TeamCapabilityInput>,
 }
 
 /// The Team document fields used by this endpoint.
@@ -100,24 +100,24 @@ struct KindDocumentInput {
 }
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
-struct TeamCapabilityInput {
+pub(crate) struct TeamCapabilityInput {
     #[serde(rename = "publishStatus")]
-    publish_status: Option<OpaqueJson>,
+    pub(crate) publish_status: Option<OpaqueJson>,
 }
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
-struct TeamMember {
+pub(crate) struct TeamMember {
     #[serde(rename = "botRef")]
-    bot_ref: Option<TeamReference>,
-    prompt: Option<String>,
-    role: Option<String>,
+    pub(crate) bot_ref: Option<TeamReference>,
+    pub(crate) prompt: Option<String>,
+    pub(crate) role: Option<String>,
     #[serde(rename = "requireConfirmation")]
-    require_confirmation: Option<bool>,
+    pub(crate) require_confirmation: Option<bool>,
     #[serde(rename = "contextPassing")]
-    context_passing: Option<String>,
+    pub(crate) context_passing: Option<String>,
 }
 /// Filter only top-level nulls. Callers retain their own {} versus null policy.
-fn compact_fields(
+pub(crate) fn compact_fields(
     fields: &Option<BTreeMap<String, Option<OpaqueJson>>>,
 ) -> BTreeMap<&str, &OpaqueJson> {
     fields
@@ -128,13 +128,13 @@ fn compact_fields(
 }
 
 /// The Team CRD JSON projection used for member and spec access.
-struct TeamCrd {
-    document: CrdDocument,
-    input: TeamSpecInput,
+pub(crate) struct TeamCrd {
+    pub(crate) document: CrdDocument,
+    pub(crate) input: TeamSpecInput,
 }
 
 impl TeamCrd {
-    fn members(&self) -> impl Iterator<Item = &TeamMember> {
+    pub(crate) fn members(&self) -> impl Iterator<Item = &TeamMember> {
         self.input
             .members
             .iter()
@@ -142,7 +142,7 @@ impl TeamCrd {
             .filter_map(|member| member.as_ref())
     }
 
-    fn labels(&self) -> Option<&crate::crd::CrdLabels> {
+    pub(crate) fn labels(&self) -> Option<&crate::crd::CrdLabels> {
         self.document.metadata.as_ref()?.labels.as_ref()
     }
 }
@@ -502,8 +502,7 @@ pub(crate) fn team_item(
     // `dump_team_display_config` runs on the typed `TeamDisplayConfig` model, so
     // the response only ever carries the declared `show_final_answer_only` key.
     let display_config = crd.input.display_config.clone().unwrap_or_default();
-    let placeholder_fields = compact_fields(&crd.input.input_placeholder);
-    let input_placeholder = (!placeholder_fields.is_empty()).then_some(placeholder_fields);
+    let input_placeholder = &crd.input.input_placeholder;
     let quick_phrases = crd
         .input
         .quick_phrases
@@ -703,14 +702,14 @@ fn json_value(
 
 /// Shell kind type: `spec.shellType` with `spec.runtime` as the
 /// backward-compatible alias (`ShellSpec.shellType` validation alias).
-fn shell_kind_type(kind_json: &OpaqueJson) -> Option<String> {
+pub(crate) fn shell_kind_type(kind_json: &OpaqueJson) -> Option<String> {
     let spec = kind_spec(kind_json)?;
     spec.shell_type.or(spec.runtime)
 }
 
 /// `_recommended_mode`: `both` when both modes, `code` when code only,
 /// otherwise `chat`.
-fn recommended_mode(modes: &[Option<String>]) -> &'static str {
+pub(crate) fn recommended_mode(modes: &[Option<String>]) -> &'static str {
     let has = |mode: &str| modes.iter().any(|value| value.as_deref() == Some(mode));
     if has("chat") && has("code") {
         "both"
@@ -723,7 +722,7 @@ fn recommended_mode(modes: &[Option<String>]) -> &'static str {
 
 /// agent_type mapping (`ClaudeCode`->claude, `Agno`->agno, `Dify`->dify,
 /// `Chat`->chat, others lowercase).
-fn agent_type_from_shell(shell_type: &str) -> String {
+pub(crate) fn agent_type_from_shell(shell_type: &str) -> String {
     match shell_type {
         "Agno" => "agno".to_string(),
         "ClaudeCode" => "claude".to_string(),
@@ -734,7 +733,7 @@ fn agent_type_from_shell(shell_type: &str) -> String {
 }
 
 /// `normalize_context_passing`: unsupported values become `none`.
-fn normalize_context_passing(value: Option<&str>) -> &str {
+pub(crate) fn normalize_context_passing(value: Option<&str>) -> &str {
     match value {
         Some("none" | "original_user" | "previous_bot" | "original_and_previous") => value.unwrap(),
         _ => "none",
@@ -743,7 +742,7 @@ fn normalize_context_passing(value: Option<&str>) -> &str {
 
 /// pydantic naive-datetime serialization: `YYYY-MM-DDTHH:MM:SS` plus
 /// fractional seconds when nonzero.
-fn datetime_value(value: NaiveDateTime) -> String {
+pub(crate) fn datetime_value(value: NaiveDateTime) -> String {
     let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     if value.and_utc().timestamp_subsec_nanos() == 0 {
         base
@@ -757,3 +756,25 @@ mod tests;
 
 #[cfg(test)]
 mod access_policy_tests;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct Placeholder {
+    en: Option<String>,
+    zh: Option<String>,
+    mobile: Option<Localized>,
+    desktop: Option<Localized>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Localized {
+    en: Option<String>,
+    zh: Option<String>,
+}
+
+#[test]
+fn team_placeholder_preserves_null_locales_and_device_defaults() {
+    let p: Placeholder = serde_json::from_str(r#"{"zh":"x","mobile":{"en":"y"}}"#).unwrap();
+    assert_eq!(
+        serde_json::to_value(p).unwrap(),
+        serde_json::json!({"en":null,"zh":"x","desktop":null,"mobile":{"en":"y","zh":null}})
+    );
+}

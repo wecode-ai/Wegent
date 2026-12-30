@@ -55,6 +55,12 @@ pub(super) async fn merge_metadata<T: MysqlTransaction>(
         .unwrap_or("local")
         .to_owned();
 
+    if let Some(views) = &update.board_views {
+        metadata.insert("board_views".into(), views.clone());
+    }
+    if let Some(mode) = &update.membership_mode {
+        metadata.insert("membership_mode".into(), Value::String(mode.clone()));
+    }
     if update.has("tags")
         && let Some(tags) = update.tags.as_ref()
     {
@@ -138,7 +144,7 @@ pub(super) async fn merge_metadata<T: MysqlTransaction>(
         let grant = existing_grant(transaction, project_id).await?;
         let visible = match update.visibility.as_deref() {
             Some(visibility) => visibility != "private",
-            None => grant.as_ref().is_some_and(|grant| grant == APPROVED),
+            None => grant.as_ref().is_some_and(|grant| grant.status == APPROVED),
         };
         if !visible && update.public_access.is_some() {
             return Err(MergeError::Rejected(
@@ -146,16 +152,19 @@ pub(super) async fn merge_metadata<T: MysqlTransaction>(
             ));
         }
         if visible {
-            grant_role = Some(
-                update
-                    .public_access
-                    .as_ref()
-                    .and_then(|grant| grant.get("role"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .or_else(|| grant.clone())
-                    .unwrap_or_else(|| "Viewer".to_owned()),
-            );
+            let role = update
+                .public_access
+                .as_ref()
+                .and_then(|v| v["role"].as_str())
+                .or_else(|| grant.as_ref().map(|r| r.role.as_str()))
+                .unwrap_or("Viewer");
+            if let Some(row) = &grant {
+                if row.role != role || row.status != APPROVED {
+                    transaction.execute("UPDATE resource_members SET `role`=?, status='approved', updated_at=now() WHERE resource_members.id = ?",(role,row.id)).await.map_err(MergeError::Db)?;
+                }
+            } else {
+                grant_role = Some(role.to_owned());
+            }
         } else if grant.is_some() {
             // `db.delete(grant)`: drop the approved all-signed-in-users grant
             // so the project becomes private again.
@@ -168,17 +177,19 @@ pub(super) async fn merge_metadata<T: MysqlTransaction>(
     })
 }
 
-/// The stored `status` of the project's all-signed-in-users grant, when one
-/// exists (`db.query(ResourceMember).filter(...).one_or_none()`).
+#[derive(Debug, FromMysqlRow)]
+struct GrantRow {
+    #[mysql(rename = "resource_members_id")]
+    id: i64,
+    #[mysql(rename = "resource_members_role")]
+    role: String,
+    #[mysql(rename = "resource_members_status")]
+    status: String,
+}
 async fn existing_grant<T: MysqlTransaction>(
     transaction: &mut T,
     project_id: i64,
-) -> Result<Option<String>, MergeError> {
-    #[derive(Debug, FromMysqlRow)]
-    struct GrantRow {
-        #[mysql(rename = "resource_members_status")]
-        status: Option<String>,
-    }
+) -> Result<Option<GrantRow>, MergeError> {
     let project_id = project_id.to_string();
     let row: Option<GrantRow> = transaction
         .fetch_optional(
@@ -187,7 +198,7 @@ async fn existing_grant<T: MysqlTransaction>(
         )
         .await
         .map_err(MergeError::Db)?;
-    Ok(row.and_then(|row| row.status))
+    Ok(row)
 }
 
 async fn remove_grant<T: MysqlTransaction>(

@@ -1,6 +1,15 @@
-import { IndependentIssueDialog } from './IndependentIssueDialog'
-import { revealWorkspaceTab } from '@/components/layout/workspace-panels/revealWorkspaceTab'
+import { ActiveIssuePage } from './DesktopCollaborationShell'
+import { IndependentIssueDialog } from './IssueEditorViews'
+import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
+import {
+  RIGHT_SPLIT_MAIN_MIN_WIDTH,
+  RIGHT_SPLIT_PANEL_MIN_WIDTH,
+  useResizableRightPanel,
+} from '@/components/layout/workspace-panels/useResizableWorkspacePanel'
 import { WorkspaceTitleTab } from '@/components/layout/workspace-panels/WorkspaceTitleTab'
+import { WorkbenchSideHeaderPortal } from '@/components/topnav/TitlebarActionsPortal'
+import { useRightPanelTitlebarRef } from '@/components/topnav/useRightPanelTitlebarRef'
+import { useMyWorkHeaderSlot } from './useMyWorkHeaderSlot'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import type {
@@ -11,15 +20,11 @@ import type {
   WorkspaceRuntimeTaskAddress,
   WorkspaceTaskBinding,
 } from '@wegent/collaboration'
-import {
-  IssueDetailDraftProvider,
-  issueNeedsUser,
-  pendingIssueHumanRequests,
-} from '@wegent/collaboration'
+import { IssueDetailDraftProvider, pendingIssueHumanRequests } from '@wegent/collaboration'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
-import { useFocusRequest } from '@wegent/collaboration/dom-events'
+import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Circle, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
+import { ArrowLeft, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
 import {
   useCallback,
   useId,
@@ -27,14 +32,22 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
+  type CSSProperties,
   type ReactNode,
+  type UIEvent,
 } from 'react'
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
 import {
   PersonalHome,
+  PersonalIssueStatusIcon,
+  isPersonalHomeProgrammaticScroll,
+  setPersonalHomeScrollTop,
   usePersonalHomeIssues,
   usePersonalIssueSources,
+  type PersonalHomeActions,
   type PersonalHomeIssueOrder,
+  type PersonalHomePendingItemList,
 } from '@wegent/collaboration/platform'
 import { useIndependentIssues } from './independentIssuesContext'
 import { subscribePersonalIssueChanges } from './personalIssueChanges'
@@ -59,9 +72,16 @@ export interface PersonalHomeIssueDetailContext {
 }
 
 export interface PersonalHomeCollaborationWork {
-  pendingIssues: WorkspaceMyWorkItem[]
+  pendingIssues: PersonalHomePendingItemList
   onOpenIssue(issue: WorkspaceMyWorkItem): void
 }
+
+const PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY =
+  'wework.desktop.personal-home.sidebar-width-ratio'
+const PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT = 'wework:personal-home-sidebar-width-ratio'
+const PERSONAL_HOME_SIDEBAR_COLLAPSE_WIDTH = RIGHT_SPLIT_PANEL_MIN_WIDTH - 80
+const PERSONAL_HOME_SIDEBAR_WIDTH_CSS_VAR = '--personal-home-sidebar-width'
+const PERSONAL_HOME_SIDEBAR_DRAG_WIDTH_CSS_VAR = '--personal-home-sidebar-drag-width'
 
 const issueTabId = (project: CollaborationProject, issue: WorkspaceMyWorkItem) =>
   `${project.project_store}:${project.id}:${issue.id}`
@@ -70,13 +90,17 @@ export function WeworkPersonalHome({
   active = true,
   entryRequestKey,
   userId,
+  currentUserName,
   localUserIds,
   projects,
   sources,
   draftScope = sources,
+  actions,
   createIssue,
   renderIssueDetail,
+  onOpenProject,
   onOpenProjectIssue,
+  onSearchIssues,
   conversation,
   createdIssue,
   onCreatedIssueHandled,
@@ -84,10 +108,12 @@ export function WeworkPersonalHome({
   active?: boolean
   entryRequestKey?: number
   userId: number
+  currentUserName?: string
   localUserIds?: readonly (string | number)[]
   projects: CollaborationProject[]
   sources: SharedWorkspaceApi[]
   draftScope?: unknown
+  actions: PersonalHomeActions
   createIssue: ReactNode
   createdIssue?: {
     key: string
@@ -97,12 +123,17 @@ export function WeworkPersonalHome({
   }
   onCreatedIssueHandled?(key: string): void
   renderIssueDetail(context: PersonalHomeIssueDetailContext): ReactNode
+  onOpenProject(project: CollaborationProject): void
   onOpenProjectIssue?(projectId: string, issueId: string): void
+  onSearchIssues?(): void
   conversation(active: boolean, work: PersonalHomeCollaborationWork): ReactNode
 }) {
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(active && isDesktop)
   const panelId = useId()
+  // Mount the project editor on demand, then keep local drafts and attachments across toggles.
+  const [composerOpen, setComposerOpen] = useState<boolean>()
   const composerRegion = useRef<HTMLDivElement>(null)
   const composerFocusTarget = useMemo(
     () => ({
@@ -126,9 +157,11 @@ export function WeworkPersonalHome({
     () => composerFocusTarget.current?.focus(),
     [composerFocusTarget]
   )
-  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: Boolean(entryRequestKey) })
-  const [showCompleted, setShowCompleted] = useState(false)
-  const [assignedOnly, setAssignedOnly] = useState(true)
+  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: composerOpen === true })
+  const [scope, setScope] = useState<ComponentProps<typeof PersonalHome>['scope']>('assigned')
+  const [status, setStatus] = useState<ComponentProps<typeof PersonalHome>['status']>('open')
+  const showCompleted = status !== 'open'
+  const assignedOnly = scope === 'assigned'
   const [order, setOrder] = useState<PersonalHomeIssueOrder>('attention')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const sidebarVisible = !isDesktop || !sidebarCollapsed
@@ -146,6 +179,22 @@ export function WeworkPersonalHome({
   const [activeTab, setActiveTab] = useState('stand-in')
   const viewport = useRef<HTMLDivElement>(null)
   const sidebar = useRef<HTMLElement>(null)
+  const desktopSidebarActive = active && isDesktop && !sidebarCollapsed
+  const setSidebarRef = useRightPanelTitlebarRef(sidebar, desktopSidebarActive)
+  const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop, {
+    ignoreZero: true,
+  })
+  const setViewportRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      viewport.current = element
+      const stopMeasuring = measureViewportWidth(element)
+      return () => {
+        stopMeasuring?.()
+        viewport.current = null
+      }
+    },
+    [measureViewportWidth]
+  )
   const [workspaceFocus, setWorkspaceFocus] = useState<{
     target: 'detail' | 'list'
     captureList?: boolean
@@ -155,10 +204,49 @@ export function WeworkPersonalHome({
   const returnFocus = useRef<HTMLElement | null>(null)
   const [detailExpanded, setDetailExpanded] = useState(false)
   const [expandedTabs, setExpandedTabs] = useState<ReadonlySet<string>>(new Set())
-  const tabsViewport = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    revealWorkspaceTab(tabsViewport.current)
-  }, [activeTab, issueTabs.length])
+  const sidebarExpanded = detailExpanded || expandedTabs.has(activeTab)
+  const {
+    width: sidebarWidth,
+    resizing: sidebarResizing,
+    minWidth: sidebarMinWidth,
+    maxWidth: sidebarMaxWidth,
+    handleResizeStart: handleSidebarResizeStart,
+    handleKeyDown: handleSidebarResizeKeyDown,
+    handleReset: handleSidebarResizeReset,
+  } = useResizableRightPanel({
+    containerRef: viewport,
+    panelRef: sidebar,
+    containerWidth: viewportWidth,
+    dragCssVarName: PERSONAL_HOME_SIDEBAR_DRAG_WIDTH_CSS_VAR,
+    minPanelWidth: RIGHT_SPLIT_PANEL_MIN_WIDTH,
+    minMainWidth: RIGHT_SPLIT_MAIN_MIN_WIDTH,
+    collapsePanelWidth: PERSONAL_HOME_SIDEBAR_COLLAPSE_WIDTH,
+    storageKey: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY,
+    syncEventName: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT,
+    expanded: sidebarExpanded,
+    enabled: desktopSidebarActive,
+    onCollapse: () => setSidebarCollapsed(true),
+  })
+  const isXlViewport = (typeof window !== 'undefined' ? window.innerWidth : viewportWidth) >= 1280
+  const defaultSidebarAriaWidth =
+    sidebarMinWidth !== undefined && sidebarMaxWidth !== undefined
+      ? Math.min(
+          sidebarMaxWidth,
+          Math.max(
+            sidebarMinWidth,
+            sidebarExpanded
+              ? Math.round(Math.min(viewportWidth * 0.75, 1152))
+              : activeTab === 'stand-in'
+                ? isXlViewport
+                  ? 384
+                  : 320
+                : isXlViewport
+                  ? 448
+                  : 384
+          )
+        )
+      : undefined
+  const sidebarAriaWidth = sidebarWidth ?? defaultSidebarAriaWidth
   useLayoutEffect(() => {
     const root = viewport.current
     const panel = sidebar.current
@@ -170,19 +258,25 @@ export function WeworkPersonalHome({
         listPosition.current = root.scrollTop
         returnFocus.current = root.querySelector<HTMLElement>('[aria-current="true"] button')
       }
-      root.scrollTop += panel.getBoundingClientRect().top - root.getBoundingClientRect().top
+      setPersonalHomeScrollTop(
+        root,
+        Math.max(
+          0,
+          root.scrollTop + panel.getBoundingClientRect().top - root.getBoundingClientRect().top
+        )
+      )
       panel
         .querySelector<HTMLElement>('[role="tabpanel"]:not([inert])')
         ?.focus({ preventScroll: true })
     } else {
-      root.scrollTop = listPosition.current
+      setPersonalHomeScrollTop(root, listPosition.current)
       const list = composerRegion.current?.closest('section')
       const target = returnFocus.current?.isConnected ? returnFocus.current : list
       target?.focus({ preventScroll: true })
     }
   }, [workspaceFocus, isDesktop])
   const independent = useIndependentIssues()
-  const workSources = usePersonalIssueSources(sources, independent)
+  const workSources = usePersonalIssueSources(sources, independent, status === 'archived')
   const activeIssueTab = issueTabs.find(tab => tab.id === activeTab)
   const changeTabExpansion = (id: string, expanded: boolean) =>
     setExpandedTabs(current => {
@@ -192,6 +286,23 @@ export function WeworkPersonalHome({
       else next.delete(id)
       return next
     })
+  const projectsById = useMemo(
+    () => new Map(projects.map(project => [project.id, project])),
+    [projects]
+  )
+  const selectPendingIssue = useMemo(() => {
+    return (item: WorkspaceMyWorkItem) => {
+      const project = projectsById.get(item.cloud_project_id)
+      if (!project || item.archived_at || ['completed', 'cancelled'].includes(item.status))
+        return null
+      const viewer =
+        project.project_store === 'local'
+          ? (localUserIds ?? [userId])
+          : (project.current_user_id ?? userId)
+      const requests = pendingIssueHumanRequests(item, viewer)
+      return requests.length ? { ...item, human_requests: requests } : null
+    }
+  }, [projectsById, localUserIds, userId])
   const state = usePersonalHomeIssues(
     workSources,
     active,
@@ -199,17 +310,22 @@ export function WeworkPersonalHome({
     showCompleted,
     localUserIds ?? [userId],
     order,
-    undefined,
+    scope,
     createdIssue ? { key: createdIssue.key, onHandled: onCreatedIssueHandled } : undefined,
-    subscribePersonalIssueChanges
+    subscribePersonalIssueChanges,
+    selectPendingIssue
   )
   const openIssue = (
     issue: CollaborationIssue,
     taskRequest?: PersonalHomeIssueDetailContext['taskRequest'],
     captureList = false
   ) => {
-    const project = projects.find(project => project.id === issue.cloud_project_id)
-    if (!project && issue.cloud_project_id) return
+    const project = projectsById.get(issue.cloud_project_id)
+    if (issue.can_view_detail === false) return
+    if (!project && issue.cloud_project_id) {
+      if (issue.invited_only) onOpenProjectIssue?.(String(issue.cloud_project_id), issue.id)
+      return
+    }
     const summary: WorkspaceMyWorkItem = {
       project_name: project?.name ?? '',
       project_key: project?.project_key ?? '',
@@ -235,7 +351,7 @@ export function WeworkPersonalHome({
   const [recentCreation, setRecentCreation] = useState<{
     issueId: WorkspaceMyWorkItem['id']
     projectId: WorkspaceMyWorkItem['cloud_project_id']
-    assignedOnly: boolean
+    scope: typeof scope
     order: PersonalHomeIssueOrder
   }>()
   const [detailScope, setDetailScope] = useState({ userId, sources })
@@ -259,13 +375,17 @@ export function WeworkPersonalHome({
       createdIssue.project.project_store === 'local'
         ? (localUserIds ?? [userId])
         : [createdIssue.project.current_user_id ?? userId]
-    const scope =
-      assignedOnly && ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
-    setAssignedOnly(scope)
+    const createdScope = ownIds.some(
+      id => String(id) === String(createdIssue.issue.assignee_user_id)
+    )
+      ? 'assigned'
+      : 'created'
+    setScope(createdScope)
+    setStatus('open')
     setRecentCreation({
       issueId: createdIssue.issue.id,
       projectId: createdIssue.issue.cloud_project_id,
-      assignedOnly: scope,
+      scope: createdScope,
       order,
     })
     const id = issueTabId(createdIssue.project, createdIssue.issue)
@@ -292,50 +412,86 @@ export function WeworkPersonalHome({
       setWorkspaceFocus({ target: next === 'stand-in' ? 'list' : 'detail' })
     }
   }
-  const firstUse = !projects.length && !independent?.api
+  const handleViewportScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget
+    if (isPersonalHomeProgrammaticScroll(el)) return
+    if (!state.hasMore || !state.canAutoLoadMore) return
+    if (el.scrollHeight <= el.clientHeight) return
+    const itemsRegion = el.querySelector<HTMLElement>('[data-testid="personal-home-items-region"]')
+    const regionRect = itemsRegion?.getBoundingClientRect()
+    const viewportRect = el.getBoundingClientRect()
+    const nearRegionBottom =
+      regionRect && viewportRect.height > 0 && regionRect.height > 0
+        ? regionRect.bottom > viewportRect.top && regionRect.bottom - viewportRect.bottom <= 120
+        : el.scrollHeight - el.scrollTop - el.clientHeight <= 120
+    if (nearRegionBottom) {
+      void state.loadMore({ retryFailed: false })
+    }
+  }
   return (
     <IssueDetailDraftProvider key={userId} scope={draftScope}>
+      {activeIssueTab && (
+        <ActiveIssuePage
+          active={active && sidebarVisible}
+          issueId={activeIssueTab.issue.id}
+          project={activeIssueTab.project}
+        />
+      )}
       <div
-        ref={viewport}
+        ref={setViewportRef}
+        onScroll={handleViewportScroll}
         className="isolate flex h-full min-h-0 flex-col overflow-auto lg:flex-row lg:overflow-hidden"
         data-testid="personal-home"
       >
         <PersonalHome
+          workbench
+          workbenchHeaderSlot={workbenchHeaderSlot}
+          onSearchIssues={onSearchIssues}
           composerRegion={composerRegion}
+          composerOpen={composerOpen}
+          onToggleComposer={() => setComposerOpen(open => !open)}
           focusComposer={focusComposer}
+          actions={actions}
           createIssue={createIssue}
-          firstUse={firstUse}
-          setAssignedOnly={setAssignedOnly}
-          setShowCompleted={setShowCompleted}
+          scope={scope}
+          setScope={setScope}
+          status={status}
+          setStatus={setStatus}
+          allowArchived={Boolean(independent?.api)}
           setOrder={setOrder}
           headerAction={
             <ControlButton
-              variant="unstyled"
+              variant="ghost"
+              size="icon"
               type="button"
               data-testid="personal-home-toggle-sidebar"
+              aria-label={t(
+                sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar'
+              )}
               aria-expanded={!sidebarCollapsed}
               aria-controls={`${panelId}-sidebar`}
               onClick={() => setSidebarCollapsed(value => !value)}
-              className="hidden h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm text-text-secondary hover:bg-muted keyboard:focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)] lg:inline-flex"
+              className="hidden shrink-0 text-text-secondary lg:inline-flex"
             >
               {sidebarCollapsed ? (
                 <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
               ) : (
                 <PanelRightClose aria-hidden="true" className="h-4 w-4" />
               )}
-              {t(sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar')}
             </ControlButton>
           }
           list={{
             userId,
+            currentUserName,
             localUserIds,
-            projects,
+            projects: status === 'archived' ? [] : projects,
             state,
             showCompleted,
             assignedOnly,
             order,
             active,
             unassignedUserId: independent?.userId,
+            onOpenProject,
             selectedIssue: activeIssueTab?.issue,
             onOpenIssue: issue => openIssue(issue, undefined, true),
             onOpenTask: (issue, binding) =>
@@ -343,9 +499,11 @@ export function WeworkPersonalHome({
             renderActivity: props => <PersonalHomeIssueActivity {...props} />,
             translate: t,
             language: i18n.language,
+            revealRecentIssueInList: isDesktop,
             recentIssue:
               recentCreation &&
-              recentCreation.assignedOnly === assignedOnly &&
+              recentCreation.scope === scope &&
+              status === 'open' &&
               recentCreation.order === order
                 ? issueTabs.find(
                     (
@@ -361,11 +519,37 @@ export function WeworkPersonalHome({
                 : undefined,
           }}
         />
+        {isDesktop && !sidebarCollapsed && (
+          <RightPanelResizeHandle
+            testId="personal-home-resize-handle"
+            ariaLabel={t('workbench.resize_right_workspace_panel')}
+            controlsId={`${panelId}-sidebar`}
+            resizing={sidebarResizing}
+            width={sidebarAriaWidth}
+            minWidth={sidebarMinWidth}
+            maxWidth={sidebarMaxWidth}
+            valueText={
+              sidebarAriaWidth !== undefined
+                ? t('workbench.sidebar_width_pixels', { width: sidebarAriaWidth })
+                : undefined
+            }
+            className="hidden lg:block"
+            onPointerDown={handleSidebarResizeStart}
+            onKeyDown={handleSidebarResizeKeyDown}
+            onDoubleClick={handleSidebarResizeReset}
+          />
+        )}
         <aside
-          ref={sidebar}
+          ref={setSidebarRef}
           id={`${panelId}-sidebar`}
           aria-label={t('personalHome.standIn')}
-          className={`flex ${!isDesktop && activeTab !== 'stand-in' ? 'min-h-full' : 'min-h-96'} min-w-0 flex-col border-t border-border lg:h-full lg:shrink-0 lg:border-l lg:border-t-0 ${sidebarCollapsed ? 'lg:hidden' : ''} ${detailExpanded || expandedTabs.has(activeTab) ? 'lg:w-[min(75%,72rem)]' : activeTab === 'stand-in' ? 'lg:w-80 xl:w-96' : 'lg:w-96 xl:w-[28rem]'}`}
+          data-layout-resizing={sidebarResizing ? 'true' : undefined}
+          className={`flex ${!isDesktop && activeTab !== 'stand-in' ? 'min-h-full' : 'min-h-96'} min-w-0 flex-col border-t border-border lg:h-full lg:shrink-0 lg:border-l lg:border-t-0 ${sidebarCollapsed ? 'lg:hidden' : ''} ${sidebarResizing || sidebarWidth !== null ? 'lg:w-[var(--personal-home-sidebar-drag-width,var(--personal-home-sidebar-width))]' : sidebarExpanded ? 'lg:w-[max(260px,min(75%,calc(100%-360px),72rem))]' : activeTab === 'stand-in' ? 'lg:w-80 xl:w-96' : 'lg:w-96 xl:w-[28rem]'}`}
+          style={
+            sidebarWidth !== null
+              ? ({ [PERSONAL_HOME_SIDEBAR_WIDTH_CSS_VAR]: `${sidebarWidth}px` } as CSSProperties)
+              : undefined
+          }
           data-testid="personal-home-stand-in"
         >
           {!isDesktop && activeTab !== 'stand-in' && (
@@ -384,63 +568,64 @@ export function WeworkPersonalHome({
               {t('personalHome.backToIssues')}
             </ControlButton>
           )}
-          <TabsRoot
-            value={`${panelId}-${activeTab}-tab`}
-            onValueChange={next => {
-              if (next === `${panelId}-stand-in-tab`) {
-                setWorkspaceFocus(null)
-                setActiveTab('stand-in')
-                return
-              }
-              const tab = issueTabs.find(tab => `${panelId}-${tab.id}-tab` === next)
-              if (tab) {
-                setWorkspaceFocus(null)
-                setActiveTab(tab.id)
-              }
-            }}
-            render={<div className="contents" />}
-          >
-            <TabsList
-              ref={tabsViewport}
-              aria-label={t('personalHome.workspaceTabs')}
-              data-testid="personal-home-tabs"
-              className="flex h-12 min-h-12 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border px-3 lg:h-10 lg:min-h-10"
-            >
-              <WorkspaceTitleTab
-                id={`${panelId}-stand-in-tab`}
-                controls={`${panelId}-stand-in-panel`}
-                testId="personal-home-tab-stand-in"
-                active={activeTab === 'stand-in'}
-                label={t('personalHome.standInTab')}
-                icon={<UserRound aria-hidden="true" className="h-4 w-4" />}
-                onSelect={() => {
+          <WorkbenchSideHeaderPortal active={desktopSidebarActive}>
+            <TabsRoot
+              value={`${panelId}-${activeTab}-tab`}
+              onValueChange={next => {
+                if (next === `${panelId}-stand-in-tab`) {
                   setWorkspaceFocus(null)
                   setActiveTab('stand-in')
-                }}
-              />
-              {issueTabs.map(tab => (
+                  return
+                }
+                const tab = issueTabs.find(tab => `${panelId}-${tab.id}-tab` === next)
+                if (tab) {
+                  setWorkspaceFocus(null)
+                  setActiveTab(tab.id)
+                }
+              }}
+              render={<div className="contents" />}
+            >
+              <TabsList
+                aria-label={t('personalHome.workspaceTabs')}
+                data-testid="personal-home-tabs"
+                className="electron-titlebar-interactive-region flex h-12 min-h-12 min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden px-3 lg:h-10 lg:min-h-10 [.workspace-split-header_&]:border-b-0"
+              >
                 <WorkspaceTitleTab
-                  id={`${panelId}-${tab.id}-tab`}
-                  controls={`${panelId}-${tab.id}-panel`}
-                  key={tab.id}
-                  testId={`personal-home-tab-${tab.issue.id}`}
-                  active={activeTab === tab.id}
-                  label={tab.issue.title}
-                  title={
-                    tab.project
-                      ? `${tab.project.name} · #${tab.issue.sequence_number} ${tab.issue.title}`
-                      : tab.issue.title
-                  }
-                  icon={<Circle aria-hidden="true" className="h-4 w-4" />}
+                  id={`${panelId}-stand-in-tab`}
+                  controls={`${panelId}-stand-in-panel`}
+                  testId="personal-home-tab-stand-in"
+                  active={activeTab === 'stand-in'}
+                  label={t('personalHome.standInTab')}
+                  icon={<UserRound aria-hidden="true" className="h-4 w-4" />}
                   onSelect={() => {
                     setWorkspaceFocus(null)
-                    setActiveTab(tab.id)
+                    setActiveTab('stand-in')
                   }}
-                  onClose={() => closeIssue(tab.id)}
                 />
-              ))}
-            </TabsList>
-          </TabsRoot>
+                {issueTabs.map(tab => (
+                  <WorkspaceTitleTab
+                    id={`${panelId}-${tab.id}-tab`}
+                    controls={`${panelId}-${tab.id}-panel`}
+                    key={tab.id}
+                    testId={`personal-home-tab-${tab.issue.id}`}
+                    active={activeTab === tab.id}
+                    label={tab.issue.title}
+                    title={
+                      tab.project
+                        ? `${tab.project.name} · #${tab.issue.sequence_number} ${tab.issue.title}`
+                        : tab.issue.title
+                    }
+                    icon={<PersonalIssueStatusIcon status={tab.issue.status} />}
+                    onSelect={() => {
+                      setWorkspaceFocus(null)
+                      setActiveTab(tab.id)
+                    }}
+                    onClose={() => closeIssue(tab.id)}
+                  />
+                ))}
+              </TabsList>
+            </TabsRoot>
+          </WorkbenchSideHeaderPortal>
           <div
             id={`${panelId}-stand-in-panel`}
             role="tabpanel"
@@ -450,23 +635,7 @@ export function WeworkPersonalHome({
             inert={activeTab !== 'stand-in'}
           >
             {conversation(active && sidebarVisible && activeTab === 'stand-in', {
-              pendingIssues: state.items.flatMap(item => {
-                const project = projects.find(project => project.id === item.cloud_project_id)
-                if (
-                  !project ||
-                  item.archived_at ||
-                  ['completed', 'cancelled'].includes(item.status)
-                )
-                  return []
-                const viewer =
-                  project.project_store === 'local'
-                    ? (localUserIds ?? [userId])
-                    : (project.current_user_id ?? userId)
-                const requests = pendingIssueHumanRequests(item).filter(request =>
-                  issueNeedsUser({ ...item, human_requests: [request] }, viewer)
-                )
-                return requests.length ? [{ ...item, human_requests: requests }] : []
-              }),
+              pendingIssues: state.pendingItems,
               onOpenIssue: openIssue,
             })}
           </div>

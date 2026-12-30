@@ -4,6 +4,7 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 import {
+  hydrateRuntimeConversationTurns,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
 } from "./runtime-turns";
@@ -174,6 +175,31 @@ test("retains unattached child data without promoting it to root output while it
   });
   expect(pending[0].items).toEqual(children);
 });
+
+test('shares child views across text pages until an older tool resolves their owner', () => {
+  const initial = hydrateRuntimeConversationTurns([], [
+    { ...turn('boundary', [reply]), position: 20 },
+    { ...turn('child', children), position: 30 },
+  ], [])
+  const hidden = projectRuntimeConversationTurns(initial).at(-1)!
+  expect(hidden.blocks).toBeUndefined()
+  const earlier = { ...turn('earlier', [{ ...reply, id: 'earlier-text' }]), position: 10 }
+  const extended = hydrateRuntimeConversationTurns(initial, [earlier], [])
+  expect(projectRuntimeConversationTurns(extended).at(-1)).toBe(hidden)
+
+  // A regular tool can also own an item that was previously hidden.
+  const tool: RuntimeConversationItem = {
+    id: 'owner',
+    type: 'block',
+    block: { id: 'subagent-worker', type: 'tool', toolName: 'shell', status: 'done', createdAt: 1 },
+  }
+  const owner = { ...turn('owner-turn', [tool]), position: 1 }
+  const complete = hydrateRuntimeConversationTurns(extended, [owner], [])
+  expect(projectRuntimeConversationTurns(complete).at(-1)?.blocks?.map(block => block.id)).toEqual(
+    children.map(child => child.id)
+  )
+  expect(hidden.blocks).toBeUndefined()
+})
 
 test("uses the block identity when a transcript item has a separate identity", () => {
   const messages = projectRuntimeConversationTurns([

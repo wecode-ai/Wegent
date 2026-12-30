@@ -98,6 +98,47 @@ fn identity_tail_rank<'a>(index: &RuntimeWorkIndex, tail: &'a str) -> (bool, i64
 }
 
 impl RuntimeWorkIndex {
+    fn rotate_identity_conversation(&mut self, identity: &str, previous: &str, target: &str) {
+        self.tasks.update(previous, |task| {
+            let before = MetadataSnapshot::capture(task);
+            task.runtime_handle["standInIdentityHistorical"] = json!(true);
+            before.advance(task);
+        });
+        self.identity_conversations
+            .insert(identity.into(), target.into());
+        self.identity_conversation_instances
+            .insert(target.into(), identity.into());
+    }
+
+    pub(super) fn rotate_archived_identity(&mut self, id: &str) -> io::Result<()> {
+        let Some(task) = self.tasks.get(id).filter(|task| task.status == "archived") else {
+            return Ok(());
+        };
+        let origin = &task.runtime_handle["origin"];
+        if origin["type"] != "stand_in_identity" {
+            return Ok(());
+        }
+        let user = origin["userId"]
+            .as_i64()
+            .ok_or_else(|| io::Error::other("Missing Stand-in conversation owner"))?;
+        let identity =
+            crate::runtime_work::handler::stand_in_conversations::scoped_conversation_task_id(
+                user,
+                origin["standInId"].as_str(),
+                &origin["conversationScope"],
+            )
+            .map_err(|error| io::Error::other(error.message))?;
+        // Deleting an older instance must not rotate its successor.
+        if current(self, &identity) != id {
+            return Ok(());
+        }
+        if id != identity && self.identity_conversation_instances.get(id) != Some(&identity) {
+            return Err(io::Error::other("Stand-in conversation identity changed"));
+        }
+        self.rotate_identity_conversation(&identity, id, &next(&identity, id));
+        Ok(())
+    }
+
     /// Recover rotated identity mappings and historical markers if an older runtime rewrote `index.json`.
     pub(super) fn reconstruct_missing_identity_conversations(&mut self) {
         let mut rotated_by_identity = BTreeMap::<String, BTreeSet<String>>::new();
@@ -190,7 +231,7 @@ fn open_target(index: &RuntimeWorkIndex, identity: &str) -> String {
     let task = current(index, identity);
     if index.tasks.get(&task).is_some_and(|link| {
         link.status == "archived" && link.runtime_handle["origin"]["type"] == "stand_in_identity"
-    }) || index.deleted_archived_task_ids.contains_key(&task)
+    }) || index.has_current_tombstone(&task, current_time_ms())
     {
         return next(identity, &task);
     }
@@ -242,6 +283,7 @@ impl RuntimeWorkStore {
     }
 
     /// Reserve a distinct task before its first turn, preserving the previous task and its bindings.
+    #[cfg(test)]
     pub(in crate::runtime_work) fn reserve_identity_conversation(
         &self,
         identity: &str,
@@ -254,6 +296,48 @@ impl RuntimeWorkStore {
         identity: &str,
         expected: Option<&str>,
     ) -> io::Result<String> {
+        self.reserve_identity_target(identity, expected, None)
+    }
+
+    pub(in crate::runtime_work) fn next_identity_conversation(
+        &self,
+        identity: &str,
+        previous: &str,
+    ) -> String {
+        next(identity, previous)
+    }
+
+    pub(in crate::runtime_work) fn reserve_replacement_identity_conversation(
+        &self,
+        identity: &str,
+        previous: &str,
+        target: &str,
+    ) -> io::Result<String> {
+        self.reserve_identity_target(identity, Some(target), Some(previous))
+    }
+
+    fn reserve_identity_target(
+        &self,
+        identity: &str,
+        expected: Option<&str>,
+        replacement_for: Option<&str>,
+    ) -> io::Result<String> {
+        let choose_target = |index: &RuntimeWorkIndex| -> io::Result<String> {
+            let Some(previous) = replacement_for else {
+                return Ok(open_target(index, identity));
+            };
+            let target = next(identity, previous);
+            if current(index, identity) != previous
+                || index.tasks.contains_key(&target)
+                || index.has_current_tombstone(&target, current_time_ms())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Assistant conversation changed",
+                ));
+            }
+            Ok(target)
+        };
         let check = |target: &str| {
             if expected.is_some_and(|expected| expected != target) {
                 return Err(io::Error::new(
@@ -269,33 +353,29 @@ impl RuntimeWorkStore {
                 .index
                 .lock()
                 .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
-            let target = open_target(&index, identity);
+            let target = choose_target(&index)?;
             check(&target)?;
             if target == current(&index, identity) {
                 return Ok(target);
             }
         }
         let mut target = String::new();
-        self.change_index(|index| {
-            target = open_target(index, identity);
-            check(&target)?;
-            let previous = current(index, identity);
-            if target == previous {
-                return Ok(false);
-            }
-            index.tasks.update(&previous, |task| {
-                let before = MetadataSnapshot::capture(task);
-                task.runtime_handle["standInIdentityHistorical"] = json!(true);
-                before.advance(task);
-            });
-            index
-                .identity_conversations
-                .insert(identity.into(), target.clone());
-            index
-                .identity_conversation_instances
-                .insert(target.clone(), identity.into());
-            Ok(true)
-        })?;
+        self.change_index(
+            |index| {
+                let previous = current(index, identity);
+                vec![next(identity, &previous), previous]
+            },
+            |index| {
+                target = choose_target(index)?;
+                check(&target)?;
+                let previous = current(index, identity);
+                if target == previous {
+                    return Ok(false);
+                }
+                index.rotate_identity_conversation(identity, &previous, &target);
+                Ok(true)
+            },
+        )?;
         Ok(target)
     }
 
@@ -308,33 +388,78 @@ impl RuntimeWorkStore {
         if previous == target {
             return Ok(());
         }
-        self.change_index(|index| {
-            if current(index, identity) != target || index.tasks.contains_key(target) {
-                return Ok(false);
-            }
-            if previous == identity {
-                index.identity_conversations.remove(identity);
-            } else {
-                index
-                    .identity_conversations
-                    .insert(identity.into(), previous.into());
-            }
-            index.identity_conversation_instances.remove(target);
-            index.tasks.update(previous, |task| {
-                let before = MetadataSnapshot::capture(task);
-                if let Some(handle) = task.runtime_handle.as_object_mut() {
-                    handle.remove("standInIdentityHistorical");
+        self.change_index(
+            |_| vec![previous.to_owned(), target.to_owned()],
+            |index| {
+                // A failed first turn can arrive after deletion has committed
+                // the very same reservation. Never revive the deleted owner.
+                if current(index, identity) != target
+                    || index.tasks.contains_key(target)
+                    || !index.tasks.contains_key(previous)
+                    || index.has_current_tombstone(previous, current_time_ms())
+                {
+                    return Ok(false);
                 }
-                before.advance(task);
-            });
-            Ok(true)
-        })
+                if previous == identity {
+                    index.identity_conversations.remove(identity);
+                } else {
+                    index
+                        .identity_conversations
+                        .insert(identity.into(), previous.into());
+                }
+                index.identity_conversation_instances.remove(target);
+                index.tasks.update(previous, |task| {
+                    let before = MetadataSnapshot::capture(task);
+                    if let Some(handle) = task.runtime_handle.as_object_mut() {
+                        handle.remove("standInIdentityHistorical");
+                    }
+                    before.advance(task);
+                });
+                Ok(true)
+            },
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_tool_switch_preserves_the_original_task_and_can_release_failed_creation() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RuntimeWorkStore::new(root.path().join("index.json"));
+        let original = "stand-in-chat-7-primary";
+        store.upsert_task(RuntimeTaskLink {
+            local_task_id: original.into(),
+            thread_id: Some("original-thread".into()),
+            runtime: "codex".into(),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7}}),
+            ..Default::default()
+        });
+        let target = store.next_identity_conversation(original, original);
+        store
+            .reserve_replacement_identity_conversation(original, original, &target)
+            .unwrap();
+        assert_eq!(store.identity_conversation_target(original), target);
+        let previous = store.get_task(original).unwrap();
+        assert_eq!(previous.thread_id.as_deref(), Some("original-thread"));
+        assert_eq!(previous.runtime_handle["standInIdentityHistorical"], true);
+        assert_eq!(
+            store
+                .reserve_replacement_identity_conversation(original, original, &target)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        store
+            .release_uncreated_identity_conversation(original, original, &target)
+            .unwrap();
+        assert_eq!(store.identity_conversation_target(original), original);
+        assert!(
+            store.get_task(original).unwrap().runtime_handle["standInIdentityHistorical"].is_null()
+        );
+    }
 
     #[test]
     fn archived_identity_keeps_its_task_and_new_identity_survives_restore() {

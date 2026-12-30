@@ -6,7 +6,7 @@ sidebar_position: 32
 
 Wework remains a complete local app by default. Local Codex, local model configs, the local executor, local workspaces, and local conversations do not require Backend login or cloud devices. Cloud connection is an optional capability layer: after the user enters a Backend URL from the sidebar and signs in with the WeWork login flow, server models, cloud devices, and cloud Codex auth sync join the same workbench.
 
-Set `VITE_WEGENT_BACKEND_URL` at build time to provide the default Backend URL in Connect cloud. This value only prefills the field and remains editable; an existing local connection address takes precedence over the build default. When configured, the desktop account area shows "Wegent account / Not signed in" while disconnected and continues to open the full account menu. Users start cloud authorization through "Sign in to Wegent" at the top of that menu. After connection, the account area shows the cloud username and email; Log out in the account menu only disconnects the cloud connection.
+Set `VITE_WEGENT_BACKEND_URL` at build time to provide the default Backend URL in Connect cloud. This value only prefills the field and remains editable; an existing local connection address takes precedence over the build default. When configured, users who are signed out can open the cloud authorization dialog directly from "Sign in to Wegent" at the bottom of the sidebar. The adjacent gear opens the account menu. After connection, the account area shows the cloud username and email; Log out in the account menu only disconnects the cloud connection.
 
 Cloud connections support HTTP and HTTPS services, including private IP addresses and internal hostnames. The authorization page may use a different host or port from Backend; configure its reachable Web address through the server's WEWORK_AUTHORIZE_BASE_URL or FRONTEND_URL. HTTP traffic is unencrypted, so deployments should select a protocol appropriate for their network.
 
@@ -59,7 +59,7 @@ Plugin account authentication processes disable Python bytecode writes so import
 The desktop sidebar provides two cloud entry points with distinct responsibilities:
 
 - The workspace entry shows cloud connection status. It says "Connect cloud" while disconnected and "Cloud connection expired" after login expiry; clicking it allows the user to reconnect or select "Disconnect" to clear a failed or expired state and return to the disconnected state.
-- The account area always opens the account menu and does not change its click behavior with login state. While signed out, "Sign in to Wegent" appears at the top of the menu, and Settings, Check for updates, and Remaining usage stay accessible.
+- While signed out, use the gear next to "Sign in to Wegent" to access Settings, Check for updates, and remaining usage. After signing in, select the account name to open the same menu.
 - After connection, the account area shows the cloud username and email, while the workspace entry shows the cloud host, cloud user, and online cloud device count.
 - Expired or failed cloud connections do not block local features.
 
@@ -89,6 +89,8 @@ New-chat composer preferences follow the same connection ownership. When disconn
 Wework cloud runtime execution uses the same app IPC protocol as local mode. The frontend connects to the Backend `/wework-runtime` Socket.IO namespace and wraps `runtime.*` requests as `{ id, method, params, device_id }` frames. Backend only authenticates the user, verifies the online target device, and forwards the request to the matching executor; it does not translate this Wework runtime path into `chat:*` events.
 
 Cloud executors still connect to Backend through the `/local-executor` namespace. Inside the executor, the same local `RuntimeWorkRpcHandler` handles `runtime.tasks.create`, `runtime.tasks.send`, `runtime.tasks.list`, `runtime.tasks.transcript`, and related methods. Responses API-style app IPC events are relayed back through `runtime:event` to `/wework-runtime`. The Wework frontend reuses the local streaming event mapper, so local and cloud runtime execution share the same runtime flow.
+
+Each executor connection preserves receive order separately for live delivery and for project updates and notifications. Once the source is verified, authorized personal progress can reach the client while earlier project updates or notifications are still pending. Completion, failure and cancellation events wait for project state to commit so the next turn sees the correct state. Devices without personal access still require a confirmed project message before relay.
 
 The relay timeout for `device.execute_command` must use the request's `timeout_seconds`, with a fixed acknowledgement grace period in the frontend. Ordinary runtime requests keep the default 75-second timeout. This prevents long commands such as Git Clone from being rejected by the outer IPC before their own timeout while preserving the executor's 600-second upper bound.
 
@@ -258,3 +260,9 @@ Disconnecting cloud only clears cloud connection storage. It does not affect:
 - The local executor.
 
 After disconnecting, cloud devices, server models, proxy, and cloud auth sync return to unavailable or connect-entry states.
+
+## Reusing a login in development and source verification
+
+Authorize once in a fresh development worktree or a source-mode `ai:verify start` session. Other development instances without a local login record restore that account using the original server address and the OS-encrypted desktop refresh credential. Tests can access real cloud data for that account. Signing out stops future reuse. Running instances may retain access until their current access tokens expire. Revocation, refresh credential expiry, and servers offering only legacy access tokens require fresh authorization.
+
+Worktrees with independent credentials keep their own login. Release builds, packaged verification, CI, ordinary desktop E2E runs and isolated workbenches do not participate. To test signed-out behavior or another account, launch an isolated session with `WEWORK_DEV_CLOUD=0 pnpm --filter wework ai:verify start`.

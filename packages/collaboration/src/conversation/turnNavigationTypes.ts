@@ -15,6 +15,7 @@ export type NavigationMessage = Pick<
 export interface ConversationMessageTarget {
   messageId: string
   requestKey: string
+  onJumpToLatest?: () => void
 }
 
 export interface MessageTurnNavigationProps {
@@ -22,6 +23,7 @@ export interface MessageTurnNavigationProps {
   translate: CollaborationTranslate
   messages: NavigationMessage[]
   turnNavigation?: RuntimeTurnNavigationItem[]
+  onRequestTurnNavigation?: () => void
   scrollRef: RefObject<HTMLDivElement | null>
   interactionRef?: RefObject<HTMLElement | null>
   contentRef: RefObject<HTMLDivElement | null>

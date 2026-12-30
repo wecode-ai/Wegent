@@ -22,6 +22,7 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from '@/components/settings/settings-ui'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 const PROVIDERS: GitHostingCliProvider[] = ['github', 'gitlab']
 const PROVIDER_CONFIG = {
@@ -210,12 +211,11 @@ export function GitHostingSettingsPage() {
                     </p>
                   ) : null}
                   {status?.executablePath ? (
-                    <p
-                      title={status.executablePath}
-                      className="mt-1 truncate text-code text-text-muted"
-                    >
-                      {status.executablePath}
-                    </p>
+                    <Tooltip label={status.executablePath ?? ''} onlyWhenTruncated="not-full">
+                      <p className="mt-1 truncate text-code text-text-muted">
+                        {status.executablePath}
+                      </p>
+                    </Tooltip>
                   ) : null}
                 </div>
               </div>

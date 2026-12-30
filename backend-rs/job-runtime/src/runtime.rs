@@ -1,15 +1,22 @@
 //! One supervised scheduler/worker lifecycle for public and private handlers.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
-use brz_schedule::{Scheduler, SchedulerOptions, Worker, WorkerOptions};
+use brz_schedule::{JobProvider, Schedule, Scheduler, SchedulerOptions, Worker, WorkerOptions};
+use brz_schedule_redis::{RedisConfig, RedisProvider};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
 
 use super::{BackgroundJobRegistry, BackgroundJobsClient};
+
+const NAMESPACE: &str = "wegent:rs:schedule:v1";
 
 pub struct BackgroundJobsRuntime {
     stop: watch::Sender<bool>,
@@ -23,7 +30,7 @@ impl BackgroundJobsRuntime {
         client: &BackgroundJobsClient,
     ) -> Result<Self> {
         let config = &client.config;
-        let (handlers, schedules, policies, startup) = registry.build(config)?;
+        let (handlers, schedules, policies, startup, dedicated) = registry.build()?;
         let (stop, _) = watch::channel(false);
         let (failure_tx, failure) = mpsc::unbounded_channel();
         let mut runtime = Self {
@@ -31,24 +38,45 @@ impl BackgroundJobsRuntime {
             tasks: Vec::new(),
             failure,
         };
-        if config.job_allowlist.is_empty() {
+        if policies.is_empty() || !config.enabled() {
             return Ok(runtime);
         }
         let redis = wegent_backend_config::RedisConfig::from_env()?;
-        let provider = Arc::new(
-            brz_schedule_redis::RedisProvider::connect(brz_schedule_redis::RedisConfig {
-                endpoint: redis.endpoint(),
-                password: redis.password.clone(),
-                namespace: "wegent:rs:schedule:v1".to_owned(),
-                ..Default::default()
+        let provider_config = RedisConfig {
+            endpoint: redis.endpoint(),
+            password: redis.password,
+            namespace: NAMESPACE.to_owned(),
+            ..Default::default()
+        };
+        let shared = Arc::new(
+            RedisProvider::connect(provider_config.clone())
+                .await
+                .context("failed to connect durable background-job provider")?,
+        );
+        let locks = Arc::new(shared.locks(brz_schedule_redis::LockKeyPolicy::Raw));
+        let jobs: Arc<dyn JobProvider> = shared;
+        let mut dedicated_providers: BTreeMap<String, Arc<dyn JobProvider>> = BTreeMap::new();
+        for group in &dedicated {
+            let provider = RedisProvider::connect(RedisConfig {
+                namespace: format!("{NAMESPACE}:{}", group.name),
+                ..provider_config.clone()
             })
             .await
-            .context("failed to connect durable background-job provider")?,
-        );
-        let jobs: Arc<dyn brz_schedule::JobProvider> = provider.clone();
-        let locks: Arc<dyn brz_schedule::LockProvider> =
-            Arc::new(provider.locks(brz_schedule_redis::LockKeyPolicy::Raw));
-        client.bind_providers(jobs.clone(), locks, policies)?;
+            .with_context(|| format!("failed to connect dedicated queue for {}", group.name))?;
+            dedicated_providers.insert(group.name.clone(), Arc::new(provider));
+        }
+        let kinds: BTreeSet<_> = policies.keys().cloned().collect();
+        let shared_kinds: BTreeSet<_> = kinds
+            .iter()
+            .filter(|name| !dedicated_providers.contains_key(*name))
+            .cloned()
+            .collect();
+        client.bind_dedicated_providers(
+            jobs.clone(),
+            locks,
+            policies,
+            dedicated_providers.clone(),
+        )?;
         if config.scheduler_enabled {
             for (name, delay) in startup {
                 let at = chrono::Utc::now() + chrono::Duration::from_std(delay)?;
@@ -56,46 +84,89 @@ impl BackgroundJobsRuntime {
                     .submit(&name, serde_json::Value::Null, Some(at), None)
                     .await?;
             }
-            let scheduler = Scheduler::new(
-                jobs.clone(),
-                SchedulerOptions {
-                    allowed_kinds: Some(config.job_allowlist.clone()),
+            for (queue, schedules) in scheduler_groups(schedules, &shared_kinds) {
+                let (provider, allowed_kinds) = match &queue {
+                    Some(name) => (
+                        dedicated_providers
+                            .get(name)
+                            .context("dedicated background-job provider was not initialized")?
+                            .clone(),
+                        BTreeSet::from([name.clone()]),
+                    ),
+                    None => (jobs.clone(), shared_kinds.clone()),
+                };
+                let options = SchedulerOptions {
+                    allowed_kinds: Some(allowed_kinds),
                     ..Default::default()
-                },
-            )?;
-            for schedule in schedules {
-                scheduler.register(schedule).await?;
+                };
+                let poll_interval_ms = options.poll_interval.as_millis();
+                let scheduler = Scheduler::new(provider, options)?;
+                for schedule in schedules {
+                    scheduler.register(schedule).await?;
+                }
+                let receiver = runtime.stop.subscribe();
+                runtime.tasks.push(spawn(failure_tx.clone(), async move {
+                    run_provider_task(
+                        || scheduler.run_until(stopped(receiver.clone())),
+                        receiver.clone(),
+                    )
+                    .await
+                }));
+                tracing::info!(
+                    queue = queue.as_deref().unwrap_or("shared"),
+                    role = "scheduler",
+                    poll_interval_ms,
+                    "background job runner started"
+                );
             }
-            let receiver = runtime.stop.subscribe();
-            runtime.tasks.push(spawn(failure_tx.clone(), async move {
-                run_provider_task(
-                    || scheduler.run_until(stopped(receiver.clone())),
-                    receiver.clone(),
-                )
-                .await
-            }));
         }
         if config.worker_enabled {
-            let worker = Worker::new(
-                jobs,
-                handlers,
-                WorkerOptions {
-                    name: format!("wegent-rs-{}", std::process::id()),
+            let mut workers = Vec::new();
+            if !shared_kinds.is_empty() {
+                workers.push((None, handlers, WorkerOptions::default().concurrency, jobs));
+            }
+            for group in dedicated {
+                let provider = dedicated_providers
+                    .remove(&group.name)
+                    .context("dedicated background-job provider was not initialized")?;
+                workers.push((
+                    Some(group.name),
+                    group.handlers,
+                    group.concurrency,
+                    provider,
+                ));
+            }
+            for (queue, handlers, concurrency, provider) in workers {
+                let suffix = queue
+                    .as_ref()
+                    .map_or_else(String::new, |name| format!("-{name}"));
+                let options = WorkerOptions {
+                    name: format!("wegent-rs-{}{suffix}", std::process::id()),
+                    concurrency,
                     shutdown_grace: config.shutdown_grace,
                     ..Default::default()
-                },
-            )?;
-            let receiver = runtime.stop.subscribe();
-            runtime.tasks.push(spawn(failure_tx, async move {
-                run_provider_task(
-                    || worker.run_until(stopped(receiver.clone())),
-                    receiver.clone(),
-                )
-                .await
-            }));
+                };
+                let poll_interval_ms = options.poll_interval.as_millis();
+                let worker = Worker::new(provider, handlers, options)?;
+                let receiver = runtime.stop.subscribe();
+                runtime.tasks.push(spawn(failure_tx.clone(), async move {
+                    run_provider_task(
+                        || worker.run_until(stopped(receiver.clone())),
+                        receiver.clone(),
+                    )
+                    .await
+                }));
+                tracing::info!(
+                    queue = queue.as_deref().unwrap_or("shared"),
+                    role = "worker",
+                    poll_interval_ms,
+                    concurrency,
+                    "background job runner started"
+                );
+            }
         }
         tracing::info!(scheduler=config.scheduler_enabled, worker=config.worker_enabled,
-            jobs=?config.job_allowlist, "Rust background job runtime started");
+            jobs=?kinds, "Rust background job runtime started");
         Ok(runtime)
     }
 
@@ -139,13 +210,26 @@ impl BackgroundJobsRuntime {
     }
 }
 
+// Only registered schedules need a scheduler. Workers claim delayed submissions directly.
+fn scheduler_groups(
+    schedules: Vec<Schedule>,
+    shared_kinds: &BTreeSet<String>,
+) -> BTreeMap<Option<String>, Vec<Schedule>> {
+    let mut groups = BTreeMap::new();
+    for schedule in schedules {
+        let queue = (!shared_kinds.contains(&schedule.job.kind)).then(|| schedule.job.kind.clone());
+        groups.entry(queue).or_insert_with(Vec::new).push(schedule);
+    }
+    groups
+}
+
 impl Drop for BackgroundJobsRuntime {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
     }
 }
 
-async fn stopped(mut receiver: watch::Receiver<bool>) {
+pub(crate) async fn stopped(mut receiver: watch::Receiver<bool>) {
     let _ = receiver.wait_for(|stopped| *stopped).await;
 }
 
@@ -193,13 +277,40 @@ mod tests {
         BackgroundJobsConfig {
             scheduler_enabled: false,
             worker_enabled: false,
-            job_allowlist: Default::default(),
             shutdown_grace: Duration::from_secs(1),
         }
     }
 
+    #[test]
+    fn only_queues_with_registered_schedules_need_a_scheduler() {
+        let mut registry = BackgroundJobRegistry::default();
+        for name in ["shared", "timer", "on_demand"] {
+            registry
+                .register(name, |_, _| async { Ok(serde_json::Value::Null) })
+                .unwrap();
+        }
+        registry.dedicated_worker("timer", 1).unwrap();
+        registry.dedicated_worker("on_demand", 1).unwrap();
+        registry
+            .startup("on_demand", Duration::from_secs(1))
+            .unwrap();
+        registry
+            .interval("timer", Duration::from_secs(5), false)
+            .unwrap();
+        registry
+            .fixed_rate("shared", Duration::from_secs(5), true)
+            .unwrap();
+        let (_, schedules, _, _, _) = registry.build().unwrap();
+        let shared = BTreeSet::from(["shared".to_owned()]);
+        let groups = scheduler_groups(schedules, &shared);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[&None][0].job.kind, "shared");
+        assert_eq!(groups[&Some("timer".to_owned())][0].job.kind, "timer");
+        assert!(scheduler_groups(Vec::new(), &shared).is_empty());
+    }
+
     #[tokio::test]
-    async fn empty_allowlist_never_initializes_a_provider_or_spawns_tasks() {
+    async fn empty_registry_never_initializes_a_provider_or_spawns_tasks() {
         for enabled in [false, true] {
             let mut config = disabled();
             config.scheduler_enabled = enabled;
@@ -214,18 +325,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn unknown_allowed_kind_fails_even_when_both_runners_are_disabled() {
-        let mut config = disabled();
-        config.job_allowlist.insert("misspelled".to_owned());
-        let client = BackgroundJobsClient::new(config);
-        assert!(
-            BackgroundJobsRuntime::start(BackgroundJobRegistry::default(), &client)
-                .await
-                .is_err()
-        );
-        assert!(client.providers.get().is_none());
-    }
     #[tokio::test]
     async fn provider_outage_recovers_without_reporting_runtime_failure() {
         use std::sync::atomic::{AtomicUsize, Ordering};

@@ -4,6 +4,19 @@
 use super::super::tests::{archive_payload, payload, store, Packages};
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn archive_permissions_distinguish_non_utf8_directory_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let digest = |name| {
+        let path = PathBuf::from(OsStr::from_bytes(name));
+        archive_permissions_digest(BTreeMap::from([(path, (true, 0o755))]))
+    };
+    assert_ne!(digest(b"entry-\xff"), digest(b"entry-\xfe"));
+}
+
 async fn install(store: &GlobalCapabilityStore, version: &str) -> Value {
     let handler = CapabilitySyncHandler::with_package_provider(
         "",
@@ -114,6 +127,145 @@ async fn manual_pin_retains_higher_runtime_data_and_survives_home_relocation() {
         manifest["plugin_runtime_owners"][archive.to_string_lossy().as_ref()],
         "demo@wegent"
     );
+}
+
+#[tokio::test]
+async fn alternating_managed_versions_reuses_an_identical_archive() {
+    const PEER_ROOT: &str = "WEGENT_TEST_RETAINED_ARCHIVE_PEER_ROOT";
+    if let Some(root) = std::env::var_os(PEER_ROOT) {
+        let peer = store(Path::new(&root), true);
+        let before = peer.manifest.load().unwrap();
+        let previous = &before["plugins"]["demo@wegent"]["previous"];
+        assert_eq!(previous["version"], "2.0.0");
+        let retained = previous["runtime"]["codex_link"].as_str().unwrap();
+        assert!(Path::new(retained).is_dir());
+        assert_eq!(before["plugin_runtime_owners"][retained], "demo@wegent");
+        install(&peer, "2.0.0").await;
+        install(&peer, "1.0.0").await;
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let current = store(temp.path(), true);
+    install(&current, "1.0.0").await;
+    install(&current, "2.0.0").await;
+    install(&current, "1.0.0").await;
+    let archived_path = || {
+        let manifest = current.manifest.load().unwrap();
+        PathBuf::from(
+            manifest["plugins"]["demo@wegent"]["previous"]["runtime"]["codex_link"]
+                .as_str()
+                .unwrap(),
+        )
+    };
+    let first = archived_path();
+    let fingerprint = tree_fingerprint(&first).unwrap();
+
+    let thread = std::thread::current();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", thread.name().unwrap(), "--nocapture"])
+        .env(PEER_ROOT, temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "The peer must switch versions from the persisted manifest: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    assert_eq!(archived_path(), first);
+    assert_eq!(tree_fingerprint(&first).unwrap(), fingerprint);
+    assert_eq!(fs::read_dir(first.parent().unwrap()).unwrap().count(), 1);
+    assert!(!pending(&current, "demo@wegent"));
+}
+
+#[tokio::test]
+async fn missing_reused_archive_does_not_prevent_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let current = store(temp.path(), true);
+    install(&current, "1.0.0").await;
+    install(&current, "2.0.0").await;
+    install(&current, "1.0.0").await;
+    install(&current, "2.0.0").await;
+    let manifest = current.manifest.load().unwrap();
+    let selection = Selection::prepare(&current, &desired("1.0.0"), &manifest)
+        .unwrap()
+        .unwrap();
+    let version = &selection.record.versions[0];
+    let reuse = version.reuse.as_ref().expect("duplicate archive");
+    selection.retire(&current).unwrap();
+    fs::remove_dir_all(reuse).unwrap();
+
+    recover(&current, "demo@wegent", &manifest).unwrap();
+
+    assert_eq!(
+        tree_fingerprint(&version.source).unwrap(),
+        version.fingerprint
+    );
+    assert!(!version.archive.exists());
+    assert!(!pending(&current, "demo@wegent"));
+}
+
+#[tokio::test]
+async fn committed_reuse_recovers_missing_archive_and_preserves_changed_stage() {
+    for (missing_archive, changed_permissions) in [(true, false), (false, false), (true, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let current = store(temp.path(), true);
+        install(&current, "1.0.0").await;
+        let mut selected = current.manifest.load().unwrap()["plugins"]["demo@wegent"].clone();
+        install(&current, "2.0.0").await;
+        install(&current, "1.0.0").await;
+        install(&current, "2.0.0").await;
+        let mut manifest = current.manifest.load().unwrap();
+        let selection = Selection::prepare(&current, &desired("1.0.0"), &manifest)
+            .unwrap()
+            .unwrap();
+        let version = &selection.record.versions[0];
+        let reuse = version.reuse.as_ref().expect("duplicate archive");
+        selection.retire(&current).unwrap();
+        selection.record_commit(&mut manifest, &mut selected);
+        manifest["plugins"]["demo@wegent"] = selected;
+        current.manifest.save(manifest.clone()).unwrap();
+
+        let added = version.archive.join("late-edit.txt");
+        if missing_archive {
+            fs::remove_dir_all(reuse).unwrap();
+        } else {
+            let original = fs::metadata(reuse).unwrap().permissions();
+            let mut changed = original.clone();
+            changed.set_readonly(!original.readonly());
+            fs::set_permissions(reuse, changed).unwrap();
+            let error = recover(&current, "demo@wegent", &manifest).unwrap_err();
+            assert!(error.to_string().contains("permissions changed"));
+            assert!(version.archive.is_dir());
+            assert!(pending(&current, "demo@wegent"));
+            fs::set_permissions(reuse, original).unwrap();
+            fs::write(&added, "preserve runtime data").unwrap();
+        }
+
+        if changed_permissions {
+            let path = &version.archive;
+            let original = fs::metadata(path).unwrap().permissions();
+            let mut changed = original.clone();
+            changed.set_readonly(true);
+            fs::set_permissions(path, changed).unwrap();
+            let error = recover(&current, "demo@wegent", &manifest).unwrap_err();
+            assert!(error.to_string().contains("changed staged copy"));
+            assert!(!reuse.exists());
+            assert!(pending(&current, "demo@wegent"));
+            fs::set_permissions(path, original).unwrap();
+        }
+        recover(&current, "demo@wegent", &manifest).unwrap();
+
+        assert_eq!(tree_fingerprint(reuse).unwrap(), version.fingerprint);
+        assert!(!pending(&current, "demo@wegent"));
+        if missing_archive {
+            assert!(!version.archive.exists());
+        } else {
+            assert_eq!(fs::read_to_string(added).unwrap(), "preserve runtime data");
+        }
+    }
 }
 
 #[tokio::test]

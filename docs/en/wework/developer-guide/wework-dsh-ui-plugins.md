@@ -204,7 +204,6 @@ Wework bundles these UI plugins with Core DSH:
 - `@wegent/dsh-ui-automations`
 - `@wegent/dsh-ui-cloud-work`
 - `@wegent/dsh-ui-git`
-- `@wegent/dsh-ui-collaboration-exp`
 - `@wegent/dsh-ui-feedback`
 - `@wegent/dsh-ui-process-explorer`
 - `@wegent/dsh-ui-reply-predictions`

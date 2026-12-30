@@ -39,7 +39,9 @@ export async function selectCatalogEffort(control, effort) {
   await control.command('click', '[data-testid="model-selector-button"]')
   await control.command('click', `[data-testid="model-control-reasoning-${effort}"]`)
   const label = effort === 'ultra' ? 'Ultra' : '最大'
-  await control.command('waitFor', '[data-testid="model-simple-header"]', { text: label })
+  await control.command('waitFor', '[data-testid="model-control-reasoning-slider"]', {
+    text: label,
+  })
   const panel = JSON.parse(
     await control.command('snapshot', '[data-testid="model-advanced-panel"]')
   )

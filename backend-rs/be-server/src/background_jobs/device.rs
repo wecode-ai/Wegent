@@ -1,5 +1,6 @@
 //! Fail attempts assigned to devices whose authoritative heartbeat expired.
 
+use crate::task_view_state::CompletionHooks;
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
@@ -7,19 +8,24 @@ use brz_mysql::MysqlRow;
 use serde_json::{Value, json};
 
 use super::{BackgroundJobRegistry, JobContext, with_lock_watchdog};
-use crate::{AppState, task_store_maintenance::MaintenanceScan};
+use crate::task_store_maintenance::MaintenanceScan;
 
 const JOB: &str = "device_heartbeat_monitor";
 pub(super) const RETENTION_JOB: &str = "device_registration_retention";
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
-    let retention_state = state.clone();
+// Pause both startup and periodic retention without disabling heartbeat checks.
+pub(super) fn register_native(
+    registry: &mut BackgroundJobRegistry,
+    retention_state: Arc<wegent_devices::DevicesState>,
+    jobs: super::BackgroundJobsClient,
+) -> Result<()> {
     registry.register(RETENTION_JOB, move |context, _| {
         let state = retention_state.clone();
+        let jobs = jobs.clone();
         async move {
-            Ok(with_lock_watchdog(&state.background_jobs, &context,
+            Ok(with_lock_watchdog(&jobs, &context,
                 "wegent:lock:device_registration_retention", Duration::from_secs(300),
-                async { Ok(json!({"removed": crate::device_records::retention::prune(&state, &context).await?})) }
+                || async { Ok(json!({"removed": crate::device_records::retention::prune(&state.mysql, state.redis.as_ref(), &state.task_store, &context).await?})) }
             ).await?.unwrap_or_else(|| json!({"skipped":"lock_busy"})))
         }
     })?;
@@ -27,6 +33,13 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
     registry.timeout(RETENTION_JOB, None)?;
     registry.startup(RETENTION_JOB, Duration::from_secs(60))?;
     registry.interval(RETENTION_JOB, Duration::from_secs(3600), false)?;
+    Ok(())
+}
+
+pub(super) fn register(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<CompletionHooks>,
+) -> Result<()> {
     registry.register(JOB, move |context, _| {
         let state = state.clone();
         async move {
@@ -35,7 +48,7 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
                 &context,
                 "wegent:lock:device_heartbeat_monitor",
                 Duration::from_secs(30),
-                check_devices(&state, &context),
+                || check_devices(&state, &context),
             )
             .await?
             .unwrap_or_else(|| json!({"skipped":"lock_busy"})))
@@ -58,15 +71,24 @@ struct Candidate {
 
 impl Candidate {
     fn from_row(row: &MysqlRow) -> Result<Option<Self>> {
-        let name = row.get::<String>("executor_name")?.unwrap_or_default();
-        let namespace = row.get::<String>("executor_namespace")?.unwrap_or_default();
+        // Column labels include the physical shard, but mapper order is stable.
+        let column = |name| {
+            wegent_task_store::task_store_statements::subtask_column_index(name)
+                .expect("mapped subtask field")
+        };
+        let name = row
+            .get_at::<Option<String>>(column("executor_name"))?
+            .unwrap_or_default();
+        let namespace = row
+            .get_at::<Option<String>>(column("executor_namespace"))?
+            .unwrap_or_default();
         let Some((owner_id, device_id)) = identity(&name, &namespace) else {
             return Ok(None);
         };
         Ok(Some(Self {
-            id: row.get_required("id")?,
-            task_id: row.get_required("task_id")?,
-            message_id: row.get_required("message_id")?,
+            id: row.get_at(column("id"))?,
+            task_id: row.get_at(column("task_id"))?,
+            message_id: row.get_at(column("message_id"))?,
             owner_id,
             device_id,
         }))
@@ -79,8 +101,10 @@ fn identity(executor: &str, namespace: &str) -> Option<(i64, String)> {
     Some((owner, device_id.to_owned()))
 }
 
-async fn check_devices(state: &AppState, context: &JobContext) -> Result<Value> {
-    let rows = state
+async fn check_devices(hooks: &CompletionHooks, context: &JobContext) -> Result<Value> {
+    let rows = hooks
+        .mutations
+        .views
         .task_store
         .scan_maintenance_subtasks(&MaintenanceScan::RunningDevices)
         .await?;
@@ -92,43 +116,49 @@ async fn check_devices(state: &AppState, context: &JobContext) -> Result<Value> 
         let Some(candidate) = Candidate::from_row(&row)? else {
             continue;
         };
-        let online = crate::device_online_state::read_online_state::<Value>(
-            state.redis.as_ref(),
-            candidate.owner_id,
-            &candidate.device_id,
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("failed to read authoritative device online state"))?;
-        if online.is_some() {
-            continue;
-        }
-        if emit_timeout(state, &candidate).await? {
-            failed += 1;
+        // The source settles each candidate independently: one device whose
+        // online-state read or terminal write fails must not abort the sweep
+        // for the remaining candidates.
+        match settle(hooks, &candidate).await {
+            Ok(true) => failed += 1,
+            Ok(false) => {}
+            Err(error) => tracing::error!(
+                %error,
+                task_id = candidate.task_id,
+                subtask_id = candidate.id,
+                "device heartbeat timeout settlement failed"
+            ),
         }
     }
     Ok(json!({"failed":failed}))
 }
 
-async fn emit_timeout(state: &AppState, candidate: &Candidate) -> Result<bool> {
+async fn settle(hooks: &CompletionHooks, candidate: &Candidate) -> Result<bool> {
+    let online = crate::device_online_state::read_online_state::<Value>(
+        hooks.mutations.views.redis.as_ref(),
+        candidate.owner_id,
+        &candidate.device_id,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("failed to read authoritative device online state"))?;
+    if online.is_some() {
+        return Ok(false);
+    }
+    emit_timeout(hooks, candidate).await
+}
+
+async fn emit_timeout(hooks: &CompletionHooks, candidate: &Candidate) -> Result<bool> {
     use crate::internal_callback::{
         completion, emitter,
         event::{EventType, ExecutionEvent},
     };
-    let redis = state
+    let redis = hooks
+        .mutations
+        .views
         .redis
         .as_ref()
         .context("device timeout requires Redis event delivery")?;
-    let tables = state.task_store.table_templates();
-    let completion = completion::Completion {
-        app: Some(state),
-        mysql: &state.mysql,
-        redis,
-        tables: completion::Tables {
-            tasks: tables.tasks,
-            subtasks: tables.subtasks,
-        },
-        executor_manager: &state.executor_manager,
-    };
+    let completion = hooks.completion(redis);
     let mut event = ExecutionEvent::new(EventType::Error, candidate.task_id, candidate.id);
     event.message_id = Some(candidate.message_id);
     event.error = Some("Device connection lost".to_owned());

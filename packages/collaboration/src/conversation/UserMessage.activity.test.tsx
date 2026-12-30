@@ -8,13 +8,19 @@ import {
   runtimeMessageToWorkbenchMessage,
   runtimeTranscriptTurnsToConversationTurns,
 } from '@wegent/chat-core/runtime-transcript'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  appendHistory,
+  projectRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { UserMessage } from './UserMessage'
+import { CONNECTOR_AUTH_CONTINUATION_PREFIX } from './connectorAuth'
 import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/MarkdownServices'
 import { ToolInteractionServicesProvider } from './ToolInteractionServices'
 import { AssistantMessage } from './AssistantMessage'
+import { MessageList } from './MessageList'
+import { MainComposerActionContext } from './mainComposerAction'
 
 let container: HTMLDivElement
 let root: Root
@@ -66,6 +72,33 @@ it('renders connection delivery as an attributed note without human message acti
   )
   expect(container.querySelector('button')).toBeNull()
   expect(container.querySelector('[data-testid="message-hover-region"]')).toBeNull()
+})
+
+it('presents only host-issued authorization continuations as status updates', () => {
+  const ordinary = message()
+  const resumed = { ...ordinary, id: CONNECTOR_AUTH_CONTINUATION_PREFIX + 'test' }
+  render(<UserMessage message={resumed} services={{ images }} editable />)
+  expect(container.textContent).toBe('已授权，继续任务')
+  expect(container.querySelector('button, textarea')).toBeNull()
+  render(<UserMessage message={ordinary} services={{ images }} editable />)
+  expect(container.textContent).toContain(content)
+})
+
+it('keeps sent assistant execution references as labeled tokens', () => {
+  const device = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner' }))
+  const project = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner', projectKey: 'docs' }))
+  const content = `检查 [$Build Docs · Cloud Dev](wework-project://${project}) 和 [$Cloud Dev](wework-device://${device})`
+  render(
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <UserMessage message={{ ...message(), content }} services={{ images }} />
+    </MarkdownServicesProvider>
+  )
+  expect(container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
+    'Build Docs · Cloud Dev'
+  )
+  expect(container.querySelector('[data-composer-reference-kind="device"]')?.textContent).toBe(
+    'Cloud Dev'
+  )
 })
 
 it.each([['zh-CN'], ['en']])('hides explicit host activity in %s without user actions', locale => {
@@ -152,7 +185,7 @@ it('preserves the native history origin through transcript projection while hidi
     role: 'user',
     status: 'done',
     content,
-    source: { source: 'stand_in_activity', taskId: 'internal-task-42' },
+    source: { source: 'stand_in_activity', taskId: 'internal-task-42', handoffAt: 123 },
     createdAt: '2026-11-05T09:00:00Z',
   }
   const projected = runtimeMessageToWorkbenchMessage(nativeSnapshot)
@@ -192,6 +225,43 @@ it('preserves the native history origin through transcript projection while hidi
   expect(container.querySelectorAll('[data-testid="message-hover-region"]')).toHaveLength(1)
   expect(container.querySelector('[data-testid="user-message-content"]')).toBeNull()
   expect(projected.content).toBe(nativeSnapshot.content)
+
+  // Only the final response of a host-only turn can act on its recorded work.
+  const list = (messages: WorkbenchMessage[]) => (
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <ToolInteractionServicesProvider value={{}}>
+        <MessageList
+          userMessageServices={{ images }}
+          messages={messages}
+          renderActivityResult={(result, activity, original) => (
+            <section data-run={activity.source?.handoffAt} data-result={result.id}>
+              {original}
+            </section>
+          )}
+        />
+      </ToolInteractionServicesProvider>
+    </MarkdownServicesProvider>
+  )
+  const earlier = { ...historyResult, id: 'earlier', content: 'Checking' }
+  const activityPage = [historyUser, earlier]
+  const automated = appendHistory(activityPage, [historyResult])
+  render(list(automated))
+  expect(container.querySelectorAll('[data-run]')).toHaveLength(1)
+  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+    historyResult.id
+  )
+  expect(container.textContent).not.toContain('internal-task-42')
+  const human = { ...message(), turnId: historyUser.turnId }
+  const withHuman = appendHistory(activityPage, [human, historyResult])
+  render(list(withHuman))
+  expect(container.querySelector('[data-run]')).toBeNull()
+  // A later trigger cannot take back a turn that now has a human prompt.
+  render(list(appendHistory(withHuman, [{ ...historyUser, id: 'later-trigger' }])))
+  expect(container.querySelector('[data-run]')).toBeNull()
+  render(list(automated))
+  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+    historyResult.id
+  )
 })
 
 it.each(['zh-CN', 'en'])(
@@ -223,6 +293,25 @@ it('historical event receipts without source metadata do not expose continuation
   expect(container.textContent).not.toContain(content)
 })
 
+it('preserves indented code in a wrapped Codex request', () => {
+  const prefix = 'context\n## My request for Codex:\n'
+  const code = '    if ready:\n        run()  \n'
+  const onSubmitEdit = vi.fn()
+  render(
+    <UserMessage
+      message={{ ...message(), content: prefix + code }}
+      services={{ images }}
+      editing
+      onSubmitEdit={onSubmitEdit}
+    />
+  )
+  const send = container.querySelector<HTMLButtonElement>(
+    '[data-testid="submit-edit-user-message-button"]'
+  )
+  act(() => send?.click())
+  expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith(code)
+})
+
 it('opens the correction editor and enables submission for attachment-only guidance', () => {
   const guidance = {
     id: 'guidance-attachment',
@@ -244,17 +333,19 @@ it('opens the correction editor and enables submission for attachment-only guida
     ],
   } satisfies WorkbenchMessage
 
-  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={vi.fn()} />)
+  const onSubmitEdit = vi.fn()
+  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={onSubmitEdit} />)
 
   expect(container.querySelector('[data-testid="edit-user-message-form"]')).not.toBeNull()
-  expect(
-    container
-      .querySelector('[data-testid="submit-edit-user-message-button"]')
-      ?.hasAttribute('disabled')
-  ).toBe(false)
+  const send = container.querySelector<HTMLButtonElement>(
+    '[data-testid="submit-edit-user-message-button"]'
+  )
+  expect(send?.disabled).toBe(false)
+  act(() => send?.click())
+  expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith('')
 })
 
-it('attributes successful Markdown copies only to assistant output', async () => {
+function stubCodeBlockResizeObserver() {
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -263,6 +354,10 @@ it('attributes successful Markdown copies only to assistant output', async () =>
       disconnect() {}
     }
   )
+}
+
+it('attributes successful Markdown copies only to assistant output', async () => {
+  stubCodeBlockResizeObserver()
   const content = [
     '```ts',
     'const x = 1',
@@ -301,4 +396,89 @@ it('attributes successful Markdown copies only to assistant output', async () =>
     ['copy', 'code_block'],
     ['copy', 'table'],
   ])
+})
+
+it('forwards selected code to the main draft with its original indentation', () => {
+  stubCodeBlockResizeObserver()
+  const append = vi.fn()
+  const code = '    if ok:\n      run()'
+  const content = ['```text', code, '```'].join('\n')
+  render(
+    <MainComposerActionContext.Provider value={{ label: 'Add to draft', append }}>
+      <MessageList userMessageServices={{ images }} messages={[{ ...message(), content }]} />
+    </MainComposerActionContext.Provider>
+  )
+  const selection = document.getSelection()!
+  const range = document.createRange()
+  range.selectNodeContents(container.querySelector('pre code')!)
+  range.getBoundingClientRect = () => new DOMRect(100, 100, 50, 20)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  try {
+    act(() => document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift' })))
+    const button = document.querySelector<HTMLButtonElement>(
+      '[data-testid="add-selection-to-conversation-button"]'
+    )
+    expect(selection.toString()).toBe(code)
+    expect(button).not.toBeNull()
+    act(() => button!.click())
+    expect(append).toHaveBeenCalledWith(code)
+  } finally {
+    selection.removeAllRanges()
+  }
+})
+
+it('reopens the original message editor after a failed Claude edit without sending', () => {
+  const edit = vi.fn()
+  const retry = vi.fn()
+  const switchModel = vi.fn()
+  const continueInNewConversation = vi.fn()
+  const original = { ...message(), content: 'Original question', turnId: 'original' }
+  const reply = {
+    ...original,
+    id: 'original-reply',
+    role: 'assistant' as const,
+    content: 'Original reply',
+  }
+  const failedEdit = {
+    ...reply,
+    id: 'failed-edit',
+    turnId: 'edit:revision',
+    status: 'failed' as const,
+    content: '',
+    error: 'Model rejected the edited prompt',
+    errorInfo: { code: 'invalid_message_history' },
+  }
+  render(
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <ToolInteractionServicesProvider value={{}}>
+        <MessageList
+          userMessageServices={{ images }}
+          messages={[original, reply, failedEdit]}
+          canEditLastUserMessage={candidate => candidate.turnId === 'original'}
+          onEditLastUserMessage={edit}
+          onRetryFailedMessage={retry}
+          onSwitchModelForFailedMessage={switchModel}
+          onContinueInNewConversation={continueInNewConversation}
+        />
+      </ToolInteractionServicesProvider>
+    </MarkdownServicesProvider>,
+    'en'
+  )
+  const action = container.querySelector<HTMLButtonElement>('[data-testid="assistant-error-retry"]')
+  expect(container.textContent).toContain('Message edit failed')
+  expect(container.textContent).toContain('Original reply')
+  expect(action?.textContent).toBe('Edit again')
+  expect(container.querySelector('[data-testid="assistant-error-switch-model-retry"]')).toBeNull()
+  expect(
+    container.querySelector('[data-testid="assistant-error-continue-in-new-conversation"]')
+  ).toBeNull()
+  act(() => action?.click())
+  expect(
+    container.querySelector('[data-message-id="activity"] [data-testid="edit-user-message-form"]')
+  ).not.toBeNull()
+  expect(edit).not.toHaveBeenCalled()
+  expect(retry).not.toHaveBeenCalled()
+  expect(switchModel).not.toHaveBeenCalled()
+  expect(continueInNewConversation).not.toHaveBeenCalled()
 })

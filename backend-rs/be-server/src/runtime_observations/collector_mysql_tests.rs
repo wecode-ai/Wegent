@@ -16,7 +16,7 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> Result<()> {
     let owner = 981003;
     mysql.execute("INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (?,'collector-failure-owner','unused','',1,'user','password','{}','{}',NOW(),NOW())", (owner,)).await?;
     for source_id in ["offline-device", "unregistered-device"] {
-        let state = job_state(crate::app_test_support::app(mysql.clone()));
+        let state = job_state(&crate::app_test_support::app(mysql.clone()));
         let attached = command(mysql, owner, &json!({
             "action":"attach", "initialCheckpoint":{"cursor":17},
             "subscription":{

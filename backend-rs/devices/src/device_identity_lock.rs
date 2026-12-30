@@ -97,6 +97,41 @@ pub fn identity_lock_key(user_id: i64) -> String {
     format!("device:identity-lock:{user_id}")
 }
 
+// Share the lock's cluster slot. A missing generation is always replaced by a
+// fresh value, so an eviction cannot make an old resolution valid again.
+fn alias_revision_key(user_id: i64) -> String {
+    format!("device:aliases:{{{}}}", identity_lock_key(user_id))
+}
+
+/// Capture before resolving historical aliases, never during registration.
+/// This revision is a scheduling hint only. RPCs always resolve current access.
+pub async fn alias_revision(redis: &impl Redis, user_id: i64) -> Option<String> {
+    let revision: String = redis
+        .eval(
+            "if redis.call('EXISTS',KEYS[1]) == 1 then return '' end
+         local rev=redis.call('GET',KEYS[2])
+         if rev then return rev end
+         redis.call('SET',KEYS[2],ARGV[1],'EX',600)
+         return ARGV[1]",
+            [identity_lock_key(user_id), alias_revision_key(user_id)],
+            [lock_token()],
+        )
+        .await
+        .ok()?;
+    (!revision.is_empty()).then_some(revision)
+}
+
+/// A new or reactivated record can shadow another record's still-valid name.
+pub async fn invalidate_aliases(redis: &impl Redis, user_id: i64) {
+    if redis
+        .del(alias_revision_key(user_id).as_str())
+        .await
+        .is_err()
+    {
+        tracing::warn!(user_id, "Device alias cache invalidation failed");
+    }
+}
+
 pub use wegent_backend_persistence::redis_lock::lock_token;
 
 /// redis-py raises `LockNotOwnedError` (`RedisError`) when the release script

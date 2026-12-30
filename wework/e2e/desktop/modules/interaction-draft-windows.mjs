@@ -3,8 +3,13 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_STEP_TIMEOUT_MS, WORKBENCH_READY_TIMEOUT_MS, withTimeout } from './shared.mjs'
 import { pendingFixture } from './native-reply-recovery.mjs'
+import { verifyNativeWindowReveal } from './native-window-reveal.mjs'
+import { verifySeparateWindowClose } from './separate-window-close.mjs'
 
 const PENDING_TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
+// The rail remains available when the tab belongs to another window.
+const PENDING_ENTRY = '[data-workspace-tab-content][aria-hidden="false"] ' + PENDING_TAB
+const OWNED_TAB = PENDING_ENTRY + '[data-workspace-tab-menu="pending-interactions"]'
 const PENDING_PAGE = '[data-testid="runtime-interactions-page"]'
 const NOTICE = '[data-testid="runtime-interaction-notice"]'
 const NOTICE_REPLY = '[data-testid="interaction-notice-reply"]'
@@ -34,13 +39,13 @@ export async function openInteractionDraftWindow({ control, electronUserDataDire
   const storagePath = join(electronUserDataDirectory, 'renderer-local-storage.json')
   await control.command('flushRendererStorage', 'body')
   const fixture = await pendingFixture(storagePath, question)
-  await control.command('waitFor', PENDING_TAB, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  await control.command('waitFor', OWNED_TAB, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
   const activeTab = await control.command(
     'getAttribute',
     '[data-testid^="workspace-tab-select-"][aria-selected="true"]',
-    { value: 'data-testid' }
+    { value: 'data-testid', visible: true }
   )
-  await control.command('contextMenu', PENDING_TAB)
+  await control.command('contextMenu', OWNED_TAB)
   const readyCount = control.readyCount
   await control.command('click', '[data-testid="workspace-tab-open-new-window"]')
   const ready = await withTimeout(
@@ -60,9 +65,14 @@ export async function openInteractionDraftWindow({ control, electronUserDataDire
     value: JSON.stringify({ accountKey: fixture.accountKey }),
   })
   control.activateWindow('main')
-  await main.command('click', `[data-testid=${JSON.stringify(activeTab)}]`)
-  await main.command('waitFor', `[data-testid=${JSON.stringify(activeTab)}][aria-selected="true"]`)
-  await main.command('focusMainWindow', 'body')
+  const restoreMainTab = async () => {
+    const selector = `[data-testid=${JSON.stringify(activeTab)}]`
+    const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    await main.command('clickWhenEnabled', selector, options)
+    await main.command('waitFor', selector + '[aria-selected="true"]', options)
+    await main.command('focusMainWindow', 'body')
+  }
+  await restoreMainTab()
 
   const readDrafts = async () => {
     const { entries } = JSON.parse(await readFile(storagePath, 'utf8'))
@@ -132,17 +142,25 @@ export async function openInteractionDraftWindow({ control, electronUserDataDire
     },
     async close() {
       try {
-        await detached.command('contextMenu', PENDING_TAB)
-        await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
+        try {
+          await verifyNativeWindowReveal({ main, observer: detached })
+        } finally {
+          if (process.platform === 'darwin') {
+            // macOS uses native traffic lights, which the renderer cannot press.
+            await detached.command('contextMenu', PENDING_TAB)
+            await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
+          } else {
+            await main.command('waitFor', PENDING_ENTRY, {
+              visible: true,
+              timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+            })
+            await verifySeparateWindowClose({ main, detached, tab: OWNED_TAB })
+          }
+        }
       } finally {
         control.activateWindow('main')
-        await control.command('waitFor', PENDING_TAB, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
-        await main.command('click', `[data-testid=${JSON.stringify(activeTab)}]`)
-        await main.command(
-          'waitFor',
-          `[data-testid=${JSON.stringify(activeTab)}][aria-selected="true"]`
-        )
-        await main.command('focusMainWindow', 'body')
+        await control.command('waitFor', OWNED_TAB, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+        await restoreMainTab()
       }
     },
   }

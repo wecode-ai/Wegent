@@ -509,6 +509,10 @@ mod tests {
         )
         .unwrap();
 
+        let first = CodexGlobalProjectIndex::load();
+        let second = CodexGlobalProjectIndex::load();
+        assert!(Arc::ptr_eq(&first, &second));
+
         let handler = RuntimeWorkRpcHandler::new("mac", "unused");
         let stand_in_projects = handler.control_list_projects(&json!({}), true).unwrap();
         let keys: Vec<&str> = stand_in_projects["items"]
@@ -567,107 +571,103 @@ mod tests {
             "WEGENT_WORKBENCH_HOME",
             root.path().join("workbench").to_str().unwrap(),
         );
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-                handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
-                handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
-                handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
-                let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-                let mut settings = store.personal_stand_in(7, "mac").unwrap();
-                settings["primary"] = json!({
-                    "enabled": true,
-                    "prompt": "",
-                    "preferences": "",
-                    "workspace": {
-                        "projectKey": "missing-after-update",
-                        "executionMode": "current_workspace"
-                    }
-                });
-                let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
-                let mut config = saved["primary"].clone();
-                config["userId"] = json!(7);
-
-                handler.upsert_local_task(RuntimeTaskLink {
-                    local_task_id: "stand-in-chat-7-primary".into(),
-                    workspace_path: existing_workspace.to_string_lossy().into_owned(),
-                    runtime_handle: json!({
-                        "executionRequest": {
-                            "standaloneChatWorkspace": true
-                        }
-                    }),
-                    ..Default::default()
-                });
-
-                let existing = handler
-                    .prepare_stand_in_execution(
-                        json!({
-                            "taskId": "stand-in-chat-7-primary",
-                            "message": "Continue existing conversation",
-                            "origin": {"type": "stand_in_identity"}
-                        }),
-                        &config,
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    existing["executionRequest"]["standaloneChatWorkspace"],
-                    true
-                );
-                assert!(existing["executionRequest"]
-                    .get("workspace_source")
-                    .is_none());
-                assert_eq!(
-                    existing["workspacePath"],
-                    existing_workspace.to_string_lossy().as_ref()
-                );
-
-                // A persisted sessionless coordinator with a saved workspace path (and no
-                // standaloneChatWorkspace flag) must still carry workspacePath so recovery can
-                // start its native session via create_task_after_local_checks.
-                handler.upsert_local_task(RuntimeTaskLink {
-                    local_task_id: "stand-in-coordinator-7".into(),
-                    workspace_path: existing_workspace.to_string_lossy().into_owned(),
-                    runtime_handle: json!({
-                        "origin": {"type": "stand_in_coordinator", "userId": 7},
-                        "executionRequest": {"user_id": 7}
-                    }),
-                    ..Default::default()
-                });
-                let coordinator = handler
-                    .prepare_stand_in_execution(
-                        json!({
-                            "taskId": "stand-in-coordinator-7",
-                            "message": "Retry persisted sessionless coordinator",
-                            "origin": {"type": "stand_in_coordinator", "userId": 7}
-                        }),
-                        &config,
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    coordinator["workspacePath"],
-                    existing_workspace.to_string_lossy().as_ref()
-                );
-                assert!(coordinator["executionRequest"]
-                    .get("standaloneChatWorkspace")
-                    .is_none());
-
-                let new_task_error = handler
-                    .prepare_stand_in_execution(
-                        json!({
-                            "taskId": "stand-in-new-task-1",
-                            "message": "Start new task",
-                            "origin": {"type": "stand_in_task"}
-                        }),
-                        &config,
-                    )
-                    .await
-                    .unwrap_err();
-                assert_eq!(new_task_error.code, "workspace_unavailable");
+        crate::test_env::runtime().block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+            handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+            handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+            handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+            let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+            let mut settings = store.personal_stand_in(7, "mac").unwrap();
+            settings["primary"] = json!({
+                "enabled": true,
+                "prompt": "",
+                "preferences": "",
+                "workspace": {
+                    "projectKey": "missing-after-update",
+                    "executionMode": "current_workspace"
+                }
             });
+            let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+            let mut config = saved["primary"].clone();
+            config["userId"] = json!(7);
+
+            handler.upsert_local_task(RuntimeTaskLink {
+                local_task_id: "stand-in-chat-7-primary".into(),
+                workspace_path: existing_workspace.to_string_lossy().into_owned(),
+                runtime_handle: json!({
+                    "executionRequest": {
+                        "standaloneChatWorkspace": true
+                    }
+                }),
+                ..Default::default()
+            });
+
+            let existing = handler
+                .prepare_stand_in_execution(
+                    json!({
+                        "taskId": "stand-in-chat-7-primary",
+                        "message": "Continue existing conversation",
+                        "origin": {"type": "stand_in_identity"}
+                    }),
+                    &config,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                existing["executionRequest"]["standaloneChatWorkspace"],
+                true
+            );
+            assert!(existing["executionRequest"]
+                .get("workspace_source")
+                .is_none());
+            assert_eq!(
+                existing["workspacePath"],
+                existing_workspace.to_string_lossy().as_ref()
+            );
+
+            // A persisted sessionless coordinator with a saved workspace path (and no
+            // standaloneChatWorkspace flag) must still carry workspacePath so recovery can
+            // start its native session via create_task_after_local_checks.
+            handler.upsert_local_task(RuntimeTaskLink {
+                local_task_id: "stand-in-coordinator-7".into(),
+                workspace_path: existing_workspace.to_string_lossy().into_owned(),
+                runtime_handle: json!({
+                    "origin": {"type": "stand_in_coordinator", "userId": 7},
+                    "executionRequest": {"user_id": 7}
+                }),
+                ..Default::default()
+            });
+            let coordinator = handler
+                .prepare_stand_in_execution(
+                    json!({
+                        "taskId": "stand-in-coordinator-7",
+                        "message": "Retry persisted sessionless coordinator",
+                        "origin": {"type": "stand_in_coordinator", "userId": 7}
+                    }),
+                    &config,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                coordinator["workspacePath"],
+                existing_workspace.to_string_lossy().as_ref()
+            );
+            assert!(coordinator["executionRequest"]
+                .get("standaloneChatWorkspace")
+                .is_none());
+
+            let new_task_error = handler
+                .prepare_stand_in_execution(
+                    json!({
+                        "taskId": "stand-in-new-task-1",
+                        "message": "Start new task",
+                        "origin": {"type": "stand_in_task"}
+                    }),
+                    &config,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(new_task_error.code, "workspace_unavailable");
+        });
     }
 }

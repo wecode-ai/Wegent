@@ -21,11 +21,12 @@ import {
   type LocalHarnessPreference,
 } from '@/lib/local-harness'
 
-import { DEFAULT_CONTEXT_COMPACTION_THRESHOLD } from '@wegent/chat-core/runtime-context-usage'
+import { workbenchDefaults } from '../../electron/src/shared/workbench-defaults'
 import {
   normalizeAppearanceThemeSnapshot,
   type AppearanceThemeSnapshot,
 } from '../../electron/src/host/appearance-theme-contract'
+import { isRetiredWorkspaceTabRoute } from '../../electron/src/host/fixed-workspace-window-restore'
 export type { AppearanceThemeSnapshot } from '../../electron/src/host/appearance-theme-contract'
 export { DEFAULT_CONTEXT_COMPACTION_THRESHOLD } from '@wegent/chat-core/runtime-context-usage'
 export const CONTEXT_COMPACTION_THRESHOLD_MIN = 1
@@ -53,13 +54,15 @@ export interface AppPreferences {
   terminalContextInjectionEnabled: boolean
   contextCompactionThreshold: number
   experimentalFeaturesEnabled: boolean
-  collaborationExperienceEnabled: boolean
   localCodexSubscriptionEnabled: boolean
+  persistentModeEnabled: boolean
   telemetryConsentAsked: boolean
   telemetryConsentRevision: number
   detailedTelemetryEnabled: boolean
   telemetryEnabled: boolean
   performanceRecordingEnabled: boolean
+  runtimeTokenMetricsEnabled: boolean
+  windowActivationDiagnosticsEnabled: boolean
   supervisorPrinciples: string
   supervisorModelSelection: ModelSelectionConfig | null
   projectAiModelSelection: ModelSelectionConfig | null
@@ -142,13 +145,15 @@ export interface AppPreferencesPatch {
   terminalContextInjectionEnabled?: boolean
   contextCompactionThreshold?: number
   experimentalFeaturesEnabled?: boolean
-  collaborationExperienceEnabled?: boolean
   localCodexSubscriptionEnabled?: boolean
+  persistentModeEnabled?: boolean
   telemetryConsentAsked?: boolean
   detailedTelemetryEnabled?: boolean
   detailedTelemetryDestination?: { host: string; projectKey: string } | null
   telemetryEnabled?: boolean
   performanceRecordingEnabled?: boolean
+  runtimeTokenMetricsEnabled?: boolean
+  windowActivationDiagnosticsEnabled?: boolean
   supervisorPrinciples?: string
   supervisorModelSelection?: ModelSelectionConfig | null
   projectAiModelSelection?: ModelSelectionConfig | null
@@ -177,11 +182,9 @@ export interface AppPreferencesPatch {
 }
 
 export const defaultAppPreferences: AppPreferences = {
+  ...workbenchDefaults,
   workbenchMode: 'developer',
-  appearanceMode: 'system',
   appearanceThemeSnapshot: null,
-  closeToTrayEnabled: true,
-  showMainWindowOnLaunch: true,
   fixedWorkspaceTabs: [
     { id: 'fixed-task', kind: 'task' },
     { id: 'fixed-board', kind: 'board' },
@@ -189,42 +192,13 @@ export const defaultAppPreferences: AppPreferences = {
     { id: INTERACTIONS_TAB_ID, kind: 'auxiliary', contentRoute: INTERACTIONS_PATH },
   ],
   startupWorkspaceTabId: 'fixed-task',
-  systemDragEnabled: true,
-  preventSleepWhileTasksRunning: true,
   closeToTrayHintSeen: false,
-  language: 'zh-CN',
-  terminalContextInjectionEnabled: true,
-  contextCompactionThreshold: DEFAULT_CONTEXT_COMPACTION_THRESHOLD,
-  experimentalFeaturesEnabled: false,
-  collaborationExperienceEnabled: false,
-  localCodexSubscriptionEnabled: true,
   telemetryConsentAsked: false,
   telemetryConsentRevision: 0,
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
-  performanceRecordingEnabled: false,
-  supervisorPrinciples: '',
-  supervisorModelSelection: null,
-  projectAiModelSelection: null,
-  supervisorIntervalSeconds: 30,
-  trayUnreadEnabled: true,
-  trayRunningEnabled: true,
-  trayUsageEnabled: true,
-  trayWegentUsageEnabled: true,
-  browserExternalLinkTarget: 'system',
-  browserLocalLinkTarget: 'wework',
-  browserDownloadDirectory: null,
   browserFullControl: false,
-  browserAskBeforeDownload: false,
-  appshotsPlaySound: true,
-  appshotsShortcut: 'CommandOrControl+Shift+2',
   computerUseEnabled: false,
-  popoutWindowShortcut: 'Alt+Shift+Space',
-  popoutWindowProjectlessDefaultEnabled: false,
-  friendlyTaskTitlesEnabled: false,
-  friendlyTaskTitleModel: null,
-  replyPredictionsEnabled: true,
-  changeRequestStatusEnabled: true,
   quickPhrases: defaultQuickPhrases,
   localHarnesses: defaultLocalHarnessPreferences,
   cloudConnection: null,
@@ -268,6 +242,7 @@ function normalizeFixedWorkspaceTabs(value: unknown): FixedWorkspaceTabPreferenc
       !id ||
       ids.has(id) ||
       !kind ||
+      isRetiredWorkspaceTabRoute(contentRoute) ||
       (kind === 'smart_app' && !installationId) ||
       (kind === 'auxiliary' && !contentRoute)
     ) {
@@ -364,7 +339,7 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.experimentalFeaturesEnabled === 'boolean'
         ? record.experimentalFeaturesEnabled
         : defaultAppPreferences.experimentalFeaturesEnabled,
-    collaborationExperienceEnabled: record.collaborationExperienceEnabled === true,
+    persistentModeEnabled: record.persistentModeEnabled === true,
     localCodexSubscriptionEnabled:
       typeof record.localCodexSubscriptionEnabled === 'boolean'
         ? record.localCodexSubscriptionEnabled
@@ -388,6 +363,11 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.performanceRecordingEnabled === 'boolean'
         ? record.performanceRecordingEnabled
         : defaultAppPreferences.performanceRecordingEnabled,
+    runtimeTokenMetricsEnabled:
+      typeof record.runtimeTokenMetricsEnabled === 'boolean'
+        ? record.runtimeTokenMetricsEnabled
+        : defaultAppPreferences.runtimeTokenMetricsEnabled,
+    windowActivationDiagnosticsEnabled: record.windowActivationDiagnosticsEnabled === true,
     supervisorPrinciples:
       typeof record.supervisorPrinciples === 'string'
         ? record.supervisorPrinciples
@@ -578,22 +558,25 @@ export function emitAppPreferencesChanged(preferences: AppPreferences) {
 }
 
 export function getAppPreferences(): Promise<AppPreferences> {
-  return readAppPreferences(false)
+  return readAppPreferences()
+}
+
+export function getCloudLoginPreferences(): Promise<AppPreferences> {
+  return readAppPreferences({ restoreCloudLogin: true })
 }
 
 export function getReadableAppPreferences(): Promise<AppPreferences> {
-  return readAppPreferences(true)
+  return readAppPreferences({ requireReadable: true })
 }
 
-async function readAppPreferences(requireReadable: boolean): Promise<AppPreferences> {
+async function readAppPreferences(
+  options?: { requireReadable: true } | { restoreCloudLogin: true }
+): Promise<AppPreferences> {
   if (typeof window === 'undefined') {
     return defaultAppPreferences
   }
   return mergeAppPreferences(
-    await invokeDesktopHost<Record<string, unknown>>(
-      'preferences.get',
-      requireReadable ? { requireReadable: true } : undefined
-    )
+    await invokeDesktopHost<Record<string, unknown>>('preferences.get', options)
   )
 }
 

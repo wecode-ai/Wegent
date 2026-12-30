@@ -1,0 +1,13 @@
+{
+  "resourceBudget": "local",
+  "order": 159002,
+  "scenario": "./scenarios/window-activation-diagnostics.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 109002,
+      "shard": 1,
+      "position": 2002
+    }
+  }
+}

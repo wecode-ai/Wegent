@@ -3,9 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 
 import { FolderSelect } from '@/features/knowledge/document/components/FolderSelect'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const folderOptions = [
   { id: 7, name: 'Project', depth: 0 },

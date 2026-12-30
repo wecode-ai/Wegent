@@ -76,13 +76,13 @@ fn active_history_fixture(label: &str) -> (RuntimeWorkRpcHandler, PathBuf, Value
         "id":"pending","type":"agentMessage","text":"Live output",
         "lifecycleCompleted":false
     }));
-    handler
-        .active_codex_transcript_items
-        .lock()
-        .unwrap()
-        .get_mut("task-1")
-        .unwrap()
-        .items = items;
+    {
+        let mut active = handler.active_codex_transcript_items.lock().unwrap();
+        let transcript = active.get_mut("task-1").unwrap();
+        for item in items {
+            transcript.push_item(item["id"].as_str().unwrap().to_owned(), item);
+        }
+    }
     let thread = json!({"id":"thread-1","timeline":true,"turns":[{
         "id":"long-turn","status":"inProgress","items":[{
             "id":"completed-7000","type":"agentMessage","text":"historical body","position":7000

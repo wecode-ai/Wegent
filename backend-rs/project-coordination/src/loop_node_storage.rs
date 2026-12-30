@@ -1,5 +1,8 @@
 //! LoopNode inserts preserve nullable columns and satisfy deployed sentinel schemas.
 
+mod schema;
+pub use schema::{LoopNodeSchema, json_literal};
+
 use std::collections::HashSet;
 
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};

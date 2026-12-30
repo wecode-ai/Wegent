@@ -33,6 +33,7 @@ import type {
   Team,
   User,
 } from './api'
+import type { RegisteredDeviceNames } from './devices'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 
 export type {
@@ -55,6 +56,7 @@ export interface RuntimePaneTranscriptLoadOptions {
   includeFullContent?: boolean
   conversationContextOnly?: boolean
   navigationOnly?: boolean
+  refreshAfterTurnId?: string
   /** Read full search context without adopting or hydrating the live conversation. */
   isolated?: boolean
 }
@@ -67,6 +69,7 @@ export type RuntimeTranscriptLoader = (
 export interface RuntimeTaskComposerCreateOptions {
   additionalContext?: RuntimeAdditionalContext
   attachments: Attachment[]
+  replaceConversation?: RuntimeTaskAddress
   initialGoal?: RuntimeGoalCreateInput
   executionModel: {
     modelId?: string
@@ -119,6 +122,7 @@ export interface CloudRuntimeState {
   inFlightRevision: number | null
   lastTrigger: CloudSyncTrigger | null
   nextRevision: number
+  devicesAuthoritative?: boolean
 }
 
 export interface CloudWorkStatus {
@@ -138,11 +142,13 @@ export interface WorkbenchState {
   user: User | null
   projects: ProjectWithTasks[]
   devices: DeviceInfo[]
+  registeredDeviceNames?: RegisteredDeviceNames
   runtimeWork: RuntimeWorkListResponse | null
   runtimeWorkLoad: RuntimeWorkLoadState
   currentProject: ProjectWithTasks | null
   currentRuntimeTask: RuntimeTaskAddress | null
   standaloneChatKey: number
+  standaloneDevicePin?: { restoreDeviceId: string | null }
   selectedDeviceWorkspaceId: number | null
   pendingProjectWorkspaceProjectId: number | null
   standaloneDeviceId: string | null

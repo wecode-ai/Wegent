@@ -14,3 +14,4 @@ jsonwebtoken.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 wegent-backend-config.workspace = true
+wegent-identity.workspace = true

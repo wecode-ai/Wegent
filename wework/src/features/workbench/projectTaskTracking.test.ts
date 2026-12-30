@@ -3,9 +3,42 @@
 import type { WeworkWorkspaceRuntimePort } from '@wegent/collaboration'
 import { describe, expect, test, vi } from 'vitest'
 
+import {
+  canonicalCloudTaskPort,
+  registeredCloudDeviceId,
+} from '@/api/hybrid/canonicalCloudTaskPort'
+import { prepareIssueRuntimeTask } from '@/features/todo/prepareIssueRuntimeTask'
 import { createCloudProjectTaskRuntimeApi } from './projectTaskTracking'
 
 describe('project task runtime binding', () => {
+  test('keeps a launch on its bound device and resolves stale desktop aliases on a later turn', async () => {
+    const identity = vi
+      .fn()
+      .mockResolvedValueOnce({ backendDeviceId: 'app-record-42' })
+      .mockResolvedValue({ backendDeviceId: 'app-record-43' })
+    const unbindTask = vi.fn()
+    const port = canonicalCloudTaskPort(
+      { bindTask: vi.fn(), unbindTask } as unknown as WeworkWorkspaceRuntimePort,
+      identity,
+      async () => null
+    )
+    const address = { deviceId: 'local-device', taskId: 'task' }
+    const prepared = await prepareIssueRuntimeTask({
+      port,
+      address,
+      issueId: 'issue',
+      title: 'Task',
+    })
+    await expect(
+      registeredCloudDeviceId(address.deviceId, identity, prepared.executionDeviceId)
+    ).resolves.toBe('app-record-42')
+    await prepared.rollback()
+    expect(unbindTask).toHaveBeenCalledWith('issue', { ...address, deviceId: 'app-record-42' })
+    expect(identity).toHaveBeenCalledTimes(1)
+    await expect(registeredCloudDeviceId(address.deviceId, identity, 'local-device')).resolves.toBe(
+      'app-record-43'
+    )
+  })
   test('preserves the assigned Team through the cloud runtime binding port', async () => {
     const bindTask = vi.fn().mockResolvedValue(undefined)
     const api = createCloudProjectTaskRuntimeApi({

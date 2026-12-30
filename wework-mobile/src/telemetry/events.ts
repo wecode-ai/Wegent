@@ -163,6 +163,7 @@ export function parseMobileScreen(value: string | undefined): MobileScreen | nul
     provider: 'models',
     providerEditor: 'models',
     settings: 'settings',
+    settingsHome: 'settings',
     standaloneModelEditor: 'models',
   }
   return screens[value] ?? null

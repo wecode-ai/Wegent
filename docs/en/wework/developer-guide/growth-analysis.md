@@ -75,3 +75,18 @@ For each proposal report the opportunity, affected population, funnel loss, alte
 Desktop new-task submission, launch, acceptance and launch failure events share `entry_point`. The declared execution origin takes precedence (`project_chat`, `board_comment`, `board_task`, `issue_dispatch`, or `project_automation`). Other launches record their creation entry (`composer`, `temporary_chat`, or `project_task`). Group submissions by entry and use distinct `launch_id` values as the denominator. Join successful `conversation_first_turn_settled` outcomes within 24 hours on the same ID. Use mature cohorts, keep missing outcomes separate, and group older builds with missing entries separately.
 
 When a recipient other than the author successfully copies a code block or table using its copy control in a desktop delivery detail, `delivery_content_copied` records only `delivery_correlation_id` and `output_kind` (`code_block` or `table`). Count distinct deliveries copied within seven days of their first recipient view, divided by distinct viewed deliveries with a full observation window. Plain-text and attachment-only deliveries are included in that denominator. This measures one observable reuse action. Business acceptance requires a separate measure.
+
+## Collaboration conversion
+
+Check coverage by app version and release channel first. Older builds cannot backfill missing events. Use the same time window and active ID population for each path. People can enter directly from task sharing or deep links without selecting the collaboration tab.
+
+| Observation | Interpretation |
+| --- | --- |
+| Entry | `entry_visible` and `assignment_visible` represent a foreground view of the tab label and a positive assignment badge respectively. The badge can include self-assignments and does not establish delivery. Use `collaboration_view_opened` for pages. |
+| Initiation | Count explicit cloud handoffs to another account using `handoff_requested`, `handoff_succeeded` and `handoff_failed`. Use `handoff_unconfirmed` for successful requests without a verified recipient. Task shares and direct creation in a project return only a reference to the issue. Verify recipients in server records before counting these handoffs as successful. Exclude private saves, agent-only and project-only destinations. |
+| Response | `peer_issue_opened` indicates a visible detail for an issue created by another account. `peer_comment_succeeded` follows comment persistence. `peer_status_succeeded` and `peer_completed` require the returned history to confirm the current account's status change. Completion alone cannot establish acceptance. |
+| Setup | `project_started` can be followed by `template_selected`. Separate `project_validation_failed` and `project_setup_failed` from successful `project_configured` or `template_configured`. For templates requesting automatic routing, record `routing_enabled` or `routing_disabled` only from the saved rule. Check run history for actual dispatch. |
+
+These steps use the `step` and `source` properties of `collaboration_funnel` with existing consent and common metadata. Event-specific fields exclude account, project and issue identifiers, content and raw errors. Basic operation outcomes remain in `collaboration_action`.
+
+Count distinct active IDs with a successful handoff or a comment or status change on another account's issue. Use the union, counting the overlap once. Break out status changes without a comment. Test and automation exclusions require trusted business records. These client events alone cannot establish assignment to a specific respondent, a shared source issue, a second independent job or a verified resolution.

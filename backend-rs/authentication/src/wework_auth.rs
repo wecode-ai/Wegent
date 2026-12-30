@@ -41,11 +41,6 @@
 //! on session creation, where the source's own `raise HTTPException(500)`
 //! makes a failed first write the `500 {"detail":"Failed to create
 //! authorization session"}` response.
-//!
-//! The recorded Redis payloads embed freshly minted JWTs (`exp`, `jti`) and
-//! request-time timestamps, so they cannot byte-match the recording at replay
-//! time; the recordings are structural references, not literal value
-//! fixtures.
 use base64::Engine as _;
 use brz_redis::{Redis, RedisBytes, SetExpiration, SetOptions};
 use serde::Serialize;
@@ -53,9 +48,10 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::auth::SessionUser;
+use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
-use crate::wework_auth_tokens::{access_claims, create_token, refresh_claims};
+use crate::wework_auth_tokens::{access_claims, refresh_claims, sign_approval_token, uuid4_hex};
+use brz_redis::RedisService;
 
 /// `SESSION_KEY_PREFIX` (`app.api.endpoints.wework_auth`).
 const SESSION_KEY_PREFIX: &str = "wework_auth_session:";
@@ -110,10 +106,10 @@ struct WebConfigResponse {
 /// dependency, so the route is public.
 #[brz_http_server::get("/api/auth/wework/config", access = public)]
 async fn get_wework_web_config(
-    #[inject(state)] state: &AppState,
+    #[inject(frontend_url)] frontend_url: &str,
 ) -> Result<WebConfigResponse, FastApiError> {
     Ok(web_config(
-        &state.frontend_url,
+        frontend_url,
         crate::config::env_or_dotenv("WEGENT_SOCKET_URL"),
     ))
 }
@@ -138,10 +134,16 @@ fn web_config(frontend_url: &str, socket_url: Option<String>) -> WebConfigRespon
 /// id and poll token it mints are the credentials of the flow that follows.
 #[brz_http_server::post("/api/auth/wework/sessions", access = public)]
 async fn create_wework_auth_session(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(frontend_url)] frontend_url: &str,
     body: Option<Value>,
 ) -> Result<CreateResponse, FastApiError> {
-    create_session(state, bind_create_body(body.as_ref())?).await
+    create_session(
+        redis.as_ref(),
+        frontend_url,
+        bind_create_body(body.as_ref())?,
+    )
+    .await
 }
 
 /// Bind the optional `WeworkAuthSessionCreateRequest` body the way FastAPI
@@ -200,7 +202,8 @@ fn device_public_key_errors(components: &serde_json::Map<String, Value>) -> Vec<
 /// Handler body of `create_wework_auth_session`: mint the session record,
 /// write it, and render the create response.
 async fn create_session(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    frontend_url: &str,
     device_public_key: Option<Value>,
 ) -> Result<CreateResponse, FastApiError> {
     let session_id = crate::wework_auth_tokens::uuid4_hex()?;
@@ -211,7 +214,7 @@ async fn create_session(
 
     // `cache_manager.set` returns `False` on a swallowed failure; the create
     // endpoint is the one caller that surfaces it as its own 500.
-    if !write_new_session(state, &session_id, Value::Object(session)).await {
+    if !write_new_session_over(redis, &session_id, Value::Object(session)).await {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to create authorization session",
@@ -221,8 +224,8 @@ async fn create_session(
     Ok(CreateResponse {
         session_id: session_id.clone(),
         poll_token,
-        authorize_url: build_authorize_url(state.frontend_url.trim_end_matches('/'), &session_id)?,
-        web_url: state.frontend_url.trim_end_matches('/').to_string(),
+        authorize_url: build_authorize_url(frontend_url.trim_end_matches('/'), &session_id)?,
+        web_url: frontend_url.trim_end_matches('/').to_string(),
         expires_at,
         poll_interval_seconds: POLL_INTERVAL_SECONDS,
     })
@@ -265,12 +268,6 @@ fn build_session_record(
 /// for the create endpoint's first write: the source checks the returned
 /// flag, so a swallowed Redis failure answers `false` instead of being
 /// ignored. The payload is the compact `orjson.dumps` rendering.
-async fn write_new_session(state: &AppState, session_id: &str, session: Value) -> bool {
-    write_new_session_over(state.redis.as_ref(), session_id, session).await
-}
-
-/// [`write_new_session`] over an injected Redis service, so tests can
-/// capture the write without a live connection.
 async fn write_new_session_over<R: Redis>(
     redis: Option<&R>,
     session_id: &str,
@@ -487,15 +484,15 @@ fn invalid_body_type(input: &Value) -> FastApiError {
     })])
 }
 
-/// POST /api/auth/wework/sessions/{session_id}/approve: the approve free
-/// function, injecting the process-lifetime application state.
+/// Approve a pending desktop session for the authenticated user.
 #[brz_http_server::post("/api/auth/wework/sessions/:session_id/approve")]
 async fn approve_wework_auth_session(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(auth_config)] auth: &AuthConfig,
     session_id: String,
     #[auth] user: SessionUser,
 ) -> Result<Approval, FastApiError> {
-    approve_session(state, session_id, user.0).await
+    approve_session(redis.as_ref(), auth, session_id, user.0).await
 }
 
 /// GET /api/auth/wework/sessions/{session_id}/poll: the poll free function.
@@ -503,7 +500,7 @@ async fn approve_wework_auth_session(
 /// the `poll_token` query parameter is the credential.
 #[brz_http_server::get("/api/auth/wework/sessions/:session_id/poll", access = public)]
 async fn poll_wework_auth_session(
-    #[inject(state)] state: &AppState,
+    #[inject(redis)] redis: &Option<RedisService>,
     session_id: String,
     poll_token: Option<String>,
 ) -> Result<PollResponse, FastApiError> {
@@ -514,7 +511,7 @@ async fn poll_wework_auth_session(
     };
     // `_read_session`: UUIDv4 check, then the Redis read with its swallowed
     // failures.
-    let session = read_session(state, &session_id).await?;
+    let session = read_session(redis.as_ref(), &session_id).await?;
     // `_require_poll_token` runs after the read.
     if session
         .get("poll_token")
@@ -523,17 +520,18 @@ async fn poll_wework_auth_session(
     {
         return Err(invalid_poll_token());
     }
-    poll_from_session(state.redis.as_ref(), &session_id, session).await
+    poll_from_session(redis.as_ref(), &session_id, session).await
 }
 
 /// Handler body for `POST /api/auth/wework/sessions/{session_id}/approve`.
 async fn approve_session(
-    state: &AppState,
+    redis: Option<&RedisService>,
+    auth: &AuthConfig,
     session_id: String,
     user: crate::auth::UserRow,
 ) -> Result<Approval, FastApiError> {
     // `_read_session`: UUIDv4 else 400, then the Redis read.
-    let mut session = read_session(state, &session_id).await?;
+    let mut session = read_session(redis, &session_id).await?;
 
     // `current_status = str(session_data.get("status", "pending"))`.
     let current_status = session
@@ -568,13 +566,9 @@ async fn approve_session(
     // Mint the access token: device-bound carries `token_use=wework_access`
     // with `WEWORK_ACCESS_TOKEN_EXPIRE_MINUTES`; legacy carries neither with
     // `ACCESS_TOKEN_EXPIRE_MINUTES`.
-    let access_token = if uses_device_bound_refresh {
-        let claims = access_claims(&user.user_name, user.id, true)?;
-        create_token(&state.auth.jwt_key, &state.auth.algorithm, claims)?
-    } else {
-        let claims = access_claims(&user.user_name, user.id, false)?;
-        create_token(&state.auth.jwt_key, &state.auth.algorithm, claims)?
-    };
+    let issued = chrono::Utc::now();
+    let claims = access_claims(&user.user_name, user.id, uses_device_bound_refresh, issued)?;
+    let access_token = sign_approval_token(&auth.jwt_key, &auth.algorithm, claims)?;
 
     // The in-place `session_data.update({...})`: insert in the same order the
     // source dict lists the fields, appending after any pre-existing keys.
@@ -588,13 +582,18 @@ async fn approve_session(
     );
     session.insert("approved_at".to_string(), now.into());
     if uses_device_bound_refresh {
-        let refresh_token = create_token(
-            &state.auth.jwt_key,
-            &state.auth.algorithm,
+        let candidate = uuid4_hex()?;
+        let jti = candidate;
+        let issued = chrono::Utc::now();
+        let refresh_token = sign_approval_token(
+            &auth.jwt_key,
+            &auth.algorithm,
             refresh_claims(
                 &user.user_name,
                 user.id,
                 device_thumbprint.as_deref().expect("checked device-bound"),
+                jti,
+                issued,
             )?,
         )?;
         session.insert("refresh_token".to_string(), refresh_token.into());
@@ -606,7 +605,7 @@ async fn approve_session(
     // return False`) with `_write_session` ignoring the result. The write is
     // still attempted, but a failure never reaches the response; the approval
     // succeeds with the session cache simply left unchanged.
-    write_session(state.redis.as_ref(), &session_id, Value::Object(session)).await;
+    write_session(redis, &session_id, Value::Object(session)).await;
 
     Ok(Approval {
         status: "approved".to_string(),
@@ -743,7 +742,7 @@ fn opt_str(value: Option<&Value>) -> Option<String> {
 /// `wework_auth_session:{id}` read with `cache_manager`'s swallowed failures
 /// (miss or read failure → 404, non-dict value → 500).
 async fn read_session(
-    state: &AppState,
+    redis: Option<&RedisService>,
     session_id: &str,
 ) -> Result<serde_json::Map<String, Value>, FastApiError> {
     if !valid_uuid4(session_id) {
@@ -752,7 +751,7 @@ async fn read_session(
             "Invalid session_id format",
         ));
     }
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = redis else {
         // The source's Redis client is always created; a missing service here
         // is an environment defect, not an observed source path.
         return Err(FastApiError::internal());

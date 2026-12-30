@@ -24,6 +24,24 @@
 use std::env;
 use std::sync::OnceLock;
 
+mod socketio_redis;
+pub use socketio_redis::SocketIoRedisConfig;
+
+/// Source default `WEGENT_BACKEND_PUBLIC_URL`.
+const DEFAULT_PUBLIC_BASE_URL: &str = "http://localhost:8000";
+
+/// `settings.WEGENT_BACKEND_PUBLIC_URL`. The source reads the pydantic
+/// settings singleton, so the value is resolved once per process.
+pub fn public_base_url() -> &'static str {
+    static BASE_URL: OnceLock<String> = OnceLock::new();
+    BASE_URL
+        .get_or_init(|| {
+            env_or_dotenv("WEGENT_BACKEND_PUBLIC_URL")
+                .unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_owned())
+        })
+        .as_str()
+}
+
 /// JWT configuration (`settings.SECRET_KEY`,
 /// `settings.JWT_LEGACY_SECRET_KEYS`, `settings.ALGORITHM`).
 #[derive(Debug, Clone)]

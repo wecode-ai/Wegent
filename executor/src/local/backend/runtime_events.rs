@@ -29,14 +29,10 @@ where
                         reconnect = true;
                         break;
                     }
-                    match client
-                        .emit_raw_event(RUNTIME_EVENT_EVENT, client.runtime_event(event.clone()))
-                        .await
-                    {
+                    let sequence = event_sequence(&event).unwrap_or(delivered_sequence);
+                    match relay_event(&client, event).await {
                         Ok(()) => {
-                            log_terminal_relay(&event);
-                            delivered_sequence =
-                                event_sequence(&event).unwrap_or(delivered_sequence);
+                            delivered_sequence = sequence;
                             cursor.fetch_max(delivered_sequence, Ordering::AcqRel);
                         }
                         Err(error) => {
@@ -68,15 +64,8 @@ where
                             if sequence <= delivered_sequence {
                                 continue;
                             }
-                            match client
-                                .emit_raw_event(
-                                    RUNTIME_EVENT_EVENT,
-                                    client.runtime_event(event.clone()),
-                                )
-                                .await
-                            {
+                            match relay_event(&client, event).await {
                                 Ok(()) => {
-                                    log_terminal_relay(&event);
                                     delivered_sequence = sequence;
                                     cursor.fetch_max(delivered_sequence, Ordering::AcqRel);
                                 }
@@ -99,10 +88,21 @@ where
     }
 }
 
-fn log_terminal_relay(envelope: &Value) {
-    if !crate::runtime_work::codex_stream_debug_enabled() {
-        return;
+async fn relay_event<T: LocalBackendTransport>(
+    client: &LocalBackendClient<T>,
+    event: Arc<Value>,
+) -> Result<(), String> {
+    let diagnostic = crate::runtime_work::codex_stream_debug_enabled().then(|| Arc::clone(&event));
+    // Only the backend transport takes ownership and can add device-specific fields.
+    let payload = client.runtime_event(Arc::unwrap_or_clone(event));
+    client.emit_raw_event(RUNTIME_EVENT_EVENT, payload).await?;
+    if let Some(envelope) = diagnostic {
+        log_terminal_relay(&envelope);
     }
+    Ok(())
+}
+
+fn log_terminal_relay(envelope: &Value) {
     let payload = &envelope["payload"];
     let name = envelope["event"].as_str().unwrap_or_default();
     let original = payload["originalEvent"].as_str().unwrap_or(name);

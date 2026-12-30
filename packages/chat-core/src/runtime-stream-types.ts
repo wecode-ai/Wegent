@@ -25,12 +25,31 @@ export interface RuntimeTurnUpdatedPayload {
   status: RuntimeTurnUpdateStatus;
 }
 
+export type RuntimeSupervisorReviewMode = "fast" | "deep";
+export type RuntimeSupervisorTriggerMode =
+  | "interval"
+  | "on_turn_complete"
+  | "manual";
+
+export interface RuntimeSupervisorReviewTargets {
+  filePaths?: string[];
+  commitRange?: string;
+  includeUntracked?: boolean;
+}
+
 export interface RuntimeSupervisorState {
   mode: RuntimeSupervisorMode;
   status: RuntimeSupervisorStatus;
   instructions: string;
   modelSelection?: ModelSelectionConfig | null;
   intervalSeconds?: number;
+  reviewMode?: RuntimeSupervisorReviewMode;
+  triggerMode?: RuntimeSupervisorTriggerMode;
+  reviewTargets?: RuntimeSupervisorReviewTargets | null;
+  baselineCommitOid?: string | null;
+  maxAutoCorrectionsPerUserTurn?: number;
+  consecutiveAutoCorrections?: number;
+  dataEgressAcknowledged?: boolean;
   lastEvaluatedAt?: number | null;
   lastError?: string | null;
   suggestions: RuntimeSupervisorSuggestion[];
@@ -49,9 +68,12 @@ export interface ChatChunkPayload {
   itemId?: string;
   content: string;
   contentMode?: "delta" | "snapshot";
+  discardedItemIds?: string[];
   offset?: number;
   result?: ChatResultPayload;
   deviceId?: string;
+  /** Native turn identity when a usage-only chunk has no subtask identity. */
+  turnId?: string;
 }
 
 export interface ChatDonePayload {
@@ -64,6 +86,7 @@ export interface ChatDonePayload {
 }
 
 export interface ChatErrorPayload {
+  connectorAuth?: unknown;
   task?: import("./runtime-task-api-types").RuntimeTaskSummary;
   taskId?: string;
   subtaskId?: string;
@@ -91,6 +114,7 @@ export interface ChatStartPayload {
   runtimeGeneratedUserMessage?: {
     id: string;
     message: string;
+    attachments?: import("./runtime").Attachment[];
     createdAt: number;
     source: Record<string, unknown>;
   };
@@ -121,6 +145,7 @@ export interface ChatBlockUpdatedPayload {
   tool_output_truncated?: boolean;
   tool_output_original_bytes?: number;
   toolInput?: Record<string, unknown>;
+  toolInputDelta?: string;
   renderPayload?: unknown;
   fileChanges?: TurnFileChangesSummary;
   output?: string;
@@ -238,7 +263,8 @@ export interface RuntimePlanStep {
 export type RuntimeSupervisorSuggestionStatus =
   | "pending"
   | "accepted"
-  | "dismissed";
+  | "dismissed"
+  | "superseded";
 
 export type RuntimePlanStepStatus = "pending" | "inProgress" | "completed";
 export interface ChatStreamScope {
@@ -256,6 +282,7 @@ export interface RuntimeEventLaggedPayload {
 }
 
 export interface RuntimeWorkChangedPayload {
+  transcriptChanged?: boolean;
   deviceId?: string;
   taskId: string;
   archived?: boolean;
@@ -272,6 +299,16 @@ export interface ProjectTaskAssignedPayload {
   assignmentId?: string;
   recipientUserId?: string;
 }
+export interface RuntimeTaskHandoffEventPayload {
+  taskId?: string;
+  subtaskId?: string;
+  deviceId?: string;
+  runtime?: import("./runtime").RuntimeName;
+  segment?: import("./runtime-task-api-types").HandoffSegmentRecord | null;
+  segments?: import("./runtime-task-api-types").HandoffSegmentRecord[];
+  task?: import("./runtime-task-api-types").RuntimeTaskSummary | null;
+}
+
 export interface ChatStreamHandlers {
   scope?: ChatStreamScope;
   onChatStart?: (payload: ChatStartPayload) => void;
@@ -280,7 +317,10 @@ export interface ChatStreamHandlers {
   onChatError?: (payload: ChatErrorPayload) => void;
   onChatRecovered?: (payload: ChatRecoveredPayload) => void;
   onBlockCreated?: (payload: ChatBlockCreatedPayload) => void;
-  onBlockUpdated?: (payload: ChatBlockUpdatedPayload, snapshot?: ChatBlock) => void;
+  onBlockUpdated?: (
+    payload: ChatBlockUpdatedPayload,
+    snapshot?: ChatBlock,
+  ) => void;
   acceptsToolSnapshotUpdates?: boolean;
   onSubagentActivity?: (payload: RuntimeSubagentActivityPayload) => void;
   onRuntimeTaskTitleUpdated?: (payload: RuntimeTaskTitleUpdatedPayload) => void;
@@ -293,6 +333,7 @@ export interface ChatStreamHandlers {
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeGoalCleared?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeSupervisorUpdated?: (payload: RuntimeSupervisorEventPayload) => void;
+  onRuntimeTaskHandoff?: (payload: RuntimeTaskHandoffEventPayload) => void;
   onRuntimeTurnUpdated?: (payload: RuntimeTurnUpdatedPayload) => void;
   onRuntimePlanUpdated?: (payload: RuntimePlanEventPayload) => void;
   onGuidanceApplied?: (payload: RuntimeGuidanceAppliedPayload) => void;

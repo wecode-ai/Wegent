@@ -1,3 +1,4 @@
+import { isRuntimeTaskQueued } from '../../../packages/chat-core/src/runtime-sidebar'
 import type {
   ConversationItem,
   RuntimeDeviceWorkspace,
@@ -7,6 +8,7 @@ import type {
   RuntimeWorkListResponse,
   RuntimeProjectRef,
 } from '@/types/runtime'
+import { runtimeTaskThreadId } from './conversationActions'
 import { runtimeTaskKey } from './runtimeTaskLifecycle'
 
 const EMPTY_RUNNING_PROJECTION = new Map<string, boolean>()
@@ -39,14 +41,44 @@ export function flattenConversations(
   work: RuntimeWorkListResponse,
   runningByTask: ReadonlyMap<string, boolean> = EMPTY_RUNNING_PROJECTION
 ): ConversationItem[] {
+  return projectConversationStatus(collectConversations(work), runningByTask)
+}
+
+export interface IndexedConversation {
+  task: RuntimeTaskSummary
+  item: ConversationItem
+}
+
+export function indexConversations(work: RuntimeWorkListResponse) {
+  const tasks = new Map<string, IndexedConversation>()
+  const issueTasks = new Map<string, RuntimeTaskSummary>()
+  return { tasks, issueTasks, items: collectConversations(work, tasks, issueTasks) }
+}
+
+export function projectConversationStatus(
+  items: ConversationItem[],
+  runningByTask: ReadonlyMap<string, boolean>
+): ConversationItem[] {
+  if (!runningByTask.size) return items
+  return items.map(item => {
+    const running = runningByTask.get(runtimeTaskKey(item.address))
+    return running === undefined || running === item.running ? item : { ...item, running }
+  })
+}
+
+function collectConversations(
+  work: RuntimeWorkListResponse,
+  taskIndex?: Map<string, IndexedConversation>,
+  issueTasks?: Map<string, RuntimeTaskSummary>
+): ConversationItem[] {
   const items: ConversationItem[] = []
   for (const project of work.projects) {
     for (const workspace of project.deviceWorkspaces) {
-      items.push(...workspaceConversations(workspace, project.project, runningByTask))
+      items.push(...workspaceConversations(workspace, project.project, taskIndex, issueTasks))
     }
   }
   for (const workspace of work.chats) {
-    items.push(...workspaceConversations(workspace, null, runningByTask))
+    items.push(...workspaceConversations(workspace, null, taskIndex, issueTasks))
   }
   return items.sort((left, right) => right.updatedAt - left.updatedAt)
 }
@@ -148,7 +180,10 @@ export function runtimeWorkContainsTask(
 }
 
 export function taskAddress(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<
+    RuntimeDeviceWorkspace,
+    'deviceId' | 'workspacePath' | 'workspaceKind' | 'worktreeId'
+  >,
   task: RuntimeTaskSummary
 ): RuntimeTaskAddress {
   return {
@@ -170,14 +205,15 @@ export function taskAddress(
   }
 }
 
-function workspaceConversations(
+export function workspaceConversations(
   workspace: RuntimeDeviceWorkspace,
   project: RuntimeProjectRef | null,
-  runningByTask: ReadonlyMap<string, boolean>
+  taskIndex?: Map<string, IndexedConversation>,
+  issueTasks?: Map<string, RuntimeTaskSummary>
 ): ConversationItem[] {
   return workspace.tasks.map(task => {
     const address = taskAddress(workspace, task)
-    return {
+    const item: ConversationItem = {
       address,
       sourceWorkspacePath: workspace.workspacePath,
       title: task.title || '新会话',
@@ -190,10 +226,22 @@ function workspaceConversations(
           }
         : {}),
       updatedAt: timestamp(task.updatedAt ?? task.createdAt),
-      running: runningByTask.get(runtimeTaskKey(address)) ?? Boolean(task.running),
+      running: Boolean(task.running),
+      queued: isRuntimeTaskQueued(task),
+      pinThreadId: runtimeTaskThreadId(task),
       pinned: task.pinned,
       pinnedOrder: task.pinnedOrder,
     }
+    if (taskIndex) {
+      const key = runtimeTaskKey(address)
+      if (!taskIndex.has(key)) {
+        taskIndex.set(key, { task, item })
+        const origin = task.runtimeHandle?.origin
+        if (origin && typeof origin === 'object' && 'loopItemId' in origin)
+          issueTasks?.set(key, task)
+      }
+    }
+    return item
   })
 }
 

@@ -29,7 +29,14 @@ function createInvitedIssueRoute(
     try {
       const issue = await api.issues.get(issueId)
       if (listeners.size && request === revision && !owner?.projectReady)
-        publish({ invited: issue.invited_only === true, error: null })
+        publish({
+          invited:
+            issue.id === issueId &&
+            String(issue.cloud_project_id) === projectId &&
+            issue.invited_only === true &&
+            issue.can_view_detail !== false,
+          error: null,
+        })
     } catch (cause) {
       if (listeners.size && request === revision)
         publish({

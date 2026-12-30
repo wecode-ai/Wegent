@@ -1,4 +1,37 @@
-import { ConnectionError, dependencyPlan, dependencySources } from './connections.js'
+import {
+  ConnectionError,
+  dependencyPlan,
+  dependencySources,
+  resolveProviderDependencies,
+} from './connections.js'
+
+function sourceKey(marketplace, plugin) {
+  return JSON.stringify([marketplace, plugin])
+}
+
+function indexCatalog(catalog) {
+  if (!Array.isArray(catalog.marketplaces) || catalog.marketplaceLoadErrors?.length) {
+    throw new ConnectionError('dependency_catalog_failed', 'Cannot read the Codex plugin catalog')
+  }
+  const entries = new Map()
+  for (const marketplace of catalog.marketplaces) {
+    for (const plugin of marketplace.plugins ?? []) {
+      const key = sourceKey(marketplace.name, plugin.id)
+      if (entries.has(key)) continue
+      entries.set(key, {
+        marketplaceId: marketplace.name,
+        pluginId: plugin.id,
+        name: plugin.name,
+        installed: false,
+        enabled: false,
+        version: plugin.localVersion ?? plugin.version,
+        marketplacePath: marketplace.path,
+        availability: plugin.availability,
+      })
+    }
+  }
+  return entries
+}
 
 export class ConnectionDependencies {
   constructor(request, satisfies) {
@@ -7,31 +40,31 @@ export class ConnectionDependencies {
     this.inventoryReads = new Map()
   }
 
-  inventory({ localOnly = false, sources } = {}) {
-    const key = JSON.stringify([localOnly, sources])
+  inventory({ localOnly = false, sources, references } = {}) {
+    const key = JSON.stringify([localOnly, sources, references])
     const pending = this.inventoryReads.get(key)
     if (pending) return pending
-    const read = this.readInventory(localOnly, sources).finally(() =>
+    const read = this.readInventory(localOnly, sources, references).finally(() =>
       this.inventoryReads.delete(key)
     )
     this.inventoryReads.set(key, read)
     return read
   }
 
-  async readInventory(localOnly, sources) {
+  async readInventory(localOnly, sources, references) {
     const response = await this.request(
       'plugin/installed',
-      localOnly ? { cwds: [], localOnly: true, sources } : { cwds: [] }
+      references ? { references } : localOnly ? { localOnly, sources, cwds: [] } : { cwds: [] }
     )
     if (!Array.isArray(response.marketplaces) || response.marketplaceLoadErrors?.length) {
       throw new ConnectionError(
         'dependency_catalog_failed',
-        'Cannot read the complete Codex plugin catalog'
+        'Cannot read the connection dependency inventory'
       )
     }
     return response.marketplaces.flatMap(marketplace => {
       if (!Array.isArray(marketplace.plugins))
-        throw new ConnectionError('dependency_catalog_failed', 'Invalid Codex marketplace')
+        throw new ConnectionError('dependency_catalog_failed', 'Invalid dependency marketplace')
       return marketplace.plugins.map(plugin => ({
         marketplaceId: marketplace.name,
         pluginId: plugin.id,
@@ -46,56 +79,46 @@ export class ConnectionDependencies {
     })
   }
 
-  async plan(definition, catalog) {
-    const installed = await this.inventory({
-      localOnly: true,
-      sources: Object.values(definition.dependencies).flatMap(dependencySources),
-    })
-    if (catalog === undefined) return dependencyPlan(definition, installed, this.satisfies)
-    const response = catalog
-    if (!Array.isArray(response.marketplaces) || response.marketplaceLoadErrors?.length) {
-      throw new ConnectionError('dependency_catalog_failed', 'Cannot read the Codex plugin catalog')
-    }
-    const inventory = [...installed]
-    for (const marketplace of response.marketplaces) {
-      for (const plugin of marketplace.plugins ?? []) {
-        if (
-          inventory.some(
-            item => item.marketplaceId === marketplace.name && item.pluginId === plugin.id
-          )
-        )
-          continue
-        inventory.push({
-          marketplaceId: marketplace.name,
-          pluginId: plugin.id,
-          name: plugin.name,
-          installed: false,
-          enabled: false,
-          version: plugin.localVersion ?? plugin.version,
-          marketplacePath: marketplace.path,
-          availability: plugin.availability,
-        })
+  async plan(definition, catalog, entry) {
+    const installed = options => this.inventory(options)
+    const resolve = inventory =>
+      entry
+        ? resolveProviderDependencies(entry, inventory, this.satisfies)
+        : inventory({
+            localOnly: true,
+            sources: Object.values(definition.dependencies).flatMap(dependencySources),
+          }).then(rows => dependencyPlan(definition, rows, this.satisfies))
+    if (catalog === undefined) return resolve(installed)
+    const available = indexCatalog(catalog)
+    return resolve(async options => {
+      const rows = [...(await installed(options))]
+      const existing = new Set(rows.map(row => sourceKey(row.marketplaceId, row.pluginId)))
+      const keys = (options.references ?? options.sources)?.map(row =>
+        sourceKey(row.marketplaceId, row.pluginId)
+      )
+      for (const key of keys ?? available.keys()) {
+        const row = available.get(key)
+        if (row && !existing.has(key)) rows.push(row)
       }
-    }
-    return dependencyPlan(definition, inventory, this.satisfies)
+      return rows
+    })
   }
 
   // The owning Runtime executes installations; a reader only produces a plan.
-  async installationPlan(definition, aliases, catalog) {
+  async installationPlan(definition, aliases, catalog, entry) {
     if (!catalog || !Array.isArray(catalog.marketplaces))
       throw new ConnectionError(
         'dependency_catalog_failed',
         'Native dependency catalog is required'
       )
-    const plan = await this.plan(definition, catalog)
-    if (
-      !Array.isArray(aliases) ||
-      aliases.some(alias => !plan.some(item => item.alias === alias))
-    ) {
+    const plan = await this.plan(definition, catalog, entry)
+    const known = new Set(plan.map(item => item.alias))
+    if (!Array.isArray(aliases) || aliases.some(alias => !known.has(alias))) {
       throw new ConnectionError('invalid_dependency', 'Unknown dependency alias')
     }
+    const requested = new Set(aliases)
     const installations = []
-    for (const dependency of plan.filter(item => aliases.includes(item.alias))) {
+    for (const dependency of plan.filter(item => requested.has(item.alias))) {
       if (dependency.status === 'ready') continue
       if (dependency.status !== 'missing' || !dependency.resolved) {
         throw new ConnectionError(

@@ -1,11 +1,12 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { pathToFileURL } from 'node:url'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 
-export function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
-  const manifest = execFileSync(
+export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
+  const git = spawn(
     'git',
     [
       'ls-files',
@@ -21,27 +22,36 @@ export function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
       'packages',
+      'examples/project-integrations/weibo-editor',
+      'examples/project-workbench/customer-service',
+      'examples/project-workbench/weibo-hot-editor',
       'frontend/package.json',
       'executor',
       'backend-rs',
       'shared/assets',
+      'shared/data/collaboration-templates.json',
+      'shared/data/collaboration-templates.en.json',
       'shared/protocol',
       'shared/rust',
       'wework',
       ':(exclude)wework/e2e/**',
       ':(exclude)wework/test-results/**',
     ],
-    { cwd, encoding: 'utf8' }
+    { cwd, stdio: ['ignore', 'pipe', 'inherit'] }
   )
   const toolchainDigest = hash(toolchain)
+  const digest = createHash('sha256').update(`${toolchainDigest}\n`)
+  git.stdout.on('data', chunk => digest.update(chunk))
+  const [code, signal] = await once(git, 'close')
+  if (code !== 0) throw new Error(`git ls-files failed (${signal ?? code})`)
   return {
-    key: `Windows-wework-desktop-e2e-v1-${hash(`${toolchainDigest}\n${manifest}`)}`,
+    key: `Windows-wework-desktop-e2e-v1-${digest.digest('hex')}`,
     toolchain: toolchainDigest,
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = windowsBuildKey({
+  const result = await windowsBuildKey({
     toolchain: JSON.stringify({
       platform: process.platform,
       arch: process.arch,

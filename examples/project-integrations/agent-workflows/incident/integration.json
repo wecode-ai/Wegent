@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "checkoutIncident",
+  "name": "结算延迟 · 值班调查",
+  "model": true,
+  "issues": true,
+  "sources": [
+    { "id": "alert", "kind": "http", "url": "http://127.0.0.1:47732/alert" },
+    {
+      "id": "release",
+      "kind": "mcp",
+      "url": "http://127.0.0.1:47732/mcp",
+      "tool": "read_release"
+    },
+    {
+      "id": "upstream",
+      "kind": "mcp",
+      "url": "http://127.0.0.1:47732/mcp",
+      "tool": "read_upstream"
+    }
+  ]
+}

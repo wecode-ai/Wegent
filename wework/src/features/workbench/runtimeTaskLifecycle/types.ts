@@ -1,9 +1,11 @@
+import type { RuntimeTaskSnapshotIndex } from './RuntimeTaskSnapshotIndex'
+import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
 import type {
-  RuntimeGoalStatus,
-  RuntimeTaskAddress,
   RuntimeTaskInteractionStatus,
   RuntimeTaskSummary,
-} from '@/types/api'
+  RuntimeDeviceWorkspace,
+} from '@wegent/chat-core/runtime-task-api-types'
+import type { RuntimeGoalStatus } from '@wegent/chat-core/runtime-stream-types'
 
 export type RuntimeTaskExecutionPhase =
   | 'unknown'
@@ -35,6 +37,7 @@ export interface RuntimeTaskLifecycleState {
   continuable: boolean
   unread: boolean
   expectedExecutorRunning: boolean | null
+  requestedMessageId?: string
 }
 
 export interface RuntimeTaskLifecycleDerivedState {
@@ -83,9 +86,9 @@ export type RuntimeTaskLifecycleEvent =
       address: RuntimeTaskAddress
       task: RuntimeTaskSummary
     }
-  | { type: 'send_requested'; workspaceCreationKind?: string }
-  | { type: 'send_accepted' }
-  | { type: 'send_queued'; queuePosition?: number | null }
+  | { type: 'send_requested'; workspaceCreationKind?: string; clientUserMessageId?: string }
+  | { type: 'send_accepted'; clientUserMessageId?: string }
+  | { type: 'send_queued'; queuePosition?: number | null; clientUserMessageId?: string }
   | { type: 'send_rejected' }
   | { type: 'pending_send_cancelled' }
   | { type: 'send_blocked_by_active_turn' }
@@ -108,8 +111,17 @@ export type RuntimeTaskLifecycleEvent =
 
 export interface RuntimeTaskLifecycleStoreSnapshot {
   version: number
-  tasks: ReadonlyMap<string, RuntimeTaskLifecycleSnapshot>
+  tasks: RuntimeTaskSnapshotIndex<RuntimeTaskLifecycleSnapshot>
   runningTaskKeys: ReadonlySet<string>
   queuedTaskKeys: ReadonlySet<string>
   unreadTaskKeys: ReadonlySet<string>
+}
+
+export interface RuntimeTaskReminderItem {
+  key: string
+  address: RuntimeTaskAddress
+  task: RuntimeTaskSummary
+  workspace: RuntimeDeviceWorkspace
+  projectName: string
+  lifecycle?: RuntimeTaskLifecycleSnapshot
 }

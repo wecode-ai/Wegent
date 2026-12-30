@@ -66,7 +66,7 @@ fn legacy_search_and_hydration_obey_shared_projection_contract() {
                 let hydrated = hydrate(&bytes, matched);
                 let regions = codex_turn_search_regions(
                     &hydrated,
-                    &HashMap::new(),
+                    &Default::default(),
                     None,
                     &mut AsyncReplySearchProjection::default(),
                 );

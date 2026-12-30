@@ -13,14 +13,42 @@ use chrono_tz::Tz;
 use serde_json::Value;
 use std::str::FromStr;
 
+/// The China statutory calendar cannot classify a date, so planning must stop
+/// instead of silently treating the occurrence as a workday.
+#[derive(Debug, Clone)]
+pub struct WorkdayCalendarUnavailable(pub String);
+
+impl std::fmt::Display for WorkdayCalendarUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WorkdayCalendarUnavailable {}
+
 /// Compute the next execution time for a trigger type and config, mirroring the
 /// source's per-type branches. `now_utc` is the naive UTC "now".
+///
+/// An out-of-coverage China statutory calendar is treated as "no next time" by
+/// this compatibility wrapper; callers that must keep the schedule retryable use
+/// [`calculate_next_execution_time_checked`].
 pub fn calculate_next_execution_time(
     trigger_type: &str,
     config: &Value,
     now_utc: NaiveDateTime,
 ) -> Option<NaiveDateTime> {
-    match trigger_type {
+    calculate_next_execution_time_checked(trigger_type, config, now_utc)
+        .ok()
+        .flatten()
+}
+
+/// [`calculate_next_execution_time`] with the source's calendar error preserved.
+pub fn calculate_next_execution_time_checked(
+    trigger_type: &str,
+    config: &Value,
+    now_utc: NaiveDateTime,
+) -> Result<Option<NaiveDateTime>, WorkdayCalendarUnavailable> {
+    Ok(match trigger_type {
         "cron" => {
             let expression = config
                 .get("expression")
@@ -30,7 +58,11 @@ pub fn calculate_next_execution_time(
                 .get("timezone")
                 .and_then(Value::as_str)
                 .unwrap_or("UTC");
-            next_cron_utc(expression, timezone, now_utc)
+            let workday_only = config
+                .get("workday_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            next_cron_utc(expression, timezone, now_utc, workday_only)?
         }
         "interval" => {
             let value = config.get("value").and_then(Value::as_i64).unwrap_or(1);
@@ -45,47 +77,129 @@ pub fn calculate_next_execution_time(
                 _ => None,
             }
         }
-        "one_time" => {
-            let execute_at = config.get("execute_at")?;
-            let raw = execute_at.as_str()?;
-            one_time_utc(raw, config.get("timezone").and_then(Value::as_str))
-        }
+        "one_time" => config
+            .get("execute_at")
+            .and_then(Value::as_str)
+            .and_then(|raw| one_time_utc(raw, config.get("timezone").and_then(Value::as_str))),
         _ => None,
-    }
+    })
 }
 
 /// `croniter(expr, now_local).get_next()` converted back to naive UTC.
+///
+/// With `workday_only`, occurrences whose China (Asia/Shanghai) date is not a
+/// statutory workday are skipped by resuming the search just before the next
+/// China midnight, so an occurrence at exactly 00:00 is not skipped.
 fn next_cron_utc(
     expression: &str,
     timezone: &str,
     now_utc: NaiveDateTime,
-) -> Option<NaiveDateTime> {
+    workday_only: bool,
+) -> Result<Option<NaiveDateTime>, WorkdayCalendarUnavailable> {
     let tz: Tz = Tz::from_str(timezone).unwrap_or(chrono_tz::UTC);
-    let now_local = Utc
+    let Some(schedule) = CronSchedule::parse(expression) else {
+        return Ok(None);
+    };
+    let mut reference_local = Utc
         .from_utc_datetime(&now_utc)
         .with_timezone(&tz)
         .naive_local();
-    let schedule = CronSchedule::parse(expression)?;
-    let next_local = schedule.next_after(now_local)?;
-    let next_utc = tz
-        .from_local_datetime(&next_local)
-        .single()
-        .or_else(|| tz.from_local_datetime(&next_local).earliest())?
-        .with_timezone(&Utc)
-        .naive_utc();
-    Some(next_utc)
+    loop {
+        let Some(next_local) = schedule.next_after(reference_local) else {
+            return Ok(None);
+        };
+        let Some(next_local) = tz
+            .from_local_datetime(&next_local)
+            .single()
+            .or_else(|| tz.from_local_datetime(&next_local).earliest())
+        else {
+            return Ok(None);
+        };
+        let next_utc = next_local.with_timezone(&Utc).naive_utc();
+        if !workday_only {
+            return Ok(Some(next_utc));
+        }
+        let china = next_utc.and_utc().with_timezone(&chrono_tz::Asia::Shanghai);
+        if wegent_protocol::workday_calendar::is_china_workday(
+            &china.format("%Y-%m-%d").to_string(),
+            china.weekday().num_days_from_monday(),
+        )
+        .map_err(WorkdayCalendarUnavailable)?
+        {
+            return Ok(Some(next_utc));
+        }
+        let Some(next_midnight) = china
+            .date_naive()
+            .succ_opt()
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+            .and_then(|midnight| {
+                chrono_tz::Asia::Shanghai
+                    .from_local_datetime(&midnight)
+                    .single()
+            })
+        else {
+            return Ok(None);
+        };
+        reference_local = (next_midnight - chrono::Duration::microseconds(1))
+            .with_timezone(&tz)
+            .naive_local();
+    }
 }
 
-/// `one_time`: ISO-8601 `execute_at`, honoring `Z` and an optional config
-/// timezone for naive values.
-fn one_time_utc(raw: &str, timezone: Option<&str>) -> Option<NaiveDateTime> {
-    let normalized = raw.replace('Z', "+00:00");
-    if let Ok(aware) = chrono::DateTime::parse_from_rfc3339(&normalized) {
-        return Some(aware.with_timezone(&Utc).naive_utc());
+/// Persist the submitted wall time and offset. Only the scheduler converts to UTC.
+pub(crate) struct OneTime {
+    local: NaiveDateTime,
+    offset: Option<chrono::FixedOffset>,
+}
+
+impl OneTime {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let value = raw.replace('Z', "+00:00");
+        if let Ok(aware) = chrono::DateTime::parse_from_rfc3339(&value)
+            .or_else(|_| chrono::DateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M%:z"))
+        {
+            return Some(Self {
+                local: aware.naive_local(),
+                offset: Some(*aware.offset()),
+            });
+        }
+        let local = [
+            "%Y-%m-%dT%H:%M:%S%.f",
+            "%Y-%m-%d %H:%M:%S%.f",
+            "%Y-%m-%dT%H:%M",
+        ]
+        .iter()
+        .find_map(|format| NaiveDateTime::parse_from_str(&value, format).ok())
+        .or_else(|| {
+            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                .ok()?
+                .and_hms_opt(0, 0, 0)
+        })?;
+        Some(Self {
+            local,
+            offset: None,
+        })
     }
-    let naive = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S")
-        .or_else(|_| NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f"))
-        .ok()?;
+
+    pub(super) fn stored(&self) -> String {
+        let mut value = super::crd::pydantic_datetime(self.local);
+        match self.offset {
+            None => {}
+            Some(offset) if offset.local_minus_utc() == 0 => value.push('Z'),
+            Some(offset) => value.push_str(&offset.to_string()),
+        }
+        value
+    }
+}
+
+fn one_time_utc(raw: &str, timezone: Option<&str>) -> Option<NaiveDateTime> {
+    let OneTime {
+        local: naive,
+        offset,
+    } = OneTime::parse(raw)?;
+    if let Some(offset) = offset {
+        return naive.checked_sub_offset(offset);
+    }
     if let Some(timezone) = timezone
         && let Ok(tz) = Tz::from_str(timezone)
         && let Some(aware) = tz.from_local_datetime(&naive).single()
@@ -242,6 +356,32 @@ mod tests {
     }
 
     #[test]
+    fn one_time_preview_preserves_wall_time_while_scheduling_in_utc() {
+        for (input, stored, hour) in [
+            (
+                "2026-12-20T16:17:41.373910",
+                "2026-12-20T16:17:41.373910",
+                8,
+            ),
+            ("2026-12-20T16:17:41.723", "2026-12-20T16:17:41.723000", 8),
+            ("2026-12-20T16:17:41", "2026-12-20T16:17:41", 8),
+            ("2026-12-20T16:17", "2026-12-20T16:17:00", 8),
+            ("2026-12-20T16:17:41Z", "2026-12-20T16:17:41Z", 16),
+            ("2026-12-20T16:17:41+03:00", "2026-12-20T16:17:41+03:00", 13),
+        ] {
+            let config = serde_json::json!({"execute_at":input,"timezone":"Asia/Shanghai"});
+            let trigger = super::super::update::build_trigger_value("one_time", &config);
+            assert_eq!(trigger["one_time"]["execute_at"], stored);
+            let scheduled = one_time_utc(input, Some("Asia/Shanghai")).unwrap();
+            assert_eq!(scheduled.hour(), hour);
+            assert_eq!(
+                scheduled.nanosecond(),
+                OneTime::parse(stored).unwrap().local.nanosecond()
+            );
+        }
+    }
+
+    #[test]
     fn cron_in_asia_shanghai_matches_the_recorded_weekday() {
         // 2026-10-07 is a Wednesday; the next Friday 20:15 CST is 12:15 UTC.
         let next = calculate_next_execution_time(
@@ -289,8 +429,92 @@ mod tests {
     #[test]
     fn invalid_expression_yields_none() {
         assert_eq!(
-            next_cron_utc("not a cron", "UTC", utc("2026-10-07T07:05:27")),
+            next_cron_utc("not a cron", "UTC", utc("2026-10-07T07:05:27"), false).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn workday_only_matches_the_source_planning_vectors() {
+        for (now, expression, workday_only, expected) in [
+            (
+                "2026-09-30T02:00:00",
+                "0 9 * * *",
+                true,
+                "2026-10-08T01:00:00",
+            ),
+            (
+                "2026-10-09T02:00:00",
+                "0 9 * * *",
+                true,
+                "2026-10-10T01:00:00",
+            ),
+            (
+                "2026-10-10T02:00:00",
+                "0 9 * * *",
+                true,
+                "2026-10-12T01:00:00",
+            ),
+            (
+                "2026-09-30T02:00:00",
+                "0 9 * * *",
+                false,
+                "2026-10-01T01:00:00",
+            ),
+            (
+                "2026-10-09T02:00:00",
+                "0 9 * * 1-5",
+                false,
+                "2026-10-12T01:00:00",
+            ),
+        ] {
+            assert_eq!(
+                calculate_next_execution_time_checked(
+                    "cron",
+                    &json!({
+                        "expression": expression,
+                        "timezone": "Asia/Shanghai",
+                        "workday_only": workday_only,
+                    }),
+                    utc(now),
+                )
+                .unwrap(),
+                Some(utc(expected)),
+                "{now} {expression} workday_only={workday_only}"
+            );
+        }
+    }
+
+    #[test]
+    fn workday_only_classifies_the_china_date_of_a_utc_schedule() {
+        assert_eq!(
+            calculate_next_execution_time_checked(
+                "cron",
+                &json!({
+                    "expression": "0 17 * * *",
+                    "timezone": "UTC",
+                    "workday_only": true,
+                }),
+                utc("2026-09-30T15:00:00"),
+            )
+            .unwrap(),
+            Some(utc("2026-10-07T17:00:00"))
+        );
+    }
+
+    #[test]
+    fn out_of_coverage_calendar_is_an_explicit_error() {
+        assert!(
+            calculate_next_execution_time_checked(
+                "cron",
+                &json!({
+                    "expression": "0 9 * * *",
+                    "timezone": "UTC",
+                    "workday_only": true,
+                }),
+                utc("2100-01-01T00:00:00"),
+            )
+            .is_err()
         );
     }
 }

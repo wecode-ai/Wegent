@@ -75,6 +75,22 @@ const reviewTeam = {
   updated_at: '',
 } satisfies Team
 
+function renderMentionAutocomplete(
+  props: Partial<React.ComponentProps<typeof MentionAutocomplete>> &
+    Pick<React.ComponentProps<typeof MentionAutocomplete>, 'position'>
+) {
+  return render(
+    <MentionAutocomplete
+      team={null}
+      enableTaskMentions
+      onSelect={jest.fn()}
+      onSelectTask={jest.fn()}
+      onClose={jest.fn()}
+      {...props}
+    />
+  )
+}
+
 describe('task conversation mentions', () => {
   beforeAll(() => {
     Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
@@ -129,17 +145,7 @@ describe('task conversation mentions', () => {
       makeTask(2, 'Newer task', '2026-04-01T00:00:00Z'),
     ]
 
-    render(
-      <MentionAutocomplete
-        team={null}
-        tasks={tasks}
-        enableTaskMentions
-        onSelect={jest.fn()}
-        onSelectTask={jest.fn()}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 0 }}
-      />
-    )
+    renderMentionAutocomplete({ tasks, position: { top: 100, bottom: 126, left: 0 } })
 
     const rows = screen.getAllByTestId(/mention-task-option-/)
     expect(rows.map(row => row.getAttribute('data-testid'))).toEqual([
@@ -151,17 +157,7 @@ describe('task conversation mentions', () => {
   it('requests project task candidates when the task mention menu opens', () => {
     const onOpen = jest.fn()
 
-    const view = render(
-      <MentionAutocomplete
-        team={null}
-        enableTaskMentions
-        onOpen={onOpen}
-        onSelect={jest.fn()}
-        onSelectTask={jest.fn()}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 0 }}
-      />
-    )
+    const view = renderMentionAutocomplete({ onOpen, position: { top: 100, bottom: 126, left: 0 } })
 
     expect(onOpen).toHaveBeenCalledTimes(1)
 
@@ -181,35 +177,19 @@ describe('task conversation mentions', () => {
     expect(reopened).not.toHaveBeenCalled()
 
     view.unmount()
-    render(
-      <MentionAutocomplete
-        team={null}
-        enableTaskMentions
-        onOpen={reopened}
-        onSelect={jest.fn()}
-        onSelectTask={jest.fn()}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 0 }}
-      />
-    )
+    renderMentionAutocomplete({ onOpen: reopened, position: { top: 100, bottom: 126, left: 0 } })
     expect(reopened).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the group agent as the default @ selection', () => {
     const tasks = [makeTask(1, 'Previous task', '2026-04-01T00:00:00Z')]
 
-    render(
-      <MentionAutocomplete
-        team={reviewTeam}
-        tasks={tasks}
-        showTeamMention
-        enableTaskMentions
-        onSelect={jest.fn()}
-        onSelectTask={jest.fn()}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 0 }}
-      />
-    )
+    renderMentionAutocomplete({
+      team: reviewTeam,
+      tasks,
+      showTeamMention: true,
+      position: { top: 100, bottom: 126, left: 0 },
+    })
 
     const rows = screen.getAllByTestId(/^mention-(agent|task)-option-/)
     expect(rows[0]).toHaveAttribute('data-testid', 'mention-agent-option-12')
@@ -220,17 +200,11 @@ describe('task conversation mentions', () => {
     const older = makeTask(1, 'Older task', '2026-04-01T00:00:00Z')
     const onSelectTask = jest.fn()
 
-    render(
-      <MentionAutocomplete
-        team={null}
-        tasks={[older, newer]}
-        enableTaskMentions
-        onSelect={jest.fn()}
-        onSelectTask={onSelectTask}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 0 }}
-      />
-    )
+    renderMentionAutocomplete({
+      tasks: [older, newer],
+      onSelectTask,
+      position: { top: 100, bottom: 126, left: 0 },
+    })
 
     const newerRow = screen.getByTestId('mention-task-option-2')
     const olderRow = screen.getByTestId('mention-task-option-1')
@@ -252,17 +226,11 @@ describe('task conversation mentions', () => {
     const task = makeTask(3, 'IME task', '2026-04-01T00:00:00Z')
     const onSelectTask = jest.fn()
 
-    render(
-      <MentionAutocomplete
-        team={null}
-        tasks={[task]}
-        enableTaskMentions
-        onSelect={jest.fn()}
-        onSelectTask={onSelectTask}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 0 }}
-      />
-    )
+    renderMentionAutocomplete({
+      tasks: [task],
+      onSelectTask,
+      position: { top: 100, bottom: 126, left: 0 },
+    })
 
     fireEvent.keyDown(document, { key: 'Enter', keyCode: 229 })
     expect(onSelectTask).not.toHaveBeenCalled()
@@ -277,34 +245,17 @@ describe('task conversation mentions', () => {
     const searchTasks = jest.mocked(taskApis.searchTasks)
     searchTasks.mockResolvedValueOnce({ total: 1, items: [task] })
 
-    render(
-      <MentionAutocomplete
-        team={null}
-        query="historical"
-        enableTaskMentions
-        onSelect={jest.fn()}
-        onSelectTask={jest.fn()}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 0 }}
-      />
-    )
+    renderMentionAutocomplete({ query: 'historical', position: { top: 100, bottom: 126, left: 0 } })
 
     expect(await screen.findByTestId('mention-task-option-9')).toBeInTheDocument()
     expect(searchTasks).toHaveBeenCalledWith('historical', { limit: 20 })
   })
 
   it('opens below the cursor when the composer is in the upper half of the viewport', () => {
-    render(
-      <MentionAutocomplete
-        team={null}
-        tasks={[makeTask(1, 'Previous task', '2026-04-01T00:00:00Z')]}
-        enableTaskMentions
-        onSelect={jest.fn()}
-        onSelectTask={jest.fn()}
-        onClose={jest.fn()}
-        position={{ top: 100, bottom: 126, left: 20, direction: 'below' }}
-      />
-    )
+    renderMentionAutocomplete({
+      tasks: [makeTask(1, 'Previous task', '2026-04-01T00:00:00Z')],
+      position: { top: 100, bottom: 126, left: 20, direction: 'below' },
+    })
 
     const menu = screen.getByTestId('mention-autocomplete')
     expect(menu).toHaveAttribute('data-direction', 'below')
@@ -313,17 +264,10 @@ describe('task conversation mentions', () => {
   })
 
   it('flips above the cursor when there is not enough room below', () => {
-    render(
-      <MentionAutocomplete
-        team={null}
-        tasks={[makeTask(1, 'Previous task', '2026-04-01T00:00:00Z')]}
-        enableTaskMentions
-        onSelect={jest.fn()}
-        onSelectTask={jest.fn()}
-        onClose={jest.fn()}
-        position={{ top: 600, bottom: 626, left: 20, direction: 'below' }}
-      />
-    )
+    renderMentionAutocomplete({
+      tasks: [makeTask(1, 'Previous task', '2026-04-01T00:00:00Z')],
+      position: { top: 600, bottom: 626, left: 20, direction: 'below' },
+    })
 
     const menu = screen.getByTestId('mention-autocomplete')
     expect(menu).toHaveAttribute('data-direction', 'above')

@@ -178,6 +178,20 @@ export function parseConnections(manifest) {
         ['durable', 'staged'].includes(provider.collectionPagination),
       'Invalid collection pagination contract'
     )
+    requireValue(
+      provider.channel === undefined || ['email', 'message', 'git'].includes(provider.channel),
+      'Invalid connection channel'
+    )
+    requireValue(
+      provider.activationMode === undefined ||
+        ['ordered', 'time'].includes(provider.activationMode),
+      'Invalid connection activation mode'
+    )
+    requireValue(
+      provider.resourceSelection === undefined ||
+        ['search', 'list'].includes(provider.resourceSelection),
+      'Invalid connection resource selection mode'
+    )
     requireValue(provider.readPagination === undefined, 'Use the read capability declaration')
     if (provider.read !== undefined) {
       requireValue(
@@ -320,6 +334,110 @@ export function parseConnections(manifest) {
         }
       }
     }
+    if (provider.cliActionTools !== undefined) {
+      const declaredActionIds = new Set((provider.actions ?? []).map(action => action.id))
+      requireValue(record(provider.cliActionTools), 'Invalid CLI action declarations')
+      for (const [alias, declaration] of Object.entries(provider.cliActionTools)) {
+        requireValue(
+          provider.uses.includes(alias),
+          'CLI action tools must use a declared dependency'
+        )
+        requireValue(
+          record(declaration) &&
+            ((typeof declaration.connectorSlug === 'string' &&
+              ID.test(declaration.connectorSlug) &&
+              declaration.toolId === undefined) ||
+              (typeof declaration.toolId === 'string' &&
+                ID.test(declaration.toolId) &&
+                declaration.connectorSlug === undefined)),
+          'Missing CLI connector'
+        )
+        requireValue(
+          Array.isArray(declaration.outputArgs) &&
+            declaration.outputArgs.length <= 16 &&
+            declaration.outputArgs.every(
+              arg =>
+                typeof arg === 'string' &&
+                arg.length > 0 &&
+                arg.length <= 256 &&
+                !arg.includes('\0')
+            ),
+          'Invalid CLI output arguments'
+        )
+        requireValue(
+          record(declaration.actions) && Object.keys(declaration.actions).length > 0,
+          'Missing CLI action operations'
+        )
+        for (const [actionId, operations] of Object.entries(declaration.actions)) {
+          requireValue(
+            ID.test(actionId) && declaredActionIds.has(actionId),
+            'CLI action tool must reference a declared action'
+          )
+          requireValue(
+            record(operations) && Object.keys(operations).length > 0,
+            'Missing CLI action operations'
+          )
+          for (const [operation, spec] of Object.entries(operations)) {
+            requireValue(
+              ID.test(operation) &&
+                record(spec) &&
+                Array.isArray(spec.command) &&
+                spec.command.length > 0 &&
+                spec.command.length <= 8 &&
+                spec.command.every(
+                  part =>
+                    typeof part === 'string' &&
+                    part.length > 0 &&
+                    part.length <= 4096 &&
+                    !part.includes('\0')
+                ),
+              'Invalid CLI action command'
+            )
+            requireValue(
+              record(spec.parameters) &&
+                Object.entries(spec.parameters).every(
+                  ([key, flag]) =>
+                    ID.test(key) && typeof flag === 'string' && /^--[a-z][a-z0-9-]*$/.test(flag)
+                ) &&
+                new Set(Object.values(spec.parameters)).size ===
+                  Object.keys(spec.parameters).length,
+              'Invalid CLI parameters'
+            )
+            if (spec.inputFiles !== undefined) {
+              const usedFlags = new Set(Object.values(spec.parameters))
+              requireValue(
+                record(spec.inputFiles) && Object.keys(spec.inputFiles).length <= 16,
+                'Invalid CLI input files'
+              )
+              for (const [fileKey, fileSpec] of Object.entries(spec.inputFiles)) {
+                requireValue(
+                  ID.test(fileKey) &&
+                    !Object.hasOwn(spec.parameters, fileKey) &&
+                    record(fileSpec) &&
+                    typeof fileSpec.flag === 'string' &&
+                    /^--[a-z][a-z0-9-]*$/.test(fileSpec.flag) &&
+                    !usedFlags.has(fileSpec.flag) &&
+                    !spec.command.some(part => part.split('=')[0] === fileSpec.flag) &&
+                    !declaration.outputArgs.some(part => part.split('=')[0] === fileSpec.flag),
+                  'Invalid host-owned CLI input file'
+                )
+                usedFlags.add(fileSpec.flag)
+              }
+            }
+            if (spec.allowDashValues !== undefined) {
+              requireValue(
+                Array.isArray(spec.allowDashValues) &&
+                  new Set(spec.allowDashValues).size === spec.allowDashValues.length &&
+                  spec.allowDashValues.every(
+                    key => typeof key === 'string' && Object.hasOwn(spec.parameters, key)
+                  ),
+                'Invalid CLI dash value parameters'
+              )
+            }
+          }
+        }
+      }
+    }
   }
   return structuredClone({
     apiVersion: 1,
@@ -333,9 +451,48 @@ export function dependencySources(dependency) {
   return [dependency.source, ...(dependency.alternateSources ?? [])]
 }
 
-function providerDependencySources(entry) {
-  return entry.provider.uses.flatMap(alias =>
-    dependencySources(entry.definition.dependencies[alias])
+export function dependencyReferences(providerId, alias, dependency, transport) {
+  return dependencySources(dependency).map(({ marketplaceId, pluginId }) => ({
+    providerId,
+    alias,
+    marketplaceId,
+    pluginId,
+    transport,
+  }))
+}
+
+export function resolveProviderDependencies(entry, inventory, satisfies) {
+  return Promise.all(
+    entry.provider.uses.map(async alias => {
+      const declared = entry.definition.dependencies[alias]
+      const cli = !!entry.provider.cliReadTools?.[alias] || !!entry.provider.cliActionTools?.[alias]
+      const mcp = !!entry.provider.mcpReadTools?.[alias]
+      const transports = cli && mcp ? ['cli', 'mcp'] : [cli ? 'cli' : 'mcp']
+      const resolutions = await Promise.all(
+        transports.map(
+          async transport =>
+            dependencyPlan(
+              { dependencies: { [alias]: declared } },
+              await inventory({
+                references: dependencyReferences(entry.id, alias, declared, transport),
+              }),
+              satisfies
+            )[0]
+        )
+      )
+      const blocked = resolutions.find(item => item.status !== 'ready')
+      const [first, second] = resolutions
+      if (blocked) return blocked
+      if (
+        second &&
+        (first.resolved.marketplaceId !== second.resolved.marketplaceId ||
+          first.resolved.pluginId !== second.resolved.pluginId ||
+          first.resolved.version !== second.resolved.version)
+      ) {
+        return { ...first, status: 'incompatible', resolved: null }
+      }
+      return first
+    })
   )
 }
 
@@ -372,6 +529,7 @@ export class ConnectionRegistry {
     this.context = context
     this.entries = new Map()
     this.accountChecks = new WeakMap()
+    this.revision = 0
   }
 
   async register(owner, manifestUrl, implementations) {
@@ -397,11 +555,17 @@ export class ConnectionRegistry {
       return { id, definition, provider, implementation, controller: new AbortController() }
     })
     for (const entry of entries) this.entries.set(entry.id, entry)
+    this.revision++
     const dispose = () => {
+      let changed = false
       for (const entry of entries) {
-        entry.controller.abort()
-        if (this.entries.get(entry.id) === entry) this.entries.delete(entry.id)
+        if (this.entries.get(entry.id) === entry) {
+          this.entries.delete(entry.id)
+          changed = true
+        }
       }
+      if (changed) this.revision++
+      for (const entry of entries) entry.controller.abort()
     }
     try {
       owner.effect(() => dispose, `wework connections: ${definition.packageName}`)
@@ -410,6 +574,15 @@ export class ConnectionRegistry {
       throw error
     }
     return dispose
+  }
+
+  revokeEntry(id, expectedEntry) {
+    const current = this.entries.get(id)
+    if (!current || current !== expectedEntry) return false
+    this.entries.delete(id)
+    this.revision++
+    current.controller.abort()
+    return true
   }
 
   checkAccount(entry, dependencies) {
@@ -426,21 +599,12 @@ export class ConnectionRegistry {
     const entries = providerId
       ? [this.entries.get(providerId)].filter(Boolean)
       : [...this.entries.values()]
-    let inventory = []
-    let inventoryError = false
-    if (entries.some(entry => entry.provider.uses.length)) {
-      try {
-        inventory = await this.inventory({
-          localOnly: true,
-          sources: providerId ? providerDependencySources(entries[0]) : undefined,
-        })
-      } catch {
-        inventoryError = true
-      }
-    }
     return Promise.all(
       entries.map(async entry => {
-        if (inventoryError && entry.provider.uses.length) {
+        let dependencies
+        try {
+          dependencies = await resolveProviderDependencies(entry, this.inventory, this.satisfies)
+        } catch {
           return {
             ...entry.provider,
             id: entry.id,
@@ -456,9 +620,6 @@ export class ConnectionRegistry {
             availability: { status: 'dependency_unavailable' },
           }
         }
-        const dependencies = dependencyPlan(entry.definition, inventory, this.satisfies).filter(
-          item => entry.provider.uses.includes(item.alias)
-        )
         const blocked = dependencies.find(item => item.status !== 'ready')
         let availability = { status: blocked ? `dependency_${blocked.status}` : 'unchecked' }
         if (!blocked && checkAccounts) {
@@ -505,13 +666,7 @@ export class ConnectionRegistry {
           ? 'This provider does not support connection actions'
           : 'This provider does not support source reads'
       )
-    const dependencies = dependencyPlan(
-      entry.definition,
-      entry.provider.uses.length
-        ? await this.inventory({ localOnly: true, sources: providerDependencySources(entry) })
-        : [],
-      this.satisfies
-    ).filter(item => entry.provider.uses.includes(item.alias))
+    const dependencies = await resolveProviderDependencies(entry, this.inventory, this.satisfies)
     const blocked = dependencies.find(item => item.status !== 'ready')
     if (blocked)
       throw new ConnectionError(
@@ -592,7 +747,13 @@ export class ConnectionRegistry {
       }
       if (method === 'executeAction') {
         const declaration = entry.provider.actions.find(action => action.id === params.action)
-        const { source: _source, action: _action, ...values } = params
+        if (params.actionToken !== undefined) {
+          requireValue(
+            typeof params.actionToken === 'string' && params.actionToken.length > 0,
+            'Invalid connection action token'
+          )
+        }
+        const { source: _source, action: _action, actionToken: _actionToken, ...values } = params
         validateSchema(declaration.inputSchema, values, 'Invalid connection action input')
       }
       await entry.implementation.validate(context, params.source)
@@ -652,6 +813,7 @@ export class ConnectionRegistry {
   }
 
   dispose() {
+    if (this.entries.size) this.revision++
     for (const entry of this.entries.values()) entry.controller.abort()
     this.entries.clear()
   }
@@ -757,6 +919,8 @@ function validateProviderResult(provider, method, result, input) {
           ),
         'Invalid resource state projection'
       )
+    if (result?.coverageGap !== undefined)
+      requireValue(record(result.coverageGap), 'Invalid collection coverage gap')
     requireValue(
       record(result) &&
         record(result.nextCheckpoint) &&

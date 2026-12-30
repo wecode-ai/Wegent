@@ -1,8 +1,10 @@
+import { createBoundedImageLoader, createMarkdownImageLoader } from './markdownImages'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
 import type { Attachment } from '../../../packages/chat-core/src/runtime'
 import type { WorkspaceFileChunkResponse } from '../../../packages/chat-core/src/workspace-files'
 import type { MobileFileRequest } from '@/types/files'
+import { isPhoneLocalFile } from '@/domain/mobileFiles'
 import { copyWorkspaceFileChunks, MobileFileStore, type FileLoadOptions } from './mobileFileStore'
 import type { RuntimeApi } from './runtimeApi'
 
@@ -162,7 +164,9 @@ function workspace(
   return { kind: 'workspace', path, target: { deviceId: 'device', path: '/repo' }, ...extra }
 }
 
-function attachment(extra: Partial<Attachment> = {}): MobileFileRequest {
+function attachment(
+  extra: Partial<Attachment> = {}
+): Extract<MobileFileRequest, { kind: 'attachment' }> {
   return {
     kind: 'attachment',
     attachment: {
@@ -188,10 +192,15 @@ function setup() {
       truncated: false,
     }),
     readWorkspaceFileChunk: vi.fn().mockResolvedValue(chunk('abc')),
+    readTaskAttachmentFileChunk: vi.fn().mockResolvedValue(chunk('img')),
     readFileChangesDiff: vi.fn(),
     getWorkspaceGitDiff: vi.fn(),
     downloadAttachment: vi.fn(
-      async (_id: number, destination: string, _options?: { signal?: AbortSignal }) => {
+      async (
+        _id: Parameters<RuntimeApi['downloadAttachment']>[0],
+        destination: string,
+        _options?: { signal?: AbortSignal }
+      ) => {
         native.files.set(destination, new TextEncoder().encode('pdf'))
         return {} as { filename?: string; mimeType?: string }
       }
@@ -238,7 +247,9 @@ describe('live workspace diffs', () => {
       '/worktree',
       request.selection,
       expect.any(AbortSignal),
-      request.target.taskId
+      request.target.taskId,
+      request.path,
+      request.oldPath
     )
     store.invalidate(request)
     expect(native.files.has(first.document.uri)).toBe(true)
@@ -413,15 +424,24 @@ describe('copyWorkspaceFileChunks', () => {
     expect(read).toHaveBeenCalledTimes(1)
   })
 
-  it('rejects a changing file size and does not write the inconsistent chunk', async () => {
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce(chunk('ab', 0, 4, false))
-      .mockResolvedValueOnce(chunk('cd', 2, 5))
-    const write = vi.fn()
-    await expect(copyWorkspaceFileChunks(read, write, options())).rejects.toThrow('无效的文件分片')
-    expect(write).toHaveBeenCalledTimes(1)
-  })
+  it.each([{ size: 5 }, { modifiedAt: '2026-01-02T00:00:00Z' }, { path: '/repo/other.bin' }])(
+    'rejects inconsistent chunks before writing them (%o)',
+    async change => {
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({ ...chunk('ab', 0, 4, false), modifiedAt: '2026-01-01T00:00:00Z' })
+        .mockResolvedValueOnce({
+          ...chunk('cd', 2, 4),
+          modifiedAt: '2026-01-01T00:00:00Z',
+          ...change,
+        })
+      const write = vi.fn()
+      await expect(copyWorkspaceFileChunks(read, write, options())).rejects.toThrow(
+        '无效的文件分片'
+      )
+      expect(write).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('does not read when already cancelled or write a response received after cancellation', async () => {
     const controller = new AbortController()
@@ -450,9 +470,25 @@ describe('MobileFileStore', () => {
     const remote = workspace()
     const localLease = await store.acquire(phone, options())
     const cloudFile = await load(store, remote, options())
-    store.retain(
-      request => request.kind === 'workspace' && request.target.deviceId.startsWith('mobile-local:')
+    const chat = await load(store, attachment({ id: 7 }), options())
+    const issue = await load(
+      store,
+      {
+        kind: 'issue-attachment',
+        issueId: 'issue',
+        id: '7',
+        name: 'document.pdf',
+        mimeType: 'application/pdf',
+      },
+      options()
     )
+    expect(issue.uri).not.toBe(chat.uri)
+    expect(api.downloadAttachment).toHaveBeenCalledWith({ issueAttachmentId: '7' }, issue.uri, {
+      signal: expect.any(AbortSignal),
+    })
+    store.retain(isPhoneLocalFile)
+    expect(native.files.has(issue.uri)).toBe(false)
+    expect(native.files.has(chat.uri)).toBe(false)
     expect(native.files.has(cloudFile.uri)).toBe(false)
     expect(native.files.has(localLease.document.uri)).toBe(true)
     const localAgain = await load(store, phone, options())
@@ -550,6 +586,150 @@ describe('MobileFileStore', () => {
     expect(native.text).not.toHaveBeenCalled()
   })
 
+  it('rejects desktop-only local_path attachments with a clear message instead of invalid id', async () => {
+    const { api, store } = setup()
+    await expect(
+      load(store, attachment({ id: -1, local_path: '/Users/me/.wework/paste.png' }), options())
+    ).rejects.toThrow('桌面端本地目录')
+    expect(api.downloadAttachment).not.toHaveBeenCalled()
+  })
+
+  it('streams recorded desktop local attachments when deviceId and taskId are provided', async () => {
+    const { api, store } = setup()
+    const request: MobileFileRequest = {
+      ...attachment({
+        id: -1001,
+        filename: 'shot.png',
+        mime_type: 'image/png',
+        local_path: '/Users/example/.wegent-executor/workspace/attachments/draft/1/shot.png',
+      }),
+      deviceId: 'app-device-1',
+      taskId: 'task-42',
+    }
+    const result = await load(store, request, options())
+    expect(api.readTaskAttachmentFileChunk).toHaveBeenCalledWith(
+      'app-device-1',
+      'task-42',
+      -1001,
+      0,
+      '/Users/example/.wegent-executor/workspace/attachments/draft/1/shot.png',
+      expect.any(AbortSignal)
+    )
+    expect(api.downloadAttachment).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      name: 'shot.png',
+      path: 'shot.png',
+      mimeType: 'image/png',
+      size: 3,
+      kind: 'binary',
+    })
+  })
+
+  it('downloads an in-flight desktop image once across independent timeline and viewer leases', async () => {
+    const { api, store } = setup()
+    const request = {
+      ...attachment({
+        id: -2,
+        filename: 'shot.png',
+        mime_type: 'image/png',
+        local_path: '/project/shot.png',
+      }),
+      deviceId: 'device',
+      taskId: 'task',
+    }
+    const loadImage = createBoundedImageLoader(store)
+    for (const cancel of ['timeline', 'viewer', 'neither']) {
+      const started = Promise.withResolvers<void>()
+      const first = Promise.withResolvers<WorkspaceFileChunkResponse>()
+      api.readTaskAttachmentFileChunk
+        .mockClear()
+        .mockImplementationOnce(() => {
+          started.resolve()
+          return first.promise
+        })
+        .mockResolvedValueOnce(chunk('def', 3, 6))
+      const timeline = new AbortController()
+      const viewer = new AbortController()
+      const inline = loadImage(request, timeline.signal)
+      await started.promise
+      const progress = vi.fn()
+      const full = store.acquire(request, { signal: viewer.signal, onProgress: progress })
+      try {
+        if (cancel === 'timeline') timeline.abort()
+        if (cancel === 'viewer') viewer.abort()
+      } finally {
+        first.resolve(chunk('abc', 0, 6, false))
+      }
+      const [a, b] = await Promise.allSettled([inline, full])
+      expect(a.status).toBe(cancel === 'timeline' ? 'rejected' : 'fulfilled')
+      expect(b.status).toBe(cancel === 'viewer' ? 'rejected' : 'fulfilled')
+      expect(api.readTaskAttachmentFileChunk.mock.calls.map(args => args[3])).toEqual([0, 3])
+      if (cancel !== 'viewer') expect(progress).toHaveBeenLastCalledWith(6, 6)
+      const uri = store.cachedUri(request)!
+      store.invalidate(request)
+      if (a.status === 'fulfilled') {
+        expect(a.value.document.uri).toBe(uri)
+        a.value.release()
+      }
+      if (b.status === 'fulfilled') {
+        expect(native.files.has(uri)).toBe(true)
+        b.value.release()
+      }
+      expect(native.files.has(uri)).toBe(false)
+    }
+    expect(native.writes).toHaveLength(6)
+  })
+
+  it('forwards taskId when reading a workspace attachment', async () => {
+    const { api, store } = setup()
+    const request = {
+      ...attachment({
+        filename: 'readme.md',
+        workspace_file: {
+          device_id: 'app-device',
+          workspace_path: '/work',
+          path: 'readme.md',
+        },
+      }),
+      taskId: 'task-99',
+    }
+    await load(store, request, options())
+    expect(api.readWorkspaceTextFile).toHaveBeenCalledWith(
+      'app-device',
+      '/work/readme.md',
+      '/work',
+      'task-99'
+    )
+  })
+
+  it('shares the actual download of an untyped Markdown image with another link and a card', async () => {
+    const { store, api } = setup()
+    const markdown = createMarkdownImageLoader(store)
+    const host = 'https://example.test'
+    const read = () => markdown('/api/attachments/7/download', null, host, options().signal)
+    const card = () =>
+      store.acquire(attachment({ id: 7, filename: 'image.png', mime_type: 'image/png' }), options())
+    for (const first of [read, card]) {
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      api.downloadAttachment.mockClear().mockImplementation(async (_, destination) => {
+        started.resolve()
+        await release.promise
+        native.files.set(destination, new Uint8Array([1, 2, 3]))
+        return { filename: 'image.png', mimeType: 'image/png' }
+      })
+      const pending = first()
+      await started.promise
+      const result = Promise.all([pending, read(), card()])
+      release.resolve()
+      const leases = await result
+      expect(api.downloadAttachment).toHaveBeenCalledOnce()
+      expect(new Set(leases.map(l => l.document.uri)).size).toBe(1)
+      leases.forEach(l => l.release())
+      store.invalidate(attachment({ id: 7 }))
+    }
+  })
+
   it('uses response filename and MIME to render and share a raw attachment link', async () => {
     const { api, store } = setup()
     api.downloadAttachment.mockImplementationOnce(async (_id, destination) => {
@@ -632,6 +812,81 @@ describe('MobileFileStore', () => {
       load(store, { kind: 'image', dataUri, name: 'image.png' }, options())
     ).rejects.toThrow()
     expect(native.files.size).toBe(0)
+  })
+
+  it('reads the device again after an empty inline image is replaced', async () => {
+    const { store, api } = setup()
+    const loadImage = createMarkdownImageLoader(store)
+    const owner = { deviceId: 'device', path: '/repo' }
+    api.readWorkspaceFileChunk.mockResolvedValueOnce(chunk(''))
+    await expect(loadImage('plot.png', owner, '', options().signal)).rejects.toThrow(
+      '无法预览此图片'
+    )
+    const lease = await loadImage('plot.png', owner, '', options().signal)
+    expect(lease.document.size).toBe(3)
+    lease.release()
+  })
+
+  it('shares concurrent tool and Markdown image reads until the last reader leaves', async () => {
+    const { store, api } = setup()
+    const loadImage = createMarkdownImageLoader(store)
+    const owner = { deviceId: 'device', path: '/repo', taskId: 'task' }
+    const first = new AbortController()
+    const inline = loadImage('plot.png', owner, '', first.signal)
+    const gallery = loadImage(
+      workspace('/repo/plot.png', { target: owner }),
+      owner,
+      '',
+      options().signal
+    )
+    first.abort()
+    await expect(inline).rejects.toMatchObject({ name: 'AbortError' })
+    const lease = await gallery
+    expect(api.readWorkspaceFileChunk).toHaveBeenCalledOnce()
+    expect(lease.document.size).toBe(3)
+    lease.release()
+  })
+
+  it('shares a completed inline image with the file preview and cancels obsolete reads', async () => {
+    const { store, api } = setup()
+    const loadImage = createMarkdownImageLoader(store)
+    const owner = { deviceId: 'device', path: '/repo', taskId: 'task' }
+    const image = await loadImage('plot.png', owner, '', options().signal)
+    expect(
+      await load(store, workspace('/repo/plot.png', { target: owner }), options())
+    ).toMatchObject({ uri: image.document.uri })
+    image.release()
+    expect(api.readWorkspaceFileChunk).toHaveBeenCalledOnce()
+    expect(api.readWorkspaceFileChunk).toHaveBeenCalledWith(
+      'device',
+      '/repo/plot.png',
+      0,
+      '/repo',
+      'task',
+      expect.anything()
+    )
+
+    const otherTask = await loadImage(
+      'plot.png',
+      { ...owner, taskId: 'other' },
+      '',
+      options().signal
+    )
+    expect(otherTask.document.uri).not.toBe(image.document.uri)
+    otherTask.release()
+    const started = Promise.withResolvers<void>()
+    api.readWorkspaceFileChunk.mockImplementation(
+      (_device, _path, _offset, _root, _task, signal: AbortSignal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('cancelled')))
+          started.resolve()
+        })
+    )
+    const controller = new AbortController()
+    const pending = loadImage('old.png', owner, '', controller.signal)
+    await started.promise
+    controller.abort()
+    await expect(pending).rejects.toThrow('cancelled')
   })
 
   it('limits unknown text previews without truncating the native file or falsely claiming a full preview', async () => {
@@ -719,7 +974,7 @@ describe('MobileFileStore', () => {
   it('does not cache or retain cancelled native downloads and starts a fresh download on retry', async () => {
     const { api, store } = setup()
     const controller = new AbortController()
-    api.downloadAttachment.mockImplementationOnce(async (_id: number, destination: string) => {
+    api.downloadAttachment.mockImplementationOnce(async (_id, destination) => {
       native.files.set(destination, new Uint8Array([1]))
       controller.abort()
       return {}
@@ -941,5 +1196,41 @@ describe('MobileFileStore', () => {
     shared.release()
     expect(native.files.has(shared.document.uri)).toBe(false)
     expect(native.files.has(current.uri)).toBe(true)
+  })
+
+  it('notifies only subscribers for the affected key and holds disk leases via acquireCached', async () => {
+    const { store } = setup()
+    const firstReq = attachment({ id: 11 })
+    const otherReq = attachment({ id: 12 })
+    const onFirst = vi.fn()
+    const onOther = vi.fn()
+    const unsubFirst = store.subscribeCached(firstReq, onFirst)
+    const unsubOther = store.subscribeCached(otherReq, onOther)
+
+    expect(store.cachedUri(firstReq)).toBeNull()
+    expect(store.acquireCached(firstReq)).toBeNull()
+
+    await load(store, firstReq, options())
+    expect(onFirst).toHaveBeenCalledTimes(1)
+    expect(onOther).not.toHaveBeenCalled()
+    expect(store.cachedUri(firstReq)).toBeTruthy()
+
+    const cachedLease = store.acquireCached(firstReq)
+    expect(cachedLease).not.toBeNull()
+    const leasedUri = cachedLease!.document.uri
+
+    store.invalidate(firstReq)
+    expect(onFirst).toHaveBeenCalledTimes(2)
+    expect(onOther).not.toHaveBeenCalled()
+    expect(store.cachedUri(firstReq)).toBeNull()
+    // Leased file stays on disk until the UI releases its lease.
+    expect(native.files.has(leasedUri)).toBe(true)
+    cachedLease!.release()
+    expect(native.files.has(leasedUri)).toBe(false)
+
+    unsubFirst()
+    unsubOther()
+    store.dispose()
+    expect(onFirst).toHaveBeenCalledTimes(2)
   })
 })

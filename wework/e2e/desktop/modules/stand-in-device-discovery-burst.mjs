@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 
 export async function verifyStandInDeviceDiscoveryBurst(control, readTraffic) {
-  const count = rows => rows.filter(row => row.method === 'runtime.worktrees.capabilities').length
-  const before = count(await readTraffic())
+  const before = (await readTraffic()).length
   const taskIds = [
     'inventory-waiting',
     ...Array.from({ length: 29 }, (_, index) => `missing-stand-in-task-${index}`),
@@ -18,9 +17,16 @@ export async function verifyStandInDeviceDiscoveryBurst(control, readTraffic) {
     results.slice(1).every(result => !result.success && !result.task),
     'Missing local tasks must remain missing'
   )
+  const burst = (await readTraffic()).slice(before)
+  // Idle identity checks also emit executor.describe during this window.
   assert.equal(
-    count(await readTraffic()) - before,
-    1,
-    'Concurrent stand-in task reads must share one local capability discovery'
+    burst.filter(row => row.method === 'runtime.tasks.get').length,
+    taskIds.length,
+    'Each stand-in task must be read exactly once'
+  )
+  assert.equal(
+    burst.filter(row => row.method === 'runtime.worktrees.capabilities').length,
+    0,
+    'Routing stand-in tasks must not probe optional worktree capabilities'
   )
 }

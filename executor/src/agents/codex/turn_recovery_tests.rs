@@ -110,10 +110,8 @@ pub(super) fn shared_options(
         active_turn_started: None,
         active_turn_finished: None,
         wait_for_goal_continuation: false,
-        mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
-        auto_approve_commands: false,
+        approvals: Default::default(),
         route_command_approvals: false,
-        stand_in_single_approval: false,
     }
 }
 
@@ -223,7 +221,7 @@ async fn recovery_reader(
     let client = CodexAppServerClient {
         binary: "test-codex".into(),
         home: None,
-        state: Arc::new(Mutex::new(state)),
+        state: SharedCodexState::new(state),
     };
     client.mark_thread_active("root-thread").await;
     (client, rx)
@@ -289,10 +287,8 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 overload_continuation_params: params,
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
-                auto_approve_commands: false,
+                approvals: Default::default(),
                 route_command_approvals: false,
-                stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
         ),
@@ -417,10 +413,8 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 overload_continuation_params: json!({"threadId": "root-thread", "input": []}),
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
-                auto_approve_commands: false,
+                approvals: Default::default(),
                 route_command_approvals: false,
-                stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
         ),
@@ -513,10 +507,8 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
                 overload_continuation_params: json!({"threadId": "root-thread", "input": []}),
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
-                auto_approve_commands: false,
+                approvals: Default::default(),
                 route_command_approvals: false,
-                stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
         ),
@@ -569,9 +561,9 @@ async fn overload_recovery_serializes_user_mutations_between_goal_read_and_resum
         let client = CodexAppServerClient {
             binary: format!("goal-recovery-gate-{method}"),
             home: Some(directory.path().to_path_buf()),
-            state: Arc::new(Mutex::new(
+            state: super::super::SharedCodexState::new(
                 super::super::CodexAppServerSharedState::default(),
-            )),
+            ),
         };
         client.mark_thread_active("root-thread").await;
         let mut command = tokio::process::Command::new("sh");
@@ -696,9 +688,9 @@ async fn overload_recovery_drains_user_resumed_turns_before_settling_changed_goa
         let client = CodexAppServerClient {
             binary: format!("overload-drain-{mode}"),
             home: Some(directory.path().to_path_buf()),
-            state: Arc::new(Mutex::new(
+            state: super::super::SharedCodexState::new(
                 super::super::CodexAppServerSharedState::default(),
-            )),
+            ),
         };
         client.mark_thread_active("root-thread").await;
         let mut command = tokio::process::Command::new("sh");

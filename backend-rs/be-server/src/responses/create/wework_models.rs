@@ -5,12 +5,16 @@
 //! Wework model selection and the cloud gateway `model_config`
 //! (`app/services/wework_api/models.py`,
 //! `app/services/chat/trigger/request_preparation.py:475-575`).
+use crate::config::AuthConfig;
+use crate::permissions::EntityResolvers;
+use crate::permissions::ResourceLookup;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 
 use crate::background_jobs::project::runtime_rpc;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
 
 use super::WeworkResponseCreate;
 
@@ -24,6 +28,29 @@ pub(super) struct ModelSelection {
 }
 
 impl ModelSelection {
+    pub(super) fn same_cloud_resource(&self, other: &Self) -> bool {
+        self.model_name == other.model_name
+            && self.model_type == other.model_type
+            && [
+                "weworkCloudModelNamespace",
+                "weworkCloudModelResourceUserId",
+            ]
+            .iter()
+            .all(|key| {
+                self.options
+                    .get(*key)
+                    .is_some_and(|v| Some(v) == other.options.get(*key))
+            })
+    }
+
+    pub(super) fn apply_cloud_options(&self, config: &mut Value) {
+        let reasoning = merged_reasoning(config, &self.options);
+        runtime_rpc::apply_model_options(config, &Value::Object(self.options.clone()));
+        if let Some(reasoning) = reasoning {
+            config["reasoning"] = reasoning;
+        }
+    }
+
     pub(super) fn to_value(&self) -> Value {
         json!({
             "modelName": self.model_name,
@@ -53,34 +80,12 @@ pub(super) fn model_identifier(model: &crate::models_unified::models::UnifiedMod
 /// the recorded model keeps working after an admin hides it from new
 /// selections. New conversations keep the visible catalog.
 pub(super) async fn model_selection(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user: &crate::models_unified::mysql::UserRow,
     body: &WeworkResponseCreate,
     allow_hidden: bool,
 ) -> Result<ModelSelection, FastApiError> {
-    let query = crate::models_unified::models::UnifiedQuery {
-        shell_type: None,
-        include_config: false,
-        scope: "all".to_string(),
-        group_name: None,
-        model_category_type: Some("llm".to_string()),
-        client_origin: Some("wework".to_string()),
-    };
-    // `models.selection(db, user, body)` receives the authenticated user the
-    // endpoint already holds (the post-commit reload), not a new read.
-    let catalog_user = user;
-    let models = crate::models_unified::aggregation::list_available_model_resources(
-        &state.mysql,
-        state.redis.as_ref(),
-        &state.entity_resolvers,
-        catalog_user,
-        &query,
-    )
-    .await
-    .map_err(|error| {
-        tracing::error!(?error, "wework model catalog read failed");
-        FastApiError::internal()
-    })?;
+    let models = catalog(lookup, user).await?;
     let model_type_filter = body
         .execution
         .as_ref()
@@ -98,7 +103,7 @@ pub(super) async fn model_selection(
     if !allow_hidden {
         return Err(unavailable());
     }
-    persisted_selection(state, user, body).await
+    persisted_selection(lookup, user, body).await
 }
 
 /// The source's unavailable/ambiguous response for a named Wework model.
@@ -166,7 +171,7 @@ pub(super) fn model_type_from_row(
 /// `isVisible` filter. Activation, group membership and the public-model user
 /// whitelist remain execution requirements.
 async fn exact_persisted_model(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user: &crate::models_unified::mysql::UserRow,
     model_type: &str,
     namespace: &str,
@@ -181,9 +186,9 @@ async fn exact_persisted_model(
         "user" if namespace == "default" && owner == user_id => {}
         "group" if namespace != "default" => {
             let groups = crate::permissions::user_groups(
-                &state.mysql,
-                &state.entity_resolvers,
-                state.redis.as_ref(),
+                lookup.mysql,
+                lookup.entity_resolvers,
+                lookup.redis,
                 user_id,
             )
             .await
@@ -202,7 +207,7 @@ async fn exact_persisted_model(
          AND kinds.kind = 'Model' AND kinds.namespace = ? AND kinds.name = ? \
          AND kinds.is_active = true LIMIT 1"
     );
-    let row: Option<crate::responses::create::resolution::KindRow> = state
+    let row: Option<crate::responses::create::resolution::KindRow> = lookup
         .mysql
         .fetch_optional(sql.as_str(), (owner, namespace, name))
         .await
@@ -225,18 +230,18 @@ async fn exact_persisted_model(
 
 /// Resolve a model identity that is absent from the visible catalog.
 async fn persisted_selection(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
     user: &crate::models_unified::mysql::UserRow,
     body: &WeworkResponseCreate,
 ) -> Result<ModelSelection, FastApiError> {
     let identity = parse_model_identifier(&body.model);
     let row = if let Some((model_type, namespace, owner, name)) = identity {
-        exact_persisted_model(state, user, model_type, namespace, owner, name).await?
+        exact_persisted_model(lookup, user, model_type, namespace, owner, name).await?
     } else {
         crate::responses::create::resolution::resolve_model_for_bot(
-            &state.mysql,
-            &state.entity_resolvers,
-            state.redis.as_ref(),
+            lookup.mysql,
+            lookup.entity_resolvers,
+            lookup.redis,
             i64::from(user.id),
             &body.model,
         )
@@ -432,26 +437,46 @@ pub(super) fn catalog_model_id_from_spec(spec: &Value) -> Option<String> {
             return Some(value.to_string());
         }
     }
-    // The replayed Wework cloud config carries this catalog slug; a Model
-    // without an explicit catalog id falls back to it.
     env.get("model_id")
-        .or_else(|| env.get("modelId"))
         .and_then(Value::as_str)
-        .map(|_| "wework-gpt-5.6-sol".to_string())
+        .filter(|id| !id.is_empty())
+        .or_else(|| env.get("modelId").and_then(Value::as_str))
+        .and_then(crate::responses::create::socket_runtime_model::catalog_for_upstream)
+        .map(str::to_owned)
 }
 
 /// `_build_cloud_gateway_model_config`: the backend LLM gateway config the
 /// executor forwards to, with the Model CRD token budgets, request policy and
 /// the user's Codex runtime status.
 pub(super) async fn cloud_model_config(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
     user_id: i64,
     selection: &ModelSelection,
 ) -> Result<Value, FastApiError> {
     // `_runtime_model_override_values` passes `_get_user(db, user_id)` as the
     // cloud config's `creator`, a second read after the compile's own
     // `_get_user` (`runtime_work_service.py:4670`).
-    let user = super::runtime::user_row(state, user_id).await?;
+    let user = super::runtime::user_row(lookup.mysql, user_id).await?;
+    let mut model_config = base_cloud_model_config(lookup, auth_config, &user, selection).await?;
+    crate::responses::create::runtime_config::apply_user_runtime_config(
+        lookup.mysql,
+        &mut model_config,
+        i64::from(user.id),
+        Some(&user.preferences),
+    )
+    .await?;
+    selection.apply_cloud_options(&mut model_config);
+    Ok(model_config)
+}
+
+// The Team compiler attaches the user's runtime settings after compiling its Bots.
+pub(super) async fn base_cloud_model_config(
+    lookup: ResourceLookup<'_>,
+    auth_config: &AuthConfig,
+    user: &crate::auth::UserRow,
+    selection: &ModelSelection,
+) -> Result<Value, FastApiError> {
     let namespace = selection
         .options
         .get("weworkCloudModelNamespace")
@@ -462,15 +487,22 @@ pub(super) async fn cloud_model_config(
         .get("weworkCloudModelResourceUserId")
         .and_then(Value::as_i64)
         .unwrap_or(0);
+    let preferred = "openai-responses";
     let (config, spec, _) = crate::llm_proxy::resolve_model_config_with_spec(
-        &state.llm_model_lookup(),
-        &user,
+        &lookup,
+        user,
         &selection.model_name,
         &selection.model_type,
         namespace,
         owner,
+        Some(crate::llm_proxy::ModelInterfaceSelection::Preferred(
+            preferred,
+        )),
     )
     .await?;
+    let selected_interface = spec["modelConfig"]["interfaces"][preferred]
+        .is_object()
+        .then_some(preferred);
     let protocol =
         crate::llm_proxy::model_config::resolve_llm_proxy_protocol(&selection.model_name, &config)
             .map_err(|error| {
@@ -484,7 +516,7 @@ pub(super) async fn cloud_model_config(
         }
         crate::llm_proxy::model_config::Protocol::AnthropicMessages => "anthropic-messages",
     };
-    let base = crate::config::env_or_dotenv("WEGENT_BACKEND_PUBLIC_URL")
+    let base = Some(wegent_backend_config::public_base_url())
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
             FastApiError::detail(
@@ -492,20 +524,15 @@ pub(super) async fn cloud_model_config(
                 "Cloud model gateway is not configured",
             )
         })?;
-    let access = runtime_rpc::sign(
-        state,
-        &json!({
-            "sub": user.user_name,
-            "user_id": user.id,
-            "exp": chrono::Utc::now().timestamp() + 30 * 60,
-        }),
-    )
-    .map_err(|error| {
-        tracing::error!(?error, "wework cloud access token creation failed");
-        FastApiError::internal()
-    })?;
+    let issued = chrono::Utc::now().timestamp();
+    let claims = json!({"sub": user.user_name, "user_id": user.id, "exp": issued + 30 * 60});
+    let access = crate::wework_auth_tokens::sign_ordered_jwt(
+        &auth_config.jwt_key,
+        &auth_config.algorithm,
+        &claims.to_string(),
+    )?;
     let catalog_model_id =
-        catalog_model_id_from_spec(&spec).unwrap_or_else(|| "wework-gpt-5.6-sol".to_string());
+        catalog_model_id_from_spec(&spec).unwrap_or_else(|| "wework-gpt-6.1-sol".to_string());
     let mut model_config = json!({
         "model": "openai",
         "model_id": selection.model_name,
@@ -527,6 +554,10 @@ pub(super) async fn cloud_model_config(
         "tool_profile": "function",
         "codex_responses_compat_proxy": true,
     });
+    if let Some(interface) = selected_interface {
+        model_config["wework_model_interface"] = json!(interface);
+        model_config["default_headers"]["X-Wegent-Model-Interface"] = json!(interface);
+    }
     if let Some(object) = model_config.as_object_mut() {
         for (key, value) in wework_model_token_limits(&spec) {
             object.insert(key, value);
@@ -535,29 +566,23 @@ pub(super) async fn cloud_model_config(
             object.insert(key, value);
         }
     }
-    crate::responses::create::runtime_config::apply_user_runtime_config(
-        &state.mysql,
-        &mut model_config,
-        i64::from(user.id),
-        Some(&user.preferences),
-    )
-    .await?;
-    runtime_rpc::apply_model_options(&mut model_config, &Value::Object(selection.options.clone()));
-    if let Some(reasoning) = reasoning_from_model_options(&selection.options) {
-        // `merge_model_reasoning`: selected fields override the CRD defaults.
-        let mut merged = model_config
-            .get("reasoning")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        for (key, value) in reasoning {
-            merged.insert(key, value);
-        }
-        if let Some(object) = model_config.as_object_mut() {
-            object.insert("reasoning".to_string(), Value::Object(merged));
-        }
-    }
     Ok(model_config)
+}
+
+/// Apply only selected fields over the model defaults, including nested legacy defaults.
+pub(in crate::responses::create) fn merged_reasoning(
+    model: &Value,
+    options: &Map<String, Value>,
+) -> Option<Value> {
+    let defaults = model.get("reasoning").and_then(Value::as_object);
+    let mut merged = defaults
+        .map(|d| d.get("reasoning").and_then(Value::as_object).unwrap_or(d))
+        .cloned()
+        .unwrap_or_default();
+    if let Some(selected) = reasoning_from_model_options(options) {
+        merged.extend(selected);
+    }
+    (!merged.is_empty()).then_some(Value::Object(merged))
 }
 
 /// `_reasoning_from_model_options`: UI `reasoning`/`summary` options into the
@@ -600,4 +625,71 @@ pub(crate) fn reasoning_from_model_options(
     } else {
         Some(result)
     }
+}
+
+async fn catalog(
+    lookup: ResourceLookup<'_>,
+    user: &crate::models_unified::mysql::UserRow,
+) -> Result<
+    Vec<(
+        crate::models_unified::models::UnifiedModel,
+        crate::models_unified::mysql::KindRow,
+    )>,
+    FastApiError,
+> {
+    let query = crate::models_unified::models::UnifiedQuery {
+        shell_type: None,
+        include_config: false,
+        scope: "all".to_string(),
+        group_name: None,
+        model_category_type: Some("llm".to_string()),
+        client_origin: Some("wework".to_string()),
+    };
+    // `models.selection(db, user, body)` receives the authenticated user the
+    // endpoint already holds (the post-commit reload), not a new read.
+    let catalog_user = user;
+    crate::models_unified::aggregation::list_available_model_resources(
+        lookup.mysql,
+        lookup.redis,
+        lookup.entity_resolvers,
+        catalog_user,
+        &query,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "wework model catalog read failed");
+        FastApiError::internal()
+    })
+}
+
+#[brz_http_server::get("/api/v1/models", access = public)]
+async fn wework_catalog(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[inject(resolvers)] resolvers: &EntityResolvers,
+    #[header("x-api-key")] key: Option<&str>,
+    #[header("authorization")] auth: Option<&str>,
+    execution: Option<String>,
+) -> Result<Value, FastApiError> {
+    let user = wegent_identity::flexible_auth::wework_api_user(mysql, key, auth).await?;
+    if let Some(value) = execution.filter(|v| v != "wework") {
+        return Err(FastApiError::request_validation(json!([{
+            "type":"literal_error","loc":["query","execution"],"msg":"Input should be 'wework'",
+            "input":value,"ctx":{"expected":"'wework'"}
+        }])));
+    }
+    let user = crate::models_unified::mysql::UserRow {
+        id: user.id,
+        user_name: user.user_name,
+        email: user.email,
+        git_info: Some(user.git_info),
+        is_active: user.is_active != 0,
+        role: user.role,
+        auth_source: user.auth_source,
+        preferences: Some(user.preferences),
+    };
+    let data:Vec<_>=catalog(ResourceLookup { mysql, redis: redis.as_ref(), entity_resolvers: resolvers },&user).await?.into_iter().map(|(model,_)|json!({
+        "id":model_identifier(&model),"object":"model","created":0,"owned_by":model.model_type,"name":model.name
+    })).collect();
+    Ok(json!({"object":"list","data":data}))
 }

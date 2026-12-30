@@ -9,7 +9,7 @@
     "wework/e2e/desktop/scenarios/codex-responses-continuation.scenario.mjs",
     "wework/dsh/ui-core-settings/src/LocalCodexTransportSettings.tsx",
     "wework/dsh/ui-core-settings/src/ModelSettingsPage.tsx",
-    "wework/src/features/model-settings/localCodexSettings.ts"
+    "wework/src/providers/codex/settings.ts"
   ],
   "ci": {
     "core": { "order": 98100, "shard": 7, "position": 13100 }

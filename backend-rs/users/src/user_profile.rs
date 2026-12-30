@@ -64,6 +64,22 @@ impl UserGitInfoProvider for StoredGitInfo {}
 /// cache invalidation, `COMMIT`, and refresh as the source.
 #[async_trait]
 pub trait UserGitInfoMasker: Send + Sync {
+    /// Check deployment constraints before contacting any provider. Return
+    /// true when credentials must also be validated for an external store.
+    fn prevalidate(&self, _incoming: &[Map<String, Value>]) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// Persist provider-verified credentials before updating the user row.
+    async fn save_validated(
+        &self,
+        _client: &brz_http::Client,
+        _incoming: &[Map<String, Value>],
+        _validated: &[Map<String, Value>],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The `git_info` document to persist after the update, or `None` to skip
     /// the second write. Called with the refreshed `users.git_info` value; the
     /// source skips only when its mask returns `None` (a Python `None` input).
@@ -127,8 +143,31 @@ impl Serialize for ErasedFields {
 #[derive(Serialize)]
 struct NoProfileFields {}
 
+/// The deployed release selected for a granted plugin ID.
+#[derive(Serialize, serde::Deserialize)]
+pub struct ManagedPlugin {
+    #[serde(skip)]
+    pub digest: String,
+    #[serde(skip_deserializing)]
+    pub enabled_by_default: bool,
+    pub id: String,
+    pub version: String,
+    pub host: String,
+    pub client: String,
+}
+
 /// Supplies application-specific typed fields for the shared user views.
+#[async_trait]
 pub trait UserViewExtension: Send + Sync {
+    /// Resolve grants from the authenticated row, never client-provided metadata.
+    async fn managed_plugins(&self, _user: &UserRow) -> Vec<std::sync::Arc<ManagedPlugin>> {
+        Vec::new()
+    }
+    /// Additional nested fields contributed by this deployment.
+    fn preference_fields(&self) -> &'static [wegent_http_compat::validation::Field] {
+        &[]
+    }
+
     /// Compose deployment-specific preference updates with the public schema.
     /// Implementations retain declaration order and omit fields managed by
     /// dedicated endpoints. The input contains only the request's preferences.

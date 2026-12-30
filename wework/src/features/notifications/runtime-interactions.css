@@ -1,0 +1,74 @@
+.interaction-issue-layout {
+  container: interaction-issue / inline-size;
+}
+
+/* Keep independently scrolling content and actions on the same reading column. */
+.interaction-issue-layout :is(.task-detail-left, .interaction-issue-actions) {
+  scrollbar-gutter: stable;
+}
+
+.interaction-issue-actions {
+  padding-inline: 32px;
+}
+
+@container interaction-issue (max-width: 600px) {
+  .interaction-issue-actions {
+    padding-inline: 20px;
+  }
+}
+
+.interaction-comparison {
+  container: interaction-comparison / inline-size;
+}
+
+.interaction-comparison-layout {
+  flex-direction: column;
+}
+
+.interaction-comparison-summary {
+  border-bottom-width: 1px;
+}
+
+.interaction-comparison-question {
+  display: none;
+}
+
+/* Keep the original conversation readable as the user resizes the queue. */
+@container interaction-comparison (min-width: 68rem) {
+  .interaction-comparison-layout {
+    flex-direction: row;
+  }
+
+  .interaction-comparison-summary {
+    width: min(33.333%, 28rem);
+    overflow-y: auto;
+    border-bottom-width: 0;
+    border-right-width: 1px;
+  }
+
+  .interaction-comparison-question {
+    display: block;
+  }
+}
+
+/* Keep the answer next to the queue, even on ultrawide displays. */
+.interaction-focus-panel {
+  padding-block: 16px;
+}
+
+@container interaction-issue (min-width: 640px) {
+  .interaction-focus-panel {
+    padding-block-start: min(9vh, 76px);
+  }
+}
+
+/* The Electron guest lives under body. Keep the inbox above it by letting the
+   full-window shell share its stacking context while a workspace is retained. */
+.workspace-shell:has(> .workspace-route-host > [data-workspace-backdrop]) {
+  position: absolute;
+}
+
+/* A retained panel is painted only while the inbox exposes the workspace beneath it. */
+.workspace-route-host:not(:has([data-interaction-overlay])) [data-workspace-backdrop] {
+  display: none;
+}

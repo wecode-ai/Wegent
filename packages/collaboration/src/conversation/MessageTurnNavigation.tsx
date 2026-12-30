@@ -47,7 +47,8 @@ interface PreviewClampMeasurement {
 
 export function MessageTurnNavigation(props: MessageTurnNavigationProps) {
   const userTurns = buildUserTurnsForNavigation(props.messages, props.turnNavigation)
-  if (userTurns.length < 2 && !props.messageTarget) return null
+  const hasNavigation = userTurns.length >= 2 || (userTurns.length > 0 && props.onRequestTurnNavigation)
+  if (!hasNavigation && !props.messageTarget) return null
   return <ConversationTurnNavigation {...props} userTurns={userTurns} />
 }
 
@@ -60,6 +61,7 @@ function ConversationTurnNavigation({
   interactionRef,
   contentRef,
   onLoadTurnNavigationItem,
+  onRequestTurnNavigation,
   onNavigationLoadStateChange,
   onNavigationScrollTargetChange,
   portalTarget,
@@ -524,7 +526,7 @@ function ConversationTurnNavigation({
     [clearNavigationPosition, onNavigationScrollTargetChange]
   )
 
-  if (markers.length === 0) return null
+  if (markers.length === 0 || (markers.length < 2 && !onRequestTurnNavigation)) return null
 
   const navigationHeight = getNavigationHeight(markers.length)
   const hoveredMarkerIndex =
@@ -559,6 +561,8 @@ function ConversationTurnNavigation({
           overflowY: 'auto',
           overscrollBehaviorY: 'contain',
         }}
+        onPointerEnter={onRequestTurnNavigation}
+        onFocus={onRequestTurnNavigation}
         onScroll={event => setNavigationScrollTop(event.currentTarget.scrollTop)}
       >
         <div className="relative w-full" style={{ height: `${navigationHeight}px` }}>

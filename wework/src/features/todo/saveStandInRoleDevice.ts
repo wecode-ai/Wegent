@@ -100,6 +100,7 @@ export async function saveStandInRoleDevice(
     ].filter(device => device !== targetDevice),
   }
   delete transferred.taskPermissions
+  delete transferred.protectedOpenCodeModel
   if (copying && !carriedTeam) {
     throw Object.assign(new Error('The source Executor cannot export the referenced Team'), {
       code: 'stand_in_team_import_unsupported',

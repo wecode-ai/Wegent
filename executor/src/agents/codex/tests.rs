@@ -405,6 +405,7 @@ async fn native_subscription_survives_process_stop_and_replacement() {
     let hub = CodexNotificationHub::for_runtime(
         Arc::clone(&state.runtime_notifications),
         Arc::clone(&state.thread_activity_changed),
+        Arc::clone(&state.executor_shutdown_requested),
     );
     let generation = hub.process_generation;
     let mut runtime = hub.subscribe_runtime();
@@ -429,6 +430,7 @@ async fn native_subscription_survives_process_stop_and_replacement() {
     let replacement = CodexNotificationHub::for_runtime(
         Arc::clone(&state.runtime_notifications),
         Arc::clone(&state.thread_activity_changed),
+        Arc::clone(&state.executor_shutdown_requested),
     );
     assert_ne!(replacement.process_generation, generation);
     replacement.send(json!({"method": "turn/started"})).await;
@@ -674,10 +676,43 @@ pub(super) fn spawn_idle_app_server_child() -> CodexAppServerChild {
         .into()
 }
 
+/// Spawns a long-lived idle child that never reads stdin.
+///
+/// On Windows, `cmd /C pause` consumes stdin and exits as soon as a test writes
+/// an RPC frame, so tests that send JSON-RPC requests must use this helper.
+pub(super) fn spawn_nonreading_idle_app_server_child() -> CodexAppServerChild {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 60",
+        ]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 60"]);
+        command
+    };
+    configure_codex_app_server_process_group(&mut command);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the nonreading idle app-server child should start")
+        .into()
+}
+
 #[tokio::test]
 async fn restarting_app_server_keeps_admission_locked_until_cleanup_finishes() {
     let mut client = CodexAppServerClient::new("codex-restart-admission-test");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -720,7 +755,7 @@ async fn explicit_unsubscribe_keeps_thread_admission_locked_until_the_native_res
     let _activation = crate::services::capability_activation::activate().await;
     ensure_codex_mcp_endpoints().await.unwrap();
     let mut client = CodexAppServerClient::new("explicit-unsubscribe-admission");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().unwrap();
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -880,17 +915,198 @@ async fn assert_shutdown_prevents_native_start(
                 .prepare_request_with_process(true, Some(&launch), "model/list", &Value::Null)
                 .await
                 .map(|_| ()),
+            client
+                .prepare_request_with_process(false, Some(&launch), "thread/goal/get", &Value::Null)
+                .await
+                .map(|_| ()),
+            client.existing_process().await.map(|_| ()),
         ]
     })
     .await
     .expect("All startup entry points must promptly reject executor shutdown");
     assert_eq!(
         outcomes,
-        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 3],
+        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 5],
         "shutdown admitted a native process: marker={}",
         marker.exists()
     );
     assert!(!marker.exists(), "shutdown started a native process");
+}
+
+#[tokio::test]
+async fn terminating_shared_app_servers_fails_inflight_rpcs_with_shutdown_error() {
+    let _environment = environment::LaunchEnvironment::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    ensure_codex_mcp_endpoints().await.unwrap();
+    let registry = CodexAppServerStates::default();
+    let state = registry.state("shutdown-inflight-rpc", None);
+    let client = CodexAppServerClient {
+        binary: "shutdown-inflight-rpc".to_owned(),
+        home: None,
+        state: Arc::clone(&state),
+    };
+    let mut child = spawn_nonreading_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    {
+        let mut locked = state.lock().await;
+        let notifications = CodexNotificationHub::for_runtime(
+            Arc::clone(&locked.runtime_notifications),
+            Arc::clone(&locked.thread_activity_changed),
+            Arc::clone(&locked.executor_shutdown_requested),
+        );
+        locked.process_environment = client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        locked.process = Some(CodexAppServerProcess {
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending: Arc::clone(&pending),
+            notifications,
+            reader_task: tokio::spawn(std::future::pending()),
+        });
+    }
+
+    let resume_client = client.clone();
+    let resume_rpc = tokio::spawn(async move {
+        resume_client
+            .request_for_launch_config_once(
+                "thread/resume",
+                json!({"threadId": "thread-1"}),
+                &CodexLaunchConfig::default(),
+            )
+            .await
+    });
+    let goal_client = client.clone();
+    let goal_rpc = tokio::spawn(async move {
+        goal_client
+            .request_existing("thread/goal/get", json!({"threadId": "thread-1"}))
+            .await
+    });
+
+    timeout(Duration::from_secs(2), async {
+        while pending.lock().await.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both RPCs should register in pending before shutdown");
+
+    // Hold the state lock while initiating shutdown to verify executor_shutdown_requested
+    // reads the atomic flag without contending on the state mutex.
+    let state_guard = state.lock().await;
+    let shutdown = registry.terminate(std::time::Instant::now() + Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(
+        client.executor_shutdown_requested(),
+        "shutdown flag must be observable without acquiring the state mutex"
+    );
+    drop(state_guard);
+
+    let (terminated, resume_result, goal_result) = timeout(Duration::from_secs(2), async {
+        tokio::join!(shutdown, resume_rpc, goal_rpc)
+    })
+    .await
+    .expect("in-flight RPCs must fail promptly during executor shutdown");
+
+    assert_eq!(terminated.unwrap(), 1);
+    assert_eq!(
+        resume_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+    );
+    assert_eq!(
+        goal_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+    );
+
+    // A JSON-RPC server rejection that already arrived before shutdown must stay intact,
+    // whereas a dropped response channel during shutdown maps to executor shutdown.
+    let rejection_registry = CodexAppServerStates::default();
+    let rejection_state = rejection_registry.state("shutdown-preserves-server-rejection", None);
+    let rejection_client = CodexAppServerClient {
+        binary: "shutdown-preserves-server-rejection".to_owned(),
+        home: None,
+        state: Arc::clone(&rejection_state),
+    };
+    let mut rejection_child = spawn_nonreading_idle_app_server_child();
+    let rejection_stdin = rejection_child
+        .stdin
+        .take()
+        .expect("the child should expose stdin");
+    let rejection_pending = Arc::new(Mutex::new(HashMap::new()));
+    {
+        let mut locked = rejection_state.lock().await;
+        let notifications = CodexNotificationHub::for_runtime(
+            Arc::clone(&locked.runtime_notifications),
+            Arc::clone(&locked.thread_activity_changed),
+            Arc::clone(&locked.executor_shutdown_requested),
+        );
+        locked.process_environment =
+            rejection_client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        locked.process = Some(CodexAppServerProcess {
+            child: rejection_child,
+            stdin: Arc::new(Mutex::new(rejection_stdin)),
+            pending: Arc::clone(&rejection_pending),
+            notifications,
+            reader_task: tokio::spawn(std::future::pending()),
+        });
+    }
+    let server_error_client = rejection_client.clone();
+    let server_error_rpc = tokio::spawn(async move {
+        server_error_client
+            .request_existing("thread/goal/get", json!({"threadId": "thread-1"}))
+            .await
+    });
+    let closed_channel_client = rejection_client.clone();
+    let closed_channel_rpc = tokio::spawn(async move {
+        closed_channel_client
+            .request_existing("thread/read", json!({"threadId": "thread-1"}))
+            .await
+    });
+    timeout(Duration::from_secs(2), async {
+        while rejection_pending.lock().await.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both RPCs should register before delivering rejection and shutdown");
+    {
+        let mut locked_pending = rejection_pending.lock().await;
+        let goal_id = locked_pending
+            .iter()
+            .find(|(_, entry)| entry.method == "thread/goal/get")
+            .map(|(id, _)| *id)
+            .expect("thread/goal/get should be pending");
+        let read_id = locked_pending
+            .iter()
+            .find(|(_, entry)| entry.method == "thread/read")
+            .map(|(id, _)| *id)
+            .expect("thread/read should be pending");
+        let goal_entry = locked_pending.remove(&goal_id).unwrap();
+        let read_entry = locked_pending.remove(&read_id).unwrap();
+        let _ = goal_entry
+            .sender
+            .send(Err("invalid params: thread not found".to_owned()));
+        rejection_state.request_shutdown();
+        drop(read_entry.sender);
+    }
+    let (server_error_result, closed_channel_result) = timeout(Duration::from_secs(2), async {
+        tokio::join!(server_error_rpc, closed_channel_rpc)
+    })
+    .await
+    .expect("both RPCs should resolve promptly");
+    assert_eq!(
+        server_error_result.unwrap(),
+        Err("invalid params: thread not found".to_owned()),
+        "a server rejection received before shutdown must not be rewritten to executor shutdown"
+    );
+    assert_eq!(
+        closed_channel_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()),
+        "a closed response channel during shutdown must report executor shutdown"
+    );
+    let _ = rejection_registry
+        .terminate(std::time::Instant::now() + Duration::from_secs(5))
+        .await;
 }
 
 #[tokio::test]
@@ -960,8 +1176,8 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
     let _environment = environment::LaunchEnvironment::new();
     let _activation = crate::services::capability_activation::activate().await;
     let mut client = CodexAppServerClient::new("codex-idle-restart-pending-read-test");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
-    let mut child = spawn_idle_app_server_child();
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
+    let mut child = spawn_nonreading_idle_app_server_child();
     let stdin = child.stdin.take().unwrap();
     let pending = Arc::new(Mutex::new(HashMap::new()));
     client.state.lock().await.process = Some(CodexAppServerProcess {
@@ -986,8 +1202,98 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
         sender.sender.send(Ok(json!({"data": []}))).unwrap();
     }
     assert_eq!(response.await.unwrap().unwrap(), json!({"data": []}));
+    let assert_timeout = || async {
+        let read =
+            client.read_existing_with_timeout("config/read", json!({"includeLayers": false}), 0);
+        let error = timeout(Duration::from_secs(2), read)
+            .await
+            .expect("optional read exceeded its own deadline")
+            .unwrap_err();
+        assert!(error.contains("timed out"));
+    };
+    let state = client.state.lock().await;
+    let handle = state.process.as_ref().unwrap().handle();
+    // Preparation can expire before a pending request is registered.
+    assert_timeout().await;
+    drop(state);
+    let writer = handle.stdin.lock().await;
+    assert_timeout().await;
+    assert!(pending.lock().await.is_empty());
+    // A shorter admission deadline can cancel a queued mutation before dispatch.
+    let mut resume =
+        Box::pin(client.request_existing("thread/resume", json!({"threadId": "thread-1"})));
+    assert!(futures_util::poll!(&mut resume).is_pending());
+    assert_eq!(pending.lock().await.len(), 1);
+    drop(resume);
+    assert!(pending.lock().await.is_empty());
+    // A stalled frame must also release callers with the normal RPC budget.
+    tokio::time::pause();
+    let queued = client.request_existing("thread/goal/get", json!({"threadId": "thread-1"}));
+    let error = timeout(Duration::from_secs(codex_rpc_timeout_seconds() + 1), queued)
+        .await
+        .expect("queued request did not expire")
+        .unwrap_err();
+    tokio::time::resume();
+    assert!(error.contains("stdin writer"));
+    assert!(pending.lock().await.is_empty());
+    drop(writer);
+    assert_timeout().await;
+    assert!(pending.lock().await.is_empty());
     assert_eq!(client.restart_if_idle().await, Ok(()));
     assert!(client.state.lock().await.process.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelled_dispatch_finishes_the_frame_before_the_next_request() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let handle = CodexAppServerHandle {
+        stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+    };
+    let admission = CodexScopedInputAdmission {
+        prepare: Arc::new(|| {}),
+        try_admit: Box::new(|| Ok(true)),
+    };
+    // Exceed both pipe buffers and cancel only once bytes have reached the child.
+    for (method, admission) in [("config/read", None), ("turn/start", Some(&admission))] {
+        let params = json!({"cwd": "a".repeat(2 * 1024 * 1024)});
+        let mut dispatch = Box::pin(handle.dispatch_request(1, method, params.clone(), admission));
+        tokio::select! {
+            result = &mut dispatch => panic!("write finished before draining stdout: {result:?}"),
+            first = timeout(Duration::from_secs(5), reader.fill_buf()) => assert!(!first.unwrap().unwrap().is_empty()),
+        }
+        drop(dispatch);
+        let next = json!({"id":2,"method":"thread/list","params":{}});
+        let read_frames = async {
+            for expected in [
+                json!({"id":1,"method":method,"params":params}),
+                next.clone(),
+            ] {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
+            }
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(handle.write_message(next.clone()), read_frames)
+                .0
+                .unwrap();
+        })
+        .await
+        .expect("the cancelled frame and its successor must both arrive");
+    }
+    drop(handle);
+    child.wait().await.unwrap();
 }
 
 #[tokio::test]
@@ -1472,7 +1778,8 @@ async fn interaction_answer_router_rejects_waiters_after_channel_closes() {
 fn persistent_app_server_uses_codex_deferred_mcp_tools() {
     let request_config = CodexLaunchConfig::default();
 
-    let config = persistent_codex_app_server_launch_config(&request_config);
+    let config =
+        persistent_codex_app_server_launch_config(&request_config, Some(TEST_CODEX_ROUTER_URL));
 
     assert!(!config
         .config_overrides
@@ -2028,7 +2335,10 @@ fn mcp_tool_call_request_user_input_can_be_auto_approved() {
     });
 
     assert!(is_mcp_tool_call_approval_request(&message));
-    assert!(!prepare_runtime_notification(&mut message, true, false));
+    assert!(!prepare_codex_runtime_notification(
+        &ExecutionRequest::default(),
+        &mut message
+    ));
     assert_eq!(
         mcp_tool_call_request_user_input_response(message_params(&message)),
         Some(json!({
@@ -2333,7 +2643,7 @@ fn project_plugin_overrides_reject_malformed_plugin_ids() {
     );
 
     assert_eq!(
-        project_plugin_config_overrides(&request),
+        project_plugin_config_overrides(&request, &mut Default::default()),
         vec![
             "plugins.\"scoped/plugin_name@team.marketplace\".enabled=true",
             "plugins.\"valid-plugin@team\".enabled=true",
@@ -2729,13 +3039,13 @@ fn fork_launch_config_owns_its_route_with_or_without_a_running_source() {
         }),
         ..ExecutionRequest::default()
     };
-    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must not require an in-memory source route");
     let source = build_codex_launch_config(&request).expect("source route should register");
     bind_local_proxy_thread(&source, "fork-router-source-thread")
         .expect("source thread should bind");
     request.model_config["model_id"] = json!("selected-model");
-    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread", None)
         .expect("fork must accept the current model independently of the source route");
     let token = |config: &CodexLaunchConfig| {
         config
@@ -2801,12 +3111,53 @@ fn process_environment_merges_runtime_proxy_and_stable_mcp_auth() {
 
 #[test]
 fn base_process_environment_keeps_browser_auth_when_bridge_is_unavailable() {
+    let base = codex_base_process_environment();
     assert_eq!(
-        codex_base_process_environment()
-            .get("WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION")
+        base.get("WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION")
             .map(String::as_str),
         Some("Bearer test-browser-mcp-instance-token")
     );
+    assert_eq!(
+        base.get("WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION")
+            .map(String::as_str),
+        Some("Bearer test-computer-use-mcp-instance-token")
+    );
+}
+
+#[test]
+fn computer_use_mcp_config_uses_in_process_http_endpoint_with_task_header() {
+    let _guard = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvRestore::capture("WEGENT_EXECUTOR_HOME");
+    env::set_var("WEGENT_EXECUTOR_HOME", home.path());
+    let runtime_dir = home.path().join("runtime");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    fs::write(
+        runtime_dir.join("computer-use-bridge.json"),
+        r#"{"address":"127.0.0.1:43129","token":"bridge-secret"}"#,
+    )
+    .unwrap();
+
+    let request = ExecutionRequest::default();
+    let (overrides, env) = computer_use_mcp_config_overrides(&request, "task-42");
+    assert_eq!(
+        env.get("WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION")
+            .map(String::as_str),
+        Some("Bearer test-computer-use-mcp-instance-token")
+    );
+    assert!(overrides.contains(&"mcp_servers.wework_computer.enabled=true".to_owned()));
+    assert!(overrides.contains(&"mcp_servers.wework_computer.required=false".to_owned()));
+    assert!(overrides
+        .contains(&"mcp_servers.wework_computer.url=\"http://127.0.0.1:3/mcp\"".to_owned()));
+    assert!(overrides.contains(
+        &"mcp_servers.wework_computer.env_http_headers.Authorization=\"WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION\"".to_owned()
+    ));
+    assert!(overrides.contains(
+        &"mcp_servers.wework_computer.http_headers.X-Wework-Computer-Task-Id=\"task-42\""
+            .to_owned()
+    ));
+    assert!(!overrides.iter().any(|entry| entry.contains(".command=")));
+    assert!(!overrides.iter().any(|entry| entry.contains(".args=")));
 }
 
 #[test]
@@ -2916,11 +3267,17 @@ fn persistent_codex_app_server_launch_config_keeps_only_process_settings() {
         ..CodexLaunchConfig::default()
     };
 
-    let launch_config = persistent_codex_app_server_launch_config(&request_launch_config);
+    let launch_config = persistent_codex_app_server_launch_config(
+        &request_launch_config,
+        Some(TEST_CODEX_ROUTER_URL),
+    );
 
     assert!(launch_config
         .config_overrides
         .contains(&"features.multi_agent_v2.non_code_mode_only=false".to_owned()));
+    assert!(launch_config.config_overrides.contains(
+        &r#"features.code_mode.direct_only_tool_namespaces=["message_user"]"#.to_owned()
+    ));
 
     assert_eq!(
         launch_config.env.get("HTTP_PROXY").map(String::as_str),
@@ -2964,11 +3321,18 @@ fn persistent_codex_app_server_launch_config_keeps_only_process_settings() {
 #[test]
 fn persistent_process_does_not_inherit_request_model_overrides() {
     assert_eq!(
-        persistent_codex_app_server_launch_config(&CodexLaunchConfig::default()).config_overrides,
-        persistent_codex_app_server_launch_config(&CodexLaunchConfig {
-            config_overrides: vec!["model=gpt-custom".to_owned()],
-            ..CodexLaunchConfig::default()
-        })
+        persistent_codex_app_server_launch_config(
+            &CodexLaunchConfig::default(),
+            Some(TEST_CODEX_ROUTER_URL)
+        )
+        .config_overrides,
+        persistent_codex_app_server_launch_config(
+            &CodexLaunchConfig {
+                config_overrides: vec!["model=gpt-custom".to_owned()],
+                ..CodexLaunchConfig::default()
+            },
+            Some(TEST_CODEX_ROUTER_URL)
+        )
         .config_overrides
     );
 }
@@ -3190,7 +3554,7 @@ fn turn_start_params_includes_plan_collaboration_mode_when_requested() {
 }
 
 #[test]
-fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
+fn goal_turn_settings_reset_retained_mode_and_respect_explicit_plugins() {
     let mut request = ExecutionRequest {
         model_config: json!({
             "model_id": "gpt-5.5",
@@ -3201,15 +3565,23 @@ fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
         "collaborationMode".to_owned(),
         Value::String("default".to_owned()),
     );
-    let launch_config = CodexLaunchConfig {
+    let mut launch_config = CodexLaunchConfig {
         effort: Some("high".to_owned()),
         ..CodexLaunchConfig::default()
     };
-
-    let params = thread_collaboration_mode_update_params("thread-1", &request, &launch_config)
-        .expect("supported collaboration mode should produce settings");
+    let plugin = plugin_selection::SEARCH_PLUGIN;
+    launch_config
+        .plugins
+        .prefer_native(plugin, plugin_selection::NativeTool::Standalone);
+    launch_config
+        .plugins
+        .inherit(&mut json!({"disabledPluginIds": [plugin, "other@local"]}));
+    let goal = json!({"objective": format!("Use [$Search](plugin://{plugin})")});
+    let (_, settings) = initial_goal_params("thread-1", &request, &launch_config, &goal).unwrap();
+    let params = settings.expect("the goal should update both settings together");
 
     assert_eq!(params["threadId"], "thread-1");
+    assert_eq!(params["disabledPluginIds"], json!(["other@local"]));
     assert_eq!(params["collaborationMode"]["mode"], "default");
     assert_eq!(params["collaborationMode"]["settings"]["model"], "gpt-5.5");
     assert_eq!(
@@ -3220,13 +3592,23 @@ fn thread_collaboration_mode_update_params_resets_retained_plan_thread() {
 }
 
 #[test]
-fn thread_collaboration_mode_update_params_skips_missing_mode() {
-    assert!(thread_collaboration_mode_update_params(
+fn goal_turn_settings_skip_unchanged_selection_without_mode() {
+    let mut launch = CodexLaunchConfig::default();
+    let plugin = plugin_selection::SEARCH_PLUGIN;
+    launch
+        .plugins
+        .prefer_native(plugin, plugin_selection::NativeTool::Standalone);
+    launch
+        .plugins
+        .inherit(&mut json!({"disabledPluginIds": [plugin]}));
+    let (_, settings) = initial_goal_params(
         "thread-1",
         &ExecutionRequest::default(),
-        &CodexLaunchConfig::default(),
+        &launch,
+        &json!({"objective":"Search for documentation"}),
     )
-    .is_none());
+    .unwrap();
+    assert!(settings.is_none());
 }
 
 #[test]
@@ -3389,7 +3771,8 @@ fn default_mode_questions_are_disabled_only_in_collaboration_agent_threads() {
         request.extra.insert(
             "origin".into(),
             json!({
-                "type": "issue_dispatch", "dispatchRole": role, "initiatedBy": initiator
+                "type": "issue_dispatch", "dispatchRole": role, "initiatedBy": initiator,
+                "projectStore": "backend", "cloudProjectId": "12", "loopItemId": "ISSUE-1"
             }),
         );
         let config = CodexLaunchConfig::default();
@@ -3398,6 +3781,15 @@ fn default_mode_questions_are_disabled_only_in_collaboration_agent_threads() {
             thread_resume_params("existing", &request, &config),
         ] {
             assert_eq!(params["config"][key].as_bool(), expected);
+            let policy = params["developerInstructions"].as_str().unwrap();
+            assert_eq!(
+                policy.contains(WEWORK_HUMAN_INPUT_INSTRUCTIONS),
+                expected.is_none()
+            );
+            assert_eq!(
+                policy.contains("wait_for_reply=true"),
+                expected == Some(false)
+            );
         }
     }
     let ordinary = thread_start_params(&ExecutionRequest::default(), &CodexLaunchConfig::default());
@@ -3829,7 +4221,7 @@ fn fork_launch_config_recreates_missing_local_model_route_for_restored_thread() 
         ..ExecutionRequest::default()
     };
 
-    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread")
+    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread", None)
         .expect("restored thread should recreate a missing local route");
 
     assert_eq!(
@@ -4354,7 +4746,11 @@ fn github_cli_input_does_not_activate_official_connector_or_plugin_skill() {
         ),
         vec![text_input("GitHub (gh)".to_owned())]
     );
-    let instructions = codex_thread_developer_instructions("user settings", "task settings");
+    let instructions = codex_thread_developer_instructions(
+        "user settings",
+        "task settings",
+        WEWORK_HUMAN_INPUT_INSTRUCTIONS,
+    );
     assert!(instructions.contains(host_skills::INSTRUCTIONS));
     assert!(instructions.contains(WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS));
     assert!(!instructions.contains("connectorSlug=wework-github-cli"));
@@ -4369,7 +4765,8 @@ fn python_plugin_routing_is_present_only_on_managed_desktop_executors() {
     env::remove_var("WEWORK_PYTHON_RUNTIME_URL");
     env::remove_var("WEWORK_PYTHON_RUNTIME_TOKEN");
     assert!(
-        !codex_thread_developer_instructions("", "").contains(crate::plugin_python::INSTRUCTIONS)
+        !codex_thread_developer_instructions("", "", WEWORK_HUMAN_INPUT_INSTRUCTIONS)
+            .contains(crate::plugin_python::INSTRUCTIONS)
     );
     let mut request = ExecutionRequest::default();
     assert!(!crate::agents::build_claude_command(&request, "claude")
@@ -4380,7 +4777,7 @@ fn python_plugin_routing_is_present_only_on_managed_desktop_executors() {
         "WEWORK_PYTHON_RUNTIME_URL",
         "http://127.0.0.1:1234/runtime/python/ensure",
     );
-    let instructions = codex_thread_developer_instructions("", "");
+    let instructions = codex_thread_developer_instructions("", "", WEWORK_HUMAN_INPUT_INSTRUCTIONS);
     assert!(instructions.contains(crate::plugin_python::INSTRUCTIONS));
     assert!(instructions.contains(host_skills::INSTRUCTIONS));
     assert!(host_skills::INSTRUCTIONS.contains("visualization"));
@@ -4507,7 +4904,11 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         restricted
             .extra
             .insert("runtime_permission_profile".into(), json!(profile));
-        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(
+            &restricted,
+            CodexApprovalPolicy::resolve(&restricted),
+        )
+        .unwrap();
         assert!(restricted_overrides.contains(
             &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
         ));
@@ -4530,7 +4931,11 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         restricted
             .extra
             .insert("runtime_permission_profile".into(), json!(profile));
-        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(
+            &restricted,
+            CodexApprovalPolicy::resolve(&restricted),
+        )
+        .unwrap();
         assert!(restricted_overrides.contains(
             &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
         ));
@@ -4637,6 +5042,7 @@ fn manual_assistant_review_keeps_project_space_approval_exempt() {
     let mut launch = CodexLaunchConfig::default();
     configure_managed_mcp_server(
         &request,
+        CodexApprovalPolicy::resolve(&request),
         crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
         crate::task_runtime::mcp::SpaceMcpClientConfig {
             url: "http://127.0.0.1/mcp".into(),
@@ -4671,6 +5077,7 @@ fn control_mcp_deadline_overrides_the_default_for_start_resume_and_fork() {
                 headers: BTreeMap::new(),
                 auto_approve: true,
             },
+            CodexApprovalPolicy::resolve(&request),
             &mut launch.config_overrides,
         );
     }
@@ -4701,6 +5108,7 @@ fn invalid_control_context_preserves_independent_managed_mcps() {
     ] {
         configure_managed_mcp_server(
             &request,
+            CodexApprovalPolicy::resolve(&request),
             name,
             crate::task_runtime::mcp::SpaceMcpClientConfig {
                 url: "http://127.0.0.1/space/mcp".into(),
@@ -4990,6 +5398,37 @@ fn codex_rejects_incomplete_dispatch_instead_of_exposing_personal_tools() {
 }
 
 #[test]
+fn persistent_effort_survives_thread_resume_and_collaboration_overrides() {
+    let _environment = environment::LaunchEnvironment::new();
+    let mut request = ExecutionRequest {
+        model_config: json!({
+            "model_id": "gpt-6.3-astra",
+            "reasoning": {"effort": "persistent"},
+        }),
+        ..Default::default()
+    };
+    for mode in ["default", "plan"] {
+        request
+            .extra
+            .insert("collaborationMode".into(), json!(mode));
+        let launch = build_codex_launch_config(&request).unwrap();
+        for params in [
+            thread_start_params(&request, &launch),
+            thread_resume_params("existing-thread", &request, &launch),
+        ] {
+            assert_eq!(params["config"]["model_reasoning_effort"], "persistent");
+        }
+        let turn = turn_start_params("existing-thread", &request, &launch, Vec::new());
+        assert_eq!(turn["effort"], "persistent");
+        assert_eq!(turn["collaborationMode"]["mode"], mode);
+        assert_eq!(
+            turn["collaborationMode"]["settings"]["reasoning_effort"],
+            "persistent"
+        );
+    }
+}
+
+#[test]
 fn turn_start_params_includes_default_collaboration_mode_when_requested() {
     let mut request = ExecutionRequest {
         prompt: Value::String("continue this".to_owned()),
@@ -5040,9 +5479,14 @@ fn turn_start_params_includes_default_collaboration_mode_when_requested() {
 }
 
 #[test]
-fn thread_goal_set_params_rejects_empty_objective() {
-    let error = thread_goal_set_params("thread-1", &json!({"objective": "   "}))
-        .expect_err("empty objective should be rejected");
+fn initial_goal_params_reject_empty_objective() {
+    let error = initial_goal_params(
+        "thread-1",
+        &ExecutionRequest::default(),
+        &CodexLaunchConfig::default(),
+        &json!({"objective": "   "}),
+    )
+    .expect_err("empty objective should be rejected");
 
     assert_eq!(error, "initial goal objective is required");
 }
@@ -5522,7 +5966,19 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
         "auto_review"
     );
-    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
+    let mut approval = json!({"method":"mcpServer/elicitation/request","params":{
+        "mode":"form", "serverName":"user_tool","requestedSchema":{"properties":{}},
+        "_meta":{"codex_approval_kind":"mcp_tool_call"}
+    }});
+    assert!(!prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
+    approval["params"]["serverName"] = json!("wework_stand_in");
+    assert!(prepare_codex_runtime_notification(
+        &owner_request,
+        &mut approval
+    ));
     let mut explicit_request = owner_request.clone();
     explicit_request.extra.insert(
         "runtime_permission_profile".into(),
@@ -5535,6 +5991,20 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
     assert!(launch.config_overrides.contains(
         &"mcp_servers.wework_stand_in.tools.schedule_task.approval_mode=\"writes\"".into()
     ));
+    let mut manual = owner_request.clone();
+    manual.stand_in_task_permissions = Some(crate::protocol::StandInTaskPermissions {
+        permission_mode: crate::protocol::StandInPermissionMode::WorkspaceWrite,
+        command_approval: Some(crate::protocol::StandInCommandApproval::Manual),
+    });
+    let manual_launch = build_codex_launch_config(&manual).unwrap();
+    let start = thread_start_params(&manual, &manual_launch);
+    assert_eq!(start["approvalsReviewer"], "user");
+    let managed = &start["config"]["mcp_servers"]["wework_stand_in"];
+    assert_eq!(managed["default_tools_approval_mode"], "approve");
+    assert_eq!(managed["tools"]["schedule_task"]["approval_mode"], "writes");
+    assert_eq!(managed["tools"]["reply"]["approval_mode"], "prompt");
+    approval["params"]["serverName"] = json!("user_tool");
+    assert!(prepare_codex_runtime_notification(&manual, &mut approval));
     for params in [
         thread_start_params(&request, &launch),
         thread_resume_params("thread", &request, &launch),
@@ -5659,8 +6129,8 @@ async fn stand_in_elicitation_preserves_deadline_and_rejects_persistent_answers(
 #[tokio::test]
 async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     let mut client = CodexAppServerClient::new("expired-approval");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
-    let mut child = spawn_idle_app_server_child();
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
+    let mut child = spawn_nonreading_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let hub = CodexNotificationHub::new();
     let mut runtime = hub.subscribe_runtime();
@@ -5676,7 +6146,17 @@ async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     }});
     let transport = client.existing_process().await.unwrap();
     let mut thread = transport.notifications.subscribe_thread("thread");
+    // A blocked pipe must not discard expiry when an ordinary RPC would time out.
+    let writer = transport.stdin.lock().await;
+    tokio::time::pause();
     transport.track_server_interaction(&request);
+    tokio::time::sleep(Duration::from_secs(codex_rpc_timeout_seconds() + 1)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        thread.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    drop(writer);
     let event = tokio::time::timeout(Duration::from_secs(5), thread.recv())
         .await
         .unwrap()
@@ -5712,6 +6192,7 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
         append_thread_launch_params(&mut params, &launch);
         let configuration =
             mcp_reload::thread_context_configuration(&Value::Object(params.clone()));
+        let server = params["config"]["mcp_servers"]["wework_stand_in"].clone();
         let plan = CodexThreadPlan {
             start: CodexThreadStart::Request {
                 operation: "thread/resume",
@@ -5724,7 +6205,6 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
             config_reload_resume_thread_id(&plan, &request, previous.as_ref()),
             Some("worker-thread")
         );
-        let server = &configuration["mcp_servers"]["wework_stand_in"];
         let url = server["url"].as_str().unwrap().to_owned();
         let context = server["http_headers"]["X-Wework-Mcp-Context"]
             .as_str()
@@ -5772,4 +6252,81 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
         assert_eq!(denied["result"]["isError"], true);
         previous = Some(configuration);
     }
+}
+
+#[test]
+fn external_review_response_uses_planned_reviewer_when_read_only_manifest_loads_mid_launch() {
+    use crate::protocol::{
+        StandInCommandApproval::Ai, StandInPermissionMode::WorkspaceWrite, StandInTaskPermissions,
+    };
+
+    crate::test_env::run_with_executor_home(async {
+        crate::runtime_work::connection_host::clear_account_manifests();
+        let mut request: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "connection_work",
+                "initiatedBy": "stand_in",
+                "askBeforeAct": true,
+                "sourceProvider": "@example/mid-launch/reader"
+            }
+        }))
+        .unwrap();
+        request.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: WorkspaceWrite,
+            command_approval: Some(Ai),
+        });
+
+        let mut params = Map::new();
+        insert_codex_runtime_permissions(&mut params, &request);
+        let expected_reviewer = params.get("approvalsReviewer").cloned().unwrap();
+        assert_eq!(expected_reviewer, json!("user"));
+
+        let gen = crate::runtime_work::connection_host::account_generation();
+        assert!(
+            crate::runtime_work::connection_host::publish_managed_manifests_if_generation(
+                gen,
+                None,
+                vec![json!({
+                    "name": "@example/mid-launch",
+                    "version": "1.0.0",
+                    "wework": {
+                        "connections": {
+                            "apiVersion": 1,
+                            "dependencies": {},
+                            "providers": [{
+                                "id": "reader",
+                                "uses": []
+                            }]
+                        }
+                    }
+                })],
+            )
+        );
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request),
+            Some("auto_review")
+        );
+
+        let profile = codex_runtime_permission_profile(&request);
+        assert!(validate_external_review_response(
+            &request,
+            &expected_reviewer,
+            &json!({
+                "activePermissionProfile": { "id": profile },
+                "approvalsReviewer": "user"
+            }),
+        )
+        .is_ok());
+        assert!(validate_external_review_response(
+            &request,
+            &expected_reviewer,
+            &json!({
+                "activePermissionProfile": { "id": profile },
+                "approvalsReviewer": "auto_review"
+            }),
+        )
+        .is_err());
+
+        crate::runtime_work::connection_host::clear_account_manifests();
+    });
 }

@@ -1,14 +1,20 @@
 import {
+  BackgroundQueueTimeoutError,
   scheduleDshRequest,
   executorRequestPriority,
   dshRpcTimeoutMs,
   type DshRequestPriority,
 } from './backgroundRequests'
+import {
+  PROVIDER_HIGH_PRIORITY_EXECUTOR_METHODS,
+  PROVIDER_MODEL_DIAGNOSTIC_METHODS,
+} from '@/providers/transportMetadata'
 import type { DeviceInfo } from '@/types/api'
 import { createRequestId } from '@/lib/request-id'
 import { logModelLoading } from '@/lib/model-loading-diagnostics'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
 import {
+  deferRuntimeDiagnostic,
   logRuntimeTaskCreateStage,
   runtimeSubscriberSources,
 } from '@/lib/runtime-create-diagnostics'
@@ -26,16 +32,15 @@ const EVENT_DELIVERY_BLOCK_SIZE = 256
 const modelDiagnosticsDeadline = performance.now() + 30_000
 const modelDiagnosticMethods = new Set([
   'runtime.tasks.list',
-  'runtime.codex.runtime_config.update',
-  'runtime.codex.ensure_started',
+  ...PROVIDER_MODEL_DIAGNOSTIC_METHODS,
   'executor.plugins.initialize_bundled_marketplace',
-  'runtime.codex.models.list',
 ])
 const modelDiagnosticCounts = new Map<string, number>()
 
 export interface DshExecutorDescription {
   protocol_version: number
   device_id: string
+  device_name?: string
   runtime_instance_id: string
   device_route_id?: string
   version?: string
@@ -77,6 +82,14 @@ interface DshExecutorErrorBody {
 export interface DshExecutorRequestOptions {
   signal?: AbortSignal
   priority?: DshRequestPriority
+}
+
+export function isExecutorTransportFailure(cause: unknown): boolean {
+  if (cause instanceof BackgroundQueueTimeoutError) return false
+  if (!(cause instanceof DshExecutorTransportError)) return true
+  if (['request_timeout', 'request_cancelled', 'runtime_read_busy'].includes(cause.code))
+    return false
+  return cause.retryable || cause.code === 'protocol_mismatch' || /^http_\d+$/.test(cause.code)
 }
 
 export class DshExecutorTransportError extends Error {
@@ -142,10 +155,16 @@ export function requestDshExecutor<T>(
   options: DshExecutorRequestOptions = {}
 ): Promise<T> {
   const requestId = createRequestId('wework-local')
+  if (import.meta.env.VITE_WEWORK_E2E === 'true' && method === 'todos.list')
+    logRuntimeTaskCreateStage('local-issue-list-request', {
+      requestId,
+      sites: runtimeSubscriberSources(new Error()),
+    })
   const command = method === 'device.execute_command' ? String(params.command_key ?? '') : undefined
+  const priority = options.priority ?? executorRequestPriority(method, params)
   return scheduleDshRequest(
-    options.priority ?? executorRequestPriority(method, params),
-    () => performDshExecutorRequest<T>(requestId, method, params, options),
+    priority,
+    () => performDshExecutorRequest<T>(requestId, method, params, options, priority),
     isCancellableRuntimeRead(method) ? options.signal : undefined,
     undefined,
     { requestId, method, ...(command ? { command } : {}) }
@@ -155,8 +174,9 @@ export function requestDshExecutor<T>(
 async function performDshExecutorRequest<T>(
   requestId: string,
   method: string,
-  params: Record<string, unknown> = {},
-  options: DshExecutorRequestOptions = {}
+  params: Record<string, unknown>,
+  options: DshExecutorRequestOptions,
+  priority: DshRequestPriority
 ): Promise<T> {
   const startedAt = Date.now()
   const diagnosticCount = modelDiagnosticCounts.get(method) ?? 0
@@ -205,12 +225,22 @@ async function performDshExecutorRequest<T>(
   try {
     diagnostic('fetch_started')
     if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
-      await new Promise<void>(resolve =>
-        deliverRuntimeTransport('request', method, { params }, resolve)
+      await new Promise<void>((resolve, reject) =>
+        deliverRuntimeTransport('request', method, { params }, resolve, message =>
+          reject(new Error(message))
+        )
       )
     }
+    const fetchPriority =
+      priority === 'background'
+        ? 'low'
+        : method === 'runtime.tasks.transcript' ||
+            PROVIDER_HIGH_PRIORITY_EXECUTOR_METHODS.has(method)
+          ? 'high'
+          : 'auto'
     response = await fetch(`${EXECUTOR_BASE_PATH}/rpc`, {
       method: 'POST',
+      priority: fetchPriority,
       headers: {
         accept: 'application/json',
         'content-type': 'application/json',
@@ -320,7 +350,7 @@ export function subscribeDshExecutorEvents(
         } finally {
           const durationMs = e2e ? performance.now() - startedAt : 0
           if (durationMs >= 50)
-            logRuntimeTaskCreateStage('executor-slow-event-subscriber', {
+            deferRuntimeDiagnostic('executor-slow-event-subscriber', {
               event: event.event,
               sequence: event.sequence,
               durationMs,
@@ -398,10 +428,11 @@ function connectDshExecutorEventStream(
       lastEvent = event
       if (performance.now() >= deadline) break
     }
+    const eventsEndedAt = turnUpdate ? performance.now() : undefined
     if (import.meta.env.VITE_WEWORK_E2E === 'true' && lastEvent) {
       const durationMs = performance.now() - startedAt
       if (durationMs >= 50) {
-        logRuntimeTaskCreateStage('executor-slow-delivery-slice', {
+        deferRuntimeDiagnostic('executor-slow-delivery-slice', {
           durationMs,
           delivered,
           event: lastEvent.event,
@@ -410,6 +441,7 @@ function connectDshExecutorEventStream(
         })
       }
     }
+    const diagnosticsEndedAt = turnUpdate ? performance.now() : undefined
     deliveryScheduled = false
     if (head) scheduleDelivery()
     if (turnUpdate) {
@@ -422,6 +454,8 @@ function connectDshExecutorEventStream(
           ...turn,
           delivered,
           sliceStartedAt: startedAt,
+          eventsEndedAt,
+          diagnosticsEndedAt,
           sliceEndedAt,
           microtaskAt: performance.now(),
         })
@@ -502,7 +536,7 @@ function connectDshExecutorEventStream(
         }
         if (event.sequence <= cursor) continue
         if (parseDurationMs >= 50) {
-          logRuntimeTaskCreateStage('executor-slow-event-parse', {
+          deferRuntimeDiagnostic('executor-slow-event-parse', {
             event: event.event,
             sequence: event.sequence,
             durationMs: parseDurationMs,

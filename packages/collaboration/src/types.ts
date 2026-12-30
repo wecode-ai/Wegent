@@ -99,6 +99,7 @@ export interface CollaborationProject {
     show_tags: boolean;
     show_date: boolean;
   };
+  leader_agent_id?: string | null;
   collaboration_groups?: CollaborationGroup[];
   automatic_processing_rules?: import("./ports/SharedWorkspaceApi").WorkspaceAutomationRule[];
   created_by_user_id: number;
@@ -106,6 +107,7 @@ export interface CollaborationProject {
   current_user_name?: string;
   access_role?: CollaborationRole;
   public_access?: { role: "Viewer" } | null;
+  feedback_reporters?: import("./project-manage/types").FeedbackReporterScope | null;
   default_issue_security?: "open" | "related";
   visibility?: CollaborationProjectVisibility;
   status: string;
@@ -125,7 +127,16 @@ export type BackendCollaborationProject = CollaborationProject & {
   access_role: CollaborationRole;
 };
 
+export interface IssuePendingReply {
+  threadId: string
+  questionId: string
+  recipients: { id: number; name: string }[]
+  waitingSince: string
+}
+
 export interface IssueCoordination {
+  pendingReply?: IssuePendingReply
+  pendingMemberReplies?: IssuePendingReply[]
   waitingForMembers?: boolean;
   assignments?: { assignmentId: string; assigneeId: string; assigneeType: "human" | "agent"; status: string }[];
   dispatchId: string;
@@ -137,6 +148,8 @@ export interface IssueCoordination {
 }
 
 export interface CollaborationIssue {
+  related_issues?: CollaborationIssue[];
+  project_name?: string;
   detail_loaded?: boolean;
   coordination?: IssueCoordination | null;
   resource_participants?: Array<{
@@ -225,6 +238,7 @@ export interface DirectHumanAssignmentReceipt {
     | "failed"
     | "cancelled";
   reasonCode: string | null;
+  failureCode?: string | null;
   runtimeTaskId: string | null;
   deliveryId: string | null;
   publicMessageId?: string | null;
@@ -344,6 +358,18 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  technicalName?: string
+  example?: string;
+  capabilityDescription?: string;
+  category?: string;
+  connectorSlugs?: string[];
+  completedTasks30d?: number;
+  hasFixedDevice?: boolean;
+  hasFixedModel?: boolean;
+  canDelegate?: boolean;
+  canMaintain?: boolean;
+  shared?: boolean;
+  workspaceIds?: string[];
   can_edit?: boolean;
   location?: "local" | "cloud";
   version?: number;
@@ -357,11 +383,13 @@ export interface CollaborationOwnedAgent extends CollaborationAgent {
 }
 
 export interface CollaborationPlatformResources {
+  unavailableSource?: "local" | "cloud";
   agents: CollaborationOwnedAgent[];
   execution_environments: CollaborationExecutionEnvironment[];
 }
 
 export interface CollaborationGroupMember {
+  model_override?: import('./agent-form/runnerRouting').RunnerModelIdentity
   kind: "human" | "agent";
   id: string;
   /** Display name persisted with the roster so managers can resolve @names. */
@@ -377,6 +405,7 @@ export interface CollaborationGroupStage {
 }
 
 export interface CollaborationGroup {
+  template_source?: { name: string; version: string; responsibilities: Record<string, string> }
   binding_required?: boolean;
   personal_team_managed?: boolean;
   id: string;
@@ -590,8 +619,9 @@ export type ProjectSettingsSectionId =
   | "project"
   | "agents"
   | "members"
-  | "groups"
   | "environments"
+  | "workbenches"
+  | "integrations"
   | "automatic-processing";
 
 export interface CollaborationLocation {
@@ -609,6 +639,8 @@ export type IssueCreateDialogOptions = Pick<
 
 export interface CollaborationHostAdapter {
   onInvitedIssueViewed?(): void;
+  integrationDevice?: () => Promise<import("./project-integrations/contract").IntegrationDevice>;
+  workbenchSettings?: { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;

@@ -18,3 +18,20 @@ export function readMcpToolOutput(request, callId) {
   assert.ok(text, `Real MCP call ${callId} returned no result text`)
   return text
 }
+
+export function controlResult(value) {
+  if (typeof value === 'string') {
+    try {
+      return controlResult(JSON.parse(value))
+    } catch {
+      return undefined
+    }
+  }
+  if (!value || typeof value !== 'object') return undefined
+  if (value.operation) return value
+  for (const child of Object.values(value)) {
+    const result = controlResult(child)
+    if (result) return result
+  }
+  return undefined
+}

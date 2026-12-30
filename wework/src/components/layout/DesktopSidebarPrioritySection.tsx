@@ -47,7 +47,7 @@ export function DesktopSidebarPrioritySection<Item>({
     return weekdayFormatter.format(group.dayStart)
   }
   const renderList = (items: Item[], testId: string) => (
-    <div data-testid={testId} role="list" className="flex flex-col gap-px">
+    <div data-testid={testId} role="list" className="flex flex-col">
       {items.map(item => (
         <div key={getTaskKey(item)} role="listitem">
           {renderTaskItem(item)}
@@ -57,13 +57,11 @@ export function DesktopSidebarPrioritySection<Item>({
   )
 
   return (
-    <div data-testid="runtime-priority-section" className="mt-1 flex flex-col px-0.5">
+    <div data-testid="runtime-priority-section" className="flex flex-col gap-6">
       <section>
-        <div className="group/priority flex h-[30px] items-center px-2.5">
-          <span className="text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-            {t('workbench.priority_filter_title', '优先级')}
-          </span>
-          <div className="ml-auto opacity-0 transition-opacity group-hover/priority:opacity-100 focus-within:opacity-100">
+        <div className="group/priority sidebar-section-heading">
+          <span>{t('workbench.priority_filter_title', '优先级')}</span>
+          <div className="sidebar-actions -mr-2 ml-auto opacity-0 transition-opacity group-hover/priority:opacity-100 focus-within:opacity-100">
             <ActionMenu
               ariaLabel={t('workbench.priority_filter_options', '优先级筛选选项')}
               testId="runtime-priority-filter-options"
@@ -93,14 +91,15 @@ export function DesktopSidebarPrioritySection<Item>({
                 },
               ]}
               density="dense"
-              triggerClassName="flex items-center justify-center rounded-md text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]"
+              unstyledTrigger
+              triggerClassName="sidebar-icon-action"
             />
           </div>
         </div>
         {priorityItems.length === 0 ? (
           <div
             data-testid="runtime-priority-empty"
-            className="px-3 py-2 text-sm text-[rgb(var(--color-sidebar-text-muted))]"
+            className="px-2 py-2 text-sm text-[rgb(var(--color-sidebar-text-muted))]"
           >
             {t('workbench.priority_filter_empty', '没有需要关注的任务')}
           </div>
@@ -110,27 +109,20 @@ export function DesktopSidebarPrioritySection<Item>({
       </section>
 
       {pinnedItems.length > 0 && (
-        <>
-          <div aria-hidden="true" className="h-4 shrink-0" />
-          <section data-testid="runtime-priority-pinned-section">
-            <div className="flex h-[30px] items-center px-2.5 text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-              {t('workbench.pinned', '置顶')}
-            </div>
-            {renderList(pinnedItems, 'runtime-priority-pinned-list')}
-          </section>
-        </>
+        <section data-testid="runtime-priority-pinned-section">
+          <div className="sidebar-section-heading">{t('workbench.pinned', '置顶')}</div>
+          {renderList(pinnedItems, 'runtime-priority-pinned-list')}
+        </section>
       )}
 
       {recentGroups.map(group => (
-        <div key={group.dayStart}>
-          <div aria-hidden="true" className="h-4 shrink-0" />
-          <section data-testid={`runtime-priority-recent-section-${group.dayStart}`}>
-            <div className="flex h-[30px] items-center px-2.5 text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-muted))] opacity-75">
-              {formatRecentGroupTitle(group)}
-            </div>
-            {renderList(group.items, `runtime-priority-recent-list-${group.dayStart}`)}
-          </section>
-        </div>
+        <section
+          key={group.dayStart}
+          data-testid={`runtime-priority-recent-section-${group.dayStart}`}
+        >
+          <div className="sidebar-section-heading">{formatRecentGroupTitle(group)}</div>
+          {renderList(group.items, `runtime-priority-recent-list-${group.dayStart}`)}
+        </section>
       ))}
     </div>
   )

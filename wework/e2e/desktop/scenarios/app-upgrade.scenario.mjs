@@ -1,6 +1,7 @@
 import { confirmUpgradeRecovery } from '../modules/upgrade-recovery-consent.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   mkdir,
   readFile,
@@ -9,9 +10,11 @@ import {
   rename,
   lstat,
   realpath,
+  readlink,
   rm,
   symlink,
 } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { hashReleaseAsset } from '../../../scripts/lib/portable-desktop-release.mjs'
@@ -33,7 +36,9 @@ import {
   prepareReleaseProcess,
   preparationPhaseProgress,
 } from '../../../electron/src/runtime/release-preparation-progress.mjs'
+import { readConnectedApplicationPid } from '../modules/inspect-before-start.mjs'
 import {
+  captureWindowsProcessTree,
   stopProcessGroup,
   stopRecoveryProcess,
   waitForOwnedProcessExit,
@@ -99,7 +104,108 @@ const PROMPT = 'WEWORK_UPGRADE_PERSISTENCE'
 const ANSWER = 'WEWORK_UPGRADE_REAL_RUNTIME_OK'
 const STORAGE_KEY = 'wework:upgrade-regression-marker'
 
+async function seedLegacyUpdaterCache(home, environment, namespace, resources) {
+  const workbench = environment.WEGENT_WORKBENCH_HOME || join(home, '.wegent', 'workbench')
+  const desktop = join(workbench, 'wework', namespace || 'default')
+  const target = join(desktop, 'updater-cache')
+  const journal = join(desktop, 'migrations', 'desktop-updater-cache-v1.json')
+  let source = join(home, 'retired-native-updater-cache')
+  const usesNativeBridge = process.platform === 'darwin'
+  if (usesNativeBridge) {
+    const { parse } = createRequire(join(import.meta.dirname, '../../../electron/package.json'))(
+      process.env.WEWORK_E2E_YAML_PARSER || 'yaml'
+    )
+    const { updaterCacheDirName } = parse(await readFile(join(resources, 'app-update.yml'), 'utf8'))
+    assert.match(updaterCacheDirName, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+    source = join(home, 'Library', 'Caches', updaterCacheDirName)
+  }
+  const marker = join(target, 'pending', 'retained-download')
+  const payload = randomUUID()
+  await mkdir(dirname(marker), { recursive: true })
+  await mkdir(dirname(journal), { recursive: true })
+  await writeFile(marker, payload)
+  const identity = await stat(target, { bigint: true })
+  const record = JSON.stringify({
+    source,
+    target,
+    journal,
+    version: 1,
+    device: String(identity.dev + 1n),
+    inode: String(identity.ino),
+    directory: true,
+    completed: true,
+  })
+  await writeFile(journal, record)
+  if (usesNativeBridge) {
+    await mkdir(dirname(source), { recursive: true })
+    await symlink(target, source, 'dir')
+    assert.equal(await readFile(join(source, 'pending', 'retained-download'), 'utf8'), payload)
+  }
+  return async stage => {
+    assert.equal(await readFile(marker, 'utf8'), payload, `${stage} modified the old updater cache`)
+    assert.equal(await readFile(journal, 'utf8'), record, `${stage} modified the cache receipt`)
+    if (usesNativeBridge) {
+      const entry = await lstat(source).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      // Historical packages can detach the bridge and recreate a native directory.
+      if (entry?.isSymbolicLink()) {
+        assert.equal(resolve(dirname(source), await readlink(source)), target)
+      } else if (entry) {
+        assert.ok(entry.isDirectory(), `${stage} replaced the native cache with a non-directory`)
+      }
+    }
+  }
+}
+
 /** One reusable flow for fixed A -> B pairs. Version numbers never select assertions. */
+// The source is still running this isolated fixture after preparation has
+// finished. Model the snapshot and journal left by an earlier confirmed update.
+async function seedSupersededRollbackSnapshot(root) {
+  const snapshot = randomUUID()
+  const directory = join(root, 'snapshots', snapshot)
+  const journal = join(root, 'last-activation.json')
+  const active = (await readFile(join(root, 'active'), 'utf8')).trim()
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    join(directory, 'snapshot.json'),
+    JSON.stringify({ schemaVersion: 1, entries: [], executorDataCaptured: true })
+  )
+  await writeFile(
+    journal,
+    JSON.stringify({
+      token: randomUUID(),
+      from: active,
+      to: active,
+      snapshot,
+      restoreRequired: false,
+    }),
+    { flag: 'wx' }
+  )
+  return directory
+}
+
+async function verifySupersededRollbackSnapshot(root, superseded, targetReleaseId) {
+  assert.ok(superseded, 'The upgrade fixture must include a superseded snapshot')
+  await waitForValue(
+    () =>
+      lstat(superseded).then(
+        () => false,
+        error => {
+          if (error.code === 'ENOENT') return true
+          throw error
+        }
+      ),
+    Boolean,
+    'The healthy target did not remove the superseded rollback snapshot',
+    10_000
+  )
+  const confirmed = JSON.parse(await readFile(join(root, 'last-activation.json'), 'utf8'))
+  const active = targetReleaseId ?? (await readFile(join(root, 'active'), 'utf8')).trim()
+  assert.equal(confirmed.to, active)
+  await stat(join(root, 'snapshots', confirmed.snapshot, 'snapshot.json'))
+}
+
 export async function createDesktopScenario(options) {
   const {
     checkpoint,
@@ -127,6 +233,7 @@ export async function createDesktopScenario(options) {
     (pair.kind === 'regression' || Boolean(pair.from.installedSource))
   let legacyDataDirectory
   let launchEnvironment
+  let verifyLegacyUpdaterCache
   assert.equal(pair.schemaVersion, 1)
   assert.equal(
     pair.suiteVersion,
@@ -277,7 +384,7 @@ export async function createDesktopScenario(options) {
         }
       : {}),
     appEnvironment,
-    async prepareApp({ appEnvironment: sourceEnvironment }) {
+    async prepareApp({ appEnvironment: sourceEnvironment, control: preparationControl }) {
       launchEnvironment = sourceEnvironment
       // Exercise each delivered package's own executor and coding CLIs. Fixed
       // runner binary overrides would otherwise survive into the target release.
@@ -360,12 +467,7 @@ export async function createDesktopScenario(options) {
           }
         )
         try {
-          await Promise.race([
-            preparation,
-            control.fatalErrorPromise.then(() => {
-              throw new Error('Source preparation interrupted before completion')
-            }),
-          ])
+          await preparationControl.guard(preparation)
         } catch (error) {
           if (preparation.child?.pid) await stopProcessGroup(preparation.child).catch(() => {})
           await writeFile(
@@ -498,6 +600,13 @@ export async function createDesktopScenario(options) {
           '[upgrade-e2e] Reproduced the shipped unstarted activation with a usable source'
         )
       }
+      if (checkpoint === 'app-rollback')
+        verifyLegacyUpdaterCache = await seedLegacyUpdaterCache(
+          options.homePath,
+          launchEnvironment,
+          namespace,
+          sourceResources
+        )
       await about()
       const updateButton = '[data-testid="about-check-update-button"]'
       if (verifiesRefreshedUpdate) {
@@ -613,6 +722,10 @@ export async function createDesktopScenario(options) {
           executorPid,
         })
       }
+      const supersededSnapshot =
+        checkpoint === 'app-rollback' || verifiesRetry
+          ? await seedSupersededRollbackSnapshot(root)
+          : null
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
       const captureStoppedQueue = await goalContinuity.beforeRestart()
@@ -673,6 +786,7 @@ export async function createDesktopScenario(options) {
             captureScreenshot: options.captureScreenshot,
             routeCurrentUpdateRequests: () =>
               routeRunningUpgradeRequests(inspectorPorts, control, origin),
+            afterStartupConfirmed: () => verifySupersededRollbackSnapshot(root, supersededSnapshot),
           })
         passed = true
         return
@@ -686,6 +800,9 @@ export async function createDesktopScenario(options) {
       assert.equal(preparedTarget.version, pair.to.version)
       if (preparedTarget.packageSha256 !== undefined)
         assert.equal(preparedTarget.packageSha256, pair.to.sha256)
+      if (supersededSnapshot)
+        await verifySupersededRollbackSnapshot(root, supersededSnapshot, targetReleaseId)
+      await verifyLegacyUpdaterCache?.('Upgrade')
       console.log(`[upgrade-e2e] Running target ${pair.to.version}`)
       await verifyCredentials('upgraded')
       await control.command(
@@ -881,6 +998,7 @@ export async function createDesktopScenario(options) {
           })
         }
         await pruneWithRolledBackSource(root, resultDir, options.homePath)
+        await verifyLegacyUpdaterCache?.('Rollback')
         await goalContinuity.verifyResumed('rollback')
         await auxiliaryHistory.verify('rollback')
         await send(`${PROMPT} continue after rollback`)
@@ -997,10 +1115,30 @@ export async function createDesktopScenario(options) {
         errors.push(error)
       }
       try {
-        const shutdownSnapshot =
-          control && process.platform === 'win32' && checkpoint === 'app-rollback-recovery'
-            ? JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
-            : null
+        // A release handoff replaces the original child. Wait for the current
+        // host's whole process tree before removing its profile. Historical
+        // sources do not all support snapshots.
+        let shutdownSnapshot
+        try {
+          if (control && process.platform === 'win32') {
+            if (checkpoint === 'app-rollback-recovery') {
+              shutdownSnapshot = JSON.parse(
+                await control.command('getOwnedProcessSnapshot', 'body')
+              )
+            } else if (passed && (await installedVersion()) === pair.to.version) {
+              const pid = await readConnectedApplicationPid(control)
+              const tree = await captureWindowsProcessTree(pid)
+              assert.equal(
+                await readConnectedApplicationPid(control),
+                pid,
+                'Release host changed during shutdown'
+              )
+              shutdownSnapshot = tree
+            }
+          }
+        } catch (error) {
+          errors.push(error)
+        }
         if (shutdownSnapshot)
           await writeFile(
             join(resultDir, 'shutdown-processes-result.json'),
@@ -1020,9 +1158,17 @@ export async function createDesktopScenario(options) {
               ],
               2
             )
-          )
-        if (control) await control.command('quitApp', 'body').catch(() => undefined)
-        if (shutdownSnapshot) await waitForOwnedProcessExit(shutdownSnapshot)
+          ).catch(error => errors.push(error))
+        if (shutdownSnapshot) {
+          await waitForOwnedProcessExit(shutdownSnapshot, {
+            requestQuit: () =>
+              control
+                .command('quitApp', 'body', { exitProcessId: shutdownSnapshot.applicationPid })
+                .catch(error => errors.push(error)),
+          })
+        } else if (control) {
+          await control.command('quitApp', 'body').catch(() => undefined)
+        }
         const fs = await import('node:fs/promises')
         // Default-layout runs keep product log locations. Retain diagnostics before
         // the shared result compactor removes the isolated Home and its databases.

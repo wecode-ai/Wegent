@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::request_sql::{RequestSql, RouteKey};
 use crate::responses::create::contexts;
 use crate::sql_support::StatementArg::{Int, Str};
-use crate::state::AppState;
+use wegent_task_views::TaskViewsState;
 use wegent_task_views::task_detail_api::assembly::build_task_detail;
 
 const MAX_REFERENCE_CHARS: usize = 100_000;
@@ -28,7 +28,7 @@ fn task_id(value: &Value) -> Option<i64> {
 }
 
 pub(super) async fn validate(
-    state: &AppState,
+    state: &TaskViewsState,
     user_id: i64,
     current_task_id: Option<i64>,
     items: &[Value],
@@ -48,23 +48,17 @@ pub(super) async fn validate(
 }
 
 async fn load(
-    state: &AppState,
+    state: &TaskViewsState,
     user_id: i64,
     id: i64,
 ) -> Result<ConversationReference, &'static str> {
-    let detail = build_task_detail(
-        &crate::task_view_state::build(state),
-        id,
-        user_id,
-        None,
-        false,
-    )
-    .await
-    .map_err(|error| {
-        tracing::debug!(%error, task_id = id, "conversation reference unavailable");
-        "Referenced task is unavailable"
-    })?
-    .body;
+    let detail = build_task_detail(state, id, user_id, None, false)
+        .await
+        .map_err(|error| {
+            tracing::debug!(%error, task_id = id, "conversation reference unavailable");
+            "Referenced task is unavailable"
+        })?
+        .body;
     let title = serde_json::from_str::<String>(detail.title.get())
         .ok()
         .filter(|title| !title.trim().is_empty())
@@ -159,7 +153,7 @@ pub(super) async fn link(
 }
 
 pub(super) async fn prepend_prompt(
-    state: &AppState,
+    state: &TaskViewsState,
     user_id: i64,
     user_subtask_id: i64,
     prompt: &mut Value,

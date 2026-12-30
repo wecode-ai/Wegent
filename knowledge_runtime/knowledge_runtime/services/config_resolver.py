@@ -534,6 +534,9 @@ class ConfigResolver:
         encoding_format = (
             embedding_config.get("encoding_format") if embedding_config else None
         )
+        stored_send_dimensions = (
+            embedding_config.get("send_dimensions") if embedding_config else None
+        )
 
         return RuntimeEmbeddingModelConfig(
             model_name=model_name,
@@ -548,6 +551,7 @@ class ConfigResolver:
                 ),
                 "dimensions": dimensions,
                 "encoding_format": encoding_format,
+                "send_dimensions": stored_send_dimensions is not False,
                 "additional_input_modalities": normalize_additional_input_modalities(
                     embedding_config.get("additional_input_modalities")
                     if embedding_config

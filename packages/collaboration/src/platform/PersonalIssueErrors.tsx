@@ -4,7 +4,7 @@ export function PersonalIssueErrors({
   state,
   translate: t,
 }: {
-  state: { error: boolean; reload(): void }
+  state: { error: boolean; reload(): void; retry?: () => void | Promise<void> }
   translate(key: string): string
 }) {
   if (!state.error) return null
@@ -20,7 +20,7 @@ export function PersonalIssueErrors({
         type="button"
         data-testid="personal-home-retry"
         className="min-h-11 underline md:min-h-8"
-        onClick={state.reload}
+        onClick={() => void (state.retry ? state.retry() : state.reload())}
       >
         {t('independentIssues.retry')}
       </ControlButton>

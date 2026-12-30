@@ -1,3 +1,4 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import {
   isDefaultWorkItemProject,
   type CloudLoopItem,
@@ -6,16 +7,25 @@ import {
 } from '@/api/deliveries'
 import { type ProjectChatControls, type ProjectWorkControls } from '@/components/chat/ChatInput'
 import { AttachmentBadges } from '@/components/chat/composer/AttachmentBadges'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
 import { Tooltip } from '@/components/ui/tooltip'
-import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import {
+  inferRuntimeName,
+  selectedModelExecutionFields,
+} from '@/features/workbench/runtimeModelSelection'
+import { useConversationToolSelection } from '@/features/workbench/useConversationToolSelection'
 import { WorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { resolveRuntimeTaskProjects } from '@/lib/runtime-project'
-import { resolveRuntimeTaskWorkspaceBinding } from '@/lib/runtime-task-workspace-binding'
+import { resolveRuntimeTaskWorkspaceSelection } from '@/lib/runtime-task-workspace-binding'
+import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
-import type { ProjectExecutionMode, ProjectWithTasks, RuntimeTaskCreateRequest } from '@/types/api'
+import type { ProjectExecutionMode, ProjectWithTasks } from '@/types/api'
 import { issueDraftFromText } from '@wegent/collaboration'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
@@ -24,7 +34,7 @@ import { TextField as ControlInput } from '@wegent/collaboration/controls/TextFi
 import { useEscapeKey, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Bot, Check, Folder, LayoutDashboard, Maximize2, Minimize2, X } from 'lucide-react'
-import { useContext, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { useContext, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { collaborationExecutionMode } from './collaborationWorkspacePolicy'
 import { ConnectedIssueProjectWork } from './ConnectedIssueProjectWork'
 import {
@@ -55,7 +65,7 @@ interface IssueComposerProps {
     description: string
     files: File[]
     createTask: boolean
-    taskRequest?: RuntimeTaskCreateRequest
+    taskRequest?: ProjectRuntimeTaskDraft
     continueCreating?: boolean
     status?: CloudLoopItem['status']
     priority?: CloudLoopItem['priority']
@@ -83,22 +93,27 @@ export function IssueComposer({
   const initialMode = initialStartExecution ? 'task' : 'issue'
   const [continueCreating, setContinueCreating] = useState(false)
   const [tagDraft, setTagDraft] = useState('')
-  const projectRuntimeWork = workbench?.state?.runtimeWork ?? {
-    projects: localProjects.map(project => ({
-      project: {
-        key: `local-project-${project.id}`,
-        id: project.id,
-        name: project.name,
-        description: project.description,
-        kind: 'local',
-        source: 'local_project',
+  const workbenchRuntimeWork = workbench?.state?.runtimeWork
+  const projectRuntimeWork = useMemo(
+    () =>
+      workbenchRuntimeWork ?? {
+        projects: localProjects.map(project => ({
+          project: {
+            key: `local-project-${project.id}`,
+            id: project.id,
+            name: project.name,
+            description: project.description,
+            kind: 'local' as const,
+            source: 'local_project' as const,
+          },
+          deviceWorkspaces: [],
+          totalTasks: project.tasks?.length ?? 0,
+        })),
+        chats: [],
+        totalTasks: 0,
       },
-      deviceWorkspaces: [],
-      totalTasks: project.tasks?.length ?? 0,
-    })),
-    chats: [],
-    totalTasks: 0,
-  }
+    [workbenchRuntimeWork, localProjects]
+  )
   const runtimeTaskProjects = resolveRuntimeTaskProjects(localProjects, projectRuntimeWork)
   const makeDraftSource = () =>
     createIssueComposerDraftSource({
@@ -136,11 +151,17 @@ export function IssueComposer({
   const [localDeviceWorkspaceId, setLocalDeviceWorkspaceId] = useState<number | null>(null)
   const selectedLocalProject =
     runtimeTaskProjects.find(project => project.id === localProjectId) ?? null
-  const selectedWorkspaceBinding = resolveRuntimeTaskWorkspaceBinding({
-    runtimeWork: projectRuntimeWork,
-    projectUiId: localProjectId,
-    deviceWorkspaceId: localDeviceWorkspaceId,
-  })
+  const selectedWorkspace = useMemo(
+    () =>
+      resolveRuntimeTaskWorkspaceSelection({
+        runtimeWork: projectRuntimeWork,
+        projectUiId: localProjectId,
+        deviceWorkspaceId: localDeviceWorkspaceId,
+      }),
+    [projectRuntimeWork, localProjectId, localDeviceWorkspaceId]
+  )
+  const selectedWorkspaceBinding = selectedWorkspace?.binding ?? null
+  const selectedWorkspaceDeviceId = selectedWorkspace?.deviceId ?? null
   const selectLocalProject = (projectId: number | null) => {
     setField('localProjectId', projectId)
     setLocalDeviceWorkspaceId(null)
@@ -162,7 +183,7 @@ export function IssueComposer({
   const isPersonalTaskBoard = isDefaultWorkItemProject(selectedWorkItemProject)
   const newLightweightItemLabel = isPersonalTaskBoard
     ? t('todo.new_task', '新建任务')
-    : t('todo.new_issue', '新建 Issue')
+    : t('todo.new_issue', '新建事项')
   const createLightweightItemLabel = isPersonalTaskBoard
     ? t('todo.add_task', '添加任务')
     : t('todo.create_issue', '创建 Issue')
@@ -213,6 +234,43 @@ export function IssueComposer({
     draftSource.clear()
     setTagDraft('')
   }
+  const cloudConnection = useOptionalCloudConnection()
+  const ownershipKey = resolveWorkbenchOwnership(cloudConnection, workbench?.state.user ?? null).key
+  const requestedToolDeviceId =
+    selectedWorkspaceDeviceId ??
+    getPreferredStandaloneDeviceId(
+      workbench?.state.devices ?? [],
+      workbench?.state.standaloneDeviceId ?? null
+    )
+  const toolDeviceId =
+    findWorkbenchDevice(workbench?.state.devices ?? [], requestedToolDeviceId)?.device_id ??
+    resolveLocalWorkbenchDeviceId(workbench?.state.devices ?? [], requestedToolDeviceId) ??
+    requestedToolDeviceId
+  const canSwitchConversationTools = Boolean(creationMode === 'task' && workbench)
+  const toolSelectionScopeKey = `issue-composer:${boardKey}:${selectedLocalProject?.id ?? ''}:${selectedWorkspaceDeviceId ?? ''}:${localDeviceWorkspaceId ?? ''}`
+  const toolSelection = useConversationToolSelection({
+    enabled: canSwitchConversationTools,
+    catalogEnabled: canSwitchConversationTools,
+    canSwitchTools: canSwitchConversationTools,
+    scopeKey: toolSelectionScopeKey,
+    ownershipKey,
+    deviceId: toolDeviceId,
+    readCatalog: workbench?.services.standInApi?.catalog,
+    models: workbench?.projectChat.models ?? [],
+    selectedModel: workbench?.projectChat.selectedModel ?? null,
+    onSelectModel: model => workbench?.projectChat.setSelectedModel(model),
+  })
+  const conversationToolSelector = canSwitchConversationTools ? (
+    <WorkbenchHarnessSelector
+      conversationToolLabel={toolSelection.conversationToolLabel}
+      conversationTools={toolSelection.conversationTools}
+      selectedToolId={toolSelection.selectedToolId}
+      catalogError={toolSelection.catalogError}
+      onRetryCatalog={toolSelection.retryCatalog}
+      onConversationToolChange={toolSelection.chooseConversationTool}
+      onOpenChange={toolSelection.setToolMenuOpen}
+    />
+  ) : undefined
   const projectChat: ProjectChatControls = {
     ...(workbench?.projectChat ?? {
       models: [],
@@ -226,6 +284,13 @@ export function IssueComposer({
       toggleSkill: () => undefined,
       listLocalSkills: async () => [],
     }),
+    ...(canSwitchConversationTools && toolSelection.selectedToolId
+      ? {
+          models: toolSelection.models,
+          selectedModel: toolSelection.selectedModel,
+          getSelectedModel: () => toolSelection.selectedModel,
+        }
+      : {}),
     scopeKey: `issue-composer:${boardKey}`,
     attachments: stagedAttachments.map(item => item.attachment),
     uploadingFiles: new Map(),
@@ -250,7 +315,13 @@ export function IssueComposer({
           : derivedDraft.title,
       description,
     }
-    if (!boardKey || !submittedDraft.title || busy) return false
+    if (
+      !boardKey ||
+      !submittedDraft.title ||
+      busy ||
+      (creationMode === 'task' && toolSelection.requiresToolSelection)
+    )
+      return false
     const selectedModel = projectChat.getSelectedModel?.() ?? projectChat.selectedModel
     const selectedModelOptions =
       projectChat.getSelectedModelOptions?.() ?? projectChat.selectedModelOptions
@@ -265,7 +336,7 @@ export function IssueComposer({
         ? {
             taskRequest: {
               schemaVersion: 2,
-              runtime: 'codex',
+              ...(selectedModel ? { runtime: inferRuntimeName(selectedModel) } : {}),
               message: description,
               ...(selectedWorkspaceBinding ?? {}),
               ...(selectedLocalProject && executionMode === 'git_worktree'
@@ -294,7 +365,7 @@ export function IssueComposer({
       ...(status !== 'inbox' ? { status } : {}),
       ...(priority !== 'none' ? { priority } : {}),
       ...(submittedTags.length ? { tags: submittedTags } : {}),
-      ...(assigneeUserId ? { assigneeUserId } : {}),
+      ...(assigneeUserId != null ? { assigneeUserId } : {}),
     })
     if (
       created !== false &&
@@ -396,7 +467,9 @@ export function IssueComposer({
             createIssue(submittedContent ?? content, title, false, executionMode)
           }
           disabled={busy}
-          submitDisabled={busy || !boardKey}
+          submitDisabled={
+            busy || !boardKey || (creationMode === 'task' && toolSelection.requiresToolSelection)
+          }
           error={error}
           placeholder={t('workbench.input_placeholder', '随心输入')}
           inputTestId="workspace-issue-input"
@@ -440,6 +513,8 @@ export function IssueComposer({
                 }
                 className="max-w-48"
               />
+            ) : runtimeTaskProjects.length === 0 ? (
+              conversationToolSelector
             ) : undefined
           }
           projectWorkBarMiddleContext={
@@ -456,14 +531,20 @@ export function IssueComposer({
             ) : undefined
           }
           projectWorkBarTrailingContext={
-            creationMode === 'task' ? (
-              <WorkbenchHarnessSelector
-                runtime="codex"
-                harnesses={[]}
-                enabledHarnesses={[]}
-                loading={false}
-                detectionFailed={false}
-                onRuntimeChange={() => undefined}
+            creationMode === 'task' && runtimeTaskProjects.length > 0
+              ? conversationToolSelector
+              : undefined
+          }
+          modelSelectorOverride={
+            creationMode === 'task' && toolSelection.showToolRequiredModelOverride ? (
+              <ModelSelector
+                models={[]}
+                selectedModel={null}
+                selectedModelOptions={{}}
+                disabled
+                emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
+                onSelectModel={() => undefined}
+                onSelectModelOption={() => undefined}
               />
             ) : undefined
           }

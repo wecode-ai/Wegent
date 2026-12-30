@@ -2,12 +2,20 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/runtime_rpc.rs"]
+mod runtime_rpc;
+use runtime_rpc::{temp_path, RuntimeRpc};
+
+#[path = "support/codex_state.rs"]
+mod codex_state;
+use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
+
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -19,7 +27,7 @@ use wegent_executor::{
     agents::{
         run_codex_app_server_turn_with_cancel, CodexAppServerClient, CodexAppServerTurnOptions,
     },
-    local::app_ipc::RuntimeWorkHandler,
+    local::app_ipc::{LocalEndpointRole, RuntimeWorkHandler},
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
     runtime_work::RuntimeWorkRpcHandler,
@@ -71,7 +79,7 @@ async fn env_lock() -> EnvLockGuard {
     ] {
         let path = root.path().join(directory);
         fs::create_dir_all(&path).unwrap();
-        environment.push(EnvGuard::set(key, path.to_str().unwrap()));
+        environment.push(EnvGuard::set(key, &path));
     }
     environment.push(EnvGuard::remove("WEGENT_CODEX_HOME"));
     environment.push(EnvGuard::remove("CODEX_SQLITE_HOME"));
@@ -80,35 +88,6 @@ async fn env_lock() -> EnvLockGuard {
         _environment: environment,
         _root: root,
         _guard: guard,
-    }
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
     }
 }
 
@@ -240,12 +219,10 @@ async fn runtime_task_forwards_all_local_project_roots_to_codex() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-multi-root-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-multi-root-home", "dir"),
     );
     let codex_home = temp_path("runtime-multi-root-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     let first_root = temp_path("runtime-multi-root-web", "dir");
     let second_root = temp_path("runtime-multi-root-api", "dir");
     fs::create_dir_all(&first_root).unwrap();
@@ -256,15 +233,15 @@ async fn runtime_task_forwards_all_local_project_roots_to_codex() {
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
     let project_response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.projects.upsert_local",
-            "payload": {
+        .rpc(
+            "runtime.projects.upsert_local",
+            json!({
                 "runtime": "codex",
                 "projectKey": "product",
                 "name": "Product",
                 "roots": [first_root, second_root]
-            }
-        }))
+            }),
+        )
         .await
         .expect("local project should be persisted");
     assert_eq!(project_response["accepted"], true);
@@ -275,17 +252,17 @@ async fn runtime_task_forwards_all_local_project_roots_to_codex() {
     execution_request["runtime_project_name"] = json!("Product");
 
     let created = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-multi-root",
                 "workspacePath": first_root,
                 "message": "inspect both folders",
                 "runtimeProjectKey": "product",
                 "runtimeProjectName": "Product",
                 "executionRequest": execution_request
-            }
-        }))
+            }),
+        )
         .await
         .expect("task should be accepted");
     assert_eq!(created["accepted"], true);
@@ -313,10 +290,7 @@ async fn runtime_task_forwards_all_local_project_roots_to_codex() {
     );
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {"runtime": "codex"}
-        }))
+        .rpc("runtime.tasks.list", json!({"runtime": "codex"}))
         .await
         .expect("multi-root task should remain listed");
     let product_workspaces = listed["workspaces"]
@@ -346,8 +320,8 @@ async fn runtime_task_forwards_all_local_project_roots_to_codex() {
 async fn claude_runtime_task_uses_conversation_events_and_resumes_follow_up() {
     let _lock = env_lock().await;
     let claude_home = _lock._root.path().join("claude");
-    let _claude_home = EnvGuard::set("WEGENT_CLAUDE_HOME", claude_home.to_str().unwrap());
-    let _claude_config = EnvGuard::set("CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap());
+    let _claude_home = EnvGuard::set("WEGENT_CLAUDE_HOME", &claude_home);
+    let _claude_config = EnvGuard::set("CLAUDE_CONFIG_DIR", &claude_home);
     let _file_edit_hook = EnvGuard::remove("WEGENT_FILE_EDIT_HOOK_COMMAND");
     let workspace = _lock._root.path().join("workspace");
     fs::create_dir_all(&workspace).unwrap();
@@ -458,9 +432,9 @@ async fn claude_runtime_task_uses_conversation_events_and_resumes_follow_up() {
     assert_eq!(second_args[resume_index + 1], "session-runtime-task");
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "claude-task-1",
                 "address": {
                     "deviceId": "device-1",
@@ -468,8 +442,8 @@ async fn claude_runtime_task_uses_conversation_events_and_resumes_follow_up() {
                     "workspacePath": workspace_path,
                     "runtime": "claude_code"
                 }
-            }
-        }))
+            }),
+        )
         .await
         .expect("Claude transcript should load");
     let messages = transcript["messages"]
@@ -496,17 +470,15 @@ async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-home", "dir").display().to_string(),
+        temp_path("runtime-send-home", "dir"),
     );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        &temp_path("runtime-send-codex-home", "dir")
-            .display()
-            .to_string(),
-    );
+    let _codex_home = EnvGuard::set("CODEX_HOME", temp_path("runtime-send-codex-home", "dir"));
     let sqlite_home = temp_path("runtime-send-sqlite", "dir");
-    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
-    write_codex_state_db_thread(&sqlite_home);
+    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
+    write_codex_state_db_thread(
+        &sqlite_home,
+        CodexStateDbThread::new("Runtime task", "runtime"),
+    );
     let log_path = temp_path("runtime-send-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
@@ -557,7 +529,8 @@ async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
         "conversation_id": "conv-1",
         "sender_id": "sender-1"
     });
-    let attachment_path = temp_path("runtime-send-photo", "png");
+    let attachments_dir = tempfile::tempdir().unwrap();
+    let attachment_path = attachments_dir.path().join("photo.png");
     fs::write(&attachment_path, b"image").expect("attachment image should be writable");
     let attachment_path = attachment_path.display().to_string();
     let attachment = json!({
@@ -571,44 +544,47 @@ async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
         "local_preview_url": attachment_path
     });
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
-                "address": {
-                    "deviceId": "device-1",
-                    "workspacePath": "/tmp/project",
-                    "taskId": "local-task-1"
-                },
-                "content": "continue from content",
-                "clientUserMessageId": "runtime-local-pane-1",
-                "collaborationMode": "default",
-                "executionRequest": execution_request_with_model_config(
-                    "continue from content",
-                    "/tmp/project",
-                    json!({
-                        "model": "openai",
-                        "model_id": "gpt-4.1",
-                        "api_format": "responses",
-                        "protocol": "openai-responses",
-                        "base_url": "https://second-model.example.com/v1",
-                        "api_key": "second-key",
-                        "reasoning": {
-                            "effort": "extra_high",
-                            "summary": "concise"
-                        },
-                        "service_tier": "fast"
-                    })
-                ),
-                "source": source,
-                "attachments": [attachment],
-                "additionalContext": {
-                    "wework.terminal.current": {
-                        "kind": "application",
-                        "value": "terminal output"
+        .handle_app_runtime_rpc(
+            json!({
+                "method": "runtime.tasks.send",
+                "payload": {
+                    "address": {
+                        "deviceId": "device-1",
+                        "workspacePath": "/tmp/project",
+                        "taskId": "local-task-1"
+                    },
+                    "content": "continue from content",
+                    "clientUserMessageId": "runtime-local-pane-1",
+                    "collaborationMode": "default",
+                    "executionRequest": execution_request_with_model_config(
+                        "continue from content",
+                        "/tmp/project",
+                        json!({
+                            "model": "openai",
+                            "model_id": "gpt-4.1",
+                            "api_format": "responses",
+                            "protocol": "openai-responses",
+                            "base_url": "https://second-model.example.com/v1",
+                            "api_key": "second-key",
+                            "reasoning": {
+                                "effort": "extra_high",
+                                "summary": "concise"
+                            },
+                            "service_tier": "fast"
+                        })
+                    ),
+                    "source": source,
+                    "attachments": [attachment],
+                    "additionalContext": {
+                        "wework.terminal.current": {
+                            "kind": "application",
+                            "value": "terminal output"
+                        }
                     }
                 }
-            }
-        }))
+            }),
+            LocalEndpointRole::Client,
+        )
         .await
         .expect("send should be accepted");
 
@@ -822,15 +798,11 @@ async fn runtime_tasks_create_uses_goal_started_turn_without_explicit_turn_start
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-create-goal-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-create-goal-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-create-goal-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-create-goal-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-create-goal-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -871,9 +843,14 @@ async fn runtime_tasks_create_uses_goal_started_turn_without_explicit_turn_start
     let calls = read_json_lines(&log_path);
     let start_index = call_index(&calls, "thread/start");
     let goal_index = call_index(&calls, "thread/goal/set");
+    let settings_index = call_index(&calls, "thread/settings/update");
     assert!(
-        start_index < goal_index,
-        "expected goal to be set after thread creation; calls: {calls:?}"
+        start_index < settings_index && settings_index < goal_index,
+        "the Goal must have its tools selected before starting inference"
+    );
+    assert_eq!(
+        calls[settings_index]["params"]["disabledPluginIds"],
+        json!(["wework-web-search-builtin@wework-personal"])
     );
     assert!(
         calls.iter().all(|call| call["method"] != "turn/start"),
@@ -892,24 +869,20 @@ async fn runtime_tasks_send_goal_does_not_start_a_second_overlapping_turn() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-goal-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-goal-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-goal-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-goal-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-send-goal-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-goal-follow-up",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
@@ -918,17 +891,17 @@ async fn runtime_tasks_send_goal_does_not_start_a_second_overlapping_turn() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_for_turn_count(&log_path, 1).await;
     wait_until_task_idle(&handler, "local-task-goal-follow-up").await;
 
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "taskId": "local-task-goal-follow-up",
                 "workspacePath": "/tmp/project",
                 "message": "finish the goal",
@@ -942,8 +915,8 @@ async fn runtime_tasks_send_goal_does_not_start_a_second_overlapping_turn() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("goal follow-up should be accepted");
     assert_eq!(sent["accepted"], true);
@@ -972,15 +945,11 @@ async fn runtime_tasks_reject_side_source_workspace_conflicts() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-side-workspace-conflict-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-side-workspace-conflict-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-side-workspace-conflict-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-side-workspace-conflict-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-side-workspace-conflict-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -1036,15 +1005,11 @@ async fn runtime_tasks_reject_side_source_without_parent_workspace() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-side-missing-workspace-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-side-missing-workspace-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-side-missing-workspace-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-side-missing-workspace-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-side-missing-workspace-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -1093,57 +1058,42 @@ async fn runtime_tasks_reject_side_source_without_parent_workspace() {
 
 #[tokio::test]
 async fn runtime_tasks_fork_completed_turn_preserves_workspace_model_and_rejects_missing_turn() {
-    assert_runtime_tasks_fork_completed_turn(false, false).await;
-}
-
-#[tokio::test]
-async fn runtime_tasks_fork_preserves_created_task_when_transcript_fails() {
-    assert_runtime_tasks_fork_completed_turn(true, false).await;
+    assert_runtime_tasks_fork_completed_turn(false).await;
 }
 
 #[tokio::test]
 async fn runtime_tasks_fork_cloud_model_without_a_registered_source_route() {
-    assert_runtime_tasks_fork_completed_turn(false, true).await;
+    assert_runtime_tasks_fork_completed_turn(true).await;
 }
 
-async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_model: bool) {
+async fn assert_runtime_tasks_fork_completed_turn(cloud_model: bool) {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-fork-turn-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-fork-turn-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-fork-turn-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-fork-turn-codex-home", "dir"),
     );
     let _wework_codex_home = EnvGuard::set(
         "WEGENT_CODEX_HOME",
-        &temp_path("runtime-fork-wework-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-fork-wework-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-fork-turn-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
-    if fail_transcript {
-        fs::write(format!("{}.fail-fork-read", log_path.display()), "fail")
-            .expect("fork read failure marker should be written");
-    }
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let created = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "source-task-1",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("source task should be accepted");
     assert_eq!(created["accepted"], true);
@@ -1183,18 +1133,11 @@ async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_m
     assert_eq!(forked["source"]["workspacePath"], "/tmp/project");
     assert_eq!(forked["target"]["taskId"], "thread-fork-1");
     assert_eq!(forked["target"]["workspacePath"], "/tmp/project");
-    if fail_transcript {
-        assert!(forked["transcript"].is_null());
-        assert!(forked["setupError"]
-            .as_str()
-            .is_some_and(|error| error.contains("fork transcript unavailable")));
-    } else {
-        assert!(forked["transcript"].is_object());
-        assert!(forked["setupError"].is_null());
-    }
+    assert!(forked.get("transcript").is_none());
+    assert!(forked.get("setupError").is_none());
 
     let listed = handler
-        .handle_runtime_rpc(json!({"method": "runtime.tasks.list", "payload": {}}))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("runtime task list should succeed");
     let tasks = listed["workspaces"][0]["tasks"]
@@ -1235,15 +1178,15 @@ async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_m
     };
     follow_up_request["task_id"] = json!("thread-fork-1");
     let follow_up = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "taskId": "thread-fork-1",
                 "workspacePath": "/tmp/project",
                 "message": "follow up",
                 "executionRequest": follow_up_request
-            }
-        }))
+            }),
+        )
         .await
         .expect("fork follow-up should be accepted");
     assert_eq!(follow_up["accepted"], true);
@@ -1278,13 +1221,13 @@ async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_m
     }
 
     let missing = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.fork_at_turn",
-            "payload": {
+        .rpc(
+            "runtime.tasks.fork_at_turn",
+            json!({
                 "taskId": "source-task-1",
                 "lastTurnId": "missing-turn"
-            }
-        }))
+            }),
+        )
         .await
         .expect("missing turn should return a structured failure");
     assert_eq!(missing["accepted"], false);
@@ -1297,12 +1240,10 @@ async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_m
 async fn runtime_tasks_send_ephemeral_codex_thread_uses_loaded_thread_directly() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-ephemeral-follow-up-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-ephemeral-follow-up-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-ephemeral-follow-up-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-ephemeral-follow-up-log", "jsonl");
     let fake_codex = write_fake_codex_ephemeral_two_turns(&log_path);
@@ -1369,14 +1310,14 @@ async fn runtime_tasks_send_ephemeral_codex_thread_uses_loaded_thread_directly()
     .await;
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "side-chat-follow-up",
                 "workspacePath": "/tmp/project",
                 "refresh": true
-            }
-        }))
+            }),
+        )
         .await
         .expect("ephemeral transcript should use the runtime cache");
     assert_eq!(transcript["success"], true);
@@ -1490,15 +1431,11 @@ async fn runtime_tasks_keep_subscription_between_turns_and_release_it_on_archive
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-persistent-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-persistent-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-persistent-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-persistent-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-persistent-log", "jsonl");
     let fake_codex = write_fake_codex_persistent_two_turns(&log_path);
@@ -1589,13 +1526,13 @@ async fn runtime_tasks_keep_subscription_between_turns_and_release_it_on_archive
     );
 
     let archived = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "local-task-persistent",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should succeed");
     assert_eq!(archived["success"], true);
@@ -1607,15 +1544,11 @@ async fn runtime_tasks_reload_a_generic_codex_thread_when_project_space_is_bound
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-project-space-upgrade-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-project-space-upgrade-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-project-space-upgrade-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-project-space-upgrade-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-project-space-upgrade-log", "jsonl");
     let fake_codex = write_fake_codex_persistent_two_turns(&log_path);
@@ -1713,15 +1646,11 @@ async fn runtime_tasks_share_one_codex_app_server_across_handlers() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-shared-handlers-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-shared-handlers-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-shared-handlers-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-shared-handlers-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-shared-handlers-log", "jsonl");
     let fake_codex = write_fake_codex_persistent_two_turns(&log_path);
@@ -1730,17 +1659,11 @@ async fn runtime_tasks_share_one_codex_app_server_across_handlers() {
     let handler_b = RuntimeWorkRpcHandler::new("device-1", codex_binary);
 
     handler_a
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("first handler list should succeed");
     handler_b
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("second handler list should succeed");
 
@@ -1761,48 +1684,38 @@ async fn runtime_proxy_applies_before_auxiliary_rpc_and_task_share_app_server() 
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-shared-proxy-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-shared-proxy-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-shared-proxy-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-shared-proxy-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-shared-proxy-log", "jsonl");
     let fake_codex = write_fake_codex_auxiliary_rpc_then_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.codex.runtime_config.update",
-            "payload": {"proxyUrl": "http://127.0.0.1:7890"}
-        }))
+        .rpc(
+            "runtime.codex.runtime_config.update",
+            json!({"proxyUrl": "http://127.0.0.1:7890"}),
+        )
         .await
         .expect("runtime proxy configuration should succeed");
     let startup = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.codex.ensure_started",
-            "payload": {}
-        }))
+        .rpc("runtime.codex.ensure_started", json!({}))
         .await
         .expect("Codex startup barrier should succeed");
     assert_eq!(startup["ready"], true);
     assert_eq!(startup["started"], true);
     assert!(startup["initializeElapsedMs"].as_u64().is_some());
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.codex.rate_limits.read",
-            "payload": {}
-        }))
+        .rpc("runtime.codex.rate_limits.read", json!({}))
         .await
         .expect("rate limits should start the proxy-configured app-server");
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-shared-proxy",
                 "workspacePath": "/tmp/project",
                 "message": "implement feature",
@@ -1811,8 +1724,8 @@ async fn runtime_proxy_applies_before_auxiliary_rpc_and_task_share_app_server() 
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("task should be accepted");
 
@@ -1839,15 +1752,11 @@ async fn duplicate_runtime_proxy_update_does_not_wait_for_stalled_codex_startup(
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-duplicate-proxy-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-duplicate-proxy-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-duplicate-proxy-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-duplicate-proxy-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-duplicate-proxy-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_initialize(&log_path);
@@ -1865,14 +1774,7 @@ async fn duplicate_runtime_proxy_update_does_not_wait_for_stalled_codex_startup(
 
     let stalled_models = {
         let handler = handler.clone();
-        tokio::spawn(async move {
-            handler
-                .handle_runtime_rpc(json!({
-                    "method": "runtime.codex.models.list",
-                    "payload": {}
-                }))
-                .await
-        })
+        tokio::spawn(async move { handler.rpc("runtime.codex.models.list", json!({})).await })
     };
     wait_for_method_count(&log_path, "initialize", 1).await;
 
@@ -1894,15 +1796,11 @@ async fn runtime_tasks_do_not_restart_shared_codex_app_server_after_turn_failure
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-turn-failure-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-turn-failure-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-turn-failure-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-turn-failure-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-turn-failure-log", "jsonl");
     let fake_codex = write_fake_codex_failed_first_turn_stays_alive(&log_path);
@@ -1990,15 +1888,11 @@ async fn runtime_tasks_route_interleaved_codex_notifications_by_thread_id() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-interleaved-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interleaved-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-interleaved-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interleaved-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-interleaved-log", "jsonl");
     let fake_codex = write_fake_codex_interleaved_threads(&log_path);
@@ -2115,15 +2009,11 @@ async fn runtime_tasks_keep_shared_codex_alive_for_goal_continuation() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-goal-continuation-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-goal-continuation-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-goal-continuation-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-goal-continuation-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-goal-continuation-log", "jsonl");
     let fake_codex = write_fake_codex_goal_continuation(&log_path);
@@ -2217,15 +2107,11 @@ async fn runtime_tasks_send_answers_pending_request_user_input_while_running() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-request-user-input-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-request-user-input-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-request-user-input-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-request-user-input-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-request-user-input-log", "jsonl");
     let fake_codex = write_fake_codex_request_user_input(&log_path);
@@ -2321,15 +2207,11 @@ async fn runtime_tasks_forward_and_accept_mcp_form_elicitation() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-mcp-elicitation-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-mcp-elicitation-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-mcp-elicitation-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-mcp-elicitation-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-mcp-elicitation-log", "jsonl");
     let fake_codex = write_fake_codex_mcp_elicitation(&log_path);
@@ -2393,13 +2275,13 @@ async fn runtime_tasks_forward_and_accept_mcp_form_elicitation() {
             invalid_response["interactionScope"] = json!(scope);
         }
         let rejected = handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.send",
-                "payload": {
+            .rpc(
+                "runtime.tasks.send",
+                json!({
                     "taskId": "local-task-mcp-elicitation",
                     "requestUserInputResponse": invalid_response
-                }
-            }))
+                }),
+            )
             .await
             .expect("invalid MCP answer should return a rejection");
         assert_eq!(rejected["success"], false, "{rejected}");
@@ -2408,9 +2290,9 @@ async fn runtime_tasks_forward_and_accept_mcp_form_elicitation() {
     response["interactionScope"] = render_payload["interactionScope"].clone();
 
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "address": {
                     "deviceId": "device-1",
                     "workspacePath": "/tmp/project",
@@ -2418,8 +2300,8 @@ async fn runtime_tasks_forward_and_accept_mcp_form_elicitation() {
                 },
                 "message": "仅自己",
                 "requestUserInputResponse": response
-            }
-        }))
+            }),
+        )
         .await
         .expect("MCP form answer should be accepted");
 
@@ -2451,15 +2333,11 @@ async fn runtime_tasks_auto_approve_mcp_tool_calls_with_full_access() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-mcp-tool-approval-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-mcp-tool-approval-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-mcp-tool-approval-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-mcp-tool-approval-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-mcp-tool-approval-log", "jsonl");
     let fake_codex = write_fake_codex_mcp_tool_approval(&log_path);
@@ -2639,13 +2517,10 @@ async fn auto_approved_mcp_tool_does_not_clear_another_pending_user_question() {
         event_tx,
     );
     let task_id = "local-task-concurrent-approval";
-    let created = handler.handle_runtime_rpc(json!({
-        "method": "runtime.tasks.create",
-        "payload": {
+    let created = handler.rpc("runtime.tasks.create", json!({
             "taskId": task_id, "workspacePath": "/tmp/project", "message": "ask before continuing",
             "executionRequest": codex_execution_request("ask before continuing", "/tmp/project", "gpt-5.5")
-        }
-    })).await.unwrap();
+        })).await.unwrap();
     assert_eq!(created["accepted"], true);
     let received = recv_events_until(&mut events, |received| {
         find_runtime_event(received, "response.block.created", |event| {
@@ -2663,12 +2538,7 @@ async fn auto_approved_mcp_tool_does_not_clear_another_pending_user_question() {
         })
         .is_some()
     );
-    let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list", "payload": {}
-        }))
-        .await
-        .unwrap();
+    let listed = handler.rpc("runtime.tasks.list", json!({})).await.unwrap();
     let task = listed["workspaces"]
         .as_array()
         .unwrap()
@@ -2719,6 +2589,7 @@ async fn ordinary_answer_keeps_another_pending_manual_mcp_form() {
 
 async fn assert_concurrent_user_input_status(action: &str, ordinary_first: bool) {
     let _lock = env_lock().await;
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "3");
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
     let _codex_home = EnvGuard::set("CODEX_HOME", root.path().join("codex").to_str().unwrap());
@@ -2740,13 +2611,10 @@ async fn assert_concurrent_user_input_status(action: &str, ordinary_first: bool)
         event_tx,
     );
     let task_id = "local-task-concurrent-manual-input";
-    let created = handler.handle_runtime_rpc(json!({
-        "method": "runtime.tasks.create",
-        "payload": {
+    let created = handler.rpc("runtime.tasks.create", json!({
             "taskId": task_id, "workspacePath": "/tmp/project", "message": "ask before continuing",
             "executionRequest": codex_execution_request("ask before continuing", "/tmp/project", "gpt-5.5")
-        }
-    })).await.unwrap();
+        })).await.unwrap();
     assert_eq!(created["accepted"], true);
     let initial = recv_events_until(&mut events, |received| {
         find_runtime_event(received, "response.block.created", |event| {
@@ -2869,9 +2737,7 @@ async fn assert_concurrent_user_input_status(action: &str, ordinary_first: bool)
                 "cancel"
             }));
     let stopped = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel", "payload": {"taskId": task_id}
-        }))
+        .rpc("runtime.tasks.cancel", json!({"taskId": task_id}))
         .await
         .unwrap();
     assert_eq!(stopped["success"], true);
@@ -2891,10 +2757,10 @@ async fn send_concurrent_input_answer(
     response: Value,
 ) {
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {"taskId": task_id, "requestUserInputResponse": response}
-        }))
+        .rpc(
+            "runtime.tasks.send",
+            json!({"taskId": task_id, "requestUserInputResponse": response}),
+        )
         .await
         .unwrap();
     assert_eq!(sent["success"], true, "{sent}");
@@ -2907,12 +2773,7 @@ async fn assert_listed_and_persisted_interaction(
     task_id: &str,
     waiting: bool,
 ) {
-    let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list", "payload": {}
-        }))
-        .await
-        .unwrap();
+    let listed = handler.rpc("runtime.tasks.list", json!({})).await.unwrap();
     let task = listed["workspaces"]
         .as_array()
         .unwrap()
@@ -2933,21 +2794,31 @@ async fn assert_listed_and_persisted_interaction(
         task["interactionStatus"], expected,
         "task list must reflect all pending questions"
     );
-    let persisted: Value =
-        serde_json::from_slice(&fs::read(executor_home.join("runtime-work/index.json")).unwrap())
-            .unwrap();
+    let db = Connection::open_with_flags(
+        executor_home.join("data/tasks.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let metadata: Vec<u8> = db
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let persisted: Value = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(
-        persisted["tasks"][task_id]["interaction_status"], expected,
+        persisted["interaction_status"], expected,
         "the persisted task must agree with the broadcast state"
     );
 }
 
 async fn assert_no_mcp_approval_history(handler: &RuntimeWorkRpcHandler, task_id: &str) {
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {"taskId": task_id, "workspacePath": "/tmp/project"}
-        }))
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({"taskId": task_id, "workspacePath": "/tmp/project"}),
+        )
         .await
         .unwrap();
     assert!(
@@ -2967,15 +2838,11 @@ async fn runtime_tasks_auto_approve_legacy_mcp_tool_prompts_with_full_access() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-mcp-tool-prompt-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-mcp-tool-prompt-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-mcp-tool-prompt-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-mcp-tool-prompt-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-mcp-tool-prompt-log", "jsonl");
     let fake_codex = write_fake_codex_mcp_tool_request_user_input(&log_path);
@@ -3038,15 +2905,11 @@ async fn runtime_tasks_interrupt_and_send_unblocks_pending_request_user_input() 
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-interrupt-input-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interrupt-input-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-interrupt-input-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interrupt-input-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-interrupt-input-log", "jsonl");
     let fake_codex = write_fake_codex_request_user_input(&log_path);
@@ -3089,9 +2952,9 @@ async fn runtime_tasks_interrupt_and_send_unblocks_pending_request_user_input() 
     .await;
 
     let interrupted = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.interrupt_and_send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.interrupt_and_send",
+            json!({
                 "taskId": "local-task-interrupt-input",
                 "workspacePath": "/tmp/project",
                 "message": "use the new direction",
@@ -3100,8 +2963,8 @@ async fn runtime_tasks_interrupt_and_send_unblocks_pending_request_user_input() 
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("interrupt-and-send should unblock the pending request");
 
@@ -3121,19 +2984,18 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-text-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-text-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-text-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-text-codex-home", "dir"),
     );
     let sqlite_home = temp_path("runtime-send-text-sqlite", "dir");
-    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home.display().to_string());
-    write_codex_state_db_thread(&sqlite_home);
+    let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
+    write_codex_state_db_thread(
+        &sqlite_home,
+        CodexStateDbThread::new("Runtime task", "runtime"),
+    );
     let log_path = temp_path("runtime-send-text-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
@@ -3172,7 +3034,8 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
     wait_until_task_idle(&handler, "local-task-text").await;
     drain_events(&mut events);
 
-    let attachment_path = temp_path("runtime-send-pasted-text", "txt");
+    let attachments_dir = tempfile::tempdir().unwrap();
+    let attachment_path = attachments_dir.path().join("clipboard-text.txt");
     fs::write(&attachment_path, "THE_USER_PASTED_TEXT_ATTACHMENT").unwrap();
     let attachment_path = attachment_path.display().to_string();
     let attachment = json!({
@@ -3185,7 +3048,7 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
     });
 
     let sent = handler
-        .handle_runtime_rpc(json!({
+        .handle_app_runtime_rpc(json!({
             "method": "runtime.tasks.send",
             "payload": {
                 "address": {
@@ -3197,7 +3060,7 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
                 "executionRequest": codex_execution_request("我贴的是啥", "/tmp/project", "gpt-4.1"),
                 "attachments": [attachment]
             }
-        }))
+        }), LocalEndpointRole::Client)
         .await
         .expect("send should be accepted");
 
@@ -3228,28 +3091,24 @@ async fn runtime_tasks_create_rejects_missing_execution_request() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-create-missing-request-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-create-missing-request-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-create-missing-request-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-create-missing-request-codex-home", "dir"),
     );
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
 
     let error = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "first turn",
                 "modelId": "gpt-5.5"
-            }
-        }))
+            }),
+        )
         .await
         .expect_err("create without executionRequest should fail fast");
 
@@ -3262,28 +3121,24 @@ async fn runtime_tasks_send_rejects_missing_execution_request() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-missing-request-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-missing-request-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-missing-request-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-missing-request-codex-home", "dir"),
     );
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
 
     let error = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "second turn",
                 "modelId": "gpt-5.5"
-            }
-        }))
+            }),
+        )
         .await
         .expect_err("send without executionRequest should fail fast");
 
@@ -3296,37 +3151,30 @@ async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-cancel-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-cancel-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-cancel-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-cancel-codex-home", "dir"),
     );
     let fake_codex = write_fake_codex_hanging_turn(&temp_path("runtime-send-cancel-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-1",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_until_task_running(&handler, "local-task-1").await;
     let running_task = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {"runtime": "codex"}
-        }))
+        .rpc("runtime.tasks.list", json!({"runtime": "codex"}))
         .await
         .expect("running task should remain listed");
     let running_execution_request = running_task["workspaces"]
@@ -3341,14 +3189,14 @@ async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
         .expect("running task should retain its execution request");
 
     let rejected = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "second turn"
-            }
-        }))
+            }),
+        )
         .await
         .expect("running send should return a contract response");
     assert_eq!(
@@ -3361,9 +3209,9 @@ async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
     );
 
     let queued = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "queued turn",
@@ -3373,18 +3221,15 @@ async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("explicit queueing should be accepted");
     assert_eq!(queued["accepted"], true);
     assert_eq!(queued["status"], "queued");
     assert_eq!(queued["queuePosition"], 1);
     let queued_task = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {"runtime": "codex"}
-        }))
+        .rpc("runtime.tasks.list", json!({"runtime": "codex"}))
         .await
         .expect("queued task should remain listed");
     let queued_execution_request = queued_task["workspaces"]
@@ -3403,13 +3248,13 @@ async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
     );
 
     let cancelled = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cancel should be accepted");
     assert_eq!(cancelled["accepted"], true);
@@ -3419,12 +3264,10 @@ async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
 async fn runtime_tasks_send_delegates_provider_turn_admission_to_codex() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-send-provider-active-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-provider-active-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-provider-active-codex-home", "dir"),
     );
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-send-provider-active-log", "jsonl");
@@ -3432,9 +3275,9 @@ async fn runtime_tasks_send_delegates_provider_turn_admission_to_codex() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "second turn",
@@ -3443,8 +3286,8 @@ async fn runtime_tasks_send_delegates_provider_turn_admission_to_codex() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("provider-active send should be delegated to Codex");
 
@@ -3474,13 +3317,13 @@ async fn runtime_tasks_send_delegates_provider_turn_admission_to_codex() {
     );
 
     let cancelled = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1"
-            }
-        }))
+            }),
+        )
         .await
         .expect("delegated turn should remain cancellable");
     assert_eq!(cancelled["accepted"], true);
@@ -3490,12 +3333,10 @@ async fn runtime_tasks_send_delegates_provider_turn_admission_to_codex() {
 async fn runtime_tasks_send_keeps_the_persisted_workspace_when_payload_project_changes() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-send-workspace-authority-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-workspace-authority-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-workspace-authority-codex-home", "dir"),
     );
     seed_persisted_runtime_task_at_workspace(
         &executor_home,
@@ -3508,9 +3349,9 @@ async fn runtime_tasks_send_keeps_the_persisted_workspace_when_payload_project_c
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/current-project",
                 "taskId": "local-task-1",
                 "message": "continue the existing task",
@@ -3519,8 +3360,8 @@ async fn runtime_tasks_send_keeps_the_persisted_workspace_when_payload_project_c
                     "/tmp/current-project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("send should be accepted");
 
@@ -3534,10 +3375,7 @@ async fn runtime_tasks_send_keeps_the_persisted_workspace_when_payload_project_c
     assert_eq!(resume["params"]["cwd"], "/tmp/task-workspace");
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {"runtime": "codex"}
-        }))
+        .rpc("runtime.tasks.list", json!({"runtime": "codex"}))
         .await
         .expect("task list should load");
     let task = listed["workspaces"]
@@ -3556,12 +3394,10 @@ async fn runtime_tasks_send_keeps_the_persisted_workspace_when_payload_project_c
 async fn concurrent_runtime_task_sends_start_only_one_turn() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-concurrent-send-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-concurrent-send-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-concurrent-send-codex-home", "dir"),
     );
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-concurrent-send-log", "jsonl");
@@ -3617,13 +3453,13 @@ async fn concurrent_runtime_task_sends_start_only_one_turn() {
     );
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cleanup cancel should succeed");
 }
@@ -3632,16 +3468,14 @@ async fn concurrent_runtime_task_sends_start_only_one_turn() {
 async fn queued_worktree_task_does_not_create_worktree_before_slot_is_available() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-queued-worktree-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let workspace_root = temp_path("runtime-queued-worktree-workspace", "dir");
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _device_type = EnvGuard::set("DEVICE_TYPE", "cloud");
     let _persistent_storage = EnvGuard::set("WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED", "true");
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-queued-worktree-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-queued-worktree-codex-home", "dir"),
     );
     let source = temp_path("runtime-queued-worktree-source", "dir");
     initialize_git_repository(&source);
@@ -3650,16 +3484,13 @@ async fn queued_worktree_task_does_not_create_worktree_before_slot_is_available(
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.settings.update",
-            "payload": {"maxConcurrentTasks": 1}
-        }))
+        .rpc("runtime.settings.update", json!({"maxConcurrentTasks": 1}))
         .await
         .expect("runtime concurrency setting should update");
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "active-task",
                 "workspacePath": "/tmp/project",
                 "message": "hold the only slot",
@@ -3668,8 +3499,8 @@ async fn queued_worktree_task_does_not_create_worktree_before_slot_is_available(
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("active task should be accepted");
 
@@ -3724,13 +3555,13 @@ async fn queued_worktree_task_does_not_create_worktree_before_slot_is_available(
     );
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": planned_path.display().to_string(),
                 "taskId": "queued-worktree-task"
-            }
-        }))
+            }),
+        )
         .await
         .expect("queued task cleanup should succeed");
     assert!(
@@ -3742,13 +3573,13 @@ async fn queued_worktree_task_does_not_create_worktree_before_slot_is_available(
         "cancelling a queued Worktree task must not leave its task container"
     );
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "active-task"
-            }
-        }))
+            }),
+        )
         .await
         .expect("active task cleanup should succeed");
 }
@@ -3758,73 +3589,79 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-guidance-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-guidance-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-guidance-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-guidance-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-guidance-log", "jsonl");
-    let attachment_path = temp_path("runtime-guidance-notes", "txt");
+    let attachments_dir = tempfile::tempdir().unwrap();
+    let attachment_path = attachments_dir.path().join("notes.txt");
     std::fs::write(&attachment_path, "guidance attachment contents").unwrap();
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-guide",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_until_task_running(&handler, "local-task-guide").await;
     wait_for_method_count(&log_path, "turn/start", 1).await;
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    wait_until_native_turn_recorded(&handler, "local-task-guide").await;
 
     let unavailable = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.guidance",
-            "payload": {
+        .rpc(
+            "runtime.tasks.guidance",
+            json!({
                 "taskId": "local-task-guide",
                 "message": "do not send this partial message",
                 "attachments": [{"id": -2, "filename": "missing.txt"}]
-            }
-        }))
+            }),
+        )
         .await
         .expect_err("a missing file should reject the entire guidance");
     assert_eq!(unavailable.code, "guidance_attachment_unavailable");
     assert!(unavailable.message.contains("missing.txt"));
 
-    let guided = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.guidance",
-            "payload": {
-                "workspacePath": "/tmp/project",
-                "taskId": "local-task-guide",
-                "attachments": [{
-                    "id": "-1",
-                    "filename": "notes.txt",
-                    "mime_type": "text/plain",
-                    "local_path": attachment_path,
-                }],
-                "clientGuidanceId": "guide-1",
-                "additionalContext": {
-                    "wework.terminal.current": {
-                        "kind": "application",
-                        "value": "terminal output"
-                    }
+    let guidance = json!({
+        "method": "runtime.tasks.guidance",
+        "payload": {
+            "workspacePath": "/tmp/project",
+            "taskId": "local-task-guide",
+            "attachments": [{
+                "id": "-1",
+                "filename": "notes.txt",
+                "mime_type": "text/plain",
+                "local_path": attachment_path,
+            }],
+            "clientGuidanceId": "guide-1",
+            "additionalContext": {
+                "wework.terminal.current": {
+                    "kind": "application",
+                    "value": "terminal output"
                 }
             }
-        }))
+        }
+    });
+    // The same on-disk file is only available to the desktop IPC caller.
+    let remote_error = handler
+        .handle_runtime_rpc(guidance.clone())
+        .await
+        .expect_err("remote guidance must not read a caller-supplied local path");
+    assert_eq!(remote_error.code, "guidance_attachment_unavailable");
+    assert!(remote_error.message.contains("notes.txt"));
+
+    let guided = handler
+        .handle_app_runtime_rpc(guidance, LocalEndpointRole::Client)
         .await
         .expect("guidance should return a contract response");
 
@@ -3867,7 +3704,6 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
             .count(),
         0
     );
-    std::fs::remove_file(attachment_path).unwrap();
 }
 
 #[tokio::test]
@@ -3875,45 +3711,41 @@ async fn runtime_tasks_guidance_corrects_a_stale_turn_id_and_retries_once() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-guidance-retry-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-guidance-retry-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-guidance-retry-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-guidance-retry-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-guidance-retry-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn_with_steer_mismatch(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-guide-retry",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_until_task_running(&handler, "local-task-guide-retry").await;
     wait_for_method_count(&log_path, "turn/start", 1).await;
 
     let guided = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.guidance",
-            "payload": {
+        .rpc(
+            "runtime.tasks.guidance",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-guide-retry",
                 "message": "correct the active turn",
                 "clientGuidanceId": "guide-retry"
-            }
-        }))
+            }),
+        )
         .await
         .expect("guidance should retry with the actual active turn");
 
@@ -3938,15 +3770,11 @@ async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-guidance-completion-race-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-guidance-completion-race-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-guidance-completion-race-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-guidance-completion-race-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-guidance-completion-race-log", "jsonl");
     let steer_release_path = temp_path("runtime-guidance-completion-race-release", "flag");
@@ -3959,9 +3787,9 @@ async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
     );
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-guidance-completion-race",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
@@ -3970,8 +3798,8 @@ async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_until_task_running(&handler, "local-task-guidance-completion-race").await;
@@ -3979,15 +3807,15 @@ async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
     let guidance_handler = handler.clone();
     let guidance = tokio::spawn(async move {
         guidance_handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.guidance",
-                "payload": {
+            .rpc(
+                "runtime.tasks.guidance",
+                json!({
                     "workspacePath": "/tmp/project",
                     "taskId": "local-task-guidance-completion-race",
                     "message": "finish with this guidance",
                     "clientGuidanceId": "guide-completion-race"
-                }
-            }))
+                }),
+            )
             .await
     });
     wait_for_response_event(&mut events, "response.completed", "turn-1").await;
@@ -3999,9 +3827,9 @@ async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
     assert_eq!(guided["accepted"], true);
 
     let follow_up = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-guidance-completion-race",
                 "message": "follow up after the visible completion",
@@ -4010,8 +3838,8 @@ async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("follow-up should return a contract response");
 
@@ -4026,43 +3854,39 @@ async fn refreshed_transcript_resumes_the_thread_before_reading_its_snapshot() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-transcript-refresh-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-transcript-refresh-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-transcript-refresh-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-transcript-refresh-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-transcript-refresh-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-transcript-refresh",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_until_task_idle(&handler, "local-task-transcript-refresh").await;
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "local-task-transcript-refresh",
                 "workspacePath": "/tmp/project",
                 "refresh": true
-            }
-        }))
+            }),
+        )
         .await
         .expect("refresh should resume and read the thread");
 
@@ -4091,44 +3915,40 @@ async fn refreshed_transcript_reads_without_resuming_an_active_thread() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-active-transcript-refresh-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-active-transcript-refresh-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-active-transcript-refresh-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-active-transcript-refresh-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-active-transcript-refresh-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-active-transcript-refresh",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_for_method_count(&log_path, "turn/start", 1).await;
     wait_until_native_turn_recorded(&handler, "local-task-active-transcript-refresh").await;
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "local-task-active-transcript-refresh",
                 "workspacePath": "/tmp/project",
                 "refresh": true
-            }
-        }))
+            }),
+        )
         .await
         .expect("refresh should read the active thread");
 
@@ -4149,43 +3969,39 @@ async fn active_transcript_without_a_snapshot_reads_provider_history() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-active-transcript-no-snapshot-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-active-transcript-no-snapshot-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-active-transcript-no-snapshot-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-active-transcript-no-snapshot-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-active-transcript-no-snapshot-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-active-transcript-no-snapshot",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_for_method_count(&log_path, "turn/start", 1).await;
     wait_until_native_turn_recorded(&handler, "local-task-active-transcript-no-snapshot").await;
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "local-task-active-transcript-no-snapshot",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("active transcript should restore provider history");
 
@@ -4206,39 +4022,35 @@ async fn runtime_tasks_interrupt_and_send_starts_a_new_turn_after_interrupting()
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-interrupt-send-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interrupt-send-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-interrupt-send-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-interrupt-send-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-interrupt-send-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-interrupt-send",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_until_task_running(&handler, "local-task-interrupt-send").await;
     wait_for_method_count(&log_path, "turn/start", 1).await;
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.interrupt_and_send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.interrupt_and_send",
+            json!({
                 "taskId": "local-task-interrupt-send",
                 "workspacePath": "/tmp/project",
                 "message": "replace the current direction",
@@ -4247,8 +4059,8 @@ async fn runtime_tasks_interrupt_and_send_starts_a_new_turn_after_interrupting()
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("interrupt-and-send should be accepted");
 
@@ -4276,12 +4088,10 @@ async fn runtime_tasks_interrupt_and_send_starts_a_new_turn_after_interrupting()
 async fn runtime_tasks_interrupt_and_send_interrupts_a_provider_only_active_turn() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-provider-interrupt-send-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-provider-interrupt-send-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-provider-interrupt-send-codex-home", "dir"),
     );
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-provider-interrupt-send-log", "jsonl");
@@ -4289,9 +4099,9 @@ async fn runtime_tasks_interrupt_and_send_interrupts_a_provider_only_active_turn
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.interrupt_and_send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.interrupt_and_send",
+            json!({
                 "taskId": "local-task-1",
                 "workspacePath": "/tmp/project",
                 "message": "replace the recovered provider turn",
@@ -4300,8 +4110,8 @@ async fn runtime_tasks_interrupt_and_send_interrupts_a_provider_only_active_turn
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("provider-only interrupt-and-send should return a contract response");
 
@@ -4327,43 +4137,39 @@ async fn runtime_tasks_cancel_interrupts_running_codex_turn_without_killing_app_
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-cancel-kill-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-kill-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-cancel-kill-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-kill-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-cancel-kill-log", "jsonl");
     let fake_codex = write_fake_codex_interruptible_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-cancel",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     let pid = wait_for_logged_pid(&log_path, "persistent-pid:").await;
     wait_for_method_count(&log_path, "turn/start", 1).await;
 
     let cancelled = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-cancel"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cancel should be accepted");
 
@@ -4385,42 +4191,38 @@ async fn runtime_tasks_cancel_uses_startup_interrupt_before_first_turn_progress(
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-cancel-startup-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-startup-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-cancel-startup-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-startup-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-cancel-startup-log", "jsonl");
     let fake_codex = write_fake_codex_startup_interrupt_race(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-cancel-startup",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_for_method_count(&log_path, "turn/start", 1).await;
 
     let cancelled = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-cancel-startup"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cancel should be accepted");
 
@@ -4438,43 +4240,39 @@ async fn runtime_tasks_cancel_does_not_kill_shared_app_server_process_group() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-cancel-group-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-group-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-cancel-group-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-group-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-cancel-group-log", "jsonl");
     let fake_codex = write_fake_codex_spawns_worker(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-task-cancel-group",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     let parent_pid = wait_for_logged_pid(&log_path, "persistent-pid:").await;
     let worker_pid = wait_for_logged_pid(&log_path, "worker-pid:").await;
 
     let cancelled = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-cancel-group"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cancel should be accepted");
 
@@ -4490,56 +4288,49 @@ async fn runtime_tasks_send_after_cancel_resumes_started_thread_not_local_task_i
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-guide-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-guide-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-guide-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-guide-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-send-guide-log", "jsonl");
     let fake_codex = write_fake_codex_slow_first_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "taskId": "local-visible-task",
                 "workspacePath": "/tmp/project",
                 "message": "first turn",
                 "executionRequest": codex_execution_request("first turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }),
+        )
         .await
         .expect("create should be accepted");
     wait_for_thread_mapping(&handler, "local-visible-task", "thread-1").await;
     wait_for_method_count(&log_path, "turn/start", 1).await;
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-visible-task"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cancel should be accepted");
 
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc("runtime.tasks.send", json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-visible-task",
                 "message": "second turn",
                 "executionRequest": codex_execution_request("second turn", "/tmp/project", "gpt-5.5")
-            }
-        }))
+            }))
         .await
         .expect("send should be accepted");
     assert_eq!(sent["accepted"], true);
@@ -4558,12 +4349,10 @@ async fn runtime_tasks_send_after_cancel_resumes_started_thread_not_local_task_i
 async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-cancel-pre-dispatch-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-cancel-pre-dispatch-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-pre-dispatch-codex-home", "dir"),
     );
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-cancel-pre-dispatch-log", "jsonl");
@@ -4571,47 +4360,45 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let cancelled = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "clientUserMessageId": "cancelled-before-dispatch"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cancel should be accepted");
     assert_eq!(cancelled["accepted"], true);
 
     let duplicate = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "taskId": "thread-1",
                 "clientUserMessageId": "cancelled-before-dispatch"
-            }
-        }))
+            }),
+        )
         .await
         .expect("repeating the same pending cancellation should be accepted");
     assert_eq!(duplicate["accepted"], true);
 
     let cancelled_again = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "clientUserMessageId": "cancelled-after-second-cancel"
-            }
-        }))
+            }),
+        )
         .await
         .expect("a second pending cancel should be accepted");
     assert_eq!(cancelled_again["accepted"], true);
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list", "payload": {"runtime": "codex"}
-        }))
+        .rpc("runtime.tasks.list", json!({"runtime": "codex"}))
         .await
         .expect("cancelled task should remain listed");
     let task = listed["workspaces"]
@@ -4625,9 +4412,9 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
     assert_eq!(task["running"], false);
 
     let stale = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "stale prompt",
@@ -4637,8 +4424,8 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("stale send should return a contract response");
     assert_eq!(stale["accepted"], false);
@@ -4653,9 +4440,9 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
     );
 
     let later_stale = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "second stale prompt",
@@ -4665,8 +4452,8 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("second stale send should return a contract response");
     assert_eq!(later_stale["accepted"], false);
@@ -4681,9 +4468,9 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
     );
 
     let replacement = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1",
                 "message": "replacement prompt",
@@ -4693,8 +4480,8 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
                     "/tmp/project",
                     "gpt-5.5"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("replacement send should be accepted");
     assert_eq!(replacement["accepted"], true);
@@ -4705,12 +4492,10 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
 async fn runtime_tasks_cancel_preserves_a_completed_terminal_turn() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-cancel-completed-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-cancel-completed-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-cancel-completed-codex-home", "dir"),
     );
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-cancel-completed-log", "jsonl");
@@ -4718,28 +4503,24 @@ async fn runtime_tasks_cancel_preserves_a_completed_terminal_turn() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list", "payload": {"runtime": "codex"}
-        }))
+        .rpc("runtime.tasks.list", json!({"runtime": "codex"}))
         .await
         .expect("task list should initialize the shared provider");
 
     let cancelled = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.cancel",
-            "payload": {
+        .rpc(
+            "runtime.tasks.cancel",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-1"
-            }
-        }))
+            }),
+        )
         .await
         .expect("cancel should be accepted");
     assert_eq!(cancelled["accepted"], true);
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list", "payload": {"runtime": "codex"}
-        }))
+        .rpc("runtime.tasks.list", json!({"runtime": "codex"}))
         .await
         .expect("completed task should remain listed");
     let task = listed["workspaces"]
@@ -4758,15 +4539,11 @@ async fn runtime_tasks_send_uses_nested_address_runtime_handle_without_local_ind
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-address-handle-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-address-handle-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-address-handle-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-address-handle-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-send-address-handle-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -4810,24 +4587,20 @@ async fn runtime_tasks_send_recovers_thread_from_unique_workspace_when_visible_t
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-send-stale-visible-id-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-stale-visible-id-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-send-stale-visible-id-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-send-stale-visible-id-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-send-stale-visible-id-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let sent = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "runtime-visible-stale-id",
                 "message": "continue stale visible task",
@@ -4836,8 +4609,8 @@ async fn runtime_tasks_send_recovers_thread_from_unique_workspace_when_visible_t
                     "/tmp/project",
                     "gpt-4.1"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("send should be accepted");
     assert_eq!(sent["accepted"], true);
@@ -4870,15 +4643,11 @@ async fn verify_rollback_inference_context(native: bool) {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-rollback-address-handle-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-address-handle-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-rollback-address-handle-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-address-handle-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-rollback-address-handle-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -4963,15 +4732,11 @@ async fn runtime_tasks_rollback_keeps_replacement_turn_for_legacy_threads() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-rollback-legacy-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-legacy-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-rollback-legacy-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-legacy-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-rollback-legacy-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -5020,12 +4785,10 @@ async fn runtime_tasks_rollback_keeps_replacement_turn_for_legacy_threads() {
 async fn runtime_tasks_rollback_reverts_persisted_temporary_threads() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-rollback-temporary-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-rollback-temporary-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-temporary-codex-home", "dir"),
     );
     seed_runtime_task(
         &executor_home,
@@ -5087,12 +4850,10 @@ async fn runtime_tasks_rollback_reverts_persisted_temporary_threads() {
 async fn runtime_tasks_rollback_keeps_ephemeral_threads_direct() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-rollback-ephemeral-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-rollback-ephemeral-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-ephemeral-codex-home", "dir"),
     );
     seed_runtime_task(
         &executor_home,
@@ -5156,17 +4917,12 @@ async fn runtime_tasks_rollback_keeps_ephemeral_threads_direct() {
 async fn runtime_tasks_rollback_uses_the_task_agent_home() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-rollback-agent-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let workbench_home = temp_path("runtime-rollback-workbench-home", "dir");
-    let _workbench_home = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &workbench_home.display().to_string(),
-    );
+    let _workbench_home = EnvGuard::set("WEGENT_WORKBENCH_HOME", &workbench_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-rollback-agent-default-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-agent-default-home", "dir"),
     );
     seed_runtime_task(
         &executor_home,
@@ -5230,12 +4986,10 @@ async fn runtime_tasks_rollback_uses_the_task_agent_home() {
 async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-edit-send-race-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-edit-send-race-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-edit-send-race-codex-home", "dir"),
     );
     seed_persisted_runtime_task(&executor_home, "local-edit-race", "thread-1");
     let log_path = temp_path("runtime-edit-send-race-log", "jsonl");
@@ -5276,9 +5030,9 @@ async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
     let send_handler = handler.clone();
     let send = tokio::spawn(async move {
         send_handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.send",
-                "payload": {
+            .rpc(
+                "runtime.tasks.send",
+                json!({
                     "workspacePath": "/tmp/project",
                     "taskId": "thread-1",
                     "message": "follow up after edit",
@@ -5288,8 +5042,8 @@ async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
                         "/tmp/project",
                         "gpt-4.1"
                     )
-                }
-            }))
+                }),
+            )
             .await
     });
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -5333,9 +5087,9 @@ async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
         "the follow-up must queue behind the replacement turn"
     );
     let unqueued_send = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
+        .rpc(
+            "runtime.tasks.send",
+            json!({
                 "workspacePath": "/tmp/project",
                 "taskId": "thread-1",
                 "message": "must not start while the edited turn is active",
@@ -5345,8 +5099,8 @@ async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
                     "/tmp/project",
                     "gpt-4.1"
                 )
-            }
-        }))
+            }),
+        )
         .await
         .expect("busy send should return a contract response");
     assert_eq!(unqueued_send["success"], false);
@@ -5389,12 +5143,10 @@ async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
 async fn runtime_tasks_rollback_serializes_concurrent_edits() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-edit-edit-race-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-edit-edit-race-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-edit-edit-race-codex-home", "dir"),
     );
     seed_persisted_runtime_task(&executor_home, "local-edit-race", "thread-1");
     let log_path = temp_path("runtime-edit-edit-race-log", "jsonl");
@@ -5518,15 +5270,11 @@ async fn runtime_tasks_rollback_does_not_send_after_a_failed_revert() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-rollback-failure-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-failure-home", "dir"),
     );
     let _codex_home = EnvGuard::set(
         "CODEX_HOME",
-        &temp_path("runtime-rollback-failure-codex-home", "dir")
-            .display()
-            .to_string(),
+        temp_path("runtime-rollback-failure-codex-home", "dir"),
     );
     let log_path = temp_path("runtime-rollback-failure-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -5568,11 +5316,19 @@ async fn runtime_tasks_rollback_does_not_send_after_a_failed_revert() {
 }
 
 fn write_fake_codex(log_path: &Path) -> PathBuf {
+    // Share one executable across the suite while keeping per-case process identities and logs.
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    let path = log_path.with_extension("sh");
+    assert_eq!(log_path.extension().unwrap(), "jsonl");
+    fs::hard_link(BINARY.get_or_init(create_fake_codex), &path).unwrap();
+    path
+}
+
+fn create_fake_codex() -> PathBuf {
     let path = temp_path("fake-codex-send", "sh");
-    let _ = fs::remove_file(log_path);
     let content = format!(
         r#"#!/bin/sh
-LOG_PATH='{}'
+LOG_PATH="${{0%.sh}}.{}"
 turn_count=0
 active_thread_id=thread-1
 reverted=0
@@ -5594,14 +5350,6 @@ while IFS= read -r line; do
         printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32603,"message":"thread/read used the wrong Codex home"}}}}'
         continue
       fi
-      case "$line" in
-        *'"threadId":"thread-fork-1"'*)
-          if [ -f "$LOG_PATH.fail-fork-read" ]; then
-            printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32603,"message":"fork transcript unavailable"}}}}'
-            continue
-          fi
-          ;;
-      esac
       history_mode=legacy
       if [ -f "$LOG_PATH.paginated-thread" ]; then
         history_mode=paginated
@@ -5658,7 +5406,7 @@ while IFS= read -r line; do
           ;;
       esac
       ;;
-    *'"method":"thread/inject_items"'*)
+    *'"method":"thread/inject_items"'*|*'"method":"thread/settings/update"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
       ;;
     *'"method":"thread/goal/set"'*)
@@ -5726,12 +5474,9 @@ while IFS= read -r line; do
   esac
 done
 "#,
-        log_path.display()
+        "jsonl"
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -5790,10 +5535,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -5817,6 +5559,9 @@ while IFS= read -r line; do
       ;;
     *'"method":"thread/start"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-goal"}}}}}}'
+      ;;
+    *'"method":"thread/settings/update"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
       ;;
     *'"method":"thread/goal/set"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"goal":{{"threadId":"thread-goal","objective":"ship goal","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1780000000,"updatedAt":1780000000}}}}}}'
@@ -5843,10 +5588,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -5909,10 +5651,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -5959,10 +5698,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6009,10 +5745,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6069,10 +5802,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6198,10 +5928,7 @@ done
         notification_count,
         completion_request_id
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6271,10 +5998,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6354,10 +6078,7 @@ done
         log_path.display(),
         steer_release_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6417,10 +6138,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6509,10 +6227,7 @@ done
         log_path.display(),
         steer_mismatch
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6528,10 +6243,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6569,10 +6281,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6614,10 +6323,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6661,10 +6367,7 @@ done
 "#,
         log_path.display()
     );
-    write_executable(
-        &path,
-        &wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    );
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -6705,17 +6408,6 @@ fn write_executable(path: &Path, content: &str) {
         permissions.set_mode(0o700);
         fs::set_permissions(path, permissions).unwrap();
     }
-}
-
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
 }
 
 fn initialize_git_repository(path: &Path) {
@@ -6761,74 +6453,6 @@ fn initialize_git_repository(path: &Path) {
     }
 }
 
-fn write_codex_state_db_thread(sqlite_home: &Path) {
-    fs::create_dir_all(sqlite_home).unwrap();
-    let connection = Connection::open(sqlite_home.join("state_5.sqlite")).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE threads (
-                id TEXT PRIMARY KEY,
-                rollout_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                model_provider TEXT NOT NULL,
-                cwd TEXT NOT NULL,
-                title TEXT NOT NULL,
-                sandbox_policy TEXT NOT NULL DEFAULT '',
-                approval_mode TEXT NOT NULL DEFAULT '',
-                tokens_used INTEGER NOT NULL DEFAULT 0,
-                has_user_event INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0,
-                archived_at INTEGER,
-                git_sha TEXT,
-                git_branch TEXT,
-                git_origin_url TEXT,
-                cli_version TEXT NOT NULL DEFAULT '',
-                first_user_message TEXT NOT NULL DEFAULT '',
-                agent_nickname TEXT,
-                agent_role TEXT,
-                memory_mode TEXT NOT NULL DEFAULT 'enabled',
-                model TEXT,
-                reasoning_effort TEXT,
-                agent_path TEXT,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER,
-                thread_source TEXT,
-                preview TEXT NOT NULL DEFAULT ''
-            );
-            "#,
-        )
-        .unwrap();
-    connection
-        .execute(
-            r#"
-            INSERT INTO threads (
-                id, rollout_path, created_at, updated_at, source, model_provider,
-                cwd, title, archived, cli_version, created_at_ms, updated_at_ms, preview
-            )
-            VALUES (
-                'thread-1',
-                '/tmp/codex/thread-1.jsonl',
-                1780000000,
-                1780000060,
-                'vscode',
-                'openai',
-                '/tmp/project',
-                'Runtime task',
-                0,
-                'test',
-                1780000000000,
-                1780000060000,
-                'runtime'
-            )
-            "#,
-            (),
-        )
-        .unwrap();
-}
-
 fn read_json_lines(path: &Path) -> Vec<Value> {
     let contents = fs::read_to_string(path).unwrap_or_default();
     let complete_length = contents.rfind('\n').map_or(0, |index| index + 1);
@@ -6846,8 +6470,22 @@ fn call_index(calls: &[Value], method: &str) -> usize {
         .unwrap_or_else(|| panic!("expected {method} call in {calls:?}"))
 }
 
+// The first launch exports the bundled model catalog before starting the RPC server.
+// Start the per-call budget only once the fake server has recorded activity.
+async fn codex_call_deadline(log: &Path) -> tokio::time::Instant {
+    let startup = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fs::metadata(log).is_ok_and(|file| file.len() > 0) {
+        assert!(
+            tokio::time::Instant::now() < startup,
+            "fake Codex did not start logging to {log:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
 async fn wait_for_codex_call(path: &Path, method: &str) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(path).await;
     loop {
         if read_json_lines(path)
             .iter()
@@ -6870,10 +6508,7 @@ async fn wait_for_thread_mapping(
 ) {
     for _ in 0..50 {
         let listed = handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.list",
-                "payload": {}
-            }))
+            .rpc("runtime.tasks.list", json!({}))
             .await
             .expect("list should succeed");
         let mapped = listed["workspaces"]
@@ -6905,7 +6540,7 @@ async fn wait_for_method_count(log_path: &Path, method: &str, expected: usize) {
 }
 
 async fn wait_for_logged_pid(log_path: &Path, prefix: &str) -> u32 {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let content = fs::read_to_string(log_path).unwrap_or_default();
         if let Some(pid) = content.lines().find_map(|line| {
@@ -6952,10 +6587,7 @@ async fn wait_until_native_turn_recorded(handler: &RuntimeWorkRpcHandler, local_
     // A logged request precedes its response and the native turn's durable mapping.
     for _ in 0..50 {
         let listed = handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.list",
-                "payload": {}
-            }))
+            .rpc("runtime.tasks.list", json!({}))
             .await
             .expect("list should succeed");
         let started = listed["workspaces"]
@@ -6979,10 +6611,7 @@ async fn wait_until_native_turn_recorded(handler: &RuntimeWorkRpcHandler, local_
 async fn wait_until_task_running(handler: &RuntimeWorkRpcHandler, local_task_id: &str) {
     for _ in 0..50 {
         let listed = handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.list",
-                "payload": {}
-            }))
+            .rpc("runtime.tasks.list", json!({}))
             .await
             .expect("list should succeed");
         let running = listed["workspaces"]
@@ -7002,10 +6631,7 @@ async fn wait_until_task_running(handler: &RuntimeWorkRpcHandler, local_task_id:
 async fn wait_until_task_idle(handler: &RuntimeWorkRpcHandler, local_task_id: &str) {
     for _ in 0..50 {
         let listed = handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.list",
-                "payload": {}
-            }))
+            .rpc("runtime.tasks.list", json!({}))
             .await
             .expect("list should succeed");
         let running = listed["workspaces"]
@@ -7034,7 +6660,7 @@ async fn wait_for_text_occurrence_count(log_path: &Path, pattern: &str, expected
 }
 
 async fn wait_for_turn_count(log_path: &Path, expected_turns: usize) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let count = read_json_lines(log_path)
             .iter()

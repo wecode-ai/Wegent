@@ -83,6 +83,11 @@ classify_path() {
     frontend/e2e/fixtures/claudecode-executor/*)
       changed[docker]=true
       ;;
+    shared/assets/* | shared/data/collaboration-templates*.json)
+      changed[node]=true
+      changed[wework_target]=true
+      changed[docker]=true
+      ;;
     .github/claude-code-cli/* | frontend/* | .npmrc | patches/* | package.json | \
       pnpm-workspace.yaml | \
       frontend/package.json | wework/package.json | packages/*)
@@ -135,11 +140,6 @@ classify_path() {
       changed[wework_target]=true
       ;;
     shared/protocol/*)
-      changed[wework_target]=true
-      changed[docker]=true
-      ;;
-    shared/assets/*)
-      changed[node]=true
       changed[wework_target]=true
       changed[docker]=true
       ;;

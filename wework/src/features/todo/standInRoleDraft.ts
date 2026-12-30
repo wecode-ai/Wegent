@@ -1,4 +1,5 @@
 import {
+  assistantInitiative,
   newStandInRole,
   type PersonalStandInSettings,
   type StandInProjectRef,
@@ -16,6 +17,7 @@ export function createStandInRoleDraft(
 ) {
   const role = newStandInRole(current.executionDeviceId)
   role.enabled = true
+  role.initiative = assistantInitiative()
   role.taskPermissions = { permissionMode: 'full-access' }
   if (request.project) {
     role.name = request.projectRoleName ?? ''

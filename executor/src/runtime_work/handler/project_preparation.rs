@@ -59,16 +59,72 @@ pub(super) fn configure(
 }
 
 pub(super) fn needs_preparation(turn: &SpawnTurnRequest) -> bool {
-    turn.request.extra.contains_key("creation_branch")
-        || turn.request.extra.contains_key(DEFERRED_ENVIRONMENT)
-        || turn
-            .request
-            .extra
-            .contains_key("deferred_worktree_source_path")
+    request_needs_preparation(&turn.request)
+}
+
+pub(super) fn request_needs_preparation(request: &ExecutionRequest) -> bool {
+    request.extra.contains_key("creation_branch")
+        || request.extra.contains_key(DEFERRED_ENVIRONMENT)
+        || request.extra.contains_key("deferred_worktree_source_path")
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn persist_prepared_project_workspace(
+    pub(super) async fn commit_prepared_workspace(
+        &self,
+        turn: &SpawnTurnRequest,
+        managed_paths: Option<Vec<String>>,
+    ) -> Result<(), AppIpcError> {
+        use super::control::connection_events::ci;
+        self.persist_prepared_project_workspace(turn)?;
+        let repositories = ci::workspace_repositories(&turn.request).await?;
+        let id = &turn.local_task_id;
+        let workspace = turn.request.cwd().unwrap_or_default();
+        let gate = self.task_send_gate(id);
+        let _workspace = gate.supervisor_workspace.lock().await;
+        let unavailable =
+            || AppIpcError::new("task_write_failed", "Could not save prepared workspace");
+        let consent = self
+            .store
+            .read_loaded_task(id, |link| {
+                link.supervisor
+                    .as_ref()
+                    .is_some_and(|s| s.data_egress_acknowledged)
+            })
+            .ok_or_else(unavailable)?;
+        // Resolve outside the store lock and commit the actual checkout and its
+        // starting point together before the first model can change either.
+        let baseline = if consent && !workspace.trim().is_empty() {
+            super::supervisor::workspace_baseline(workspace).await?
+        } else {
+            None
+        };
+        self.store
+            .update_task_without_snapshot(id, |link| {
+                if let Some(keys) = repositories {
+                    if link.runtime_handle.get(ci::REPOSITORIES).is_none() {
+                        link.runtime_handle[ci::REPOSITORIES] = keys;
+                    }
+                }
+                link.workspace_path = workspace.to_owned();
+                if let Some(supervisor) = link
+                    .supervisor
+                    .as_mut()
+                    .filter(|s| s.data_egress_acknowledged)
+                {
+                    supervisor.baseline_commit_oid = baseline;
+                }
+                link.runtime_workspace_roots
+                    .clone_from(&turn.request.runtime_workspace_roots);
+                if let Some(managed) = managed_paths {
+                    link.managed_worktree_paths = managed;
+                }
+                link.updated_at = now_ms();
+                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+            })
+            .ok_or_else(unavailable)
+    }
+
+    fn persist_prepared_project_workspace(
         &self,
         turn: &SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {

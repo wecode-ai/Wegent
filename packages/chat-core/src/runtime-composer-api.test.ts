@@ -59,6 +59,11 @@ describe('addressed composer catalogs', () => {
     const request = vi.fn().mockResolvedValue(snapshot)
     const listCloud = vi.fn().mockResolvedValue([])
     const api = createRuntimeComposerApi({ request }, listCloud)
+    const device = await api.readCatalog({ ...address, runtime: 'codex' }, true, {
+      deviceOnly: true,
+    })
+    expect(device.projectPluginIds).toEqual(['tool@local'])
+    expect(listCloud).not.toHaveBeenCalled()
     expect((await api.readCatalog(address)).cloudInstalledPlugins).toEqual([])
     expect(listCloud).toHaveBeenCalledWith('remote-device')
     listCloud.mockRejectedValueOnce(new Error('cloud inventory unavailable'))
@@ -78,6 +83,36 @@ describe('addressed composer catalogs', () => {
     } finally {
       warning.mockRestore()
     }
+  })
+  it('uses the selected workspace runtime and surfaces provider-native capabilities', async () => {
+    const target = {
+      deviceId: 'remote-device',
+      scope: 'workspace' as const,
+      workspacePath: '/repo',
+      runtime: 'claude_code',
+    }
+    const request = vi.fn().mockResolvedValue({
+      ...snapshot,
+      taskId: null,
+      scope: 'workspace',
+      workspacePath: '/repo',
+      runtime: 'claude_code',
+      localSkills: [
+        { name: 'review', path: '/repo/.claude/skills/review/SKILL.md', source: 'claude_code' },
+      ],
+    })
+    const listCloud = vi.fn()
+    const api = createRuntimeComposerApi({ request }, listCloud)
+    expect(await api.readCatalog(target)).toMatchObject({
+      runtime: 'claude_code',
+      skills: [{ name: 'review', source: 'claude_code' }],
+    })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.composer.catalog.read',
+      { scope: 'workspace', workspacePath: '/repo', runtime: 'claude_code', forceRefresh: false },
+      target.deviceId
+    )
+    expect(listCloud).not.toHaveBeenCalled()
   })
   it('uses the selected device and task, leaving workspace resolution to the executor', async () => {
     const request = vi.fn().mockResolvedValue(snapshot)
@@ -173,6 +208,25 @@ describe('addressed composer catalogs', () => {
     await expect(api.readCatalog(address)).rejects.toThrow('offline')
     await expect(api.readCatalog({ ...address, taskId: '' })).rejects.toThrow('required')
     expect(request).toHaveBeenCalledTimes(3)
+  })
+  it('reads and validates registered plugin images on the target device', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ mimeType: 'image/svg+xml', bytesBase64: 'PHN2Zy8+' })
+      .mockResolvedValueOnce({ mimeType: 'image/png' })
+    const api = createRuntimeComposerApi({ request }, async () => [])
+    await expect(api.readPluginImage('device-b', '/plugins/pdf/icon.svg')).resolves.toEqual({
+      mimeType: 'image/svg+xml',
+      bytesBase64: 'PHN2Zy8+',
+    })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.composer.plugin_image.read',
+      { path: '/plugins/pdf/icon.svg' },
+      'device-b'
+    )
+    await expect(api.readPluginImage('device-b', '/plugins/pdf/bad.png')).rejects.toThrow()
+    await expect(api.readPluginImage('', '/plugins/pdf/icon.svg')).rejects.toThrow('required')
+    await expect(api.readPluginImage('device-b', '')).rejects.toThrow('required')
   })
   it('keeps the device command decoder used by other device tools', () => {
     const alpha = { name: 'Alpha', path: '/alpha', source_priority: 1, mtime: 2 }

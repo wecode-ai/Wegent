@@ -20,6 +20,7 @@ export const APPLICATION_MENU_ACTIONS = {
   newTaskTab: 'new-task-tab',
   newProjectSpaceTab: 'new-project-space-tab',
   closeTab: 'close-tab',
+  closeCurrent: 'close-current',
   openSearch: 'open-search',
   toggleSidebar: 'toggle-sidebar',
   toggleSidePanel: 'toggle-side-panel',
@@ -85,6 +86,7 @@ export interface ApplicationMenuDependencies {
   /** Closes the window that currently owns the native menu. */
   closeWindow?: () => BrowserWindow | null
   dispatch: (action: ApplicationMenuAction, window: BrowserWindow) => void
+  refreshWindow?: (window: BrowserWindow) => void
   openDevTools: (window: BrowserWindow) => void
   openLogDirectory: () => Promise<void>
   openProcessExplorer: () => Promise<void>
@@ -355,7 +357,13 @@ export class ApplicationMenu {
             label: labels.closeTab,
             accelerator: 'CommandOrControl+W',
             visible: false,
-            click: this.dispatch('close-tab'),
+            click: (_item, _window, event) => {
+              // Cocoa passes the Command modifier even when the menu item is hidden.
+              const shortcut =
+                (mac && (event.triggeredByAccelerator || event.metaKey)) ||
+                (platform === 'win32' && event.triggeredByAccelerator)
+              this.dispatch(shortcut ? 'close-current' : 'close-tab')()
+            },
           },
         ],
       },
@@ -404,7 +412,12 @@ export class ApplicationMenu {
             id: 'view.refresh',
             label: labels.refresh,
             accelerator: 'CommandOrControl+R',
-            click: () => this.withWindow(window => window.webContents.reload()),
+            click: () =>
+              this.withWindow(window =>
+                this.dependencies.refreshWindow
+                  ? this.dependencies.refreshWindow(window)
+                  : window.webContents.reload()
+              ),
           },
           separator,
           {

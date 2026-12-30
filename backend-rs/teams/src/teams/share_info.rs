@@ -11,7 +11,7 @@
 //! 1. Resolve the SHA-256 hash of the opaque share token to an active
 //!    `share_links` row, then read the active `users` row (`User.id`,
 //!    `is_active`) and the active Team `kinds` row (`Kind.id`, `kind`,
-//!    `is_active`, no owner predicate), rendering `user_name` and the Team
+//!    `is_active`, owner required), rendering `user_name` and the Team
 //!    `name`/`spec.bind_mode`.
 //! 2. Any decode, parse, user read, or Team read failure is the route's
 //!    `400 "Invalid share token"`.
@@ -106,11 +106,44 @@ struct TeamKindRow {
     kinds_updated_at: NaiveDateTime,
 }
 
-#[derive(Debug, FromMysqlRow)]
+#[path = "share_join.rs"]
+mod join;
+
+const LINK_COLUMNS: &str = "share_links.id AS share_links_id, \
+    share_links.resource_type AS share_links_resource_type, share_links.resource_id AS share_links_resource_id, \
+    share_links.share_token AS share_links_share_token, share_links.token_hash AS share_links_token_hash, \
+    share_links.token_version AS share_links_token_version, share_links.require_approval AS share_links_require_approval, \
+    share_links.default_role AS share_links_default_role, share_links.expires_at AS share_links_expires_at, \
+    share_links.created_by_user_id AS share_links_created_by_user_id, share_links.is_active AS share_links_is_active, \
+    share_links.created_at AS share_links_created_at, share_links.updated_at AS share_links_updated_at";
+
+#[derive(FromMysqlRow)]
 struct TeamShareLinkRow {
-    resource_id: i64,
-    created_by_user_id: i64,
-    token_version: i32,
+    share_links_id: i64,
+    share_links_resource_id: i64,
+    share_links_created_by_user_id: i64,
+    share_links_token_version: i32,
+    share_links_expires_at: NaiveDateTime,
+    share_links_default_role: Option<String>,
+    share_links_require_approval: bool,
+}
+
+async fn find_link(mysql: &impl Mysql, token: &str) -> Result<TeamShareLinkRow, FastApiError> {
+    let hash = wegent_identity::share_token::token_hash(token);
+    mysql
+        .fetch_optional(
+            format!(
+                "SELECT {LINK_COLUMNS} FROM share_links \
+             WHERE (share_links.token_hash = ? OR share_links.token_hash IS NULL \
+             AND share_links.token_version = 1 \
+             AND sha2(replace(replace(share_links.share_token, '%2B', '+'), '%3D', '='), 256) = ?) \
+             AND share_links.resource_type = 'Team' AND share_links.is_active IS true LIMIT 1"
+            ),
+            (hash.as_str(), hash.as_str()),
+        )
+        .await
+        .map_err(unhandled)?
+        .ok_or_else(|| bad_request(INVALID_SHARE_TOKEN))
 }
 
 /// GET /api/teams/share/info: optional session for version-aware authorization.
@@ -127,6 +160,7 @@ async fn get_team_share_info(
         state,
         share_token,
         current_user.as_ref().map(|user| i64::from(user.id)),
+        false,
     )
     .await
 }
@@ -136,33 +170,16 @@ async fn team_share_info(
     state: &TeamsState,
     share_token: &str,
     viewer_id: Option<i64>,
+    joining: bool,
 ) -> Result<TeamShareInfo, FastApiError> {
-    let share_link: Option<TeamShareLinkRow> = state
-        .mysql
-        .fetch_optional(
-            "SELECT share_links.resource_id AS resource_id, \
-             share_links.created_by_user_id AS created_by_user_id, \
-             share_links.token_version AS token_version \
-             FROM share_links WHERE (share_links.token_hash = ? OR \
-             (share_links.token_hash IS NULL AND share_links.token_version = 1 \
-              AND SHA2(REPLACE(REPLACE(share_links.share_token, '%2B', '+'), '%3D', '='), 256) = ?)) \
-             AND share_links.resource_type = 'Team' \
-             AND share_links.is_active = true \
-             AND share_links.expires_at > UTC_TIMESTAMP() LIMIT 1",
-            (
-                wegent_identity::share_token::token_hash(share_token),
-                wegent_identity::share_token::token_hash(share_token),
-            ),
-        )
-        .await
-        .map_err(unhandled)?;
-    let Some(link) = share_link else {
+    let link = find_link(&state.mysql, share_token).await?;
+    if chrono::Utc::now().naive_utc() > link.share_links_expires_at {
         return Err(bad_request(INVALID_SHARE_TOKEN));
-    };
-    let user_id = link.created_by_user_id;
-    let team_id = link.resource_id;
+    }
+    let user_id = link.share_links_created_by_user_id;
+    let team_id = link.share_links_resource_id;
     if let Some(viewer) =
-        wegent_identity::share_token::legacy_viewer(link.token_version, viewer_id)?
+        wegent_identity::share_token::legacy_viewer(link.share_links_token_version, viewer_id)?
     {
         let owned = owned_active_team(&state.mysql, team_id, viewer)
             .await
@@ -191,7 +208,7 @@ async fn team_share_info(
     let user = active_user(&state.mysql, user_id)
         .await
         .map_err(unhandled)?;
-    let team = active_team(&state.mysql, team_id)
+    let team = owned_active_team(&state.mysql, team_id, user_id)
         .await
         .map_err(unhandled)?;
     let (Some(user), Some(team)) = (user, team) else {
@@ -205,6 +222,9 @@ async fn team_share_info(
     let user_name = user.users_user_name;
     let team_name = team.kinds_name;
 
+    if joining && viewer_id == Some(user_id) {
+        return Err(bad_request("Cannot join your own shared team"));
+    }
     // `get_share_info`: re-read the Team owned by the token user.
     let owned = owned_active_team(&state.mysql, team_id, user_id)
         .await
@@ -236,26 +256,6 @@ where
             )
             .as_str(),
             (user_id,),
-        )
-        .await
-}
-
-/// `db.query(Kind).filter(Kind.id == team_id, Kind.kind == "Team",
-/// Kind.is_active == True).first()`: the decode-time read, which does not
-/// constrain the owner.
-async fn active_team<M>(mysql: &M, team_id: i64) -> MysqlResult<Option<TeamKindRow>>
-where
-    M: Mysql,
-{
-    mysql
-        .fetch_optional(
-            format!(
-                "SELECT {KIND_COLUMNS} \nFROM kinds \n\
-                 WHERE kinds.id = ? AND kinds.kind = 'Team' \
-                 AND kinds.is_active = true \n LIMIT 1"
-            )
-            .as_str(),
-            (team_id,),
         )
         .await
 }
@@ -311,7 +311,7 @@ fn team_bind_mode(team_json: &Value) -> Result<Option<Vec<String>>, FastApiError
 
 /// FastAPI's `Query(...)` rejection for a missing required parameter.
 fn missing_share_token() -> FastApiError {
-    FastApiError::validation(serde_json::json!([
+    FastApiError::request_validation(serde_json::json!([
         {
             "type": "missing",
             "loc": ["query", "share_token"],
@@ -416,9 +416,11 @@ mod tests {
     fn missing_share_token_matches_the_fastapi_query_error() {
         let error = missing_share_token();
         assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = error.body_json();
+        assert_eq!(body["detail"], "Request parameter validation failed");
         assert_eq!(
-            error.validation_detail(),
-            r#"[{"type":"missing","loc":["query","share_token"],"msg":"Field required","input":null}]"#
+            body["errors"],
+            serde_json::json!([{"type":"missing","loc":["query","share_token"],"msg":"Field required","input":null}])
         );
     }
 
@@ -439,21 +441,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decode_time_team_read_does_not_constrain_the_owner() {
+    async fn link_lookup_checks_activity_and_loads_expiry_for_validation() {
         let capture = KindQueryCapture::default();
-        assert!(active_team(&capture, 42).await.unwrap().is_none());
+        assert!(find_link(&capture, "sample").await.is_err());
         let queries = capture.queries();
         assert_eq!(queries.len(), 1);
         assert!(
             queries[0]
                 .sql
-                .contains("WHERE kinds.id = ? AND kinds.kind = 'Team'")
+                .contains("share_links.expires_at AS share_links_expires_at")
         );
-        // The projection selects `kinds.user_id`, but the decode-time WHERE
-        // clause must not constrain the owner.
-        assert!(!queries[0].sql.contains("AND kinds.user_id"));
-        assert_eq!(queries[0].args, 1);
-        assert_eq!(queries[0].first_integer, Some(42));
+        assert!(
+            queries[0]
+                .sql
+                .contains("share_links.is_active IS true LIMIT 1")
+        );
+        assert_eq!(queries[0].args, 2);
     }
 
     #[tokio::test]

@@ -20,11 +20,22 @@ pub fn load_saved_session_id(request: &ExecutionRequest) -> Option<String> {
         return None;
     }
 
-    read_session_file(request).or_else(|| seed_inherited_session(request))
+    request
+        .bound_claude_session_id
+        .clone()
+        .or_else(|| read_session_file(request))
+        .or_else(|| seed_inherited_session(request))
 }
 
 pub fn save_session_id(request: &ExecutionRequest, session_id: &str) {
-    save_runtime_session(request, CLAUDE_SESSION_MARKER, session_id);
+    if request.claude_edit.is_none()
+        && request
+            .bound_claude_session_id
+            .as_deref()
+            .is_none_or(|bound| bound == session_id)
+    {
+        save_runtime_session(request, CLAUDE_SESSION_MARKER, session_id);
+    }
 }
 
 pub fn saved_executor_session(request: &ExecutionRequest) -> Option<Value> {
@@ -34,12 +45,20 @@ pub fn saved_executor_session(request: &ExecutionRequest) -> Option<Value> {
         _ => return None,
     };
     let session_id = read_runtime_session(request, marker)?;
+    Some(executor_session(request, agent, id_key, &session_id))
+}
+
+pub fn observed_claude_session(request: &ExecutionRequest, session_id: &str) -> Value {
+    executor_session(request, "ClaudeCode", "sessionId", session_id)
+}
+
+fn executor_session(request: &ExecutionRequest, agent: &str, id_key: &str, id: &str) -> Value {
     let mut session = json!({ "agent": agent });
-    session[id_key] = Value::String(session_id);
+    session[id_key] = json!(id);
     if let Some(bot_id) = bot_id(&request.bot) {
-        session["botId"] = Value::String(bot_id);
+        session["botId"] = json!(bot_id);
     }
-    Some(session)
+    session
 }
 
 /// Resolve the session that launch will resume without creating or deleting a marker.
@@ -48,9 +67,11 @@ pub fn resumed_session_id(request: &ExecutionRequest) -> Option<String> {
         return None;
     }
     match request.resolved_agent_kind() {
-        AgentKind::ClaudeCode => {
-            read_session_file(request).or_else(|| inherited_session_id(request))
-        }
+        AgentKind::ClaudeCode => request
+            .bound_claude_session_id
+            .clone()
+            .or_else(|| read_session_file(request))
+            .or_else(|| inherited_session_id(request)),
         AgentKind::CodeX => read_runtime_session(request, CODEX_THREAD_MARKER)
             .or_else(|| inherited_codex_thread_id(request)),
         _ => None,
@@ -104,6 +125,18 @@ fn seed_inherited_session(request: &ExecutionRequest) -> Option<String> {
     let session_id = inherited_session_id(request)?;
     save_session_id(request, &session_id);
     Some(session_id)
+}
+
+/// Ordinary native bindings must match the same Bot (including chat without a Bot).
+pub fn claude_session_for_bound_bot(request: &ExecutionRequest, binding: &Value) -> Option<String> {
+    if binding["agent"] != "ClaudeCode" {
+        return None;
+    }
+    let stored_bot = binding.get("botId").map(value_to_identifier);
+    if stored_bot == Some(None) || bot_id(&request.bot) != stored_bot.flatten() {
+        return None;
+    }
+    value_string(binding.get("sessionId"))
 }
 
 fn inherited_session_id(request: &ExecutionRequest) -> Option<String> {

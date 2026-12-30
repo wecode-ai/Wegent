@@ -142,10 +142,15 @@ impl RuntimeWorkRpcHandler {
             ) else {
                 continue;
             };
-            if !self.local_task_link(source).is_some_and(|link| {
-                owned_role_task(&link, user, &self.device_id)
-                    && !matches!(link.status.as_str(), "archived" | "cancelled")
-            }) {
+            if !self
+                .store
+                .read_task(source, |link| {
+                    owned_role_task(link, user, &self.device_id)
+                        && !matches!(link.status.as_str(), "archived" | "cancelled")
+                        && coordination_is_current(link, &row)
+                })
+                .unwrap_or(false)
+            {
                 store
                     .record_stand_in_role_route_failure(
                         &id,
@@ -337,7 +342,14 @@ impl RuntimeWorkRpcHandler {
                 return record_reply(&store, &json!(true), &json!(link.status), true);
             }
         }
-        self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
+        self.validate_role_attempt_state_with_store(
+            Some(&store),
+            link.as_ref(),
+            intent,
+            user,
+            attempt,
+            retrying,
+        )?;
         if primary_task && link.is_none() {
             store
                 .materialize_implicit_primary(user, &self.device_id)
@@ -429,6 +441,17 @@ impl RuntimeWorkRpcHandler {
             error
         };
         let cancelling = payload["cancel"] == true;
+        let check = if payload["ownerContinuation"] == true {
+            if cancelling
+                || !intent[ISSUE_GRANT].is_object()
+                || payload["resolveTaskPermissions"] == true
+            {
+                return Err(denied());
+            }
+            IssueRoleCheck::OwnerContinuation
+        } else {
+            IssueRoleCheck::Delegation
+        };
         let bound_grant = has_bound_role_grant(intent) && !cancelling;
         let connection = if bound_grant {
             self.verify_role_grant_connection(&connection, user)
@@ -470,6 +493,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"verified":true}));
         }
         if !settings["lifecycle"]["status"].is_null()
+            || !check.matches_coordination(&actor, &request)
             || (intent["dependsOn"].is_array() && !request["dependencyEvidence"].is_array())
             || (intent["followupRequestId"].is_string() && payload["resumeExistingTask"] != true)
         {
@@ -486,15 +510,19 @@ impl RuntimeWorkRpcHandler {
         if issue_delegation {
             // Descendants verify the provenance of a historical route. For
             // same-device work, that ancestor route is not a new dispatch.
-            let (_, allowed) = self
-                .validate_issue_task_source(
+            let (issue, allowed) = self
+                .check_issue_source(
                     &store,
                     &actor,
                     &settings,
                     user,
                     target.filter(|_| require_cross_device),
+                    check,
                 )
                 .await
+                .map_err(|error| log_denial("issue_context", error))?;
+            check
+                .validate_role_assignment(&actor, &issue, &request)
                 .map_err(|error| log_denial("issue_context", error))?;
             if require_cross_device && !allowed {
                 return Ok(json!({"verified":false,"issueChannelCrossDeviceAllowed":false}));
@@ -531,30 +559,42 @@ impl RuntimeWorkRpcHandler {
             {
                 return Ok(json!({"verified":false}));
             }
-            directory
-                .into_iter()
-                .filter(|_| intent["roleDelegation"]["team"] != true)
-                .filter(|role| role["id"] != "@primary")
-                .map(|role| {
-                    json!({"id":role["id"],"name":role["name"],"prompt":role["prompt"],
-                        "enabled":role["enabled"],"executionDeviceId":role["executionDeviceId"]})
-                })
-                .collect()
+            if check == IssueRoleCheck::OwnerContinuation
+                || intent["roleDelegation"]["team"] == true
+            {
+                Vec::new()
+            } else {
+                directory
+                    .into_iter()
+                    .filter(|role| role["id"] != "@primary")
+                    .map(|role| {
+                        json!({"id":role["id"],"name":role["name"],"prompt":role["prompt"],
+                            "enabled":role["enabled"],"executionDeviceId":role["executionDeviceId"]})
+                    })
+                    .collect()
+            }
         };
         let role_grant_authorized = self.role_grant_is_authorized(&actor, intent);
         if !primary && bound_grant && !role_grant_authorized {
             return Ok(json!({"verified":false}));
         }
-        let mut result = json!({"verified":true,"roleDirectory":routes,"retrying":role_request_is_retry(&request),
-            "roleGrantAuthorized":role_grant_authorized});
-        if !primary {
-            result["dependencyEvidence"] = request["dependencyEvidence"].clone();
-        }
+        // An owner continuation proof cannot be used to admit a new dispatch.
+        let mut result = if check == IssueRoleCheck::OwnerContinuation {
+            json!({"ownerContinuationVerified":role_grant_authorized})
+        } else {
+            let mut proof = json!({"verified":true,"roleDirectory":routes,"retrying":role_request_is_retry(&request),
+                "roleGrantAuthorized":role_grant_authorized});
+            if !primary {
+                proof["dependencyEvidence"] = request["dependencyEvidence"].clone();
+            }
+            proof
+        };
         Box::pin(self.revalidate_issue_grant_within(
             &actor,
             intent,
             issue_budget,
             require_cross_device,
+            check,
         ))
         .await?;
         // Make the account grant the last external read before signing.
@@ -609,6 +649,7 @@ impl RuntimeWorkRpcHandler {
                     .is_some_and(|current| {
                         current["attempt"].as_u64().unwrap_or(0) == attempt
                             && current["cancelGroup"] != true
+                            && current["preparedCoordination"] == request["preparedCoordination"]
                             && (primary
                                 || current["dependencyEvidence"] == request["dependencyEvidence"])
                     })
@@ -617,7 +658,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if issue_delegation {
-            self.recheck_remote_issue_policy(&store, &actor, &settings, user)?;
+            self.recheck_remote_issue_policy(&store, &actor, &settings, user, check)?;
         }
         Ok(result)
     }
@@ -628,8 +669,9 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         checked_settings: &Value,
         user: i64,
+        check: IssueRoleCheck,
     ) -> Result<(), AppIpcError> {
-        self.validate_issue_delegation_source(actor, checked_settings, user)?;
+        self.checked_issue_role(actor, checked_settings, user, check)?;
         // The final committed settings read is the policy admission point.
         // No external call separates this check from the verification receipt.
         let current_settings = store
@@ -677,6 +719,8 @@ mod primary_task_tests {
         );
         let server = tokio::spawn(async move { axum::serve(listener, account).await.unwrap() });
         let root = tempfile::tempdir().unwrap();
+        // Initialize the shared journal before exposing the home to runtime index writers.
+        let store = LocalTaskStore::open(root.path().join("data/tasks.sqlite")).unwrap();
         let mut handler = {
             let _guard = crate::test_env::lock();
             let _home = super::super::super::tests::ScalarEnv::set(
@@ -725,7 +769,7 @@ mod primary_task_tests {
             "ownerRequest":owner,"roleDelegation":metadata,
             "execution":{"deviceId":"target","modelName":"chosen-model","projectKey":"chosen-project"}
         });
-        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        assert_eq!(store.path(), handler.task_store_path.as_ref());
         store
             .reserve_stand_in_role_request(
                 &id,
@@ -811,8 +855,10 @@ mod primary_task_tests {
             .invalidate_stand_in_owner_request(source_id)
             .unwrap();
         let latest = next_owner(&mut execution, "after-stop-command");
-        handler.store = crate::runtime_work::store::RuntimeWorkStore::new(
+        handler.store = crate::runtime_work::store::RuntimeWorkStore::open_device(
             handler.store.index_path().to_path_buf(),
+            handler.task_store_path.as_ref(),
+            false,
         );
         assert!(admitted_primary_followup(&owner, &latest));
         assert_eq!(

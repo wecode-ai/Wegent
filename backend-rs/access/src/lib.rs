@@ -18,3 +18,4 @@ pub mod group_queries;
 pub mod entity_resources;
 pub mod task_membership;
 pub mod team_access_policy;
+pub mod workspace_visibility;

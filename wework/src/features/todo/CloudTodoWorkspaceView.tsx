@@ -1,3 +1,4 @@
+import { ProjectWebActions } from './ProjectWebActions'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Checkbox as ControlCheckbox } from '@wegent/collaboration/controls/Checkbox'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -14,7 +15,6 @@ import { isDefaultWorkItemProject } from '@/api/deliveries'
 import {
   CollaborationProjectViewShell,
   ProjectBoardSettingsDialog,
-  ProjectCreateDialog,
   projectCreateLabels,
   type CollaborationIssue,
   type CollaborationProject,
@@ -32,10 +32,10 @@ import { CloudProjectManageView } from './CloudProjectManageView'
 import { projectSpaceKey, projectSpaceRef, sameProjectSpace } from './projectSpaceSelection'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
 import { GlobalTodoSearch } from './GlobalTodoSearch'
+import { CloudProjectCreateDialog } from '@/features/todo/CloudProjectCreateDialog'
 import { parseDingTalkAITableLink } from './projectProviderConfig'
 import { TaskSearchPanel } from './TaskSearchPanel'
-import { TodoEditor } from './TodoEditor'
-import { IssueComposer } from './IssueComposer'
+import { IssueComposer, TodoEditor } from './IssueEditorViews'
 import type { CloudTodoWorkspaceData } from './useCloudTodoWorkspaceData'
 import type { createCloudTodoProjectActions } from './cloudTodoProjectActions'
 import type { createCloudTodoBoardActions } from './cloudTodoBoardActions'
@@ -59,7 +59,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
     cloudWorkspace,
     projectSpaceApis,
     localProjectManageApi,
-    availableProjectSpaceApis,
+    createCloudProject,
     projects,
     replaceProject,
     prependProject,
@@ -93,7 +93,6 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
     setBoardSettingsOpen,
     selectedItem,
     setSelectedItem,
-    setLocalProjectMembers,
     items,
     backgroundTaskItemId,
     createProjectOpen,
@@ -332,16 +331,18 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 hasCreateAction={projectView === 'board' && canCreateBoardTask}
                 renderRightActions={({ actionRefs, level, showLabels }) => (
                   <>
+                    {!isMyTasksBoard && <ProjectWebActions project={selectedProject} />}
                     {projectView === 'board' && level < 2 ? (
                       <>
                         <Tooltip
                           label={
                             boardParent || isMyTasksBoard
                               ? t('todo.search_tasks', '搜索任务')
-                              : t('todo.search_issues', '搜索 Issue')
+                              : t('todo.search_issues', '搜索事项')
                           }
                           side="bottom"
                           align="end"
+                          onlyWhenTruncated
                         >
                           <ControlButton
                             variant="unstyled"
@@ -351,7 +352,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             aria-label={
                               boardParent || isMyTasksBoard
                                 ? t('todo.search_tasks', '搜索任务')
-                                : t('todo.search_issues', '搜索 Issue')
+                                : t('todo.search_issues', '搜索事项')
                             }
                             onClick={() => setProjectSearchOpen(current => !current)}
                             className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-2.5 text-xs text-text-secondary transition hover:bg-muted"
@@ -360,7 +361,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             {showLabels
                               ? boardParent || isMyTasksBoard
                                 ? t('todo.search_tasks', '搜索任务')
-                                : t('todo.search_issues', '搜索 Issue')
+                                : t('todo.search_issues', '搜索事项')
                               : null}
                           </ControlButton>
                         </Tooltip>
@@ -369,10 +370,11 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             label={
                               boardParent || isMyTasksBoard
                                 ? t('todo.new_task', '新建任务')
-                                : t('todo.new_issue', '新建 Issue')
+                                : t('todo.new_issue', '新建事项')
                             }
                             side="bottom"
                             align="end"
+                            onlyWhenTruncated
                           >
                             <ControlButton
                               variant="unstyled"
@@ -382,7 +384,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                               aria-label={
                                 boardParent || isMyTasksBoard
                                   ? t('todo.new_task', '新建任务')
-                                  : t('todo.new_issue', '新建 Issue')
+                                  : t('todo.new_issue', '新建事项')
                               }
                               onClick={() =>
                                 boardParent ? openTodoCreation(boardParent) : openIssueCreation()
@@ -393,7 +395,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                               {showLabels
                                 ? boardParent || isMyTasksBoard
                                   ? t('todo.new_task', '新建任务')
-                                  : t('todo.new_issue', '新建 Issue')
+                                  : t('todo.new_issue', '新建事项')
                                 : null}
                             </ControlButton>
                           </Tooltip>
@@ -424,7 +426,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                                   label:
                                     boardParent || isMyTasksBoard
                                       ? t('todo.search_tasks', '搜索任务')
-                                      : t('todo.search_issues', '搜索 Issue'),
+                                      : t('todo.search_issues', '搜索事项'),
                                   icon: Search,
                                   testId: 'cloud-project-header-more-search',
                                   onSelect: () => setProjectSearchOpen(true),
@@ -439,7 +441,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                         label={
                           boardParent || isMyTasksBoard
                             ? t('todo.new_task', '新建任务')
-                            : t('todo.new_issue', '新建 Issue')
+                            : t('todo.new_issue', '新建事项')
                         }
                         side="bottom"
                         align="end"
@@ -452,7 +454,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                           aria-label={
                             boardParent || isMyTasksBoard
                               ? t('todo.new_task', '新建任务')
-                              : t('todo.new_issue', '新建 Issue')
+                              : t('todo.new_issue', '新建事项')
                           }
                           onClick={() =>
                             boardParent ? openTodoCreation(boardParent) : openIssueCreation()
@@ -600,9 +602,8 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
           />
         )}
         {createProjectOpen && (
-          <ProjectCreateDialog
-            targets={availableProjectSpaceApis}
-            defaultLocation={projectSpaceApis.defaultLocation}
+          <CloudProjectCreateDialog
+            create={createCloudProject}
             allowDingTalkAITable
             labels={projectCreateLabels[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']}
             host={{
@@ -625,24 +626,14 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
               },
             }}
             onClose={() => setCreateProjectOpen(false)}
-            onCreated={(project, location) => {
+            onCreated={project => {
               const weworkProject = toWeworkCloudProject(project)
               const locatedProject: LocatedCloudProject = {
                 ...weworkProject,
-                project_store: location === 'local' ? 'local' : 'backend',
-                location,
+                project_store: 'backend',
+                location: 'cloud',
               }
               prependProject(locatedProject)
-              const membersRequest =
-                location === 'local'
-                  ? projectSpaceApis.local?.listCloudProjectMembers(weworkProject.id)
-                  : undefined
-              if (membersRequest) {
-                const spaceKey = projectSpaceKey(projectSpaceRef(locatedProject))
-                void membersRequest.then(members =>
-                  setLocalProjectMembers(current => ({ ...current, [spaceKey]: members }))
-                )
-              }
               applyProjectSelection(locatedProject)
               onActiveProjectChange?.(locatedProject)
               setCreateProjectOpen(false)
@@ -659,7 +650,6 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 ? { sharedApi: cloudWorkspaceApi! }
                 : { api: createTodoApi! })}
               projectChatAgentApi={selectedProjectAgentApi}
-              teamApi={services.teamApi}
               project={createTodoProject}
               deviceNamesById={deviceNamesById}
               onAddAssigneeMember={

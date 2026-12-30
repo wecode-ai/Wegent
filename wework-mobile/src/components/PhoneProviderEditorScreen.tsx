@@ -1,19 +1,14 @@
 import * as Crypto from 'expo-crypto'
 import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, View } from 'react-native'
-import { Text } from 'react-native-paper'
 import { type ModelApiFormat, type PhoneProviderDraft } from '@/services/phoneModelProviders'
 import type { LocalRuntime } from '@/services/localRuntime'
 import { LOCAL_MODEL_PROVIDER_PROFILES } from '../../../wework/src/features/model-settings/localModelProviders'
 import { detectProviderPreset } from '../../../wework/src/features/model-settings/providerPresets'
+import { SettingsGroup, SettingsPage, SettingsRow, settingsStyles } from './SettingsScreen'
 import {
-  SettingsAction,
-  SettingsGroup,
-  SettingsPage,
-  SettingsRow,
-  settingsStyles,
-} from './SettingsScreen'
-import {
+  AdvancedRow,
+  protocolOptions,
   ProviderChoices,
   ProviderField,
   ProviderToggle,
@@ -21,10 +16,26 @@ import {
   usePhoneProviderOperation,
   useProviderDraftGuard,
 } from './PhoneProviderForms'
+import { Action, Group, Hint, useLocalColors } from './LocalSettingsUI'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { ModelPrivacyNotice } from './ModelPrivacyNotice'
 import { confirmModelDataSharing } from '@/services/privacyPolicy'
 import { confirmNativeAction } from '@/services/errorAlerts'
+
+function connectionEdited(initial: PhoneProviderDraft | null, draft: PhoneProviderDraft | null) {
+  if (!initial || !draft) return initial !== draft
+  const keys = [
+    'name',
+    'api_key',
+    'base_url',
+    'api_format',
+    'request_path',
+    'models_path',
+    'models_api_key_header',
+    'enabled',
+  ] as const
+  return keys.some(key => initial[key] !== draft[key])
+}
 
 export function PhoneProviderEditorScreen({
   providerId,
@@ -43,24 +54,26 @@ export function PhoneProviderEditorScreen({
 }) {
   const state = usePhoneProviderDraft(providerId)
   const operation = usePhoneProviderOperation(runtime, onChanged)
-  const initial = useRef<string | null>(null)
+  const initial = useRef<PhoneProviderDraft | null>(null)
   const [preset, setPreset] = useState('')
   const [choosing, setChoosing] = useState(!providerId)
   const [advanced, setAdvanced] = useState(false)
-  const [showKey, setShowKey] = useState(false)
+  const c = useLocalColors()
   const [savedId, setSavedId] = useState<string | null>(null)
   const finish = useProviderDraftGuard(
-    initial.current !== null && JSON.stringify(state.draft) !== initial.current,
+    providerId
+      ? !!initial.current && connectionEdited(initial.current, state.draft)
+      : !!state.draft,
     operation.writing,
     () => (savedId ? onSaved(savedId) : onBack())
   )
   useEffect(() => {
-    if (state.loading || initial.current !== null) return
+    if (!providerId || state.loading || initial.current !== null) return
     if (state.draft) {
-      initial.current = JSON.stringify(state.draft)
+      initial.current = state.draft
       setPreset(detectProviderPreset(state.draft))
     }
-  }, [state.loading, state.draft])
+  }, [providerId, state.loading, state.draft])
   const draft = state.draft
   const patch = (value: Partial<PhoneProviderDraft>) =>
     state.setDraft(current => (current ? { ...current, ...value } : current))
@@ -77,7 +90,6 @@ export function PhoneProviderEditorScreen({
       models_api_key_header: profile.modelsApiKeyHeader,
       models: [],
     }
-    initial.current = JSON.stringify(null)
     state.setDraft(next)
     setPreset(id)
     setChoosing(false)
@@ -93,8 +105,23 @@ export function PhoneProviderEditorScreen({
       }
     })
   return (
-    <SettingsPage title={providerId ? '编辑服务连接' : '添加服务商'} onBack={onBack} keyboard>
-      <ModelPrivacyNotice testID="provider-privacy" onReadPolicy={onPrivacy} />
+    <SettingsPage
+      title={providerId ? '编辑服务连接' : '添加服务商'}
+      onBack={onBack}
+      keyboard
+      actions={
+        draft &&
+        !choosing && (
+          <Action
+            id="provider-save"
+            color={c.link}
+            label="保存"
+            disabled={operation.busy || state.loading}
+            onPress={() => confirmModelDataSharing(save)}
+          />
+        )
+      }
+    >
       {state.loading && <ActivityIndicator />}
       {!providerId && choosing && (
         <SettingsGroup title="选择服务商">
@@ -111,24 +138,30 @@ export function PhoneProviderEditorScreen({
           ))}
         </SettingsGroup>
       )}
-      {draft && (
+      {draft && !choosing && (
         <View style={settingsStyles.form}>
           {!providerId && !choosing && (
-            <SettingsAction
-              testID="provider-change-preset"
-              secondary
-              disabled={
-                operation.busy || state.captured.current?.providers.some(row => row.id === draft.id)
-              }
-              onPress={() =>
-                confirmNativeAction('更换服务商？', '当前未保存的连接草稿将被替换。', {
-                  confirmLabel: '更换服务商',
-                  onConfirm: () => setChoosing(true),
-                })
-              }
-            >
-              更换服务商
-            </SettingsAction>
+            <SettingsGroup title="服务商">
+              <SettingsRow
+                testID="provider-change-preset"
+                icon="server-outline"
+                label={
+                  LOCAL_MODEL_PROVIDER_PROFILES.find(p => p.id === preset)?.displayName ??
+                  draft.name
+                }
+                detail="更换"
+                disabled={
+                  operation.busy ||
+                  state.captured.current?.providers.some(row => row.id === draft.id)
+                }
+                onPress={() =>
+                  confirmNativeAction('更换服务商？', '当前未保存的连接草稿将被替换。', {
+                    confirmLabel: '更换服务商',
+                    onConfirm: () => setChoosing(true),
+                  })
+                }
+              />
+            </SettingsGroup>
           )}
           <ProviderField
             id="provider-name"
@@ -142,34 +175,23 @@ export function PhoneProviderEditorScreen({
             id="provider-api-key"
             label="API Key"
             value={draft.api_key ?? ''}
-            secure={!showKey}
+            secure
+            visibilityID="provider-key-visibility"
             onChange={api_key => patch({ api_key: api_key || undefined })}
             placeholder={
               draft.api_key_configured ? '已安全保存，留空保留原密钥' : '服务无需鉴权时可留空'
             }
             disabled={operation.busy}
           />
-          <SettingsAction
-            testID="provider-key-visibility"
-            secondary
-            onPress={() => setShowKey(value => !value)}
-          >
-            {showKey ? '隐藏密钥' : '显示密钥'}
-          </SettingsAction>
-          <ProviderToggle
-            id="provider-enabled"
-            label="启用此服务连接"
-            value={draft.enabled !== false}
-            onChange={enabled => patch({ enabled })}
-            disabled={operation.busy}
-          />
-          <SettingsAction
-            testID="provider-advanced"
-            secondary
-            onPress={() => setAdvanced(value => !value)}
-          >
-            {advanced ? '收起连接设置' : '连接设置'}
-          </SettingsAction>
+          <Group>
+            <ProviderToggle
+              id="provider-enabled"
+              label="启用此服务连接"
+              value={draft.enabled !== false}
+              onChange={enabled => patch({ enabled })}
+              disabled={operation.busy}
+            />
+          </Group>
           {(preset === 'custom' || advanced) && (
             <>
               <ProviderField
@@ -184,12 +206,20 @@ export function PhoneProviderEditorScreen({
                 id="provider-protocol"
                 label="API 协议"
                 value={draft.api_format}
-                choices={(
-                  ['openai-responses', 'openai-chat-completions', 'anthropic-messages'] as const
-                ).map(value => ({ value, label: value }))}
+                choices={protocolOptions}
                 onChange={api_format => patch({ api_format, request_path: undefined })}
                 disabled={operation.busy}
               />
+            </>
+          )}
+          <AdvancedRow
+            id="provider-advanced"
+            label={preset === 'custom' ? '高级设置' : '连接与协议'}
+            expanded={advanced}
+            onToggle={() => setAdvanced(value => !value)}
+          />
+          {advanced && (
+            <>
               <ProviderField
                 id="provider-request-path"
                 label="请求路径（可选）"
@@ -219,14 +249,8 @@ export function PhoneProviderEditorScreen({
               />
             </>
           )}
-          <Text>保存服务连接后，可获取模型列表或手动添加多个模型。密钥由此连接下的模型共用。</Text>
-          <SettingsAction
-            testID="provider-save"
-            disabled={operation.busy || state.loading}
-            onPress={() => confirmModelDataSharing(save)}
-          >
-            保存并管理模型
-          </SettingsAction>
+          <Hint>同一服务商的模型共用地址和密钥。保存后可获取模型列表或手动添加。</Hint>
+          <ModelPrivacyNotice testID="provider-privacy" onReadPolicy={onPrivacy} />
         </View>
       )}
       {(state.error ?? operation.error) != null && (

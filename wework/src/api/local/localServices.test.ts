@@ -1,3 +1,10 @@
+import { cloudRunnerModels, type RunnerSelection } from '@wegent/collaboration'
+import {
+  registerRunnerSelectionHandler,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
+import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
+import { createRuntimeComposerPluginSource } from '@wegent/chat-core/runtime-composer-plugin-source'
 import '@/i18n'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import { updateAppPreferences } from '@/desktop/appPreferences'
@@ -22,7 +29,9 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import type { TurnFileChangesSummary, User } from '@/types/api'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
-import * as codexPlugins from './codexPlugins'
+import * as coreDshPlugins from '@/features/dsh-plugins/coreDshPlugins'
+import * as dshExtensions from '@/features/dsh-runtime/dshExtensions'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import {
   assignmentCloudExecutionFields,
   createAutomationApiFromIpc,
@@ -62,6 +71,19 @@ const AUTHENTICATED_CLOUD_USER: User = {
   id: 9,
   user_name: 'hongyu9',
   email: 'hongyu9@example.com',
+}
+
+function readyLocalServices(
+  deps: Parameters<typeof createLocalAppServices>[0],
+  runtime: Partial<LocalExecutorStatus> = {}
+) {
+  return createLocalAppServices({
+    ensure: vi
+      .fn()
+      .mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid', ...runtime }),
+    subscribe: vi.fn(),
+    ...deps,
+  })
 }
 
 describe('createLocalAppServices', () => {
@@ -105,6 +127,86 @@ describe('createLocalAppServices', () => {
     })
   })
 
+  test('rolls back local connection plugin enablement when hot activation fails', async () => {
+    const setEnabled = vi.spyOn(coreDshPlugins, 'setCoreDshPluginEnabled').mockResolvedValue([])
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({ code: 'connection_unavailable' })
+      expect(setEnabled.mock.calls).toEqual([
+        ['@wegent/dsh-connection-dingtalk', true],
+        ['@wegent/dsh-connection-dingtalk', false],
+      ])
+    } finally {
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
+  })
+
+  test('preserves rollback failure details when disabling after failed hot activation fails', async () => {
+    const rollbackFailure = new Error('manifest write failed')
+    const setEnabled = vi
+      .spyOn(coreDshPlugins, 'setCoreDshPluginEnabled')
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(rollbackFailure)
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({
+        code: 'connection_unavailable',
+        rollbackError: rollbackFailure,
+      })
+      expect(warn).toHaveBeenCalledWith(
+        '[Stand-in] Failed to roll back connection plugin enablement',
+        expect.objectContaining({
+          packageName: '@wegent/dsh-connection-dingtalk',
+          error: rollbackFailure,
+        })
+      )
+    } finally {
+      warn.mockRestore()
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
+  })
+
   test('keeps the selected DingTalk profile on readiness and resource requests', async () => {
     const request = vi.fn()
     const services = createLocalAppServices({
@@ -139,8 +241,9 @@ describe('createLocalAppServices', () => {
   })
 
   test('loads project plugins from disk without either online Codex catalog', async () => {
+    const pluginService = resolveRuntimeProviderExtension('plugins')
     const listFromDisk = vi
-      .spyOn(codexPlugins, 'listLocalInstalledPluginsFromDisk')
+      .spyOn(pluginService, 'listLocalInstalledPluginsFromDisk')
       .mockResolvedValue([])
     try {
       const services = createLocalAppServices({ subscribe: vi.fn().mockResolvedValue(vi.fn()) })
@@ -164,6 +267,13 @@ describe('createLocalAppServices', () => {
     { prepared: false, source: undefined, pendingModel: false },
     { prepared: true, source: undefined, pendingModel: true },
   ])('snapshots local assignment runtimes with %j', async ({ prepared, source, pendingModel }) => {
+    const removed = {
+      source: 'native',
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'removed',
+    } as const
+    let previousRuntime: 'codex' | 'claude_code' = removed.runtime
     const assignmentModelName = pendingModel ? 'local-model:assignment-pending' : 'gpt-5.6-sol'
     if (pendingModel) {
       saveLocalModelConfig({
@@ -308,8 +418,23 @@ describe('createLocalAppServices', () => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === 'runtime.codex.catalog.custom.write') return {}
       if (method === 'runtime.codex.app_server.restart') return { restarted: true }
-      if (method === 'projects.list') return [project]
-      if (method === 'todos.get') return task
+      if (method === 'projects.get') return project
+      if (method === 'todos.get')
+        return params?.comment_agent_id
+          ? { ...task, comment_model: { ...removed, runtime: previousRuntime } }
+          : task
+      if (method === 'todos.comment.list')
+        return params?.after_sequence === 0
+          ? [
+              {
+                message_id: 'trigger',
+                sequence_number: 1,
+                content: 'Review',
+                metadata: { mentions: [{ type: 'agent', id: 'reviewer' }] },
+              },
+            ]
+          : []
+      if (method === 'executions.enqueue') return {}
       if (method === 'runtime.runner.catalog') {
         return {
           runtimes: ['codex'],
@@ -327,6 +452,11 @@ describe('createLocalAppServices', () => {
       if (method === 'chat_agents.list') {
         return params?.project_id === 'project-1'
           ? [
+              {
+                ...agent('reviewer', 'Reviewer', 'reviewer-mcp'),
+                execution_policy: { mode: 'fixed', environment_id: 'local-device' },
+                model_policy: { mode: 'user_select' },
+              },
               agent('worker', 'Worker', 'worker-mcp', 'project-1', [
                 { name: assignmentModelName, type: 'runtime', namespace: 'default' },
                 { name: 'gpt-5.6-luna', type: 'runtime', namespace: 'default' },
@@ -357,6 +487,10 @@ describe('createLocalAppServices', () => {
       subscribe: vi.fn().mockResolvedValue(vi.fn()),
       user: AUTHENTICATED_CLOUD_USER,
       listCloudModels,
+      cloudModelGateway: {
+        baseUrl: 'https://cloud.example/api/runtime-work/llm-responses-proxy',
+        apiKey: 'test-token',
+      },
     })
 
     await services.deliveryApi!.assignLoopItem('project-1', 'LOCAL-1', {
@@ -506,6 +640,81 @@ describe('createLocalAppServices', () => {
         runnerSelection: { recovery_from_environment_id: 'local-device' },
       },
     })
+    if (source === 'native') {
+      const choose = vi.fn(
+        async ({ cloud_models }: RunnerSelectionRequest): Promise<RunnerSelection> => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Cloud unavailable')
+          return { model: { ...removed, model_id: assignmentModelName } }
+        }
+      )
+      const unregister = registerRunnerSelectionHandler(choose)
+      try {
+        const input = {
+          projectId: 'project-1',
+          taskId: 'LOCAL-1',
+          triggerMessageId: 'trigger',
+          attachmentIds: [],
+        }
+        const execute = services.localProjectChatClient!.executeTaskComment!
+        await expect(execute({ ...input, runnerSelection: { model: removed } })).rejects.toThrow(
+          'RUNNER_MODEL_UNAVAILABLE'
+        )
+        expect(choose).not.toHaveBeenCalled()
+        await execute(input)
+        expect(choose).toHaveBeenCalledOnce()
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({ model_id: assignmentModelName }),
+              }),
+            }),
+          })
+        )
+        expect(listCloudModels).toHaveBeenCalledOnce()
+        const cloud = {
+          name: 'replacement',
+          type: 'public',
+          namespace: 'default',
+          resourceUserId: 0,
+          config: { protocol: 'openai', apiFormat: 'chat/completions' },
+        } as const
+        const [replacement] = cloudRunnerModels([cloud])
+        previousRuntime = 'claude_code'
+        const mismatch = { ...removed, runtime: 'claude_code' } as const
+        await expect(execute({ ...input, runnerSelection: { model: mismatch } })).rejects.toThrow(
+          'RUNNER_RUNTIME_MISMATCH'
+        )
+        expect(choose).toHaveBeenCalledOnce()
+        listCloudModels.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce([cloud])
+        choose.mockImplementationOnce(async ({ cloud_models }) => {
+          if (typeof cloud_models !== 'function') throw new Error('Expected a live catalog')
+          await expect(cloud_models()).rejects.toThrow('Offline')
+          await expect(cloud_models()).resolves.toEqual([cloud])
+          return { model: replacement }
+        })
+        await execute(input)
+        expect(choose).toHaveBeenCalledTimes(2)
+        expect(listCloudModels).toHaveBeenCalledTimes(3)
+        expect(request).toHaveBeenCalledWith(
+          'executions.enqueue',
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              executionRequest: expect.objectContaining({
+                model_config: expect.objectContaining({
+                  wework_model_kind: 'cloud',
+                  model_id: cloud.name,
+                }),
+              }),
+            }),
+          })
+        )
+      } finally {
+        unregister()
+      }
+    }
   })
 
   test('resolves a hidden cloud assignment model for its execution fields', async () => {
@@ -589,7 +798,7 @@ describe('createLocalAppServices', () => {
     }
     const updates: Array<Record<string, unknown>> = []
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'projects.list') return [project]
+      if (method === 'projects.get') return project
       if (method === 'todos.get') return task
       if (method === 'runtime.runner.catalog') {
         return { runtimes: ['codex'], models: [] }
@@ -675,9 +884,65 @@ describe('createLocalAppServices', () => {
       forceRefresh: true,
     })
     expect(cloud).toHaveBeenCalledWith('local-one')
+    request.mockResolvedValueOnce({
+      ...wire,
+      taskId: null,
+      scope: 'workspace',
+      runtime: 'codex',
+      projectPluginIds: ['search'],
+    })
+    const translate = (key: string) => key
+    const plugin = toInstalledPlugin(
+      { name: 'tools', plugins: [] },
+      { id: 'search', name: 'search', enabled: true, installed: true },
+      null,
+      translate
+    )
+    Object.assign(plugin.spec, {
+      pluginId: 7,
+      releaseId: 2,
+      installState: 'not_installed',
+      sourcePayload: { ...plugin.spec.sourcePayload, localPresent: true },
+    })
+    plugin.status.devices = [
+      {
+        deviceId: 'local-one',
+        desiredReleaseId: 2,
+        actualReleaseId: 1,
+        state: 'installed',
+        attemptCount: 1,
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ]
+    cloud.mockResolvedValueOnce([plugin])
+    const source = createRuntimeComposerPluginSource(
+      services.composerCatalogApi!.readCatalog,
+      { deviceId: 'local-device', scope: 'workspace', workspacePath: '/side', runtime: 'codex' },
+      translate,
+      async path => path
+    )
+    expect((await source.listApps()).map(app => app.id)).toEqual(['plugin:search'])
+    expect(cloud).toHaveBeenLastCalledWith('local-one')
     request.mockClear()
     await expect(
       services.composerCatalogApi!.readCatalog({ deviceId: 'remote', taskId: 'side-task' })
+    ).rejects.toThrow('executor-not-local:remote')
+    expect(request).not.toHaveBeenCalled()
+
+    request.mockResolvedValueOnce({ mimeType: 'image/png', bytesBase64: 'AA==' })
+    await expect(
+      services.composerCatalogApi!.readPluginImage!('local-one', '/plugins/search/icon.png')
+    ).resolves.toEqual({ mimeType: 'image/png', bytesBase64: 'AA==' })
+    expect(request).toHaveBeenCalledWith('runtime.composer.plugin_image.read', {
+      path: '/plugins/search/icon.png',
+    })
+    request.mockResolvedValueOnce({ mimeType: 'image/svg+xml', bytesBase64: 'PHN2Zy8+' })
+    await expect(
+      services.composerCatalogApi!.readPluginImage!('local-device', '/plugins/search/icon.svg')
+    ).resolves.toEqual({ mimeType: 'image/svg+xml', bytesBase64: 'PHN2Zy8+' })
+    request.mockClear()
+    await expect(
+      services.composerCatalogApi!.readPluginImage!('remote', '/plugins/search/icon.png')
     ).rejects.toThrow('executor-not-local:remote')
     expect(request).not.toHaveBeenCalled()
   })
@@ -939,7 +1204,7 @@ describe('createLocalAppServices', () => {
     expect(request).toHaveBeenCalledWith('runtime.tasks.list', {})
   })
 
-  test('materializes a selected Team locally without extending the Executor protocol', async () => {
+  test.each([undefined, 'app-record-42'])('materializes a local Team via %s', async route => {
     const materializeRuntimeTask = vi.fn().mockImplementation(async input => ({
       payload: {
         schemaVersion: 2,
@@ -981,17 +1246,24 @@ describe('createLocalAppServices', () => {
       }
       return { accepted: true }
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       user: AUTHENTICATED_CLOUD_USER,
       materializeRuntimeTask,
     })
 
+    const initialSupervisor = {
+      mode: 'auto',
+      triggerMode: 'manual',
+      intervalSeconds: 60,
+      modelSelection: { modelName: 'review', modelType: 'public' },
+    } as const
     const createResponse = await services.runtimeWorkApi?.createRuntimeTask({
       wegentTeamId: 7,
+      initialSupervisor,
       deviceId: 'local-device',
+      executionDeviceId: route,
+      standaloneChatWorkspace: Boolean(route),
       workspacePath: '/Users/me/project',
       taskId: 'team-task',
       runtime: 'codex',
@@ -1001,16 +1273,22 @@ describe('createLocalAppServices', () => {
 
     const payload = request.mock.calls.find(([method]) => method === 'runtime.tasks.create')?.[1]
     expect(payload).not.toHaveProperty('wegentTeamId')
+    expect(payload.initialSupervisor).toEqual({ ...initialSupervisor, mode: 'v2_auto' })
+    expect(initialSupervisor.mode).toBe('auto')
     expect(materializeRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         schemaVersion: 3,
         wegentTeamId: 7,
-        deviceId: 'device-uuid',
+        deviceId: route ?? 'device-uuid',
         workspacePath: '/Users/me/project',
       })
     )
-    expect(payload.runtimeHandle).toEqual({ wegentTeam: { id: 7 } })
-    expect(createResponse?.runtimeHandle).toEqual({ wegentTeam: { id: 7 } })
+    expect(payload.runtimeHandle).toEqual({
+      wegentTeam: { id: 7 },
+      ...(route && { executionDeviceId: route }),
+    })
+    expect(createResponse?.runtimeHandle).toEqual(payload.runtimeHandle)
+    expect(createResponse?.deviceId).toBe('device-uuid')
     expect(payload.executionRequest).toMatchObject({
       team_id: 7,
       team_name: 'review-team',
@@ -1047,10 +1325,8 @@ describe('createLocalAppServices', () => {
     })
 
     const restartedMaterializeRuntimeTask = vi.fn(materializeRuntimeTask)
-    const restartedServices = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const restartedServices = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       user: AUTHENTICATED_CLOUD_USER,
       materializeRuntimeTask: restartedMaterializeRuntimeTask,
     })
@@ -1068,6 +1344,7 @@ describe('createLocalAppServices', () => {
     expect(restartedMaterializeRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         wegentTeamId: 7,
+        deviceId: route ?? 'device-uuid',
         newSession: false,
         taskId: 'team-task',
       })
@@ -1084,6 +1361,73 @@ describe('createLocalAppServices', () => {
     })
   })
 
+  test('applies local proxy resolution to top-level materialized executionRequest.model_config', async () => {
+    const resolveProxy = vi.fn().mockResolvedValue('http://127.0.0.1:7890')
+    const previousNetwork = window.weworkElectronNetwork
+    window.weworkElectronNetwork = { resolveProxy }
+    try {
+      const request = vi.fn().mockResolvedValue({
+        accepted: true,
+        deviceId: 'device-uuid',
+        taskId: 'team-proxy-task',
+        workspacePath: '/Users/me/project',
+        runtime: 'codex',
+      })
+      const services = readyLocalServices({
+        request,
+        user: AUTHENTICATED_CLOUD_USER,
+        materializeRuntimeTask: vi.fn(async input => ({
+          schemaVersion: 2,
+          taskId: input.taskId,
+          runtime: input.runtime,
+          payload: {
+            schemaVersion: 2,
+            runtime: input.runtime,
+            message: input.message,
+            taskId: input.taskId,
+            workspacePath: input.workspacePath,
+            executionRequest: {
+              task_id: input.taskId,
+              team_id: 7,
+              model_config: {
+                model_id: 'team-model',
+                base_url: 'https://api.example.com/v1',
+                vision_sidecar: {
+                  enabled: true,
+                  base_url: 'https://vision.example.com/v1',
+                },
+              },
+              bot: [{ id: 11, name: 'reviewer' }],
+            },
+          },
+          runtimeHandle: { wegentTeam: { id: 7 } },
+        })),
+      })
+
+      await services.runtimeWorkApi?.createRuntimeTask({
+        wegentTeamId: 7,
+        deviceId: 'local-device',
+        workspacePath: '/Users/me/project',
+        taskId: 'team-proxy-task',
+        runtime: 'codex',
+        message: 'Check proxy config',
+      })
+
+      const payload = request.mock.calls.find(([method]) => method === 'runtime.tasks.create')?.[1]
+      expect(payload.executionRequest.model_config).toMatchObject({
+        proxy: { url: 'http://127.0.0.1:7890' },
+        runtime_config: {
+          codex: { use_proxy: true, proxy_configured: true },
+        },
+        vision_sidecar: {
+          proxy: { url: 'http://127.0.0.1:7890' },
+        },
+      })
+    } finally {
+      window.weworkElectronNetwork = previousNetwork
+    }
+  })
+
   test('generates a branch name with the title model in an isolated ephemeral request', async () => {
     const request = vi.fn().mockImplementation(async (method: string) => {
       if (method === 'runtime.text.generate') {
@@ -1091,10 +1435,8 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       user: { id: 9, user_name: 'hongyu9', email: 'hongyu9@example.com' },
     })
 
@@ -1345,15 +1687,7 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { deviceId: 'local-device' })
 
     const launch = await services.localHarnessModelApi?.resolveLaunch('opencode', {
       key: 'local',
@@ -1475,24 +1809,21 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-      }),
-      request,
-      subscribe: vi.fn(),
-      user: {
-        id: 7,
-        user_name: 'cloud-user',
-        email: 'cloud@example.com',
+    const services = readyLocalServices(
+      {
+        request,
+        user: {
+          id: 7,
+          user_name: 'cloud-user',
+          email: 'cloud@example.com',
+        },
+        cloudModelGateway: {
+          baseUrl: 'https://api.example.com/runtime-work/llm-responses-proxy',
+          apiKey: 'cloud-token',
+        },
       },
-      cloudModelGateway: {
-        baseUrl: 'https://api.example.com/runtime-work/llm-responses-proxy',
-        apiKey: 'cloud-token',
-      },
-    })
+      { deviceId: 'local-device' }
+    )
 
     const launch = await services.localHarnessModelApi?.resolveLaunch('opencode', {
       key: 'context-model',
@@ -1572,15 +1903,7 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { deviceId: 'local-device' })
 
     const launch = await services.localDecisionRouterApi?.resolveLaunch('smart-app:42')
 
@@ -1609,15 +1932,7 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { deviceId: 'local-device' })
 
     await services.localDecisionRouterApi?.resolveLaunch()
     await services.localDecisionRouterApi?.resolveLaunch('   ')
@@ -1633,19 +1948,16 @@ describe('createLocalAppServices', () => {
 
   test('rejects a decision route reply that is not a loopback v1 route', async () => {
     const makeServices = (registration: unknown) =>
-      createLocalAppServices({
-        ensure: vi.fn().mockResolvedValue({
-          running: true,
-          ready: true,
-          deviceId: 'local-device',
-        }),
-        request: vi
-          .fn()
-          .mockImplementation(async (method: string) =>
-            method === 'runtime.decision_proxy.register' ? registration : {}
-          ),
-        subscribe: vi.fn(),
-      })
+      readyLocalServices(
+        {
+          request: vi
+            .fn()
+            .mockImplementation(async (method: string) =>
+              method === 'runtime.decision_proxy.register' ? registration : {}
+            ),
+        },
+        { deviceId: 'local-device' }
+      )
 
     const resolved = makeServices({
       token: 'decision-route-token',
@@ -1695,15 +2007,7 @@ describe('createLocalAppServices', () => {
 
   test('unregisters a decision route', async () => {
     const request = vi.fn().mockResolvedValue({})
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { deviceId: 'local-device' })
 
     await services.localDecisionRouterApi?.unregister('decision-route-token')
 
@@ -1723,24 +2027,21 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-      }),
-      request,
-      subscribe: vi.fn(),
-      user: {
-        id: 9,
-        user_name: 'hongyu9',
-        email: 'hongyu9@example.com',
+    const services = readyLocalServices(
+      {
+        request,
+        user: {
+          id: 9,
+          user_name: 'hongyu9',
+          email: 'hongyu9@example.com',
+        },
+        cloudModelGateway: {
+          baseUrl: 'https://api.example.com/runtime-work/llm-responses-proxy',
+          apiKey: 'cloud-token',
+        },
       },
-      cloudModelGateway: {
-        baseUrl: 'https://api.example.com/runtime-work/llm-responses-proxy',
-        apiKey: 'cloud-token',
-      },
-    })
+      { deviceId: 'local-device' }
+    )
 
     await services.localDecisionRouterApi?.resolveLaunch('smart-app:42')
 
@@ -1773,17 +2074,10 @@ describe('createLocalAppServices', () => {
       }
       throw new Error('catalog unavailable')
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        version: '1.9.0',
-        runtimeInstanceId: 'runtime-1',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices(
+      { request },
+      { deviceId: 'local-device', version: '1.9.0', runtimeInstanceId: 'runtime-1' }
+    )
 
     await expect(services.deviceApi.listDevices()).resolves.toHaveLength(1)
     await expect(services.deviceApi.listDevices()).resolves.toHaveLength(1)
@@ -1863,27 +2157,14 @@ describe('createLocalAppServices', () => {
         })
       })
     })
-    const firstServices = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        version: '1.9.0',
-      }),
-      request: transport,
-      subscribe: vi.fn(),
-    })
-    const secondServices = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        version: '1.9.0',
-        runtimeInstanceId: 'runtime-1',
-      }),
-      request: transport,
-      subscribe: vi.fn(),
-    })
+    const firstServices = readyLocalServices(
+      { request: transport },
+      { deviceId: 'local-device', version: '1.9.0' }
+    )
+    const secondServices = readyLocalServices(
+      { request: transport },
+      { deviceId: 'local-device', version: '1.9.0', runtimeInstanceId: 'runtime-1' }
+    )
 
     const firstDevices = firstServices.deviceApi.listDevices()
     await vi.waitFor(() => expect(restartResolvers).toHaveLength(1))
@@ -1939,17 +2220,10 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        version: '1.9.0',
-        runtimeInstanceId: 'runtime-1',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices(
+      { request },
+      { deviceId: 'local-device', version: '1.9.0', runtimeInstanceId: 'runtime-1' }
+    )
 
     await services.deviceApi.listDevices()
 
@@ -1984,16 +2258,10 @@ describe('createLocalAppServices', () => {
         }
         return {}
       })
-      const services = createLocalAppServices({
-        ensure: vi.fn().mockResolvedValue({
-          running: true,
-          ready: true,
-          deviceId: 'local-device',
-          runtimeInstanceId: 'runtime-1',
-        }),
-        request,
-        subscribe: vi.fn(),
-      })
+      const services = readyLocalServices(
+        { request },
+        { deviceId: 'local-device', runtimeInstanceId: 'runtime-1' }
+      )
       const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
       try {
         await services.deviceApi.listDevices()
@@ -2036,17 +2304,10 @@ describe('createLocalAppServices', () => {
       if (method === 'runtime.codex.models.list') return { data: [] }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        version: '1.9.0',
-        runtimeInstanceId: 'runtime-1',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices(
+      { request },
+      { deviceId: 'local-device', version: '1.9.0', runtimeInstanceId: 'runtime-1' }
+    )
 
     await services.runtimeWorkApi!.prepareRuntimeModel({ deviceId: 'local-device' })
     const models = await services.modelApi.listModels()
@@ -2116,11 +2377,7 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     const models = await services.modelApi.listModels()
 
@@ -2181,15 +2438,7 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.modelApi.listModels()
     const refreshed = await services.modelApi.listModels()
@@ -2228,15 +2477,7 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     const models = await services.modelApi.listModels()
 
@@ -2257,20 +2498,13 @@ describe('createLocalAppServices', () => {
   test('omits codex models and skips the codex RPC when the subscription is off', async () => {
     await updateAppPreferences({ localCodexSubscriptionEnabled: false })
     const request = vi.fn().mockResolvedValue({})
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        version: '1.9.0',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { deviceId: 'local-device', version: '1.9.0' })
 
     const models = await services.modelApi.listModels()
 
-    expect(request).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledExactlyOnceWith('runtime.runner.catalog', {
+      includeCodex: false,
+    })
     expect(
       models.data.some(
         model =>
@@ -2308,16 +2542,7 @@ describe('createLocalAppServices', () => {
         },
       ],
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { runtimeInstanceId: 'test-runtime' })
 
     await expect(services.runtimeWorkApi?.listRuntimeWork()).resolves.toMatchObject({
       projects: [
@@ -2374,16 +2599,7 @@ describe('createLocalAppServices', () => {
         },
       ],
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { runtimeInstanceId: 'test-runtime' })
 
     const response = await services.runtimeWorkApi?.listRuntimeWork()
     const tasks = response?.projects[0].deviceWorkspaces[0].tasks
@@ -2467,10 +2683,8 @@ describe('createLocalAppServices', () => {
   })
 
   test('reports capability errors without changing known device connectivity', async () => {
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request: vi.fn().mockRejectedValue(new Error('Worktree capability discovery failed')),
-      subscribe: vi.fn(),
     })
     const [device] = await services.deviceApi.listDevices()
     expect(device).toMatchObject({
@@ -2497,10 +2711,8 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       user: { id: 9, user_name: 'hongyu9', email: 'hongyu9@example.com' },
     })
 
@@ -2683,11 +2895,7 @@ describe('createLocalAppServices', () => {
       workspacePath: '/workspace/project',
       runtime: 'codex',
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'cloud-device' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { deviceId: 'cloud-device' })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'cloud-device',
@@ -2736,11 +2944,7 @@ describe('createLocalAppServices', () => {
       }
       return { accepted: true }
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
@@ -2791,10 +2995,8 @@ describe('createLocalAppServices', () => {
       }
       return {}
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       user: { id: 9, user_name: 'hongyu9', email: 'hongyu9@example.com' },
     })
 
@@ -2838,11 +3040,7 @@ describe('createLocalAppServices', () => {
 
   test('rejects local runtime task creation without a workspace path', async () => {
     const request = vi.fn()
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await expect(
       services.runtimeWorkApi?.createRuntimeTask({
@@ -2951,11 +3149,7 @@ describe('createLocalAppServices', () => {
         runtime: 'codex',
       }
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       schemaVersion: 2,
@@ -3026,11 +3220,7 @@ describe('createLocalAppServices', () => {
         runtime: 'codex',
       }
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       schemaVersion: 2,
@@ -3084,11 +3274,7 @@ describe('createLocalAppServices', () => {
         }
         return {}
       })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     const response = await services.runtimeWorkApi?.createRuntimeTask({
       schemaVersion: 2,
@@ -3122,11 +3308,7 @@ describe('createLocalAppServices', () => {
         }
         return {}
       })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.automationApi?.createAutomation({
       source: 'local',
@@ -3214,11 +3396,7 @@ describe('createLocalAppServices', () => {
         }
         return {}
       })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.automationApi?.createAutomation({
       source: 'local',
@@ -3290,11 +3468,7 @@ describe('createLocalAppServices', () => {
         }
         return {}
       })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     const response = await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
@@ -3376,11 +3550,7 @@ describe('createLocalAppServices', () => {
         }
         return {}
       })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
@@ -3426,10 +3596,9 @@ describe('createLocalAppServices', () => {
 
   test('builds the shared execution request for local runtime sends', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
+      resolveCloudDeviceId: async () => 'app-record-42',
     })
 
     await services.runtimeWorkApi?.sendRuntimeMessage({
@@ -3535,6 +3704,7 @@ describe('createLocalAppServices', () => {
             },
           },
           device_id: 'device-uuid',
+          execution_device_id: 'app-record-42',
           execution_target_type: 'local',
           workspace_source: 'local_path',
           new_session: false,
@@ -3568,10 +3738,8 @@ describe('createLocalAppServices', () => {
 
   test('builds the shared execution request for local interrupt-and-send', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -3632,11 +3800,7 @@ describe('createLocalAppServices', () => {
 
   test('routes last user message edits through the local runtime rollback method', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.rollbackRuntimeTask({
       address: {
@@ -3721,11 +3885,7 @@ describe('createLocalAppServices', () => {
       catalogReady: true,
     })
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
@@ -3989,8 +4149,13 @@ describe('createLocalAppServices', () => {
       'runtime.automations.create',
       {
         automation: expect.objectContaining({
-          taskRequest: expect.objectContaining({ standInOwner: { userId: 7, roleId: '@primary' } }),
-          taskPayload: { runtime: 'codex', standaloneChatWorkspace: true },
+          taskRequest: {
+            schemaVersion: 2,
+            deviceId: 'local-device',
+            message: 'Review progress',
+            standInOwner: { userId: 7, roleId: '@primary' },
+          },
+          taskPayload: {},
           continuationPayload: { taskId: 'original-work' },
         }),
       },
@@ -4095,10 +4260,12 @@ describe('createLocalAppServices', () => {
     expect(prepareRuntimeModel).toHaveBeenCalledWith({
       deviceId: 'cloud-device',
       modelId: 'local-model:cloud-automation-task',
+      runtime: 'codex',
     })
     expect(prepareRuntimeModel).toHaveBeenCalledWith({
       deviceId: 'cloud-device',
       modelId: 'local-model:cloud-automation-continuation',
+      runtime: undefined,
     })
     const methods = request.mock.calls.map(([method]) => method)
     expect(methods.indexOf('runtime.codex.catalog.custom.write')).toBeLessThan(
@@ -4538,11 +4705,7 @@ describe('createLocalAppServices', () => {
         codexCatalogModelId: catalogModelId,
       })
       const request = vi.fn().mockResolvedValue({ accepted: true })
-      const services = createLocalAppServices({
-        ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-        request,
-        subscribe: vi.fn(),
-      })
+      const services = readyLocalServices({ request })
 
       await services.runtimeWorkApi?.createRuntimeTask({
         deviceId: 'local-device',
@@ -4588,11 +4751,7 @@ describe('createLocalAppServices', () => {
       catalogReady: true,
     })
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
@@ -4645,11 +4804,7 @@ describe('createLocalAppServices', () => {
       visionModelConfigId: 'vision',
     })
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
@@ -4692,11 +4847,7 @@ describe('createLocalAppServices', () => {
       }
       return { accepted: true }
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
       workspacePath: '/Users/me/project',
@@ -4761,11 +4912,7 @@ describe('createLocalAppServices', () => {
     { startNewSession: false, expectedThreadId: 'previous-thread' },
   ])('preserves a session boundary in the final Runtime IPC payload: %j', async boundary => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi!.sendRuntimeMessage({
       address: { deviceId: 'local-device', taskId: 'stand-in-chat-9-primary' },
@@ -4795,11 +4942,7 @@ describe('createLocalAppServices', () => {
 
   test('keeps official Codex classification when OpenAI provider metadata is present', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
     await services.runtimeWorkApi?.sendRuntimeMessage({
       address: {
         deviceId: 'local-device',
@@ -4902,10 +5045,8 @@ describe('createLocalAppServices', () => {
 
   test('prepares model identity before fencing and keeps transport failures after the fence', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example/api/runtime-work/llm-responses-proxy',
         apiKey: 'test-token',
@@ -4953,10 +5094,8 @@ describe('createLocalAppServices', () => {
 
   test('builds cloud model gateway config without resolving credentials', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/custom/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5026,10 +5165,8 @@ describe('createLocalAppServices', () => {
 
   test('routes cloud model images through the configured cloud vision sidecar', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5081,10 +5218,8 @@ describe('createLocalAppServices', () => {
 
   test('drives a non-Responses cloud vision sidecar through the same gateway route', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5131,10 +5266,8 @@ describe('createLocalAppServices', () => {
 
   test('rejects a cloud vision sidecar reference that is not a supported protocol', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5164,10 +5297,8 @@ describe('createLocalAppServices', () => {
 
   test('does not configure cloud vision delegation without an explicit reference', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5201,10 +5332,8 @@ describe('createLocalAppServices', () => {
 
   test('builds cloud model gateway config with upstream_api_format for chat-completions protocol', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5263,10 +5392,8 @@ describe('createLocalAppServices', () => {
     'routes Claude cloud models through the protocol bridge for %s',
     async upstreamApiFormat => {
       const request = vi.fn().mockResolvedValue({ accepted: true })
-      const services = createLocalAppServices({
-        ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+      const services = readyLocalServices({
         request,
-        subscribe: vi.fn(),
         cloudModelGateway: {
           baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
           apiKey: 'cloud-login-token',
@@ -5308,10 +5435,8 @@ describe('createLocalAppServices', () => {
 
   test('passes native Responses tool capabilities to the executor', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5349,10 +5474,8 @@ describe('createLocalAppServices', () => {
 
   test('uses the managed project-space capability for a private Issue task', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       cloudModelGateway: {
         baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
         apiKey: 'cloud-login-token',
@@ -5389,10 +5512,8 @@ describe('createLocalAppServices', () => {
     'uses managed project-space tools for the %s dispatch role',
     async dispatchRole => {
       const request = vi.fn().mockResolvedValue({ accepted: true })
-      const services = createLocalAppServices({
-        ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+      const services = readyLocalServices({
         request,
-        subscribe: vi.fn(),
         cloudModelGateway: {
           baseUrl: 'https://cloud.example.com/api/runtime-work/llm-responses-proxy',
           apiKey: 'cloud-login-token',
@@ -5428,11 +5549,7 @@ describe('createLocalAppServices', () => {
 
   test('automatically deploys and emphasizes dws for a DingTalk AI Table project', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.createRuntimeTask({
       deviceId: 'local-device',
@@ -5456,11 +5573,7 @@ describe('createLocalAppServices', () => {
 
   test('rejects missing local model config instead of falling back to built-in Codex', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await expect(
       services.runtimeWorkApi?.createRuntimeTask({
@@ -5516,7 +5629,7 @@ describe('createLocalAppServices', () => {
     }
   )
 
-  test('preserves question attachment records while model preparation is stalled', async () => {
+  test('preserves question attachments and private delivery while model preparation is stalled', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
     const prepareLocalModelCatalog = vi.fn(() => new Promise<void>(() => {}))
     const api = createRuntimeWorkApiFromIpc(request, async () => 'device-uuid', {
@@ -5544,6 +5657,8 @@ describe('createLocalAppServices', () => {
       address: { deviceId: 'local-device', taskId: 'task-1' },
       message: 'Review the brief',
       requestUserInputResponse: response,
+      conversationContext: 'private_discussion',
+      queueIfBusy: true,
       attachmentIds: [81],
       attachments: [attachment],
     })
@@ -5556,6 +5671,8 @@ describe('createLocalAppServices', () => {
           address: { deviceId: 'device-uuid', taskId: 'task-1' },
           message: 'Review the brief',
           requestUserInputResponse: response,
+          conversationContext: 'private_discussion',
+          queueIfBusy: true,
           attachmentIds: [81],
           attachments: [attachment],
         },
@@ -5580,11 +5697,7 @@ describe('createLocalAppServices', () => {
         updatedAt: 1780000000000,
       },
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await expect(
       services.runtimeWorkApi?.setRuntimeGoal({
@@ -5610,6 +5723,56 @@ describe('createLocalAppServices', () => {
     })
   })
 
+  test('supervisor configuration cannot follow a device change during model preparation', async () => {
+    let device = 'device-1'
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const api = createRuntimeWorkApiFromIpc(request, async () => device, {
+      prepareLocalModelCatalog: async () => {
+        device = 'device-2'
+      },
+    })
+    await expect(
+      api.setRuntimeSupervisor(
+        {
+          address: { deviceId: 'device-1', taskId: 'task-1' },
+          mode: 'suggest',
+          intervalSeconds: 60,
+          modelSelection: { modelName: 'gpt-5.6-sol', modelType: 'runtime' },
+        },
+        async () => {}
+      )
+    ).rejects.toThrow('Supervisor device changed')
+    expect(request.mock.calls.some(([method]) => method === 'runtime.tasks.supervisor.set')).toBe(
+      false
+    )
+  })
+
+  test('rechecks project ownership after model preparation even on the same executor', async () => {
+    let current = 'initial'
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'device-1', {
+      prepareLocalModelCatalog: async () => {
+        current = 'changed'
+      },
+    })
+    await expect(
+      api.setRuntimeSupervisor(
+        {
+          address: { deviceId: 'device-1', taskId: 'task-1' },
+          mode: 'suggest',
+          intervalSeconds: 60,
+          modelSelection: { modelName: 'gpt-5.6-sol', modelType: 'runtime' },
+        },
+        async () => {
+          if (current !== 'initial') throw new Error('Project changed')
+        }
+      )
+    ).rejects.toThrow('Project changed')
+    expect(request.mock.calls.some(([method]) => method === 'runtime.tasks.supervisor.set')).toBe(
+      false
+    )
+  })
+
   test('normalizes local task supervisor requests before IPC', async () => {
     const request = vi.fn().mockResolvedValue({
       accepted: true,
@@ -5621,11 +5784,7 @@ describe('createLocalAppServices', () => {
         suggestions: [],
       },
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.setRuntimeSupervisor({
       address: { deviceId: 'local-device', taskId: 'task-1' },
@@ -5755,16 +5914,7 @@ describe('createLocalAppServices', () => {
         },
       ],
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { runtimeInstanceId: 'test-runtime' })
 
     await expect(services.runtimeWorkApi?.listRuntimeWork()).resolves.toEqual(
       qualifyLocalRuntimeWork(
@@ -5864,16 +6014,10 @@ describe('createLocalAppServices', () => {
         },
       ],
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices(
+      { request },
+      { deviceId: 'local-device', runtimeInstanceId: 'test-runtime' }
+    )
 
     const response = await services.runtimeWorkApi?.listRuntimeWork()
     const project = response?.projects[0]
@@ -5901,16 +6045,10 @@ describe('createLocalAppServices', () => {
       projectRoots: ['/old', '/new'],
       tasks: [],
     }
-    const live = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        ready: true,
-        running: true,
-        deviceId: 'remote-device',
-        runtimeInstanceId: 'remote-runtime',
-      }),
-      request: vi.fn().mockResolvedValue({ success: true, workspaces: [workspace] }),
-      subscribe: vi.fn(),
-    })
+    const live = readyLocalServices(
+      { request: vi.fn().mockResolvedValue({ success: true, workspaces: [workspace] }) },
+      { deviceId: 'remote-device', runtimeInstanceId: 'remote-runtime' }
+    )
     const liveWork = (await live.runtimeWorkApi!.listRuntimeWork())!
     const request = vi.fn().mockResolvedValue({
       success: true,
@@ -5925,16 +6063,10 @@ describe('createLocalAppServices', () => {
         },
       ],
     })
-    const mirror = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        ready: true,
-        running: true,
-        deviceId: 'local-device',
-        runtimeInstanceId: 'local-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const mirror = readyLocalServices(
+      { request },
+      { deviceId: 'local-device', runtimeInstanceId: 'local-runtime' }
+    )
     const mirrored = (await mirror.runtimeWorkApi!.listRuntimeWork())!
     expect(mirrored.projects[0].project.id).toBe(liveWork.projects[0].project.id)
     const merged = mergeRuntimeWorkLists(mirrored, liveWork, {
@@ -5992,11 +6124,7 @@ describe('createLocalAppServices', () => {
       acceptedCount: 1,
       results: [],
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.archiveProjectConversations({
       runtimeProjectKey: 'local:/Users/me/project',
@@ -6015,11 +6143,7 @@ describe('createLocalAppServices', () => {
       acceptedCount: 1,
       results: [],
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request })
 
     await services.runtimeWorkApi?.archiveProjectConversations({
       runtimeProjectKey: 'remote-project-1',
@@ -6060,16 +6184,7 @@ describe('createLocalAppServices', () => {
       chats: [],
       totalTasks: 1,
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { runtimeInstanceId: 'test-runtime' })
 
     const response = await services.runtimeWorkApi?.listRuntimeWork()
     const task = response?.projects[0].deviceWorkspaces[0].tasks[0]
@@ -6103,16 +6218,7 @@ describe('createLocalAppServices', () => {
         },
       },
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { runtimeInstanceId: 'test-runtime' })
 
     const response = await services.runtimeWorkApi?.listRuntimeWork()
 
@@ -6188,10 +6294,8 @@ describe('createLocalAppServices', () => {
       size: 5,
       modifiedAt: '2026-06-20T01:02:00Z',
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+    const services = readyLocalServices({
       request,
-      subscribe: vi.fn(),
       readWorkspaceTextFile,
       readWorkspaceFileChunk,
       listWorkspaceEntries,
@@ -6288,16 +6392,7 @@ describe('createLocalAppServices', () => {
       stderr: '',
       error: null,
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'device-uuid',
-        version: '1.9.0',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices({ request }, { version: '1.9.0' })
     const fileChanges: TurnFileChangesSummary = {
       version: 1,
       status: 'active',
@@ -6416,19 +6511,14 @@ describe('runtime project response identities', () => {
         tasks: [],
       })),
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'local-device',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices(
+      { request },
+      { deviceId: 'local-device', runtimeInstanceId: 'test-runtime' }
+    )
     const result = await services.runtimeWorkApi!.listRuntimeWork()
     expect(result.projects).toHaveLength(2)
     expect(result.projects[0].project.id).not.toBe(result.projects[1].project.id)
+    expect(result.projects[0].deviceWorkspaces[0].deviceName).toBeNull()
     expect(result.projects.map(item => item.project.stateDeviceId)).toEqual([
       'local-device',
       'local-device',
@@ -6455,20 +6545,15 @@ describe('runtime project response identities', () => {
       chats: [],
       totalTasks: 0,
     })
-    const services = createLocalAppServices({
-      ensure: vi.fn().mockResolvedValue({
-        running: true,
-        ready: true,
-        deviceId: 'viewer',
-        runtimeInstanceId: 'test-runtime',
-      }),
-      request,
-      subscribe: vi.fn(),
-    })
+    const services = readyLocalServices(
+      { request },
+      { deviceId: 'viewer', runtimeInstanceId: 'test-runtime' }
+    )
     const result = await services.runtimeWorkApi!.listRuntimeWork()
     expect(result.projects[0].project.stateDeviceId).toBe('viewer')
     expect(result.projects[0].deviceWorkspaces[0]).toMatchObject({
       deviceId: 'remote-device',
+      deviceName: null,
       remoteHostId: 'remote-device',
       available: false,
     })

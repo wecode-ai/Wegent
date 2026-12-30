@@ -1,3 +1,9 @@
+import {
+  findHarnessLabel,
+  findRuntimeProvider,
+  resolveRuntimeProviderExtension,
+  type RuntimeProviderId,
+} from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import type { useDesktopPaneWorkspaceTargets } from './useDesktopPaneWorkspaceTargets'
 import type { DesktopWorkbenchMainProps } from './desktopWorkbenchMainHelpers'
@@ -8,10 +14,8 @@ import { Bot } from 'lucide-react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { type RightWorkspaceHarnessTab } from './workspace-panels/RightWorkspacePanel'
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
 import {
   closeLocalTerminal,
-  isLocalHarnessAvailable,
   resolveLocalHarnessPluginRoots,
   startLocalHarness,
   type LocalHarnessPluginLocation,
@@ -30,6 +34,7 @@ import {
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
+import { harnessModelCatalog } from '@/features/workbench/runtimeModelSelection'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
@@ -40,23 +45,23 @@ import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { Dispatch, SetStateAction } from 'react'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
+
 interface Input {
   captureScope: DesktopPaneWorkspaceSession['captureScope']
   onLocalHarnessSessionStarted: NonNullable<
     DesktopWorkbenchMainProps['onLocalHarnessSessionStarted']
   >
   activeLocalHarnessSession: LocalHarnessWorkbenchSession | null
-  experimentalFeaturesEnabled: boolean
   projectChat: WorkbenchPaneContextValue['projectChat']
   services: WorkbenchServices
   t: TFunction<'common'>
+  pickerOpen: boolean
   setHarnessSessionPickerTarget: Dispatch<SetStateAction<'main' | 'right' | null>>
   currentRuntimeTask: RuntimeTaskAddress | null
   currentProject: WorkbenchPaneIdentity['currentProject']
   paneModelChat: ProjectChatControls
-  getPaneInput: () => string
-  setPaneInput: ReturnType<typeof useWorkbenchPaneSession>['setInput']
-  newChatRuntime: 'codex' | LocalHarnessId
+  newChatLauncher: 'conversation' | RuntimeProviderId
+  handoffModelKey?: string | null
   localHarnessModelKeys: Partial<Record<LocalHarnessId, string | null>>
   enabledLocalHarnesses: LocalHarnessPreference[]
   localHarnesses: LocalHarnessDescriptor[]
@@ -85,17 +90,16 @@ export function useDesktopPaneHarnessActions({
   captureScope,
   onLocalHarnessSessionStarted,
   activeLocalHarnessSession,
-  experimentalFeaturesEnabled,
   projectChat,
   services,
   t,
+  pickerOpen,
   setHarnessSessionPickerTarget,
   currentRuntimeTask,
   currentProject,
   paneModelChat,
-  getPaneInput,
-  setPaneInput,
-  newChatRuntime,
+  newChatLauncher,
+  handoffModelKey,
   localHarnessModelKeys,
   enabledLocalHarnesses,
   localHarnesses,
@@ -119,9 +123,9 @@ export function useDesktopPaneHarnessActions({
   canPrepareHarnessWorktree,
 }: Input) {
   const selectedHarnessPreference =
-    !experimentalFeaturesEnabled || newChatRuntime === 'codex'
+    newChatLauncher === 'conversation'
       ? null
-      : (enabledLocalHarnesses.find(preference => preference.id === newChatRuntime) ?? null)
+      : (enabledLocalHarnesses.find(preference => preference.id === newChatLauncher) ?? null)
   const getHarnessModelOptions = useCallback(
     (harnessId: LocalHarnessId) =>
       listLocalHarnessModelOptions(
@@ -132,45 +136,30 @@ export function useDesktopPaneHarnessActions({
       ),
     [paneModelChat.models, paneModelChat.selectedModel, paneModelChat.selectedModelOptions]
   )
-  const getSelectedHarnessModel = useCallback(
-    (preference: LocalHarnessPreference): LocalHarnessModelOption | null => {
-      const options = getHarnessModelOptions(preference.id)
-      const hasPendingSelection = Object.prototype.hasOwnProperty.call(
-        localHarnessModelKeys,
-        preference.id
-      )
-      const configuredKey = hasPendingSelection
+  const configuredModelKey = useCallback(
+    (preference: LocalHarnessPreference) =>
+      Object.prototype.hasOwnProperty.call(localHarnessModelKeys, preference.id)
         ? localHarnessModelKeys[preference.id]
-        : preference.modelKey
-      if (!configuredKey) return null
-      return options.find(option => option.key === configuredKey) ?? null
-    },
-    [getHarnessModelOptions, localHarnessModelKeys]
-  )
-  const getConfiguredHarnessModelKey = useCallback(
-    (preference: LocalHarnessPreference): string | null => {
-      const hasPendingSelection = Object.prototype.hasOwnProperty.call(
-        localHarnessModelKeys,
-        preference.id
-      )
-      return (
-        (hasPendingSelection
-          ? localHarnessModelKeys[preference.id]
-          : preference.modelKey
-        )?.trim() || null
-      )
-    },
+        : preference.modelKey,
     [localHarnessModelKeys]
   )
-  const harnessModelOptions = selectedHarnessPreference
-    ? getHarnessModelOptions(selectedHarnessPreference.id)
-    : []
-  const selectedHarnessModel = selectedHarnessPreference
-    ? getSelectedHarnessModel(selectedHarnessPreference)
-    : null
-  const selectedHarnessModelKey = selectedHarnessPreference
-    ? getConfiguredHarnessModelKey(selectedHarnessPreference)
-    : null
+  const harnessId = selectedHarnessPreference?.id
+  const catalog = currentRuntimeTask && harnessId ? harnessModelCatalog(projectChat.models) : null
+  const harnessModelOptions = useMemo(() => {
+    if (!harnessId) return []
+    return catalog?.options ?? getHarnessModelOptions(harnessId)
+  }, [catalog, getHarnessModelOptions, harnessId])
+  const selectedHarnessModel = useMemo(() => {
+    if (!selectedHarnessPreference) return null
+    const key =
+      handoffModelKey !== undefined
+        ? handoffModelKey
+        : configuredModelKey(selectedHarnessPreference)
+    if (!key) return null
+    return catalog
+      ? (catalog.byKey.get(key) ?? null)
+      : (harnessModelOptions.find(option => option.key === key) ?? null)
+  }, [catalog, configuredModelKey, handoffModelKey, harnessModelOptions, selectedHarnessPreference])
   const selectedHarnessInstalled = Boolean(
     selectedHarnessPreference &&
     localHarnesses.some(harness => harness.id === selectedHarnessPreference.id && harness.installed)
@@ -179,19 +168,14 @@ export function useDesktopPaneHarnessActions({
     selectedHarnessPreference?.executablePath ??
     localHarnesses.find(harness => harness.id === selectedHarnessPreference?.id)?.executable_path ??
     undefined
-  const selectedHarnessAvailable = Boolean(
-    selectedHarnessInstalled &&
-    isLocalHarnessAvailable() &&
-    preferLocalWorkspaceTerminal &&
-    canPrepareHarnessWorktree &&
-    centralHarnessCwd &&
-    (!selectedHarnessModelKey || (selectedHarnessModel && services?.localHarnessModelApi))
+  const activeNewChatLauncher =
+    newChatLauncher !== 'conversation' && selectedHarnessInstalled
+      ? newChatLauncher
+      : 'conversation'
+  const localPluginApi = useMemo(
+    () => resolveRuntimeProviderExtension('plugins').createLocalPluginApi(),
+    []
   )
-  const activeNewChatRuntime: 'codex' | LocalHarnessId =
-    experimentalFeaturesEnabled && newChatRuntime !== 'codex' && selectedHarnessInstalled
-      ? newChatRuntime
-      : 'codex'
-  const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
   const resolveHarnessPluginRoots = useCallback(async () => {
     const [skillsResult, installedResult] = await Promise.allSettled([
       projectChat.listLocalSkills(),
@@ -307,9 +291,6 @@ export function useDesktopPaneHarnessActions({
           }
           return null
         }
-        if (!resumeSession) {
-          setPaneInput('')
-        }
         const session: LocalHarnessWorkbenchSession = {
           sessionId,
           harnessId: preference.id,
@@ -355,7 +336,6 @@ export function useDesktopPaneHarnessActions({
       defaultEmbeddedBrowserLabel,
       onLocalHarnessSessionStarted,
       t,
-      setPaneInput,
     ]
   )
   const activeHarnessResumePreference =
@@ -406,7 +386,10 @@ export function useDesktopPaneHarnessActions({
     if (!centralHarnessCwd) {
       throw new Error(
         t('workbench.harness_start_unavailable', {
-          name: newChatRuntime === 'codex' ? '' : localHarnessLabel(newChatRuntime),
+          name:
+            newChatLauncher === 'conversation'
+              ? ''
+              : (findHarnessLabel(newChatLauncher) ?? newChatLauncher),
         })
       )
     }
@@ -430,65 +413,37 @@ export function useDesktopPaneHarnessActions({
     centralHarnessCwd,
     centralHarnessTargetDevice?.device_id,
     composerWorkspaceTarget?.deviceId,
-    newChatRuntime,
+    newChatLauncher,
     paneProjectWork.executionMode,
     paneProjectWork.worktreeBranch,
     services.runtimeWorkApi,
     t,
   ])
+  const selectedHarnessPermissionMode = selectedHarnessPreference
+    ? (findRuntimeProvider(selectedHarnessPreference.id)?.harnessLaunch?.mapRuntimePermissionMode(
+        selectedHarnessPreference.permissionMode
+      ) ?? 'default')
+    : undefined
   const submitWorkbenchInput = async (value?: string, options?: RuntimePaneSendOptions) => {
-    const scope = captureScope()
-    if (currentRuntimeTask || activeNewChatRuntime === 'codex') {
+    if (currentRuntimeTask || activeNewChatLauncher === 'conversation') {
       return submitPaneInput(value, options)
     }
-    if (activeNewChatRuntime === 'claude_code') {
-      return submitPaneInput(value, {
-        ...options,
-        runtime: 'claude_code',
-        runtimeExecutablePath: selectedHarnessExecutablePath,
-        runtimePermissionMode:
-          selectedHarnessPreference?.permissionMode === 'bypass'
-            ? 'bypassPermissions'
-            : (selectedHarnessPreference?.permissionMode ?? 'default'),
-        modelSelection: selectedHarnessModel
-          ? {
-              modelName: selectedHarnessModel.model.name,
-              modelType: selectedHarnessModel.model.type,
-              options: selectedHarnessModel.options,
-            }
-          : null,
-      })
-    }
-
-    const prompt = (value ?? getPaneInput()).trim()
-    if (!prompt || centralHarnessStarting) return
-    if (!selectedHarnessAvailable || !centralHarnessCwd || !selectedHarnessPreference) {
-      const harnessName = newChatRuntime === 'codex' ? '' : localHarnessLabel(newChatRuntime)
-      setCentralHarnessError(
-        t('workbench.harness_start_unavailable', {
-          name: harnessName,
-          defaultValue: `当前工作区无法启动 ${harnessName}`,
-        })
-      )
-      return
-    }
-
-    try {
-      const cwd = await resolvePrimaryHarnessCwd()
-      if (!scope.isCurrent()) return
-      await launchHarnessSession({
-        preference: selectedHarnessPreference,
-        model: selectedHarnessModel,
-        prompt,
-        isPrimary: true,
-        projectId: currentProject?.id ?? null,
-        cwd,
-      })
-    } catch (error) {
-      if (!scope.isCurrent()) return
-      setCentralHarnessError(formatOperationError(error, t('workbench.harness_start_failed')))
-    }
+    const provider = findRuntimeProvider(activeNewChatLauncher)
+    return submitPaneInput(value, {
+      ...options,
+      runtime: provider?.id ?? activeNewChatLauncher,
+      runtimeExecutablePath: selectedHarnessExecutablePath,
+      runtimePermissionMode: selectedHarnessPermissionMode,
+      modelSelection: selectedHarnessModel
+        ? {
+            modelName: selectedHarnessModel.model.name,
+            modelType: selectedHarnessModel.model.type,
+            options: selectedHarnessModel.options,
+          }
+        : null,
+    })
   }
+  const workspaceSupportsHarness = preferLocalWorkspaceTerminal && canPrepareHarnessWorktree
   const startAdditionalHarnessSession = useCallback(
     async (
       harnessId: LocalHarnessId,
@@ -505,9 +460,7 @@ export function useDesktopPaneHarnessActions({
       if (
         !preference ||
         !installed ||
-        !centralHarnessCwd ||
-        !preferLocalWorkspaceTerminal ||
-        !canPrepareHarnessWorktree ||
+        !workspaceSupportsHarness ||
         (model && !services?.localHarnessModelApi)
       ) {
         setCentralHarnessError(
@@ -552,15 +505,13 @@ export function useDesktopPaneHarnessActions({
     },
     [
       activeLocalHarnessSession,
-      canPrepareHarnessWorktree,
       captureScope,
-      centralHarnessCwd,
       centralHarnessStarting,
       currentProject,
       enabledLocalHarnesses,
       launchHarnessSession,
       localHarnesses,
-      preferLocalWorkspaceTerminal,
+      workspaceSupportsHarness,
       resolvePrimaryHarnessCwd,
       services,
       setAdditionalHarnessError,
@@ -571,50 +522,52 @@ export function useDesktopPaneHarnessActions({
       t,
     ]
   )
-  const harnessSessionPickerOptions = useMemo(
-    () =>
-      enabledLocalHarnesses.map(preference => ({
+  const harnessSessionPickerOptions = useMemo(() => {
+    if (!pickerOpen) return []
+    return enabledLocalHarnesses.map(preference => {
+      const key = configuredModelKey(preference)
+      const models = services?.localHarnessModelApi ? getHarnessModelOptions(preference.id) : []
+      return {
         id: preference.id,
-        disabled: Boolean(
+        disabled:
           centralHarnessStarting ||
-          !localHarnesses.some(harness => harness.id === preference.id && harness.installed) ||
-          !centralHarnessCwd ||
-          !preferLocalWorkspaceTerminal ||
-          !canPrepareHarnessWorktree
-        ),
-        models: services?.localHarnessModelApi ? getHarnessModelOptions(preference.id) : [],
-        selectedModel: services?.localHarnessModelApi ? getSelectedHarnessModel(preference) : null,
-      })),
-    [
-      canPrepareHarnessWorktree,
-      centralHarnessCwd,
-      centralHarnessStarting,
-      enabledLocalHarnesses,
-      getHarnessModelOptions,
-      getSelectedHarnessModel,
-      localHarnesses,
-      preferLocalWorkspaceTerminal,
-      services,
-    ]
-  )
+          !workspaceSupportsHarness ||
+          !localHarnesses.some(harness => harness.id === preference.id && harness.installed),
+        models,
+        selectedModel: key ? (models.find(option => option.key === key) ?? null) : null,
+      }
+    })
+  }, [
+    pickerOpen,
+    centralHarnessStarting,
+    workspaceSupportsHarness,
+    enabledLocalHarnesses,
+    getHarnessModelOptions,
+    configuredModelKey,
+    localHarnesses,
+    services,
+  ])
   const createHarnessWorkspaceActions = useCallback(
     (target: 'main' | 'right'): WorkspaceAddMenuItem[] =>
-      enabledLocalHarnesses.length > 0
+      workspaceSupportsHarness && enabledLocalHarnesses.length > 0
         ? [
             {
               id: 'harness',
               testId: 'workspace-add-harness-option',
               icon: Bot,
-              label: `${t(
-                'workbench.harness_session_picker_title',
-                '新建编码会话'
-              )} · ${t('workbench.experimental_badge', '实验性')}`,
-              disabled: harnessSessionPickerOptions.every(option => option.disabled),
+              label: t('workbench.harness_session_picker_title', '新建编码会话'),
+              disabled: centralHarnessStarting,
               onSelect: () => setHarnessSessionPickerTarget(target),
             },
           ]
         : [],
-    [enabledLocalHarnesses.length, harnessSessionPickerOptions, setHarnessSessionPickerTarget, t]
+    [
+      enabledLocalHarnesses.length,
+      workspaceSupportsHarness,
+      centralHarnessStarting,
+      setHarnessSessionPickerTarget,
+      t,
+    ]
   )
   const rightHarnessWorkspaceActions = useMemo(
     () => createHarnessWorkspaceActions('right'),
@@ -626,10 +579,12 @@ export function useDesktopPaneHarnessActions({
   )
   return {
     selectedHarnessPreference,
+    selectedHarnessExecutablePath,
+    selectedHarnessPermissionMode,
     getHarnessModelOptions,
     harnessModelOptions,
     selectedHarnessModel,
-    activeNewChatRuntime,
+    activeNewChatLauncher,
     activeHarnessDisplayError,
     submitWorkbenchInput,
     startAdditionalHarnessSession,

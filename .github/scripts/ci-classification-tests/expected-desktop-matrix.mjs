@@ -46,4 +46,6 @@ console.log('wework_desktop_other_e2e=true')
 console.log(
   'wework_desktop_other_e2e_matrix={"include":[{"id":"plugins","name":"Plugins","command":"e2e:desktop:plugins","segment":""}]}'
 )
+const macos = entries.filter(entry => entry.ci?.macos).sort((a, b) => a.ci.macos.order - b.ci.macos.order)
+console.log(`wework_desktop_macos_segments=${macos.map(entry => entry.id).join(',')}`)
 console.log('wework_desktop_macos_inspector_e2e=true')

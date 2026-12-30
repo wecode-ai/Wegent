@@ -21,6 +21,8 @@ use serde::Serialize;
 pub struct AgentResource {
     pub id: String,
     pub name: String,
+    pub technical_name: String,
+    pub shared: bool,
     pub team_id: i64,
     pub owner_type: &'static str,
     pub owner_id: String,

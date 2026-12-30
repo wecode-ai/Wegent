@@ -1,4 +1,11 @@
+import { AvatarThemeStore } from './avatar-theme-store.js'
+import { handleWorkbenchService } from './workbench-service-request.js'
+import { publishPreferences } from './workbench-settings.js'
+import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
+import { DevelopmentPreferencesStore } from './development-cloud.js'
+import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
+import { isTaskInputMethod } from './model-interface-runtime.js'
 import { openInExternalBrowser } from './external-browser.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
 import {
@@ -14,7 +21,10 @@ import { blurE2EWindow, focusE2EWindow } from './e2e-window-focus.js'
 import { setE2EWindowSize } from './e2e-window-size.js'
 import { withDebuggerSession } from './debugger-session.js'
 import { McpDiscoveryNetworkFault } from './e2e-mcp-discovery-fault.js'
-import { controlInlineVisualizationFrame } from './e2e-inline-visualization.js'
+import {
+  controlInlineVisualizationFrame,
+  controlProjectWorkbenchFrame,
+} from './e2e-inline-visualization.js'
 import {
   app,
   BrowserWindow,
@@ -48,8 +58,13 @@ import type { SmartAppManager } from './smart-app-manager.js'
 import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { RendererStorageStore } from './renderer-storage-store.js'
+import { updateDiscoveryHistory } from './discovery-history.js'
 import type { OpenAiCatalogStore } from './openai-catalog-store.js'
-import type { BrowserBounds, EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import type {
+  BrowserBounds,
+  BrowserOpenSource,
+  EmbeddedBrowserManager,
+} from './embedded-browser-manager.js'
 import type { ComputerUseService } from './computer-use-service.js'
 import type { AppshotsService } from './appshots-service.js'
 import { LocalAttachmentStore } from './local-attachment-store.js'
@@ -66,7 +81,11 @@ import { sendE2EKey, sendE2EText, type E2EKeyPhase } from './e2e-keyboard.js'
 import { inspectWorkspacePaths } from './workspace-path-inspector.js'
 import { readClipboardWorkspacePaths } from './workspace-path-clipboard.js'
 import { clipboardImageToPngDataUrl } from './clipboard-image-conversion.js'
-import { FeedbackBundleManager, type FeedbackExportRequest } from './feedback-bundle-manager.js'
+import {
+  FeedbackBundleManager,
+  type FeedbackExportRequest,
+  type RemoteDeviceLogBundle,
+} from './feedback-bundle-manager.js'
 import { captureWebContentsDataUrl } from './web-contents-capture.js'
 import type { TrayActivation, TrayMenuState, TraySnapshot } from './tray-manager.js'
 import type { StartupSplashSnapshot } from './startup-splash.js'
@@ -78,13 +97,20 @@ import {
   openFileInWorkspaceApp,
   saveCustomWorkspaceOpener,
 } from './local-workspace-openers.js'
+import {
+  getDefaultMacFileOpenerIcon,
+  listMacFileOpeners,
+  openMacFileWithApplication,
+} from './macos-file-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
+import { printWebContents } from './browser-page-actions.js'
+import { MAX_BROWSER_LABEL_LENGTH } from './browser-tab-directory.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
 import { readMacosMicrophoneChecks } from './macos-microphone-diagnostics.js'
-import type { WeworkSyncRequest } from './wework-sync-request.js'
+import type { ScopedWeworkSyncRequest } from './wework-sync-request.js'
 import type { ApplicationMenu, ApplicationMenuCapabilityState } from './application-menu.js'
 import { openApplicationLogDirectory } from './application-log-directory.js'
 import {
@@ -245,6 +271,7 @@ export interface ElectronDesktopServices {
   modelConfiguration?: ModelConfigurationStore
   syncLocalModels?: () => Promise<void>
   requestModelRuntime?: (input: Record<string, unknown>) => Promise<unknown>
+  submitTaskInput?: (method: string, params: Record<string, unknown>) => Promise<unknown>
   registerMcpAppCleanup?: (cleanup: () => Promise<void>) => void
   executorPid?: () => number | null
   requestMcpApp?: (payload: Record<string, unknown>) => Promise<unknown>
@@ -283,7 +310,20 @@ export interface ElectronDesktopServices {
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ) => Promise<Record<string, unknown>>
-  weworkSyncRequest?: (request: WeworkSyncRequest) => Promise<unknown>
+  weworkSyncAccountScope?: (apiBaseUrl?: string) => Promise<{
+    accountScope: string
+    apiBaseUrl: string
+  }>
+  weworkSyncCreatePersonalTask?: (createParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncRespondToPersonalApproval?: (
+    approvalParams: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncSendPersonalMessage?: (sendParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncReadPortableFeed?: (
+    accountScope: string,
+    query: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncRequest?: (request: ScopedWeworkSyncRequest) => Promise<unknown>
 }
 
 interface ElectronNotificationInput {
@@ -378,6 +418,8 @@ export interface ElectronE2EHost {
   disconnectMcpAppSession?: (sessionId: string) => void
   capturePopout: () => Promise<string>
   captureTarget: (windowLabel: string) => WebContents | null
+  /** Resolves a workbench window by its renderer label; `null` once it is gone. */
+  labeledWindow: (windowLabel: string) => BrowserWindow | null
   cancelCloseToTray: () => Promise<void>
   closeToTray: () => Promise<void>
   closeStartupSplash: () => boolean
@@ -470,6 +512,7 @@ export function createElectronCapabilityRouter(
   e2eHost: ElectronE2EHost = {
     capturePopout: () => Promise.reject(new Error('Popout Window is unavailable')),
     captureTarget: () => null,
+    labeledWindow: () => null,
     cancelCloseToTray: () => Promise.reject(new Error('Close to tray is unavailable')),
     closeToTray: () => Promise.reject(new Error('Close to tray is unavailable')),
     closeStartupSplash: () => false,
@@ -640,13 +683,19 @@ export function createElectronCapabilityRouter(
   router.register('browser.open', params => {
     const observer =
       params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed')
     return browser.open({
+      ownerLabel: optionalStringParam(params, 'ownerLabel') ?? undefined,
       label: stringParam(params, 'label'),
       url: stringParam(params, 'url'),
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      ...(source ? { source } : {}),
+      ...(agentAttributed ? { agentAttributed: true } : {}),
+      pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),
@@ -665,6 +714,13 @@ export function createElectronCapabilityRouter(
     )
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
+  router.register('browser.setFindOpen', params =>
+    browser.setFindOpen(
+      stringParam(params, 'label'),
+      booleanParam(params, 'open') ?? false,
+      booleanParam(params, 'enabled') ?? false
+    )
+  )
   router.register('browser.setBounds', params =>
     browser.setBounds(
       stringParam(params, 'label'),
@@ -694,18 +750,123 @@ export function createElectronCapabilityRouter(
       optionalStringParam(params, 'error')
     )
   )
-  router.register('browser.setViewportObserver', params =>
-    browser.setViewportObserver(
+  router.register('browser.setViewportObservers', params => {
+    const windowLabel = stringParam(params, 'windowLabel')
+    const observed = requiredBooleanParam(params, 'observed')
+    if (windowLabel !== params.windowLabel) invalidParam('windowLabel')
+    const targets = browserTargets(params, 'observerId', (label, observerId) => ({
+      label,
+      observerId,
+    }))
+    for (const { label, observerId } of targets)
+      browser.setViewportObserver(label, observerId, windowLabel, observed)
+  })
+  router.register('browser.navigate', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    const actor = source === 'agent' || agentAttributed ? 'agent' : source ? 'user' : undefined
+    return browser.navigate(
       stringParam(params, 'label'),
-      stringParam(params, 'observerId'),
-      stringParam(params, 'windowLabel'),
-      requiredBooleanParam(params, 'observed')
+      stringParam(params, 'url'),
+      actor ? { actor } : undefined
+    )
+  })
+  router.register('browser.takeDraftImage', params =>
+    browser.takeDraftImage(stringParam(params, 'label'), stringParam(params, 'id'))
+  )
+  router.register('browser.newWindow', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    const url = stringParam(params, 'url')
+    if (contents.getURL() !== url) throw new Error('The page changed before opening the window')
+    const { openBrowserWindow } = await import('./browser-window.js')
+    return openBrowserWindow(contents, url)
+  })
+  router.register('browser.stop', params => browser.stopFromToolbar(stringParam(params, 'label')))
+  router.register('browser.print', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    await printWebContents(contents)
+  })
+  router.register('browser.copyScreenshot', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    const image = await contents.capturePage()
+    if (image.isEmpty()) throw new Error('The browser view is empty.')
+    clipboard.writeImage(image)
+  })
+  router.register('browser.setMuted', params =>
+    browser.setMuted(stringParam(params, 'label'), booleanParam(params, 'muted') === true)
+  )
+  router.register('browser.profile', params => {
+    const profile = browser.profile
+    switch (stringParam(params, 'operation')) {
+      case 'extensions':
+        return browser.extensions.list()
+      case 'pinnedExtensions':
+        return browser.extensions.pinned()
+      case 'openExtension':
+        return browser.extensions.open(stringParam(params, 'key'))
+      case 'manageExtension':
+        return browser.extensions.update(
+          requiredWindow(window),
+          stringParam(params, 'action'),
+          optionalStringParam(params, 'key'),
+          booleanParam(params, 'enabled'),
+          optionalStringParam(params, 'language')
+        )
+      case 'import':
+        return browser.importBrowserData(stringParam(params, 'kind'), params.rows)
+      case 'rules':
+        return profile.listRules(stringParam(params, 'origin'))
+      case 'origins':
+        return profile.origins(optionalStringParam(params, 'after'))
+      case 'setRule':
+        return browser.setSiteRule(recordParam(params, 'rule') as unknown as BrowserRule)
+      case 'display':
+        return profile.display()
+      case 'setDisplay':
+        return browser.setDisplay(recordParam(params, 'patch'))
+      case 'bookmark':
+        return profile.bookmark(stringParam(params, 'url')) ?? null
+      case 'bookmarks':
+        return profile.bookmarks(
+          optionalStringParam(params, 'text'),
+          integerParam(params, 'limit'),
+          params.before
+            ? {
+                time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
+                id: stringParam(recordParam(params, 'before'), 'id'),
+                rowid: integerParam(recordParam(params, 'before'), 'rowid'),
+              }
+            : undefined
+        )
+      case 'saveBookmark':
+        return browser.saveBookmark(recordParam(params, 'bookmark'))
+      case 'removeBookmark':
+        return browser.removeBookmark(stringParam(params, 'id'))
+      default:
+        throw new Error('Unsupported browser profile operation.')
+    }
+  })
+  router.register('browser.searchDownloads', params =>
+    browser.downloads.search(
+      optionalStringParam(params, 'text') ?? '',
+      params.before
+        ? {
+            time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
+            id: stringParam(recordParam(params, 'before'), 'id'),
+            rowid: integerParam(recordParam(params, 'before'), 'rowid'),
+          }
+        : undefined
     )
   )
-  router.register('browser.navigate', params =>
-    browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
-  )
-  router.register('browser.reload', params => browser.reload(stringParam(params, 'label')))
+  router.register('browser.reload', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    return browser.reload(
+      stringParam(params, 'label'),
+      booleanParam(params, 'ignoreCache') === true,
+      source === 'agent' || agentAttributed ? 'agent' : 'user'
+    )
+  })
   router.register('browser.goBack', params => browser.goBack(stringParam(params, 'label')))
   router.register('browser.goForward', params => browser.goForward(stringParam(params, 'label')))
   registerBrowserHistoryCapabilities(router, browser)
@@ -720,17 +881,24 @@ export function createElectronCapabilityRouter(
   router.register('browser.pageState', params => browser.state(stringParam(params, 'label')))
   router.register('browser.agentApprovalStates', () => browser.agentApprovalStates())
   router.register('browser.relabel', params =>
-    browser.relabel(stringParam(params, 'fromLabel'), stringParam(params, 'toLabel'))
-  )
-  router.register('browser.setActiveTab', params =>
-    browser.setActiveTab(stringParam(params, 'baseLabel'), stringParam(params, 'activeTabLabel'))
-  )
-  router.register('browser.setAgentControlPaused', params =>
-    browser.setAgentControlPaused(
-      stringParam(params, 'label'),
-      booleanParam(params, 'paused') ?? false
+    browser.relabel(
+      stringParam(params, 'fromLabel'),
+      stringParam(params, 'toLabel'),
+      optionalStringParam(params, 'ownerLabel') ?? undefined
     )
   )
+  router.register('browser.setActiveTab', params =>
+    browser.setActiveTab(
+      stringParam(params, 'baseLabel'),
+      nullableStringParam(params, 'activeTabLabel') ?? null,
+      params.foreground === true
+    )
+  )
+  router.register('browser.setAgentControlPaused', params => {
+    const label = stringParam(params, 'label')
+    if (!booleanParam(params, 'paused')) return browser.resumeAgent(label)
+    browser.setAgentControlPaused(label, true, booleanParam(params, 'cancelHandoff') === true)
+  })
   router.register('browser.resolveAgentApproval', params =>
     browser.resolveAgentApproval(
       stringParam(params, 'label'),
@@ -747,11 +915,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.close', params =>
     browser.close(stringParam(params, 'label'), optionalStringParam(params, 'expectedNativeLabel'))
   )
-  router.register('browser.closeMany', params =>
-    browser.closeMany(stringArrayParam(params, 'labels') ?? [])
-  )
+  router.register('browser.closeMany', params => {
+    const targets = browserTargets(params, 'nativeLabel', (label, nativeLabel) => ({
+      label,
+      nativeLabel,
+    }))
+    browser.closeMany(targets)
+  })
   router.register('browser.clearData', params =>
-    browser.clearData(nullableStringArrayParam(params, 'dataKinds') ?? null)
+    browser.clearData(
+      nullableStringArrayParam(params, 'dataKinds') ?? null,
+      optionalStringParam(params, 'range') as BrowserDataRange | undefined
+    )
   )
   router.register('browser.capture', params => {
     const label = stringParam(params, 'label')
@@ -790,6 +965,23 @@ export function createElectronCapabilityRouter(
   router.register('browser.removeRequestHeaderRule', params =>
     browser.removeRequestHeaderRule(stringParam(params, 'id'))
   )
+  router.register('browser.projectPost', async (params, context) => {
+    if (context.principal !== WEWORK_APP_PRINCIPAL) throw new Error('Private browser operation')
+    const { projectPost } = await import('./project-source-post.js')
+    return projectPost(params)
+  })
+  router.register('browser.projectPage', async (params, context) => {
+    const { projectPage } = await import('./project-source-browser.js')
+    return projectPage(params, context.principal)
+  })
+  router.register('browser.readProjectTable', async params => {
+    const { readProjectTable } = await import('./project-source-table.js')
+    return readProjectTable(
+      stringParam(params, 'url'),
+      numberParam(params, 'table'),
+      params.headersOnly === true
+    )
+  })
   router.register('browser.createBackgroundPage', params =>
     browser.createBackgroundPage(stringParam(params, 'id'))
   )
@@ -1144,8 +1336,17 @@ export function createElectronCapabilityRouter(
   router.register('e2e.verifyEmbeddedBrowserDetachedInspector', params =>
     browser.verifyDetachedInspector(optionalStringParam(params, 'label') ?? 'workspace-browser')
   )
-  router.register('window.getState', () => {
-    const target = requiredWindow(window)
+  // Titlebar commands name the window they came from. A missing label keeps the
+  // main-window default for plugins; an unknown one fails instead of falling
+  // back, so a stale window can never close or hide the main window.
+  const callerWindow = (params: Record<string, unknown>) => {
+    const label = optionalStringParam(params, 'windowLabel')
+    return requiredWindow(
+      label === undefined || label === 'main' ? window : () => e2eHost.labeledWindow(label)
+    )
+  }
+  router.register('window.getState', params => {
+    const target = callerWindow(params)
     return {
       platform: process.platform,
       visible: target.isVisible(),
@@ -1217,13 +1418,26 @@ export function createElectronCapabilityRouter(
   router.register('window.closeWorkspace', params =>
     e2eHost.closeWorkspace(stringParam(params, 'label'))
   )
-  router.register('window.minimize', () => requiredWindow(window).minimize())
-  router.register('window.toggleMaximize', () => {
-    const target = requiredWindow(window)
+  router.register('window.minimize', params => callerWindow(params).minimize())
+  router.register('window.toggleMaximize', params => {
+    const target = callerWindow(params)
     if (target.isMaximized()) target.unmaximize()
     else target.maximize()
   })
-  router.register('window.close', () => requiredWindow(window).close())
+  router.register('window.close', params => callerWindow(params).close())
+  const avatarThemes = new AvatarThemeStore(app.getPath('userData'))
+  router.register('avatarThemes.list', () => avatarThemes.list())
+  router.register('avatarThemes.read', params => avatarThemes.read(stringParam(params, 'name')))
+  router.register('avatarThemes.save', params =>
+    avatarThemes.save(
+      stringParam(params, 'name'),
+      stringParam(params, 'image'),
+      params.overwrite === true,
+      params.clips,
+      params.monochrome === true
+    )
+  )
+  router.register('avatarThemes.remove', params => avatarThemes.remove(stringParam(params, 'name')))
   router.register('dialog.open', params => {
     const override = e2eOpenDialogOverride()
     return override ?? dialog.showOpenDialog(requiredWindow(window), openDialogOptions(params))
@@ -1304,6 +1518,13 @@ export function createElectronCapabilityRouter(
     if (!contents) throw new Error('MCP App host is unavailable')
     mcpDiscoveryFault ??= new McpDiscoveryNetworkFault(contents.session)
     return mcpDiscoveryFault.configure(params.enabled)
+  })
+  router.register('e2e.projectWorkbenchFrame', params => {
+    assertE2EEnabled('Project workbench controls')
+    return controlProjectWorkbenchFrame(
+      e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
+      params
+    )
   })
   router.register('e2e.inlineVisualizationFrame', params =>
     controlInlineVisualizationFrame(
@@ -1397,6 +1618,11 @@ export function createElectronCapabilityRouter(
   router.register('notification.acknowledgeReply', params =>
     acknowledgeNotificationReply(stringParam(params, 'id'), stringParam(params, 'accountKey'))
   )
+  router.register('workbench.service', (params, context) => {
+    if (context.principal !== WEWORK_APP_PRINCIPAL)
+      throw new HostCapabilityError('capability_denied', 'Expected workbench owner')
+    return handleWorkbenchService(params)
+  })
   router.register('preferences.get', async params => {
     const snapshot = await preferences.readSnapshot()
     if (params.requireReadable === true && !snapshot.readable)
@@ -1404,20 +1630,26 @@ export function createElectronCapabilityRouter(
         'preferences_unreadable',
         'Application preferences are unreadable'
       )
+    if (
+      params.restoreCloudLogin === true &&
+      snapshot.readable &&
+      preferences instanceof DevelopmentPreferencesStore
+    ) {
+      return preferences.restoreLogin(snapshot.preferences)
+    }
     return snapshot.preferences
   })
   const updatePreferences = async (
     preferencePatch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ) => {
-    const updated = desktopServices.updatePreferences
-      ? await desktopServices.updatePreferences(preferencePatch, expectedTelemetryConsentRevision)
-      : await preferences.update(preferencePatch, expectedTelemetryConsentRevision)
-    if (typeof updated.preventSleepWhileTasksRunning === 'boolean') {
-      e2eHost.setSystemSleepEnabled(updated.preventSleepWhileTasksRunning)
-    }
-    desktopServices.events.publish('preferences.changed', updated)
-    return updated
+    return publishPreferences(
+      desktopServices.updatePreferences
+        ? desktopServices.updatePreferences(preferencePatch, expectedTelemetryConsentRevision)
+        : preferences.update(preferencePatch, expectedTelemetryConsentRevision),
+      enabled => e2eHost.setSystemSleepEnabled(enabled),
+      (type, payload) => desktopServices.events.publish(type, payload)
+    )
   }
   router.register('preferences.update', params => {
     const patch = params.patch
@@ -1443,6 +1675,67 @@ export function createElectronCapabilityRouter(
     }
     return updated
   })
+  router.register('runtime.submitTaskInput', (params, context) => {
+    const method = rawStringParam(params, 'method')
+    if (context.principal !== WEWORK_APP_PRINCIPAL || !isTaskInputMethod(method)) {
+      throw new HostCapabilityError('capability_denied', 'Expected a desktop task input')
+    }
+    if (!desktopServices.submitTaskInput) {
+      throw new HostCapabilityError('runtime_not_ready', 'Local execution is unavailable')
+    }
+    return desktopServices.submitTaskInput(method, recordParam(params, 'params'))
+  })
+  router.register('weworkSync.accountScope', params => {
+    if (!desktopServices.weworkSyncAccountScope) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncAccountScope(optionalStringParam(params, 'apiBaseUrl'))
+  })
+  router.register('weworkSync.createPersonalTask', params => {
+    if (!desktopServices.weworkSyncCreatePersonalTask) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncCreatePersonalTask(recordParam(params, 'createParams'))
+  })
+  router.register('weworkSync.respondToPersonalApproval', params => {
+    if (!desktopServices.weworkSyncRespondToPersonalApproval) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncRespondToPersonalApproval({
+      taskId: stringParam(params, 'taskId'),
+      requestUserInputResponse: recordParam(params, 'requestUserInputResponse'),
+    })
+  })
+  router.register('weworkSync.sendPersonalMessage', params => {
+    if (!desktopServices.weworkSyncSendPersonalMessage) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncSendPersonalMessage(recordParam(params, 'sendParams'))
+  })
+  router.register('weworkSync.readPortableFeed', params => {
+    if (!desktopServices.weworkSyncReadPortableFeed) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncReadPortableFeed(
+      stringParam(params, 'accountScope'),
+      recordParam(params, 'query')
+    )
+  })
   router.register('weworkSync.request', params => {
     if (!desktopServices.weworkSyncRequest) {
       throw new HostCapabilityError(
@@ -1455,6 +1748,7 @@ export function createElectronCapabilityRouter(
     const file = Object.hasOwn(params, 'file') ? recordParam(params, 'file') : null
     return desktopServices.weworkSyncRequest({
       apiBaseUrl: stringParam(params, 'apiBaseUrl'),
+      accountScope: stringParam(params, 'accountScope'),
       path: stringParam(params, 'path'),
       method: method as 'GET' | 'POST' | 'PUT',
       ...(Object.hasOwn(params, 'body') ? { body: params.body } : {}),
@@ -1475,7 +1769,16 @@ export function createElectronCapabilityRouter(
         : {}),
     })
   })
-  registerRendererStorageCapabilities(router, rendererStorage)
+  registerRendererStorageCapabilities(router, rendererStorage, desktopServices.syncLocalModels)
+  router.register('discovery.updateHistory', params =>
+    updateDiscoveryHistory(
+      app.getPath('userData'),
+      stringParam(params, 'scope'),
+      stringParam(params, 'id'),
+      stringParam(params, 'source'),
+      requiredBooleanParam(params, 'dismiss')
+    )
+  )
   router.register('pluginCatalog.readOpenAi', () => desktopServices.openAiCatalog.read())
   router.register('pluginCatalog.writeOpenAi', params =>
     desktopServices.openAiCatalog.write(stringParam(params, 'snapshot'))
@@ -1530,6 +1833,21 @@ export function createElectronCapabilityRouter(
     })
   )
   registerWorkspaceFileActions(router, () => requiredWindow(window))
+  router.register('workspace.listFileOpeners', params =>
+    listMacFileOpeners(stringParam(params, 'path'), booleanParam(params, 'includeIcons') ?? false)
+  )
+  router.register('workspace.getDefaultFileOpenerIcon', params =>
+    getDefaultMacFileOpenerIcon(stringParam(params, 'path'))
+  )
+  router.register('workspace.openFileWithApplication', async params => {
+    const path = stringParam(params, 'path')
+    const applicationPath = stringParam(params, 'applicationPath')
+    try {
+      await openMacFileWithApplication(path, applicationPath)
+    } catch (error) {
+      throw workspaceOpenerFailure('open_file', applicationPath, path, error)
+    }
+  })
   router.register('workspace.openFile', async params => {
     const opener = stringParam(params, 'opener')
     const path = stringParam(params, 'path')
@@ -1591,7 +1909,10 @@ export function createElectronCapabilityRouter(
     await saveCustomWorkspaceOpener(app.getPath('userData'), executablePath)
     return executablePath
   })
-  router.register('smartApps.list', () => requiredSmartApps(smartApps).list())
+  router.register('smartApps.list', params =>
+    requiredSmartApps(smartApps).list(optionalStringParam(params, 'installationId'))
+  )
+  router.register('smartApps.listSummaries', () => requiredSmartApps(smartApps).listSummaries())
   router.register('smartApps.createDirectory', params =>
     requiredSmartApps(smartApps).createDirectory({
       parentPath: rawStringParam(params, 'parentPath'),
@@ -1635,6 +1956,7 @@ export function createElectronCapabilityRouter(
     try {
       return await requiredSmartApps(smartApps).install({
         archivePath: stringParam(params, 'archivePath'),
+        createOnly: booleanParam(params, 'createOnly'),
         expectedSha256: stringParam(params, 'expectedSha256'),
         modelKey: nullableStringParam(params, 'modelKey'),
         smartAppId: nullableIntegerParam(params, 'smartAppId'),
@@ -1667,7 +1989,14 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.delete', params =>
     requiredSmartApps(smartApps).delete(
       stringParam(params, 'installationId'),
-      booleanParam(params, 'deleteData') ?? false
+      booleanParam(params, 'deleteData') ?? false,
+      params.expectedSha256 === undefined
+        ? undefined
+        : {
+            sha256: stringParam(params, 'expectedSha256'),
+            packagePath: stringParam(params, 'expectedPath'),
+            source: stringParam(params, 'expectedSource'),
+          }
     )
   )
   router.register('smartApps.export', params =>
@@ -1760,7 +2089,8 @@ export function createElectronCapabilityRouter(
 
 export function registerRendererStorageCapabilities(
   router: HostCapabilityRouter,
-  rendererStorage: RendererStorageStore
+  rendererStorage: RendererStorageStore,
+  syncLocalModels?: () => Promise<void>
 ): void {
   router.register('rendererStorage.readRetirements', params =>
     rendererStorage.readRetirements(stringParam(params, 'scope'))
@@ -1775,10 +2105,14 @@ export function registerRendererStorageCapabilities(
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )
   router.register('rendererStorage.update', async params => {
-    await rendererStorage.update({
-      clear: requiredBooleanParam(params, 'clear'),
-      changes: nullableStringRecordParam(params, 'changes'),
-    })
+    const clear = requiredBooleanParam(params, 'clear')
+    const changes = nullableStringRecordParam(params, 'changes')
+    await rendererStorage.update({ clear, changes })
+    if (clear || Object.hasOwn(changes, LOCAL_PROXY_SETTINGS_STORAGE_KEY)) {
+      void syncLocalModels?.().catch(() => {
+        console.warn('[runtime] local model synchronization after proxy settings change failed')
+      })
+    }
     return { persisted: true }
   })
 }
@@ -1893,6 +2227,14 @@ export function registerDesktopServiceCapabilities(
     services.cleanupStaleTemporaryImages()
   )
   router.register('maintenance.getSystemPressure', () => systemPressureSnapshot())
+  router.register('feedback.destination', () => services.feedback.channel.destination())
+  router.register('feedback.lookup', params => {
+    const request = recordParam(params, 'request')
+    return services.feedback.channel.lookup(
+      feedbackTarget(request),
+      requiredStringValue(request.reportId, 'request.reportId')
+    )
+  })
   router.register('feedback.previewBundle', params =>
     services.feedback.preview(feedbackRequestParam(params))
   )
@@ -1904,7 +2246,8 @@ export function registerDesktopServiceCapabilities(
     return services.feedback.submit(
       requiredStringValue(request.stagingId, 'request.stagingId'),
       requiredStringValue(request.title, 'request.title'),
-      requiredStringValue(request.description, 'request.description')
+      requiredStringValue(request.description, 'request.description'),
+      feedbackTarget(request)
     )
   })
   router.register('feedback.discardBundle', params =>
@@ -1929,7 +2272,10 @@ export function registerBrowserAnnotationCapabilities(
     requiredBrowserAnnotations(annotations).stop(stringParam(params, 'label'))
   )
   router.register('browser.annotation.clear', params =>
-    requiredBrowserAnnotations(annotations).clear(stringParam(params, 'label'))
+    requiredBrowserAnnotations(annotations).clear(
+      stringParam(params, 'label'),
+      booleanParam(params, 'allPages') === true
+    )
   )
   router.register('browser.annotation.state', params =>
     requiredBrowserAnnotations(annotations).state(stringParam(params, 'label'))
@@ -2130,6 +2476,13 @@ export function registerPluginDevelopmentCapabilities(
   )
 }
 
+function feedbackTarget(request: Record<string, unknown>) {
+  return {
+    projectId: requiredStringValue(request.projectId, 'request.projectId'),
+    destinationId: requiredStringValue(request.destinationId, 'request.destinationId'),
+  }
+}
+
 function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRequest {
   const request = recordParam(params, 'request')
   const attachments = request.attachments
@@ -2144,9 +2497,17 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
     includeSystemInfo: requiredBooleanValue(request.includeSystemInfo, 'request.includeSystemInfo'),
     note: typeof request.note === 'string' ? request.note : invalidParam('request.note'),
     taskContext: request.taskContext ?? null,
-    screenshotDataUrl: nullableStringValue(request.screenshotDataUrl, 'request.screenshotDataUrl'),
     composerDiagnostics: request.composerDiagnostics ?? null,
     conversationDiagnostics: request.conversationDiagnostics ?? null,
+    ...(request.networkDiagnostics !== undefined
+      ? { networkDiagnostics: request.networkDiagnostics ?? null }
+      : {}),
+    ...(request.runtimeErrorDiagnostics !== undefined
+      ? { runtimeErrorDiagnostics: request.runtimeErrorDiagnostics ?? null }
+      : {}),
+    ...(request.remoteDeviceLogs !== undefined
+      ? { remoteDeviceLogs: parseRemoteDeviceLogs(request.remoteDeviceLogs) }
+      : {}),
     attachments: attachments.map((attachment, index) => {
       const record = objectValue(attachment, `request.attachments[${index}]`)
       return {
@@ -2159,6 +2520,111 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
       }
     }),
   }
+}
+
+const MAX_REMOTE_LOG_BUNDLES = 4
+const MAX_REMOTE_LOGS_PER_BUNDLE = 16
+const MAX_REMOTE_METADATA_CHARS = 256
+const MAX_REMOTE_WARNING_CHARS = 1024
+const MAX_REMOTE_TOTAL_BYTES = 4 * 1024 * 1024
+
+function boundedNullableString(value: unknown, field: string, maxChars: number): string | null {
+  if (value == null) return null
+  if (typeof value !== 'string') invalidParam(field)
+  return value.length > maxChars ? `${value.slice(0, Math.max(0, maxChars - 1))}…` : value
+}
+
+function parseRemoteDeviceLogs(value: unknown): RemoteDeviceLogBundle[] | null {
+  if (value == null) return null
+  if (!Array.isArray(value) || value.length > MAX_REMOTE_LOG_BUNDLES) {
+    invalidParam('request.remoteDeviceLogs')
+  }
+  let aggregateBytes = 0
+  return value.map((item, index) => {
+    const record = objectValue(item, `request.remoteDeviceLogs[${index}]`)
+    const rawLogs = record.logs
+    if (!Array.isArray(rawLogs) || rawLogs.length > MAX_REMOTE_LOGS_PER_BUNDLE) {
+      invalidParam(`request.remoteDeviceLogs[${index}].logs`)
+    }
+    const deviceId = requiredStringValue(
+      record.deviceId,
+      `request.remoteDeviceLogs[${index}].deviceId`
+    )
+    if (deviceId.length > MAX_REMOTE_METADATA_CHARS) {
+      invalidParam(`request.remoteDeviceLogs[${index}].deviceId`)
+    }
+    const deviceName = boundedNullableString(
+      record.deviceName,
+      `request.remoteDeviceLogs[${index}].deviceName`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const executorVersion = boundedNullableString(
+      record.executorVersion,
+      `request.remoteDeviceLogs[${index}].executorVersion`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const os = boundedNullableString(
+      record.os,
+      `request.remoteDeviceLogs[${index}].os`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const arch = boundedNullableString(
+      record.arch,
+      `request.remoteDeviceLogs[${index}].arch`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const warning = boundedNullableString(
+      record.warning,
+      `request.remoteDeviceLogs[${index}].warning`,
+      MAX_REMOTE_WARNING_CHARS
+    )
+    const headerEstimateBytes = Buffer.byteLength(
+      `${deviceName ?? ''}${executorVersion ?? ''}${os ?? ''}${arch ?? ''}`,
+      'utf8'
+    )
+    aggregateBytes += Buffer.byteLength(warning ?? '', 'utf8')
+    const logs = rawLogs.map((logItem, logIndex) => {
+      const logRecord = objectValue(logItem, `request.remoteDeviceLogs[${index}].logs[${logIndex}]`)
+      const rawName = requiredStringValue(
+        logRecord.name,
+        `request.remoteDeviceLogs[${index}].logs[${logIndex}].name`
+      )
+      const name = rawName.slice(0, MAX_REMOTE_METADATA_CHARS)
+      if (typeof logRecord.content !== 'string') {
+        invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].content`)
+      }
+      aggregateBytes += Buffer.byteLength(logRecord.content, 'utf8') + headerEstimateBytes
+      if (aggregateBytes > MAX_REMOTE_TOTAL_BYTES) {
+        invalidParam('request.remoteDeviceLogs')
+      }
+      return {
+        name,
+        content: logRecord.content,
+        truncated:
+          logRecord.truncated === undefined
+            ? undefined
+            : requiredBooleanValue(
+                logRecord.truncated,
+                `request.remoteDeviceLogs[${index}].logs[${logIndex}].truncated`
+              ),
+        sourceBytes:
+          logRecord.sourceBytes === undefined
+            ? undefined
+            : typeof logRecord.sourceBytes === 'number' && Number.isFinite(logRecord.sourceBytes)
+              ? logRecord.sourceBytes
+              : invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].sourceBytes`),
+      }
+    })
+    return {
+      deviceId,
+      deviceName,
+      executorVersion,
+      os,
+      arch,
+      warning,
+      logs,
+    }
+  })
 }
 
 function feedbackDecisionParam(params: Record<string, unknown>): string {
@@ -2198,12 +2664,6 @@ function requiredStringValue(value: unknown, key: string): string {
   return value.trim()
 }
 
-function nullableStringValue(value: unknown, key: string): string | null {
-  if (value == null) return null
-  if (typeof value !== 'string') invalidParam(key)
-  return value
-}
-
 function requiredBooleanValue(value: unknown, key: string): boolean {
   if (typeof value !== 'boolean') invalidParam(key)
   return value
@@ -2220,6 +2680,9 @@ export function registerBrowserHistoryCapabilities(
       offset: integerParam(params, 'offset') ?? 0,
       maxResults: integerParam(params, 'maxResults') ?? 100,
       ...(params.distinctUrls === true && { distinctUrls: true }),
+      ...(params.actor === 'agent' || params.actor === 'user' || params.actor === 'unknown'
+        ? { actor: params.actor }
+        : {}),
     })
   )
   router.register('browser.historyRemove', params =>
@@ -2285,6 +2748,22 @@ function requireActiveIsolatedClipboardLease(
       'The isolated clipboard is available only while the Wework window is focused'
     )
   }
+}
+
+function browserTargets<T>(
+  params: Record<string, unknown>,
+  key: 'nativeLabel' | 'observerId',
+  make: (label: string, id: string) => T
+) {
+  if (!Array.isArray(params.targets)) invalidParam('targets')
+  return Array.from(params.targets, item => {
+    const target = objectValue(item, 'targets')
+    const label = stringParam(target, 'label')
+    const id = stringParam(target, key)
+    if (label.length > MAX_BROWSER_LABEL_LENGTH || label !== target.label || id !== target[key])
+      invalidParam('targets')
+    return make(label, id)
+  })
 }
 
 function stringParam(params: Record<string, unknown>, key: string): string {
@@ -2496,6 +2975,14 @@ function browserBoundsParam(params: Record<string, unknown>): BrowserBounds {
   }
 }
 
+function browserOpenSourceParam(params: Record<string, unknown>): BrowserOpenSource | undefined {
+  const source = optionalStringParam(params, 'source')
+  if (source === undefined) return undefined
+  if (source === 'user' || source === 'agent' || source === 'popup' || source === 'restore')
+    return source
+  invalidParam('source')
+}
+
 function ownerCaptureRectParam(params: Record<string, unknown>): BrowserBounds {
   const input = {
     x: numberParam(params, 'x'),
@@ -2553,7 +3040,7 @@ function trayMenuStateParam(params: Record<string, unknown>): TrayMenuState {
     hasRunningTasks: requiredBooleanParam(state, 'hasRunningTasks'),
     showRunningStatus: requiredBooleanParam(state, 'showRunningStatus'),
     runningCount: requiredIntegerParam(state, 'runningCount'),
-    activeTaskIds: nullableStringArrayParam(state, 'activeTaskIds') ?? null,
+    runningRevision: requiredIntegerParam(state, 'runningRevision'),
     unreadCount: requiredIntegerParam(state, 'unreadCount'),
   }
 }

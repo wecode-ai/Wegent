@@ -12,7 +12,11 @@ describe('composer plugin assets', () => {
     ])
     expect(read).toHaveBeenCalledTimes(1)
     expect(read).toHaveBeenCalledWith(
-      { device_id: 'device-b', workspace_path: '/plugins/pdf', path: 'icon.svg' },
+      {
+        device_id: 'device-b',
+        workspace_path: '/plugins/pdf',
+        path: 'icon.svg',
+      },
       'image/svg+xml'
     )
     expect(light).toBe('data:image/svg+xml;base64,PHN2Zy8+')
@@ -31,8 +35,55 @@ describe('composer plugin assets', () => {
       'data:image/png;base64,eA=='
     )
     expect(read).toHaveBeenLastCalledWith(
-      { device_id: 'windows', workspace_path: 'C:/plugins/my plugin', path: 'icon.png' },
+      {
+        device_id: 'windows',
+        workspace_path: 'C:/plugins/my plugin',
+        path: 'icon.png',
+      },
       'image/png'
     )
+  })
+  it('uses the registered plugin image RPC when available, degrades unavailable icons, and falls back for legacy executors', async () => {
+    const read = vi.fn().mockResolvedValue(new Blob(['<svg/>'], { type: 'image/svg+xml' }))
+    const readPluginImage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        mimeType: 'image/svg+xml',
+        bytesBase64: 'PHN2Zy8+',
+      })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('unavailable'), {
+          code: 'plugin_image_read_failed',
+        })
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('too large'), {
+          code: 'runtime_rpc_response_too_large',
+        })
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('unsupported'), { code: 'unsupported_method' })
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('denied'), { code: 'remote_control_disabled' })
+      )
+    const resolve = createComposerPluginAssetReader(read, 'app-record-9', readPluginImage)
+
+    const [light, dark] = await Promise.all([
+      resolve('/plugins/pdf/icon.svg'),
+      resolve('/plugins/pdf/icon.svg'),
+    ])
+    expect(light).toBe('data:image/svg+xml;base64,PHN2Zy8+')
+    expect(dark).toBe(light)
+    expect(readPluginImage).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+
+    await expect(resolve('/plugins/pdf/missing.png')).resolves.toBe('')
+    await expect(resolve('/plugins/pdf/oversized.png')).resolves.toBe('')
+    await expect(resolve('/plugins/legacy/icon.svg')).resolves.toBe(
+      'data:image/svg+xml;base64,PHN2Zy8+'
+    )
+    expect(read).toHaveBeenCalledTimes(1)
+    await expect(resolve('/plugins/denied/icon.svg')).rejects.toThrow('denied')
   })
 })

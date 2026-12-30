@@ -53,13 +53,13 @@ pub(super) async fn store<T: MysqlTransaction>(
     type_data.insert("is_encrypted".to_owned(), Value::Bool(false));
     type_data.insert("encryption_version".to_owned(), Value::from(0));
     type_data.extend(stored.type_data);
-    transaction
-        .execute(
-            "UPDATE subtask_contexts SET status='ready', binary_data=X'', \
-             type_data=?, updated_at=now() WHERE subtask_contexts.id = ?",
-            (type_data_json(&type_data), context_id),
-        )
-        .await?;
+    // The newly inserted row already has empty binary_data. Only the status
+    // and hosted reference changed before the ORM flush.
+    use wegent_backend_persistence::sql_support::StatementArg::{Int, Str};
+    super::statements::write(transaction,
+        "UPDATE subtask_contexts SET status='ready', type_data=?, updated_at=now() WHERE subtask_contexts.id = ?",
+        vec![Str(type_data_json(&type_data)),Int(context_id)]
+    ).await?;
     Ok(UploadOutcome::Parsed {
         context_id,
         truncation_info: None,

@@ -11,6 +11,17 @@ export interface ParallelModelSelection {
 }
 
 export interface ModelSelectorProps {
+  field?: {
+    value: string
+    /** Keep the domain catalog's order when it defines the default or has no families. */
+    grouped?: boolean
+    isCloud?(model: UnifiedModel): boolean
+    getValue(model: UnifiedModel): string
+    getLabel?(model: UnifiedModel): string
+    placeholder?: string
+    defaultOption?: { label: string; value: string; testId?: string }
+    optionTestId?(model: UnifiedModel): string | undefined
+  }
   models: UnifiedModel[];
   /** Stable option identifiers are separate from catalog names and labels. */
   getModelOptionId?: (model: UnifiedModel) => string;
@@ -19,12 +30,13 @@ export interface ModelSelectorProps {
   parallelSelection?: ParallelModelSelection;
   nextTurn?: boolean;
   disabled: boolean;
+  emptyTriggerLabel?: string;
   onSelectModel: (model: UnifiedModel | null) => boolean | void;
   onSelectModelAndOptions?: (
     model: UnifiedModel,
     options: ModelOptions,
   ) => boolean | void;
-  onSelectModelOption: (optionId: string, value: string) => void;
+  onSelectModelOption?: (optionId: string, value: string) => void;
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void;
   onOpenChange?: (
     open: boolean,
@@ -35,6 +47,7 @@ export interface ModelSelectorProps {
   menuAlign?: "start" | "end";
   buttonClassName?: string;
   buttonTestId?: string;
+  buttonAriaLabel?: string;
   menuClassName?: string;
   maxClosedWidth?: number;
 }

@@ -3,12 +3,16 @@
 
 //! Read the external unread hash without clearing counters owned by its writer.
 use super::{NotificationDelivery, task, title, user};
-use crate::{AppState, config::env_or_dotenv};
+use crate::config::env_or_dotenv;
+use crate::task_store::TaskStore;
 use anyhow::{Context, Result};
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use brz_redis::{Redis, cmd};
 use chrono::{Duration, Local, Timelike};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub(super) fn counts(payload: &Value, hour: u32) -> BTreeMap<i64, i64> {
     payload
@@ -25,14 +29,16 @@ pub(super) fn counts(payload: &Value, hour: u32) -> BTreeMap<i64, i64> {
 }
 
 #[tracing::instrument(name = "notifications.hourly_unread", skip_all)]
-pub async fn hourly_unread(state: &AppState, delivery: &dyn NotificationDelivery) -> Result<usize> {
+pub async fn hourly_unread(
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
+    delivery: &dyn NotificationDelivery,
+) -> Result<usize> {
     let now = Local::now();
     let previous = now - Duration::hours(1);
     let key = format!("unread:{}", previous.format("%Y%m%d"));
-    let redis = state
-        .redis
-        .as_ref()
-        .context("Unread notifications require Redis")?;
+    let redis = redis.context("Unread notifications require Redis")?;
     let unread: HashMap<String, String> = redis
         .command({
             let mut c = cmd("HGETALL");
@@ -45,7 +51,7 @@ pub async fn hourly_unread(state: &AppState, delivery: &dyn NotificationDelivery
     for (id, raw) in unread {
         let user_id = id.parse::<i64>()?;
         let outcome: Result<bool> = async {
-            let Some(user) = user(state, user_id).await? else {
+            let Some(user) = user(mysql, user_id).await? else {
                 return Ok(false);
             };
             let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
@@ -56,8 +62,7 @@ pub async fn hourly_unread(state: &AppState, delivery: &dyn NotificationDelivery
                 return Ok(false);
             }
             let ids = counts.keys().copied().collect::<Vec<_>>();
-            let titles = state
-                .task_store
+            let titles = task_store
                 .list_tasks_by_ids(&ids)
                 .await?
                 .iter()

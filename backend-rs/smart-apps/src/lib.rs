@@ -13,8 +13,10 @@ use wegent_backend_persistence::sql_support;
 use wegent_http_compat as http_compat;
 use wegent_identity::{auth, user_reader};
 
+mod admin_marketplace_smart_apps;
 mod smart_apps_download;
 mod smart_apps_marketplace;
+mod submissions;
 
 pub struct SmartAppsState {
     pub mysql: brz_mysql::MysqlService,
@@ -35,13 +37,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

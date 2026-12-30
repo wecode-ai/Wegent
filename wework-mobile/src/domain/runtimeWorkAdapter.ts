@@ -103,7 +103,14 @@ export function adaptRuntimeWorkListResponse(
     projects.push(project)
   }
 
-  return { projects, chats, totalTasks }
+  return {
+    projects,
+    chats,
+    totalTasks,
+    ...(typeof record.localIssueQuestionsPending === 'boolean'
+      ? { localIssueQuestionsPending: record.localIssueQuestionsPending }
+      : {}),
+  }
 }
 
 function normalizeProjectedWork(
@@ -140,6 +147,10 @@ function normalizeTasks(value: unknown, fallbackWorkspacePath: string): RuntimeT
     const workspaceKind = stringValue(task.workspaceKind ?? task.workspace_kind)
     const worktreeId = stringValue(task.worktreeId ?? task.worktree_id)
     const threadId = stringValue(task.threadId ?? task.thread_id)
+    const interactionStatus = Object.hasOwn(task, 'interactionStatus')
+      ? task.interactionStatus
+      : task.interaction_status
+    const runtimeHandle = task.runtimeHandle ?? task.runtime_handle
     return [
       {
         ...task,
@@ -150,6 +161,18 @@ function normalizeTasks(value: unknown, fallbackWorkspacePath: string): RuntimeT
         ...(threadId ? { threadId } : {}),
         ...(workspaceKind ? { workspaceKind } : {}),
         ...(worktreeId ? { worktreeId } : {}),
+        ...(runtimeHandle && typeof runtimeHandle === 'object' ? { runtimeHandle } : {}),
+        ...(interactionStatus === 'waitingForUserInput' ||
+        interactionStatus === 'awaitingUserReply' ||
+        interactionStatus === null
+          ? { interactionStatus }
+          : {}),
+        ...(task.goal_execution_status && !task.goalExecutionStatus
+          ? { goalExecutionStatus: task.goal_execution_status }
+          : {}),
+        ...(task.completed_at != null && task.completedAt == null
+          ? { completedAt: timestampValue(task.completed_at) }
+          : {}),
         updatedAt: timestampValue(task.updatedAt ?? task.updated_at),
         createdAt: timestampValue(task.createdAt ?? task.created_at),
       } as RuntimeTaskSummary,

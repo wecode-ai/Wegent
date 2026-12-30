@@ -2,7 +2,10 @@ import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Ellipsis, Loader2, Store } from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import type { ConfiguredCodexMarketplace, LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import type {
+  ConfiguredRuntimeMarketplace as ConfiguredCodexMarketplace,
+  RuntimeLocalPluginApi as LocalCodexPluginApi,
+} from '@/providers'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -78,12 +81,7 @@ export function PluginMarketplaceManagement({
   }
 
   return (
-    <section
-      id="plugin-management-marketplaces-panel"
-      role="tabpanel"
-      aria-labelledby="plugin-management-marketplaces-tab"
-      data-testid="plugin-management-marketplaces-panel"
-    >
+    <>
       {failure && (
         <p className="mb-3 text-sm text-destructive" role="alert">
           {failure}
@@ -232,6 +230,6 @@ export function PluginMarketplaceManagement({
           onConfirm={() => void remove(confirmation)}
         />
       )}
-    </section>
+    </>
   )
 }

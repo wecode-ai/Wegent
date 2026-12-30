@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -25,6 +27,8 @@ pub(crate) struct CodexGlobalRemoteProject {
     pub(crate) default_project_space: Option<Value>,
     #[serde(default)]
     pub(crate) ai_settings: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account_scope: Option<String>,
 }
 
 pub(crate) struct RemoteProjectItem {
@@ -36,6 +40,7 @@ pub(crate) struct RemoteProjectItem {
     pub(crate) roots: Vec<String>,
     pub(crate) default_project_space: Option<Value>,
     pub(crate) ai_settings: Option<Value>,
+    pub(crate) account_scope: Option<String>,
 }
 
 pub(crate) fn remote_project_items(value: Option<&Value>) -> Vec<RemoteProjectItem> {
@@ -65,6 +70,10 @@ pub(crate) fn remote_project_items(value: Option<&Value>) -> Vec<RemoteProjectIt
                     .get("aiSettings")
                     .filter(|value| !value.is_null())
                     .cloned(),
+                account_scope: item
+                    .get("accountScope")
+                    .or_else(|| item.get("account_scope"))
+                    .and_then(clean_string),
                 remote_path,
                 label: item
                     .get("label")
@@ -75,9 +84,9 @@ pub(crate) fn remote_project_items(value: Option<&Value>) -> Vec<RemoteProjectIt
         .collect()
 }
 
-pub(crate) fn upsert_remote_project_payload(
+pub(crate) fn upsert_remote_projects_payload<'a>(
     payload: &mut Map<String, Value>,
-    project: &CodexGlobalRemoteProject,
+    updates: impl IntoIterator<Item = &'a CodexGlobalRemoteProject>,
 ) {
     let projects = payload
         .entry(REMOTE_PROJECTS_KEY.to_owned())
@@ -88,13 +97,25 @@ pub(crate) fn upsert_remote_project_payload(
     let projects = projects
         .as_array_mut()
         .expect("remote projects is an array");
-    let index = projects.iter().position(|item| {
-        item.get("id").and_then(clean_string).as_deref() == Some(project.id.as_str())
-    });
-    let existing = index
-        .and_then(|index| projects.get_mut(index))
-        .and_then(Value::as_object_mut);
-    let mut item = existing.cloned().unwrap_or_default();
+    let mut positions = HashMap::with_capacity(projects.len());
+    for (index, item) in projects.iter().enumerate() {
+        if let Some(id) = item.get("id").and_then(clean_string) {
+            positions.entry(id).or_insert(index);
+        }
+    }
+    for project in updates {
+        let index = *positions.entry(project.id.clone()).or_insert_with(|| {
+            projects.push(Value::Object(Map::new()));
+            projects.len() - 1
+        });
+        let item = projects[index]
+            .as_object_mut()
+            .expect("a project with an id is an object");
+        update_remote_project(item, project);
+    }
+}
+
+fn update_remote_project(item: &mut Map<String, Value>, project: &CodexGlobalRemoteProject) {
     item.insert("id".to_owned(), Value::String(project.id.clone()));
     item.insert("hostId".to_owned(), Value::String(project.host_id.clone()));
     item.insert(
@@ -117,11 +138,15 @@ pub(crate) fn upsert_remote_project_payload(
         "aiSettings".to_owned(),
         serde_json::json!(project.ai_settings),
     );
-    let item = Value::Object(item);
-    if let Some(index) = index {
-        projects[index] = item;
-    } else {
-        projects.push(item);
+    let existing_scope = item
+        .get("accountScope")
+        .or_else(|| item.get("account_scope"))
+        .and_then(Value::as_str)
+        .and_then(clean_text);
+    if existing_scope.is_none() {
+        if let Some(account_scope) = project.account_scope.as_deref().and_then(clean_text) {
+            item.insert("accountScope".to_owned(), Value::String(account_scope));
+        }
     }
 }
 
@@ -168,9 +193,10 @@ mod tests {
             ai_settings: Some(
                 json!({"instructions": "New", "plugins": [{"id": "quality@team"}], "quickPhrases": [{"id": "review"}]}),
             ),
+            account_scope: Some("scope-a".to_owned()),
         };
         let mut payload = Map::new();
-        upsert_remote_project_payload(&mut payload, &project);
+        upsert_remote_projects_payload(&mut payload, [&project]);
         let items = remote_project_items(payload.get(REMOTE_PROJECTS_KEY));
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].key, "sidebar-stable");
@@ -193,9 +219,18 @@ mod tests {
             default_project_space: None,
             ..project
         };
-        upsert_remote_project_payload(&mut payload, &cleared);
+        upsert_remote_projects_payload(&mut payload, [&cleared]);
         let items = remote_project_items(payload.get(REMOTE_PROJECTS_KEY));
         assert_eq!(items[0].ai_settings, None);
         assert_eq!(items[0].default_project_space, None);
+        assert_eq!(items[0].account_scope.as_deref(), Some("scope-a"));
+
+        let hijacked = CodexGlobalRemoteProject {
+            account_scope: Some("scope-b".to_owned()),
+            ..cleared
+        };
+        upsert_remote_projects_payload(&mut payload, [&hijacked]);
+        let items = remote_project_items(payload.get(REMOTE_PROJECTS_KEY));
+        assert_eq!(items[0].account_scope.as_deref(), Some("scope-a"));
     }
 }

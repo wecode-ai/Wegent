@@ -15,6 +15,10 @@
 //! The ACK has already been returned by the time this module runs; both halves
 //! are asynchronous with respect to it.
 
+use crate::task_store::TaskStore;
+use crate::task_view_state::CompletionHooks;
+use brz_mysql::MysqlService;
+use brz_redis::RedisService;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -24,11 +28,11 @@ use crate::internal_callback::emitter::CreatedTask;
 use crate::internal_callback::publish_emit_in_room_skipping;
 use crate::request_sql::{RouteKey, fetch_optional_as};
 use crate::responses::create::contexts;
-use crate::responses::create::request::{BuildExecutionRequestInput, build_chat_execution_request};
+use crate::responses::create::request::{BuildExecutionRequestInput, build_chat_for_caller};
 use crate::responses::create::team_member_context;
 use crate::responses::create::{resolution, seam, subtask_bot};
+use crate::responses::dispatch::DispatchResources;
 use crate::sql_support::StatementArg;
-use crate::state::AppState;
 use wegent_task_views::task_detail_api::views::context_brief_fields;
 
 /// `CLIENT_ORIGIN_FRONTEND`.
@@ -42,6 +46,7 @@ const CONVERSATION_CONTEXT: &str = "conversation";
 #[derive(Debug, Clone)]
 pub(crate) struct ChatTurn {
     pub task_id: i64,
+    pub task_owner_user_id: i64,
     pub is_subscription: bool,
     pub user_subtask_id: i64,
     pub assistant_subtask_id: i64,
@@ -49,6 +54,7 @@ pub(crate) struct ChatTurn {
     pub assistant_message_id: i64,
     pub team_id: i64,
     pub bot_ids: Vec<i64>,
+    pub device_bot: Option<Arc<resolution::KindRow>>,
     pub new_session: bool,
     /// Continuations may start a fresh native session when no authenticated
     /// prior session evidence exists.
@@ -113,20 +119,65 @@ impl Default for ChatTurnOptions {
 /// the handler with the Source's error dict), while the trigger runs in its
 /// own task so the ACK is never delayed by the request build or the stream.
 pub(crate) async fn after_commit(
-    state: &Arc<AppState>,
+    state: &Arc<DispatchResources>,
     turn: &ChatTurn,
     user_id: i64,
     user_name: &str,
     socket_id: &str,
 ) -> Result<(), FastApiError> {
-    broadcast_user_message(state, turn, user_id, user_name, socket_id).await?;
+    broadcast_user_message(
+        &state.requests.mysql,
+        state.requests.redis.as_ref(),
+        &state.requests.task_store,
+        turn,
+        user_id,
+        user_name,
+        socket_id,
+    )
+    .await?;
+    schedule(state, turn, user_id, None);
+    Ok(())
+}
+
+struct TriggerContext {
+    team: resolution::KindRow,
+    user: crate::user_reader::UserRecord,
+    echo_user_message: bool,
+}
+
+/// REST schedules a detached turn only after loading all four ORM entities.
+pub(crate) async fn schedule_device(
+    state: &Arc<DispatchResources>,
+    turn: &ChatTurn,
+    user_id: i64,
+    echo_user_message: bool,
+) -> Result<(), FastApiError> {
+    let mut context = refresh_trigger_context(
+        &state.requests.mysql,
+        &state.requests.task_store,
+        turn,
+        user_id,
+        true,
+    )
+    .await?;
+    context.echo_user_message = echo_user_message;
+    schedule(state, turn, user_id, Some(context));
+    Ok(())
+}
+
+fn schedule(
+    state: &Arc<DispatchResources>,
+    turn: &ChatTurn,
+    user_id: i64,
+    context: Option<TriggerContext>,
+) {
     if turn.assistant_subtask_id == 0 {
-        return Ok(());
+        return;
     }
     let state = Arc::clone(state);
     let turn = turn.clone();
     tokio::spawn(async move {
-        if let Err(error) = trigger_ai(&state, &turn, user_id).await {
+        if let Err(error) = trigger_ai(&state, &turn, user_id, context, None).await {
             tracing::error!(
                 ?error,
                 task_id = turn.task_id,
@@ -136,15 +187,14 @@ pub(crate) async fn after_commit(
             // A concurrent cancellation can make the subtask undispatchable.
             // Preserve that terminal state instead of marking the turn failed.
             if !wegent_responses_streaming::streaming_bridge::is_subtask_not_dispatchable(&error) {
-                finalize_trigger_failure(&state, &turn, user_id, &error).await;
+                finalize_trigger_failure(&state.hooks, &turn, user_id, &error).await;
             }
         }
     });
-    Ok(())
 }
 
 async fn finalize_trigger_failure(
-    state: &AppState,
+    hooks: &CompletionHooks,
     turn: &ChatTurn,
     user_id: i64,
     error: &FastApiError,
@@ -154,7 +204,7 @@ async fn finalize_trigger_failure(
         event::{EventType, ExecutionEvent},
     };
 
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = hooks.mutations.views.redis.as_ref() else {
         tracing::error!(
             task_id = turn.task_id,
             "chat:send failure cannot be finalized without Redis"
@@ -173,13 +223,7 @@ async fn finalize_trigger_failure(
     } else {
         "VALIDATION_ERROR"
     };
-    let ctx = completion::Completion {
-        app: Some(state),
-        mysql: &state.mysql,
-        redis,
-        tables: crate::internal_callback::tables(state),
-        executor_manager: &state.executor_manager,
-    };
+    let ctx = hooks.completion(redis);
     let Ok(Some(committed)) = completion::complete_terminal_event(
         &ctx,
         turn.task_id,
@@ -216,13 +260,15 @@ async fn finalize_trigger_failure(
 /// `_broadcast_user_message` (`chat_namespace.py:1344-1430`): publish the
 /// user subtask's `chat:message` into the task room, excluding the sender.
 async fn broadcast_user_message(
-    state: &AppState,
+    mysql: &MysqlService,
+    optional_redis: Option<&RedisService>,
+    task_store: &Arc<dyn TaskStore>,
     turn: &ChatTurn,
     user_id: i64,
     user_name: &str,
     socket_id: &str,
 ) -> Result<(), FastApiError> {
-    let Some(redis) = state.redis.as_ref() else {
+    let Some(redis) = optional_redis else {
         return Ok(());
     };
     // `link_contexts_to_subtask` (`preprocessing/contexts.py:697-838`) reads
@@ -232,12 +278,11 @@ async fn broadcast_user_message(
     // broadcast stage (`chat_namespace.py:1344`, between the Task and the
     // contexts read). Both Subtask reads render the same labeled projection
     // and row, so replay consumes them in this order.
-    let link_tables = state
-        .task_store
+    let link_tables = task_store
         .message_edit_tables(turn.task_id)
         .await
         .map_err(dependency)?;
-    let mut handle = &state.mysql;
+    let mut handle = mysql;
     // `#180`: `link_contexts_to_subtask`'s `subtask_id=user_subtask.id`.
     fetch_optional_as::<brz_mysql::MysqlRow>(
         &mut handle,
@@ -277,7 +322,7 @@ async fn broadcast_user_message(
     let created_at = turn.user_created_at.clone();
     // `context_service.get_briefs_by_subtask`: every context in creation
     // order, minus conversation references.
-    let rows = contexts::contexts_by_subtask(&state.mysql, turn.user_subtask_id)
+    let rows = contexts::contexts_by_subtask(mysql, turn.user_subtask_id)
         .await
         .map_err(dependency)?;
     let context_rows = rows
@@ -339,29 +384,29 @@ async fn broadcast_user_message(
 /// the already reset subtask, so the same request build and dispatch run
 /// without the send path's user-message broadcast.
 pub(crate) async fn trigger_existing(
-    state: &Arc<AppState>,
+    state: &Arc<DispatchResources>,
     turn: &ChatTurn,
     user_id: i64,
+    attempt_id: &str,
 ) -> Result<(), FastApiError> {
-    trigger_ai(state, turn, user_id).await
+    trigger_ai(state, turn, user_id, None, Some(attempt_id)).await
 }
 
-/// `_trigger_ai` + `trigger_ai_response_unified`: build the execution request
-/// and dispatch it with the socket emitter.
-///
-/// `_trigger_ai`'s leading `db.refresh(task)` / `db.refresh(assistant_subtask)`
-/// do not run here: `create_task_and_subtasks` refreshes that pair on the
-/// handler's admitted path before the ACK (`chat_send::handle`), so the
-/// spawned task must not repeat them.
-async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(), FastApiError> {
+async fn refresh_trigger_context(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    turn: &ChatTurn,
+    user_id: i64,
+    device_rest: bool,
+) -> Result<TriggerContext, FastApiError> {
     // `chat_namespace.py:1237-1240`: `_trigger_ai` refreshes the Task and the
     // Team before the assistant/user reloads; both are custom-mapped
     // resources, so the refresh emits the flat projection
     // (`e06fe28f` qs115/qs116).
-    super::chat_send::refresh_task_from_writer(state, turn.task_id, user_id)
+    super::chat_send::refresh_task_from_writer(mysql, task_store, turn.task_id, user_id)
         .await
         .map_err(dependency)?;
-    let mut handle = &state.mysql;
+    let mut handle = mysql;
     // `db.refresh(team)` reads the row once (`make_transient` afterwards only
     // detaches it), so the flat projection's row is decoded and reused instead
     // of re-selecting the same Team.
@@ -381,36 +426,100 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         return Err(FastApiError::internal());
     };
     let team: resolution::KindRow = team.into();
+    if device_rest {
+        super::chat_send::refresh_subtask_from_writer(
+            mysql,
+            task_store,
+            turn.task_id,
+            turn.assistant_subtask_id,
+        )
+        .await
+        .map_err(dependency)?
+        .ok_or_else(FastApiError::internal)?;
+    }
     // `_trigger_ai`'s `db.refresh(user)` (`chat_namespace.py:1237-1240`); the
     // Task and assistant subtask refreshes already ran in the handler. The
     // recording renders this refresh with the bare entity projection
     // (`SELECT users.id, users.user_name, ...`, no LIMIT), distinct from the
     // labeled `Session.get` read the memory-preference step issues.
-    let Some(user) = crate::user_reader::user_entity_by_id(&state.mysql, user_id)
+    let Some(user) = crate::user_reader::user_entity_by_id(mysql, user_id)
         .await
         .map_err(dependency)?
     else {
         tracing::error!(user_id, "chat:send trigger user row is missing");
         return Err(FastApiError::internal());
     };
-    // `_get_bot_for_subtask`: the subtask's first bot id, else the team's first
-    // member. The builder re-reads the same bot; this row feeds its fallback.
-    let bot = match subtask_bot::bot_by_id(&state.mysql, turn.bot_ids.first().copied())
-        .await
-        .map_err(dependency)?
-    {
-        Some(bot) => bot,
-        None => {
-            tracing::error!(
+    Ok(TriggerContext {
+        team,
+        user,
+        echo_user_message: false,
+    })
+}
+
+async fn trigger_ai(
+    state: &Arc<DispatchResources>,
+    turn: &ChatTurn,
+    user_id: i64,
+    context: Option<TriggerContext>,
+    retry_attempt: Option<&str>,
+) -> Result<(), FastApiError> {
+    let request_id = request_id();
+    let retry_error = |step: &'static str, error: &FastApiError| {
+        if let Some(attempt_id) = retry_attempt {
+            tracing::warn!(
                 task_id = turn.task_id,
-                "chat:send trigger bot row is missing"
+                subtask_id = turn.assistant_subtask_id,
+                execution_attempt_id = attempt_id,
+                request_id = %request_id,
+                step,
+                status = error.status().as_u16(),
+                "chat:retry step failed"
             );
-            return Err(FastApiError::internal());
         }
+    };
+    let device_rest = context.is_some();
+    let TriggerContext {
+        team,
+        user,
+        echo_user_message,
+    } = match context {
+        Some(context) => context,
+        None => refresh_trigger_context(
+            &state.requests.mysql,
+            &state.requests.task_store,
+            turn,
+            user_id,
+            false,
+        )
+        .await
+        .inspect_err(|error| retry_error("refresh_trigger_context", error))?,
+    };
+    // Device REST already resolved the team's first available member.
+    // Leave the fresh subtask Bot lookup to the builder after its attachment reads.
+    let fallback = turn.device_bot.as_deref().filter(|bot| {
+        device_rest && bot.is_active == 1 && turn.bot_ids.first().copied() == Some(bot.id)
+    });
+    let resolved;
+    let bot = if let Some(bot) = fallback {
+        bot
+    } else {
+        resolved = subtask_bot::bot_by_id(&state.requests.mysql, turn.bot_ids.first().copied())
+            .await
+            .map_err(dependency)
+            .and_then(|bot| {
+                bot.ok_or_else(|| {
+                    tracing::error!(
+                        task_id = turn.task_id,
+                        "chat:send trigger bot row is missing"
+                    );
+                    FastApiError::internal()
+                })
+            })
+            .inspect_err(|error| retry_error("resolve_trigger_bot", error))?;
+        &resolved
     };
     let (bot_role, team_member_prompt) =
         team_member_context(&team.json.0, &turn.task_json, &bot.name, &bot.namespace);
-    let request_id = request_id();
     let persisted_options = turn
         .task_json
         .pointer("/metadata/labels/modelOptions")
@@ -421,10 +530,11 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         .model_options
         .as_ref()
         .or(persisted_options.as_ref());
-    let mut request = build_chat_execution_request(
-        state,
+    let mut request = build_chat_for_caller(
+        &state.requests,
         &BuildExecutionRequestInput {
             user_id,
+            task_owner_user_id: turn.task_owner_user_id,
             user_name: &user.user_name,
             user_git_info: &user.git_info,
             user_preferences: Some(&user.preferences),
@@ -432,13 +542,13 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
             assistant_subtask_id: turn.assistant_subtask_id,
             user_subtask_id: turn.user_subtask_id,
             team: &team,
-            bot: &bot,
+            bot,
             bot_role: &bot_role,
             team_member_prompt: team_member_prompt.as_deref(),
             bot_ids: &turn.bot_ids,
             message: &turn.message,
             reasoning: None,
-            enable_tools: true,
+            enable_tools: !device_rest || turn.options.enable_deep_thinking,
             enable_web_search: turn.options.enable_web_search,
             enable_deep_thinking: turn.options.enable_deep_thinking,
             task_json: &turn.task_json,
@@ -456,7 +566,7 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
             // `request_preparation.py:751-755`: the frontend client origin
             // injects the web runtime guidance.
             web_runtime_guidance: turn.client_origin == CLIENT_ORIGIN_FRONTEND,
-            subtask_bot_resolved: true,
+            subtask_bot_resolved: fallback.is_none(),
             attachment_ids: &[],
         },
         turn.is_subscription,
@@ -464,12 +574,34 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         turn.options.generation.as_ref(),
         model_options,
         turn.created_git_repository.as_ref(),
+        device_rest.then_some(&user),
     )
-    .await?;
-    request.device_execution_attempt_id = Some(device_attempt_id(
-        &turn.task_json,
-        turn.assistant_subtask_id,
-    ));
+    .await
+    .inspect_err(|error| retry_error("build_execution_request", error))?;
+    if let Some(attempt_id) = retry_attempt {
+        tracing::info!(
+            task_id = turn.task_id,
+            subtask_id = turn.assistant_subtask_id,
+            execution_attempt_id = attempt_id,
+            request_id = %request_id,
+            selected_bot_id = request.bot[0]["id"].as_i64(),
+            selected_model = request.model_config["model_name"].as_str(),
+            "chat:retry execution request built"
+        );
+    }
+    if echo_user_message {
+        // The compiled prompt may contain private model context.
+        request.device_chat_user_message = Some(turn.message.clone());
+    }
+    // Initial device REST turns use the subtask ID implicitly. Retries have
+    // an explicit attempt ID so late frames cannot settle a newer execution.
+    let attempt = retry_attempt.map_or_else(
+        || device_attempt_id(&turn.task_json, turn.assistant_subtask_id),
+        str::to_owned,
+    );
+    if !device_rest || attempt != turn.assistant_subtask_id.to_string() {
+        request.device_execution_attempt_id = Some(attempt);
+    }
     request.enable_clarification = turn.options.enable_clarification;
     if let Some(options) = model_options.and_then(Value::as_object) {
         use crate::responses::create::wework::reasoning_from_model_options;
@@ -504,47 +636,49 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         .clone_from(&turn.interactive_form_answer);
     if turn.has_conversation_references {
         super::chat_references::prepend_prompt(
-            state,
+            &state.hooks.mutations.views,
             user_id,
             turn.user_subtask_id,
             &mut request.prompt,
         )
         .await
-        .map_err(dependency)?;
+        .map_err(dependency)
+        .inspect_err(|error| retry_error("load_conversation_references", error))?;
     }
-    let request_title = request.task_title.clone().unwrap_or_default();
-    let created_task = created_task(turn, &request, &request_title);
+    let created_task = created_task(&request, turn.is_group_chat, turn.project_id);
     seam::dispatch_chat_turn(
         state,
-        &mut request,
+        request,
         &request_id,
         created_task,
         turn.device_id.as_deref(),
+        turn.task_owner_user_id,
     )
     .await
+    .inspect_err(|error| retry_error("dispatch_execution", error))
 }
 
 /// `WebSocketResultEmitter`'s constructor identity for the START branch's
 /// `task:created` frame: it emits only when every value is set.
-fn created_task(
-    turn: &ChatTurn,
+pub(crate) fn created_task(
     request: &crate::responses::create::dispatch::ExecutionRequest,
-    title: &str,
+    is_group_chat: bool,
+    project_id: i64,
 ) -> Option<CreatedTask> {
-    if request.user_id == 0
-        || request.team_id == 0
-        || request.team_name.is_empty()
-        || title.is_empty()
-    {
+    let title = request
+        .task_title
+        .as_ref()
+        .filter(|title| !title.is_empty())?;
+    if request.user_id == 0 || request.team_id == 0 || request.team_name.is_empty() {
         return None;
     }
     Some(CreatedTask {
         user_id: request.user_id,
         team_id: request.team_id,
         team_name: request.team_name.clone(),
-        title: title.to_string(),
-        is_group_chat: turn.is_group_chat,
-        project_id: turn.project_id,
+        title: title.clone(),
+        is_group_chat,
+        project_id,
     })
 }
 
@@ -579,8 +713,12 @@ pub(crate) fn subtask_created_at(row: &brz_mysql::MysqlRow) -> Option<chrono::Na
         .flatten()
 }
 
-fn dependency(error: impl std::fmt::Debug) -> FastApiError {
-    tracing::error!(?error, "chat:send trigger dependency failure");
+fn dependency(error: brz_mysql::MysqlError) -> FastApiError {
+    tracing::error!(
+        reason = wegent_execution_preparation::mysql_failure_kind(&error),
+        mysql_code = error.database_code(),
+        "chat trigger dependency failure"
+    );
     FastApiError::internal()
 }
 
@@ -667,44 +805,18 @@ mod tests {
 
     #[test]
     fn task_created_requires_the_source_gate() {
-        let turn = ChatTurn {
-            is_subscription: false,
-            task_id: 1,
-            user_subtask_id: 2,
-            assistant_subtask_id: 3,
-            user_message_id: 4,
-            assistant_message_id: 5,
-            team_id: 6,
-            bot_ids: vec![7],
-            new_session: false,
-            allow_new_session_fallback: false,
-            message: "hi".into(),
-            interactive_form_answer: None,
-            additional_skills: Vec::new(),
-            options: ChatTurnOptions::default(),
-            is_group_chat: false,
-            project_id: 0,
-            client_origin: "frontend".into(),
-            device_id: None,
-            task_json: json!({}),
-            created_git_repository: None,
-            executor_name: String::new(),
-            executor_namespace: String::new(),
-            assistant_created_at: None,
-            user_created_at: "2026-11-05T17:03:32".into(),
-            existing_history: Vec::new(),
-            existing_subtask_ids: Vec::new(),
-            has_conversation_references: false,
-        };
         let mut request = crate::responses::create::dispatch::ExecutionRequest {
             user_id: 6501,
             team_id: 110_467,
             team_name: "wegent-chat".into(),
+            task_title: Some("title".into()),
             ..Default::default()
         };
-        assert!(created_task(&turn, &request, "title").is_some());
-        assert!(created_task(&turn, &request, "").is_none());
+        assert!(created_task(&request, false, 0).is_some());
+        request.task_title = Some(String::new());
+        assert!(created_task(&request, false, 0).is_none());
+        request.task_title = Some("title".into());
         request.team_name = String::new();
-        assert!(created_task(&turn, &request, "title").is_none());
+        assert!(created_task(&request, false, 0).is_none());
     }
 }

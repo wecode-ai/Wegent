@@ -10,8 +10,8 @@ use brz_http_server::StatusCode;
 use super::cancel_task;
 use super::delete_task;
 use super::models::{
-    TaskArchiveBatchResponse, TaskBulkDeleteRequest, TaskCancelResponse, TaskDeleted,
-    TaskInDbResponse, TaskUpdateBody,
+    PersonalDeleteBatch, TaskArchiveBatchResponse, TaskBulkDeleteRequest, TaskCancelResponse,
+    TaskDeleted, TaskInDbResponse, TaskUpdateBody,
 };
 use super::update_task;
 use crate::TaskMutationsState;
@@ -29,12 +29,61 @@ async fn bulk_delete_tasks_route(
     let origin = validated_origin(client_origin.as_deref())?;
     body.validate()
         .map_err(|detail| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+    if let Some(project) = body.project_id {
+        return Ok(super::project_delete::batch(
+            state,
+            i64::from(current_user.id),
+            project,
+            &origin,
+            &body.task_ids,
+            body.isolate_cleanup_budget,
+        )
+        .await);
+    }
     let count =
         delete_task::bulk_delete_tasks(state, i64::from(current_user.id), &body.task_ids, &origin)
             .await?;
     Ok(TaskArchiveBatchResponse {
         message: "Tasks deleted successfully",
         count,
+        project: None,
+    })
+}
+
+/// Delete one batch. The history dialog repeats until the count reaches zero.
+#[brz_http_server::delete("/api/tasks/all")]
+async fn delete_all_personal_tasks_route(
+    #[inject(state)] state: &TaskMutationsState,
+    client_origin: Option<String>,
+    after_id: Option<String>,
+    #[auth] current_user: SessionUser,
+) -> Result<PersonalDeleteBatch, FastApiError> {
+    let origin = validated_origin(client_origin.as_deref())?;
+    delete_task::delete_all_personal_tasks(
+        state,
+        i64::from(current_user.id),
+        &origin,
+        after_id.as_deref(),
+    )
+    .await
+}
+
+/// `DELETE /api/tasks/archived`: soft delete every archived chat owned by the
+/// caller. Registered before the `{task_id}` route so the literal segment is
+/// not captured as an integer path parameter.
+#[brz_http_server::delete("/api/tasks/archived")]
+async fn delete_archived_tasks_route(
+    #[inject(state)] state: &TaskMutationsState,
+    client_origin: Option<String>,
+    #[auth] current_user: SessionUser,
+) -> Result<TaskArchiveBatchResponse, FastApiError> {
+    let origin = validated_origin(client_origin.as_deref())?;
+    let count =
+        delete_task::delete_archived_tasks(state, i64::from(current_user.id), &origin).await?;
+    Ok(TaskArchiveBatchResponse {
+        message: "Archived chats deleted successfully",
+        count,
+        project: None,
     })
 }
 

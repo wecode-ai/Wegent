@@ -18,9 +18,12 @@ import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   createLocalCollaborationProject,
@@ -54,16 +57,17 @@ const FOLLOW_REGISTERED = '这条事项已加入持续跟进。'
 const FOLLOW_RECEIVED = '已收到事项的新反馈，并在原会话继续。'
 const FOLLOW_CALL = 'local-issue-follow'
 const USER_MCP_CALL = 'local-issue-user-mcp'
+const AUTOMATIC_MCP_CALL = 'local-issue-automatic-mcp'
 // The ordinary desktop fixture authenticates /api/users/me as this account.
 const USER_ID = 9001
 
-function userMcpInvocation(body) {
+function userMcpInvocation(body, callId = USER_MCP_CALL) {
   return mcpToolRequestEvents(body, {
     toolName: 'js',
     directToolName: 'mcp__node_repl__js',
     argumentsValue: { code: '40 + 44' },
-    searchCallId: `${USER_MCP_CALL}-search`,
-    toolCallId: USER_MCP_CALL,
+    searchCallId: `${callId}-search`,
+    toolCallId: callId,
   }).events
 }
 
@@ -125,6 +129,13 @@ export async function createDesktopScenario({
   modelResponseTimeoutMs,
   captureScreenshot,
 }) {
+  const claudeBinary = localHarnessCliPath(
+    fileURLToPath(
+      new URL('../../../../.github/claude-code-cli/node_modules/.bin/', import.meta.url)
+    ),
+    'claude'
+  )
+  await access(claudeBinary, constants.X_OK)
   const claudeHome = join(executorHome, 'claude')
   await mkdir(claudeHome, { recursive: true })
   await writeFile(
@@ -146,7 +157,7 @@ export async function createDesktopScenario({
   let userMcpReviewCount = 0
   const tagRequests = { review: 0, docs: 0 }
   return {
-    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome },
+    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome, CLAUDE_BINARY_PATH: claudeBinary },
     codexConfigToml: toolDetailsMcpConfigToml('approve'),
     reviewApproval(body) {
       const action = JSON.stringify(body.input?.at(-1))
@@ -198,6 +209,9 @@ export async function createDesktopScenario({
         }
         if (latestUser.includes(FOLLOW_FEEDBACK)) {
           assert.ok(followReceipt, 'The original Issue follow must exist before new feedback')
+          const result = toolOutputText(body, AUTOMATIC_MCP_CALL)
+          if (!result) return respond(userMcpInvocation(body, AUTOMATIC_MCP_CALL))
+          assert.match(result, /status: 'executed', result: 84/)
           followCalls += 1
           return respond([assistantMessage(FOLLOW_RECEIVED)])
         }
@@ -410,16 +424,17 @@ export async function createDesktopScenario({
       assert.equal(saved.prompt, MARKER)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)
-      // The project header reloads after saving; the sidebar can already be visible.
-      await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`)
+      // Wait for the status dot and both figures together in the refreshed project header.
+      const standInButton = `${CONTENT} [data-testid="stand-in-open"]`
+      const enabledIcon = 'svg[data-state="enabled"]'
+      const enabledHeader = [
+        standInButton,
+        ':has([data-testid="stand-in-enabled"])',
+        `:has(${enabledIcon} > use:only-of-type)`,
+        `:has(${enabledIcon} .stand-in-icon-shadow > use:only-of-type)`,
+      ].join('')
+      await control.command('waitFor', enabledHeader, { visible: true })
       await captureScreenshot(control, 'stand-in-05-saved-project-status.png')
-      assert.equal(
-        await control.command(
-          'getElementCount',
-          '[data-testid="stand-in-open"] svg[data-state="enabled"] > use, [data-testid="stand-in-open"] svg[data-state="enabled"] .stand-in-icon-shadow > use'
-        ),
-        '2'
-      )
       await reloadMainWindow(control, 'Stand-in settings did not survive renderer reload')
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)
       // Execution must not depend on the board being mounted or on composer navigation.
@@ -1053,6 +1068,18 @@ export async function createDesktopScenario({
       assert.deepEqual(direct.metadata.mentions, [])
       assert.equal(directCalls, 1)
       assert.equal(followReceipt.taskId, feedbackTask.taskId)
+      const reviewsBeforeChange = userMcpReviewCount
+      const taskPermissions = {
+        permissionMode: 'full-access',
+        commandApproval: 'automatic-confirmed',
+      }
+      const savedPermissions = await requestExecutor(
+        control,
+        'runtime.tasks.permissions.set',
+        { taskId: feedbackTask.taskId, userId: USER_ID, taskPermissions },
+        uiTimeoutMs
+      )
+      assert.deepEqual(savedPermissions.taskPermissions, taskPermissions)
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
       })
@@ -1074,6 +1101,13 @@ export async function createDesktopScenario({
         'docs',
       ])
       assert.equal(continued.taskId, feedbackTask.taskId)
+      assert.deepEqual(continued.runtimeHandle.taskPermissions, taskPermissions)
+      assert.equal(userMcpReviewCount, reviewsBeforeChange, 'Automatic MCP must skip AI review')
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="request-user-input-card"]'),
+        '0',
+        'Automatic MCP must finish without a human approval card'
+      )
       assert.equal(
         continued.threadId,
         feedbackTask.threadId,

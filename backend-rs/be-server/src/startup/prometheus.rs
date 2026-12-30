@@ -19,7 +19,14 @@ pub fn response() -> Response {
     let robot = std::io::Cursor::new(crate::background_jobs::robot::prometheus().into_bytes());
     let chat =
         std::io::Cursor::new(wegent_execution_completion::chat_metrics::prometheus().into_bytes());
-    let body = ReaderStream::new(PrometheusReader::new().chain(robot).chain(chat));
+    let workbench =
+        std::io::Cursor::new(crate::background_jobs::project::workbench_prometheus().into_bytes());
+    let body = ReaderStream::new(
+        PrometheusReader::new()
+            .chain(robot)
+            .chain(chat)
+            .chain(workbench),
+    );
     Response::stream(StatusCode::OK, ResponseStream::new(body)).content_type(CONTENT_TYPE)
 }
 
@@ -82,6 +89,10 @@ mod tests {
             assert!(body.contains("brz_conn{type=\"REDIS\",name=\"prometheus-http-test\"} 3\n"));
             assert!(
                 body.contains("brz_conn_total{type=\"REDIS\",name=\"prometheus-http-test\"} 7\n")
+            );
+            assert!(body.contains("# TYPE wegent_workbench_actions_backlog gauge\n"));
+            assert!(
+                body.contains("# TYPE wegent_workbench_actions_oldest_pending_seconds gauge\n")
             );
             assert!(!body.contains("status_class="));
             assert!(body.contains("# TYPE wegent_chat_runs_total counter\n"));

@@ -1,17 +1,29 @@
 //! Resolve effective rental settings and reuse the ordinary Task creation path.
-use super::model::{self, Execution, Subscription};
+use super::model::{self, Execute, Subscription};
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use crate::task_store::TaskStore;
 use crate::{
-    AppState,
     responses::create::{resolution, session},
     task_creation::{TaskCrdInput, WorkspaceRepository},
 };
+use crate::{
+    sql_support::{StatementArg, render_source_text},
+    transaction_outcome::{self, Completion},
+};
 use anyhow::{Context, Result, bail};
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
+use brz_mysql::MysqlService;
+use brz_mysql::{FromMysqlRow, Json, MysqlTransaction, MysqlTransactionService};
+use brz_redis::RedisService;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use wegent_python_compat::py_json::python_dumps;
+use wegent_task_store::projection::task_column;
+use wegent_task_store::task_store_subscription_reads::session_start_message_id;
 
 pub(super) struct ContextData {
     pub subscription: Subscription,
-    pub execution: Execution,
+    pub execution: DispatchExecution,
     pub team: resolution::KindRow,
     pub spec: Value,
     pub username: String,
@@ -23,10 +35,15 @@ pub(super) struct ContextData {
     pub preserve_history: bool,
     pub bound_task: i64,
     pub device: Option<String>,
+    pub cold_dialogue: Option<Vec<Value>>,
 }
 #[derive(FromMysqlRow)]
 struct User {
+    #[mysql(rename = "users_is_active")]
+    is_active: i8,
+    #[mysql(rename = "users_user_name")]
     user_name: String,
+    #[mysql(rename = "users_preferences")]
     preferences: String,
 }
 
@@ -34,6 +51,17 @@ impl ContextData {
     pub(super) fn history_limit(&self) -> i64 {
         history_limit(self.preserve_history, &self.spec)
     }
+}
+
+/// TaskCreationParams.__post_init__ treats a supplied model ID as an
+/// override, including a model inherited from a rental's source.
+fn task_model(spec: &Value) -> (Option<&str>, bool) {
+    let model = spec["modelRef"]["name"]
+        .as_str()
+        .filter(|name| !name.is_empty());
+    let force_override =
+        model.is_some() || (spec["modelRef"].is_object() && spec["forceOverrideBotModel"] == true);
+    (model, force_override)
 }
 
 fn history_limit(preserve_history: bool, spec: &Value) -> i64 {
@@ -64,48 +92,195 @@ mod history_window_tests {
 /// `db.query(User).filter(User.id == user_id).first()` in
 /// `_load_subscription_execution_objects`; the row carries both the display
 /// name and the preferences document the request builder reads.
-async fn load_user<M: Mysql>(mysql: &M, user_id: i64) -> Result<Option<User>> {
+async fn load_user(mysql: &mut impl MysqlTransaction, user_id: i64) -> Result<Option<User>> {
     Ok(mysql
         .fetch_optional(
-            "SELECT user_name,preferences FROM users WHERE id=?",
-            (user_id,),
+            wegent_identity::user_reader::USER_BY_ID_QUERY.replace('?', &user_id.to_string()),
+            (),
         )
         .await?)
 }
-pub(super) async fn load(
-    app: &AppState,
-    subscription_id: i64,
-    execution_id: i64,
-) -> Result<Option<ContextData>> {
-    let Some(subscription) = model::subscription(&app.mysql, subscription_id, true).await? else {
-        return Ok(None);
-    };
-    let Some(execution) = model::execution(&app.mysql, execution_id).await? else {
-        return Ok(None);
-    };
-    if execution.subscription_id != subscription_id || execution.user_id != subscription.user_id {
-        bail!("Subscription execution identity does not match")
+#[cfg(test)]
+#[path = "subscription_context/rental_tests.rs"]
+mod rental_tests;
+
+async fn active_subscription(
+    mysql: &mut impl MysqlTransaction,
+    id: i64,
+) -> Result<Option<Subscription>> {
+    Ok(mysql
+        .fetch_optional(
+            model::subscription_statement(true).replace('?', &id.to_string()),
+            (),
+        )
+        .await?)
+}
+
+#[derive(Debug)]
+pub(super) struct Permanent(pub &'static str);
+
+impl std::fmt::Display for Permanent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Subscription dispatch unavailable: {}", self.0)
     }
-    let mut spec = subscription.json.0["spec"].clone();
-    let internal = &subscription.json.0["_internal"];
-    let rental = internal["is_rental"] == true;
-    let source = if rental {
-        model::subscription(
-            &app.mysql,
-            internal["source_subscription_id"].as_i64().unwrap_or(0),
-            true,
+}
+impl std::error::Error for Permanent {}
+
+#[derive(Debug)]
+pub(super) struct DispatchExecution {
+    pub id: i64,
+    pub task_id: i64,
+    pub version: i64,
+    pub trigger_type: String,
+    pub inbox_message_id: i64,
+    pub prompt: String,
+}
+
+/// The row lock serializes the claim with cancellation and timeout recovery.
+/// The version is the fence used when the new conversation is committed.
+async fn claim(
+    tx: &mut impl MysqlTransaction,
+    input: &Execute,
+    owner: i64,
+) -> Result<Option<DispatchExecution>> {
+    let id = input.execution_id;
+    let row: Option<brz_mysql::MysqlRow> = if let Some(created) = &input.created {
+        if created.user_id != owner {
+            bail!(Permanent("owner mismatch"))
+        }
+        tx.fetch_optional(
+            "SELECT status,task_id,version,prompt FROM background_executions \
+             WHERE id=? AND subscription_id=? AND user_id=? AND trigger_type=? \
+             AND inbox_message_id=? FOR UPDATE",
+            (
+                id,
+                input.subscription_id,
+                owner,
+                created.trigger_type.as_str(),
+                created.inbox_message_id,
+            ),
         )
         .await?
     } else {
-        None
+        tx.fetch_optional(
+            "SELECT status,task_id,version,prompt,trigger_type,inbox_message_id \
+             FROM background_executions WHERE id=? AND subscription_id=? AND user_id=? FOR UPDATE",
+            (id, input.subscription_id, owner),
+        )
+        .await?
     };
-    if rental
-        && source
-            .as_ref()
-            .is_none_or(|s| s.json.0["spec"]["visibility"] != "market")
-    {
+    let row = row.context("missing subscription execution or mismatched identity")?;
+    let status: String = row.get_required("status")?;
+    if model::terminal(&status) {
         return Ok(None);
     }
+    if !matches!(status.as_str(), "PENDING" | "RETRYING" | "RUNNING") {
+        bail!(Permanent("invalid execution status"))
+    }
+    let task_id: i64 = row.get_required("task_id")?;
+    let version: i64 = row.get_required("version")?;
+    let (trigger_type, inbox_message_id) = match &input.created {
+        Some(created) => (created.trigger_type.clone(), created.inbox_message_id),
+        None => (
+            row.get_required("trigger_type")?,
+            row.get_required("inbox_message_id")?,
+        ),
+    };
+    let prompt = row.get_required("prompt")?;
+    if task_id == 0 {
+        tx.execute(
+            "UPDATE background_executions SET started_at=IF(status='RUNNING',started_at,UTC_TIMESTAMP()), \
+             status='RUNNING',updated_at=UTC_TIMESTAMP(),version=version+1 WHERE id=?",
+            (id,),
+        ).await?;
+    }
+    Ok(Some(DispatchExecution {
+        id,
+        task_id,
+        version: version + i64::from(task_id == 0),
+        trigger_type,
+        inbox_message_id,
+        prompt,
+    }))
+}
+
+async fn load_inputs(
+    mysql: &mut impl MysqlTransaction,
+    input: &Execute,
+) -> Result<Option<(Subscription, Option<Subscription>, DispatchExecution)>> {
+    let subscription = active_subscription(mysql, input.subscription_id)
+        .await?
+        .ok_or(Permanent("missing or inactive subscription"))?;
+    let internal = &subscription.json.0["_internal"];
+    let source = if internal["is_rental"] == true {
+        let id = internal["source_subscription_id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or(Permanent("missing rental source id"))?;
+        let source = active_subscription(mysql, id)
+            .await?
+            .ok_or(Permanent("missing rental source"))?;
+        if source.json.0["spec"]["visibility"] != "market" {
+            bail!(Permanent("rental source is not public"))
+        }
+        Some(source)
+    } else {
+        None
+    };
+    Ok(claim(mysql, input, subscription.user_id)
+        .await?
+        .map(|execution| (subscription, source, execution)))
+}
+
+pub(super) async fn load(
+    mysql: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
+    input: &Execute,
+) -> Result<Option<ContextData>> {
+    let loaded = transaction_outcome::run(
+        mysql,
+        async |tx| {
+            let Some((subscription, source, execution)) = load_inputs(tx, input).await? else {
+                return Ok(Completion::Rollback(None));
+            };
+            let effective = source.as_ref().unwrap_or(&subscription);
+            let team_id = effective.json.0["_internal"]["team_id"]
+                .as_i64()
+                .unwrap_or(0);
+            let columns = model::kind_projection();
+            let team: resolution::KindRow = tx
+                .fetch_optional(
+                    format!(
+                        "SELECT {columns} FROM kinds WHERE kinds.id = {team_id} \
+                         AND kinds.kind = 'Team' AND kinds.is_active = true LIMIT 1"
+                    ),
+                    (),
+                )
+                .await?
+                .ok_or(Permanent("missing or inactive team"))?;
+            let user = load_user(tx, subscription.user_id)
+                .await?
+                .ok_or(Permanent("missing user"))?;
+            if user.is_active == 0 {
+                bail!(Permanent("inactive user"))
+            }
+            Ok(Completion::Commit(Some((
+                subscription,
+                source,
+                execution,
+                team,
+                user,
+            ))))
+        },
+        || anyhow::anyhow!("subscription context transaction failed"),
+    )
+    .await?;
+    let Some((subscription, source, execution, team, user)) = loaded else {
+        return Ok(None);
+    };
+    let mut spec = subscription.json.0["spec"].clone();
+    let internal = &subscription.json.0["_internal"];
+    let rental = source.is_some();
     let effective = source.as_ref().unwrap_or(&subscription);
     if rental {
         let original = &effective.json.0["spec"];
@@ -123,25 +298,11 @@ pub(super) async fn load(
         }
         spec["preserveHistory"] = json!(false);
     }
-    let Some(team) = resolution::team_by_id(
-        &app.mysql,
-        effective.json.0["_internal"]["team_id"]
-            .as_i64()
-            .unwrap_or(0),
-    )
-    .await?
-    else {
-        return Ok(None);
-    };
-    let Some(user) = load_user(&app.mysql, subscription.user_id).await? else {
-        return Ok(None);
-    };
     let workspace = if let Some(id) = effective.json.0["_internal"]["workspace_id"]
         .as_i64()
         .filter(|v| *v > 0)
     {
-        let row = app
-            .task_store
+        let row = task_store
             .list_tasks_by_ids(&[id])
             .await?
             .into_iter()
@@ -166,8 +327,9 @@ pub(super) async fn load(
         Some(
             spec["executionTarget"]["device_id"]
                 .as_str()
+                .map(str::trim)
                 .filter(|v| !v.is_empty())
-                .context("Subscription is missing execution target device_id")?
+                .ok_or(Permanent("missing execution target device_id"))?
                 .into(),
         )
     } else {
@@ -190,6 +352,7 @@ pub(super) async fn load(
         preserve_history,
         bound_task,
         device,
+        cold_dialogue: None,
     }))
 }
 pub(super) fn title(name: &str, prompt: &str) -> String {
@@ -206,64 +369,78 @@ pub(super) fn title(name: &str, prompt: &str) -> String {
         }
     )
 }
-pub(super) async fn create(
-    app: &AppState,
+#[path = "subscription_context/resume.rs"]
+mod resume;
+pub(super) use resume::reload_history;
+pub(super) use resume::target_changed;
+
+pub(super) fn execution_owns_placement(task: &Value, execution: i64) -> bool {
+    session_start_message_id(task).is_none()
+        || task["metadata"]["labels"]["backgroundExecutionId"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            == Some(execution)
+}
+
+pub(super) async fn verify_execution_target(
+    tx: &mut MysqlTransactionService,
     data: &ContextData,
-    bots: &[i64],
-) -> Result<session::ChatSessionSetup> {
-    let mut previous = None;
-    if data.preserve_history
-        && data.bound_task > 0
-        && let Some(task) = app.task_store.get_active_task(data.bound_task).await?
-    {
-        let owner = wegent_task_store::projection::task_column::<i64>(&task, "user_id");
-        let payload = wegent_task_store::projection::task_column::<Json<Value>>(&task, "json")
-            .map(|v| v.0)
-            .unwrap_or(Value::Null);
-        if owner == Some(data.subscription.user_id) {
-            let running = matches!(
-                payload["status"]["status"].as_str(),
-                Some("RUNNING" | "PENDING")
-            );
-            if !running
-                || super::execution::cancel_task(app, data.bound_task, data.subscription.user_id)
-                    .await
-                    .unwrap_or(false)
-            {
-                previous = Some(format!("resp_{}", data.bound_task));
-            }
-        }
+) -> Result<()> {
+    let current: Option<(Option<Json<Value>>,)> = tx
+        .fetch_optional(
+            "SELECT JSON_EXTRACT(json, '$.spec.executionTarget') FROM kinds \
+             WHERE id=? AND user_id=? AND kind='Subscription' AND is_active=true FOR SHARE",
+            (data.subscription.id, data.subscription.user_id),
+        )
+        .await?;
+    let (target,) = current.context("subscription disappeared before switching devices")?;
+    if target.map_or(Value::Null, |target| target.0) != data.spec["executionTarget"] {
+        bail!("subscription target changed before switching devices");
     }
+    Ok(())
+}
+
+pub(super) async fn create(
+    lookup: ResourceLookup<'_>,
+    task_store: &Arc<dyn TaskStore>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    kind_cache_redis: Option<&RedisService>,
+    data: &mut ContextData,
+) -> Result<(
+    session::ChatSessionSetup,
+    resolution::TeamBots,
+    resolution::KindRow,
+)> {
+    if data.bound_task > 0 {
+        return resume::create(lookup, task_store, erp, kind_cache_redis, data).await;
+    }
+    let (bots, bot) = super::execution::bots(
+        lookup.mysql,
+        lookup.entity_resolvers,
+        erp,
+        kind_cache_redis,
+        data,
+    )
+    .await?;
     let display = data.spec["displayName"]
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or(&data.subscription.name);
     let title = title(display, &data.execution.prompt);
-    let now = model::iso(chrono::Local::now().naive_local());
     let ws = &data.workspace;
-    // The follow-up Task lookup runs on this job's setup handle, matching the
-    // source's `previous_response_id` resolution inside the session setup.
-    let mut setup_sql: &brz_mysql::MysqlService = &app.mysql;
-    let continuation = match previous.as_deref() {
-        Some(previous) => crate::responses::create::continuation::resolve(
-            app.task_store.as_ref(),
-            &mut setup_sql,
-            previous,
-            data.subscription.user_id.try_into()?,
-            &now,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("Subscription task creation failed: {e:?}"))?,
-        None => None,
-    };
+    let shell = session::InitialSession::new(true).await?;
+    let writes = shell.writes();
+    let (model_id, force_override_bot_model) = task_model(&data.spec);
     let input = session::SetupChatSessionInput {
         user_id: data.subscription.user_id,
         owner_user_id: data.subscription.user_id.try_into()?,
-        continuation,
-        pipeline: false,
+        continuation: None,
+        pipeline: data.team.json.0["spec"]["collaborationModel"] == "pipeline",
         history_window: Some(data.history_limit()),
+        deferred_history_limit: None,
+        form_lock: None,
         team_id: data.team.id,
-        bot_ids: bots,
+        bot_ids: &bots.bot_ids,
         create_assistant: true,
         model_override_type: None,
         model_options: None,
@@ -282,16 +459,16 @@ pub(super) async fn create(
             source: "chat_shell",
             project_id: 0,
             api_key_name: None,
-            model_id: data.spec["modelRef"]["name"].as_str(),
-            force_override_bot_model: data.spec["forceOverrideBotModel"] == true,
+            model_id,
+            force_override_bot_model,
             is_group_chat: false,
             is_api_call: false,
             auto_delete_executor: None,
             omit_mcp_binary_output: false,
             device_id: data.device.as_deref(),
             git_workspace: ws["gitUrl"].as_str().is_some_and(|v| !v.is_empty()),
-            created_at: &now,
-            updated_at: &now,
+            created_at: &shell.crd_created,
+            updated_at: &shell.crd_updated,
         },
         repository: WorkspaceRepository {
             git_url: ws["gitUrl"].as_str().unwrap_or(""),
@@ -302,45 +479,233 @@ pub(super) async fn create(
         },
         client_origin: "frontend",
         project_id: 0,
-        created_at: &now,
-        updated_at: &now,
-        completed_at: "1970-01-01 00:00:00",
+        created_at: &shell.created,
+        updated_at: &shell.updated,
+        completed_at: &shell.user_completed,
     };
     // The Source's `SessionLocal` runs the whole session setup in one
     // transaction and commits it when setup returns; `brz-mysql` owns the
     // savepoints, so that transaction is explicit here.
-    let setup = crate::transaction_outcome::run(
-        &app.mysql,
+    let setup = transaction_outcome::run(
+        lookup.mysql,
         async |transaction| {
-            session::setup_chat_session(app.task_store.as_ref(), transaction, &input)
-                .await
-                .map(crate::transaction_outcome::Completion::Commit)
+            let mut setup =
+                session::setup_with_writes(task_store.as_ref(), transaction, &input, &writes)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("Subscription task creation failed: {e:?}"))?;
+            let tables = task_store.message_edit_tables(setup.task_id).await?;
+            finish_creation(transaction, lookup.redis, data, &mut setup, &tables, false).await?;
+            Ok(Completion::Commit(setup))
         },
-        crate::http_compat::FastApiError::internal,
+        || anyhow::anyhow!("subscription task creation failed"),
     )
-    .await
-    .map_err(|e| anyhow::anyhow!("Subscription task creation failed: {e:?}"))?;
-    let tables = app.task_store.table_templates();
-    let mysql = app
-        .mysql
-        .route(crate::task_routing::ByTaskId(setup.task_id as u64));
-    mysql.with_transaction(async|tx|{let task:Option<brz_mysql::MysqlRow>=tx.fetch_optional(format!("SELECT json FROM {} WHERE id=? AND user_id=? FOR UPDATE",tables.tasks),(setup.task_id,data.subscription.user_id)).await?;if let Some(task)=task{let mut value=task.get_at::<Json<Value>>(0)?.0;labels(&mut value,data.subscription.id,data.execution.id);tx.execute(format!("UPDATE {} SET json=?,is_active=2,updated_at=NOW() WHERE id=? AND user_id=?",tables.tasks),(Json(value),setup.task_id,data.subscription.user_id)).await?;}tx.execute("UPDATE background_executions SET task_id=?,status='RUNNING',started_at=UTC_TIMESTAMP(),updated_at=UTC_TIMESTAMP() WHERE id=? AND subscription_id=? AND status IN ('PENDING','RUNNING','RETRYING')",(setup.task_id,data.execution.id,data.subscription.id)).await?;Ok(())}).await?;
-    if data.preserve_history && previous.is_none() {
-        app.mysql.with_transaction(async|tx|{tx.execute("UPDATE kinds SET json=JSON_SET(json,'$._internal.bound_task_id',?),updated_at=UTC_TIMESTAMP() WHERE id=? AND kind='Subscription'",(setup.task_id,data.subscription.id)).await?;Ok(())}).await?;
+    .await?;
+    Ok((setup, bots, bot))
+}
+
+async fn finish_creation(
+    tx: &mut MysqlTransactionService,
+    redis: Option<&RedisService>,
+    data: &ContextData,
+    setup: &mut session::ChatSessionSetup,
+    tables: &wegent_task_store::task_store::MessageEditTables,
+    already_subscription: bool,
+) -> Result<Option<Vec<Value>>> {
+    let rows = SessionRows {
+        subtask: crate::task_store_statements::subtask_by_id_labeled_refresh_statement(
+            &tables.subtasks,
+        ),
+    };
+    let task = resume::refresh_task(tx, tables, setup.task_id)
+        .await?
+        .context("subscription task missing before labelling")?;
+    let assistant = resume::refresh_subtask(tx, tables, setup.assistant_subtask_id)
+        .await?
+        .context("assistant subtask missing before labelling")?;
+    if assistant.get_required::<i64>("task_id")? != setup.task_id {
+        bail!("assistant subtask detached before labelling");
     }
-    link_contexts(app, data, &setup).await?;
-    Ok(setup)
+
+    // schedule_chat_memory_save touches the new user message
+    // and the newest completed turns before the history cache lookup.
+    let mut refreshed = std::collections::HashMap::new();
+    let memory = crate::socketio::chat_send::is_memory_enabled_for_user(&data.preferences);
+    rows.load_subtask(tx, setup.task_id, setup.user_subtask_id)
+        .await?;
+    if memory {
+        for previous in setup.memory_history.iter().flatten() {
+            // Parent rows were already hydrated on their own shard.
+            if previous.get_at::<i64>(2)? != setup.task_id {
+                continue;
+            }
+            let id = previous.get_at::<i64>(0)?;
+            let row = rows.load_subtask(tx, setup.task_id, id).await?;
+            refreshed.insert(id, row);
+        }
+    }
+    let cold_dialogue = if data.preserve_history && !setup.existing_subtasks.is_empty() {
+        let dialogue = super::history::initialize(
+            redis,
+            tx,
+            &rows,
+            setup.task_id,
+            &setup.existing_subtasks,
+            refreshed,
+        )
+        .await?;
+        if session_start_message_id(&setup.task_json) == Some(setup.user_message_id) {
+            dialogue.and_then(super::history::retain_replay_messages)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    link_contexts(tx, data, setup).await?;
+    let mut payload = task_document(&task, data.subscription.user_id)?;
+    if session_start_message_id(&setup.task_json) != session_start_message_id(&payload)
+        || !execution_owns_placement(&payload, data.execution.id)
+    {
+        bail!("subscription execution placement changed before linking");
+    }
+    labels(&mut payload, data.subscription.id, data.execution.id);
+    let active = if already_subscription {
+        ""
+    } else {
+        " is_active=2,"
+    };
+    let labelled_at = chrono::Local::now();
+    let sql = render_source_text(
+        &format!(
+            "UPDATE {} SET json=?,{active} updated_at=? WHERE {}.id = ?",
+            tables.tasks, tables.tasks
+        ),
+        &[
+            StatementArg::Str(python_dumps(&payload)),
+            StatementArg::DateTime(labelled_at.naive_local()),
+            StatementArg::Int(setup.task_id),
+        ],
+    )?;
+    tx.execute(sql, ()).await?;
+    setup.task_json = payload;
+
+    // Acquire the execution lock only after the history and attachment work.
+    // A lost claim rolls back all task writes, including the new message pair.
+    if data.bound_task > 0 {
+        verify_execution_target(tx, data).await?;
+    }
+    link_execution(
+        tx,
+        data.subscription.id,
+        data.subscription.user_id,
+        &data.execution,
+        setup.task_id,
+    )
+    .await?;
+    if data.preserve_history && data.bound_task == 0 {
+        tx.execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$._internal.bound_task_id',?), \
+             updated_at=UTC_TIMESTAMP() WHERE id=? AND kind='Subscription' AND user_id=?",
+            (
+                setup.task_id,
+                data.subscription.id,
+                data.subscription.user_id,
+            ),
+        )
+        .await?;
+    }
+    Ok(cold_dialogue)
+}
+
+pub(super) async fn link_execution(
+    tx: &mut impl MysqlTransaction,
+    subscription: i64,
+    owner: i64,
+    execution: &DispatchExecution,
+    task: i64,
+) -> Result<()> {
+    let changed = tx.execute(
+        "UPDATE background_executions SET task_id=?,updated_at=UTC_TIMESTAMP(),version=version+1 \
+         WHERE id=? AND subscription_id=? AND user_id=? AND version=? AND status='RUNNING' AND task_id=0",
+        (task,execution.id,subscription,owner,execution.version),
+    ).await?;
+    anyhow::ensure!(
+        changed.rows_affected == 1,
+        "subscription execution claim changed before link"
+    );
+    Ok(())
+}
+
+fn task_document(task: &brz_mysql::MysqlRow, owner: i64) -> Result<Value> {
+    if task_column::<i64>(task, "user_id") != Some(owner) {
+        bail!("subscription task owner changed");
+    }
+    Ok(task_column::<Json<Value>>(task, "json")
+        .context("missing subscription task CRD")?
+        .0)
+}
+
+pub(super) struct SessionRows {
+    subtask: String,
+}
+
+impl SessionRows {
+    pub(super) async fn load_subtask(
+        &self,
+        tx: &mut MysqlTransactionService,
+        task: i64,
+        id: i64,
+    ) -> Result<brz_mysql::MysqlRow> {
+        let row: brz_mysql::MysqlRow = tx
+            .fetch_one(self.subtask.replacen('?', &id.to_string(), 1), ())
+            .await?;
+        let index = crate::task_store_statements::subtask_column_index("task_id")
+            .context("missing task_id column")?;
+        if row.get_at::<i64>(index)? != task {
+            bail!("subscription subtask no longer belongs to the committed task");
+        }
+        Ok(row)
+    }
+
+    /// A memory read in the same transaction already refreshed this ORM row.
+    pub(super) async fn history_subtask(
+        &self,
+        tx: &mut MysqlTransactionService,
+        task: i64,
+        id: i64,
+        refreshed: &mut std::collections::HashMap<i64, brz_mysql::MysqlRow>,
+    ) -> Result<brz_mysql::MysqlRow> {
+        match refreshed.remove(&id) {
+            Some(row) => Ok(row),
+            None => self.load_subtask(tx, task, id).await,
+        }
+    }
 }
 
 pub(super) async fn pending_session(
-    app: &AppState,
+    pool: &MysqlService,
+    task_store: &Arc<dyn TaskStore>,
     data: &ContextData,
 ) -> Result<Option<session::ChatSessionSetup>> {
-    let tables = app.task_store.table_templates();
-    let mysql = app
-        .mysql
-        .route(crate::task_routing::ByTaskId(data.execution.task_id as u64));
-    let task: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(format!("SELECT json FROM {} WHERE id=? AND user_id=? AND kind='Task' AND is_active IN (1,2)",tables.tasks),(data.execution.task_id,data.subscription.user_id)).await?;
+    let tables = task_store.table_templates();
+    let mysql = pool.route(crate::task_routing::ByTaskId(data.execution.task_id as u64));
+    transaction_outcome::run(
+        &mysql,
+        async |tx| {
+            let session = pending_on(tx, tables.tasks, tables.subtasks, data).await?;
+            Ok(Completion::Rollback(session))
+        },
+        || anyhow::anyhow!("subscription recovery transaction failed"),
+    )
+    .await
+}
+async fn pending_on(
+    mysql: &mut impl MysqlTransaction,
+    tasks: &str,
+    subtasks: &str,
+    data: &ContextData,
+) -> Result<Option<session::ChatSessionSetup>> {
+    let task: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(format!("SELECT json FROM {} WHERE id=? AND user_id=? AND kind='Task' AND is_active IN (1,2)",tasks),(data.execution.task_id,data.subscription.user_id)).await?;
     let Some(task) = task else { return Ok(None) };
     let task = task.get_at::<Json<Value>>(0)?.0;
     if task["metadata"]["labels"]["backgroundExecutionId"]
@@ -350,13 +715,13 @@ pub(super) async fn pending_session(
     {
         return Ok(None);
     }
-    let assistant: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(format!("SELECT id,message_id,parent_id,executor_name,executor_namespace,created_at FROM {} WHERE task_id=? AND user_id=? AND role='ASSISTANT' AND status='PENDING' ORDER BY message_id DESC LIMIT 1",tables.subtasks),(data.execution.task_id,data.subscription.user_id)).await?;
+    let assistant: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(format!("SELECT id,message_id,parent_id,executor_name,executor_namespace,created_at FROM {} WHERE task_id=? AND user_id=? AND role='ASSISTANT' AND status='PENDING' ORDER BY message_id DESC LIMIT 1",subtasks),(data.execution.task_id,data.subscription.user_id)).await?;
     let Some(assistant) = assistant else {
         return Ok(None);
     };
     let parent = assistant.get_at::<i64>(2)?;
-    let user: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(format!("SELECT id FROM {} WHERE task_id=? AND user_id=? AND role='USER' AND message_id=? LIMIT 1",tables.subtasks),(data.execution.task_id,data.subscription.user_id,parent)).await?;
-    let Some(user) = user else { return Ok(None) };
+    let user: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(format!("SELECT id FROM {} WHERE task_id=? AND user_id=? AND role='USER' AND message_id=? LIMIT 1",subtasks),(data.execution.task_id,data.subscription.user_id,parent)).await?;
+    let user = user.ok_or(Permanent("missing pending user subtask"))?;
     // The resumed execution reuses this Task row (`session.task` in the
     // source), so the builder gets the effective `project_id` through the same
     // carrier the responses path uses. The flow already selected the CRD, so
@@ -382,9 +747,50 @@ pub(super) async fn pending_session(
         assistant_executor_deleted: false,
         assistant_created_at: assistant.get_at(5)?,
         existing_subtasks: Vec::new(),
+        memory_history: None,
     }))
 }
+fn materialize_task_defaults(value: &mut Value) {
+    // Task.model_dump(mode="json") materializes absent optional fields.
+    for (section, keys) in [
+        ("metadata", &["displayName"][..]),
+        (
+            "spec",
+            &[
+                "knowledgeBaseRefs",
+                "knowledgeBaseScopes",
+                "device_id",
+                "execution",
+                "fork",
+                "currentStage",
+            ][..],
+        ),
+        (
+            "status",
+            &[
+                "message",
+                "result",
+                "completedAt",
+                "subTasks",
+                "app",
+                "archive",
+            ][..],
+        ),
+    ] {
+        if let Some(object) = value[section].as_object_mut() {
+            for key in keys {
+                object.entry(*key).or_insert(Value::Null);
+            }
+        }
+    }
+    if let Some(spec) = value["spec"].as_object_mut() {
+        spec.entry("externalKnowledgeRefs")
+            .or_insert_with(|| json!([]));
+    }
+}
+
 pub(crate) fn labels(value: &mut Value, subscription: i64, execution: i64) {
+    materialize_task_defaults(value);
     let labels = &mut value["metadata"]["labels"];
     labels["type"] = json!("subscription");
     labels["userInteracted"] = json!("false");
@@ -399,28 +805,39 @@ pub(crate) fn labels(value: &mut Value, subscription: i64, execution: i64) {
     }
 }
 async fn link_contexts(
-    app: &AppState,
+    tx: &mut MysqlTransactionService,
     data: &ContextData,
     setup: &session::ChatSessionSetup,
 ) -> Result<()> {
     if let Some(refs) = data.spec["knowledgeBaseRefs"].as_array() {
         for reference in refs {
-            let rows:Vec<brz_mysql::MysqlRow>=app.mysql.fetch_all("SELECT id,json FROM kinds WHERE user_id=? AND kind='KnowledgeBase' AND namespace=? AND is_active=1",(data.subscription.user_id,reference["namespace"].as_str().unwrap_or("default"))).await?;
+            let query = format!(
+                "SELECT {} FROM kinds WHERE kinds.user_id = ? AND kinds.kind = ? AND kinds.namespace = ? AND kinds.is_active = true",
+                model::kind_projection()
+            );
+            let sql = render_source_text(
+                &query,
+                &[
+                    StatementArg::Int(data.subscription.user_id),
+                    StatementArg::Str("KnowledgeBase".into()),
+                    StatementArg::Str(reference["namespace"].as_str().unwrap_or("default").into()),
+                ],
+            )?;
+            let rows: Vec<brz_mysql::MysqlRow> = tx.fetch_all(sql, ()).await?;
             for row in rows {
-                let value = row.get_at::<Json<Value>>(1)?.0;
+                let value = row.get_at::<Json<Value>>(5)?.0;
                 if value["spec"]["name"] != reference["name"] {
                     continue;
                 }
                 let id = row.get_at::<i64>(0)?;
                 let name = reference["name"].as_str().unwrap_or("");
-                app.mysql.with_transaction(async|tx|{tx.execute("INSERT INTO subtask_contexts (subtask_id,user_id,context_type,name,status,error_message,binary_data,image_base64,extracted_text,text_length,type_data,created_at,updated_at) VALUES (?,?,'knowledge_base',?,'ready','',X'','','',0,?,NOW(),NOW())",(setup.user_subtask_id,data.subscription.user_id,name,Json(json!({"knowledge_id":id,"name":name})))).await?;Ok(())}).await?;
+                tx.execute("INSERT INTO subtask_contexts (subtask_id,user_id,context_type,name,status,error_message,binary_data,image_base64,extracted_text,text_length,type_data,created_at,updated_at) VALUES (?,?,'knowledge_base',?,'ready','',X'','','',0,?,NOW(),NOW())",(setup.user_subtask_id,data.subscription.user_id,name,Json(json!({"knowledge_id":id,"name":name})))).await?;
                 break;
             }
         }
     }
     if data.execution.inbox_message_id > 0 {
-        let message: Option<brz_mysql::MysqlRow> = app
-            .mysql
+        let message: Option<brz_mysql::MysqlRow> = tx
             .fetch_optional(
                 "SELECT content_snapshot FROM queue_messages WHERE id=?",
                 (data.execution.inbox_message_id,),
@@ -438,7 +855,7 @@ async fn link_contexts(
                             .or_else(|| v.as_str().and_then(|v| v.parse().ok()))
                     })
                 {
-                    app.mysql.with_transaction(async|tx|{tx.execute("UPDATE subtask_contexts SET subtask_id=?,updated_at=NOW() WHERE id=? AND user_id=? AND context_type='attachment'",(setup.user_subtask_id,id,data.subscription.user_id)).await?;Ok(())}).await?;
+                    tx.execute("UPDATE subtask_contexts SET subtask_id=?,updated_at=NOW() WHERE id=? AND user_id=? AND context_type='attachment'",(setup.user_subtask_id,id,data.subscription.user_id)).await?;
                 }
             }
         }
@@ -448,6 +865,79 @@ async fn link_contexts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cold_history_skips_refreshed_memory_rows_even_for_sparse_overlap() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let db = MysqlRows::start(|sql| {
+            let id = sql.split_whitespace().last().unwrap().parse().unwrap();
+            vec![
+                ("id", Cell::I64(id)),
+                ("user_id", Cell::I64(2)),
+                ("task_id", Cell::I64(7)),
+            ]
+        })
+        .await;
+        let rows = SessionRows {
+            subtask: "SELECT id, user_id, task_id FROM subtasks WHERE id = ?".into(),
+        };
+        db.mysql
+            .with_transaction(async |tx| {
+                let mut refreshed = std::collections::HashMap::new();
+                for id in [4, 2] {
+                    refreshed.insert(id, rows.load_subtask(tx, 7, id).await.unwrap());
+                }
+                for id in 1..=4 {
+                    let row = rows
+                        .history_subtask(tx, 7, id, &mut refreshed)
+                        .await
+                        .unwrap();
+                    assert_eq!(row.get_at::<i64>(0)?, id);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            db.queries(),
+            [4, 2, 1, 3].map(|id| rows.subtask.replace('?', &id.to_string()))
+        );
+    }
+
+    #[test]
+    fn explicit_and_inherited_models_override_the_bot_for_new_and_resumed_tasks() {
+        for force in [false, true] {
+            let spec = json!({"modelRef":{"name":"selected"},"forceOverrideBotModel":force});
+            let (model, override_bot) = task_model(&spec);
+            assert_eq!((model, override_bot), (Some("selected"), true));
+            let mut task = json!({"metadata":{"labels":{}}});
+            crate::responses::create::continuation::apply_request_labels(
+                &mut task,
+                model,
+                override_bot,
+                None,
+            );
+            assert_eq!(task["metadata"]["labels"]["forceOverrideBotModel"], "true");
+        }
+        assert_eq!(
+            task_model(&json!({"forceOverrideBotModel":true})),
+            (None, false)
+        );
+        assert_eq!(task_model(&json!({"modelRef":{"name":""}})), (None, false));
+    }
+
+    #[test]
+    fn subscription_labels_preserve_explicit_fields_and_materialize_schema_defaults() {
+        let mut doc = json!({"metadata":{"labels":{}},"spec":{"fork":{"source":"parent"}},"status":{"message":"pending"}});
+        labels(&mut doc, 12, 34);
+        assert_eq!(doc["metadata"].get("displayName"), Some(&Value::Null));
+        assert_eq!(doc["spec"]["externalKnowledgeRefs"], json!([]));
+        assert_eq!(doc["spec"]["fork"]["source"], "parent");
+        assert_eq!(doc["status"]["message"], "pending");
+        assert_eq!(doc["status"].get("archive"), Some(&Value::Null));
+        assert_eq!(doc["metadata"]["labels"]["executionId"], "34");
+        assert_eq!(doc["metadata"]["labels"]["subscriptionId"], "12");
+    }
+
     #[test]
     fn unicode_title_and_reused_labels_keep_existing_fields() {
         assert_eq!(title("日报", "你好"), "[Subscription] 日报: 你好");
@@ -466,16 +956,21 @@ mod tests {
     /// one.
     #[tokio::test]
     async fn user_read_carries_the_preferences_document() {
-        let mysql = crate::sql_test_support::KindQueryCapture::default();
-        let user = load_user(&mysql, 42).await.expect("read");
-        assert!(user.is_none());
-        let queries = mysql.queries();
-        assert_eq!(queries.len(), 1);
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let fixture = MysqlRows::start_results(|_| (vec![("id", Cell::I64(0))], vec![])).await;
+        transaction_outcome::run(
+            &fixture.mysql,
+            async |tx| {
+                assert!(load_user(tx, 42).await?.is_none());
+                Ok(Completion::Rollback(()))
+            },
+            || anyhow::anyhow!("user read failed"),
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            queries[0].sql,
-            "SELECT user_name,preferences FROM users WHERE id=?"
+            fixture.queries(),
+            [wegent_identity::user_reader::USER_BY_ID_QUERY.replace('?', "42")]
         );
-        assert_eq!(queries[0].args, 1);
-        assert_eq!(queries[0].first_integer, Some(42));
     }
 }

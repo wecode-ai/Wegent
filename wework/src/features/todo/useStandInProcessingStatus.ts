@@ -56,7 +56,7 @@ export function useStandInProcessingStatus(
           error: null,
         }
       },
-      { refreshIntervalMs: 15_000, refreshOnSubscribe: true }
+      { refreshIntervalMs: 15_000, refreshIntervalMode: 'after-settle', refreshOnSubscribe: true }
     )
     return scoped
   }, [api, userId, deviceId])

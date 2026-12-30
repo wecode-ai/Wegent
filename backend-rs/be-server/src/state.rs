@@ -5,20 +5,49 @@
 //! Shared application state: configuration plus the long-lived MySQL and
 //! Redis services, the retained OIDC client, the employee directory, and the
 //! graceful-shutdown flag.
+use crate::background_jobs::project::AutomationGateway;
+use crate::background_jobs::robot::QueueContext;
+use crate::background_jobs::robot::QueueScan;
 use crate::config::AuthConfig;
 use crate::config::InternalChatConfig;
 use crate::config::OidcConfig;
 use crate::erp_provider::ErpProvider;
 use crate::oidc_callback::OidcCallbackHandler;
 use crate::oidc_service::OidcService;
+use crate::permissions::ResourceLookup;
+use crate::responses::dispatch::DispatchResources;
 use crate::shutdown_state::ShutdownState;
+use crate::task_view_state::CompletionHooks;
 use crate::user_reader::UserByIdReader;
 use std::sync::Arc;
 
 /// Application-wide state retained for the process lifetime.
 pub struct AppState {
-    /// Weak access for response streams that outlive their request borrow.
-    pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
+    /// Bind once after the deployment has selected its store and extension implementations.
+    pub(crate) completion_hooks: std::sync::OnceLock<Arc<CompletionHooks>>,
+    pub(crate) queue_scan: std::sync::OnceLock<Arc<QueueScan>>,
+    pub(crate) execution_queue: std::sync::OnceLock<Arc<QueueContext>>,
+    pub(crate) execution_requests:
+        std::sync::OnceLock<Arc<wegent_execution_request::RequestServices>>,
+    pub(crate) dingtalk_channels:
+        Arc<std::sync::OnceLock<crate::dingtalk_chatbot_runtime::ChannelStatus>>,
+    pub(crate) plugins: std::sync::OnceLock<Arc<wegent_plugin_runtime::PluginState>>,
+    pub(crate) devices: std::sync::OnceLock<Arc<wegent_devices::DevicesState>>,
+    /// Startup-owned, account-coalesced cold-history follow-up admission.
+    pub builtin_history: wegent_plugin_runtime::BuiltinHistoryQueue,
+    /// Tracks cancellation-protected plugin write tasks so shutdown can close
+    /// admission and drain in-flight Redis lease cleanups cleanly.
+    pub plugin_write_tracker: Arc<wegent_plugin_runtime::PluginWriteTracker>,
+    pub(crate) recovery_mode: crate::internal_callback::recovery::RecoveryMode,
+    pub(crate) dispatch_resources: std::sync::OnceLock<Arc<DispatchResources>>,
+    pub(crate) issue_page_cache: wegent_project_coordination::loop_item_pages::IssuePageCache,
+    /// Standalone feedback channels accept anonymous reports for the board owner.
+    /// Embedded servers keep their authenticated reporter contract by default.
+    pub public_feedback_channel: bool,
+    pub(crate) issue_creation_notices: crate::cloud_projects::issue_creation::delivery::Queue,
+    pub(crate) automation: std::sync::OnceLock<Arc<AutomationGateway>>,
+    pub(crate) issue_automation_events:
+        Arc<crate::background_jobs::project::incoming::NativeEvents>,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.
     pub background_jobs: crate::background_jobs::BackgroundJobsClient,
     pub video_extensions: Arc<dyn crate::background_jobs::video::VideoExtensions>,
@@ -47,7 +76,6 @@ pub struct AppState {
     /// `resolve_external_attachment_playback` for the chat-history video
     /// blocks. The public default resolves nothing.
     pub external_playback: Arc<dyn crate::attachments::external_media::ExternalPlaybackResolver>,
-    pub document_download_policy: Arc<dyn crate::knowledge_download_policy::DocumentDownloadPolicy>,
     /// Task and subtask row reads. The public default reads the single
     /// `tasks` / `subtasks` tables; an application whose deployment resolves
     /// task storage differently registers its own implementation before route
@@ -62,7 +90,14 @@ pub struct AppState {
     pub jwt_secret_keys: Vec<std::sync::Arc<str>>,
     pub jwt_algorithm: String,
     pub mysql: brz_mysql::MysqlService,
+    pub(crate) admin_password_setup_required_at_startup: Option<bool>,
     pub redis: Option<brz_redis::RedisService>,
+    /// Supplied by deployments that maintain the Kind reader's cache on writes.
+    pub kind_cache_redis: Option<brz_redis::RedisService>,
+    /// The Socket.IO Redis adapter's own client (`sio.emit`). The source's
+    /// adapter keeps a connection separate from the application client, so an
+    /// adapter publish must not share a session with plugin-write leases.
+    pub socketio_redis: Option<brz_redis::RedisService>,
     /// `session_manager.subscribe_callback_channel`
     /// (`app/services/chat/storage/session.py:613-660`): the provider that
     /// opens the dedicated Redis Pub/Sub subscription the HTTP+Callback
@@ -91,6 +126,10 @@ pub struct AppState {
     pub url_metadata_http: brz_http::Client,
     /// Single-attempt decision provider client: no redirects and a 30s budget.
     pub decision_http: brz_http::Client,
+    /// Provider discovery only accepts user-supplied connection details.
+    pub(crate) model_discovery_http: brz_http::Client,
+    /// Model image requests use the generation provider timeout and no redirects.
+    pub image_http: brz_http::Client,
     /// Optional employee directory. The public default returns no external
     /// employee identities or department memberships.
     pub erp: std::sync::Arc<dyn ErpProvider + Send + Sync>,
@@ -116,6 +155,8 @@ pub struct AppState {
     /// registers none; an application registers its normalizers before route
     /// construction.
     pub interactive_form: crate::InteractiveFormRegistry,
+    /// MCP card tools assembled once during application startup.
+    pub card_tools: crate::CardTools,
     /// `GET /api/devices` `runtime_features` projection for the cloud device
     /// group. The public default renders none; an application whose
     /// configured cloud store projects cached Runtime features registers its
@@ -155,41 +196,117 @@ pub struct AppState {
     /// service (for example to inject `employee_id`) registers its own
     /// implementation before route construction.
     pub token_issuer_extra_claims: Arc<dyn crate::token_issuers::OutboundTokenExtraClaims>,
-    /// `set_external_knowledge_auth_handler`: the external knowledge MCP
-    /// caller resolution. The public default resolves a personal API key; an
-    /// internal deployment registers a handler that also accepts its gateway
-    /// employee header.
-    pub external_knowledge_auth: Arc<dyn crate::ExternalKnowledgeAuth>,
 }
 
 impl AppState {
-    pub(crate) fn llm_model_lookup(&self) -> crate::llm_proxy::ModelLookup<'_> {
-        crate::llm_proxy::ModelLookup {
+    pub(crate) fn execution_requests(&self) -> &Arc<wegent_execution_request::RequestServices> {
+        self.execution_requests.get_or_init(|| {
+            Arc::new(wegent_execution_request::RequestServices {
+                kind_cache_redis: self.kind_cache_redis.clone(),
+                mysql: self.mysql.clone(),
+                redis: self.redis.clone(),
+                task_store: self.task_store.clone(),
+                entity_resolvers: self.entity_resolvers.clone(),
+                erp: self.erp.clone(),
+                llm_proxy_credentials: self.llm_proxy_credentials.clone(),
+                repository_tokens: self.repository_tokens.clone(),
+                user_info_extension: self.user_info_extension.clone(),
+                internal_chat: self.internal_chat.clone(),
+                auth: self.auth.clone(),
+            })
+        })
+    }
+
+    pub(crate) fn queue_scan(&self) -> &Arc<QueueScan> {
+        self.queue_scan.get_or_init(|| {
+            Arc::new(QueueScan {
+                queue: self.execution_queue().clone(),
+                kind_cache_redis: self.kind_cache_redis.clone(),
+                attachment_http: self.attachment_http.clone(),
+                internal_chat: self.internal_chat.clone(),
+            })
+        })
+    }
+
+    pub(crate) fn execution_queue(&self) -> &Arc<QueueContext> {
+        self.execution_queue.get_or_init(|| {
+            Arc::new(QueueContext {
+                mysql: self.mysql.clone(),
+                redis: self.redis.clone(),
+                entity_resolvers: self.entity_resolvers.clone(),
+                auth: self.auth.clone(),
+                erp: self.erp.clone(),
+                socketio_redis: self.socketio_redis.clone(),
+                recipient: self.issue_im_recipient.clone(),
+            })
+        })
+    }
+
+    pub(crate) fn resource_lookup(&self) -> ResourceLookup<'_> {
+        ResourceLookup {
             mysql: &self.mysql,
             redis: self.redis.as_ref(),
             entity_resolvers: &self.entity_resolvers,
         }
     }
 
+    pub(crate) fn plugins(&self) -> &Arc<wegent_plugin_runtime::PluginState> {
+        self.plugins
+            .get_or_init(|| Arc::new(self.plugin_runtime_state()))
+    }
+
+    pub(crate) fn devices(&self) -> &Arc<wegent_devices::DevicesState> {
+        self.devices.get_or_init(|| Arc::new(self.devices_state()))
+    }
+
     pub(crate) fn plugin_runtime_state(&self) -> wegent_plugin_runtime::PluginState {
         wegent_plugin_runtime::PluginState {
+            devices: Some(self.devices().clone()),
+            builtin_history: self.builtin_history.clone(),
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
+            socketio_redis: self.socketio_redis.clone(),
             auth: self.auth.clone(),
             attachment_http: self.attachment_http.clone(),
             entity_resolvers: self.entity_resolvers.clone(),
             socketio_rpc: self.socketio_rpc.clone(),
+            write_tracker: Arc::clone(&self.plugin_write_tracker),
         }
     }
 
     pub(crate) fn devices_state(&self) -> wegent_devices::DevicesState {
+        let runtime = Arc::new(crate::runtime_work::DeviceRuntime(self.auth.clone()));
         wegent_devices::DevicesState {
+            capacity_probe: runtime.clone(),
+            observation_rpc: runtime,
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
+            socketio_redis: self.socketio_redis.clone(),
             task_store: Arc::clone(&self.task_store),
             cloud_runtime_features: Arc::clone(&self.cloud_runtime_features),
             executor_version: self.executor_version.clone(),
             socketio_rpc: self.socketio_rpc.clone(),
+        }
+    }
+
+    /// Resolve the task store after deployment-specific sharding has been configured.
+    pub fn onboarding_resources(&self) -> Arc<wegent_onboarding::OnboardingResources> {
+        Arc::new(wegent_onboarding::OnboardingResources {
+            mysql: self.mysql.clone(),
+            redis: self.redis.clone(),
+            entity_resolvers: self.entity_resolvers.clone(),
+            task_store: self.task_store.clone(),
+            seed_tasks: self.seed_tasks.clone(),
+        })
+    }
+
+    /// Profile changes and login-time Git imports use the same deployment hooks.
+    pub fn profile_updates(&self) -> wegent_backend_users::state::ProfileUpdates {
+        wegent_backend_users::state::ProfileUpdates {
+            mysql: self.mysql.clone(),
+            user_reader: self.user_reader.clone(),
+            user_git_info_mask: self.user_git_info_mask.clone(),
+            git_http: self.git_repositories.client(),
         }
     }
 
@@ -198,6 +315,7 @@ impl AppState {
         Arc::new(wegent_identity::AuthServices {
             auth: self.auth.clone(),
             mysql: self.mysql.clone(),
+            admin_password_setup_required_at_startup: self.admin_password_setup_required_at_startup,
             jwt_secret_keys: self.jwt_secret_keys.clone(),
             jwt_algorithm: self.jwt_algorithm.clone(),
             internal_chat: self.internal_chat.clone(),

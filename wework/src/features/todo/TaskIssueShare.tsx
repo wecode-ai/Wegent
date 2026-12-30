@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { useCallback, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { usePanelData, type TaskIssueShareDraft } from '@wegent/collaboration/platform'
 import type { SharedIssueTarget } from '@/api/personalIssues'
 import { Link2, Share2 } from 'lucide-react'
@@ -19,7 +19,7 @@ import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloud
 import { useTranslation } from '@/hooks/useTranslation'
 import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import { weworkIssueScheme, weworkPersonalIssueScheme } from '@/features/notifications/scheme'
-import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IndependentIssueDialog } from './IssueEditorViews'
 import { useAttachmentDownload } from '@/components/chat/AttachmentDownloadContext'
 import type { ReadWorkspaceFileChunk } from '@/lib/workspace-file-bytes'
 import { taskIssueConversationFiles } from './taskIssueConversationFiles'
@@ -27,6 +27,8 @@ import { useCloudIssueApis } from './useCloudIssueApis'
 import type { RuntimeTranscriptResponse } from '@/types/api'
 import { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
+import { observeTaskSharing } from './collaborationTelemetry'
 import { taskShareProjectPreference } from './taskShareProjectPreference'
 
 export type { TaskIssueShareDraft } from '@wegent/collaboration/platform'
@@ -141,6 +143,12 @@ export function TaskIssueShare({
   const [linksOpen, setLinksOpen] = useState(false)
   const linksTrigger = useRef<HTMLButtonElement>(null)
   const personal = apis?.personal
+  const sharing = Boolean(draft)
+  const actor = cloud.user?.id
+  const shareApi = useMemo(
+    () => (sharing && personal ? observeTaskSharing(personal, actor) : null),
+    [sharing, personal, actor]
+  )
   const loadLinks = useCallback(
     () =>
       personal?.sharedFrom({ device_id: address.deviceId, task_id: address.taskId }) ??
@@ -163,7 +171,9 @@ export function TaskIssueShare({
     const { messages, turns } = readTranscript()
     setLinksOpen(false)
     setProjectIssue(null)
-    const sourceTitle = Array.from(title.trim()).slice(0, 255).join('')
+    const sourceTitle = Array.from((selection ?? title).trim().slice(0, 510))
+      .slice(0, 255)
+      .join('')
     const sourceMessages = context?.messages ?? messages
     const sourceTurns = context?.turns ?? turns
     const excerpts = shareExcerpts(messages, turns)
@@ -199,6 +209,14 @@ export function TaskIssueShare({
     const last = excerpts.slice(-1)
     setDraft({
       requestId,
+      onAttachmentReadFailure: () =>
+        queueMicrotask(() =>
+          trackBusinessEvent('collaboration_action', {
+            action: 'task_share_read_attachments',
+            stage: 'failed',
+            source: 'cloud',
+          })
+        ),
       source: { device_id: address.deviceId, task_id: address.taskId, title: sourceTitle },
       title: sourceTitle,
       conversationFiles: taskIssueConversationFiles(
@@ -211,6 +229,12 @@ export function TaskIssueShare({
       history,
       selectedExcerpt,
     })
+    queueMicrotask(() =>
+      trackBusinessEvent('collaboration_view_opened', {
+        view: apis ? 'task_share' : 'task_share_login',
+        source: 'cloud',
+      })
+    )
     void history?.first().then(
       first =>
         setDraft(current =>
@@ -236,12 +260,11 @@ export function TaskIssueShare({
               <>
                 <Button
                   variant="unstyled"
-                  showTooltip={false}
+                  showTooltip
                   type="button"
                   ref={linksTrigger}
                   data-testid="task-linked-issues"
                   aria-expanded={linksOpen}
-                  title={t('taskIssueShare.linkedIssues')}
                   aria-label={t('taskIssueShare.linkedIssues')}
                   onClick={() => setLinksOpen(open => !open)}
                   className="flex h-11 items-center gap-1 rounded-lg px-2 text-sm text-text-secondary hover:bg-muted md:h-7"
@@ -287,11 +310,10 @@ export function TaskIssueShare({
                       <li key={issue.id}>
                         <Button
                           variant="unstyled"
-                          showTooltip={false}
                           type="button"
                           data-testid={`task-linked-issue-${issue.id}`}
                           className="min-h-11 w-full truncate rounded px-2 text-left text-sm hover:bg-muted md:min-h-8"
-                          title={issue.title}
+                          aria-label={issue.title}
                           onClick={() => {
                             if (openIssue(issue)) setLinksOpen(false)
                           }}
@@ -306,11 +328,9 @@ export function TaskIssueShare({
             )}
             <Button
               variant="unstyled"
-              showTooltip={false}
               type="button"
               data-testid="task-share-as-issue"
               aria-label={label}
-              title={label}
               className="flex h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring md:h-7"
               onClick={() => {
                 openShare()
@@ -336,10 +356,10 @@ export function TaskIssueShare({
           onConnected={() => undefined}
         />
       )}
-      {draft && apis && cloud.user && (
+      {draft && apis && shareApi && cloud.user && (
         <IndependentIssueDialog
           key={`${cloud.apiBaseUrl ?? ''}:${cloud.user.id}`}
-          api={apis.personal}
+          api={shareApi}
           collaborationApi={apis.collaboration}
           userId={Number(cloud.user.id)}
           issueId={null}

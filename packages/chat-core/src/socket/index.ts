@@ -5,6 +5,7 @@ export {
 export type {
   AuthenticatedSocketClient,
   AuthenticatedSocketClientOptions,
+  SocketAccount,
   SocketClientSocket,
   SocketClientState,
   SocketClientStateListener,

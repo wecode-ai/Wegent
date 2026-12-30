@@ -21,14 +21,14 @@ import type {
   KnowledgeBase,
   KnowledgeBaseCreate,
   KnowledgeBaseType,
+  KnowledgeLevel,
   KnowledgeBaseUpdate,
 } from '@/types/knowledge'
-import { PERSONAL_SPACE_FILTER } from '../navigation'
 import type { MigrationTargetGroup } from '../components/MigrateKnowledgeBaseDialog'
 
 interface SidebarLike {
   groups: Array<{ id: string; name: string; displayName: string; type: string }>
-  filterGroupId?: string | null
+  filterLevel?: KnowledgeLevel | null
   listRevision?: number
   selectedGroupId: string | null
   currentUser: { id: number } | null
@@ -370,8 +370,8 @@ export function useKnowledgeBaseDialogs({
   )
 
   const handleCreateKbFromAll = useCallback((kbType: KnowledgeBaseType) => {
-    const filter = latest.current.sidebar.filterGroupId
-    setDefaultCreateGroupId(filter === PERSONAL_SPACE_FILTER ? 'personal' : filter || 'personal')
+    const filter = latest.current.sidebar.filterLevel
+    setDefaultCreateGroupId(filter === 'company' ? 'organization' : 'personal')
     setCreateScope('personal')
     setCreateGroupName(undefined)
     setCreateKbType(kbType)

@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act, createRef } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { ProjectMembersSection } from './ProjectMembersSection'
 import type { ProjectManageHost, ProjectManageMember, ProjectManageProject } from './types'
@@ -67,18 +67,7 @@ function makeController(members = [inherited, direct]) {
 }
 
 describe('Project member settings presentation', () => {
-  let root: Root
-  let container: HTMLDivElement
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot()
   async function render(
     options: {
       members?: ProjectManageMember[]
@@ -111,7 +100,7 @@ describe('Project member settings presentation', () => {
     }
     const onMembershipModeChange = vi.fn()
     await act(async () =>
-      root.render(
+      view.root.render(
         <ProjectMembersSection
           project={options.project ?? project}
           host={host}
@@ -125,15 +114,15 @@ describe('Project member settings presentation', () => {
     return { controller, onMembershipModeChange }
   }
   function find<T extends HTMLElement = HTMLElement>(id: string) {
-    return container.querySelector<T>(`[data-testid="${id}"]`)!
+    return view.container.querySelector<T>(`[data-testid="${id}"]`)!
   }
 
-  it('keeps each member in four cells, with a localized role and named source', async () => {
+  it('keeps each member in five cells, with a separate localized role and named source', async () => {
     await render()
     const row = find('cloud-project-member-1')
     expect(
       row.querySelectorAll(':scope > [role="cell"], :scope > [role="rowheader"]')
-    ).toHaveLength(4)
+    ).toHaveLength(5)
     expect(find('cloud-project-member-effective-role-1').textContent).toContain('管理员')
     expect(find('cloud-project-member-source-1').textContent).toBe('继承自 研发空间 · 管理员')
     expect(row.textContent).not.toContain('Maintainer')

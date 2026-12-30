@@ -309,6 +309,22 @@ export function useEscapeKey(
   }, [enabled, scope]);
 }
 
+/** Apply an explicit focus request during commit, before a closing layer restores focus. */
+export function useCommitFocusRequest(
+  target: RefObject<HTMLElement | null>,
+  request?: string | number | object,
+  {
+    enabled = true,
+    preventScroll = false,
+  }: { enabled?: boolean; preventScroll?: boolean } = {},
+): void {
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const node = target.current;
+    if (node?.isConnected) node.focus({ preventScroll });
+  }, [target, request, enabled, preventScroll]);
+}
+
 /** Apply an explicit UI focus request after commit, cancelling a deferred focus when replaced. */
 export function useFocusRequest(
   target: RefObject<HTMLElement | null>,
@@ -375,23 +391,25 @@ export function useFocusRequest(
   ]);
 }
 
+interface ScrollTargetOptions extends ScrollIntoViewOptions {
+  container?: "all" | "nearest";
+}
+
 /** Scroll a native descendant only for an explicit navigation request. */
 export function useScrollRequest(
   target: RefObject<HTMLElement | null>,
-  selector: string,
+  selector: string | null,
   request: unknown,
   {
     enabled = true,
     block = "nearest",
     inline,
     behavior,
+    container,
     animationFrame = false,
     onScroll,
-  }: {
+  }: ScrollTargetOptions & {
     enabled?: boolean;
-    block?: ScrollLogicalPosition;
-    inline?: ScrollLogicalPosition;
-    behavior?: ScrollBehavior;
     animationFrame?: boolean;
     onScroll?(phase: "before" | "after", target: HTMLElement | null): void;
   } = {},
@@ -402,16 +420,18 @@ export function useScrollRequest(
   }, [onScroll]);
   useEffect(() => {
     const scroll = () => {
-      const node = enabled
-        ? (target.current?.querySelector<HTMLElement>(selector) ?? null)
-        : null;
+      const node = !enabled
+        ? null
+        : selector === null
+          ? target.current
+          : (target.current?.querySelector<HTMLElement>(selector) ?? null);
       observer.current?.("before", node);
       if (!enabled) return;
-      node?.scrollIntoView?.({
-        block,
-        ...(inline ? { inline } : {}),
-        ...(behavior ? { behavior } : {}),
-      });
+      const options: ScrollTargetOptions = { block };
+      if (inline) options.inline = inline;
+      if (behavior) options.behavior = behavior;
+      if (container) options.container = container;
+      node?.scrollIntoView?.(options);
       observer.current?.("after", node);
     };
     if (!animationFrame || !enabled) {
@@ -428,6 +448,7 @@ export function useScrollRequest(
     block,
     inline,
     behavior,
+    container,
     animationFrame,
   ]);
 }
@@ -747,22 +768,93 @@ function sameGeometry(
   );
 }
 
+function quantizeSize(size: number) {
+  return Math.round(size * 64) / 64;
+}
+
+/** Track a child's size, its container size and direct sibling changes without watching scroll. */
+export function observeChildLayout(
+  child: HTMLElement,
+  onChange: (parent: HTMLElement) => void,
+) {
+  const parent = child.parentElement;
+  if (!parent) return;
+  const update = () => onChange(parent);
+  const resize =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+  resize?.observe(parent);
+  resize?.observe(child);
+  if (!resize) update();
+  const siblings = new MutationObserver(update);
+  siblings.observe(parent, { childList: true });
+  return () => {
+    resize?.disconnect();
+    siblings.disconnect();
+  };
+}
+
 /** Width-only consumers have no dependency on scrolling or subtree layout. */
-export function useElementWidth<T extends HTMLElement>(enabled = true) {
-  const [width, setWidth] = useState(0);
+export function useElementWidth<T extends HTMLElement>(
+  enabled = true,
+  {
+    initialMeasure = true,
+    resetKey,
+    ignoreZero = false,
+  }: { initialMeasure?: boolean; resetKey?: unknown; ignoreZero?: boolean } = {},
+) {
+  const [measurement, setMeasurement] = useState<{
+    key: unknown;
+    width: number;
+  }>({ key: resetKey, width: 0 });
   const attach = useCallback(
     (element: T | null) => {
       if (!enabled || !element) return;
-      setWidth(element.getBoundingClientRect().width);
+      const update = (raw: number) => {
+        if (ignoreZero && raw === 0) return;
+        const next = quantizeSize(raw);
+        setMeasurement((current) =>
+          current.key === resetKey && current.width === next
+            ? current
+            : { key: resetKey, width: next },
+        );
+      };
+      if (typeof ResizeObserver === "undefined") {
+        if (initialMeasure) update(element.getBoundingClientRect().width);
+        return;
+      }
+      if (initialMeasure) update(element.getBoundingClientRect().width);
       const observer = new ResizeObserver(([entry]) => {
-        setWidth(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width);
+        if (!entry) return;
+        update(entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width);
+      });
+      observer.observe(element, { box: "border-box" });
+      return () => observer.disconnect();
+    },
+    [enabled, initialMeasure, resetKey, ignoreZero],
+  );
+  const width = enabled && measurement.key === resetKey ? measurement.width : 0;
+  return [width, attach] as const;
+}
+
+/** Height-only observer using ResizeObserver without forcing synchronous layout on mount. */
+export function useElementHeight<T extends HTMLElement>(enabled = true) {
+  const [height, setHeight] = useState(0);
+  const attach = useCallback(
+    (element: T | null) => {
+      if (!enabled || !element || typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(([entry]) => {
+        if (!entry) return;
+        const next = quantizeSize(
+          entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height,
+        );
+        setHeight((current) => (current === next ? current : next));
       });
       observer.observe(element, { box: "border-box" });
       return () => observer.disconnect();
     },
     [enabled],
   );
-  return [enabled ? width : 0, attach] as const;
+  return [enabled ? height : 0, attach] as const;
 }
 
 function observeElementGeometry(
@@ -1089,15 +1181,11 @@ export function useReadableScrollRequest(
     enabled = true,
     ready = true,
     contentVersion,
-    matchAttribute,
-    matchValue,
     occlusionSelector,
   }: {
     enabled?: boolean;
     ready?: boolean;
     contentVersion?: unknown;
-    matchAttribute?: string;
-    matchValue?: string;
     occlusionSelector?: string;
   } = {},
 ): { request: unknown; locatedAt: number } | null {
@@ -1124,7 +1212,7 @@ export function useReadableScrollRequest(
     if (memory.current.position.cancelled) return;
     return observeReadableScrollRequest(
       node,
-      { selector, matchAttribute, matchValue, occlusionSelector, ready },
+      { selector, occlusionSelector, ready },
       memory.current.position,
       () => setReceipt({ request, locatedAt: Date.now() }),
     );
@@ -1135,8 +1223,6 @@ export function useReadableScrollRequest(
     enabled,
     ready,
     contentVersion,
-    matchAttribute,
-    matchValue,
     occlusionSelector,
   ]);
   return receipt;
@@ -1247,4 +1333,106 @@ export function useConversationFrameProbeOwner(
   readState: () => Readonly<ConversationFrameProbeState>,
 ): void {
   useEffect(() => () => stopConversationFrameProbe(readState), [readState]);
+}
+
+const HORIZONTAL_SCROLL_MAX_FADE_PX = 16;
+const HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX = 1;
+
+/** Track horizontal overflow and edge fade distances for single-row scroll strips. */
+export function useHorizontalScrollFade(
+  element: HTMLElement | null,
+  enabled = true,
+): void {
+  useEffect(() => {
+    if (!enabled || !element) return;
+    const update = () => {
+      const maximum = Math.max(0, element.scrollWidth - element.clientWidth);
+      const overflowing =
+        element.clientWidth > 0 &&
+        maximum > HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX;
+      const start = overflowing
+        ? Math.max(0, Math.min(maximum, Math.abs(element.scrollLeft)))
+        : 0;
+      const end = overflowing ? maximum - start : 0;
+      element.style.setProperty("--horizontal-scroll-distance", String(maximum));
+      element.style.setProperty(
+        "--horizontal-scroll-fade-start",
+        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, start)}px`,
+      );
+      element.style.setProperty(
+        "--horizontal-scroll-fade-end",
+        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, end)}px`,
+      );
+      element.toggleAttribute("data-horizontal-scroll-overflow", overflowing);
+    };
+
+    let resizeObserver: ResizeObserver | null = null;
+    const observed = new Set<Element>();
+    const syncObservedChildren = () => {
+      if (!resizeObserver) return;
+      const current = new Set<Element>([element]);
+      for (const child of element.children) current.add(child);
+      for (const node of observed) {
+        if (!current.has(node)) {
+          resizeObserver.unobserve(node);
+          observed.delete(node);
+        }
+      }
+      for (const node of current) {
+        if (!observed.has(node)) {
+          resizeObserver.observe(node);
+          observed.add(node);
+        }
+      }
+    };
+
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(update);
+      syncObservedChildren();
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(() => {
+        syncObservedChildren();
+        update();
+      });
+      mutationObserver.observe(element, { childList: true });
+    }
+
+    element.addEventListener("scroll", update, { passive: true });
+    update();
+
+    return () => {
+      resizeObserver?.disconnect();
+      observed.clear();
+      mutationObserver?.disconnect();
+      element.removeEventListener("scroll", update);
+      element.removeAttribute("data-horizontal-scroll-overflow");
+      element.style.removeProperty("--horizontal-scroll-distance");
+      element.style.removeProperty("--horizontal-scroll-fade-start");
+      element.style.removeProperty("--horizontal-scroll-fade-end");
+    };
+  }, [element, enabled]);
+}
+
+const animationObservers = new WeakMap<Document, IntersectionObserver>()
+
+/** Share visibility tracking across looping animations within each window. */
+export function observeAnimationVisibility(element: HTMLElement | null) {
+  if (!element || typeof IntersectionObserver === 'undefined') return
+  const owner = element.ownerDocument
+  let observer = animationObservers.get(owner)
+  if (!observer) {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute('data-offscreen', !entry.isIntersecting)
+      }
+    })
+    animationObservers.set(owner, observer)
+  }
+  observer.observe(element)
+  return () => {
+    observer.unobserve(element)
+  }
 }

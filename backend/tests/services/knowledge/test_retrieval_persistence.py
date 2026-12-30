@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.services.context.context_service import context_service
+from app.services.knowledge import subtask_contexts
 from app.services.knowledge.retrieval_persistence import RetrievalPersistenceService
 
 
@@ -113,7 +113,7 @@ class TestRetrievalPersistenceService:
         mock_create_context = MagicMock(return_value=MagicMock(id=101))
 
         with patch.multiple(
-            context_service,
+            subtask_contexts,
             get_knowledge_base_context_map_by_subtask=mock_get_context_map,
             create_knowledge_base_context_with_result=mock_create_context,
         ):
@@ -161,7 +161,7 @@ class TestRetrievalPersistenceService:
         mock_update_context = MagicMock()
 
         with patch.multiple(
-            context_service,
+            subtask_contexts,
             get_knowledge_base_context_map_by_subtask=mock_get_context_map,
             update_knowledge_base_retrieval_result=mock_update_context,
         ):
@@ -196,7 +196,7 @@ class TestRetrievalPersistenceService:
         mock_update_context = MagicMock()
 
         with patch.multiple(
-            context_service,
+            subtask_contexts,
             get_knowledge_base_context_map_by_subtask=mock_get_context_map,
             create_knowledge_base_context_with_result=mock_create_context,
             update_knowledge_base_retrieval_result=mock_update_context,
@@ -232,7 +232,7 @@ class TestRetrievalPersistenceService:
 
         with (
             patch.object(
-                context_service,
+                subtask_contexts,
                 "get_knowledge_base_context_map_by_subtask",
                 side_effect=RuntimeError("db write failed"),
             ),

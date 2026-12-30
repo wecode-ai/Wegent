@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader, Seek},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -14,12 +14,14 @@ use serde_json::{json, Value};
 
 use super::{
     transcript_search_projection::search_ranges,
-    transcript_search_text::{codex_turn_search_regions, AsyncReplySearchProjection},
+    transcript_search_text::{
+        codex_turn_search_regions_with_mode, AsyncReplySearchProjection, SearchUserPresentations,
+    },
     util::{item_type, string_field},
 };
 
 #[cfg(test)]
-use super::transcript_search_text::codex_turn_search_sources;
+use super::transcript_search_text::{codex_turn_search_regions, codex_turn_search_sources};
 
 const CURSOR_PREFIX: &str = "wework-codex-legacy-search:";
 const MAX_MATCHES: usize = 250;
@@ -63,34 +65,48 @@ pub(super) fn parse_legacy_search_cursor(
         .transpose()
 }
 
-pub(super) async fn search_legacy_transcript(
+pub(super) async fn search_legacy_transcript_with_mode(
     path: String,
     query: String,
     limit: usize,
     excluded_turn_ids: HashSet<String>,
-    user_content_by_client_id: HashMap<String, String>,
+    presentations: Arc<SearchUserPresentations>,
+    outcome_only: bool,
 ) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
         let file = File::open(path)
             .map_err(|error| format!("Cannot read legacy Codex history: {error}"))?;
-        search_reader(
+        search_reader_with_mode(
             BufReader::new(file),
             &query,
             limit,
             &excluded_turn_ids,
-            &user_content_by_client_id,
+            &presentations,
+            outcome_only,
         )
     })
     .await
     .map_err(|error| format!("Legacy transcript search worker failed: {error}"))?
 }
 
+#[cfg(test)]
 fn search_reader(
+    reader: impl BufRead + Seek,
+    query: &str,
+    limit: usize,
+    excluded: &HashSet<String>,
+    presentations: &SearchUserPresentations,
+) -> Result<Value, String> {
+    search_reader_with_mode(reader, query, limit, excluded, presentations, false)
+}
+
+fn search_reader_with_mode(
     mut reader: impl BufRead + Seek,
     query: &str,
     limit: usize,
     excluded: &HashSet<String>,
-    user_content_by_client_id: &HashMap<String, String>,
+    presentations: &SearchUserPresentations,
+    outcome_only: bool,
 ) -> Result<Value, String> {
     let needle = query.trim();
     let limit = limit.clamp(1, MAX_MATCHES);
@@ -109,7 +125,8 @@ fn search_reader(
         let query = LegacySearchQuery {
             needle,
             limit,
-            user_content_by_client_id,
+            presentations,
+            outcome_only,
         };
         let mut append = |index: usize, items: &[ProjectedText]| {
             append_turn_matches(
@@ -158,6 +175,48 @@ fn search_reader(
     }))
 }
 
+// Handoff needs every surviving item. Feed an append-only spool in one
+// forward scan and retain only its offsets so rollback also removes late items.
+pub(super) fn export_history<T>(
+    reader: impl BufRead,
+    cancellation: &super::transcript_work::Cancellation,
+    mut append: impl FnMut(&Value) -> std::io::Result<T>,
+) -> Result<Vec<(Value, Vec<T>)>, String> {
+    let mut reducer = LegacyProjection::new();
+    reducer.capture_native = true;
+    let mut offsets: Vec<Vec<T>> = Vec::new();
+    scan_records(reader, 0, false, |record, offset| {
+        cancellation.check().map_err(|err| err.message)?;
+        if !super::codex_rollout_page::valid_export_record(&record, true)
+            || !valid_legacy_message(&record)
+        {
+            return Err("Invalid legacy history event".into());
+        }
+        let reduced = reducer.handle(&record, offset);
+        if let Some(retained) = reduced.rollback_from {
+            offsets.truncate(retained);
+        }
+        if let Some(mut item) = reduced.item {
+            if item.turn_index >= offsets.len() {
+                offsets.resize_with(item.turn_index + 1, Vec::new);
+            }
+            if !super::codex_rollout_page::valid_export_item(&item.native) {
+                return Err("Invalid legacy message body".into());
+            }
+            item.native["position"] = json!(item.byte_offset);
+            offsets[item.turn_index].push(append(&item.native).map_err(|err| err.to_string())?);
+        }
+        Ok(true)
+    })?;
+    Ok(reducer
+        .turns
+        .into_iter()
+        .zip(offsets)
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(turn, items)| (turn.native_turn(Vec::new()), items))
+        .collect())
+}
+
 fn read_metadata(reader: impl BufRead) -> Result<LegacyProjection, String> {
     let mut reducer = LegacyProjection::new();
     scan(reader, 0, |record, offset| {
@@ -170,7 +229,8 @@ fn read_metadata(reader: impl BufRead) -> Result<LegacyProjection, String> {
 struct LegacySearchQuery<'a> {
     needle: &'a str,
     limit: usize,
-    user_content_by_client_id: &'a HashMap<String, String>,
+    presentations: &'a SearchUserPresentations,
+    outcome_only: bool,
 }
 
 fn append_turn_matches(
@@ -183,9 +243,13 @@ fn append_turn_matches(
 ) -> Result<(), String> {
     let native = turn.native_turn(items.iter().map(|item| item.native.clone()).collect());
     let by_id: HashMap<_, _> = items.iter().map(|item| (item.id.as_str(), item)).collect();
-    for region in
-        codex_turn_search_regions(&native, query.user_content_by_client_id, None, projection)
-    {
+    for region in codex_turn_search_regions_with_mode(
+        &native,
+        query.presentations,
+        None,
+        projection,
+        query.outcome_only,
+    ) {
         let Some(item) = by_id.get(region.id.as_str()) else {
             continue;
         };
@@ -222,8 +286,17 @@ fn append_turn_matches(
 
 /// Read one record at a time. A half-written final append is not a failed history.
 fn scan(
+    reader: impl BufRead,
+    offset: u64,
+    accept: impl FnMut(Value, u64) -> Result<bool, String>,
+) -> Result<(), String> {
+    scan_records(reader, offset, true, accept)
+}
+
+fn scan_records(
     mut reader: impl BufRead,
     mut offset: u64,
+    allow_partial_tail: bool,
     mut accept: impl FnMut(Value, u64) -> Result<bool, String>,
 ) -> Result<(), String> {
     let mut line = String::new();
@@ -242,7 +315,7 @@ fn scan(
         }
         let record = match serde_json::from_str(&line) {
             Ok(record) => record,
-            Err(error) if !line.ends_with('\n') && error.is_eof() => break,
+            Err(error) if allow_partial_tail && !line.ends_with('\n') && error.is_eof() => break,
             Err(error) => return Err(format!("Invalid legacy rollout record: {error}")),
         };
         if !accept(record, start)? {
@@ -302,6 +375,7 @@ struct LegacyProjection {
     active: Option<usize>,
     rollout_index: u64,
     next_item_index: u64,
+    retained_items: u64,
     current_rollout_index: u64,
     capture_native: bool,
 }
@@ -314,6 +388,7 @@ impl LegacyProjection {
             active: None,
             rollout_index: 0,
             next_item_index: 1,
+            retained_items: 0,
             current_rollout_index: 0,
             capture_native: false,
         }
@@ -376,6 +451,7 @@ impl LegacyProjection {
         let position = *turn.item_ids.entry(id).or_insert_with(|| {
             let position = turn.item_count;
             turn.item_count += 1;
+            self.retained_items += 1;
             position
         });
         if position + 1 == turn.item_count {
@@ -389,6 +465,7 @@ impl LegacyProjection {
         let turn = &mut self.turns[index];
         turn.item_ids.entry(id).or_insert(turn.item_count);
         turn.item_count += 1;
+        self.retained_items += 1;
         turn.last_reasoning = reasoning;
         index
     }
@@ -435,13 +512,9 @@ impl LegacyProjection {
                 let retained = self.turns.len().saturating_sub(remove);
                 for turn in self.turns.drain(retained..) {
                     self.by_id.remove(&turn.id);
+                    self.retained_items -= turn.item_count as u64;
                 }
-                self.next_item_index = self
-                    .turns
-                    .iter()
-                    .map(|turn| turn.item_count as u64)
-                    .sum::<u64>()
-                    .saturating_add(1);
+                self.next_item_index = self.retained_items.saturating_add(1);
                 return Reduction {
                     item: None,
                     rollback_from: Some(retained),
@@ -681,6 +754,21 @@ fn hook_prompt_fragment(text: &str) -> bool {
             .or_else(|| captures.get(2))
             .is_some_and(|id| !id.as_str().trim().is_empty())
     })
+}
+
+fn valid_legacy_message(record: &Value) -> bool {
+    if record["type"] != "event_msg" {
+        return true;
+    }
+    let payload = &record["payload"];
+    match payload["type"].as_str() {
+        Some("agent_message") => payload["message"].is_string(),
+        Some("user_message") => {
+            payload["message"].is_string()
+                || (payload["message"].is_null() && !user_inputs(payload).is_empty())
+        }
+        _ => true,
+    }
 }
 
 fn user_inputs(payload: &Value) -> Vec<Value> {

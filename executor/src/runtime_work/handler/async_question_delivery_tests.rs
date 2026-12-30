@@ -21,11 +21,7 @@ fn queued_async_answer_drains_after_native_worker_cleanup() {
         ScalarEnv::set(key, directory.to_str().unwrap())
     })
     .collect();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(assert_native_worker_drains_async_answer());
+    crate::test_env::runtime().block_on(assert_native_worker_drains_async_answer());
 }
 
 #[cfg(unix)]

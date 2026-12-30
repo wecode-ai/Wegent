@@ -1,5 +1,30 @@
 # Sourced by test-classify-ci-changes.sh; all assertions share its helpers.
 
+for transcript_path in \
+  wework-mobile/src/domain/chatReducer.ts \
+  wework-mobile/src/domain/mobileMessageOrdering.ts \
+  wework-mobile/src/domain/transcriptRows.ts; do
+  assert_desktop_case "mobile transcript ordering covers local, child and cloud messages: $transcript_path" \
+    'wework_desktop_e2e=true
+wework_desktop_core_e2e=true
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"native-lifecycle"},{"id":"core-2","name":"Core / shard 2","segments":"remote-task-access"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+    --pull-request "$transcript_path"
+done
+
+assert_desktop_case "mobile transcript hydration covers remote reads and cloud continuation" \
+  'wework_desktop_e2e=true
+wework_desktop_core_e2e=true
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-2","name":"Core / shard 2","segments":"remote-task-access"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+  --pull-request "wework-mobile/src/domain/runtimeTranscriptHydration.ts"
+
 for mobile_subagent_path in \
   wework-mobile/src/components/ConversationAgentsPill.tsx \
   wework-mobile/src/domain/mobileSubagents.ts \
@@ -114,4 +139,21 @@ for shared_file_path in \
   packages/chat-core/src/workspace-file-types.ts; do
   assert_desktop_case "shared file helpers retain all existing desktop coverage" \
     "$shared_file_expected" "$shared_file_path"
+done
+
+for continuation_path in \
+  wework-mobile/src/services/remoteMessages.ts \
+  wework-mobile/src/services/devicePinSession.ts \
+  wework-mobile/src/hooks/mobileFollowUp.ts; do
+  assert_case "mobile continuation activates the runtime gate" \
+    "${all_false/wework_e2e=false/wework_e2e=true}" "$continuation_path"
+  assert_desktop_case "mobile continuation reuses the cloud executor" \
+    'wework_desktop_e2e=true
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+    "$continuation_path"
 done

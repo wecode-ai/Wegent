@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { ProjectSettingsNavigation } from '../project-manage/ProjectSettingsShell'
 import type { ReactNode } from 'react'
 
 import type { CollaborationProject } from '../types'
@@ -77,6 +78,26 @@ export function CollaborationProjectViewShell({
     view,
   })
 
+  if (
+    resolved.view === 'manage' &&
+    shellProps.compactTitle &&
+    options.some(option => option.id === 'board')
+  ) {
+    return (
+      <ProjectSettingsNavigation.Provider
+        value={{
+          name: shellProps.compactTitle,
+          backLabel: labels.board,
+          backTestId: testIds.board,
+          activeTestId: testIds.manage,
+          onBack: () => onViewChange('board'),
+        }}
+      >
+        {resolved.content}
+      </ProjectSettingsNavigation.Provider>
+    )
+  }
+
   return (
     <ProjectShell
       {...shellProps}
@@ -85,11 +106,12 @@ export function CollaborationProjectViewShell({
       boardView={
         resolved.view === 'board' || resolved.view === 'calendar' || resolved.view === 'gantt'
       }
-      renderViewSwitcher={({ compact, containerRef }) =>
+      renderViewSwitcher={({ compact, containerRef, workbench }) =>
         options.length > 1 || grouped ? (
           <ProjectViewSwitcher
             ariaLabel={switcherAriaLabel}
             compact={compact}
+            workbench={workbench}
             compactIcon={compactSwitcherIcon}
             containerRef={containerRef}
             value={resolved.view}

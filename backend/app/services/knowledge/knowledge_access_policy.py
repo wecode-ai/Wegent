@@ -5,9 +5,11 @@
 """Knowledge base ACL resolution and action-specific access policies."""
 
 from dataclasses import dataclass
+from typing import cast
 
 from sqlalchemy.orm import Session
 
+from app.ipc.group_roles import match_bindings
 from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.resource_member import (
@@ -20,7 +22,7 @@ from app.schemas.base_role import BaseRole, get_highest_role
 from app.schemas.namespace import GroupRole
 from app.schemas.share import PermissionSourceInfo
 from app.services.external_entity_resolver import get_entity_resolver
-from app.services.group_permission import (
+from app.services.knowledge.group_permissions import (
     get_effective_role_in_group,
     get_restricted_analyst_groups,
     is_restricted_analyst,
@@ -101,6 +103,121 @@ def resolve_knowledge_base_permission(
         is_creator=is_creator,
         sources=tuple(sources),
     )
+
+
+_DEFAULT_KB_ACCESS_ERROR = "Default knowledge bases are not directly accessible"
+_DEFAULT_KB_SCOPE_ERROR = "Group bots can only bind knowledge bases from the current group or the organization"
+
+
+def _binding_group_roles(
+    db: Session, user_id: int, names: set[str], namespace: str
+) -> tuple[dict[str, GroupRole], set[str], bool]:
+    from app.services.group_member_helper import iter_user_groups_with_roles
+    from app.services.group_permission import get_effective_roles_in_groups
+
+    if not names:
+        return {}, set(), False
+    ancestors = {
+        "/".join(name.split("/")[:depth])
+        for name in names
+        for depth in range(1, name.count("/") + 2)
+    }
+    memberships = iter_user_groups_with_roles(
+        db, user_id, deduplicate=False, group_names=sorted(ancestors)
+    )
+    # Scalar restrictions include namespace members, while grants exclude them.
+    all_roles = get_effective_roles_in_groups(
+        db, user_id, list(names), memberships=memberships
+    )
+    grants = [row for row in memberships if row[2] != "namespace"]
+    roles = get_effective_roles_in_groups(db, user_id, list(names), memberships=grants)
+    restricted = {
+        name for name, role in all_roles.items() if role == GroupRole.RestrictedAnalyst
+    }
+    return roles, restricted, any(row[0] == namespace for row in memberships)
+
+
+def _binding_shares(
+    db: Session, user_id: int, ids: list[int], target_id: int | None
+) -> tuple[frozenset[str], set[int]]:
+    rows = (
+        db.query(ResourceMember.resource_id, ResourceMember.entity_id)
+        .filter(
+            ResourceMember.resource_type.in_(KNOWLEDGE_BASE_RESOURCE_TYPE_VALUES),
+            ResourceMember.resource_id.in_(ids),
+            ResourceMember.status.in_(APPROVED_MEMBER_STATUS_VALUES),
+            ResourceMember.entity_type == "namespace",
+        )
+        .all()
+    )
+    resolver = get_entity_resolver("namespace")
+    matched = frozenset(
+        match_bindings(db, user_id, "namespace", list({row.entity_id for row in rows}))
+        if rows and resolver
+        else ()
+    )
+    placed = {
+        row.resource_id
+        for row in rows
+        if target_id is not None and row.entity_id == str(target_id)
+    }
+    return matched, placed
+
+
+def default_knowledge_base_binding_error(
+    db: Session, kb_ids: list[int], user_id: int, namespace: str
+) -> str | None:
+    """Check direct opening before checking placement in the bot's namespace."""
+    from app.services.knowledge.knowledge_visibility_query import (
+        DirectAccessPermissionContext,
+        collect_external_entity_member_roles,
+        directly_openable_binding_ids,
+    )
+    from app.services.knowledge.namespace_utils import load_active_namespace_map
+
+    ids = list(dict.fromkeys(kb_ids))
+    if not ids:
+        return None
+    libraries = dict(
+        db.query(Kind.id, Kind.namespace)
+        .filter(
+            Kind.id.in_(ids), Kind.kind == "KnowledgeBase", Kind.is_active.is_(True)
+        )
+        .all()
+    )
+    if len(libraries) != len(ids):
+        return _DEFAULT_KB_ACCESS_ERROR
+    names = (set(libraries.values()) | {namespace}) - {"default"}
+    spaces = load_active_namespace_map(db, names)
+    companies = frozenset(
+        name for name, space in spaces.items() if space.level == "organization"
+    )
+    roles, restricted, member = _binding_group_roles(
+        db, user_id, names - companies, namespace
+    )
+    target = spaces.get(namespace)
+    matched, shared = _binding_shares(
+        db, user_id, ids, cast(int, target.id) if target else None
+    )
+    context = DirectAccessPermissionContext(
+        user=db.query(User).filter(User.id == user_id).one(),
+        accessible_groups=frozenset(roles),
+        organization_names=companies,
+        group_roles=roles,
+        accessible_namespace_ids=matched,
+        external_member_role_map=collect_external_entity_member_roles(
+            db, user_id, candidate_ids=ids
+        ),
+    )
+    if directly_openable_binding_ids(db, ids, context, restricted) != set(ids):
+        return _DEFAULT_KB_ACCESS_ERROR
+    if namespace != "default" and any(
+        name not in companies
+        and not (member and (name == namespace or kb_id in shared))
+        for kb_id, name in libraries.items()
+    ):
+        return _DEFAULT_KB_SCOPE_ERROR
+    return None
 
 
 def get_user_knowledge_base_permission(
@@ -383,9 +500,7 @@ def _append_entity_sources(
         resolver = get_entity_resolver(entity_type)
         if resolver is None:
             continue
-        matched_ids = resolver.match_entity_bindings(
-            db, user_id, entity_type, entity_ids
-        )
+        matched_ids = match_bindings(db, user_id, entity_type, entity_ids)
         display_names = (
             resolver.batch_get_display_names(db, list(matched_ids))
             if include_sources and matched_ids

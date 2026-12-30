@@ -9,11 +9,14 @@ description = "Device identity, listing, presence, and command registry"
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+brz-collections.workspace = true
+pep440_rs.workspace = true
 brz-http = { workspace = true, features = ["json"] }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
+url.workspace = true
 chrono = { workspace = true, features = ["clock", "serde"] }
 getrandom = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

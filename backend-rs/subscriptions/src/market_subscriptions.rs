@@ -31,6 +31,8 @@
 //! order (`id, name, display_name, description, task_type, trigger_type,
 //! trigger_description, owner_user_id, owner_username, rental_count,
 //! is_rented, created_at, updated_at`).
+mod rentals;
+
 use std::collections::HashSet;
 
 use brz_mysql::Mysql;
@@ -272,18 +274,25 @@ async fn fetch_active_subscriptions<M: Mysql>(
     mysql.fetch_all(sql, ()).await
 }
 
+async fn fetch_user_subscriptions<M: Mysql>(
+    mysql: &M,
+    user_id: i32,
+) -> Result<Vec<KindRow>, brz_mysql::MysqlError> {
+    let sql = format!(
+        "SELECT {} \nFROM kinds \nWHERE kinds.user_id = ? AND kinds.kind = 'Subscription' \
+         AND kinds.is_active = true",
+        KindRow::COLUMNS
+    );
+    mysql.fetch_all(sql, (user_id,)).await
+}
+
 /// The source `db.query(Kind).filter(user_id, kind='Subscription',
 /// is_active=true).all()` rendering used by `_get_user_rented_source_ids`.
 async fn fetch_rented_source_ids<M: Mysql>(
     mysql: &M,
     user_id: i32,
 ) -> Result<HashSet<i64>, brz_mysql::MysqlError> {
-    let sql = format!(
-        "SELECT {} \nFROM kinds \nWHERE kinds.user_id = ? AND kinds.kind = 'Subscription' \
-         AND kinds.is_active = true",
-        KindRow::COLUMNS
-    );
-    let rows: Vec<KindRow> = mysql.fetch_all(sql, (user_id,)).await?;
+    let rows = fetch_user_subscriptions(mysql, user_id).await?;
     let mut source_ids = HashSet::new();
     for row in rows {
         let internal = internal_object(&row.json.0);

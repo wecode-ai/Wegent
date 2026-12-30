@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { currentExecutorPid, waitForRestartedExecutor } from './executor-restart-readiness.mjs'
 
@@ -117,11 +116,17 @@ export async function verifyOrphanStandInRecovery({
       database.close()
     }
     const executorLogPath = join(resultDir, 'executor.log')
-    const logOffset = (await readFile(executorLogPath, 'utf8')).length
+    const restartRequestedAt = new Date().toISOString()
     const originalPid = await currentExecutorPid(control)
     assert.ok(originalPid)
     process.kill(originalPid, 'SIGTERM')
-    await waitForRestartedExecutor({ control, originalPid, executorLogPath, logOffset, timeoutMs })
+    await waitForRestartedExecutor({
+      control,
+      originalPid,
+      executorLogPath,
+      restartRequestedAt,
+      timeoutMs,
+    })
   } finally {
     await cloud.executeDatabase(`DROP TRIGGER ${trigger}`)
   }

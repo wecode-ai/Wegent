@@ -6,33 +6,157 @@
 
 use super::issues::{assignment_status_history, attribute_history, automation_actor};
 use super::{
-    agents, authority, issues, notifications, profile,
+    agents, authority, groups, issues, notifications, profile,
     queue::{self, Admission},
     routing,
     store::{self, Node, iso},
 };
+use crate::background_jobs::robot::QueueContext;
+use crate::config::AuthConfig;
+use crate::erp_provider::ErpProvider;
+use crate::permissions::ResourceLookup;
+use brz_mysql::MysqlService;
+use std::sync::Arc;
+use wegent_project_coordination::loop_item_pages::IssuePageCache;
+
 use crate::loop_tasks::{
     assignment_index::refresh_active_index,
     assignments::uncancelled_events,
-    loop_repository::{CommentRow, item_comments_query},
+    loop_repository::{CommentRow, locked_assignment_comments_query},
 };
-use crate::state::AppState;
+
 use anyhow::{Context, Result};
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Value, json};
 use wegent_project_scheduler::AssignmentTarget;
 
+// Team-backed agents inherit policies during compilation, not in the raw project binding.
+fn apply_session_selection(context: &mut Value, config: &Value, environment: &str, model: &Value) {
+    let selection = &mut context["runner_selection"];
+    if !selection.is_object() {
+        *selection = json!({});
+    }
+    if config["execution_policy"]["mode"] == "user_select"
+        && selection["execution_policy"].is_null()
+    {
+        selection["execution_policy"] = json!({"mode":"fixed","environment_id":environment});
+    }
+    if config["model_policy"]["mode"] == "user_select"
+        && selection["model"].is_null()
+        && model.is_object()
+    {
+        selection["model"] = model.clone();
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(crate) async fn agent_admission(
-    state: &AppState,
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
+    issue: &Node,
+    agent: &Node,
+    assigner: i64,
+    context: Value,
+    instruction: &str,
+    session: Option<(&str, &Value)>,
+) -> Result<Admission> {
+    admit_agent(
+        lookup,
+        erp,
+        issue,
+        agent,
+        assigner,
+        context,
+        instruction,
+        Selection::Session(session),
+    )
+    .await
+}
+
+pub(crate) enum Selection<'a> {
+    Session(Option<(&'a str, &'a Value)>),
+    GroupMember { leader: &'a Value, automatic: bool },
+}
+
+impl<'a> Selection<'a> {
+    fn apply(
+        self,
+        context: &mut Value,
+        config: &Value,
+        agent: &str,
+    ) -> (Option<(&'a str, &'a Value)>, bool) {
+        match self {
+            Self::Session(session) => (session, authority::truthy(&context["run_id"])),
+            Self::GroupMember { leader, automatic } => {
+                // Both kinds of leader use a run ID to deduplicate assignments.
+                // Only a human leader can make an interactive runner choice.
+                context["automatic"] = json!(automatic);
+                if config["runtime"] != "wegent" && config["execution_policy"].is_object() {
+                    context["runner_selection"] = member_selection(leader, config, agent);
+                }
+                (None, automatic)
+            }
+        }
+    }
+}
+
+/// Inherit only the choices allowed by the compiled member policy. A
+/// manager's device credentials must never be copied into a member intent.
+fn member_selection(intent: &Value, config: &Value, agent_id: &str) -> Value {
+    let selection = &intent["origin_context"]["runner_selection"];
+    let runtime = &intent["runtime_selection"];
+    let route = &runtime["runner_routing"];
+    let claimed =
+        authority::truthy(&runtime["resolved_environment_id"]) && authority::truthy(route);
+    let mut result = json!({});
+    if let Some(recovery) = selection.get("recovery_from_environment_id") {
+        result["recovery_from_environment_id"] = recovery.clone();
+    }
+    if config["execution_policy"]["mode"] == "user_select" {
+        if claimed
+            && matches!(
+                selection["execution_policy"]["mode"].as_str(),
+                None | Some("user_select")
+            )
+        {
+            result["execution_policy"] =
+                json!({"mode":"fixed","environment_id":runtime["resolved_environment_id"]});
+        } else if let Some(policy) = selection.get("execution_policy") {
+            result["execution_policy"] = policy.clone();
+        }
+    }
+    if config["model_policy"]["mode"] == "user_select" {
+        let model = &selection["model"];
+        if authority::truthy(model) {
+            result["model"] = model.clone();
+        } else if claimed {
+            let member = &runtime["group_runner_requirements"][agent_id];
+            let route = if authority::truthy(member) {
+                member
+            } else {
+                route
+            };
+            if route["model"]["runtime"] == config["runtime"] && route["model"].is_object() {
+                result["model"] = route["model"].clone();
+            }
+        }
+    }
+    result
+}
+
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
+pub(crate) async fn admit_agent(
+    lookup: ResourceLookup<'_>,
+    erp: &Arc<dyn ErpProvider + Send + Sync>,
     issue: &Node,
     agent: &Node,
     assigner: i64,
     mut context: Value,
     instruction: &str,
-    session_environment_id: Option<&str>,
+    selection: Selection<'_>,
 ) -> Result<Admission> {
-    authority::require(&state.mysql, &issue.cloud_project_id, assigner).await?;
+    authority::require(lookup.mysql, &issue.cloud_project_id, assigner).await?;
     let source = context["runtime_source"]
         .as_str()
         .unwrap_or("agent_default")
@@ -52,14 +176,18 @@ pub(crate) async fn agent_admission(
         } else {
             assigner
         });
-    let config = agents::compile(state, agent, subject).await?;
+    let config = agents::compile(lookup, erp.as_ref(), agent, subject).await?;
+    let (session, automatic) = selection.apply(&mut context, &config, &agent.id);
+    if let Some((environment, model)) = session {
+        apply_session_selection(&mut context, &config, environment, model);
+    }
     let profile_id = if source == "agent_default" {
         config["default_runtime_profile_id"].as_str()
     } else {
         context["runtime_profile_id"].as_str()
     };
     let profile = if let Some(profile_id) = profile_id {
-        store::get(&state.mysql, "runtime_profile", profile_id)
+        store::get(lookup.mysql, "runtime_profile", profile_id)
             .await?
             .filter(|profile| profile.status == "active")
     } else {
@@ -114,7 +242,7 @@ pub(crate) async fn agent_admission(
     let environment = if runtime == "wegent" {
         "wegent".into()
     } else if !device.is_empty() && !config["execution_policy"].is_object() {
-        profile::environment(&state.mysql, owner, &device).await?
+        profile::environment(lookup.mysql, owner, &device).await?
     } else {
         config["execution_environment"]
             .as_str()
@@ -124,16 +252,16 @@ pub(crate) async fn agent_admission(
     let mut selection = json!({"runtime_source":source,"runtime_profile_id":profile.as_ref().map(|profile|&profile.id),"runtime_profile_version":profile.as_ref().map(|profile|profile.version),"model":model,"model_type":model_type,"model_options":if options.is_object(){options}else{json!({})},"capability_mode":config["capability_mode"],"workspace_policy":profile_metadata["workspace_policy"].as_str().unwrap_or("project")});
     let mut configured_model = model.as_str().unwrap_or("").to_owned();
     if runtime != "wegent" && config["execution_policy"].is_object() {
-        let route = routing::resolve(
-            state,
+        let (route, _) = routing::resolve(
+            lookup,
             &config,
             &agent.id,
             &issue.cloud_project_id,
             issue,
             assigner,
             &context["runner_selection"],
-            authority::truthy(&context["run_id"]),
-            session_environment_id,
+            automatic,
+            session.map(|(environment, _)| environment),
             false,
         )
         .await?;
@@ -162,12 +290,128 @@ pub(crate) async fn agent_admission(
         requires_approval: config["execution_mode"] == "manual_approval",
         waiting_runtime: waiting,
     };
-    queue::prepare(state, issue, &mut admission).await?;
+    queue::prepare(lookup.mysql, issue, &mut admission).await?;
     Ok(admission)
 }
 
+fn creation_snapshot(run: &Node) -> Option<&Value> {
+    let event = &run.metadata.0["event"];
+    (event["type"] == "task.created"
+        && event["subject_id"] == run.task_id
+        && !run.metadata.0["retry_execution_floor_id"].is_i64()
+        && event["payload"].get("assignee_user_id").is_some())
+    .then_some(&event["payload"])
+}
+
+fn assignment_changed(snapshot: &Value, issue: &Node) -> bool {
+    let current = &issue.metadata.0;
+    issue.assignee_user_id != snapshot["assignee_user_id"].as_i64().unwrap_or_default()
+        || issue.assignee_team_id != snapshot["assignee_team_id"].as_i64().unwrap_or_default()
+        || issue.assignee_agent_id != snapshot["assignee_agent_id"].as_str().unwrap_or_default()
+        || current["collaboration_group"]["id"].as_str()
+            != snapshot["assignee_group_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+        || snapshot["assignment_history"]
+            .as_array()
+            .is_some_and(|initial| {
+                current["assignment_history"].as_array().map_or(0, Vec::len) != initial.len()
+            })
+}
+
+async fn skip_changed_assignment_on(
+    tx: &mut impl MysqlTransaction,
+    run: &Node,
+) -> brz_mysql::MysqlResult<()> {
+    // A duplicate delivery may observe the assignment of an execution that
+    // already awaits approval. Leave that run and its execution untouched.
+    tx.execute(
+        "UPDATE loop_items SET status='skipped',description='Issue assignment changed after creation', \
+         completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) \
+         WHERE id=? AND resource_type='automation_run' AND status='pending' AND version=? \
+         AND NOT EXISTS (SELECT 1 FROM loop_item_executions WHERE automation_run_id=?)",
+        (run.id.as_str(), run.version, run.id.as_str()),
+    )
+    .await?;
+    Ok(())
+}
+
+/// All automation targets recheck the journal under the same lock as their
+/// assignment writes. Other edits to the Issue do not invalidate a creation.
+pub(super) async fn lock_for_dispatch_on(
+    tx: &mut impl MysqlTransaction,
+    run: &Node,
+    rule: &Node,
+) -> brz_mysql::MysqlResult<Option<(Node, queue::Attempt)>> {
+    let issue = store::locked(tx, "task", &run.task_id)
+        .await?
+        .ok_or(brz_mysql::MysqlError::RowNotFound)?;
+    let attempt = queue::attempt_on(tx, run, rule).await?;
+    if attempt == queue::Attempt::Superseded {
+        return Ok(None);
+    }
+    if attempt == queue::Attempt::Retry && issue.status == "completed" {
+        return Err(brz_mysql::MysqlError::InvalidQuery {
+            reason: "Cannot retry a completed Issue".into(),
+        });
+    }
+    if creation_snapshot(run).is_some_and(|snapshot| assignment_changed(snapshot, &issue)) {
+        skip_changed_assignment_on(tx, run).await?;
+        return Ok(None);
+    }
+    Ok(Some((issue, attempt)))
+}
+
+pub(super) fn changed_since_creation(run: &Node, issue: &Node) -> bool {
+    creation_snapshot(run).is_some_and(|snapshot| assignment_changed(snapshot, issue))
+}
+
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
+pub(super) async fn sync_external_assignment(
+    mysql: &MysqlService,
+    auth_config: &AuthConfig,
+    issue_page_cache: &IssuePageCache,
+    project: &Node,
+    run: &Node,
+    issue: &Node,
+    kind: &str,
+    id: &str,
+    changed: bool,
+) -> Result<bool> {
+    // Provider labels are authoritative. Check them before replacing labels,
+    // then recheck the local journal under lock before admitting execution.
+    if matches!(
+        project.metadata.0["task_provider"].as_str(),
+        Some("github" | "gitlab")
+    ) {
+        if changed
+            || !issues::assign_external(
+                &wegent_project_coordination::project_issues::IssueStore {
+                    mysql,
+                    credential_key: &auth_config.jwt_key,
+                },
+                project,
+                issue,
+                kind,
+                id,
+                creation_snapshot(run).map(|_| run),
+            )
+            .await?
+        {
+            mysql
+                .with_transaction(async |tx| skip_changed_assignment_on(tx, run).await)
+                .await?;
+            return Ok(false);
+        }
+        issue_page_cache.invalidate_project(&project.id);
+    }
+    Ok(true)
+}
+
+#[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
 pub(super) async fn assign(
-    state: &AppState,
+    queue: &QueueContext,
+    issue_page_cache: &IssuePageCache,
     project: &Node,
     rule: &Node,
     run: &Node,
@@ -177,19 +421,28 @@ pub(super) async fn assign(
 ) -> Result<()> {
     let owner = rule.created_by_user_id;
     let automation = automation_actor(&context);
-    authority::require(&state.mysql, &project.id, owner).await?;
-    let issue = issues::load(&state.project_issues(), project, &run.task_id, owner).await?;
-    authority::require_issue(&state.mysql, project, &issue, owner).await?;
+    authority::require(&queue.mysql, &project.id, owner).await?;
+    let issue = issues::load(
+        &wegent_project_coordination::project_issues::IssueStore {
+            mysql: &queue.mysql,
+            credential_key: &queue.auth.jwt_key,
+        },
+        project,
+        &run.task_id,
+        owner,
+    )
+    .await?;
+    authority::require_issue(&queue.mysql, project, &issue, owner).await?;
     let (kind, id, name, admission, wake_user) = match target {
         AssignmentTarget::Human(user) => {
-            authority::require(&state.mysql, &project.id, user)
+            authority::require(&queue.mysql, &project.id, user)
                 .await
                 .context("Assignee is not a member of this Project")?;
             #[derive(FromMysqlRow)]
             struct User {
                 user_name: String,
             }
-            let row: User = state
+            let row: User = queue
                 .mysql
                 .fetch_one(
                     "SELECT user_name FROM users WHERE id=? AND is_active=true",
@@ -199,7 +452,7 @@ pub(super) async fn assign(
             ("human", user.to_string(), row.user_name, None, 0)
         }
         AssignmentTarget::Team(team_id) => {
-            let team = authority::team(&state.mysql, &project.id, team_id).await?;
+            let team = authority::team(&queue.mysql, &project.id, team_id).await?;
             let mut admission = Admission {
                 owner,
                 assigner: owner,
@@ -213,12 +466,12 @@ pub(super) async fn assign(
                 requires_approval: false,
                 waiting_runtime: false,
             };
-            queue::prepare(state, &issue, &mut admission).await?;
+            queue::prepare(&queue.mysql, &issue, &mut admission).await?;
             ("team", team_id.to_string(), team.name, Some(admission), 0)
         }
         AssignmentTarget::Agent(agent) => {
             let agent =
-                authority::agent(&state.mysql, &project.id, &agent.id, owner, false).await?;
+                authority::agent(&queue.mysql, &project.id, &agent.id, owner, false).await?;
             if context.get("workspace_binding").is_none() {
                 context["runtime_source"] = json!("agent_default");
                 context["runtime_profile_id"] = Value::Null;
@@ -228,8 +481,17 @@ pub(super) async fn assign(
                     agent.created_by_user_id
                 });
             }
-            let admission =
-                agent_admission(state, &issue, &agent, owner, context, instruction, None).await?;
+            let admission = agent_admission(
+                queue.resource_lookup(),
+                &queue.erp,
+                &issue,
+                &agent,
+                owner,
+                context,
+                instruction,
+                None,
+            )
+            .await?;
             let name = if agent.title.is_empty() {
                 agent.name.clone()
             } else {
@@ -244,22 +506,20 @@ pub(super) async fn assign(
             )
         }
     };
-    // External labels are the provider's assignment truth. The index row and
-    // activity retain the same task identity for queue/authorization queries.
-    if matches!(
-        project.metadata.0["task_provider"].as_str(),
-        Some("github" | "gitlab")
-    ) {
-        issues::assign_external(
-            &state.project_issues(),
-            project,
-            &issue,
-            kind,
-            &id,
-            &name,
-            owner,
-        )
-        .await?;
+    if !sync_external_assignment(
+        &queue.mysql,
+        &queue.auth,
+        issue_page_cache,
+        project,
+        run,
+        &issue,
+        kind,
+        &id,
+        changed_since_creation(run, &issue),
+    )
+    .await?
+    {
+        return Ok(());
     }
     let notify = true;
     let trigger = if kind == "agent" {
@@ -267,12 +527,15 @@ pub(super) async fn assign(
     } else {
         "automation"
     };
-    let result=state.mysql.with_transaction(async |tx| {
-        let Some(mut issue)=store::locked(tx,"task",&issue.id).await? else{return Err(brz_mysql::MysqlError::RowNotFound)};
+    let result=queue.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
+        let Some((mut issue, attempt)) = lock_for_dispatch_on(tx,run,rule).await? else {
+            return Ok(None);
+        };
         let mut notifications=Vec::new();
         let (assignment_id,created)=record(tx,&issue,kind,&id,&name,owner,notify,trigger,&automation).await?;
         let previous_user=issue.assignee_user_id;
         let mut metadata=issue.meta();
+        groups::replace_dispatch_on(tx, &project.id, &issue.id, &metadata, None, None).await?;
         history(&mut metadata,owner,if kind=="human"{"user"}else{kind},&id,&name);
         attribute_history(&mut metadata, "assignment_history", &automation);
         let revision=metadata["content_revision"].as_i64().filter(|value|*value>0).unwrap_or(1)+1;metadata["content_revision"]=json!(revision);
@@ -281,16 +544,29 @@ pub(super) async fn assign(
         let status=if kind!="human"&&issue.status!="completed"&&issue.status!="in_progress"&&has_status(project,"in_progress"){
             assignment_status_history(&mut metadata,project,&issue.status,"in_progress",owner);attribute_history(&mut metadata, "status_history", &automation);"in_progress".to_owned()
         }else{issue.status.clone()};
-        tx.execute("UPDATE loop_items SET assignee_user_id=?,assignee_team_id=?,assignee_agent_id=?,status=?,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(user,team,agent,status.as_str(),Json(metadata.clone()),owner,issue.id.as_str())).await?;
+        // The optional Team foreign key defaults to NULL on native boards and
+        // to zero on sentinel schemas. Resolve that default in the same write.
+        tx.execute("UPDATE loop_items SET assignee_user_id=?,assignee_team_id=COALESCE(NULLIF(?,0),DEFAULT(assignee_team_id)),assignee_agent_id=?,status=?,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(user,team,agent,status.as_str(),Json(metadata.clone()),owner,issue.id.as_str())).await?;
         issue.status=status;issue.metadata=Json(metadata);issue.assignee_user_id=user;issue.assignee_team_id=team;issue.assignee_agent_id=agent.to_owned();
-        let execution=if created&&issue.status!="completed" {if let Some(admission)=admission.as_ref(){
-            let execution=queue::enqueue_on(tx,state,&issue,run,admission).await?;
-            match notifications::execution_on(tx,&state.mysql,project,&issue,execution.id,admission.owner,&execution.status,"").await{Ok(Some(pending))=>notifications.push(pending),Ok(None)=>{},Err(error)=>tracing::error!(%error,"supplementary execution notification failed")}
+        let execution=if (created || attempt == queue::Attempt::Retry)&&issue.status!="completed" {if let Some(admission)=admission.as_ref(){
+            let execution=queue::enqueue_on(tx,&queue.mysql,&issue,run,admission).await?;
+            match notifications::execution_on(tx,&queue.mysql,project,&issue,execution.id,admission.owner,&execution.status,"").await{Ok(Some(pending))=>notifications.push(pending),Ok(None)=>{},Err(error)=>tracing::error!(%error,"supplementary execution notification failed")}
             Some(execution)
         }else{None}}else{None};
         let queued = execution.as_ref().filter(|row| row.status == "queued").map(|row| row.id);
         if kind=="human" {
-            if notify&&created&&previous_user!=user && let Some(pending)=notifications::direct_human_on(tx,&state.mysql,project,&issue,user,owner,&name,&assignment_id).await?{notifications.push(pending);}
+            // A fresh explicit assignment can replace the default for the same user.
+            // Only the visible notification depends on a change of recipient.
+            if notify && created {
+                crate::stand_in_issue_events::enqueue_assignment_on(
+                    tx, user, &issue.cloud_project_id, &issue.id, &assignment_id,
+                ).await?;
+                if previous_user != user {
+                    notifications.push(notifications::direct_human_on(
+                        tx, project, &issue, user, owner, &name, &assignment_id,
+                    ).await?);
+                }
+            }
             tx.execute("UPDATE loop_items SET status='succeeded',completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(run.id.as_str(),)).await?;
         }else{
             let device_id=if let Some(execution)=execution{execution.device_id}else{
@@ -300,20 +576,29 @@ pub(super) async fn assign(
                 ).await?;
                 device_id
             };
-            tx.execute("UPDATE loop_items SET status='queued',assignee_agent_id=?,device_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(agent,device_id.as_str(),run.id.as_str())).await?;
+            // enqueue_on also owns the waiting-device and approval states.
+            tx.execute("UPDATE loop_items SET assignee_agent_id=?,device_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(agent,device_id.as_str(),run.id.as_str())).await?;
         }
-        Ok((notifications, queued))
+        Ok(Some((notifications, queued)))
     }).await?;
-    let (notifications, queued) = result;
+    let Some((notifications, queued)) = result else {
+        return Ok(());
+    };
     if let Some(execution_id) = queued {
-        super::super::robot::wake_after_enqueue(state, execution_id).await;
+        super::super::robot::wake_after_enqueue(queue, execution_id).await;
     }
     for pending in notifications {
-        notifications::deliver(state, pending).await;
+        notifications::deliver(
+            &queue.mysql,
+            queue.redis.as_ref(),
+            queue.recipient.as_deref(),
+            pending,
+        )
+        .await;
     }
     if wake_user != 0
         && kind == "agent"
-        && let Some(redis) = state.redis.as_ref()
+        && let Some(redis) = queue.redis.as_ref()
     {
         use brz_redis::Redis;
         let hint = crate::socketio_emit::emit_message(
@@ -423,11 +708,8 @@ async fn assignment_events_on(
     tx: &mut impl MysqlTransaction,
     issue: &Node,
 ) -> brz_mysql::MysqlResult<Vec<CommentRow>> {
-    tx.fetch_all(
-        format!("{} FOR UPDATE", item_comments_query()),
-        (issue.id.as_str(),),
-    )
-    .await
+    tx.fetch_all(locked_assignment_comments_query(), (issue.id.as_str(),))
+        .await
 }
 
 async fn cancel_assignment(
@@ -526,12 +808,29 @@ pub(crate) async fn record_manual_human(
     Ok(assignment)
 }
 
-pub(super) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
+pub(crate) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
+    history_at(metadata, user, kind, id, name, Utc::now().naive_utc());
+}
+
+pub(crate) fn history_at(
+    metadata: &mut Value,
+    user: i64,
+    kind: &str,
+    id: &str,
+    name: &str,
+    at: chrono::NaiveDateTime,
+) {
+    if kind != "group"
+        && let Some(fields) = metadata.as_object_mut()
+    {
+        fields.remove("collaboration_group");
+        fields.remove("collaboration_group_assignment_key");
+    }
     let mut history = metadata["assignment_history"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(Utc::now().naive_utc())}));
+    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(at)}));
     metadata["assignment_history"] = json!(history);
 }
 pub(crate) fn has_status(project: &Node, status: &str) -> bool {
@@ -546,14 +845,94 @@ pub(crate) fn has_status(project: &Node, status: &str) -> bool {
         )
 }
 #[cfg(test)]
-mod attribution_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn human_led_member_keeps_the_run_id_without_forcing_automatic_routing() {
+        let config = json!({"runtime":"codex","execution_policy":{"mode":"user_select"},"model_policy":{"mode":"fixed"}});
+        let choice = json!({"mode":"fixed","environment_id":"7"});
+        for automatic in [false, true] {
+            let mut context = json!({"run_id":"assignment"});
+            let leader = json!({"origin_context":{"runner_selection":{
+                "execution_policy":choice,"model":{"model_id":"not-allowed"}
+            }}});
+            let (_, routed_automatically) = Selection::GroupMember {
+                leader: &leader,
+                automatic,
+            }
+            .apply(&mut context, &config, "agent");
+            assert_eq!(routed_automatically, automatic);
+            assert_eq!(context["automatic"], automatic);
+            assert_eq!(context["run_id"], "assignment");
+            assert_eq!(
+                context["runner_selection"],
+                json!({"execution_policy":choice})
+            );
+        }
+    }
+
+    #[test]
+    fn manager_selection_obeys_member_policies_and_runtime() {
+        let intent = json!({
+            "origin_context":{"runner_selection":{"execution_policy":{"mode":"user_select"},"token":"ignore"}},
+            "runtime_selection":{"resolved_environment_id":"device1",
+                "runner_routing":{"model":{"runtime":"other","model_id":"wrong"}},
+                "group_runner_requirements":{"agent":{"model":{"runtime":"native","model_id":"correct"}}}}
+        });
+        let config = json!({"runtime":"native","model_policy":{"mode":"user_select"},"execution_policy":{"mode":"user_select"}});
+        assert_eq!(
+            member_selection(&intent, &config, "agent"),
+            json!({
+                "execution_policy":{"mode":"fixed","environment_id":"device1"},
+                "model":{"runtime":"native","model_id":"correct"}
+            })
+        );
+        assert!(
+            member_selection(&intent, &config, "unknown")
+                .get("model")
+                .is_none()
+        );
+        assert_eq!(
+            member_selection(&intent, &json!({"runtime":"native"}), "agent"),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn continued_selection_only_fills_deferred_choices() {
+        let model = json!({"runtime":"codex","provider":"p","model_id":"original"});
+        let config = json!({"execution_policy":{"mode":"user_select"},"model_policy":{"mode":"user_select"}});
+        let mut context = json!({"runner_selection":null});
+        apply_session_selection(&mut context, &config, "7", &model);
+        assert_eq!(
+            context["runner_selection"],
+            json!({"execution_policy":{"mode":"fixed","environment_id":"7"},"model":model})
+        );
+        let original = context.clone();
+        apply_session_selection(&mut context, &config, "9", &json!({"model_id":"other"}));
+        assert_eq!(context, original);
+        let mut fixed = json!({});
+        apply_session_selection(
+            &mut fixed,
+            &json!({"model_policy":{"mode":"fixed"}}),
+            "7",
+            &model,
+        );
+        assert_eq!(fixed["runner_selection"], json!({}));
+    }
 
     #[test]
     fn snapshots_rule_without_changing_authorizing_user_or_older_history() {
         let context = json!({"rule_id":"rule-1","rule_name":"Review new Issues","run_id":"run-1"});
-        let mut metadata = json!({"assignment_history":[{"by_user_id":7}]});
+        let mut metadata = json!({
+            "collaboration_group": {"id":"101"},
+            "collaboration_group_assignment_key": "previous",
+            "assignment_history":[{"by_user_id":7}]
+        });
         history(&mut metadata, 52, "agent", "agent-1", "Leader");
+        assert!(metadata.get("collaboration_group").is_none());
+        assert!(metadata.get("collaboration_group_assignment_key").is_none());
         attribute_history(
             &mut metadata,
             "assignment_history",

@@ -34,7 +34,7 @@ use wegent_backend_rs::{
     llm_proxy::{CredentialRequest, LlmProxyCredentials, StoredLlmProxyCredentials},
 };
 
-const OBSERVER_BUDGET: Duration = Duration::from_secs(660);
+const OBSERVER_BUDGET: Duration = Duration::from_secs(1200);
 const MIDDLE_EVENT: &[u8] = b"event: response.output_text.delta\ndata: {\"delta\":\"middle\"}\n\n";
 
 struct GatedStoredCredentials {
@@ -316,7 +316,7 @@ async fn pending_upstream_headers_return_502_at_the_request_deadline() {
 
 #[tokio::test]
 #[ignore = "requires disposable MySQL and Redis; invoked by Backend Rust CI"]
-async fn active_production_stream_shares_the_credential_deadline() {
+async fn active_stream_resets_read_timeout_on_progress() {
     let (resolver, gate) = CredentialGate::new();
     let case = Case::new(ModelMode::ActiveStream, Some(resolver)).await;
     let mut request = case.request();
@@ -331,16 +331,21 @@ async fn active_production_stream_shares_the_credential_deadline() {
     request
         .read_through(FIRST_EVENT.len() + MIDDLE_EVENT.len())
         .await;
-    request.advance_to(599).await;
-    assert!(
-        !request.task.is_finished(),
-        "the active response must remain open before 600 seconds"
-    );
-    let bytes = Arc::clone(&request.bytes);
     request.advance_to(601).await;
     assert!(
+        !request.task.is_finished(),
+        "ongoing reads must survive the original dispatch deadline"
+    );
+    let bytes = Arc::clone(&request.bytes);
+    request.advance_to(1000).await;
+    assert!(
+        !request.task.is_finished(),
+        "middle event renewed the read budget"
+    );
+    request.advance_to(1101).await;
+    assert!(
         request.finish().await.is_err(),
-        "the actual production response body must terminate at the original deadline"
+        "a stalled response must terminate after 600 seconds without data"
     );
     assert_eq!(*bytes.lock().unwrap(), [FIRST_EVENT, MIDDLE_EVENT].concat());
     case.close().await;

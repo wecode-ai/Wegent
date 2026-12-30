@@ -95,9 +95,19 @@ describe('mobile uses PC atomic project creation', () => {
       projectKey: 'project-uuid',
       roots: ['/repo'],
       name: 'Project',
-      runtime: 'codex',
     })
     expect(state.startNewConversation).toHaveBeenCalledWith(state.workspace)
+  })
+  it.each([
+    ['/home/a\\b', 'a\\b'],
+    ['/home/a/b', 'b'],
+    ['C:\\home\\a\\b', 'b'],
+  ])('uses the directory name on the selected device for %s', async (workspacePath, name) => {
+    const state = await setup()
+    await state.createProject({ deviceId: 'app-record-11', workspacePath, name: '' })
+    expect(state.api.upsertLocalProject).toHaveBeenCalledWith(
+      expect.objectContaining({ roots: [workspacePath], name })
+    )
   })
   it('rejects another installation and revoked consent before any write', async () => {
     const state = await setup()

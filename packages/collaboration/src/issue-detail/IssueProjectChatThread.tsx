@@ -7,14 +7,14 @@ import {
   type RuntimeExecutionTarget,
 } from './runtimeExecutionTarget'
 import { IssueChatMessage } from './IssueChatMessage'
-import type { ComponentProps } from 'react'
+import { useMemo, type ComponentProps } from 'react'
 import { useIssueActivityExecutionStatus } from './useIssueActivityExecutionStatus'
 import { IssueThreadReplyComposer } from './IssueThreadReplyComposer'
 import { useIssueCommentAttachments, issueCommentBody } from './useIssueCommentAttachments'
 import { useIssueMentionCandidates } from './useIssueMentionCandidates'
 import type { ProjectChatMention, ProjectChatMessage } from '@wegent/chat-core'
 import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
-import type { CollaborationAttachment, CollaborationExecution } from '../types'
+import type { CollaborationAttachment, CollaborationExecution, CollaborationIssue } from '../types'
 import type { CollaborationAgent, CollaborationMember } from '../types'
 import { IssueActivityThread, type IssueActivityThreadModel } from './IssueActivityThread'
 
@@ -50,9 +50,12 @@ export function IssueProjectChatThread({
   onChildComment,
   send,
   translate,
-  executions,
-  platformTaskBindings,
+  executionsById,
+  currentExecution,
   onOpenExecution,
+  requireNativeHistoryGrant = false,
+  viewerUserId,
+  cancelExternalTask,
   onStopExecution,
   stoppingMessageId,
   onOpenAttachment,
@@ -75,24 +78,64 @@ export function IssueProjectChatThread({
   memberNames?: ReadonlyMap<string, string>
   agents?: CollaborationAgent[]
   translate(key: string, fallback?: string, options?: Record<string, string | number>): string
-  platformTaskBindings?: ComponentProps<typeof IssueChatMessage>['platformTaskBindings']
-  executions: CollaborationExecution[]
+  executionsById: ReadonlyMap<number, CollaborationExecution>
+  currentExecution?: Pick<CollaborationIssue, 'execution_id' | 'execution_state'>
   taskSummaryForMessage?(message: ProjectChatMessage): ExecutionTaskSummary | undefined
   singleExecutionForMessage?(message: ProjectChatMessage): boolean
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
+  requireNativeHistoryGrant?: boolean
+  viewerUserId?: string | number | null
+  cancelExternalTask?(message: ProjectChatMessage): Promise<void>
   onStopExecution?(messageId: string, address: RuntimeTaskAddress): Promise<void>
   stoppingMessageId?: string | null
 }) {
   const runtimeReplies = useBrowserIssueReplies()
   const attachments = useIssueCommentAttachments(upload, remove, thread.root.messageId)
   const mentionCandidates = useIssueMentionCandidates(members ?? [], agents ?? [], translate)
+  const mentionTargets = useMemo(() => {
+    const seen = new Set<string>()
+    const targets: Array<{
+      type: 'user' | 'agent'
+      id: string
+      label: string
+    }> = []
+    for (const member of members ?? []) {
+      const label = member.user_name?.trim()
+      if (!label || seen.has(label)) continue
+      seen.add(label)
+      targets.push({ type: 'user', id: String(member.user_id), label })
+    }
+    for (const agent of agents ?? []) {
+      const label = agent.name?.trim()
+      if (!label || seen.has(label)) continue
+      seen.add(label)
+      targets.push({ type: 'agent', id: String(agent.id), label })
+    }
+    return targets
+  }, [agents, members])
   const rootId = thread.root.messageId
   const displayReplies = thread.displayReplies ?? thread.replies
   const runs = [thread.root, ...displayReplies].filter(isExecutionMessage)
   function renderMessage(message: ProjectChatMessage, eventOnly = false) {
-    const execution = executions.find(run => run.id === Number(message.metadata.execution_id))
-    const target = messageRuntimeExecutionTarget(message, execution)
+    const executionId = Number(message.metadata.execution_id)
+    const execution = executionsById.get(executionId)
+    // The activity can arrive before queue details. Never apply the newest
+    // attempt's status to a different turn or infer a missing history grant.
+    const persistedStatus =
+      execution?.display_state ??
+      (currentExecution?.execution_id === executionId
+        ? currentExecution.execution_state
+        : undefined)
+    const canReadNativeHistory = !requireNativeHistoryGrant || message.traceState === 'available'
+    const target = canReadNativeHistory
+      ? messageRuntimeExecutionTarget(message, execution, persistedStatus)
+      : null
+    const displayedMessage =
+      target?.activityMessage ??
+      (!canReadNativeHistory && message.runtimeAddress
+        ? { ...message, runtimeAddress: null }
+        : message)
     const singleExecution = singleExecutionForMessage?.(target?.activityMessage ?? message) ?? false
     const dispatchRole =
       message.metadata.dispatch_role === 'manager' &&
@@ -105,18 +148,18 @@ export function IssueProjectChatThread({
       <div key={message.messageId}>
         <ActivityMessage
           key={message.messageId}
-          message={target?.activityMessage ?? message}
+          message={displayedMessage}
           memberNames={memberNames}
+          mentionTargets={mentionTargets}
           singleExecution={singleExecution}
-          platformTaskBindings={platformTaskBindings}
-          persistedStatus={execution?.display_state}
+          persistedStatus={persistedStatus}
           mine={false}
           compact
           plain
           showInlineExecutionStatus={!eventOnly && isExecutionMessage(message)}
           agentRole={dispatchRole}
           eventOnly={eventOnly}
-          taskSummary={taskSummaryForMessage?.(message)}
+          taskSummary={taskSummaryForMessage?.(displayedMessage)}
           translate={translate}
           testId={`collaboration-chat-message-${message.messageId}`}
           executionTestId={
@@ -136,6 +179,8 @@ export function IssueProjectChatThread({
               ? () => onOpenExecution({ ...target, singleExecution })
               : undefined
           }
+          viewerUserId={viewerUserId}
+          cancelExternalTask={cancelExternalTask}
           onStopExecution={
             target && onStopExecution
               ? () => void onStopExecution(message.messageId, target.address)

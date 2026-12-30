@@ -2,18 +2,28 @@ import { randomUUID } from 'node:crypto'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { ExecutorRuntimeClient, ExecutorRuntimeError } from './executor-runtime-client.js'
+import { ExecutorFrames } from './executor-frames.js'
 import { LocalEndpointEventByteStream } from './local-endpoint-event-stream.js'
 import { ExecutorSessionProjector } from './session-projector.js'
 import { ExecutorSessionProjectionStream } from './session-projection-stream.js'
-import { TranscriptSource } from './transcript-source.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
+import {
+  supportsPersonalApprovalSync,
+  supportsPersonalMessageSync,
+} from './provider-capabilities.js'
 
 export const name = 'wework-executor-runtime'
-export const inject = ['webServer', 'sessions', 'weworkRequestSecurity']
+export const inject = ['webServer', 'sessions', 'weworkDesktop', 'weworkRequestSecurity']
 
 const BASE_PATH = '/wework/executor/v1'
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 const RPC_BODY_TIMEOUT_MS = 15_000
+const TASK_INPUT_METHODS = new Set([
+  'runtime.tasks.create',
+  'runtime.tasks.send',
+  'runtime.tasks.rollback',
+  'runtime.tasks.interrupt_and_send',
+])
 const HTTP_ERROR_STATUS = new Map([
   ['invalid_json', 400],
   ['invalid_params', 400],
@@ -22,32 +32,38 @@ const HTTP_ERROR_STATUS = new Map([
   ['request_too_large', 413],
 ])
 const archivesByClient = new WeakMap()
-const MAX_EVENT_FRAME_BYTES = 16 * 1024 * 1024
 const SLOW_CONSUMER_TIMEOUT_MS = 30_000
 const TRANSCRIPT_EXPORT_TIMEOUT_MS = 10 * 60 * 1000
 
 export async function apply(ctx) {
   const unavailable = process.env.WEWORK_MANAGED_EXECUTOR_UNAVAILABLE === '1'
+  const deferred = !unavailable && process.env.WEWORK_MANAGED_EXECUTOR_DEFERRED === '1'
   const refuse = () => {
     throw new ExecutorRuntimeError('runtime_not_ready', 'Local execution is unavailable', true)
   }
   const client = unavailable
     ? { describe: refuse, request: refuse }
     : ExecutorRuntimeClient.fromEnvironment()
-  if (!unavailable) {
+  if (deferred) {
+    client.startInBackground()
+    ctx.effect(() => () => client.stop(), 'wework-executor-runtime: transport')
+  } else if (!unavailable) {
     await client.start()
     ctx.effect(() => () => client.stop(), 'wework-executor-runtime: transport')
   }
-  const transcriptSource = new TranscriptSource({
-    onError: error => {
-      console.error('[wework-executor-runtime] transcript subscriber failed', error)
-    },
-    readTurn: (turn, options) => exportExecutorTranscript(client, turn, options),
-    summarizeTurn: turn => readExecutorTurn(client, turn),
+  const desktop = ctx.weworkDesktop
+  const cloudSync = desktop.weworkSync
+  const transcriptSource = Object.freeze({
+    read: (turn, options) => exportExecutorTranscript(client, turn, options),
+    summarize: turn => readExecutorTurn(client, turn),
+    portablePage: (accountScope, cursor) =>
+      cloudSync.readPortableFeed({ accountScope, query: { cursor } }),
+    readPortable: (accountScope, receiptId) =>
+      cloudSync.readPortableFeed({ accountScope, query: { receiptId } }),
+    hasPortable: (accountScope, receiptId) =>
+      cloudSync.readPortableFeed({ accountScope, query: { receiptId, checkOnly: true } }),
   })
-  const projector = new ExecutorSessionProjector(ctx.sessions, {
-    onTurnCompleted: turn => transcriptSource.publish(turn),
-  })
+  const projector = new ExecutorSessionProjector(ctx.sessions)
   ctx.effect(
     () => ctx.reflect.provide('weworkTranscriptSource', transcriptSource),
     'wework-executor-runtime: transcript source'
@@ -62,17 +78,26 @@ export async function apply(ctx) {
       console.error('[wework-executor-runtime] DSH session projection failed', error)
     },
   })
-  if (!unavailable) {
+  if (deferred) {
+    ctx.effect(() => {
+      const startProjection = () => projectionStream.start()
+      client.once('ready', startProjection)
+      return () => {
+        client.off('ready', startProjection)
+        projectionStream.stop()
+      }
+    }, 'wework-executor-runtime: session projection')
+  } else if (!unavailable) {
     ctx.effect(() => {
       projectionStream.start()
       return () => projectionStream.stop()
     }, 'wework-executor-runtime: session projection')
   }
   register(ctx, BASE_PATH, (req, res) => describe(req, res, client))
-  register(ctx, `${BASE_PATH}/rpc`, (req, res) => handleExecutorRpc(req, res, client))
+  register(ctx, `${BASE_PATH}/rpc`, (req, res) => handleExecutorRpc(req, res, client, desktop))
   register(ctx, `${BASE_PATH}/plugin-image`, (req, res) => handlePluginImage(req, res, client))
   register(ctx, `${BASE_PATH}/events`, (req, res) =>
-    unavailable
+    unavailable || (deferred && !client.started)
       ? sendError(
           res,
           new ExecutorRuntimeError('runtime_not_ready', 'Local execution is unavailable', true)
@@ -83,10 +108,11 @@ export async function apply(ctx) {
 
 export function createTranscriptTarget(client) {
   return Object.freeze({
-    status(transcript) {
+    status(transcript, { accountScope } = {}) {
       return client.request('runtime.tasks.transcript.sync_status', {
         transcriptId: transcript.transcriptId,
         ...(transcript.taskId ? { taskId: transcript.taskId } : {}),
+        ...(accountScope ? { accountScope } : {}),
       })
     },
     restore(transcript, segments, options = {}) {
@@ -95,6 +121,7 @@ export function createTranscriptTarget(client) {
         ...(transcript.taskId ? { taskId: transcript.taskId } : {}),
         segments,
         encryptionKey: options.encryptionKey,
+        ...(options.accountScope ? { accountScope: options.accountScope } : {}),
       })
     },
     acknowledge(turn) {
@@ -103,6 +130,10 @@ export function createTranscriptTarget(client) {
         taskId: turn.taskId,
         sequence: turn.cloudSequence,
         rolloutEnd: turn.rolloutEnd,
+        ...(turn.nativeThreadId ? { nativeThreadId: turn.nativeThreadId } : {}),
+        ...(turn.historyPrunedThrough != null
+          ? { historyPrunedThrough: turn.historyPrunedThrough }
+          : {}),
         ...(turn.parentTranscriptId ? { parentTranscriptId: turn.parentTranscriptId } : {}),
       })
     },
@@ -111,13 +142,14 @@ export function createTranscriptTarget(client) {
 
 export async function exportExecutorTranscript(client, turn, options = {}) {
   const summarized = options.summary
-    ? { ...turn, payload: options.summary }
+    ? { ...turn, payload: options.summary, nativeThreadId: options.nativeThreadId }
     : await readExecutorTurn(client, turn)
   const exported = await client.request(
     'runtime.tasks.transcript.export',
     {
       transcriptId: turn.transcriptId,
       taskId: turn.taskId,
+      ...(summarized.nativeThreadId ? { nativeThreadId: summarized.nativeThreadId } : {}),
       baseSequence: options.baseSequence,
       sequence: options.sequence,
       snapshot: options.snapshot === true,
@@ -145,7 +177,13 @@ export async function readExecutorTurn(client, turn) {
     const matched = turn.executorTurnId
       ? turns.find(candidate => candidate?.id === turn.executorTurnId)
       : null
-    if (matched) return { ...turn, payload: executorTurnPayload(matched) }
+    if (matched) {
+      return {
+        ...turn,
+        payload: executorTurnPayload(matched),
+        ...(transcript.sessionThreadId ? { nativeThreadId: transcript.sessionThreadId } : {}),
+      }
+    }
     const nextCursor =
       transcript?.hasMoreBefore && typeof transcript.beforeCursor === 'string'
         ? transcript.beforeCursor
@@ -234,7 +272,7 @@ async function describe(req, res, client) {
     return methodNotAllowed(res, 'GET, HEAD')
   }
   try {
-    const upstream = await client.describe()
+    const upstream = await client.describe({ waitForReconnect: true })
     sendJson(
       res,
       200,
@@ -289,7 +327,7 @@ export async function handlePluginImage(req, res, client) {
   }
 }
 
-export async function handleExecutorRpc(req, res, client) {
+export async function handleExecutorRpc(req, res, client, desktop) {
   if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
   const startedAt = Date.now()
   let requestId = requestIdFromRequest(req)
@@ -350,14 +388,22 @@ export async function handleExecutorRpc(req, res, client) {
     })
     observeRpcResponse(res, requestId, method, startedAt, diagnostic)
     if (req.aborted || res.destroyed) controller.abort()
-    const execute = () =>
+    const cloudSync = desktop?.weworkSync
+    const execute = submitTaskInput =>
       client.request(method, body.params, undefined, requestId, {
         ...(isCancellableRuntimeRead(method) ? { signal: controller.signal } : {}),
+        submitTaskInput:
+          submitTaskInput ??
+          (TASK_INPUT_METHODS.has(method)
+            ? () => desktop.runtime.submitTaskInput(method, body.params)
+            : undefined),
       })
     const result =
       method === 'runtime.tasks.archive'
         ? await coalesceArchive(client, body.params, execute, diagnostic)
-        : await execute()
+        : method === 'runtime.tasks.send' || method === 'runtime.tasks.supervisor.resolve'
+          ? await sendWithPersonalAccount(body.params, cloudSync, execute, method)
+          : await createEnrolledPersonalTask(method, body.params, cloudSync, execute)
     console.info('[wework-executor-runtime] RPC request finished', {
       request_id: requestId,
       method,
@@ -395,6 +441,103 @@ export async function handleExecutorRpc(req, res, client) {
     req.off('aborted', disconnect)
     res.off('close', disconnect)
     res.off('error', disconnect)
+  }
+}
+
+export async function createEnrolledPersonalTask(method, createParams, cloudSync, execute) {
+  if (
+    !cloudSync ||
+    method !== 'runtime.tasks.create' ||
+    createParams.ephemeral === true ||
+    createParams.cloudProjectId ||
+    createParams.projectId ||
+    createParams.deliveryId ||
+    createParams.wegentTeamId ||
+    createParams.sideSource ||
+    (isRecord(createParams.origin) && Object.keys(createParams.origin).length > 0)
+  )
+    return execute()
+  try {
+    return await cloudSync.createPersonalTask({ createParams })
+  } catch (error) {
+    // These responses happen before Executor accepts a task.
+    if (['sync_account_unavailable', 'invalid_sync_admission'].includes(error?.code))
+      return execute()
+    throw error
+  }
+}
+
+export async function respondToPersonalApproval(params, cloudSync, execute) {
+  const response = params.requestUserInputResponse ?? params.request_user_input_response
+  const taskId = params.taskId ?? params.address?.taskId
+  if (
+    !cloudSync?.respondToPersonalApproval ||
+    !supportsPersonalApprovalSync(params.address?.runtime) ||
+    !isRecord(response) ||
+    response.delivery === 'async' ||
+    typeof taskId !== 'string' ||
+    !taskId
+  ) {
+    return execute()
+  }
+  try {
+    return await cloudSync.respondToPersonalApproval({ taskId, requestUserInputResponse: response })
+  } catch (error) {
+    // Only a rejection before Executor receives the decision permits an unscoped send.
+    if (['sync_account_unavailable', 'invalid_sync_approval'].includes(error?.code))
+      return execute()
+    throw error
+  }
+}
+
+export async function sendWithPersonalAccount(
+  params,
+  cloudSync,
+  execute,
+  method = 'runtime.tasks.send'
+) {
+  const resolution = method === 'runtime.tasks.supervisor.resolve'
+  if (!resolution && (params.requestUserInputResponse ?? params.request_user_input_response)) {
+    return respondToPersonalApproval(params, cloudSync, execute)
+  }
+  const runtime =
+    params.address?.runtime ?? params.address?.runtimeHandle?.runtime ?? params.runtime
+  // A supervisor address may omit the runtime. The executor checks the enrolled task.
+  const eligible = resolution
+    ? (params.status === 'accept_and_send' ||
+        (params.status === 'accepted' && params.send === true)) &&
+      !params.address?.projectSession &&
+      !params.address?.issueExecution &&
+      (runtime == null || supportsPersonalMessageSync(runtime))
+    : supportsPersonalMessageSync(runtime) &&
+      isRecord(params.executionRequest ?? params.execution_request)
+  if (
+    !cloudSync?.sendPersonalMessage ||
+    !eligible ||
+    params.action ||
+    params.ephemeral === true ||
+    params.cloudProjectId ||
+    params.projectId ||
+    params.deliveryId ||
+    params.wegentTeamId ||
+    (isRecord(params.origin) && Object.keys(params.origin).length > 0)
+  ) {
+    return execute()
+  }
+  try {
+    if (resolution) {
+      // Preserve renderer authorization and request deduplication for this RPC.
+      return await execute(() =>
+        cloudSync.sendPersonalMessage({ sendParams: { supervisorResolution: params } })
+      )
+    }
+    return await cloudSync.sendPersonalMessage({ sendParams: params })
+  } catch (error) {
+    // A pre-admission rejection leaves the original local send available.
+    if (['sync_account_unavailable', 'invalid_sync_continuation'].includes(error?.code)) {
+      return execute()
+    }
+    throw error
   }
 }
 
@@ -553,7 +696,7 @@ class NdjsonSseTransform extends Transform {
   constructor(batchEvents) {
     super()
     this.batchEvents = batchEvents
-    this.buffer = Buffer.alloc(0)
+    this.frames = new ExecutorFrames('Executor event frame')
     this.push(Buffer.from(': connected\n\n'))
   }
 
@@ -562,7 +705,6 @@ class NdjsonSseTransform extends Transform {
   }
 
   _transform(chunk, _encoding, callback) {
-    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
     let batch = []
     let batchBytes = 0
     const flushBatch = () => {
@@ -579,42 +721,36 @@ class NdjsonSseTransform extends Transform {
       batchBytes = 0
     }
 
-    let newline = this.buffer.indexOf(0x0a)
-    while (newline >= 0) {
-      const line = this.buffer.subarray(0, newline)
-      this.buffer = this.buffer.subarray(newline + 1)
-      if (line.length > MAX_EVENT_FRAME_BYTES) {
+    const emit = line => {
+      if (!line.length) return
+      if (
+        batch.length >= MAX_EVENT_BATCH_COUNT ||
+        batchBytes + line.length > MAX_EVENT_BATCH_BYTES
+      ) {
         flushBatch()
-        callback(new Error('Executor event frame exceeds size limit'))
-        return
       }
-      if (line.length > 0) {
-        if (
-          batch.length >= MAX_EVENT_BATCH_COUNT ||
-          batchBytes + line.length > MAX_EVENT_BATCH_BYTES
-        ) {
-          flushBatch()
-        }
-        if (this.batchEvents && line.length <= MAX_EVENT_BATCH_BYTES) {
-          batch.push(line)
-          batchBytes += line.length
-        } else {
-          this.pushFrame(line)
-        }
+      if (this.batchEvents && line.length <= MAX_EVENT_BATCH_BYTES) {
+        batch.push(line)
+        batchBytes += line.length
+      } else {
+        this.pushFrame(line)
       }
-      newline = this.buffer.indexOf(0x0a)
+    }
+    try {
+      this.frames.read(chunk, emit)
+    } catch (error) {
+      flushBatch()
+      callback(error)
+      return
     }
     // Batch only frames already received together. Never wait for another read.
     flushBatch()
-    if (this.buffer.length > MAX_EVENT_FRAME_BYTES) {
-      callback(new Error('Executor event frame exceeds size limit'))
-      return
-    }
     callback()
   }
 
   _flush(callback) {
-    if (this.buffer.length > 0) this.pushFrame(this.buffer)
+    const last = this.frames.finish()
+    if (last) this.pushFrame(last)
     callback()
   }
 }

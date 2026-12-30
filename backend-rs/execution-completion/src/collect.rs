@@ -4,14 +4,13 @@
 
 //! `collect_completed_result` and its block-merge helpers
 //! (`app/services/chat/trigger/lifecycle.py`).
-use brz_mysql::{FromMysqlCol, Json, Mysql, MysqlResult, MysqlRow};
+use brz_mysql::{Json, Mysql, MysqlResult};
 use brz_redis::Redis;
 use serde_json::{Map, Value, json};
 
 use super::CompletionStore;
 use super::text_value::terminal_text_value;
 use wegent_execution_runtime::session;
-use wegent_task_store::task_store::subtask_column_index;
 
 mod knowledge_sources;
 
@@ -20,38 +19,32 @@ use knowledge_sources::{KnowledgeSources, KnowledgeTool};
 const TERMINAL_CARD_STATUSES: [&str; 2] = ["populated", "error"];
 const NONTERMINAL_CARD_STATUSES: [&str; 2] = ["pending", "partial_ready"];
 
-/// Decode one column of the aliased `subtasks` projection positionally.
-fn subtask_column<T: FromMysqlCol>(row: &MysqlRow, column: &str) -> MysqlResult<Option<T>> {
-    let index = subtask_column_index(column)
-        .ok_or_else(|| brz_mysql::MysqlError::ColumnNotFound(column.to_string()))?;
-    row.get_at::<Option<T>>(index)
-}
-
-/// Read the stored subtask result without loading its unrelated contexts.
+/// Read only the owner and result needed for the terminal block merge.
 async fn existing_subtask_result<M: Mysql, R: Redis>(
     ctx: &CompletionStore<'_, M, R>,
     task_id: i64,
     subtask_id: i64,
 ) -> MysqlResult<Option<Value>> {
-    let (_, subtask_table) = super::resolve_tables(ctx.task_store, ctx.tables, task_id).await?;
+    let lookup = if ctx.direct_subtask(task_id, subtask_id) {
+        subtask_id
+    } else {
+        task_id
+    };
+    let (_, subtask_table) = super::resolve_tables(ctx.task_store, ctx.tables, lookup).await?;
     let mysql = ctx
         .mysql
         .route(wegent_backend_persistence::task_routing::ByTaskId(
-            task_id as u64,
+            lookup as u64,
         ));
-    let row: Option<MysqlRow> = mysql
+    let row: Option<(i64, Option<Json<Value>>)> = mysql
         .fetch_optional(
-            wegent_task_store::task_store_statements::subtask_by_id_statement(&subtask_table),
+            format!("SELECT task_id, result FROM {subtask_table} WHERE id = ?"),
             (subtask_id,),
         )
         .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    if subtask_column::<i64>(&row, "task_id")? != Some(task_id) {
-        return Ok(None);
-    }
-    let result: Option<Value> = subtask_column::<Json<Value>>(&row, "result")?.map(|json| json.0);
+    let result = row
+        .filter(|(owner, _)| *owner == task_id)
+        .and_then(|(_, value)| value.map(|json| json.0));
     Ok(result.filter(Value::is_object))
 }
 
@@ -211,6 +204,13 @@ pub async fn collect_completed_result<M: Mysql, R: Redis>(
 ) -> MysqlResult<Option<Value>> {
     let normalized_status = status.to_uppercase();
     let accumulated_content = session::get_accumulated_content(ctx.redis, subtask_id).await;
+    let background_failure = ctx.subscription_stream
+        || ctx.dispatch_rejected
+        || normalized_status == "FAILED"
+            && matches!(
+                error_code,
+                Some("executor_not_started" | "executor_missing" | "executor_heartbeat_timeout")
+            );
     let existing_result = existing_subtask_result(ctx, task_id, subtask_id)
         .await?
         .unwrap_or_else(|| Value::Object(Map::new()));
@@ -308,15 +308,26 @@ pub async fn collect_completed_result<M: Mysql, R: Redis>(
     }
 
     if normalized_status == "FAILED" {
-        let code = error_code.or_else(|| final_result.get("error_type").and_then(Value::as_str));
-        let details = failure_details(
-            error_message.unwrap_or_default(),
-            code.unwrap_or("generic_error"),
-        );
-        final_result.extend(details);
+        let code = error_code
+            .or_else(|| final_result.get("error_type").and_then(Value::as_str))
+            .unwrap_or("generic_error");
+        let message = error_message.unwrap_or_default();
+        final_result.extend(terminal_failure_details(message, code, background_failure));
     }
 
     Ok(Some(Value::Object(final_result)))
+}
+
+fn terminal_failure_details(message: &str, code: &str, background: bool) -> Map<String, Value> {
+    if !background {
+        return failure_details(message, code);
+    }
+    // Scheduler ORM writes do not include callback transport classification.
+    let mut details = Map::from_iter([("error_type".into(), json!(code))]);
+    if let Some(http_code) = extract_http_status_code(message) {
+        details.insert("error_code".into(), json!(http_code));
+    }
+    details
 }
 
 pub fn failure_details(message: &str, code: &str) -> Map<String, Value> {
@@ -358,4 +369,65 @@ fn extract_http_status_code(message: &str) -> Option<i64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Tables;
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    use wegent_backend_test_support::redis_lease::RedisLease;
+
+    #[test]
+    fn scheduler_error_preserves_type_and_http_code_without_callback_fields() {
+        let message = "HTTP 403";
+        assert_eq!(
+            Value::Object(terminal_failure_details(message, "forbidden", true)),
+            json!({"error_type":"forbidden", "error_code":403})
+        );
+        assert!(terminal_failure_details(message, "forbidden", false).contains_key("error_info"));
+    }
+
+    #[tokio::test]
+    async fn a_sharded_sweep_checks_ownership_without_loading_contexts() {
+        let fixture = MysqlRows::start_results(|_| {
+            let row = vec![
+                ("task_id", Cell::I64(42)),
+                ("result", Cell::Text(json!({"value":"prior"}).to_string())),
+            ];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let lease = RedisLease::start().await;
+        let redis = brz_redis::RedisService::single(&lease.address)
+            .await
+            .unwrap();
+        let ctx = CompletionStore {
+            dispatch_rejected: false,
+            subscription_stream: false,
+            mysql: &fixture.mysql,
+            redis: &redis,
+            tables: Tables {
+                tasks: "tasks_0007",
+                subtasks: "subtasks_0007",
+            },
+            task_store: None,
+        };
+        assert!(
+            existing_subtask_result(&ctx, 99, 11)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let prior = existing_subtask_result(&ctx, 42, 11).await.unwrap();
+        assert_eq!(prior, Some(json!({"value":"prior"})));
+        let reads = fixture.queries();
+        assert_eq!(reads.len(), 2);
+        assert!(reads[1].contains("FROM subtasks_0007"));
+        assert!(
+            reads
+                .iter()
+                .all(|sql| sql.contains("SELECT task_id, result FROM"))
+        );
+    }
 }

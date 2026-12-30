@@ -10,9 +10,11 @@ impl CodexAppServerClient {
         requested: Option<CodexAuthMode>,
     ) -> Result<tokio::sync::MutexGuard<'_, CodexAppServerSharedState>, String> {
         let changed = Arc::clone(&self.state.lock().await.thread_activity_changed);
-        with_rpc_timeout(
+        let shutdown_requested = self.state.shutdown_flag();
+        with_rpc_timeout_or_shutdown(
             "authentication mode admission",
             codex_rpc_timeout_seconds(),
+            &shutdown_requested,
             async {
                 let mut waiting = false;
                 loop {
@@ -27,6 +29,7 @@ impl CodexAppServerClient {
                     {
                         stop_codex_app_server_process(&mut state, None).await;
                     }
+                    state.ensure_process_start_allowed()?;
                     if !requested.is_some_and(|mode| mode != state.auth_mode) {
                         return Ok(state);
                     }
@@ -211,7 +214,7 @@ mod tests {
 
     async fn router_client_with_child(mut child: CodexAppServerChild) -> CodexAppServerClient {
         let mut client = CodexAppServerClient::new("auth-mode-concurrency");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let stdout = child.stdout.take().unwrap();
         let mut state = client.state.lock().await;
@@ -221,6 +224,7 @@ mod tests {
         let notifications = CodexNotificationHub::for_runtime(
             Arc::clone(&state.runtime_notifications),
             Arc::clone(&state.thread_activity_changed),
+            Arc::clone(&state.executor_shutdown_requested),
         );
         state.process = Some(CodexAppServerProcess {
             child,

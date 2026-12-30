@@ -15,8 +15,9 @@ use super::models::{
     UnifiedQuery, extract_model_info, highest_role, is_custom_model,
     is_model_compatible_with_shell, is_public_model_visible, is_wework_available,
 };
-use super::mysql::{KindRow, NameRow, NamespaceRefRow, ReferencedKindRow, UserRow};
+use super::mysql::{KindRow, NameRow, NamespaceRefRow, ReferencedKindRow, SourceKindRow, UserRow};
 use super::shell_lookup::get_shell_support_model;
+use wegent_resource_store::kind_rows::KIND_COLUMNS;
 
 /// Kind names that carry capability references, mirroring the source
 /// `capability_reference_service.REFERENCE_KINDS`.
@@ -26,9 +27,11 @@ const REFERENCE_KINDS: [&str; 3] = ["Model", "Shell", "Retriever"];
 const REFERENCE_MODEL_KIND: &str = "Model";
 
 /// Branch order of the referenced-capability `or_` filter, mirroring the
-/// recorded source statement of the current recording: every multi-branch
-/// statement renders the `user` branch before the `namespace` branch.
-const ENTITY_TYPE_BRANCH_ORDER: [&str; 2] = ["user", "namespace"];
+/// recorded source statement of the current recording. The source iterates a
+/// Python `set` of the target types, whose order follows the process hash
+/// seed, so only the active recording can pin it; recording 20261204032859
+/// seq 4854553 renders the `namespace` branch before the `user` branch.
+const ENTITY_TYPE_BRANCH_ORDER: [&str; 2] = ["namespace", "user"];
 
 /// Aggregate the unified model list, mirroring `list_available_models`.
 pub async fn list_available_models<M, R: brz_redis::Redis>(
@@ -62,9 +65,33 @@ pub async fn list_available_model_resources<M, R: brz_redis::Redis>(
 where
     M: Mysql + Sync,
 {
+    list_available_model_resources_for_user(
+        mysql,
+        redis,
+        resolvers,
+        current_user.id,
+        &current_user.user_name,
+        query,
+    )
+    .await
+}
+
+/// [`list_available_model_resources`] for a caller that holds only the
+/// execution identity, not the full `users` row.
+pub async fn list_available_model_resources_for_user<M, R: brz_redis::Redis>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &crate::permissions::EntityResolvers<R>,
+    user_id: i32,
+    user_name: &str,
+    query: &UnifiedQuery,
+) -> anyhow::Result<Vec<(UnifiedModel, KindRow)>>
+where
+    M: Mysql + Sync,
+{
     let (support_model, actual_shell_type) = match &query.shell_type {
         Some(shell_type) => {
-            get_shell_support_model(mysql, redis, resolvers, shell_type, current_user.id).await?
+            get_shell_support_model(mysql, redis, resolvers, shell_type, user_id).await?
         }
         None => (Vec::new(), String::new()),
     };
@@ -78,7 +105,7 @@ where
         resolvers,
         &query.scope,
         query.group_name.as_deref(),
-        current_user.id,
+        user_id,
     )
     .await?
     {
@@ -90,11 +117,11 @@ where
     // `load_direct_models_by_namespace` followed by
     // `list_referenced_capabilities_by_namespace`.
     let mut direct_by_namespace =
-        load_direct_models_by_namespace(mysql, current_user.id, &namespaces_to_query).await?;
+        load_direct_models_by_namespace(mysql, user_id, &namespaces_to_query).await?;
     let mut references_by_namespace = list_referenced_capabilities_by_namespace(
         mysql,
         REFERENCE_MODEL_KIND,
-        current_user.id,
+        user_id,
         &namespaces_to_query,
     )
     .await?;
@@ -190,7 +217,7 @@ where
     }
 
     // Public models, mirroring `public_model_service.get_models`.
-    let public_models = list_public_models(mysql, Some(current_user.user_name.as_str())).await?;
+    let public_models = list_public_models(mysql, Some(user_name)).await?;
     for model_dict in public_models {
         let info = public_model_info(&model_dict);
         if query.shell_type.is_some()
@@ -320,6 +347,49 @@ fn public_model_info(resource: &KindRow) -> PublicModelInfo {
     }
 }
 
+/// `get_model_by_name_and_type`'s public projection for a single read: the
+/// source passes no `resource_id`, so `id`/`listingId` stay null. The client
+/// filters run after the adapter projection, exactly like the list endpoint.
+pub(super) fn public_model_for_single_read(
+    resource: &KindRow,
+    client_origin: Option<&str>,
+    model_category_type: Option<&str>,
+) -> Option<UnifiedModel> {
+    let info = public_model_info(resource);
+    if client_origin == Some("wework") && !info.is_wework_available {
+        return None;
+    }
+    if let Some(category) = model_category_type
+        && info.model_category_type != category
+    {
+        return None;
+    }
+    Some(UnifiedModel {
+        name: resource.name.clone(),
+        model_type: MODEL_TYPE_PUBLIC,
+        display_name: info.display_name,
+        provider: info.provider,
+        model_id: info.model_id,
+        config: info.config,
+        is_active: info.is_active,
+        namespace: "default".to_string(),
+        model_category_type: info.model_category_type,
+        is_advanced: info.is_advanced,
+        model_group: info.model_group,
+        model_sub_group: info.model_sub_group,
+        context_window: info.context_window,
+        max_output_tokens: info.max_output_tokens,
+        cost_index: info.cost_index,
+        capability: info.capability,
+        model_capabilities: info.model_capabilities.map(Into::into),
+        resource_id: None,
+        resource_user_id: Some(0),
+        created_at: info.created_at,
+        updated_at: info.updated_at,
+        is_reference: false,
+    })
+}
+
 /// Resolve scope into the ordered namespace list, mirroring the source
 /// branch behavior; `None` means an invalid scope.
 async fn resolve_scope<M, R: brz_redis::Redis>(
@@ -352,7 +422,7 @@ where
 
 /// Get all group names the user belongs to, mirroring `get_user_groups`:
 /// active namespaces plus `get_effective_roles_in_groups`, which runs the
-/// shared `iter_user_groups_with_roles` batch (direct + entity-derived
+/// shared membership batch scoped to those names (direct + entity-derived
 /// memberships), applies parent-group inheritance, and keeps the groups with
 /// an effective role sorted.
 pub(super) async fn get_user_groups<M, R: brz_redis::Redis>(
@@ -364,10 +434,13 @@ pub(super) async fn get_user_groups<M, R: brz_redis::Redis>(
 where
     M: Mysql + Sync,
 {
-    // All active group names (source queries namespace.name where is_active).
+    // `_get_all_active_namespace_names`, then `_resolve_group_roles(names)`:
+    // the source's membership reads scope every `resource_members` row to a
+    // `namespace.name IN (...)` subquery of the active names and ancestors.
     let group_names: Vec<String> = mysql
         .fetch_all::<_, _, NameRow>(
-            "SELECT namespace.name AS name FROM namespace WHERE namespace.is_active IS true",
+            "SELECT namespace.name AS namespace_name \nFROM namespace \n\
+             WHERE namespace.is_active IS true",
             (),
         )
         .await?
@@ -377,15 +450,17 @@ where
     if group_names.is_empty() {
         return Ok(Vec::new());
     }
-
-    // `iter_user_groups_with_roles`: one shared batch over the registered
-    // entity resolvers (direct memberships, then every entity type's approved
-    // member rows matched in memory). The source's group-role path never runs
-    // `get_resource_ids_by_entity`'s resource-visibility chain.
-    let entries =
-        crate::permissions::iter_user_groups_with_roles(mysql, resolvers, redis, user_id as i64)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    let entries = crate::permissions::iter_user_groups_with_roles_for_names(
+        mysql,
+        resolvers,
+        redis,
+        i64::from(user_id),
+        &group_names,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    // `get_effective_roles_in_groups`: per group the highest known role, with
+    // parent-group inheritance for names without a direct membership row.
     let mut role_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for entry in entries {
         role_map
@@ -393,16 +468,14 @@ where
             .or_default()
             .push(entry.role);
     }
-
     let mut groups: Vec<String> = Vec::new();
     for group_name in &group_names {
-        let mut roles = match role_map.get(group_name) {
+        let roles = match role_map.get(group_name) {
             Some(roles) if !roles.is_empty() => roles.clone(),
             _ => {
-                // Parent group inheritance: 'aaa/bbb' inherits from 'aaa'.
+                let mut inherited = None;
                 if group_name.contains('/') {
                     let parts: Vec<&str> = group_name.split('/').collect();
-                    let mut inherited: Option<Vec<String>> = None;
                     for index in (1..parts.len()).rev() {
                         let parent = parts[..index].join("/");
                         if let Some(parent_roles) = role_map.get(&parent)
@@ -412,17 +485,14 @@ where
                             break;
                         }
                     }
-                    match inherited {
-                        Some(roles) => roles,
-                        None => continue,
-                    }
-                } else {
-                    continue;
+                }
+                match inherited {
+                    Some(roles) => roles,
+                    None => continue,
                 }
             }
         };
         if highest_role(&roles).is_some() {
-            roles.clear();
             groups.push(group_name.clone());
         }
     }
@@ -458,14 +528,13 @@ where
     if result.contains_key("default") {
         // `kind_service.list_resources(kind="Model", namespace="default")`
         // keeps personal ownership filtering and `is_active = true`.
-        let rows: Vec<KindRow> = mysql
-            .fetch_all(
-                "SELECT id, user_id, kind, name, namespace, json, is_active, created_at, updated_at \
-                 FROM kinds WHERE kind = 'Model' AND namespace = ? AND is_active = true AND user_id = ?",
-                ("default", user_id),
-            )
+        let rows: Vec<SourceKindRow> = mysql
+            .fetch_all(direct_models_statement(), (user_id,))
             .await?;
-        result.insert("default".to_string(), rows);
+        result.insert(
+            "default".to_string(),
+            rows.into_iter().map(SourceKindRow::into_kind_row).collect(),
+        );
     }
     let group_names: Vec<String> = namespaces
         .iter()
@@ -473,13 +542,13 @@ where
         .cloned()
         .collect();
     if !group_names.is_empty() {
-        let sql = format!(
-            "SELECT id, user_id, kind, name, namespace, json, is_active, created_at, updated_at \
-             FROM kinds WHERE kind = 'Model' AND namespace IN ({}) AND is_active IS true",
-            placeholders(group_names.len())
-        );
-        let rows: Vec<KindRow> = fetch_in_list(mysql, &sql, group_names).await?;
-        for row in rows {
+        let rows: Vec<SourceKindRow> = fetch_in_list(
+            mysql,
+            &group_models_statement(group_names.len()),
+            group_names,
+        )
+        .await?;
+        for row in rows.into_iter().map(SourceKindRow::into_kind_row) {
             // A namespace that appeared twice keeps the source's single bucket.
             if let Some(bucket) = result.get_mut(&row.namespace) {
                 bucket.push(row);
@@ -526,7 +595,9 @@ where
         .collect();
     if !group_names.is_empty() {
         let sql = format!(
-            "SELECT id, name FROM namespace WHERE name IN ({}) AND is_active IS true",
+            "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name \n\
+             FROM namespace \nWHERE namespace.name IN ({}) \
+             AND namespace.is_active IS true",
             placeholders(group_names.len())
         );
         let rows: Vec<NamespaceRefRow> = fetch_in_list(mysql, &sql, group_names).await?;
@@ -620,8 +691,8 @@ fn referenced_capabilities_statement(
          kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
          kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
          kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-         kinds.updated_at AS kinds_updated_at \
-         FROM resource_members INNER JOIN kinds ON kinds.id = resource_members.resource_id \
+         kinds.updated_at AS kinds_updated_at \n\
+         FROM resource_members INNER JOIN kinds ON kinds.id = resource_members.resource_id \n\
          WHERE resource_members.resource_type = '{kind}' \
          AND resource_members.status = 'approved' AND {target_filter} \
          AND kinds.kind = '{kind}' AND kinds.user_id != 0 AND kinds.is_active IS true \
@@ -635,6 +706,37 @@ fn placeholders(count: usize) -> String {
     vec!["?"; count].join(", ")
 }
 
+/// `kind_service.list_resources(kind="Model", namespace="default")` for one
+/// owner: the labeled `kinds_<column>` projection with `is_active = true`.
+fn direct_models_statement() -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} \nFROM kinds \n\
+         WHERE kinds.user_id = ? AND kinds.kind = 'Model' \
+         AND kinds.namespace = 'default' AND kinds.is_active = true"
+    )
+}
+
+/// `load_direct_models_by_namespace`'s batched group read: one `IN` list of
+/// the user's group namespaces, `is_active IS true`.
+fn group_models_statement(count: usize) -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} \nFROM kinds \n\
+         WHERE kinds.kind = 'Model' AND kinds.namespace IN ({}) \
+         AND kinds.is_active IS true",
+        placeholders(count)
+    )
+}
+
+/// `public_model_service.get_models`' active public rows, newest first.
+fn public_models_statement() -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} \nFROM kinds \n\
+         WHERE kinds.user_id = 0 AND kinds.kind = 'Model' \
+         AND kinds.namespace = 'default' AND kinds.is_active = true \
+         ORDER BY kinds.created_at DESC"
+    )
+}
+
 /// Active visible public models, mirroring `PublicModelService.get_models`.
 ///
 /// The source filters each row through `is_public_model_visible` and
@@ -645,16 +747,10 @@ async fn list_public_models<M>(mysql: &M, user_name: Option<&str>) -> anyhow::Re
 where
     M: Mysql + Sync,
 {
-    let rows: Vec<KindRow> = mysql
-        .fetch_all(
-            "SELECT id, user_id, kind, name, namespace, json, is_active, created_at, updated_at \
-             FROM kinds WHERE user_id = 0 AND kind = 'Model' AND namespace = 'default' \
-             AND is_active = true ORDER BY kinds.created_at DESC",
-            (),
-        )
-        .await?;
+    let rows: Vec<SourceKindRow> = mysql.fetch_all(public_models_statement(), ()).await?;
     Ok(rows
         .into_iter()
+        .map(SourceKindRow::into_kind_row)
         .filter(|row| {
             is_public_model_visible(&row.json.0)
                 && wegent_access::public_models::allowed_for_user_name(
@@ -663,6 +759,118 @@ where
                 )
         })
         .collect())
+}
+
+/// One authorized cloud model the runner may select
+/// (`runner_cloud_models.cloud_model_catalog`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudModelEntry {
+    pub name: String,
+    pub model_type: &'static str,
+    pub namespace: String,
+    pub resource_user_id: i64,
+}
+
+/// `runner_cloud_models.cloud_model_catalog`: the visible authorized cloud
+/// models a runner may select, without the raw CRD configuration.
+pub async fn cloud_model_catalog<M, R: brz_redis::Redis>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &crate::permissions::EntityResolvers<R>,
+    user_id: i32,
+    user_name: &str,
+) -> anyhow::Result<Vec<CloudModelEntry>>
+where
+    M: Mysql + Sync,
+{
+    let query = UnifiedQuery {
+        shell_type: None,
+        include_config: false,
+        scope: "all".to_string(),
+        group_name: None,
+        model_category_type: Some("llm".to_string()),
+        client_origin: Some("wework".to_string()),
+    };
+    let entries = list_available_model_resources_for_user(
+        mysql, redis, resolvers, user_id, user_name, &query,
+    )
+    .await?;
+    Ok(entries
+        .into_iter()
+        .map(|(model, _)| model)
+        .filter(|model| {
+            matches!(
+                model.model_type,
+                MODEL_TYPE_PUBLIC | MODEL_TYPE_USER | MODEL_TYPE_GROUP
+            ) && model.is_active
+        })
+        .map(|model| CloudModelEntry {
+            name: model.name,
+            model_type: model.model_type,
+            namespace: model.namespace,
+            resource_user_id: model.resource_user_id.unwrap_or(0),
+        })
+        .collect())
+}
+
+/// `runner_cloud_models._persisted_cloud_model_kind`: whether a persisted
+/// model reference still names an active Model the user may access, ignoring
+/// the catalog's visibility filter.
+///
+/// Hiding a public model removes it from new selections, but an agent or task
+/// configured earlier keeps its reference. The reference must still pass the
+/// Wework availability and `llm` category filters.
+pub async fn persisted_cloud_model_kind<M>(
+    mysql: &M,
+    user_name: &str,
+    model_type: &str,
+    namespace: &str,
+    name: &str,
+    resource_user_id: i64,
+) -> anyhow::Result<bool>
+where
+    M: Mysql + Sync,
+{
+    // `db.query(Kind).filter(...).first()`: the exact four-part identity plus
+    // `is_active`, rendered with bound values and the source's ` LIMIT 1`.
+    let sql = format!(
+        "SELECT {KIND_COLUMNS} \nFROM kinds \n\
+         WHERE kinds.user_id = ? AND kinds.kind = 'Model' \
+         AND kinds.namespace = ? AND kinds.name = ? \
+         AND kinds.is_active IS true \n LIMIT 1"
+    );
+    let Some(kind) = mysql
+        .fetch_optional::<_, _, SourceKindRow>(sql, (resource_user_id, namespace, name))
+        .await?
+    else {
+        return Ok(false);
+    };
+    let kind = kind.into_kind_row();
+    if model_type == "public"
+        && !wegent_access::public_models::allowed_for_user_name(
+            &brz_json::OpaqueJson::from(kind.json.0.clone()),
+            Some(user_name),
+        )
+    {
+        return Ok(false);
+    }
+    Ok(is_wework_available(&kind.json.0) && resolve_model_category(&kind.json.0) == "llm")
+}
+
+/// `shared.utils.model_category.resolve_model_category`: the normalized
+/// category from `spec.modelType`, then `spec.modelConfig.modelType`, with
+/// `llm` as the default.
+fn resolve_model_category(model_data: &Json) -> String {
+    let spec = model_data.get("spec").unwrap_or(&Json::Null);
+    let category = spec.get("modelType").or_else(|| {
+        spec.get("modelConfig")
+            .and_then(|config| config.get("modelType"))
+    });
+    category
+        .and_then(Json::as_str)
+        .unwrap_or("llm")
+        .trim()
+        .to_lowercase()
 }
 
 #[cfg(test)]

@@ -80,6 +80,7 @@ export function createCloudTodoChangeRequestRepair() {
     for (const [itemId, bindings] of Object.entries(input.boardBindings)) {
       const binding = bindings.find(candidate => candidate.running) ?? bindings[0]
       if (!binding?.changeRequestTarget) continue
+      if (!input.monitor.hasConfirmedTargetSnapshot(binding.changeRequestTarget)) continue
       const snapshot = input.monitor.getSnapshot(binding.changeRequestTarget)
       const request = snapshot?.changeRequest
       const status = request ? autoRepairStatus(request) : null

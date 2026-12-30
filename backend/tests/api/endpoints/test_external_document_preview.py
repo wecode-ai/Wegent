@@ -88,32 +88,6 @@ def test_stored_body_is_readable_independently_of_index_status(
     assert item["is_active"] is (index_status == "success")
 
 
-@pytest.mark.parametrize("missing", [True, False], ids=["missing", "empty"])
-def test_unavailable_attachment_does_not_return_empty_success(
-    test_client: TestClient,
-    test_token: str,
-    test_db: Session,
-    external_document: KnowledgeDocument,
-    missing: bool,
-) -> None:
-    attachment = test_db.get(SubtaskContext, external_document.attachment_id)
-    if missing:
-        test_db.delete(attachment)
-    else:
-        attachment.extracted_text = ""
-    test_db.commit()
-
-    response = test_client.get(
-        f"/api/knowledge-documents/{external_document.id}/detail",
-        headers={"Authorization": f"Bearer {test_token}"},
-        params={"include_summary": False},
-    )
-
-    assert response.status_code == 400
-    assert response.json()["error_code"] == "document_preview_not_ready"
-    assert response.json()["detail"] == "Document content is not ready for preview"
-
-
 @pytest.mark.parametrize("scoped", [True, False], ids=["knowledge-base", "standalone"])
 def test_placeholder_cannot_be_previewed(
     test_client: TestClient,

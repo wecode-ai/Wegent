@@ -64,6 +64,17 @@ export function createUserApi(client: HttpClient) {
         auth_json: authJson,
       })
     },
+    forceSyncCodexAuth(
+      recordId: number,
+      deviceId: string,
+      digest: string
+    ): Promise<{ device_id: string; status: 'updated' | 'busy' }> {
+      return client.post(`${runtimeConfigPath('codex')}/force-sync`, {
+        device_id: deviceId,
+        record_id: recordId,
+        auth_json_sha256: digest,
+      })
+    },
     importRuntimeAuthJson(runtime: UserRuntime, deviceId: string): Promise<UserRuntimeConfig> {
       return client.post(`${runtimeConfigPath(runtime)}/import-device`, {
         device_id: deviceId,

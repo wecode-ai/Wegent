@@ -12,9 +12,12 @@ mod group_roles;
 mod namespace;
 
 pub use group_roles::{
-    GroupRoleEntry, accessible_namespace_ids, active_namespace_names, effective_roles_in_groups,
-    iter_user_groups_with_roles, list_resources_by_entity_match, organization_names, user_groups,
-    user_groups_for_names,
+    GroupRoleEntry, accessible_namespace_ids, active_namespace_names,
+    check_group_permission_for_names, check_group_permission_on, dedupe_group_roles,
+    effective_roles_for_names, effective_roles_in_groups, group_roles_on,
+    iter_user_groups_with_roles, iter_user_groups_with_roles_for_names,
+    list_resources_by_entity_match, organization_names, raw_group_memberships,
+    raw_group_memberships_for_names, user_groups, user_groups_for_names,
 };
 pub use wegent_backend_persistence::entity_query::EntityQuery;
 
@@ -30,9 +33,33 @@ pub enum ResolutionPurpose {
 
 #[async_trait]
 pub trait EntityResolver<R: Redis>: Send + Sync {
-    /// Whether this resolver participates in execution resource resolution.
+    /// Whether execution directory lookups may expose this resolver's provider.
+    /// Entity binding resolution still iterates the type under
+    /// [`EntityResolvers::for_execution`], where the resolver withholds its
+    /// execution grants.
     fn allows_execution(&self) -> bool {
         true
+    }
+
+    /// Complete set of external IDs that match this user for resource
+    /// access. Providers that can only test supplied bindings return None.
+    async fn user_entity_ids(
+        &self,
+        _redis: Option<&R>,
+        _user_id: i64,
+    ) -> MysqlResult<Option<Vec<String>>> {
+        Ok(None)
+    }
+
+    /// Only confirmed decisions may authorize destructive cleanup. Missing entries
+    /// are unknown, including for resolvers that only support ordinary reads.
+    async fn revocation_membership(
+        &self,
+        _redis: Option<&R>,
+        _users: &[i64],
+        _entity_ids: &[String],
+    ) -> MysqlResult<BTreeMap<i64, bool>> {
+        Ok(BTreeMap::new())
     }
 
     async fn match_bindings(
@@ -79,21 +106,29 @@ pub trait EntityResolver<R: Redis>: Send + Sync {
     ) -> MysqlResult<Vec<i64>>;
 }
 
-/// A registry scoped to one application. Unknown entity types grant no roles.
-pub struct EntityResolvers<R: Redis = brz_redis::RedisService> {
-    resolvers: BTreeMap<String, Arc<dyn EntityResolver<R>>>,
-    active: Vec<(String, i64, Vec<String>)>,
+/// Borrowed dependencies for resolving user-visible resources and their grants.
+#[derive(Clone, Copy)]
+pub struct ResourceLookup<'a> {
+    pub mysql: &'a brz_mysql::MysqlService,
+    pub redis: Option<&'a brz_redis::RedisService>,
+    pub entity_resolvers: &'a EntityResolvers,
 }
 
-/// Share the registered resolvers with an independently owned registry, the
-/// same clone `match_bindings` performs per resolution step. Applications
-/// clone the registry at startup so a long-lived dependency state resolves
-/// entity bindings through the application's registrations.
+/// A registry scoped to one application. Unknown entity types grant no roles.
+pub struct EntityResolvers<R: Redis = brz_redis::RedisService> {
+    resolvers: Arc<BTreeMap<String, Arc<dyn EntityResolver<R>>>>,
+    active: Vec<(String, i64, Vec<String>)>,
+    execution_scope: bool,
+}
+
+/// Registration is confined to startup. Readers share a snapshot of the
+/// resolver map while each resolution keeps its own recursion guard.
 impl<R: Redis> Clone for EntityResolvers<R> {
     fn clone(&self) -> Self {
         Self {
-            resolvers: self.resolvers.clone(),
+            resolvers: Arc::clone(&self.resolvers),
             active: self.active.clone(),
+            execution_scope: self.execution_scope,
         }
     }
 }
@@ -115,24 +150,31 @@ impl<R: Redis> EntityResolvers<R> {
         }
     }
 
-    /// Apply adapter execution policies while preserving namespace grants.
+    /// Mark this registry as resolving resources for execution. The source's
+    /// `execution_resource_scope` context leaves every registered entity type
+    /// iterable (`get_all_entity_types`) and lets each resolver withhold
+    /// execution grants, so the registry keeps its resolvers and records the
+    /// scope for them to observe. `get_resource_ids_by_entity` and the
+    /// group-role loops still issue their binding reads under this scope.
     pub fn for_execution(&self) -> Self {
         Self {
-            resolvers: self
-                .resolvers
-                .iter()
-                .filter(|(_, resolver)| resolver.allows_execution())
-                .map(|(name, resolver)| (name.clone(), Arc::clone(resolver)))
-                .collect(),
-            active: self.active.clone(),
+            execution_scope: true,
+            ..self.clone()
         }
+    }
+
+    /// `is_execution_resource_scope()`: whether the current resolution serves
+    /// execution resource access rather than discovery or sharing.
+    pub fn is_execution_scope(&self) -> bool {
+        self.execution_scope
     }
 
     /// Public defaults include namespace membership backed by the shared database.
     pub fn public(mysql: brz_mysql::MysqlService) -> Self {
         let mut registry = Self {
-            resolvers: BTreeMap::new(),
+            resolvers: Arc::default(),
             active: Vec::new(),
+            execution_scope: false,
         };
         registry.register("namespace", namespace::NamespaceResolver(mysql));
         registry
@@ -142,8 +184,7 @@ impl<R: Redis> EntityResolvers<R> {
         entity_type: impl Into<String>,
         resolver: impl EntityResolver<R> + 'static,
     ) {
-        self.resolvers
-            .insert(entity_type.into(), Arc::new(resolver));
+        Arc::make_mut(&mut self.resolvers).insert(entity_type.into(), Arc::new(resolver));
     }
     pub fn contains(&self, entity_type: &str) -> bool {
         self.resolvers.contains_key(entity_type)
@@ -161,6 +202,51 @@ impl<R: Redis> EntityResolvers<R> {
             .map(String::as_str)
             .filter(|name| *name != "namespace")
     }
+    /// Seed reverse membership lookups only when all providers can
+    /// enumerate their grants. Namespace edges are resolved in the database.
+    pub async fn external_memberships(
+        &self,
+        redis: Option<&R>,
+        user_id: i64,
+    ) -> MysqlResult<Option<Vec<(&str, String)>>> {
+        let mut members = Vec::new();
+        for kind in self.external_types() {
+            let resolver = &self.resolvers[kind];
+            if kind.is_empty()
+                || kind == "user"
+                || (self.execution_scope && !resolver.allows_execution())
+            {
+                continue;
+            }
+            let Some(ids) = resolver.user_entity_ids(redis, user_id).await? else {
+                return Ok(None);
+            };
+            members.extend(
+                ids.into_iter()
+                    .filter(|id| !id.is_empty())
+                    .map(|id| (kind, id)),
+            );
+        }
+        Ok(Some(members))
+    }
+
+    pub async fn revocation_membership(
+        &self,
+        redis: Option<&R>,
+        users: &[i64],
+        entity_type: &str,
+        entity_ids: &[String],
+    ) -> MysqlResult<BTreeMap<i64, bool>> {
+        match self.resolvers.get(entity_type) {
+            Some(resolver) if !self.is_execution_scope() => {
+                resolver
+                    .revocation_membership(redis, users, entity_ids)
+                    .await
+            }
+            _ => Ok(BTreeMap::new()),
+        }
+    }
+
     pub async fn match_bindings_on(
         &self,
         query: &mut dyn EntityQuery,
@@ -196,10 +282,7 @@ impl<R: Redis> EntityResolvers<R> {
         if self.active.contains(&key) || self.active.len() >= 50 {
             return None;
         }
-        let mut nested = Self {
-            resolvers: self.resolvers.clone(),
-            active: self.active.clone(),
-        };
+        let mut nested = self.clone();
         nested.active.push(key);
         Some(nested)
     }

@@ -305,7 +305,7 @@ Codex 下载包按 `wework/codex-binaries.lock.json` 固定并校验 SHA-512。�
 `wework/electron/scripts/prepare-package-assets.mjs` 会把 sidecar、插件、图标和运行时
 描述复制到应用资源目录。不要重新建立第二份桌面资源目录或资源清单。
 
-当前固定版本为 Codex `0.171.0`，支持 `gpt-6.2-sol` 和 `gpt-6.2-astra` 模型。Codex `0.152` 开始默认关闭
+当前固定版本为 Codex `0.177.3`，内置模型目录包含 `gpt-6.3-astra`。Codex `0.152` 开始默认关闭
 `tools.update_plan.enabled`，但 Wework 会消费对应的计划事件并渲染计划块，因此
 Executor 启动 Codex 时必须显式启用该工具。桌面 E2E 默认验证锁文件中的二进制；
 只有专用的 `WEWORK_E2E_CODEX_BIN` 可以覆盖它，不能继承通用 `CODEX_BIN`，否则
@@ -342,7 +342,8 @@ Chokidar 的 Node 后端会节流规范化的 `change` 事件，因此还须保�
 清理一次 `dsh/app-wework/web`，后续增量构建不得再次清空该目录；正在运行的
 renderer 可能仍在请求上一代哈希资源，提前删除会在新产物写入期间造成白屏。
 
-每次构建只有在 Vite 完成 bundle、关闭构建结果并规范化文件查看器元数据后，才能
+监听器每次只启动一个短期子进程运行 Vite。打包结束后，系统随子进程退出回收插件和
+打包器占用的内存。只有子进程成功退出且文件查看器元数据规范化完成后，监听器才能
 写入 `.wework-build-id`。Core DSH 使用这个标记作为已发布构建 ID，页面只在标记
 变化后刷新，不能把 `index.html` 的中间写入状态当成可加载版本。
 

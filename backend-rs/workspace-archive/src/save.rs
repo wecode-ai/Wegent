@@ -3,7 +3,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use serde_json::{Value, json};
-use wegent_executor_manager::executor_manager::ExecutorManager;
+use wegent_executor_manager::executor_manager::{ArchiveOutcome, ExecutorManager};
 use wegent_python_compat::json_compat::python_truthy;
 use wegent_task_store::task_store::TaskStore;
 
@@ -19,19 +19,44 @@ pub async fn archive(
     executor: &str,
     namespace: &str,
 ) -> Result<()> {
-    if crate::config::env_or_dotenv("WORKSPACE_ARCHIVE_ENABLED")
-        .is_some_and(|value| value.eq_ignore_ascii_case("false"))
-    {
+    if !super::sandbox::archive_enabled() {
         return Ok(());
     }
+    archive_executor(
+        http,
+        executor_manager,
+        task_store,
+        task_id,
+        owner_id,
+        executor,
+        namespace,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub(super) async fn archive_executor(
+    http: &brz_http::Client,
+    executor_manager: &ExecutorManager,
+    task_store: &dyn TaskStore,
+    task_id: i64,
+    owner_id: i64,
+    executor: &str,
+    namespace: &str,
+) -> Result<super::sandbox::ArchiveInfo> {
     let storage = ArchiveStorage::from_env()?;
-    let (url, key) = storage.generate_upload_url(http, task_id).await?;
+    let context = brz_http_server::Context::current();
+    let http = &http.with_context(&context);
+    let (url, key) = storage.generate_upload_url(http, task_id, None).await?;
     let max_size = number("WORKSPACE_ARCHIVE_MAX_SIZE_MB", 2048)?;
     let result = match executor_manager
-        .archive_workspace(task_id, &url, executor, namespace, max_size)
+        .archive_workspace(task_id, &url, executor, namespace, max_size, "executor")
         .await
     {
-        Ok(result) if python_truthy(&result) => result,
+        // The deletion flow archives an `executor`, so the sandbox-only
+        // `EMPTY_SANDBOX` outcome cannot arise here; a failed call or a falsy
+        // body falls back to the uploaded-object recovery.
+        Ok(ArchiveOutcome::Archived(result)) if python_truthy(&result) => result,
         _ => {
             let size = storage
                 .archive_size(http, &key)
@@ -40,22 +65,27 @@ pub async fn archive(
             json!({"size_bytes":size})
         }
     };
-    let zone = crate::config::env_or_dotenv("WORKSPACE_ARCHIVE_TIMEZONE")
-        .unwrap_or_else(|| "Asia/Shanghai".to_owned())
-        .parse::<chrono_tz::Tz>()
-        .unwrap_or(chrono_tz::UTC);
+    let zone = super::sandbox::archive_zone();
     let now = Utc::now().with_timezone(&zone);
     let expires = now
         + chrono::Duration::days(i64::try_from(number(
             "WORKSPACE_ARCHIVE_RETENTION_DAYS",
             30,
         )?)?);
-    let archive = json!({
-        "storageKey":key, "archivedAt":now.to_rfc3339(), "expiresAt":expires.to_rfc3339(),
-        "sizeBytes":result.get("size_bytes").cloned().unwrap_or(Value::Null),
-        "sessionFileIncluded":result.get("session_file_included").cloned().unwrap_or(json!(false)),
-        "gitIncluded":result.get("git_included").cloned().unwrap_or(json!(false)),
-    });
+    let archive = super::sandbox::ArchiveInfo {
+        storage_key: key,
+        archived_at: super::sandbox::archive_timestamp(now),
+        expires_at: super::sandbox::archive_timestamp(expires),
+        size_bytes: result.get("size_bytes").and_then(Value::as_i64),
+        session_file_included: result
+            .get("session_file_included")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        git_included: result
+            .get("git_included")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
     // Update only the archive field so a concurrent task status does not get overwritten.
     if !task_store
         .save_task_archive(
@@ -68,10 +98,10 @@ pub async fn archive(
     {
         anyhow::bail!("task disappeared before its workspace archive was recorded");
     }
-    Ok(())
+    Ok(archive)
 }
 
-fn number(name: &str, default: u64) -> Result<u64> {
+pub(crate) fn number(name: &str, default: u64) -> Result<u64> {
     Ok(crate::config::env_or_dotenv(name)
         .map(|value| value.parse())
         .transpose()?

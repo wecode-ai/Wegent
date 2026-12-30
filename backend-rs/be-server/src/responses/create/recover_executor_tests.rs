@@ -72,9 +72,17 @@ async fn explicit_device_placement_skips_managed_executor_recovery() {
         ..ExecutionRequest::default()
     };
 
-    let recovered = recover_executor_if_needed(&app, &mut request, Some("device-route"), false)
-        .await
-        .unwrap();
+    let recovered = recover_executor_if_needed(
+        &app.mysql,
+        &app.task_store,
+        &app.attachment_http,
+        &app.executor_manager,
+        &mut request,
+        Some("device-route"),
+        false,
+    )
+    .await
+    .unwrap();
 
     assert!(!recovered);
     assert_eq!(
@@ -307,7 +315,6 @@ async fn run_executor_recovery(
     let url = format!("http://{}", listener.local_addr().unwrap());
     Arc::get_mut(&mut app).unwrap().executor_manager =
         crate::executor_manager::ExecutorManager::new(&url).unwrap();
-    app.completion_app.set(Arc::downgrade(&app)).unwrap();
     let manager = tokio::spawn(async move {
         let mut paths = vec![
             "/executor-manager/executor/address",
@@ -414,8 +421,15 @@ async fn run_executor_recovery(
             );
             use crate::responses::dispatch::{ConsumerState, DispatchJob, ExecutorDispatchBody};
             let (accepted, dispatched) = tokio::sync::oneshot::channel();
+            let consumer = ConsumerState::from_dispatch(app.dispatch_resources());
             let job = DispatchJob::Executor {
-                consumer: Box::new(ConsumerState::from_app(&app)),
+                consumer: Box::new(ConsumerState {
+                    mysql: consumer.mysql,
+                    redis: Some(crate::responses::test_redis::RecordingRedis::default()),
+                    tables: consumer.tables,
+                    executor_manager: consumer.executor_manager,
+                    app: consumer.app,
+                }),
                 task_id: request.task_id,
                 subtask_id: request.subtask_id,
                 user_id: request.user_id,
@@ -424,7 +438,8 @@ async fn run_executor_recovery(
                 body: ExecutorDispatchBody::Recover(Box::new(request.clone())),
                 start: None,
             };
-            app.responses_dispatch
+            let dispatch = crate::responses::dispatch::spawn();
+            dispatch
                 .reserve()
                 .unwrap()
                 .send(DispatchJob::Pipeline(Box::new(job), accepted));
@@ -440,14 +455,22 @@ async fn run_executor_recovery(
             );
             Ok(())
         } else if prepare_fails {
-            recover_executor_if_needed(&app, &mut request, None, false)
-                .await
-                .map(|_| ())
+            recover_executor_if_needed(
+                &app.mysql,
+                &app.task_store,
+                &app.attachment_http,
+                &app.executor_manager,
+                &mut request,
+                None,
+                false,
+            )
+            .await
+            .map(|_| ())
         } else {
             crate::responses::create::seam::enqueue_executor_dispatch(
-                &app,
+                app.dispatch_resources(),
                 &format!("{url}/executor-manager"),
-                &request,
+                Box::new(request.clone()),
                 None,
             );
             Ok(())
@@ -525,4 +548,35 @@ async fn the_recovery_read_is_prepared_against_the_shard_first() {
     })
     .await
     .expect("the recovery read should be prepared within the test timeout");
+}
+
+#[tokio::test]
+async fn detached_device_chat_checks_only_the_assistant_binding() {
+    let fixture = recovery_fixture(json!({})).await;
+    let app = crate::app_test_support::app(fixture.mysql.clone());
+    let mut request = ExecutionRequest {
+        task_id: 100,
+        subtask_id: 101,
+        bot: json!([{"shell_type": "Codex"}]),
+        ..ExecutionRequest::default()
+    };
+    super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
+        .await
+        .unwrap();
+    let queries = fixture.queries();
+    assert_eq!(queries.len(), 1);
+    assert!(queries[0].contains("FROM subtasks"));
+    assert!(!queries[0].contains("subtask_contexts"));
+    request.task_id = 102;
+    assert!(
+        super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.queries().len(), 2);
+    request.fork_runtime = Some(json!({"workspaceArchive":{"storageKey":"archive"}}));
+    super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
+        .await
+        .unwrap();
+    assert_eq!(fixture.queries().len(), 2);
 }

@@ -1,3 +1,5 @@
+import { useProjectDeviceFilter } from '@/features/cloud-devices/useProjectDeviceVisibility'
+import { getProjectDeviceId } from './desktopSidebarHelpers'
 import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
 import {
   getRuntimeTaskLifecycleKey,
@@ -21,6 +23,7 @@ import type {
   GitBranch,
   GitRepoInfo,
   ProjectWithTasks,
+  RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
   User,
@@ -44,7 +47,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react'
-import { useContext, useMemo, useRef, useState } from 'react'
+import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MobileRuntimeTaskRunningStatus } from './MobileRuntimeTaskRunningStatus'
 import { formatRelativeSidebarTime, useSidebarRelativeTimeRefresh } from './runtimeSidebarTime'
 import {
@@ -63,6 +66,8 @@ import {
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
 } from './runtimeTaskSidebarHelpers'
 import { RuntimeWorkLoadStatus } from './RuntimeWorkLoadStatus'
+import { useRuntimeSidebarProjectStatuses } from './runtimeSidebarProjectStatus'
+import { Tooltip } from '@/components/ui/tooltip'
 
 type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
@@ -100,6 +105,22 @@ interface MobileDrawerProps {
   onSelectProject: (projectId: number) => void
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
   onRefreshWorkLists?: RefreshWorkLists
+}
+
+function MobileProjectStatus({
+  project,
+  children,
+}: {
+  project?: RuntimeProjectWork
+  children: (runningTaskKeys: ReadonlySet<string>) => ReactNode
+}) {
+  const projects = useMemo(() => (project ? [project] : undefined), [project])
+  const getStatus = useRuntimeSidebarProjectStatuses(projects)
+  return (
+    <div className="ml-[66px] mr-6 mt-1 space-y-1">
+      {children(getStatus(project).runningTaskKeys)}
+    </div>
+  )
 }
 
 export function MobileDrawer({
@@ -165,10 +186,12 @@ export function MobileDrawer({
   const [runtimeProjectTaskVisibleLimits, setRuntimeProjectTaskVisibleLimits] = useState<
     Record<number, number>
   >({})
+  const filter = useProjectDeviceFilter(devices)
+  const runtimeProjects = runtimeWork?.projects
   const runtimeWorkByProjectId = useMemo(() => {
-    const items = runtimeWork?.projects ?? []
+    const items = runtimeProjects ?? []
     return new Map(items.map(item => [runtimeProjectUiId(item.project), item]))
-  }, [runtimeWork])
+  }, [runtimeProjects])
   const chatWorkspaces = useMemo(() => runtimeWork?.chats ?? [], [runtimeWork])
   const chatTaskItems = useMemo(
     () => getRuntimeChatSidebarTaskItems(chatWorkspaces),
@@ -236,7 +259,6 @@ export function MobileDrawer({
         }
         onClick={() => void reorderQueuedRuntimeTask(address, (queuePosition ?? 1) - 1, 'up')}
         className="flex h-12 w-11 items-center justify-center rounded-[14px] text-text-secondary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-        title={t('workbench.runtime_task_queue_move_up')}
         aria-label={t('workbench.runtime_task_queue_move_up')}
       >
         {queueReordering?.taskId === address.taskId && queueReordering.direction === 'up' ? (
@@ -258,7 +280,6 @@ export function MobileDrawer({
         }
         onClick={() => void reorderQueuedRuntimeTask(address, (queuePosition ?? 1) + 1, 'down')}
         className="flex h-12 w-11 items-center justify-center rounded-[14px] text-text-secondary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-        title={t('workbench.runtime_task_queue_move_down')}
         aria-label={t('workbench.runtime_task_queue_move_down')}
       >
         {queueReordering?.taskId === address.taskId && queueReordering.direction === 'down' ? (
@@ -274,7 +295,6 @@ export function MobileDrawer({
         disabled={!available || !workbench || Boolean(forceStartingTaskId)}
         onClick={() => void forceStartRuntimeTask(address)}
         className="flex h-12 w-11 items-center justify-center rounded-[14px] text-text-secondary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-        title={t('workbench.runtime_task_force_start')}
         aria-label={t('workbench.runtime_task_force_start')}
       >
         {forceStartingTaskId === address.taskId ? (
@@ -502,16 +522,20 @@ export function MobileDrawer({
                           >
                             <span className="min-w-0 flex-1 truncate">{task.title}</span>
                             {queued ? (
-                              <span
-                                data-testid={`mobile-chat-runtime-task-queued-${task.taskId}`}
-                                role="status"
-                                title={t('workbench.runtime_task_queued')}
-                                aria-label={t('workbench.runtime_task_queued')}
-                                className="ml-2 flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 text-sm text-text-secondary"
+                              <Tooltip
+                                label={t('workbench.runtime_task_queued') ?? ''}
+                                onlyWhenTruncated="not-full"
                               >
-                                <AlarmClock className="h-3.5 w-3.5" />
-                                {task.queuePosition ?? null}
-                              </span>
+                                <span
+                                  data-testid={`mobile-chat-runtime-task-queued-${task.taskId}`}
+                                  role="status"
+                                  aria-label={t('workbench.runtime_task_queued')}
+                                  className="ml-2 flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 text-sm text-text-secondary"
+                                >
+                                  <AlarmClock className="h-3.5 w-3.5" />
+                                  {task.queuePosition ?? null}
+                                </span>
+                              </Tooltip>
                             ) : lifecycleSnapshot.runningTaskKeys.has(
                                 getRuntimeTaskLifecycleKey(taskAddress)
                               ) ? (
@@ -522,22 +546,27 @@ export function MobileDrawer({
                             ) : visibleUnreadRuntimeTaskKeys.has(
                                 getRuntimeTaskReminderItemKey(workspace, task)
                               ) ? (
-                              <span
-                                data-testid={`mobile-chat-runtime-task-unread-dot-${task.taskId}`}
-                                aria-label={t('workbench.runtime_task_unread', '未读')}
-                                title={t('workbench.runtime_task_unread', '未读')}
-                                className="ml-2 h-2 w-2 shrink-0 rounded-full bg-primary"
-                              />
+                              <Tooltip
+                                label={t('workbench.runtime_task_unread', '未读') ?? ''}
+                                onlyWhenTruncated="not-full"
+                              >
+                                <span
+                                  data-testid={`mobile-chat-runtime-task-unread-dot-${task.taskId}`}
+                                  aria-label={t('workbench.runtime_task_unread', '未读')}
+                                  className="ml-2 h-2 w-2 shrink-0 rounded-full bg-primary"
+                                />
+                              </Tooltip>
                             ) : (
                               <span className="ml-2 flex shrink-0 items-center gap-1 text-sm text-text-secondary">
-                                <span
-                                  title={workspaceTitle}
-                                  aria-label={workspaceTitle}
-                                  role="img"
-                                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
-                                >
-                                  <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                                </span>
+                                <Tooltip label={workspaceTitle ?? ''} onlyWhenTruncated="not-full">
+                                  <span
+                                    aria-label={workspaceTitle}
+                                    role="img"
+                                    className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                                  >
+                                    <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </span>
+                                </Tooltip>
                                 <span>
                                   {formatRelativeSidebarTime(getRuntimeTaskTime(task), nowMs)}
                                 </span>
@@ -561,6 +590,13 @@ export function MobileDrawer({
               {projects.map(project => {
                 const runtimeProjectWork = runtimeWorkByProjectId.get(project.id)
                 const workspaces = runtimeProjectWork?.deviceWorkspaces ?? []
+                if (
+                  filter &&
+                  (runtimeProjectWork
+                    ? !filter.visible(runtimeProjectWork)
+                    : filter.isHidden(getProjectDeviceId(project)))
+                )
+                  return null
                 const selected = currentProjectId === project.id
                 const expanded = expandedProjectIds.has(project.id)
 
@@ -637,8 +673,8 @@ export function MobileDrawer({
                       )}
                     </ControlButton>
                     {expanded && (
-                      <div className="ml-[66px] mr-6 mt-1 space-y-1">
-                        {(() => {
+                      <MobileProjectStatus project={runtimeProjectWork}>
+                        {runningTaskKeys => {
                           const taskItems = getRuntimeSidebarTaskItems(workspaces)
                           if (taskItems.length === 0) {
                             return (
@@ -655,10 +691,7 @@ export function MobileDrawer({
                             taskItems,
                             runtimeTaskVisibleLimit,
                             currentRuntimeTask?.taskId,
-                            ({ workspace, task }) =>
-                              lifecycleSnapshot.runningTaskKeys.has(
-                                getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task))
-                              )
+                            runningTaskKeys
                           )
                           const hasHiddenTasks = hasHiddenRuntimeSidebarTaskItems(
                             taskItems,
@@ -705,16 +738,20 @@ export function MobileDrawer({
                                     >
                                       <span className="min-w-0 flex-1 truncate">{task.title}</span>
                                       {queued ? (
-                                        <span
-                                          data-testid={`mobile-runtime-task-queued-${task.taskId}`}
-                                          role="status"
-                                          title={t('workbench.runtime_task_queued')}
-                                          aria-label={t('workbench.runtime_task_queued')}
-                                          className="ml-2 flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 text-sm text-text-secondary"
+                                        <Tooltip
+                                          label={t('workbench.runtime_task_queued') ?? ''}
+                                          onlyWhenTruncated="not-full"
                                         >
-                                          <AlarmClock className="h-3.5 w-3.5" />
-                                          {task.queuePosition ?? null}
-                                        </span>
+                                          <span
+                                            data-testid={`mobile-runtime-task-queued-${task.taskId}`}
+                                            role="status"
+                                            aria-label={t('workbench.runtime_task_queued')}
+                                            className="ml-2 flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 text-sm text-text-secondary"
+                                          >
+                                            <AlarmClock className="h-3.5 w-3.5" />
+                                            {task.queuePosition ?? null}
+                                          </span>
+                                        </Tooltip>
                                       ) : lifecycleSnapshot.runningTaskKeys.has(
                                           getRuntimeTaskLifecycleKey(taskAddress)
                                         ) ? (
@@ -725,22 +762,30 @@ export function MobileDrawer({
                                       ) : visibleUnreadRuntimeTaskKeys.has(
                                           getRuntimeTaskReminderItemKey(workspace, task)
                                         ) ? (
-                                        <span
-                                          data-testid={`mobile-runtime-task-unread-dot-${task.taskId}`}
-                                          aria-label={t('workbench.runtime_task_unread', '未读')}
-                                          title={t('workbench.runtime_task_unread', '未读')}
-                                          className="ml-2 h-2 w-2 shrink-0 rounded-full bg-primary"
-                                        />
+                                        <Tooltip
+                                          label={t('workbench.runtime_task_unread', '未读') ?? ''}
+                                          onlyWhenTruncated="not-full"
+                                        >
+                                          <span
+                                            data-testid={`mobile-runtime-task-unread-dot-${task.taskId}`}
+                                            aria-label={t('workbench.runtime_task_unread', '未读')}
+                                            className="ml-2 h-2 w-2 shrink-0 rounded-full bg-primary"
+                                          />
+                                        </Tooltip>
                                       ) : (
                                         <span className="ml-2 flex shrink-0 items-center gap-1 text-sm text-text-secondary">
-                                          <span
-                                            title={workspaceTitle}
-                                            aria-label={workspaceTitle}
-                                            role="img"
-                                            className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                                          <Tooltip
+                                            label={workspaceTitle ?? ''}
+                                            onlyWhenTruncated="not-full"
                                           >
-                                            <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                                          </span>
+                                            <span
+                                              aria-label={workspaceTitle}
+                                              role="img"
+                                              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                                            >
+                                              <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                                            </span>
+                                          </Tooltip>
                                           {isRuntimeWorktreeTask(task) && (
                                             <GitCompareArrows
                                               className="h-3.5 w-3.5 shrink-0"
@@ -808,8 +853,8 @@ export function MobileDrawer({
                               )}
                             </>
                           )
-                        })()}
-                      </div>
+                        }}
+                      </MobileProjectStatus>
                     )}
                   </div>
                 )

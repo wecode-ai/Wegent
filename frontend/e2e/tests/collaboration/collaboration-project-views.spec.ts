@@ -263,7 +263,7 @@ projectTest(
     await page.goto(path)
     await dragIssueToLane(page, created.id, 'inbox', 'in_progress')
     await expect(page.getByTestId('collaboration-board').getByRole('alert')).toContainText(
-      /项目设置 → 执行环境|Project settings → Execution environments/
+      /项目设置 → 运行安排|Project settings → Run settings/
     )
     await expect(
       page.getByTestId('cloud-todo-column-inbox').getByTestId(`cloud-todo-card-${created.id}`)
@@ -285,7 +285,7 @@ projectTest(
       value: 'in_progress',
     })
     await expect(page.getByTestId('cloud-todo-save-error')).toContainText(
-      /项目授权|project-authorized/
+      /获项目授权的运行设备|device authorized for this project/
     )
     await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(
       'data-value',
@@ -315,11 +315,18 @@ projectTest(
     const list = section.getByTestId('cloud-todo-task-list')
     const toggle = section.getByTestId('cloud-todo-toggle-tasks')
     await expect(section.getByTestId('cloud-todo-execution-task-count')).toHaveText('9')
-    await expect(list.getByRole('button')).toHaveCount(2)
+    const rows = list.getByTestId(/^cloud-todo-open-task-conversation-/)
+    const showAll = section.getByTestId('cloud-todo-toggle-tasks-show-all')
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(list).toBeHidden()
+    await expect(rows).toHaveCount(0)
     await toggle.click()
-    await expect(list.getByRole('button')).toHaveCount(9)
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(rows).toHaveCount(2)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'false')
+    await showAll.click()
+    await expect(rows).toHaveCount(9)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'true')
 
     const geometry = () =>
       list.evaluate(element => ({
@@ -331,7 +338,7 @@ projectTest(
     expect(before.height).toBeGreaterThan(0)
     expect(before.height).toBeLessThanOrEqual(280)
     expect(before.contentHeight).toBeGreaterThan(before.height)
-    const last = list.getByRole('button').last()
+    const last = rows.last()
     await list.hover()
     await page.mouse.wheel(0, before.contentHeight)
     await expect.poll(async () => (await geometry()).scrollTop).toBeGreaterThan(0)
@@ -339,9 +346,11 @@ projectTest(
     expect((await geometry()).height).toBe(before.height)
     await expect(toggle).toBeInViewport()
 
-    await toggle.click()
-    await expect(list.getByRole('button')).toHaveCount(2)
-    await toggle.click()
+    await showAll.click()
+    await expect(rows).toHaveCount(2)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'false')
+    await showAll.click()
+    await expect(rows).toHaveCount(9)
     expect((await geometry()).scrollTop).toBe(0)
   }
 )
@@ -615,7 +624,7 @@ async function dragBefore(
     .getByTestId(`cloud-todo-card-${id}`)
   const target = beforeId
     ? page.getByTestId(`cloud-todo-column-${lane}`).getByTestId(`collaboration-issue-${beforeId}`)
-    : page.getByTestId(`cloud-todo-column-dropzone-${lane}-content`)
+    : page.getByTestId(`cloud-todo-column-dropzone-${lane}-viewport`)
   // Resolve the actionable card after any saved-order refresh or layout change.
   await source.hover({ position: { x: 20, y: 20 } })
   const from = (await source.boundingBox())!
@@ -625,6 +634,12 @@ async function dragBefore(
     await page.mouse.move(from.x + 30, from.y + 20)
     await expect(page.getByTestId('project-board-drag-overlay')).toBeVisible()
     await target.scrollIntoViewIfNeeded()
+    if (!beforeId) {
+      // The content can extend below the lane. Drop inside its visible tail.
+      await target.evaluate(viewport => {
+        viewport.scrollTop = viewport.scrollHeight
+      })
+    }
     const to = (await target.boundingBox())!
     await page.mouse.move(
       beforeId ? to.x + to.width / 2 : to.x + 2,
@@ -1144,9 +1159,13 @@ projectTest(
   }
 )
 
-test('removes My Work and Run Center from navigation and their former URLs', async ({ page }) => {
-  await page.goto('/collaboration')
+test('keeps the legacy My Work and Run Center links and routes retired', async ({ page }) => {
+  await page.goto('/collaboration/created')
   await expect(page.getByTestId('collaboration-platform-root')).toBeVisible()
+  await expect(page.getByTestId('collaboration-primary-issues-created')).toHaveAttribute(
+    'aria-current',
+    'page'
+  )
   const assigned = page.getByTestId('collaboration-primary-issues-assigned')
   await expect(assigned).toBeVisible()
   await assigned.click()

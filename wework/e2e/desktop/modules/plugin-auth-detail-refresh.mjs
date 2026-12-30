@@ -17,7 +17,13 @@ export async function verifyPluginAuthDetailRefresh({
   const auth = async action =>
     JSON.parse(
       await control.command('localConnectorAuth', 'body', {
-        value: JSON.stringify({ pluginKey: slug, connectorSlug: 'conversation-qr', action }),
+        value: JSON.stringify({
+          pluginKey: slug,
+          connectorSlug: 'conversation-qr',
+          purpose: 'local',
+          actionScope: 'local',
+          action,
+        }),
       })
     )
   try {
@@ -82,6 +88,40 @@ export async function verifyPluginAuthDetailRefresh({
         `[desktop-e2e-account] detail auth refresh ${mode}: state, logout and recovery passed`
       )
     }
+    await control.command('restoreMainWindow', 'body')
+    await waitForWindowState(
+      control,
+      state => state.visible,
+      'Authorization probe window did not return',
+      10_000
+    )
+    const events = join(homePath, 'conversation-qr-events.jsonl')
+    const starts = async () =>
+      (await readFile(events, 'utf8'))
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line))
+        .filter(event => event.action === 'start').length
+    const startsBefore = await starts()
+    await writeFile(failure, 'error')
+    assert.equal((await auth('health')).status, 'error')
+    await control.command('click', manage)
+    await control.command('waitFor', '[data-testid="plugin-detail-action-error"]')
+    assert.equal(await starts(), startsBefore, 'A failed health probe must not start authorization')
+    await control.command('waitFor', '[data-testid="local-connector-auth-dialog"]', {
+      visible: false,
+    })
+    await rm(failure)
+    await control.command('clickWhenEnabled', '[data-testid="plugin-detail-load-retry"]')
+    await control.command('waitFor', '[data-testid="plugin-detail-action-error"]', {
+      visible: false,
+    })
+    assert.equal(
+      await starts(),
+      startsBefore,
+      'Retrying a health check must not launch a new login'
+    )
+    console.log('[desktop-e2e-account] failed manage health did not start a second login')
   } finally {
     await rm(failure, { force: true })
     await rm(approval, { force: true })

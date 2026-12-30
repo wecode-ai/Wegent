@@ -9,11 +9,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { useDOMEvent, useWindowEvent, useDocumentEvent } from '@wegent/collaboration/dom-events'
 import { createPluginCatalogState } from './pluginCatalogState'
-import {
-  clearLocalCodexPluginsReadStateCache,
-  readPluginReconciliationInventory,
-  createLocalCodexPluginApi,
-} from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { getErrorMessage } from '@/lib/error-message'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
@@ -92,7 +88,8 @@ export function usePluginWorkspaceCatalog({
     localSyncAvailable ||
     (localExecutorCloudConnection.apiBaseUrl === (cloudApiBaseUrl || '') &&
       localExecutorCloudConnection.connected)
-  const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
+  const pluginService = resolveRuntimeProviderExtension('plugins')
+  const localPluginApi = useMemo(() => pluginService.createLocalPluginApi(), [pluginService])
   const marketplaceCacheKeyValue = useMemo(
     () => pluginMarketplaceCacheKey(cloudApiBaseUrl, cloudToken),
     [cloudApiBaseUrl, cloudToken]
@@ -145,11 +142,11 @@ export function usePluginWorkspaceCatalog({
     busy: pluginMutationInFlight,
     localSync: localSyncAvailable,
     operations: {
-      readStore: readPluginReconciliationInventory,
+      readStore: () => pluginService.readPluginReconciliationInventory(),
       sync: () => pluginApi.syncInstalledPluginsToDevice(reconciliationDeviceId, true),
       readCloud: async () => (await pluginApi.listInstalledPlugins(reconciliationDeviceId)).items,
       invalidate: () => {
-        clearLocalCodexPluginsReadStateCache()
+        pluginService.clearReadStateCache()
       },
     },
     onComplete: () => {

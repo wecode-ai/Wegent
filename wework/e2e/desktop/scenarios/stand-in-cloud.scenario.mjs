@@ -335,6 +335,7 @@ export function createDesktopScenario({
           createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
         )
       }
+      if (await remoteControlAuth.handleMobileModel(body, response, reply)) return true
       if (
         await reverseRecovery.handleModel(
           body,
@@ -781,7 +782,12 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           })
           await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
-          await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
+          const selectedRole = `${reverseRole}[aria-current="page"]`
+          await control.command('scrollIntoView', selectedRole, {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('waitFor', selectedRole, {
             visible: true,
             timeoutMs: uiTimeoutMs,
           })
@@ -823,8 +829,9 @@ export function createDesktopScenario({
                 'The Cloud owner did not prepare its first worker dispatch'
               )
               const sourcePid = runtimeCloud.remoteExecutor.pid
-              const previousPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
-                .processIds.at(-1)
+              const previousPid = (
+                await waitForExecutorRuntimeEvidence(control, executorLogPath)
+              ).processIds.at(-1)
               assert.ok(processIsAlive(previousPid))
               assert.ok(processIsAlive(sourcePid))
               const localApp = (await runtimeCloud.devices()).find(
@@ -832,7 +839,10 @@ export function createDesktopScenario({
                   device.device_type === 'app' &&
                   device.execution_target_id === localIdentity.backendDeviceId
               )
-              assert.ok(localApp?.device_id, 'The reciprocal worker must have a registered App record')
+              assert.ok(
+                localApp?.device_id,
+                'The reciprocal worker must have a registered App record'
+              )
               assert.equal(localApp.status, 'online')
               const readCloudOwner = async () =>
                 (await cloudRpc('runtime.tasks.get', { taskId: parent })).task
@@ -881,8 +891,9 @@ export function createDesktopScenario({
                   )
                 },
               })
-              const currentPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
-                .processIds.at(-1)
+              const currentPid = (
+                await waitForExecutorRuntimeEvidence(control, executorLogPath)
+              ).processIds.at(-1)
               assert.notEqual(currentPid, previousPid)
               assert.ok(processIsAlive(currentPid))
               const online = await runtimeCloud.waitForDeviceStatus(
@@ -952,7 +963,10 @@ export function createDesktopScenario({
                   attempt: branch.attempt,
                 }),
               async waitForOwnerReplies(replies) {
-                await until(
+                // Each result requires a separate remote turn. Read the Cloud transcript
+                // only after the owner has received both results.
+                await reverseRecovery.waitForOwnerResults(modelResponseTimeoutMs)
+                const history = await until(
                   () => cloudRpc('runtime.tasks.transcript', { taskId: parent, limit: 30 }),
                   ({ messages }) =>
                     replies.every(text =>
@@ -963,9 +977,10 @@ export function createDesktopScenario({
                           entry.content === text
                       )
                     ),
-                  modelResponseTimeoutMs,
+                  uiTimeoutMs,
                   'The original Cloud owner must persist the review and rework replies'
                 )
+                assert.equal(history.taskId, parent)
               },
             })
             await writeFile(
@@ -1146,9 +1161,13 @@ export function createDesktopScenario({
         await remoteControlAuth.verify({
           request,
           rpc,
+          cloudRpc,
           until,
           timeoutMs: modelResponseTimeoutMs,
+          userId: user.id,
           projectId: project.id,
+          workspacePath,
+          expectedRemoteModelId: model.model_id,
           transcriptTask: cloud,
           expectedReply: NOTIFICATION_REPLY,
         })
@@ -1375,10 +1394,17 @@ export function createDesktopScenario({
           })
         }
         const unreachableToggle = `[data-testid="stand-in-project-toggle-${probeRoleId}"][disabled]`
-        await control.command('waitFor', unreachableToggle, { timeoutMs: uiTimeoutMs })
+        // Read the disabled toggle in the same DOM observation that finds it.
+        const unreachableToggles = JSON.parse(
+          await control.command('getElementMetrics', unreachableToggle, {
+            value: JSON.stringify({ waitForMatch: true }),
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+        )
         assert.equal(
-          await control.command('getElementCount', unreachableToggle),
-          '1',
+          unreachableToggles.length,
+          1,
           'Assistant on an unreachable device must have its project toggle disabled'
         )
         await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')

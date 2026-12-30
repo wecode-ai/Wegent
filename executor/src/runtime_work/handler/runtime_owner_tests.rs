@@ -7,6 +7,113 @@ use axum::{
 };
 
 #[tokio::test]
+async fn concurrent_desktop_verifications_share_transient_failures_and_allow_recovery() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = calls.clone();
+    let online = Arc::new(AtomicBool::new(false));
+    let available = online.clone();
+    let router = Router::new().route(
+        "/api/users/me",
+        get(move || {
+            requests.fetch_add(1, Ordering::Relaxed);
+            let ready = available.load(Ordering::Relaxed);
+            async move {
+                if ready {
+                    // A valid identity can arrive after the service queue deadline.
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_millis(450)).await;
+                    tokio::time::resume();
+                    (StatusCode::OK, Json(json!({"id":7})))
+                } else {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let handler = RuntimeWorkRpcHandler::new("desktop", "unused");
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "desktop-session".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let results =
+        futures_util::future::join_all((0..8).map(|_| handler.verified_desktop_session())).await;
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    for result in results {
+        assert_eq!(result.unwrap_err().code, "cloud_request_failed");
+    }
+    online.store(true, Ordering::Relaxed);
+    let (desktop, grant, created) = tokio::join!(
+        handler.verified_desktop_session(),
+        handler.verified_grant_connection(),
+        handler.desktop_create_scope(),
+    );
+    assert_eq!(desktop.unwrap().unwrap().authenticated_user_id, Some(7));
+    assert_eq!(grant.unwrap().unwrap().authenticated_user_id, Some(7));
+    assert_eq!(created.unwrap().user, 7);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    // Initial discovery and chat creation can race in either order.
+    for (attempt, service_first) in [(3, true), (4, false)] {
+        {
+            let mut snapshot = handler.backend_connection.lock().unwrap();
+            let connection = snapshot.as_mut().unwrap();
+            connection.auth_token = format!("fresh-session-{attempt}");
+            connection.authenticated_user_id = None;
+        }
+        let discover = handler.resolve_or_initialize_runtime_owner();
+        let create = handler.desktop_create_scope();
+        let (owner, scope) = if service_first {
+            tokio::join!(biased; discover, create)
+        } else {
+            let (scope, owner) = tokio::join!(biased; create, discover);
+            (owner, scope)
+        };
+        assert_eq!(owner.unwrap(), 7);
+        assert_eq!(scope.unwrap().user, 7);
+        assert_eq!(calls.load(Ordering::Relaxed), attempt);
+    }
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn desktop_creation_bounds_the_wait_for_owner_initialization() {
+    let handler = RuntimeWorkRpcHandler::new("desktop", "unused");
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: "http://127.0.0.1".into(),
+        auth_token: "desktop-session".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let initializing = handler.connection_owner_initialization.lock().await;
+    let mut grant = std::pin::pin!(handler.verified_grant_connection());
+    assert!(futures_util::poll!(&mut grant).is_pending());
+    let scopes = tokio::time::timeout(
+        Duration::from_millis(500),
+        futures_util::future::join_all((0..8).map(|_| handler.desktop_create_scope())),
+    )
+    .await
+    .expect("desktop chat creation must not queue behind owner initialization");
+    assert!(scopes.iter().all(Option::is_none));
+    assert!(handler.verified_connection_owner.lock().unwrap().is_none());
+    // The longer-lived grant must not adopt the replacement desktop account.
+    let replacement = ConnectionConfig {
+        backend_url: "http://127.0.0.1".into(),
+        auth_token: "replacement-session".into(),
+        authenticated_user_id: Some(8),
+        ..Default::default()
+    };
+    let key = connection_owner_key(&replacement);
+    *handler.backend_connection.lock().unwrap() = Some(replacement);
+    *handler.verified_connection_owner.lock().unwrap() = Some((key, Some(8)));
+    drop(initializing);
+    assert_eq!(grant.await.unwrap_err().code, "cloud_unavailable");
+    assert_eq!(handler.desktop_create_scope().await.unwrap().user, 8);
+}
+
+#[tokio::test]
 async fn desktop_session_identity_is_cached_for_the_verified_backend_and_bearer() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_url = format!("http://{}", listener.local_addr().unwrap());
@@ -54,8 +161,123 @@ async fn desktop_session_identity_is_cached_for_the_verified_backend_and_bearer(
         .unwrap()
         .auth_token = "replacement-session".into();
     assert!(handler.verified_desktop_session().await.is_err());
+    handler
+        .backend_connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .auth_token = " wg-device-key".into();
+    assert!(handler.verified_desktop_session().await.unwrap().is_none());
     *handler.backend_connection.lock().unwrap() = None;
     assert!(handler.verified_desktop_session().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn device_pollers_share_denial_until_relogin_or_key_rotation() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = calls.clone();
+    let router = Router::new().route(
+        "/api/devices/runtime-owner",
+        get(move |headers: HeaderMap| {
+            let attempt = requests.fetch_add(1, Ordering::Relaxed);
+            async move {
+                let status = match headers["authorization"].to_str().unwrap() {
+                    "Bearer wg-rejected" => StatusCode::UNAUTHORIZED,
+                    "Bearer wg-replacement" if attempt == 1 => StatusCode::SERVICE_UNAVAILABLE,
+                    "Bearer wg-replacement" if attempt == 3 => StatusCode::UNAUTHORIZED,
+                    "Bearer wg-replacement" => StatusCode::OK,
+                    _ => panic!("unexpected credential"),
+                };
+                let body = if status == StatusCode::UNAUTHORIZED {
+                    axum::body::Body::from_stream(futures_util::stream::pending::<
+                        Result<String, std::io::Error>,
+                    >())
+                } else {
+                    axum::body::Body::from(r#"{"id":7}"#)
+                };
+                (status, body)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connection = ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "wg-rejected".into(),
+        ..Default::default()
+    };
+    let handler = RuntimeWorkRpcHandler::new("remote-device", "unused");
+    *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+
+    let (polls, reader, coordinator) = tokio::time::timeout(OWNER_VERIFICATION_TIMEOUT, async {
+        tokio::join!(
+            futures_util::future::join_all(
+                (0..8).map(|_| handler.connected_runtime_user(&connection))
+            ),
+            handler.connection_service_owner(),
+            handler.connection_service_owner(),
+        )
+    })
+    .await
+    .expect("a 401 must reject pollers without waiting for the response body");
+    for result in polls.into_iter().chain([reader, coordinator]) {
+        assert!(result.unwrap_err().message.contains("401"));
+    }
+    assert!(handler
+        .flush_assistant_shares()
+        .await
+        .unwrap_err()
+        .message
+        .contains("401"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let replacement = ConnectionConfig {
+        auth_token: "wg-replacement".into(),
+        ..connection
+    };
+    *handler.backend_connection.lock().unwrap() = Some(replacement.clone());
+    assert!(handler
+        .connection_service_owner()
+        .await
+        .unwrap_err()
+        .message
+        .contains("503"));
+    assert_eq!(handler.connection_service_owner().await.unwrap(), 7);
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+    // A previously valid key can be revoked. An explicit logout must also
+    // discard that denial when the same account connects again.
+    let bound = handler.require_runtime_connection().unwrap();
+    assert!(handler
+        .connected_runtime_user(&bound)
+        .await
+        .unwrap_err()
+        .message
+        .contains("401"));
+    assert!(handler
+        .connected_runtime_user(&replacement)
+        .await
+        .unwrap_err()
+        .message
+        .contains("401"));
+    assert!(handler.verified_grant_connection().await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    *handler.backend_connection.lock().unwrap() = None;
+    handler.backend_connection_changed();
+    *handler.backend_connection.lock().unwrap() = Some(bound);
+    handler.backend_connection_changed();
+    assert_eq!(
+        handler
+            .verified_grant_connection()
+            .await
+            .unwrap()
+            .unwrap()
+            .authenticated_user_id,
+        Some(7)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 5);
+    server.abort();
 }
 
 #[tokio::test]

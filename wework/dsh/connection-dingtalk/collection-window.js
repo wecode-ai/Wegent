@@ -1,6 +1,6 @@
 export const GROUP_CATCH_UP_WINDOW_MINUTES = 15
-export const EXACT_SOURCE_OVERLAP_MS = 5 * 60_000
-export const BROAD_SOURCE_OVERLAP_MS = 60_000
+export const MESSAGE_OVERLAP_MS = 5 * 60_000
+export const BROAD_GROUP_OVERLAP_MS = 60_000
 export const SEEN_CLOCK_SKEW_MS = 60_000
 export const MAX_SEEN_IDS = 300
 export const MAX_SEEN_BYTES = 24 * 1024
@@ -22,17 +22,16 @@ export function readSeenIds(raw) {
   return seen
 }
 
-function isBroadSource(source) {
-  if (source.inquiryScope === true) return false
-  return source.scope === 'all' || source.collectionKey === 'all-messages'
-}
-
 function overlapDuration(source, windowMinutes) {
-  let overlapMs = isBroadSource(source) ? BROAD_SOURCE_OVERLAP_MS : EXACT_SOURCE_OVERLAP_MS
-  if (source.collectionKey === 'all-messages' && windowMinutes !== undefined) {
-    overlapMs = Math.min(overlapMs, Math.floor((windowMinutes * 60_000) / 2))
-  }
-  return overlapMs
+  const broadGroup =
+    source.kind === 'group' &&
+    source.inquiryScope !== true &&
+    (source.scope === 'all' || source.collectionKey === 'all-messages')
+  // All direct subscriptions need the same window for late-indexed messages.
+  const overlapMs = broadGroup ? BROAD_GROUP_OVERLAP_MS : MESSAGE_OVERLAP_MS
+  return windowMinutes === undefined
+    ? overlapMs
+    : Math.min(overlapMs, Math.floor((windowMinutes * 60_000) / 2))
 }
 
 export function resolveCollectionWindow(source, checkpoint, now, required) {

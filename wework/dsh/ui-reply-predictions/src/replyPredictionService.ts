@@ -26,34 +26,43 @@ export interface ReplyPredictionResult {
 
 export function runtimeReplyPredictionSource(
   address: RuntimeTaskAddress | null | undefined,
-  lifecycle: RuntimeTaskLifecycleSnapshot | null | undefined
+  lifecycle: RuntimeTaskLifecycleSnapshot | null | undefined,
+  previous?: ReplyPredictionSource | null
 ): ReplyPredictionSource | null {
   if (!address) return null
-  const resolvedAddress = {
-    ...address,
-    workspacePath: address.workspacePath || lifecycle?.task?.workspacePath,
-    workspaceKind: address.workspaceKind ?? lifecycle?.task?.workspaceKind,
-  }
+  const workspacePath = address.workspacePath || lifecycle?.task?.workspacePath
+  const workspaceKind = address.workspaceKind ?? lifecycle?.task?.workspaceKind
   const latestTurnId = lifecycle?.turn.latestId
-  const workspaceBacked = resolvedAddress.workspaceKind !== 'chat' && !address.projectSession
-  if (
-    !address?.deviceId ||
-    !address.taskId ||
-    !latestTurnId ||
-    (workspaceBacked && !resolvedAddress.workspacePath)
-  )
+  const workspaceBacked = workspaceKind !== 'chat' && !address.projectSession
+  if (!address.deviceId || !address.taskId || !latestTurnId || (workspaceBacked && !workspacePath))
     return null
+  const busy = Boolean(lifecycle.derived.isBusy || lifecycle.interactionStatus)
+  // A turn start and response.created can publish successive snapshots. Busy
+  // scopes invalidate candidates and only need model options once they settle.
+  const modelSelection = busy ? undefined : lifecycle.task?.modelSelection
+  if (
+    previous &&
+    previous.latestTurnId === latestTurnId &&
+    previous.busy === busy &&
+    previous.modelSelection === modelSelection &&
+    previous.address.deviceId === address.deviceId &&
+    previous.address.taskId === address.taskId &&
+    previous.address.projectSession === address.projectSession &&
+    previous.address.workspaceKind === workspaceKind &&
+    previous.address.workspacePath === workspacePath
+  )
+    return previous
   return {
     scope: JSON.stringify([
       address.deviceId,
       address.taskId,
-      workspaceBacked ? resolvedAddress.workspacePath : null,
+      workspaceBacked ? workspacePath : null,
     ]),
     revision: latestTurnId,
     latestTurnId,
-    busy: Boolean(lifecycle?.derived.isBusy || lifecycle?.interactionStatus),
-    address: resolvedAddress,
-    modelSelection: lifecycle?.task?.modelSelection,
+    busy,
+    address: { ...address, workspacePath, workspaceKind },
+    modelSelection,
   }
 }
 
@@ -73,6 +82,7 @@ export function replyPredictionKey(source: ReplyPredictionSource) {
 
 type PredictionApi = NonNullable<WorkbenchServices['replyPredictionApi']>
 interface PredictionEntry {
+  key: string
   address: RuntimeTaskAddress
   controller: AbortController
   promise: Promise<string | null>
@@ -122,10 +132,10 @@ export class ReplyPredictionService {
   }
 
   removeTask(address: RuntimeTaskAddress) {
-    for (const [key, entry] of this.entries) {
+    for (const [scope, entry] of this.entries) {
       if (entry.address.deviceId !== address.deviceId || entry.address.taskId !== address.taskId)
         continue
-      this.invalidate(key.split('\u0000')[0])
+      this.invalidate(scope)
     }
     this.notify()
   }
@@ -139,18 +149,8 @@ export class ReplyPredictionService {
   getSnapshot = () => this.revision
 
   isPending(scope: string) {
-    return [...this.entries].some(
-      ([key, entry]) =>
-        key.startsWith(`${scope}\u0000`) && !entry.settled && !entry.controller.signal.aborted
-    )
-  }
-
-  getPendingScopes(): ReadonlySet<string> {
-    const scopes = new Set<string>()
-    for (const [key, entry] of this.entries) {
-      if (!entry.settled && !entry.controller.signal.aborted) scopes.add(key.split('\u0000')[0]!)
-    }
-    return scopes
+    const entry = this.entries.get(scope)
+    return Boolean(entry && !entry.settled && !entry.controller.signal.aborted)
   }
 
   hasError(scope: string) {
@@ -164,11 +164,10 @@ export class ReplyPredictionService {
 
   invalidate(scope: string) {
     this.failedScopes.delete(scope)
-    for (const [key, entry] of this.entries) {
-      if (!key.startsWith(`${scope}\u0000`)) continue
-      entry.controller.abort()
-      this.entries.delete(key)
-    }
+    const entry = this.entries.get(scope)
+    if (!entry) return
+    this.entries.delete(scope)
+    entry.controller.abort()
   }
 
   retain(scope: string) {
@@ -180,11 +179,10 @@ export class ReplyPredictionService {
         return
       }
       this.owners.delete(scope)
-      for (const [key, entry] of this.entries) {
-        if (key.startsWith(`${scope}\u0000`) && !entry.settled) {
-          entry.controller.abort()
-          this.entries.delete(key)
-        }
+      const entry = this.entries.get(scope)
+      if (entry && !entry.settled) {
+        this.entries.delete(scope)
+        entry.controller.abort()
       }
     }
   }
@@ -192,12 +190,13 @@ export class ReplyPredictionService {
   async request(source: ReplyPredictionSource): Promise<ReplyPredictionResult | null> {
     if (source.busy) return null
     const key = replyPredictionKey(source)
-    let entry = this.entries.get(key)
-    if (!entry) {
+    let entry = this.entries.get(source.scope)
+    if (entry?.key !== key) {
       this.invalidate(source.scope)
       const controller = new AbortController()
       const promise = this.generateOnce(source, key, controller.signal)
       entry = {
+        key,
         address: source.address,
         controller,
         promise,
@@ -209,14 +208,11 @@ export class ReplyPredictionService {
         activeEntry.settled = true
         this.notify(source.scope)
       })
-      this.entries.set(key, entry)
+      this.entries.set(source.scope, entry)
       while (this.entries.size > 100) {
         const oldest = this.entries.keys().next().value!
-        this.entries.get(oldest)?.controller.abort()
-        this.entries.delete(oldest)
-        const scope = oldest.split('\u0000')[0]
-        this.failedScopes.delete(scope)
-        this.notify(scope)
+        this.invalidate(oldest)
+        this.notify(oldest)
       }
       this.notify(source.scope)
     }
@@ -226,14 +222,14 @@ export class ReplyPredictionService {
       !text ||
       entry.accepted ||
       entry.controller.signal.aborted ||
-      this.entries.get(key) !== entry
+      this.entries.get(source.scope) !== entry
     )
       return null
     const isCurrent = () =>
       !entry.accepted &&
       !readReplyPrediction(source.scope, key)?.accepted &&
       !entry.controller.signal.aborted &&
-      this.entries.get(key) === entry
+      this.entries.get(source.scope) === entry
     return {
       text,
       isCurrent,

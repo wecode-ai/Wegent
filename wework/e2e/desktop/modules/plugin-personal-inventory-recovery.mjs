@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdir, realpath, rename, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import {
-  assertInventory,
+  assertComposerPluginPicker,
+  assertComposerPluginPickerEntry,
   inventory,
   openComposerPluginPicker,
   pathExists,
@@ -108,12 +109,18 @@ export async function verifyPersonalInventoryRecovery({
   let failure
   const catalog = () => control.command('reconcileLocalPluginCatalog', 'body')
   const disk = () => control.command('readLocalPluginDiskInventory', 'body')
+  async function assertRefreshedInventory(present) {
+    await refreshPluginInventory(control)
+    assertMembership(await inventory(control), present)
+    await assertComposerPluginPicker(control, NAME, present)
+  }
   try {
     fixture = await installFixture(control, resultDir, report)
     await catalog()
     await control.command('click', testId('new-chat-button'))
     await openComposerPluginPicker(control)
-    await assertInventory(control, NAME, true)
+    assertMembership(await inventory(control), true)
+    await assertComposerPluginPickerEntry(control, NAME, true)
     await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
     await rename(fixture.source, fixture.backup)
     removed = true
@@ -145,8 +152,7 @@ export async function verifyPersonalInventoryRecovery({
     }
     assert.equal(report.transport.codexDelivered, 1)
     await control.command('click', testId('plugins-button'))
-    await refreshPluginInventory(control)
-    await assertInventory(control, NAME, false)
+    await assertRefreshedInventory(false)
 
     // Lose renderer memory without changing the real source, config or installed cache.
     const ready = control.readyCount
@@ -160,11 +166,10 @@ export async function verifyPersonalInventoryRecovery({
     await openComposerPluginPicker(control)
     report.afterReload = await inventory(control)
     assertMembership(report.afterReload, false)
-    await assertInventory(control, NAME, false)
+    await assertComposerPluginPickerEntry(control, NAME, false)
     await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
     await control.command('click', testId('plugins-button'))
-    await refreshPluginInventory(control)
-    await assertInventory(control, NAME, false)
+    await assertRefreshedInventory(false)
 
     await rename(fixture.backup, fixture.source)
     removed = false
@@ -172,8 +177,7 @@ export async function verifyPersonalInventoryRecovery({
     await catalog()
     report.afterRestore = await inventory(control)
     assertMembership(report.afterRestore, true)
-    await refreshPluginInventory(control)
-    await assertInventory(control, NAME, true)
+    await assertRefreshedInventory(true)
     report.passed = true
     return { reportPath }
   } catch (error) {
@@ -194,8 +198,7 @@ export async function verifyPersonalInventoryRecovery({
           value: `${NAME}@wework-personal`,
         })
         await control.command('click', testId('plugins-button'))
-        await refreshPluginInventory(control)
-        await assertInventory(control, NAME, false)
+        await assertRefreshedInventory(false)
       }
     } catch (error) {
       report.passed = false

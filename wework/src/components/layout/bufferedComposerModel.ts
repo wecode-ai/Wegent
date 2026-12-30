@@ -17,7 +17,7 @@ export interface BufferedComposerInput {
   value: string
   scopeKey?: string
   replaceDraftKey?: number
-  insertion?: { id: number; text: string } | null
+  readDraftRevision?: () => number
   onChange(value: string): unknown
   onSubmit(value: string, options?: ChatSubmitOptions): unknown
   onDraftEdit?(value: string): void
@@ -33,7 +33,6 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
     value,
     scopeKey,
     replaceDraftKey,
-    insertion,
     onChange,
     onSubmit,
     onDraftEdit,
@@ -72,7 +71,6 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
   }
   const lastPublishedDraftRef = { current: { scopeKey, value } }
   const lastReplaceDraftKeyRef = { current: replaceDraftKey }
-  const appliedInsertionIdRef = { current: null as number | null }
   const flushTimeoutRef = { current: null as number | null }
   const flushFrameRef = { current: null as number | null }
   const committedValueRef = { current: value }
@@ -199,6 +197,7 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
     const submittedDraft = valueOverride ?? draftRef.current
     const submittedDraftEditVersion = draftEditVersionRef.current
     const submittedScopeKey = scopeKey
+    const readDraftRevision = input.readDraftRevision
     if (!clearOnSubmit) {
       cancelPendingFlushFrame()
       flushDraft(submittedDraft, 'submit')
@@ -214,10 +213,13 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
       // The parent may already hold an empty value from before the local edit.
       publishDraft('', true)
     }
+    // A remounted editor can change the same scoped draft while this send is pending.
+    const clearedRevision = readDraftRevision?.()
     const restoreSubmittedDraft = () => {
       if (!submittedDraft.trim()) return
       if (scopeKeyRef.current !== submittedScopeKey) return
       if (draftEditVersionRef.current !== submittedDraftEditVersion) return
+      if (readDraftRevision?.() !== clearedRevision) return
       if (draftRef.current) return
       draftRef.current = submittedDraft
       cancelPendingFlush()
@@ -288,18 +290,6 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
       setComposerValue(value, value.length)
     }
   }
-  const applyInsertion = () => {
-    if (!insertion || appliedInsertionIdRef.current === insertion.id) return
-    appliedInsertionIdRef.current = insertion.id
-    draftEditVersionRef.current += 1
-    const currentDraft = draftRef.current
-    const nextDraft = currentDraft ? `${currentDraft}\n${insertion.text}` : insertion.text
-    draftRef.current = nextDraft
-    onDraftEdit?.(nextDraft)
-    setDraftState({ scopeKey, sourceValue: value, draft: nextDraft })
-    setComposerValue(nextDraft, nextDraft.length)
-    scheduleDraftFlush(nextDraft)
-  }
   const flushDiscarded = () => {
     cancelPendingFlush()
     cancelPendingFlushFrame()
@@ -315,7 +305,6 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
       value,
       scopeKey,
       replaceDraftKey,
-      insertion,
       onChange,
       onSubmit,
       onDraftEdit,
@@ -336,7 +325,6 @@ export function createBufferedComposerModel(initial: BufferedComposerInput) {
       committedExternal = { value, scopeKey, replaceDraftKey, revision: synchronousRevision }
       reconcileExternal()
     }
-    applyInsertion()
     observeWindowFocus()
   }
   let stopFocus: (() => void) | undefined

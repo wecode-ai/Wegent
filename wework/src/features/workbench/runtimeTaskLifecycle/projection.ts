@@ -1,16 +1,34 @@
-import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
-import type { RuntimePaneTranscript } from '@/types/workbench'
+import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
+import type { RuntimeTaskSummary } from '@wegent/chat-core/runtime-task-api-types'
+import type { RuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 import type { RuntimeTaskLifecycleSnapshot } from './types'
 
-export function emptyRuntimeTaskSummary(address: RuntimeTaskAddress): RuntimeTaskSummary {
+export function emptyRuntimeTaskSummary(
+  address: RuntimeTaskAddress,
+  runtime: RuntimeTaskSummary['runtime']
+): RuntimeTaskSummary {
   return {
     taskId: address.taskId,
     threadId: address.threadId,
     workspacePath: address.workspacePath ?? '',
     title: address.taskId,
-    runtime: address.runtime ?? 'codex',
+    runtime,
     runtimeHandle: address.runtimeHandle,
   }
+}
+
+export function runtimeStartupFailure(task?: RuntimeTaskSummary | null) {
+  const failure = task?.runtimeHandle?.startupFailure
+  if (!failure || typeof failure !== 'object' || !('clientUserMessageId' in failure)) return null
+  if (typeof failure.clientUserMessageId !== 'string' || !failure.clientUserMessageId) return null
+  return {
+    clientUserMessageId: failure.clientUserMessageId,
+    code: 'code' in failure ? failure.code : null,
+  }
+}
+
+export function isStartupFailureFor(task: RuntimeTaskSummary | null, messageId?: string): boolean {
+  return !!messageId && runtimeStartupFailure(task)?.clientUserMessageId === messageId
 }
 
 export function summarizeRuntimeTaskExecution(task: RuntimeTaskSummary | null) {
@@ -110,6 +128,18 @@ export function runtimeTaskReconciliationSnapshot(task: RuntimeTaskSummary): {
   }
 }
 
+export function advancesHandoffSegment(
+  current: RuntimeTaskSummary | null,
+  candidate: RuntimeTaskSummary
+): boolean {
+  return Boolean(
+    candidate.activeSegmentId &&
+    candidate.activeSegmentId !== current?.activeSegmentId &&
+    (candidate.handoffCount ?? 0) > (current?.handoffCount ?? 0) &&
+    compareRuntimeTaskSnapshotFreshness(candidate, current) > 0
+  )
+}
+
 export function shouldReplaceRuntimeTaskProjection(
   currentTask: RuntimeTaskSummary,
   candidateTask: RuntimeTaskSummary,
@@ -117,6 +147,13 @@ export function shouldReplaceRuntimeTaskProjection(
 ): boolean {
   const current = normalizeRuntimeTaskSummary(currentTask)
   const candidate = normalizeRuntimeTaskSummary(candidateTask)
+  if (advancesHandoffSegment(current, candidate)) return true
+  if (
+    current.activeSegmentId &&
+    current.activeSegmentId !== candidate.activeSegmentId &&
+    compareRuntimeTaskSnapshotFreshness(candidate, current) < 0
+  )
+    return false
   if (current.executionState || candidate.executionState) {
     if (!candidate.executionState) return false
     if (!current.executionState) return true
@@ -165,13 +202,143 @@ export function shouldReplaceRuntimeTaskProjection(
   return true
 }
 
+export interface RuntimeTaskSnapshotFreshness {
+  snapshotRevision?: string | null
+  executionState?: { revision?: string | null } | null
+  threadId?: string | null
+  runtimeHandle?: Record<string, unknown> | null
+  updatedAt?: string | number | null
+  completedAt?: string | number | null
+  createdAt?: string | number | null
+  optimistic?: boolean
+  cachedProjection?: boolean
+}
+
+function parseNumericRevision(value: string | null | undefined): bigint | null {
+  return value && /^\d+$/.test(value) ? BigInt(value) : null
+}
+
+function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): string | null {
+  const direct = typeof snapshot.threadId === 'string' ? snapshot.threadId.trim() : ''
+  if (direct) return direct
+  const fromHandle =
+    typeof snapshot.runtimeHandle?.threadId === 'string'
+      ? snapshot.runtimeHandle.threadId.trim()
+      : ''
+  return fromHandle || null
+}
+
+const closedSessionIndexCache = new WeakMap<readonly unknown[], ReadonlySet<string> | null>()
+
+function closedConversationThreadIds(
+  runtimeHandle: Record<string, unknown> | null | undefined
+): ReadonlySet<string> | null {
+  const sessions = runtimeHandle?.conversationSessions
+  if (!Array.isArray(sessions) || sessions.length === 0) return null
+  if (closedSessionIndexCache.has(sessions)) {
+    return closedSessionIndexCache.get(sessions) ?? null
+  }
+  const ids = new Set<string>()
+  for (const entry of sessions) {
+    if (entry && typeof entry === 'object') {
+      const rawId = (entry as { threadId?: unknown }).threadId
+      if (typeof rawId === 'string') {
+        const id = rawId.trim()
+        if (id) ids.add(id)
+      }
+    }
+  }
+  const indexed: ReadonlySet<string> | null = ids.size > 0 ? ids : null
+  closedSessionIndexCache.set(sessions, indexed)
+  return indexed
+}
+
+/**
+ * Compare two snapshots of the same runtime task by verifiable server ordering:
+ * optimistic/cached status, snapshotRevision, executionState.revision, closed
+ * conversationSessions causal history, and timestamps.
+ * Returns 1 when candidate is newer, -1 when current is newer, and 0 when order
+ * cannot be verified.
+ */
+export function compareRuntimeTaskSnapshotFreshness(
+  candidate: RuntimeTaskSnapshotFreshness | null | undefined,
+  current: RuntimeTaskSnapshotFreshness | null | undefined
+): -1 | 0 | 1 {
+  if (!candidate && !current) return 0
+  if (!candidate) return -1
+  if (!current) return 1
+  if (Boolean(candidate.optimistic) !== Boolean(current.optimistic)) {
+    return candidate.optimistic ? -1 : 1
+  }
+  if (Boolean(candidate.cachedProjection) !== Boolean(current.cachedProjection)) {
+    return candidate.cachedProjection ? -1 : 1
+  }
+  const candidateSnapshotRev = parseNumericRevision(candidate.snapshotRevision)
+  const currentSnapshotRev = parseNumericRevision(current.snapshotRevision)
+  if (candidateSnapshotRev !== null || currentSnapshotRev !== null) {
+    if (candidateSnapshotRev === null) return -1
+    if (currentSnapshotRev === null) return 1
+    if (candidateSnapshotRev !== currentSnapshotRev) {
+      return candidateSnapshotRev > currentSnapshotRev ? 1 : -1
+    }
+  }
+  const candidateExecRev = parseNumericRevision(candidate.executionState?.revision)
+  const currentExecRev = parseNumericRevision(current.executionState?.revision)
+  if (candidateExecRev !== null || currentExecRev !== null) {
+    if (candidateExecRev === null) return -1
+    if (currentExecRev === null) return 1
+    if (candidateExecRev !== currentExecRev) {
+      return candidateExecRev > currentExecRev ? 1 : -1
+    }
+  }
+  const candidateThreadId = activeThreadIdOfSnapshot(candidate)
+  const currentThreadId = activeThreadIdOfSnapshot(current)
+  if (candidateThreadId && currentThreadId && candidateThreadId !== currentThreadId) {
+    const candidateClosed = closedConversationThreadIds(candidate.runtimeHandle)
+    const currentClosed = closedConversationThreadIds(current.runtimeHandle)
+    const candidateClosedCurrent = Boolean(candidateClosed?.has(currentThreadId))
+    const currentClosedCandidate = Boolean(currentClosed?.has(candidateThreadId))
+    if (candidateClosedCurrent !== currentClosedCandidate) {
+      return candidateClosedCurrent ? 1 : -1
+    }
+  }
+  const candidateTime = Math.max(
+    runtimeTaskTimestamp(candidate.updatedAt),
+    runtimeTaskTimestamp(candidate.completedAt),
+    runtimeTaskTimestamp(candidate.createdAt)
+  )
+  const currentTime = Math.max(
+    runtimeTaskTimestamp(current.updatedAt),
+    runtimeTaskTimestamp(current.completedAt),
+    runtimeTaskTimestamp(current.createdAt)
+  )
+  if (candidateTime !== currentTime) {
+    return candidateTime > currentTime ? 1 : -1
+  }
+  return 0
+}
+
 export function isNewerRuntimeTaskSnapshotRevision(
   candidate: string | null | undefined,
   current: string | null | undefined
 ): boolean {
-  const revision = (value: string | null | undefined) =>
-    value && /^\d+$/.test(value) ? BigInt(value) : 0n
+  const revision = (value: string | null | undefined) => parseNumericRevision(value) ?? 0n
   return revision(candidate) > revision(current)
+}
+
+export function pickFresherRuntimeTaskSummary(
+  listedTask: RuntimeTaskSummary | null | undefined,
+  lifecycleTask: RuntimeTaskSummary | null | undefined
+) {
+  if (listedTask && lifecycleTask) {
+    return isNewerRuntimeTaskSnapshotRevision(
+      lifecycleTask.snapshotRevision,
+      listedTask.snapshotRevision
+    )
+      ? lifecycleTask
+      : listedTask
+  }
+  return listedTask ?? lifecycleTask ?? null
 }
 
 /** Persistent metadata has its own order across native execution epochs. */
@@ -188,6 +355,11 @@ export function mergeRuntimeTaskSnapshotMetadata(
     current.executionState.epoch === candidate.executionState.epoch &&
     current.executionState.latestTurnId != null &&
     current.executionState.latestTurnId === candidate.executionState.latestTurnId
+  const handoffTransitioned =
+    (candidate.runtime !== undefined && candidate.runtime !== current.runtime) ||
+    (candidate.activeSegmentId !== undefined &&
+      candidate.activeSegmentId !== current.activeSegmentId) ||
+    (candidate.handoffCount !== undefined && candidate.handoffCount !== current.handoffCount)
   const runtimeHandle = { ...current.runtimeHandle }
   // These fields can change without starting a new native turn or replacing session bindings.
   for (const field of [
@@ -196,7 +368,9 @@ export function mergeRuntimeTaskSnapshotMetadata(
     'modelSelection',
     'model_selection',
     'quotaWait',
+    'startupFailure',
     'taskPermissions',
+    'runtime',
   ]) {
     if (Object.hasOwn(candidate.runtimeHandle ?? {}, field)) {
       runtimeHandle[field] = candidate.runtimeHandle![field]
@@ -204,12 +378,40 @@ export function mergeRuntimeTaskSnapshotMetadata(
       delete runtimeHandle[field]
     }
   }
+  // `runtime.tasks.get` returns a projected allowlist that intentionally omits some
+  // provider/session fields; preserve existing values on non-handoff refreshes and
+  // only clear absent fields when a handoff transition actually switched segments.
+  for (const field of [
+    'providerInstanceId',
+    'providerRevision',
+    'runtimePermissionProfile',
+    'claudePermissionMode',
+    'executorSession',
+  ]) {
+    if (Object.hasOwn(candidate.runtimeHandle ?? {}, field)) {
+      runtimeHandle[field] = candidate.runtimeHandle![field]
+    } else if (handoffTransitioned) {
+      delete runtimeHandle[field]
+    }
+  }
   return {
     ...current,
+    runtime: candidate.runtime ?? current.runtime,
+    ...(handoffTransitioned ? { threadId: candidate.threadId ?? null } : {}),
     snapshotRevision: candidate.snapshotRevision,
     runtimeHandle,
     title: candidate.title,
     modelSelection: candidate.modelSelection,
+    ...(candidate.activeSegmentId !== undefined
+      ? { activeSegmentId: candidate.activeSegmentId }
+      : {}),
+    ...(candidate.activeSegmentSeq !== undefined
+      ? { activeSegmentSeq: candidate.activeSegmentSeq }
+      : {}),
+    ...(candidate.handoffCount !== undefined ? { handoffCount: candidate.handoffCount } : {}),
+    ...(candidate.supervisorConfigRevision !== undefined
+      ? { supervisorConfigRevision: candidate.supervisorConfigRevision }
+      : {}),
     ...(sameSettledTurn && candidate.supervisorCompletionPending !== undefined
       ? { supervisorCompletionPending: candidate.supervisorCompletionPending }
       : {}),

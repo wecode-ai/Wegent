@@ -15,6 +15,7 @@ import {
 } from '@/features/tasks/components/sidebar'
 import '@/app/tasks/tasks.css'
 import '@/features/common/scrollbar.css'
+import { DeviceOverview } from '@/features/devices/components/DeviceOverview'
 import { GithubStarButton } from '@/features/layout/GithubStarButton'
 import { ThemeToggle } from '@/features/theme/ThemeToggle'
 import { Button } from '@/components/ui/button'
@@ -333,6 +334,7 @@ export default function DeviceChatPage() {
           isSidebarCollapsed={isCollapsed}
         >
           {sidecar.toolbar}
+          {!isMobile && <DeviceOverview />}
           {shareButton}
           {isMobile ? <ThemeToggle /> : <GithubStarButton />}
         </TopNavigation>

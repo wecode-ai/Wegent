@@ -4,6 +4,7 @@ import { errorMessage, responseJson, type BackendConfig } from '@/services/backe
 export interface WegentUser {
   id: number
   user_name: string
+  preferences?: { follow_up_behavior?: 'queue' | 'guide' } | null
   full_name?: string | null
   email?: string | null
 }

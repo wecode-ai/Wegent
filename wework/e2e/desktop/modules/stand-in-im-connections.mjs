@@ -10,7 +10,6 @@ import { finishStandInOnboarding } from './stand-in-instance-flows.mjs'
 /** Reuse the real Backend/Redis/Executor; only the external IM input is synthetic. */
 export function createStandInImConnectionsStory({ uiTimeoutMs, captureScreenshot }) {
   let cloud
-  let backendEnv
   let userId
   let keys
   const request = (path, options = {}) =>
@@ -21,12 +20,12 @@ export function createStandInImConnectionsStory({ uiTimeoutMs, captureScreenshot
   const fixture = async payload => {
     const output = await commandOutputAsync(
       'uv',
-      ['run', '--no-sync', 'python', 'tests/e2e/im_stand_in_fixture.py'],
+      ['run', '--no-sync', 'python', '../backend-rs/tests/e2e/im_stand_in_fixture.py'],
       {
         cwd: join(repoDir, 'backend'),
         env: {
-          ...backendEnv,
-          PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter),
+          ...cloud.backendEnv,
+          PYTHONPATH: [repoDir, await cloud.legacyFixtureRoot(), join(repoDir, 'backend-rs/tests')].join(delimiter),
           WEWORK_IM_STORY_REQUEST: JSON.stringify({ userId, ...payload }),
         },
       }
@@ -39,7 +38,7 @@ export function createStandInImConnectionsStory({ uiTimeoutMs, captureScreenshot
       userId = (await request('/api/users/me')).id
     },
     setCloudEnvironment(environment) {
-      backendEnv = environment.backendEnv
+      cloud = environment
     },
     async verify(control) {
       const rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs)

@@ -1,6 +1,7 @@
 //! Restore completed activity content without changing its timestamp convention.
 
 use super::*;
+use crate::runtime_projection::execution_intent;
 
 #[cfg(feature = "test-support")]
 pub async fn verify_restored_activity_timestamp(
@@ -105,7 +106,8 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
     let content = final_text(identity.payload);
     let mut changed = false;
     if let Some(text) = content.as_deref() {
-        activity.content = text.to_owned();
+        activity.content =
+            crate::runtime_projection::activity_summary(&activity.metadata.0, text).into_owned();
         changed = true;
         if let Some(turn_id) = runtime_turn_id(identity.payload) {
             let mut metadata = activity.metadata.0.as_object().cloned().unwrap_or_default();
@@ -119,10 +121,15 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
         && sequence > row.last_event_seq.unwrap_or(0)
     {
         row.last_event_seq = Some(sequence);
+        if !accepted_terminal
+            && let Some(result) = content.as_deref()
+            && execution_intent(row)["origin_context"]["dispatch_role"] == "member"
+        {
+            crate::runtime_projection::record_member_result(transaction, row, result).await?;
+        }
         transaction
             .execute(
-                "UPDATE loop_item_executions SET last_event_seq=? \
-                 WHERE loop_item_executions.id=?",
+                "UPDATE loop_item_executions SET last_event_seq=? WHERE id=?",
                 (sequence, row.id),
             )
             .await?;

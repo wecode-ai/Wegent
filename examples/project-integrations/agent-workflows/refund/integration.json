@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "refundDesk",
+  "name": "售后退款 · 人工审批与核账",
+  "model": true,
+  "issues": true,
+  "sources": [
+    { "id": "ticket", "kind": "http", "url": "http://127.0.0.1:47733/ticket" },
+    { "id": "policy", "kind": "http", "url": "http://127.0.0.1:47733/policy" },
+    { "id": "order", "kind": "http", "url": "http://127.0.0.1:47733/order", "query": ["order"] },
+    {
+      "id": "approval",
+      "kind": "http",
+      "url": "http://127.0.0.1:47733/approval",
+      "query": ["request"]
+    },
+    { "id": "ledger", "kind": "http", "url": "http://127.0.0.1:47733/ledger", "query": ["request"] }
+  ],
+  "actions": [{ "id": "refund", "url": "http://127.0.0.1:47733/refund", "review": "required" }]
+}

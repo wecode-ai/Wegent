@@ -1,100 +1,237 @@
+import { Check, ChevronRight, CircleAlert, CirclePause, Mail } from 'lucide-react'
+import { memo, useId, useState, type CSSProperties } from 'react'
+import { CollapsibleRoot, CollapsiblePanel, CollapsibleTrigger } from '../../controls/Collapsible'
+import { Tooltip } from '../../controls/Tooltip'
 import { Button as ControlButton } from '../../markdown/Button'
 import { useConversationTranslation } from '../ConversationTranslation'
-import { getSubagentName } from './subagentPresentation'
+import {
+  type OpenSubagent,
+  getProcessingAnchor,
+  getSubagentName,
+  getSubagentState,
+} from './subagentPresentation'
+import { AgentFace } from '../avatars/SubagentAvatar'
+import { SubagentGraph } from './SubagentGraph'
+import type { SubagentTurn } from './subagentTurns'
 import type { SubagentBlock } from './types'
 
-interface SubagentActivityGroupProps {
-  blocks: SubagentBlock[]
-  onOpenSubagent?: (block: SubagentBlock) => void
+type AgentState = ReturnType<typeof getSubagentState>
+
+const outcomes = {
+  done: <Check className="size-3.5 text-success" />,
+  interrupted: <CirclePause className="size-3.5 text-warning" />,
+  failed: <CircleAlert className="size-3.5 text-destructive" />,
+  working: null,
 }
 
-export function SubagentActivityGroup({ blocks, onOpenSubagent }: SubagentActivityGroupProps) {
+export function SubagentActivityGroup({
+  blocks,
+  onOpenSubagent,
+}: {
+  blocks: SubagentBlock[]
+  onOpenSubagent?: OpenSubagent
+}) {
   const { t } = useConversationTranslation()
-
-  if (blocks.length === 0) return null
-
+  if (!blocks.length) return null
+  let active = false
+  const rows = blocks.map((block, index) => {
+    const state = getSubagentState(block)
+    const activityId = getProcessingAnchor(block)
+    active ||= state === 'working'
+    return (
+      <div
+        key={activityId}
+        className="subagent-row flex items-center"
+        data-state={state}
+        style={{ '--member': index } as CSSProperties}
+      >
+        <SubagentRowContent
+          activityId={activityId}
+          assignmentIndex={block.assignmentIndex}
+          assignmentGroup={block.assignmentGroup}
+          createdAt={block.createdAt}
+          name={getSubagentName(block, t)}
+          state={state}
+          onOpen={onOpenSubagent}
+        />
+      </div>
+    )
+  })
   return (
     <section
-      className="flex min-w-0 flex-wrap items-center gap-2"
+      data-layout="inline"
+      className="subagent-team flex w-full min-w-0 items-center text-text-primary"
+      style={{ '--team-center': (blocks.length - 1) / 2 } as CSSProperties}
       aria-label={t('subagent.activity')}
       data-testid="subagent-activity-inline-group"
     >
-      {blocks.map(block => {
-        const name = getSubagentName(block, t)
-        const content = (
-          <>
-            <SubagentAvatar block={block} label={name} className="h-4 w-4" />
-            <span className="max-w-56 truncate">{name}</span>
-          </>
-        )
-        const className =
-          'inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-muted px-2 text-sm text-text-secondary'
-
-        return onOpenSubagent ? (
-          <ControlButton
-            variant="unstyled"
-            key={block.id}
-            type="button"
-            className={`${className} cursor-pointer hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2`}
-            aria-label={t('subagent.open_agent', { name })}
-            title={name}
-            onClick={() => onOpenSubagent(block)}
-            data-testid="subagent-activity-chip"
-          >
-            {content}
-          </ControlButton>
-        ) : (
-          <span
-            key={block.id}
-            className={className}
-            title={name}
-            data-testid="subagent-activity-chip"
-          >
-            {content}
-          </span>
-        )
-      })}
-      <span className="text-sm text-text-secondary" data-testid="subagent-activity-status">
-        {getSubagentGroupStatus(blocks, t)}
-      </span>
+      <AgentFace state={active ? 'working' : 'idle'} className="size-8" />
+      <div className="subagent-members">{rows}</div>
     </section>
   )
 }
 
-function getSubagentGroupStatus(
-  blocks: SubagentBlock[],
-  t: (key: string, options?: Record<string, string | number>) => string
-): string {
-  if (blocks.some(block => block.status !== 'done' && block.status !== 'error')) {
-    return t('subagent.status_working')
+export function SubagentTurnGraph({
+  turn,
+  latest = true,
+  focusRequest: focusTarget,
+  onOpenSubagent,
+}: {
+  turn: SubagentTurn
+  latest?: boolean
+  focusRequest?: { activityId: string; request: object }
+  onOpenSubagent: OpenSubagent
+}) {
+  const { t } = useConversationTranslation()
+  const focusRequest = focusTarget?.request
+  const [disclosure, setDisclosure] = useState({
+    latest,
+    focusRequest,
+    open: latest || !!focusRequest,
+  })
+  if (latest !== disclosure.latest || focusRequest !== disclosure.focusRequest) {
+    const requested = !!focusRequest && focusRequest !== disclosure.focusRequest
+    setDisclosure({ latest, focusRequest, open: latest || requested })
   }
-  if (blocks.some(block => block.agentStatus === 'interrupted')) {
-    return t('subagent.status_interrupted')
-  }
-  if (blocks.some(block => block.status === 'error')) {
-    return t('subagent.status_failed')
-  }
-  return t('subagent.status_done')
+  const { open } = disclosure
+  const label = t('subagent.turn', { number: turn.number })
+  return (
+    <section
+      data-layout="overview"
+      className="subagent-team w-full min-w-0 text-text-primary"
+      aria-label={label}
+      data-testid="subagent-overview-group"
+    >
+      <CollapsibleRoot
+        open={open}
+        onOpenChange={next => setDisclosure({ open: next, focusRequest, latest })}
+      >
+        <CollapsibleTrigger
+          data-testid="subagent-turn-toggle"
+          className="sticky top-0 z-10 bg-background py-2 hover:bg-muted [&>.collapsible-chevron]:order-last [&>.collapsible-chevron]:ml-auto"
+        >
+          <span className="min-w-0">
+            <span className="block font-medium">{label}</span>
+            <span className="flex flex-wrap gap-x-3 text-xs text-text-secondary">
+              {Object.entries(turn.counts).map(
+                ([state, count]) =>
+                  count > 0 && (
+                    <span key={state}>
+                      {t(`subagent.status_${state}`)} {count}
+                    </span>
+                  )
+              )}
+            </span>
+          </span>
+        </CollapsibleTrigger>
+        <CollapsiblePanel keepMounted={false} className="w-full min-w-0">
+          {open && (
+            <SubagentGraph
+              turn={turn}
+              focusId={focusTarget?.activityId}
+              focusRequest={focusRequest}
+              onOpen={onOpenSubagent}
+            />
+          )}
+        </CollapsiblePanel>
+      </CollapsibleRoot>
+    </section>
+  )
 }
 
-export function SubagentAvatar({
-  block,
-  label,
-  className = 'h-4 w-4',
+const SubagentRowContent = memo(function SubagentRowContent({
+  activityId,
+  assignmentIndex,
+  assignmentGroup,
+  createdAt,
+  name,
+  state,
+  onOpen,
 }: {
-  block: SubagentBlock
-  label: string
-  className?: string
+  activityId: string
+  assignmentIndex?: number
+  assignmentGroup?: string
+  createdAt: number
+  name: string
+  state: AgentState
+  onOpen?: OpenSubagent
 }) {
-  const seed = block.agentThreadId || block.agentId || block.id
-
+  const { t } = useConversationTranslation()
+  const statusId = useId()
+  const status = t(`subagent.status_${state}`)
+  const content = (
+    <>
+      <AgentFace
+        state={state}
+        seed={activityId}
+        assignmentIndex={assignmentIndex}
+        assignmentGroup={assignmentGroup}
+        createdAt={createdAt}
+        className="size-6"
+      />
+      <span className="subagent-label min-w-0 flex-1" aria-live="polite" aria-atomic="true">
+        <Tooltip label={name} onlyWhenTruncated="not-full">
+          <span className="min-w-0 truncate">{name}</span>
+        </Tooltip>
+        <span
+          className="flex shrink-0 items-center gap-1 text-xs text-text-secondary"
+          id={statusId}
+          data-testid="subagent-activity-status"
+        >
+          {outcomes[state]}
+          {status}
+        </span>
+      </span>
+      {onOpen && (
+        <ChevronRight
+          className="size-3.5 shrink-0 text-text-muted group-hover:text-text-primary"
+          aria-hidden="true"
+        />
+      )}
+    </>
+  )
+  const row =
+    'subagent-entry flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-sm'
   return (
-    <span
-      className={`flex ${className} shrink-0 items-center justify-center rounded-full bg-text-primary text-xs font-medium leading-none text-background`}
-      data-avatar-seed={seed}
-      aria-hidden="true"
-    >
-      {Array.from(label.trim())[0]?.toUpperCase() || 'A'}
+    <>
+      <SubagentRoute />
+      {onOpen ? (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          className={`${row} group cursor-pointer hover:bg-muted focus-visible:bg-muted`}
+          aria-label={t('subagent.open_agent', { name })}
+          aria-describedby={statusId}
+          onClick={() => onOpen(activityId)}
+          data-testid="subagent-activity-chip"
+        >
+          {content}
+        </ControlButton>
+      ) : (
+        <span className={row} data-testid="subagent-activity-chip">
+          {content}
+        </span>
+      )}
+    </>
+  )
+})
+
+export function SubagentRoute() {
+  return (
+    <span className="subagent-route" aria-hidden="true">
+      <svg viewBox="0 0 60 30" preserveAspectRatio="none" className="subagent-wire">
+        <path
+          d="M0 30C20 30 40 0 60 0"
+          vectorEffect="non-scaling-stroke"
+          fill="none"
+          stroke="currentColor"
+        />
+      </svg>
+      <span className="subagent-delivery">
+        <span className="subagent-parcel">
+          <Mail className="size-3.5 bg-background" />
+        </span>
+      </span>
     </span>
   )
 }

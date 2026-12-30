@@ -4,31 +4,49 @@
 
 use super::*;
 
+fn is_request_user_input_block(block: &Value) -> bool {
+    block.get("tool_name").and_then(Value::as_str) == Some("request_user_input")
+        || block["render_payload"]["kind"] == "request_user_input"
+        || block["renderPayload"]["kind"] == "request_user_input"
+}
+
 fn apply_turn_completed_at(blocks: &mut [Value], completed_at: Option<i64>) {
     let Some(completed_at) = completed_at else {
         return;
     };
-    let Some(block) = blocks.last_mut().and_then(Value::as_object_mut) else {
+    // Interactive question cards keep their creation event time rather than
+    // adopting the turn completion timestamp when the turn later settles.
+    let Some(block) = blocks
+        .iter_mut()
+        .rev()
+        .find(|block| !is_request_user_input_block(block))
+        .and_then(Value::as_object_mut)
+    else {
         return;
     };
     if block.get("type").and_then(Value::as_str) != Some("tool") {
         block.insert("timestamp".to_owned(), json!(completed_at));
         return;
     }
+    // The inbox uses the question's timestamp even after its originating turn ends.
+    if block.get("tool_name").and_then(Value::as_str) == Some("request_user_input") {
+        return;
+    }
     let has_completed_at =
         block.get("completedAt").is_some() || block.get("completed_at").is_some();
+    if has_completed_at {
+        return;
+    }
     let duration_ms = block
         .get("durationMs")
         .or_else(|| block.get("duration_ms"))
         .and_then(Value::as_i64)
         .filter(|duration| *duration >= 0);
-    if !has_completed_at && duration_ms.is_none() {
+    if duration_ms.is_none() {
         block.insert("timestamp".to_owned(), json!(completed_at));
         return;
     }
-    if !has_completed_at {
-        block.insert("completedAt".to_owned(), json!(completed_at));
-    }
+    block.insert("completedAt".to_owned(), json!(completed_at));
     if let Some(duration_ms) = duration_ms {
         block.insert(
             "timestamp".to_owned(),
@@ -247,6 +265,12 @@ pub(super) fn push_accumulated_assistant(
         format!("{}-{}", context.turn_id, *segment_index)
     };
     let runtime_items = assistant.runtime_items();
+    // Message-only exports never consume a second copy in the normalized turn.
+    let turn_items = if options.include_turns {
+        runtime_items.clone()
+    } else {
+        Vec::new()
+    };
     let message_created_at = assistant
         .assistant_parts
         .first()
@@ -264,13 +288,13 @@ pub(super) fn push_accumulated_assistant(
         blocks: &assistant.blocks,
         file_changes: assistant.file_changes.clone(),
         assistant_parts: &assistant.assistant_parts,
-        runtime_items: &runtime_items,
+        runtime_items,
         memory_citations: &assistant.memory_citations,
         options,
     }));
     *segment_index += 1;
     assistant.clear_after_emit();
-    runtime_items
+    turn_items
 }
 
 fn user_message(
@@ -591,14 +615,8 @@ pub(super) fn push_reasoning_block(
     }
 }
 
-pub(super) fn plan_block(
-    item: &Value,
-    fallback_timestamp: i64,
-    turn_status: &str,
-    options: TranscriptBuildOptions,
-) -> Value {
-    // Native Plan items omit status; their owning turn supplies the streaming boundary.
-    let status = string_field(item, "status")
+fn text_item_status(item: &Value) -> Option<&'static str> {
+    string_field(item, "status")
         .map(normalized_phase_or_status)
         .map(|status| {
             if matches!(
@@ -610,7 +628,16 @@ pub(super) fn plan_block(
                 "done"
             }
         })
-        .unwrap_or(turn_status);
+}
+
+pub(super) fn plan_block(
+    item: &Value,
+    fallback_timestamp: i64,
+    turn_status: &str,
+    options: TranscriptBuildOptions,
+) -> Value {
+    // Native Plan items omit status; their owning turn supplies the streaming boundary.
+    let status = text_item_status(item).unwrap_or(turn_status);
     let mut block = json!({
         "id": format!("plan-{}", item_id(item, "plan")),
         "type": "plan",
@@ -628,18 +655,24 @@ pub(super) fn plan_block(
 pub(super) fn collect_assistant_message(
     item: &Value,
     fallback_timestamp: i64,
+    turn_status: &str,
     fold_commentary: bool,
     unphased_process: bool,
     assistant: &mut AssistantTurnAccumulation,
     options: TranscriptBuildOptions,
 ) {
     if let Some(content) = extract_text(item) {
-        match assistant_message_phase(item, fold_commentary, unphased_process) {
+        let phase = assistant_message_phase_name(item);
+        match assistant_message_phase(item, phase.as_deref(), fold_commentary, unphased_process) {
             AssistantMessagePhase::Process => {
+                let (_, block_type) =
+                    crate::runtime_work::notification_mapping::agent_process_kind(phase.as_deref());
                 assistant.blocks.push(process_text_block(
                     item,
+                    block_type,
                     content,
                     fallback_timestamp,
+                    turn_status,
                     options,
                 ));
             }
@@ -647,9 +680,7 @@ pub(super) fn collect_assistant_message(
                 let native_final = item["id"]
                     .as_str()
                     .filter(|id| !id.trim().is_empty())
-                    .filter(|_| {
-                        assistant_message_phase_name(item).as_deref() == Some("finalanswer")
-                    });
+                    .filter(|_| phase.as_deref() == Some("finalanswer"));
                 if let Some(part) = assistant
                     .assistant_parts
                     .iter_mut()
@@ -702,10 +733,11 @@ enum AssistantMessagePhase {
 
 fn assistant_message_phase(
     item: &Value,
+    phase: Option<&str>,
     fold_commentary: bool,
     unphased_process: bool,
 ) -> AssistantMessagePhase {
-    match assistant_message_phase_name(item).as_deref() {
+    match phase {
         Some("analysis") => AssistantMessagePhase::Process,
         Some("commentary") if fold_commentary => AssistantMessagePhase::Process,
         None if unphased_process
@@ -728,15 +760,25 @@ pub(super) fn normalized_phase_or_status(value: String) -> String {
 
 fn process_text_block(
     item: &Value,
+    block_type: &str,
     content: String,
     fallback_timestamp: i64,
+    turn_status: &str,
     options: TranscriptBuildOptions,
 ) -> Value {
+    // A running turn can contain both persisted commentary and a live text prefix.
+    let streaming = turn_status == "streaming"
+        && item["lifecycleCompleted"] != true
+        && item_completed_at(item).is_none()
+        && match text_item_status(item) {
+            Some(status) => status == "streaming",
+            None => item["lifecycleCompleted"] == false,
+        };
     let mut block = json!({
         "id": item_id(item, "text"),
-        "type": "text",
+        "type": block_type,
         "content": content,
-        "status": "done",
+        "status": if streaming { "streaming" } else { "done" },
         "timestamp": item_timestamp(item).unwrap_or(fallback_timestamp),
     });
     if options.truncate_content {
@@ -792,7 +834,7 @@ struct AssistantMessageDraft<'a> {
     blocks: &'a [Value],
     file_changes: Option<Value>,
     assistant_parts: &'a [AssistantTextPart],
-    runtime_items: &'a [Value],
+    runtime_items: Vec<Value>,
     memory_citations: &'a [Value],
     options: TranscriptBuildOptions,
 }
@@ -813,7 +855,7 @@ fn synthetic_assistant_message(draft: AssistantMessageDraft<'_>) -> Value {
         "createdAt": draft.created_at,
     });
     message["blocks"] = Value::Array(draft.blocks.to_vec());
-    message["runtimeItems"] = Value::Array(draft.runtime_items.to_vec());
+    message["runtimeItems"] = Value::Array(draft.runtime_items);
     if draft.options.truncate_content {
         limit_content_field(&mut message, MAX_TRANSCRIPT_MESSAGE_CONTENT_CHARS);
     }

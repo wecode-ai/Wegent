@@ -7,6 +7,7 @@ import {
   createDevtoolsClient,
   writeDiagnosticFile,
 } from '../../../scripts/ai-verify-devtools.mjs'
+import { readRendererCatalogActivity } from '../../../scripts/renderer-profile-diagnostics.mjs'
 import { waitForWindowState } from '../modules/native-window-state.mjs'
 import { verifyRuntimeWorkRefreshBurst } from '../modules/runtime-work-refresh-burst.mjs'
 import { verifyPendingInventoryProjection } from '../modules/idle-executor-pending-inventory.mjs'
@@ -21,6 +22,11 @@ import {
 const OBSERVATION_MS = 6_500
 
 export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) {
+  const empty = snapshot =>
+    snapshot.workbench?.isBootstrapping === false &&
+    snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
+    snapshot.workbench.runtimeWorkSummary?.runningTaskCount === 0 &&
+    snapshot.workbench.devices?.length > 0
   return {
     appEnvironment: {
       WEWORK_E2E_CLOUD_BACKEND_URL: '',
@@ -29,12 +35,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
       VITE_WEWORK_E2E_CLOUD_TOKEN: '',
       WEWORK_E2E_SEED_LOCAL_MODELS: 'false',
     },
-    async verify(control) {
-      const empty = snapshot =>
-        snapshot.workbench?.isBootstrapping === false &&
-        snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
-        snapshot.workbench.runtimeWorkSummary?.runningTaskCount === 0 &&
-        snapshot.workbench.devices?.length > 0
+    async prepareVerification(control) {
       await waitForWorkbenchDebugState(control, empty, 'The fixture must start without tasks')
       // Keep both bootstrap reconciliations from overlapping across the reload.
       const executorLog = join(resultDir, 'executor.log')
@@ -57,6 +58,8 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
         'Default bundled plugins did not finish their initial installation',
         uiTimeoutMs
       )
+    },
+    async verify(control, { sampleCpuPhase } = {}) {
       const client = await createDevtoolsClient(resultDir, uiTimeoutMs)
       const targets = await client({ action: 'targets' })
       const main = targets.find(
@@ -79,9 +82,22 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           rows = summarizeExecutorTraffic(batch.events)
           return rows
         }
+        await sampleCpuPhase?.('before-idle-reload')
         await reloadMainWindow(control, 'The empty workbench did not reconnect after reload')
-        await control.command('waitFor', '[data-testid="runtime-chat-empty"]', { visible: true })
         await waitForWorkbenchDebugState(control, empty, 'Reload created unexpected task state')
+        // An online device keeps its heading even when its task list is empty.
+        const list = '[data-testid="runtime-chat-task-sortable-list"]'
+        await control.command('waitFor', `${list} [data-testid^="task-device-heading-"]`, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        const taskRows =
+          ':is([data-testid^="runtime-local-task-row-"], [data-testid^="local-harness-session-row-"])'
+        assert.equal(
+          Number(await control.command('getElementCount', `${list} ${taskRows}`)),
+          0,
+          'The reloaded task list must not contain tasks or local sessions'
+        )
         const deadline = Date.now() + uiTimeoutMs
         while (Date.now() < deadline) {
           await read()
@@ -116,6 +132,31 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           'The reloaded renderer did not read the reconciled task catalog',
           uiTimeoutMs
         )
+        await waitForValue(
+          async () => {
+            const { marketplace, states } = JSON.parse(
+              await control.command('getBundledPluginUpdates', 'body')
+            )
+            if (
+              !marketplace ||
+              !marketplace.defaultPluginNames.every(name => states[name]?.status === 'ready')
+            )
+              return false
+            const { result } = await client({
+              action: 'command',
+              target,
+              method: 'Runtime.evaluate',
+              params: {
+                expression: `(${readRendererCatalogActivity.toString()})()`,
+                returnByValue: true,
+              },
+            })
+            return result?.value?.pending === 0
+          },
+          Boolean,
+          'Bundled plugin startup and its composer catalog refresh did not settle',
+          uiTimeoutMs
+        )
         const observe = async name => {
           const start = Date.now()
           // Negative observation window, not a sleep used to infer UI readiness.
@@ -127,6 +168,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
             windows,
           })
         }
+        await sampleCpuPhase?.('idle-observation-start')
         await observe('foreground')
         await control.command('closeMainWindowToTray', 'body')
         await waitForWindowState(
@@ -136,6 +178,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           uiTimeoutMs
         )
         await observe('background')
+        await sampleCpuPhase?.('idle-observation-end')
         await waitForWorkbenchDebugState(control, empty, 'Idle observation changed task membership')
         assertIdleExecutorTraffic(rows, windows)
         await verifyRuntimeWorkRefreshBurst(control, read)

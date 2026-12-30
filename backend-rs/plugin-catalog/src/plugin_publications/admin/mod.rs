@@ -14,11 +14,7 @@
 //! check, then FastAPI query validation. A non-admin session is rejected with
 //! `403 {"detail": "Permission denied. Admin access required."}`.
 //!
-//! For the recorded case the query runs `count(*)`, the ordered page, and then
-//! per row `plugins`, the current revision, the submitter, and the revision
-//! checks; `_summary` projects the response fields from those rows. The
-//! `_summary` projection and the row statements are shared with the submitter
-//! route through the parent module.
+//! Both lists load related records in batches before projecting the page.
 
 pub(super) mod query;
 
@@ -29,7 +25,7 @@ use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 
 use super::sql::{self, Filters};
-use super::summary::{ListResponse, summary};
+use super::summary::ListResponse;
 pub(super) use query::ListParams;
 pub use query::ListQuery;
 
@@ -73,16 +69,12 @@ fn require_admin(role: &str) -> Result<(), FastApiError> {
     }
 }
 
-/// `list_requests`: count, page, then project each row through `_summary`.
+/// `list_requests`: count, page, then load summaries in batches.
 async fn list<M: Mysql>(mysql: &M, params: &ListParams) -> MysqlResult<ListResponse> {
     let filters = resolve_filters(mysql, params).await?;
     let total = sql::count_requests(mysql, params, &filters).await?;
     let rows = sql::select_requests(mysql, params, &filters).await?;
-    let mut items = Vec::with_capacity(rows.len());
-    let now = chrono::Utc::now().naive_utc();
-    for row in &rows {
-        items.push(summary(mysql, row, now).await?);
-    }
+    let items = super::batch::summaries(mysql, &rows).await?;
     Ok(ListResponse {
         items,
         total,

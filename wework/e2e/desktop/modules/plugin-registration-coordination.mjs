@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { holdPluginWriteLease } from './plugin-write-lease.mjs'
+import { observePluginHttpTransport } from './plugin-sync-observer.mjs'
 import {
   installFixture,
   materializedPlugin,
@@ -52,6 +53,31 @@ export async function verifyPluginRegistrationCoordination({
   }
   const hasCapabilities = (value, item) =>
     Boolean(value.skills?.[item.name]?.managed && value.mcps?.[item.name]?.managed)
+  // Keep this single-plugin registration fixture independent of published defaults.
+  // Normal opt-outs remain inside the measured workload and survive every reconnect.
+  const defaults = (await pluginApi(cloud, '/plugins/installed')).items.filter(
+    plugin => plugin.spec.sourcePayload?.builtinCloud === true
+  )
+  const defaultIds = defaults.map(plugin => Number(plugin.metadata.labels.id))
+  for (const id of defaultIds) await pluginApi(cloud, `/plugins/installed/${id}`, 'DELETE')
+  await until(
+    async () => ({
+      manifest: await manifest(),
+      removals: defaultIds.length
+        ? await cloud.queryDatabase(
+            `SELECT installed_kind_id FROM plugin_device_installations WHERE user_id = %s AND installed_kind_id IN (${defaultIds.map(() => '%s').join(',')})`,
+            [1, ...defaultIds]
+          )
+        : [],
+    }),
+    value => Object.keys(value.manifest.plugins ?? {}).length === 0 && value.removals.length === 0,
+    'Published cloud defaults did not finish the isolated registration fixture opt-out',
+    timeoutMs
+  )
+  evidence.push({
+    case: 'registration-fixture-opts-out-of-published-cloud-defaults',
+    installedIds: defaultIds,
+  })
   const item = await installFixture(
     cloud,
     control,
@@ -212,8 +238,17 @@ async function verifySupersededEmptyRegistration({
       payload.skills?.some(skill => skill.name === old.name) &&
       payload.mcps?.some(mcp => mcp.name === old.name)
   )
+  const backendUrl = cloud.remoteExecutorEnv.WEGENT_BACKEND_URL
+  const forward = deviceProxy.forward
+  let observation
   try {
-    await cloud.restartCloudExecutor()
+    await cloud.restartCloudExecutor({
+      beforeSpawn() {
+        // Observe only this restart, after the previous Executor has stopped.
+        observation = observePluginHttpTransport(deviceProxy)
+        cloud.remoteExecutorEnv.WEGENT_BACKEND_URL = deviceProxy.url
+      },
+    })
     const held = await until(
       () => {
         if (gate.error) throw gate.error
@@ -223,6 +258,18 @@ async function verifySupersededEmptyRegistration({
       'The real registration full-all snapshot was not held before Executor delivery',
       timeoutMs
     )
+    // Registration also schedules an account-plugin reconciliation. Let its
+    // real HTTP response settle while the full-all snapshot stays held, so the
+    // explicit overtake below is the last completed plugin-only generation.
+    const registration = await until(
+      () => observation.reconciliations[0],
+      value => Boolean(value?.completedAt),
+      'The restarted Executor did not complete its automatic registration reconciliation'
+    )
+    assert.equal(registration.deviceId, CLOUD_DEVICE_ID)
+    assert.equal(registration.trigger, 'registration')
+    assert.equal(registration.reconcile, true)
+    assert.equal(registration.statusCode, 200)
     const reconciliation = await pluginApi(
       cloud,
       `/plugins/installed/sync-device?device_id=${encodeURIComponent(CLOUD_DEVICE_ID)}&reconcile=true`,
@@ -274,10 +321,13 @@ async function verifySupersededEmptyRegistration({
     evidence.push({
       case: 'empty-plugin-snapshot-overtakes-registration-without-dropping-independent-capabilities',
       registrationGeneration: held.pluginSync.generation,
+      automaticReconciliation: registration,
       pluginGeneration: acknowledged.plugin_sync.generation,
       acknowledgement: gate.acknowledgement,
     })
   } finally {
     gate.release()
+    cloud.remoteExecutorEnv.WEGENT_BACKEND_URL = backendUrl
+    deviceProxy.forward = forward
   }
 }

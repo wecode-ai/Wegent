@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn local_execution_list_filters_by_project_and_issue() {
+    let (_directory, store, project) = chat_agent_store();
+    store
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO loop_item_executions
+                 (loop_item_id, cloud_project_id, agent_id, status, created_at, updated_at)
+             VALUES ('selected', ?1, 'agent-a', 'completed', '', ''),
+                    ('selected', ?1, 'agent-b', 'queued', '', ''),
+                    ('unrelated', ?1, 'agent-a', 'completed', '', ''),
+                    ('selected', 'other-project', 'agent-a', 'completed', '', '')",
+            params![project.id],
+        )
+        .unwrap();
+
+    let selected = store
+        .list_executions_with_issue(&project.id, Some("selected"), None, Some("completed"), true)
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].loop_item_id, "selected");
+    assert_eq!(selected[0].cloud_project_id, project.id);
+    assert_eq!(selected[0].status, "completed");
+
+    let active = store
+        .list_executions_with_issue(&project.id, Some("selected"), Some("agent-b"), None, false)
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].status, "queued");
+
+    assert_eq!(
+        store
+            .list_executions(&project.id, None, None, true)
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
 fn local_recovery_requeues_expired_runs() {
     let (directory, store, project) = chat_agent_store();
     let agent = make_local_agent(&store, &project.id, "auto");
@@ -8,17 +48,8 @@ fn local_recovery_requeues_expired_runs() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Recover me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -75,17 +106,8 @@ fn local_reconciliation_uses_runtime_turn_truth() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Reconcile me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -202,17 +224,8 @@ fn local_cancel_terminalizes_only_before_runtime_delivery() {
             .create_task(
                 &project.id,
                 TaskCreate {
-                    milestone_id: None,
                     title: title.to_owned(),
-                    description: String::new(),
-                    status: "inbox".to_owned(),
-                    priority: "none".to_owned(),
-                    parent_id: None,
-                    tags: vec![],
-                    assignee_user_id: None,
-                    assignee_agent_id: None,
-                    assignee_group_id: None,
-                    workflow: None,
+                    ..task_input()
                 },
             )
             .unwrap();
@@ -291,17 +304,8 @@ fn local_recovery_terminalizes_missing_runtime_and_unblocks_agent_queue() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Reconcile me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -318,17 +322,8 @@ fn local_recovery_terminalizes_missing_runtime_and_unblocks_agent_queue() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Run after recovery".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -407,17 +402,8 @@ fn local_recovery_retries_a_delivered_run_missing_from_runtime() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Retry missing runtime task".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -495,17 +481,8 @@ fn local_runtime_failure_creates_a_new_attempt_with_a_new_identity() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Retry me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -688,30 +665,10 @@ fn migrates_legacy_schema_without_assignee_agent_id() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Migrated Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
-                capability_mode: Some("follow_device".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
-                execution_mode: Some("auto".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
                 created_by_user_id: None,
-                plugins: Vec::new(),
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();
@@ -719,17 +676,8 @@ fn migrates_legacy_schema_without_assignee_agent_id() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "After migration".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -738,20 +686,10 @@ fn migrates_legacy_schema_without_assignee_agent_id() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
                 execution_payload: Some(json!({"message": "run"})),
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -770,17 +708,9 @@ fn local_task_status_history_records_creation_and_all_status_updates() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Track status".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: Vec::new(),
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -840,17 +770,10 @@ fn local_task_status_history_records_creation_and_all_status_updates() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Workflow status".to_owned(),
-                description: String::new(),
                 status: "pending".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: Vec::new(),
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
                 workflow: Some(json!({ "nodes": [] })),
+                ..task_input()
             },
         )
         .unwrap();

@@ -33,6 +33,8 @@ pub struct TaskRow {
     pub json: Json<OpaqueJson>,
     /// Row `created_at` (naive local `DATETIME`), fallback for `created_at`.
     pub created_at: Option<NaiveDateTime>,
+    /// Row `project_id` (the task's project group), `None` when NULL.
+    pub project_id: Option<i64>,
 }
 
 impl TaskRow {
@@ -43,11 +45,12 @@ impl TaskRow {
             user_id: row.get_required("user_id")?,
             json: row.get_required("json")?,
             created_at: row.get("created_at")?,
+            project_id: row.get("project_id")?,
         })
     }
 
     /// Transactional task-store reads alias columns with the physical table name.
-    fn from_labeled_row(row: &MysqlRow) -> MysqlResult<Self> {
+    pub(super) fn from_labeled_row(row: &MysqlRow) -> MysqlResult<Self> {
         let position = |column| {
             crate::task_store::task_column_index(column).expect("column in the task projection")
         };
@@ -56,6 +59,7 @@ impl TaskRow {
             user_id: row.get_at(position("user_id"))?,
             json: row.get_at(position("json"))?,
             created_at: row.get_at(position("created_at"))?,
+            project_id: row.get_at(position("project_id"))?,
         })
     }
 }
@@ -98,7 +102,7 @@ impl SubtaskRow {
     /// `subtasks_0025_id`, …), so the fields are read by projection position:
     /// `id`, `user_id`, `task_id`, `role` (index 6), `status` (13), `result`
     /// (15), following the `subtasks` column order.
-    fn from_labeled_row(row: &MysqlRow) -> MysqlResult<Self> {
+    pub(super) fn from_labeled_row(row: &MysqlRow) -> MysqlResult<Self> {
         Ok(Self {
             id: row.get_at::<i64>(0)?,
             user_id: row.get_at::<i32>(1)?,
@@ -165,7 +169,11 @@ pub async fn get_accessible_task(
 /// `SqlAlchemyTaskAccessStore.is_member` member check: approved
 /// `resource_members` row (entity_id is the stringified user id). Only
 /// issued when the viewer is not the task owner.
-async fn is_approved_member<M>(mysql: &M, task_id: i64, user_id: i32) -> MysqlResult<bool>
+pub(super) async fn is_approved_member<M>(
+    mysql: &M,
+    task_id: i64,
+    user_id: i32,
+) -> MysqlResult<bool>
 where
     M: Mysql,
 {
@@ -368,7 +376,7 @@ fn team_owner_id(task_crd: &crate::crd::CrdDocument, namespace: &str, viewer_use
 }
 
 /// `ShardedTaskStore._is_json_deleted`.
-fn json_status_is_delete(payload: &OpaqueJson) -> bool {
+pub(super) fn json_status_is_delete(payload: &OpaqueJson) -> bool {
     crate::crd::CrdDocument::project_opaque(payload).is_deleted()
 }
 
@@ -382,6 +390,7 @@ mod tests {
             user_id: 89,
             json: Json(OpaqueJson::from(json)),
             created_at: None,
+            project_id: None,
         }
     }
 

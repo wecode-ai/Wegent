@@ -1,3 +1,5 @@
+import { subscribeWorkbenchService } from '@/desktop/workbenchService'
+import { KEYBINDINGS_CHANGED_EVENT } from '../../../electron/src/shared/workbench-keybindings'
 import { applyLanguagePreference } from '@/i18n/languagePreference'
 import {
   APP_PREFERENCES_CHANGED_EVENT,
@@ -10,8 +12,15 @@ import { subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import type { AppPreferencesState } from './appPreferencesContext'
+import { setRuntimeTokenMetricsCollectionEnabled } from '@wegent/chat-core/runtime-token-metrics'
 
-export function createAppPreferencesStore(ownsLanguage = false) {
+export function createAppPreferencesStore({
+  ownsLanguage = false,
+  publishesRuntimeTokenMetrics = false,
+}: {
+  ownsLanguage?: boolean
+  publishesRuntimeTokenMetrics?: boolean
+} = {}) {
   let generation = 0
   const listeners = new Set<() => void>()
   let appliedLanguage: AppPreferencesState['preferences']['language'] | undefined
@@ -22,6 +31,10 @@ export function createAppPreferencesStore(ownsLanguage = false) {
     retry,
   }
   const publish = (state: AppPreferencesState) => {
+    if (publishesRuntimeTokenMetrics)
+      setRuntimeTokenMetricsCollectionEnabled(
+        state.loaded && state.loadStatus === 'ready' && state.preferences.runtimeTokenMetricsEnabled
+      )
     if (
       ownsLanguage &&
       state.loadStatus === 'ready' &&
@@ -55,6 +68,11 @@ export function createAppPreferencesStore(ownsLanguage = false) {
     void readPreferences()
   }
   const connect = () => {
+    const stopPhrases = subscribeWorkbenchService('quick_phrase', async args => {
+      const { quickPhraseService } = await import('@/desktop/quickPhraseService')
+      if (snapshot.loadStatus !== 'ready') throw new Error('Preferences unavailable')
+      return quickPhraseService(args, snapshot.preferences.quickPhrases)
+    })
     const handlePreferencesChanged = (event: Event) => {
       const preferences = (event as CustomEvent<AppPreferencesState['preferences']>).detail
       const apply = () => {
@@ -69,6 +87,8 @@ export function createAppPreferencesStore(ownsLanguage = false) {
     window.addEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
     const unsubscribe = isElectronRuntime()
       ? subscribeDesktopHostEvents(event => {
+          if (event.type === 'keybindings.changed')
+            window.dispatchEvent(new Event(KEYBINDINGS_CHANGED_EVENT))
           if (event.type === 'preferences.changed')
             emitAppPreferencesChanged(mergeAppPreferences(event.payload))
         })
@@ -77,6 +97,7 @@ export function createAppPreferencesStore(ownsLanguage = false) {
     return () => {
       generation++
       window.removeEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
+      stopPhrases?.()
       unsubscribe?.()
     }
   }

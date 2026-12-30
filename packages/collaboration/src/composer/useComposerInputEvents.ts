@@ -34,7 +34,7 @@ export interface ComposerInputEventsProps {
     event: KeyboardEvent,
     snapshot: ComposerEditorSnapshot,
   ) => boolean | void;
-  onKeyUp?: () => void;
+  onKeyUp?: (event: KeyboardEvent) => void
   onSnapshotChange?: (snapshot: ComposerEditorSnapshot) => void;
   onBlur?: () => void;
   onCompositionStart?: () => void;
@@ -89,7 +89,7 @@ export function useComposerInputEvents({
         propValue: textMetrics(valueRef.current),
       });
     }
-    onKeyUp?.();
+    onKeyUp?.(event)
   };
   const handleEditorSnapshot = (snapshot: ComposerEditorSnapshot) => {
     valueRef.current = snapshot.value;

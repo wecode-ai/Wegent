@@ -1,6 +1,7 @@
 import {
   getRuntimeChatSidebarTaskItems,
   getRuntimeSidebarTaskItems,
+  hasSameRuntimeSidebarTaskPlacement,
   sortRuntimeTaskItems,
 } from '@/components/layout/runtimeTaskSidebarHelpers'
 import type {
@@ -8,10 +9,7 @@ import type {
   RuntimeDeviceWorkspace,
   RuntimeWorkListResponse,
 } from '@/types/api'
-import {
-  getRuntimeTaskLifecycleKey,
-  type RuntimeTaskLifecycleStoreSnapshot,
-} from '@/features/workbench/runtimeTaskLifecycle'
+import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import { type RuntimeTaskReminderState } from '@/features/workbench/runtimeTaskReminders'
 import { createTrayTaskMenuId } from './trayTaskMenuId'
 
@@ -29,7 +27,7 @@ export interface TrayMenuTaskGroups {
   hasRunningTasks: boolean
   showRunningStatus: boolean
   runningCount: number
-  activeTaskIds: string[] | null
+  runningRevision: number
   unreadCount: number
   pinned: TrayMenuTaskItem[]
   pinnedMore: TrayMenuTaskItem[]
@@ -49,7 +47,7 @@ export const EMPTY_TRAY_MENU_TASK_GROUPS: TrayMenuTaskGroups = {
   hasRunningTasks: false,
   showRunningStatus: false,
   runningCount: 0,
-  activeTaskIds: null,
+  runningRevision: 0,
   unreadCount: 0,
   pinned: [],
   pinnedMore: [],
@@ -59,7 +57,7 @@ export const EMPTY_TRAY_MENU_TASK_GROUPS: TrayMenuTaskGroups = {
 
 export interface TrayMenuTaskGroupOptions {
   reminders?: Pick<RuntimeTaskReminderState, 'unreadTaskKeys' | 'unreadCount' | 'hasRunningTasks'>
-  lifecycle?: Pick<RuntimeTaskLifecycleStoreSnapshot, 'runningTaskKeys'>
+  lifecycle: { runningTaskKeys: ReadonlySet<string>; runningRevision: number }
   showUnread?: boolean
   showRunning?: boolean
 }
@@ -116,6 +114,14 @@ function getTrayTaskTitle(task: RuntimeTaskSummary): string {
   return task.title.trim() || String(task.taskId)
 }
 
+export function hasSameTrayTaskEntry(before: RuntimeTaskSummary, after: RuntimeTaskSummary) {
+  return (
+    hasSameRuntimeSidebarTaskPlacement(before, after) &&
+    getTrayTaskTitle(before) === getTrayTaskTitle(after) &&
+    isPinnedRuntimeTask(before) === isPinnedRuntimeTask(after)
+  )
+}
+
 function splitTrayMenuTasks(items: TrayMenuTaskItem[]) {
   return {
     visible: items.slice(0, TRAY_MENU_TASK_LIMIT),
@@ -124,7 +130,7 @@ function splitTrayMenuTasks(items: TrayMenuTaskItem[]) {
 }
 
 function indexTrayMenuTasks(runtimeWork?: RuntimeWorkListResponse | null) {
-  const byKey = new Map<string, { item: TrayMenuTaskItem; taskId: string; index: number }>()
+  const byKey = new Map<string, { item: TrayMenuTaskItem; index: number }>()
   const pinned: TrayMenuTaskItem[] = []
   const recent: TrayMenuTaskItem[] = []
   for (const { workspace, task, projectName } of collectRuntimeTaskItems(runtimeWork)) {
@@ -132,7 +138,7 @@ function indexTrayMenuTasks(runtimeWork?: RuntimeWorkListResponse | null) {
     const key = getRuntimeTaskLifecycleKey(address)
     if (byKey.has(key)) continue
     const item = { id: createTrayTaskMenuId(address), title: getTrayTaskTitle(task), projectName }
-    byKey.set(key, { item, taskId: task.taskId, index: recent.length })
+    byKey.set(key, { item, index: recent.length })
     recent.push(item)
     if (isPinnedRuntimeTask(task)) pinned.push(item)
   }
@@ -142,7 +148,15 @@ function indexTrayMenuTasks(runtimeWork?: RuntimeWorkListResponse | null) {
 const emptyTrayIndex = indexTrayMenuTasks()
 const trayIndexes = new WeakMap<RuntimeWorkListResponse, ReturnType<typeof indexTrayMenuTasks>>()
 
-function trayIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
+export function reuseTrayTaskIndex(
+  previous: RuntimeWorkListResponse,
+  next: RuntimeWorkListResponse
+) {
+  const index = trayIndexes.get(previous)
+  if (index && previous !== next) trayIndexes.set(next, index)
+}
+
+export function getTrayTaskIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
   if (!runtimeWork) return emptyTrayIndex
   let index = trayIndexes.get(runtimeWork)
   if (!index) {
@@ -154,18 +168,17 @@ function trayIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
 
 export function buildTrayMenuTaskGroups(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
-  options: TrayMenuTaskGroupOptions = {}
+  options: TrayMenuTaskGroupOptions
 ): TrayMenuTaskGroups {
   const { reminders, showUnread = true, showRunning = true } = options
-  const { byKey, pinned, recent } = trayIndex(runtimeWork)
+  const { byKey, pinned, recent } = getTrayTaskIndex(runtimeWork)
   const select = (keys: ReadonlySet<string> | undefined) =>
     keys
       ? [...keys]
           .flatMap(key => byKey.get(key) ?? [])
           .sort((left, right) => left.index - right.index)
       : []
-  const activeTasks = select(options.lifecycle?.runningTaskKeys)
-  const running = showRunning ? activeTasks : []
+  const running = showRunning ? select(options.lifecycle.runningTaskKeys) : []
   const unread = showUnread ? select(reminders?.unreadTaskKeys) : []
   const runningTasks = splitTrayMenuTasks(running.map(entry => entry.item))
   const unreadTasks = splitTrayMenuTasks(unread.map(entry => entry.item))
@@ -175,10 +188,10 @@ export function buildTrayMenuTaskGroups(
     runningMore: runningTasks.more,
     unread: unreadTasks.visible,
     unreadMore: unreadTasks.more,
-    hasRunningTasks: showRunning && activeTasks.length > 0,
+    hasRunningTasks: running.length > 0,
     showRunningStatus: showRunning,
     runningCount: running.length,
-    activeTaskIds: activeTasks.map(({ taskId }) => taskId),
+    runningRevision: options.lifecycle.runningRevision,
     unreadCount: showUnread ? (reminders?.unreadCount ?? unread.length) : 0,
     pinned: pinned.visible,
     pinnedMore: pinned.more,

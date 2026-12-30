@@ -5,6 +5,7 @@ members = [
     "admin-api",
     "attachment-content",
     "attachment-links",
+    "attachment-store",
     "attachments",
     "authentication",
     "backend-config",
@@ -29,15 +30,15 @@ members = [
     "executor-manager",
     "git-inbox",
     "git-repositories",
+    "groups",
     "http-compat",
     "identity",
     "job-runtime",
     "knowledge",
     "knowledge-access",
-    "knowledge-jobs",
-    "knowledge-mcp",
     "legacy-projects",
     "llm-proxy",
+    "mcp-apis",
     "mcp-providers",
     "mcp-transport",
     "media",
@@ -54,11 +55,13 @@ members = [
     "plugin-runtime",
     "plugin-store",
     "project-coordination",
+    "project-execution",
     "project-notifications",
     "project-participation",
     "project-polling",
     "project-scheduler",
     "python-compat",
+    "quick-launch",
     "remote-workspace",
     "resource-library",
     "resource-readiness",
@@ -106,18 +109,22 @@ async-trait = "0.1"
 base64 = "0.23.1"
 bcrypt = "0.19"
 brotli = { version = "8.0.4", default-features = false }
-brz-http = "=0.0.14"
-brz-http-gateway = "=0.2.15"
-brz-http-server = "=0.0.33"
-brz-json = "=0.0.11"
-brz-logs = "=0.0.17"
+brotli-decompressor = "5"
+brz-collections = { version = "=0.0.2", features = ["cpython-set"] }
+brz-ctx = "=0.1.3"
+brz-ds = { version = "=0.0.9", default-features = false }
+brz-http = "=0.0.17"
+brz-http-gateway = "=0.2.29"
+brz-http-server = "=0.0.43"
+brz-json = "=0.0.12"
+brz-logs = "=0.0.18"
 # Use one metrics registry across Breeze components.
 brz-metrics = "=0.0.13"
-brz-mysql = "=0.0.33"
-brz-redis = "=0.0.18"
-brz-schedule = "=0.0.1"
-brz-schedule-redis = "=0.0.1"
-brz-socket-io = "=0.0.7"
+brz-mysql = "=0.0.40"
+brz-redis = "=0.0.25"
+brz-schedule = "=0.0.5"
+brz-schedule-redis = "=0.0.5"
+brz-socket-io = "=0.0.15"
 bytes = "1"
 cbc = "0.1"
 chardetng = "=1.0.0"
@@ -130,7 +137,6 @@ flate2 = { version = "1", default-features = false }
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.2"
 hmac = "0.12"
-htmd = "=0.5.6"
 http = "1"
 http-body-util = "0.1"
 hyper = "1"
@@ -154,12 +160,14 @@ tokio-util = "0.7"
 toml = "0.8"
 tracing = "0.1"
 turbojpeg = { version = "=1.5.1", default-features = false }
+unicase = "=2.10.0"
 unicode-normalization = "=0.1.25"
 url = "2"
 wegent-access = { path = "access" }
 wegent-admin-api = { path = "admin-api" }
 wegent-attachment-content = { path = "attachment-content" }
 wegent-attachment-links = { path = "attachment-links" }
+wegent-attachment-store = { path = "attachment-store" }
 wegent-authentication = { path = "authentication" }
 wegent-backend-config = { path = "backend-config" }
 wegent-backend-persistence = { path = "persistence" }
@@ -187,15 +195,15 @@ wegent-execution-runtime = { path = "execution-runtime" }
 wegent-executor-manager = { path = "executor-manager" }
 wegent-git-repositories = { path = "git-repositories" }
 wegent-git-inbox = { path = "git-inbox" }
+wegent-groups = { path = "groups" }
 wegent-http-compat = { path = "http-compat" }
 wegent-identity = { path = "identity" }
 wegent-job-runtime = { path = "job-runtime" }
+wegent-mcp-apis = { path = "mcp-apis" }
 wegent-mcp-transport = { path = "mcp-transport" }
 wegent-mcp-providers = { path = "mcp-providers" }
 wegent-knowledge = { path = "knowledge" }
 wegent-knowledge-access = { path = "knowledge-access" }
-wegent-knowledge-jobs = { path = "knowledge-jobs" }
-wegent-knowledge-mcp = { path = "knowledge-mcp" }
 wegent-legacy-projects = { path = "legacy-projects" }
 wegent-llm-proxy = { path = "llm-proxy" }
 wegent-teams = { path = "teams" }
@@ -205,6 +213,7 @@ wegent-plugin-package = { path = "plugin-package" }
 wegent-plugin-runtime = { path = "plugin-runtime" }
 wegent-plugin-store = { path = "plugin-store" }
 wegent-project-coordination = { path = "project-coordination" }
+wegent-project-execution = { path = "project-execution" }
 wegent-project-notifications = { path = "project-notifications" }
 wegent-project-participation = { path = "project-participation" }
 wegent-project-polling = { path = "project-polling" }
@@ -221,6 +230,7 @@ wegent-oidc = { path = "oidc" }
 wegent-onboarding = { path = "onboarding" }
 wegent-protocol = { path = "../shared/rust/protocol" }
 wegent-python-compat = { path = "python-compat" }
+wegent-quick-launch = { path = "quick-launch" }
 wegent-remote-workspace = { path = "remote-workspace" }
 wegent-resource-library = { path = "resource-library" }
 wegent-resource-readiness = { path = "resource-readiness" }
@@ -243,9 +253,23 @@ wegent-video-jobs = { path = "video-jobs" }
 wegent-web-content = { path = "web-content" }
 wegent-terminal = { path = "terminal" }
 yaml-rust2 = { version = "0.10.4", default-features = false }
-zip = { version = "=6.0.0", default-features = false }
-zstd = "0.13.1"
+# Use the same zlib backend as attachment and workspace compression.
+zip = { version = "=6.0.0", default-features = false, features = ["deflate-flate2-zlib"] }
+zstd = { version = "0.13.1", default-features = false }
 wegent-task-export-docx = { path = "task-export-docx" }
 wegent-tasks = { path = "tasks" }
 wegent-wework-transcripts = { path = "wework-transcripts" }
 wegent-workspaces = { path = "workspaces" }
+
+# Keep first-run RSA key provisioning within the HTTP deadline in debug builds.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+# Cargo can compile independent dependencies in parallel. A single unit per
+# dependency avoids repeating LLVM work across units in each small crate.
+[profile.release]
+codegen-units = 1
+
+# Keep parallel code generation and local ThinLTO for the large gateway.
+[profile.release.package.wegent-backend-rs]
+codegen-units = 16

@@ -34,6 +34,7 @@ pub struct UpstreamTool {
     pub title: Option<String>,
     pub description: Option<String>,
     pub input_schema: Option<brz_json::OpaqueJson>,
+    pub output_schema: Option<brz_json::OpaqueJson>,
     pub annotations: Option<brz_json::OpaqueJson>,
 }
 
@@ -55,8 +56,13 @@ pub(super) struct InitializeResult {
 pub(super) struct ToolsListResult {
     #[serde(default)]
     pub(super) tools: Vec<ToolDefinition>,
-    #[serde(default, rename = "nextCursor")]
+    #[serde(default, rename = "nextCursor", deserialize_with = "next_cursor")]
     pub(super) next_cursor: Option<String>,
+}
+
+// Python stops discovery on a missing, null or empty cursor.
+fn next_cursor<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(de)?.filter(|value| !value.is_empty()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,12 +75,16 @@ pub(super) struct ToolDefinition {
     #[serde(default, rename = "inputSchema")]
     pub(super) input_schema: Option<brz_json::OpaqueJson>,
     #[serde(default)]
+    #[serde(rename = "outputSchema")]
+    pub(super) output_schema: Option<brz_json::OpaqueJson>,
+    #[serde(default)]
     pub(super) annotations: Option<brz_json::OpaqueJson>,
 }
 
 /// Errors while listing tools from one connector app.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum McpError {
+    Busy,
     /// The upstream answered `401`/`403`: the stored grant is no longer
     /// accepted, which is a different outcome from a transport failure.
     Unauthorized(String),
@@ -85,12 +95,31 @@ pub enum McpError {
 impl std::fmt::Display for McpError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Busy => formatter.write_str("MCP upstream busy, try again later"),
             Self::Unauthorized(message) => {
                 write!(formatter, "MCP server rejected the credential: {message}")
             }
             Self::Transport(message) => write!(formatter, "MCP transport failure: {message}"),
         }
     }
+}
+
+/// Preserve the failure phase and typed timeout signal without exposing the
+/// endpoint or arbitrary method names to logs and credential classification.
+pub(super) fn send_error(method: &str, error: brz_http::Error) -> McpError {
+    let phase = match method {
+        "initialize" | "notifications/initialized" | "tools/list" | "tools/call" | "sse/open" => {
+            method
+        }
+        _ => "JSON-RPC",
+    };
+    let reason = match (error.is_timeout(), error.is_connect()) {
+        (true, true) => "connection timed out",
+        (true, false) => "request timed out",
+        (false, true) => "ConnectError",
+        (false, false) => return McpError::Transport(format!("{phase}: {}", error.without_url())),
+    };
+    McpError::Transport(format!("{phase}: {reason}"))
 }
 
 /// Classify a non-success status: an authorization answer means the stored
@@ -111,6 +140,7 @@ impl ToolDefinition {
             title: self.title,
             description: self.description,
             input_schema: self.input_schema,
+            output_schema: self.output_schema,
             annotations: self.annotations,
         }
     }
@@ -152,15 +182,25 @@ pub async fn list_tools_for_transport(
     list_tools_with_headers(url, headers).await
 }
 
+pub(super) fn shared_client() -> Result<HttpClient, McpError> {
+    static CLIENT: std::sync::OnceLock<HttpClient> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = HttpClient::builder()
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(16)
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|error| McpError::Transport(error.to_string()))?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
 /// One open streamable-HTTP MCP session, from `initialize` through the last
 /// request the caller needs.
 ///
-/// A fresh Breeze client and endpoint are created per discovery pass,
-/// mirroring the source's per-discovery
-/// `async with streamablehttp_client(...)` session; the underlying reqwest
-/// pool partitions connections by origin, so no connection churn policy
-/// beyond the session scope is introduced.
-///
+/// Reuse transport connections only. Each handshake owns its headers and session id.
 /// The source `ConnectorRuntimeService._server_config` builds the session
 /// headers (decrypted provider headers plus the caller's user context) once
 /// per app and passes them to every request of the MCP client session.
@@ -171,45 +211,76 @@ pub struct StreamableSession {
     /// `Mcp-Session-Id` from `initialize`; stateful servers reject every later
     /// request that omits it.
     session_id: Option<String>,
+    /// Whether the deferred `notifications/initialized` has been sent.
+    initialized: bool,
     next_id: i64,
 }
 
 impl StreamableSession {
-    /// Run the `initialize` handshake and send `notifications/initialized`.
+    /// Run the `initialize` handshake.
+    ///
+    /// `notifications/initialized` is deferred to [`Self::send_initialized`].
+    /// The source client writes it through the transport's background writer,
+    /// so `initialize()` returns as soon as the message is queued and the
+    /// caller's next synchronous database read runs before the POST leaves the
+    /// process. Sending it here would block the caller ahead of its own reads
+    /// and split the recorded `initialize` / read / `initialized` order.
     pub async fn open(url: &str, headers: &[(String, String)]) -> Result<Self, McpError> {
-        let client = HttpClient::builder()
-            .connect_timeout(REQUEST_TIMEOUT)
-            .read_timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|error| McpError::Transport(error.to_string()))?;
+        let client = if crate::oauth::personal::PUBLIC
+            .try_with(|v| *v)
+            .unwrap_or(false)
+        {
+            crate::oauth::personal::client(url)
+                .await
+                .map_err(|_| McpError::Transport("Invalid public MCP endpoint".into()))?
+        } else {
+            shared_client()?
+        };
         let endpoint: Endpoint = client
             .endpoint(url)
             .map_err(|error| McpError::Transport(error.to_string()))?;
 
-        let initialize_request = session_request(&endpoint, &initialize_body(), headers, None);
+        let initialize_request = session_request(&endpoint, &initialize_body(), headers, None)?;
         let (initialize_result, session_id): (InitializeResult, Option<String>) = decode_payload(
             initialize_request
                 .send()
                 .await
-                .map_err(|error| McpError::Transport(error.to_string()))?,
+                .map_err(|error| send_error("initialize", error))?,
             Some(&json!(0)),
         )
         .await?;
         let protocol_version = initialize_result.protocol_version;
 
+        Ok(Self {
+            endpoint,
+            headers: headers.to_vec(),
+            protocol_version,
+            session_id,
+            initialized: false,
+            next_id: 1,
+        })
+    }
+
+    /// Send the deferred `notifications/initialized` once, before the first
+    /// request that follows it. Idempotent.
+    async fn send_initialized(&mut self) -> Result<(), McpError> {
+        if self.initialized {
+            return Ok(());
+        }
         let mut notification_request = session_request(
-            &endpoint,
+            &self.endpoint,
             &initialized_notification_body(),
-            headers,
-            session_id.as_deref(),
-        );
-        if let Some(version) = protocol_version.as_deref() {
+            &self.headers,
+            self.session_id.as_deref(),
+        )?;
+        if let Some(version) = self.protocol_version.as_deref() {
             notification_request = notification_request.header("mcp-protocol-version", version);
         }
         let notification_response = notification_request
             .send()
             .await
-            .map_err(|error| McpError::Transport(error.to_string()))?;
+            .map_err(|error| send_error("notifications/initialized", error))?;
+        super::admission::observe(&notification_response);
         let notification_status = notification_response.status();
         // A 202 with an empty body completes the notification; the body is
         // consumed to EOF for the HTTP profile contract.
@@ -217,14 +288,8 @@ impl StreamableSession {
         if !notification_status.is_success() {
             return Err(status_error(notification_status.as_u16()));
         }
-
-        Ok(Self {
-            endpoint,
-            headers: headers.to_vec(),
-            protocol_version,
-            session_id,
-            next_id: 1,
-        })
+        self.initialized = true;
+        Ok(())
     }
 
     /// Send one request and return its raw `result` payload.
@@ -233,6 +298,7 @@ impl StreamableSession {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, McpError> {
+        self.send_initialized().await?;
         let id = self.next_id;
         self.next_id += 1;
         let mut body = json!({"jsonrpc": "2.0", "id": id, "method": method});
@@ -244,7 +310,7 @@ impl StreamableSession {
             &body,
             &self.headers,
             self.session_id.as_deref(),
-        );
+        )?;
         if let Some(version) = self.protocol_version.as_deref() {
             request = request.header("mcp-protocol-version", version);
         }
@@ -252,7 +318,7 @@ impl StreamableSession {
             request
                 .send()
                 .await
-                .map_err(|error| McpError::Transport(error.to_string()))?,
+                .map_err(|error| send_error(method, error))?,
             Some(&json!(id)),
         )
         .await?;
@@ -309,6 +375,89 @@ pub async fn call_tool_for_transport(
     Ok(ToolCall::from_result(&result))
 }
 
+/// One open MCP session over whichever transport `_mcp_session` selects for the
+/// app. The connector-runtime tool call keeps a single session open so the
+/// `initialize` / `notifications/initialized` / `tools/list` / `tools/call`
+/// id progression matches the source client.
+pub(crate) enum McpSession {
+    Streamable(StreamableSession),
+    Sse(super::mcp_sse::SseSession),
+}
+
+impl McpSession {
+    /// Open the transport the app configures (`sse` or streamable HTTP) and run
+    /// its handshake, exactly like `ConnectorRuntimeService._mcp_session`.
+    pub(crate) async fn open(
+        transport: &str,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<Self, McpError> {
+        if transport == "sse" {
+            Ok(Self::Sse(
+                super::mcp_sse::SseSession::open(url, headers).await?,
+            ))
+        } else {
+            Ok(Self::Streamable(
+                StreamableSession::open(url, headers).await?,
+            ))
+        }
+    }
+
+    /// Send one JSON-RPC request on the open session.
+    pub(crate) async fn request(
+        &mut self,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, McpError> {
+        match self {
+            Self::Streamable(session) => session.request(method, params).await,
+            Self::Sse(session) => session.request(method, params).await,
+        }
+    }
+}
+
+/// `_list_all_tools`: every page of `tools/list` on an open session.
+pub(crate) async fn list_tools_session(
+    session: &mut McpSession,
+) -> Result<Vec<UpstreamTool>, McpError> {
+    let mut tools: Vec<UpstreamTool> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors: Vec<String> = Vec::new();
+    loop {
+        let params = cursor.as_deref().map(|cursor| json!({ "cursor": cursor }));
+        let result: ToolsListResult =
+            serde_json::from_value(session.request("tools/list", params).await?)
+                .map_err(|error| McpError::Transport(error.to_string()))?;
+        for tool in result.tools {
+            tools.push(tool.into_upstream_tool());
+        }
+        cursor = result.next_cursor;
+        match cursor.as_deref() {
+            None => return Ok(tools),
+            Some(next) => {
+                if seen_cursors.iter().any(|seen| seen == next) {
+                    return Err(McpError::Transport(
+                        "MCP tools/list returned a repeated cursor".into(),
+                    ));
+                }
+                seen_cursors.push(next.to_string());
+            }
+        }
+    }
+}
+
+/// `_find_tool`: the first tool of the full `tools/list` surface with this
+/// upstream name.
+pub(crate) async fn find_tool(
+    session: &mut McpSession,
+    name: &str,
+) -> Result<Option<UpstreamTool>, McpError> {
+    Ok(list_tools_session(session)
+        .await?
+        .into_iter()
+        .find(|tool| tool.name == name))
+}
+
 /// List every tool from the streamable-HTTP MCP server at `url`, sending
 /// `headers` on every JSON-RPC request of the session.
 pub async fn list_tools_with_headers(
@@ -343,17 +492,21 @@ pub async fn list_tools_with_headers(
 }
 
 /// Build one JSON-RPC POST request of an MCP session: the source's `httpx`
-/// client sends `application/json` with the streamable-HTTP accept pair, plus
-/// the session headers supplied by `_server_config`.
+/// client sends `application/json` with the streamable-HTTP accept pair, its
+/// default user agent, plus the session headers supplied by `_server_config`.
 fn session_request(
     endpoint: &Endpoint,
     body: &impl serde::Serialize,
     headers: &[(String, String)],
     session_id: Option<&str>,
-) -> brz_http::RequestBuilder {
+) -> Result<brz_http::RequestBuilder, McpError> {
     let mut request = endpoint
-        .post()
+        .client()
+        .with_context(&brz_ctx::Context::current())
+        .post(endpoint.url().clone())
+        .map_err(|error| McpError::Transport(error.to_string()))?
         .header("accept", "application/json, text/event-stream")
+        .header("user-agent", super::SOURCE_USER_AGENT)
         .json(body);
     if let Some(session_id) = session_id {
         request = request.header("mcp-session-id", session_id);
@@ -361,7 +514,7 @@ fn session_request(
     for (name, value) in headers {
         request = request.header(name, value);
     }
-    request
+    Ok(request)
 }
 
 /// Read one JSON-RPC response and decode its `result`, returning the
@@ -378,6 +531,7 @@ async fn decode_payload<T>(
 where
     T: for<'de> Deserialize<'de>,
 {
+    super::admission::observe(&response);
     let status = response.status();
     let session_id = response
         .headers()
@@ -471,421 +625,8 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(super) use tests::spawn_sse_server;
 
-    #[test]
-    fn handshake_uses_source_protocol_version() {
-        let initialize = json!({
-            "jsonrpc": "2.0",
-            "id": 0,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": HANDSHAKE_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "mcp", "version": "0.1.0"},
-            },
-        });
-        assert_eq!(initialize["params"]["protocolVersion"], "2025-11-25");
-        assert_eq!(initialize["params"]["clientInfo"]["name"], "mcp");
-        assert_eq!(initialize["params"]["clientInfo"]["version"], "0.1.0");
-    }
-
-    #[test]
-    fn tool_definition_keeps_input_schema_and_annotations() {
-        let tool: ToolDefinition = serde_json::from_value(json!({
-            "name": "get_capabilities",
-            "title": "Get Capabilities",
-            "description": "Return the capabilities.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-                "additionalProperties": false,
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false,
-            },
-        }))
-        .expect("recorded tools/list entry decodes");
-        assert_eq!(tool.name, "get_capabilities");
-        assert_eq!(tool.title.as_deref(), Some("Get Capabilities"));
-        assert_eq!(
-            tool.input_schema
-                .as_ref()
-                .map(brz_json::OpaqueJson::to_value),
-            Some(json!({
-                "type": "object",
-                "properties": {},
-                "required": [],
-                "additionalProperties": false,
-            }))
-        );
-        assert_eq!(
-            tool.annotations
-                .as_ref()
-                .map(brz_json::OpaqueJson::to_value),
-            Some(json!({
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false,
-            }))
-        );
-    }
-
-    #[test]
-    fn tool_definition_tolerates_missing_optional_members() {
-        let tool: ToolDefinition = serde_json::from_value(json!({"name": "bare"}))
-            .expect("a tool without hints still decodes");
-        assert_eq!(tool.name, "bare");
-        assert_eq!(tool.title, None);
-        assert_eq!(tool.description, None);
-        assert!(tool.input_schema.is_none());
-        assert!(tool.annotations.is_none());
-    }
-
-    /// One scripted answer the fixture returns for the next request.
-    struct Scripted {
-        status: u16,
-        content_type: &'static str,
-        headers: Vec<(&'static str, &'static str)>,
-        body: String,
-        /// Keep the socket open after writing, like a server holding an SSE tail.
-        hold_open: bool,
-    }
-
-    type RecordedHeaders = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
-
-    /// Serve one connection per scripted answer, recording every request head.
-    async fn serve_script(script: Vec<Scripted>) -> (String, RecordedHeaders) {
-        use tokio::io::AsyncWriteExt as _;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let recorded: RecordedHeaders = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let recorder = std::sync::Arc::clone(&recorded);
-        tokio::spawn(async move {
-            let mut remaining = script.into_iter();
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let Some(answer) = remaining.next() else {
-                    return;
-                };
-                let head = read_request_head(&mut stream).await;
-                recorder.lock().unwrap().push(head);
-                let mut raw = format!(
-                    "HTTP/1.1 {} X\r\ncontent-type: {}\r\n",
-                    answer.status, answer.content_type
-                );
-                for (name, value) in &answer.headers {
-                    raw.push_str(&format!("{name}: {value}\r\n"));
-                }
-                raw.push_str(&format!("content-length: {}\r\n", answer.body.len()));
-                raw.push_str("connection: close\r\n\r\n");
-                raw.push_str(&answer.body);
-                let _ = stream.write_all(raw.as_bytes()).await;
-                if answer.hold_open {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                }
-            }
-        });
-        (format!("http://{address}/mcp"), recorded)
-    }
-
-    /// Read one request's header block and body, returning the lowercased head.
-    async fn read_request_head(stream: &mut tokio::net::TcpStream) -> Vec<(String, String)> {
-        use tokio::io::AsyncReadExt as _;
-        let mut buffer = Vec::new();
-        let mut chunk = [0_u8; 2048];
-        loop {
-            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buffer[..position]).to_string();
-                let length = head
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())?
-                    })
-                    .unwrap_or(0);
-                let start = position + 4;
-                while buffer.len() < start + length {
-                    let read = stream.read(&mut chunk).await.unwrap_or(0);
-                    if read == 0 {
-                        break;
-                    }
-                    buffer.extend_from_slice(&chunk[..read]);
-                }
-                return head
-                    .lines()
-                    .skip(1)
-                    .filter_map(|line| line.split_once(':'))
-                    .map(|(name, value)| {
-                        (name.trim().to_ascii_lowercase(), value.trim().to_string())
-                    })
-                    .collect();
-            }
-            let read = stream.read(&mut chunk).await.unwrap_or(0);
-            if read == 0 {
-                return Vec::new();
-            }
-            buffer.extend_from_slice(&chunk[..read]);
-        }
-    }
-
-    fn header_value(head: &[(String, String)], name: &str) -> Option<String> {
-        head.iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-    }
-
-    /// A stateful server hands out `Mcp-Session-Id` on `initialize`; every later
-    /// request of the session must echo it.
-    #[tokio::test]
-    async fn stateful_servers_receive_the_session_id_on_later_requests() {
-        let (url, recorded) = serve_script(vec![
-            Scripted {
-                status: 200,
-                content_type: "application/json",
-                headers: vec![("mcp-session-id", "sess-42")],
-                body: json!({
-                    "jsonrpc": "2.0",
-                    "id": 0,
-                    "result": {"protocolVersion": "2025-06-18"},
-                })
-                .to_string(),
-                hold_open: false,
-            },
-            Scripted {
-                status: 202,
-                content_type: "application/json",
-                headers: vec![],
-                body: String::new(),
-                hold_open: false,
-            },
-            Scripted {
-                status: 200,
-                content_type: "application/json",
-                headers: vec![],
-                body: json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}).to_string(),
-                hold_open: false,
-            },
-        ])
-        .await;
-
-        let tools = list_tools_with_headers(&url, &[]).await.unwrap();
-        assert!(tools.is_empty());
-
-        let heads = recorded.lock().unwrap().clone();
-        assert_eq!(heads.len(), 3);
-        assert_eq!(header_value(&heads[0], "mcp-session-id"), None);
-        assert_eq!(
-            header_value(&heads[1], "mcp-session-id").as_deref(),
-            Some("sess-42")
-        );
-        assert_eq!(
-            header_value(&heads[2], "mcp-session-id").as_deref(),
-            Some("sess-42")
-        );
-    }
-
-    /// An event-stream answer is decoded when its reply arrives, without waiting
-    /// for the server to close the connection.
-    #[tokio::test]
-    async fn event_stream_replies_are_decoded_without_waiting_for_eof() {
-        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}\n\n";
-        let (url, _) = serve_script(vec![
-            Scripted {
-                status: 200,
-                content_type: "application/json",
-                headers: vec![],
-                body: json!({
-                    "jsonrpc": "2.0",
-                    "id": 0,
-                    "result": {"protocolVersion": "2025-06-18"},
-                })
-                .to_string(),
-                hold_open: false,
-            },
-            Scripted {
-                status: 202,
-                content_type: "application/json",
-                headers: vec![],
-                body: String::new(),
-                hold_open: false,
-            },
-            Scripted {
-                status: 200,
-                content_type: "text/event-stream",
-                headers: vec![],
-                body: sse.to_string(),
-                hold_open: true,
-            },
-        ])
-        .await;
-
-        let tools = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            list_tools_with_headers(&url, &[]),
-        )
-        .await
-        .expect("the SSE reply must resolve before the connection closes")
-        .unwrap();
-
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].name, "echo");
-    }
-
-    /// `tools/call` may also answer with an event stream.
-    #[tokio::test]
-    async fn tool_calls_decode_event_stream_results() {
-        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}}\n\n";
-        let (url, _) = serve_script(vec![
-            Scripted {
-                status: 200,
-                content_type: "application/json",
-                headers: vec![],
-                body: json!({
-                    "jsonrpc": "2.0",
-                    "id": 0,
-                    "result": {"protocolVersion": "2025-06-18"},
-                })
-                .to_string(),
-                hold_open: false,
-            },
-            Scripted {
-                status: 202,
-                content_type: "application/json",
-                headers: vec![],
-                body: String::new(),
-                hold_open: false,
-            },
-            Scripted {
-                status: 200,
-                content_type: "text/event-stream",
-                headers: vec![],
-                body: sse.to_string(),
-                hold_open: true,
-            },
-        ])
-        .await;
-
-        let call = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            call_tool_for_transport("streamable-http", &url, &[], "echo", &json!({})),
-        )
-        .await
-        .expect("the SSE reply must resolve before the connection closes")
-        .unwrap();
-
-        assert!(!call.is_error);
-        assert_eq!(call.content[0]["text"], json!("ok"));
-    }
-
-    /// One event split across two writes still decodes.
-    #[tokio::test]
-    async fn event_stream_events_split_across_chunks_are_reassembled() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let sse_head = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,";
-        let sse_tail = "\"result\":{\"tools\":[{\"name\":\"split\"}]}}\n\n";
-        tokio::spawn(async move {
-            let answers = [
-                (
-                    "application/json",
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": 0,
-                        "result": {"protocolVersion": "2025-06-18"},
-                    })
-                    .to_string(),
-                ),
-                ("application/json", String::new()),
-                ("text/event-stream", String::new()),
-            ];
-            for (content_type, body) in answers {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut buffer = Vec::new();
-                let mut chunk = [0_u8; 1024];
-                loop {
-                    let read = stream.read(&mut chunk).await.unwrap_or(0);
-                    if read == 0 {
-                        break;
-                    }
-                    buffer.extend_from_slice(&chunk[..read]);
-                    if String::from_utf8_lossy(&buffer).contains("\r\n\r\n") {
-                        break;
-                    }
-                }
-                // The event stream has no declared length: it is delimited by
-                // the connection close, like a server streaming a session.
-                let head = if content_type == "text/event-stream" {
-                    format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n"
-                    )
-                } else {
-                    format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                        body.len()
-                    )
-                };
-                let _ = stream.write_all(head.as_bytes()).await;
-                if content_type == "text/event-stream" {
-                    let _ = stream.write_all(sse_head.as_bytes()).await;
-                    let _ = stream.flush().await;
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    let _ = stream.write_all(sse_tail.as_bytes()).await;
-                } else if !body.is_empty() {
-                    let _ = stream.write_all(body.as_bytes()).await;
-                }
-            }
-        });
-
-        let tools = list_tools_with_headers(&format!("http://{address}/mcp"), &[])
-            .await
-            .unwrap();
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].name, "split");
-    }
-
-    /// Streamable-HTTP answers keep the same classification as the SSE
-    /// transport: 401/403 mean the credential was rejected, 5xx is a transport
-    /// failure that keeps the grant.
-    #[tokio::test]
-    async fn streamable_http_status_classes_match_the_grant_contract() {
-        let (url, _) = serve_script(vec![Scripted {
-            status: 401,
-            content_type: "application/json",
-            headers: vec![],
-            body: String::new(),
-            hold_open: false,
-        }])
-        .await;
-        assert!(matches!(
-            list_tools_with_headers(&url, &[]).await.unwrap_err(),
-            McpError::Unauthorized(_)
-        ));
-
-        let (url, _) = serve_script(vec![Scripted {
-            status: 500,
-            content_type: "application/json",
-            headers: vec![],
-            body: String::new(),
-            hold_open: false,
-        }])
-        .await;
-        assert!(matches!(
-            list_tools_with_headers(&url, &[]).await.unwrap_err(),
-            McpError::Transport(_)
-        ));
-    }
-}
+#[cfg(test)]
+#[path = "mcp_tests.rs"]
+mod tests;

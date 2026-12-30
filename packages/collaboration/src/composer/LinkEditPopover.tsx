@@ -34,9 +34,7 @@ export function LinkEditPopover({
   const { openExternalUrl } = useMarkdownServices()
   const portalTheme = useCollaborationPortalTheme()
   const editor = useRef(
-    typeof document === 'undefined'
-      ? null
-      : (document.activeElement as HTMLElement | null),
+    typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)
   )
   const [mode, setMode] = useState<'none' | 'text' | 'url'>('none')
   const [draftText, setDraftText] = useState(payload.label || payload.url)
@@ -117,7 +115,6 @@ export function LinkEditPopover({
               onClick={() => setMode('text')}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary"
               aria-label={t('workbench.edit_link_text')}
-              title={t('workbench.edit_link_text')}
             >
               <Pencil className="h-4 w-4" />
             </ControlButton>
@@ -128,7 +125,6 @@ export function LinkEditPopover({
               onClick={() => setMode('url')}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary"
               aria-label={t('workbench.edit_link_url')}
-              title={t('workbench.edit_link_url')}
             >
               <Link2 className="h-4 w-4" />
             </ControlButton>
@@ -137,7 +133,6 @@ export function LinkEditPopover({
               data-testid="link-edit-remove"
               onClick={onRemove}
               aria-label={t('workbench.remove_link_preview')}
-              title={t('workbench.remove_link_preview')}
             />
           </div>
         ) : (
@@ -147,23 +142,17 @@ export function LinkEditPopover({
                 type="text"
                 autoFocus
                 value={textMode ? draftText : draftUrl}
-                aria-label={t(
-                  textMode
-                    ? 'workbench.edit_link_text'
-                    : 'workbench.edit_link_url',
-                )}
+                aria-label={t(textMode ? 'workbench.edit_link_text' : 'workbench.edit_link_url')}
                 aria-invalid={urlError || undefined}
-                data-testid={
-                  textMode ? 'link-edit-text-input' : 'link-edit-url-input'
-                }
-                onChange={(event) => {
+                data-testid={textMode ? 'link-edit-text-input' : 'link-edit-url-input'}
+                onChange={event => {
                   if (textMode) setDraftText(event.target.value)
                   else {
                     setDraftUrl(event.target.value)
                     setUrlError(false)
                   }
                 }}
-                onKeyDown={(event) => {
+                onKeyDown={event => {
                   if (event.key === 'Enter' && !isImeEnterEvent(event)) {
                     event.preventDefault()
                     commit()
@@ -176,9 +165,7 @@ export function LinkEditPopover({
                 size="icon"
                 type="button"
                 aria-label={confirmLabel}
-                data-testid={
-                  textMode ? 'link-edit-confirm-text' : 'link-edit-confirm-url'
-                }
+                data-testid={textMode ? 'link-edit-confirm-text' : 'link-edit-confirm-url'}
                 onClick={commit}
               >
                 <Check className="h-4 w-4" aria-hidden="true" />

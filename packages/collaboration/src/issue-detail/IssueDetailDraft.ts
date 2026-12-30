@@ -67,7 +67,6 @@ export interface IssueDetailDraftInitial<TWorkflow = unknown> extends Partial<
 export interface IssueDetailDraftOptions<TWorkflow = unknown> {
   source: IssueDetailDraftSource<TWorkflow> | null
   storage?: { key: string; milestoneId: string | null }
-  allowedParentIds?: readonly string[]
   initial: IssueDetailDraftInitial<TWorkflow>
   normalizeDescription?: (description: string) => string
   startDateFromSource?: (startAt: string | null) => string
@@ -75,7 +74,9 @@ export interface IssueDetailDraftOptions<TWorkflow = unknown> {
   pendingFields?: ReadonlySet<string>
 }
 
+type DescriptionBase = Pick<IssueDetailDraftSource, 'description' | 'version'>
 type CachedIssueDraft = {
+  descriptionBase?: DescriptionBase
   source: IssueDetailDraftSource
   draft: IssueDetailDraftValue
 }
@@ -126,7 +127,23 @@ export function parseIssueAssigneeTarget(target: IssueAssigneeTarget): {
   }
 }
 
+/** Project Agents and groups need a persisted Issue for runner selection and assignment. */
+export function issueCreationAssignment(
+  target: IssueAssigneeTarget,
+  projectId: string,
+  notifyAssignee: boolean
+) {
+  const { assigneeUserId, assigneeAgentId, assigneeGroupId } = parseIssueAssigneeTarget(target)
+  if (assigneeUserId != null)
+    return { assignee_user_id: assigneeUserId, notify_assignee: notifyAssignee }
+  if (projectId && (assigneeAgentId || assigneeGroupId)) return { assignment_pending: true }
+  if (assigneeAgentId) return { assignee_agent_id: assigneeAgentId }
+  if (assigneeGroupId) return { assignee_group_id: assigneeGroupId }
+  return {}
+}
+
 function equalTags(left: string[], right: string[]): boolean {
+  if (left === right) return true
   return left.length === right.length && left.every((tag, index) => tag === right[index])
 }
 
@@ -205,33 +222,34 @@ function createIssueDraftState<TWorkflow>(
     assigneeTarget: initial.assigneeTarget ?? '',
     workflow: initial.workflow ?? null,
   }
+  let baselineDraft = baseline ? from(baseline) : null
   let draft: IssueDetailDraftValue<TWorkflow> = cached
     ? (cached.draft as IssueDetailDraftValue<TWorkflow>)
-    : options.source
-      ? from(options.source)
-      : initialDraft
+    : (baselineDraft ?? initialDraft)
+  let descriptionBase = cached?.descriptionBase
   const restoredContentDirty = Boolean(
     cached &&
     (cached.draft.title !== cached.source.title ||
       cached.draft.description !==
         (options.normalizeDescription ?? identityDescription)(cached.source.description ?? ''))
   )
-  const dirty = () => {
-    const source = options.source ? from(options.source) : initialDraft
-    const title = options.source ? draft.title.trim() : draft.title
-    return (
-      title !== source.title ||
-      draft.description !== source.description ||
-      draft.status !== source.status ||
-      draft.priority !== source.priority ||
-      draft.parentId !== source.parentId ||
-      draft.startDate !== source.startDate ||
-      draft.dueDate !== source.dueDate ||
-      !equalTags(draft.tags, source.tags) ||
-      draft.assigneeTarget !== source.assigneeTarget ||
-      JSON.stringify(draft.workflow) !== JSON.stringify(source.workflow)
-    )
-  }
+  const differsFrom = (source: IssueDetailDraftValue<TWorkflow>, title = draft.title) =>
+    title !== source.title ||
+    draft.description !== source.description ||
+    draft.status !== source.status ||
+    draft.priority !== source.priority ||
+    draft.parentId !== source.parentId ||
+    draft.startDate !== source.startDate ||
+    draft.dueDate !== source.dueDate ||
+    !equalTags(draft.tags, source.tags) ||
+    draft.assigneeTarget !== source.assigneeTarget ||
+    (draft.workflow !== source.workflow &&
+      JSON.stringify(draft.workflow) !== JSON.stringify(source.workflow))
+  // Saving trims a title, but reopening an editor must restore exactly what was typed.
+  const dirty = () =>
+    options.source
+      ? differsFrom(from(options.source), draft.title.trim())
+      : differsFrom(initialDraft)
   let snapshot = { draft, dirty: dirty(), restoredContentDirty }
   const listeners = new Set<() => void>()
   let stored: string | null | undefined
@@ -265,9 +283,10 @@ function createIssueDraftState<TWorkflow>(
         else localStorage.setItem(options.storage.key, value)
       }
     }
-    if (!cacheKey || !cache || !baseline) return
-    if (JSON.stringify(from(baseline)) === JSON.stringify(draft)) cache.delete(cacheKey)
-    else cache.set(cacheKey, { source: baseline, draft } as CachedIssueDraft)
+    if (!cacheKey || !cache || !baseline || !baselineDraft || snapshot.draft === draft) return
+    if (differsFrom(baselineDraft))
+      cache.set(cacheKey, { source: baseline, draft, descriptionBase })
+    else cache.delete(cacheKey)
   }
   const publish = () => {
     const nextDirty = dirty()
@@ -276,7 +295,13 @@ function createIssueDraftState<TWorkflow>(
     listeners.forEach(listener => listener())
   }
   const setDraft = (value: SetStateAction<IssueDetailDraftValue<TWorkflow>>) => {
+    const previous = draft
     draft = typeof value === 'function' ? value(draft) : value
+    if (baseline && draft.description !== previous.description) {
+      if (draft.description === baselineDraft?.description) descriptionBase = undefined
+      else if (!descriptionBase)
+        descriptionBase = { version: baseline.version, description: baseline.description }
+    }
     persist()
     publish()
     return snapshot.dirty
@@ -284,26 +309,23 @@ function createIssueDraftState<TWorkflow>(
   return {
     getSnapshot: () => snapshot,
     getDraft: () => draft,
+    getDescriptionBase: () => descriptionBase,
     subscribe(next: IssueDetailDraftOptions<TWorkflow>, listener: () => void) {
       options = next
       if (next.source && baseline !== next.source) {
+        const incoming = from(next.source)
         draft = mergeIssueDraft(
           draft,
-          baseline ? from(baseline) : null,
-          from(next.source),
+          baselineDraft,
+          incoming,
           baseline?.id === next.source.id &&
             baseline.cloud_project_id === next.source.cloud_project_id,
           next.pendingFields
         )
+        baselineDraft = incoming
+        if (draft.description === incoming.description) descriptionBase = undefined
         baseline = next.source
       }
-      if (
-        !next.source &&
-        draft.parentId &&
-        next.allowedParentIds?.length &&
-        !next.allowedParentIds.includes(draft.parentId)
-      )
-        draft = { ...draft, parentId: '' }
       listeners.add(listener)
       persist()
       publish()
@@ -349,7 +371,6 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
   const {
     source,
     storage,
-    allowedParentIds,
     initial,
     pendingFields,
     normalizeDescription,
@@ -362,7 +383,6 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
         {
           source,
           storage,
-          allowedParentIds,
           initial,
           pendingFields,
           normalizeDescription,
@@ -375,7 +395,6 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
       state,
       source,
       storage,
-      allowedParentIds,
       initial,
       pendingFields,
       normalizeDescription,
@@ -389,6 +408,7 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
     setDraft: state.setDraft,
     setField: state.setField,
     getDraft: state.getDraft,
+    getDescriptionBase: state.getDescriptionBase,
   }
 }
 

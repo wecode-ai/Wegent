@@ -10,9 +10,11 @@
 //! whose terminal turn matches a forwarded activity row, and returns the changed
 //! activity views. Nothing in the report is trusted beyond identity + outcome.
 
-use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlService, MysqlTransaction};
+use brz_redis::RedisService;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
+use wegent_project_notifications::IssueImRecipientResolver;
 
 use crate::background_jobs::project::completion::Message;
 use crate::device_identity::{device_identity_ids, resolve_owned_device_alias_on};
@@ -20,20 +22,17 @@ use wegent_runtime_work::require_project_chat_scope;
 
 use super::device_reconcile::apply_snapshot;
 use super::execution_aggregate::ExecutionRow;
-use super::runtime_projection::{execution_for_runtime, owned_identity_ids, reload_execution};
+use super::runtime_projection::{
+    execution_for_runtime, is_collaboration_member, owned_identity_ids, reload_execution,
+};
 
 /// Snapshot turn statuses accepted by the schema.
 const TURN_STATUSES: [&str; 5] = ["done", "failed", "cancelled", "running", "unknown"];
-/// `TASK_AI_STATE_KEY`.
 const TASK_AI_STATE_KEY: &str = "ai_state";
-/// `EXECUTION_STATE_KEY`.
 const EXECUTION_STATE_KEY: &str = "execution_state";
-/// `EXECUTION_UPDATED_AT_KEY`.
 const EXECUTION_UPDATED_AT_KEY: &str = "execution_updated_at";
-/// `CONTENT_REVISION_KEY` / `READ_REVISIONS_KEY`.
 const CONTENT_REVISION_KEY: &str = "content_revision";
 const READ_REVISIONS_KEY: &str = "read_revisions";
-/// `INITIAL_CONTENT_REVISION`.
 const INITIAL_CONTENT_REVISION: i64 = 1;
 /// `_EXECUTION_STATE_FROM_AI_STATUS`.
 const EXECUTION_STATE_FROM_AI_STATUS: [(&str, &str); 5] = [
@@ -327,7 +326,7 @@ pub(crate) struct Reconciled {
 
 /// `reconcile_execution_snapshot`.
 pub(crate) async fn reconcile(
-    state: &crate::state::AppState,
+    mysql: &MysqlService,
     transaction: &mut brz_mysql::MysqlTransactionService,
     user_id: i64,
     snapshot: &Snapshot,
@@ -362,7 +361,7 @@ pub(crate) async fn reconcile(
             continue;
         }
         require_project_chat_scope(
-            &state.mysql,
+            mysql,
             user_id,
             &row.project_id,
             Some(row.task_id.as_str()).filter(|value| !value.is_empty()),
@@ -372,6 +371,12 @@ pub(crate) async fn reconcile(
         .map_err(scope_error)?;
         candidates.push((row.clone(), turn.clone()));
     }
+    wegent_project_coordination::project_execution::lock_execution_issues(
+        transaction,
+        candidates.iter().map(|(row, _)| row.task_id.as_str()),
+    )
+    .await
+    .map_err(mysql_error)?;
     let mut changed = Vec::new();
     let mut changed_items = Vec::new();
     let mut effects = Vec::new();
@@ -502,6 +507,27 @@ async fn persist_outcome(
             || execution.cloud_project_id.as_deref() != Some(current.project_id.as_str())
             || execution.loop_item_id.as_deref() != Some(current.task_id.as_str());
         if mismatched {
+            return Ok(None);
+        }
+        // A revoked execution can only publish cancellation. A member missing
+        // its report must wait for the authoritative completion. Neither may
+        // set a completed turn on the activity from the desktop snapshot.
+        let needs_report = status == "completed"
+            && execution.status.as_deref() != Some("completed")
+            && is_collaboration_member(execution);
+        if execution.authorization_revoked() || needs_report {
+            if let Some(effect) = apply_snapshot(
+                transaction,
+                &super::runtime_projection::ProjectActivities,
+                execution,
+                status,
+                false,
+                Some(turn_status),
+            )
+            .await?
+            {
+                effects.push(effect);
+            }
             return Ok(None);
         }
     }
@@ -691,7 +717,7 @@ async fn update_task_ai_state<T: MysqlTransaction>(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(random_uuid_v4);
+        .unwrap_or_else(super::project_chat_messages::uuid4);
     let mut next = previous.clone();
     next.insert("run_id".into(), json!(run_id));
     next.insert("status".into(), json!(status));
@@ -770,25 +796,6 @@ async fn update_task_ai_state<T: MysqlTransaction>(
         )
         .await
         .map(|_| ())
-}
-
-/// `str(uuid.uuid4())`-shaped random identity (`uuid.uuid7` is unavailable in
-/// the source runtime this recording was made on).
-fn random_uuid_v4() -> String {
-    use std::fmt::Write as _;
-
-    let mut bytes = [0_u8; 16];
-    getrandom::getrandom(&mut bytes).expect("OS randomness is available");
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let mut out = String::with_capacity(36);
-    for (index, byte) in bytes.iter().enumerate() {
-        if matches!(index, 4 | 6 | 8 | 10) {
-            out.push('-');
-        }
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// `advance_content_revision` for a task metadata document.
@@ -915,7 +922,9 @@ fn decode_snapshot_error(reason: &str) -> Option<SnapshotError> {
 
 /// `on_project_chat_execution_snapshot`: validate, reconcile and answer.
 pub(crate) async fn handle(
-    state: &crate::state::AppState,
+    mysql: &MysqlService,
+    redis: Option<&RedisService>,
+    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     runtime: &std::sync::Arc<super::runtime::SocketRuntime>,
     user_id: i64,
     data: &Value,
@@ -924,10 +933,9 @@ pub(crate) async fn handle(
         Ok(snapshot) => snapshot,
         Err(error) => return error.ack(),
     };
-    let outcome = state
-        .mysql
+    let outcome = mysql
         .with_transaction(async |transaction| {
-            reconcile(state, transaction, user_id, &snapshot)
+            reconcile(mysql, transaction, user_id, &snapshot)
                 .await
                 .map_err(as_mysql_error)
         })
@@ -956,7 +964,7 @@ pub(crate) async fn handle(
             tracing::warn!(%error, room, "project chat snapshot local delivery failed");
         }
         super::device_lifecycle::publish_room_event(
-            state,
+            redis,
             super::device_runtime_event::PROJECT_CHAT_CREATED_EVENT,
             message,
             super::device_runtime_event::RUNTIME_NAMESPACE,
@@ -965,20 +973,23 @@ pub(crate) async fn handle(
         .await;
     }
     for item_id in &reconciled.changed_items {
-        publish_item_change(state, runtime, item_id, 0).await;
+        publish_item_change(mysql, redis, runtime, item_id, 0).await;
     }
     for effect in reconciled.effects {
-        super::runtime_projection::deliver(effect, state, runtime).await;
+        super::runtime_projection::deliver(effect, mysql, redis, issue_im_recipient, runtime).await;
     }
     json!({"ok": true, "result": reconciled.messages})
 }
 
 #[path = "project_chat_snapshot_publication.rs"]
 mod publication;
-pub(super) use publication::{publish_item_change, publish_item_change_with_reason};
+pub(crate) use publication::publish_committed_item_change;
+pub(super) use publication::{
+    publish_item_change, publish_item_change_with_reason, publish_transcript_change,
+};
 
 #[cfg(test)]
 #[path = "project_chat_snapshot_tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::verify_snapshot_timestamp;
+pub(crate) use tests::{verify_revoked_snapshot, verify_snapshot_timestamp};

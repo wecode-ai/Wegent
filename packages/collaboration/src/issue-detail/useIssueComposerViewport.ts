@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { scrollContentRoot } from '../readableScrollRequest'
 import { findTaskCommentScrollContainer } from './useIssueActivityScroll'
 
 /** Reserve the sticky composer's inset for browser focus and scrollIntoView. */
@@ -10,6 +11,10 @@ export function useIssueComposerViewport(enabled: boolean) {
     const viewport = findTaskCommentScrollContainer(composer)
     if (!viewport) return
     const previous = viewport.style.scrollPaddingBottom
+    const previousInset = {
+      value: viewport.style.getPropertyValue('--task-comment-bar-inset'),
+      priority: viewport.style.getPropertyPriority('--task-comment-bar-inset'),
+    }
     const margins = new Map<HTMLElement, { value: string; priority: string }>()
     const update = () => {
       const bounds = viewport.getBoundingClientRect()
@@ -32,6 +37,7 @@ export function useIssueComposerViewport(enabled: boolean) {
       viewport.style.scrollPaddingBottom = inset
         ? `var(--task-comment-focused-scroll-inset, ${inset}px)`
         : previous
+      viewport.style.setProperty('--task-comment-bar-inset', `${inset}px`)
       for (const question of questions) {
         if (!margins.has(question.element)) {
           margins.set(question.element, {
@@ -66,10 +72,7 @@ export function useIssueComposerViewport(enabled: boolean) {
     observer.observe(composer)
     observer.observe(viewport)
     // Preceding content can move a question without resizing the question itself.
-    let content = composer
-    while (content.parentElement && content.parentElement !== viewport)
-      content = content.parentElement
-    observer.observe(content)
+    observer.observe(scrollContentRoot(composer, viewport))
     const forms = new MutationObserver((records) => {
       if (
         records.some((record) =>
@@ -90,6 +93,9 @@ export function useIssueComposerViewport(enabled: boolean) {
       delete composer.dataset.humanRequestVisible
       delete composer.dataset.oversized
       viewport.style.scrollPaddingBottom = previous
+      if (previousInset.value)
+        viewport.style.setProperty('--task-comment-bar-inset', previousInset.value, previousInset.priority)
+      else viewport.style.removeProperty('--task-comment-bar-inset')
       for (const [element, original] of margins) restoreMargin(element, original)
     }
   }, [enabled])

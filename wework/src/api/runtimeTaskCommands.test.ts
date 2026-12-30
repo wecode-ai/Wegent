@@ -39,3 +39,13 @@ it('composes the same generic command client through the existing Executor reque
     'selected-device'
   )
 })
+
+it('preserves the selected route when task metadata reports a runtime-local device identity', async () => {
+  const task = { taskId: 'stand-in-chat-1-primary', runtime: 'codex' }
+  const api = createStandInExecutorApi(
+    vi.fn().mockResolvedValue({ success: true, deviceId: 'local-uuid', task })
+  )
+  const result = await api.readTask('registered-remote-device', task.taskId)
+  expect(result.deviceId).toBe('registered-remote-device')
+  expect(result.task).toBe(task)
+})

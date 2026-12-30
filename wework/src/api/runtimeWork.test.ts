@@ -4,9 +4,134 @@ import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { describe, expect, test, vi } from 'vitest'
 import type { HttpClient } from './http'
-import { createRuntimeWorkApi } from './runtimeWork'
+import {
+  createRuntimeWorkApi,
+  createProjectRuntimeTaskSnapshotReader,
+  resolveSupervisorSuggestion,
+} from './runtimeWork'
 
 describe('createRuntimeWorkApi', () => {
+  test('never forwards a local handoff to an ordinary remote send endpoint', async () => {
+    const post = vi.fn()
+    const api = createRuntimeWorkApi({ post } as unknown as HttpClient)
+    const input = {
+      address: { deviceId: 'device', taskId: 'task' },
+      message: 'Continue',
+      handoffTarget: { runtime: 'claude_code' },
+    }
+    for (const send of [api.sendRuntimeMessage, api.interruptAndSendRuntimeMessage]) {
+      await expect(send(input)).resolves.toMatchObject({
+        accepted: false,
+        code: 'remote_control_disabled',
+      })
+    }
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  test('versions supervisor settings on HTTP writes without changing legacy controls or receipts', async () => {
+    const address = { deviceId: 'device', taskId: 'task' }
+    const settings = {
+      mode: 'auto' as const,
+      intervalSeconds: 30,
+      modelSelection: { modelName: 'review', modelType: 'public' as const },
+    }
+    const receipt = { accepted: true, taskId: address.taskId, supervisor: settings }
+    const post = vi.fn().mockResolvedValue(receipt)
+    const api = createRuntimeWorkApi({ post } as unknown as HttpClient)
+    await expect(api.setRuntimeSupervisor({ address, ...settings })).resolves.toBe(receipt)
+    expect(post).toHaveBeenLastCalledWith('/runtime-work/supervisor/set', { address, ...settings })
+    for (const option of [
+      { triggerMode: 'manual' as const },
+      { reviewMode: 'deep' as const },
+      { reviewTargets: null },
+      { maxAutoCorrectionsPerUserTurn: 1 },
+      { dataEgressAcknowledged: false },
+    ]) {
+      const input = { address, ...settings, ...option }
+      await expect(api.setRuntimeSupervisor(input)).resolves.toBe(receipt)
+      expect(post).toHaveBeenLastCalledWith('/runtime-work/supervisor/set', {
+        ...input,
+        mode: 'v2_auto',
+      })
+      expect(input.mode).toBe('auto')
+    }
+  })
+
+  test('versions initial supervision for personal App creation and Team materialization', async () => {
+    const post = vi.fn().mockResolvedValue({ accepted: true })
+    const api = createRuntimeWorkApi({ post } as unknown as HttpClient)
+    const initialSupervisor = {
+      mode: 'suggest',
+      triggerMode: 'manual',
+      intervalSeconds: 30,
+      modelSelection: { modelName: 'review', modelType: 'public' },
+    } as const
+    const request = { runtime: 'codex' as const, message: 'run', initialSupervisor }
+    const expected = { ...request, initialSupervisor: { ...initialSupervisor, mode: 'v2_suggest' } }
+    await api.createRuntimeTask(request)
+    expect(post).toHaveBeenLastCalledWith('/runtime-work/create', expected)
+    await api.materializeRuntimeTask({ ...request, schemaVersion: 3, wegentTeamId: 7 })
+    expect(post).toHaveBeenLastCalledWith('/runtime-work/materialize', {
+      ...expected,
+      schemaVersion: 3,
+      wegentTeamId: 7,
+    })
+    expect(initialSupervisor.mode).toBe('suggest')
+  })
+
+  test('requires confirmed delivery without falling back to a status-only resolution', async () => {
+    const address = { deviceId: 'device-1', taskId: 'task-1' }
+    const resolved = { accepted: true, taskId: address.taskId, supervisor: null }
+    const post = vi.fn().mockResolvedValue(resolved)
+    const api = createRuntimeWorkApi({ post } as unknown as HttpClient)
+    const accept = () => resolveSupervisorSuggestion(api, address, 'review', 'accepted')
+
+    // A legacy executor rejects unknown statuses before writing to the task.
+    post.mockRejectedValueOnce(Object.assign(new Error('Invalid status'), { code: 'bad_request' }))
+    await expect(accept()).rejects.toMatchObject({ code: 'bad_request' })
+    expect(post).toHaveBeenCalledExactlyOnceWith('/runtime-work/supervisor/resolve', {
+      address,
+      suggestionId: 'review',
+      status: 'accept_and_send',
+      clientUserMessageId: 'supervisor-accept-review',
+    })
+
+    await expect(accept()).rejects.toMatchObject({ code: 'command_recovery_required' })
+    post.mockResolvedValueOnce({ ...resolved, sendReceipt: { accepted: false } })
+    await expect(accept()).rejects.toMatchObject({ code: 'command_recovery_required' })
+    post.mockResolvedValueOnce({ ...resolved, replayed: true, sendReceipt: { accepted: true } })
+    await expect(accept()).resolves.toBeUndefined()
+    await resolveSupervisorSuggestion(api, address, 'another', 'dismissed')
+    expect(post).toHaveBeenCalledTimes(5)
+    expect(post).toHaveBeenLastCalledWith('/runtime-work/supervisor/resolve', {
+      address,
+      suggestionId: 'another',
+      status: 'dismissed',
+    })
+  })
+
+  test('sends only the bound project identity when reading the task lifecycle', async () => {
+    const task = { taskId: 'owner-task', running: false, lastTurnId: 'closed' }
+    const post = vi.fn().mockResolvedValue({ task })
+    const read = createProjectRuntimeTaskSnapshotReader({ post } as unknown as HttpClient)
+    const binding = {
+      taskId: 'project-task',
+      deviceId: 'relay-device',
+      projectSession: { projectId: 'project-1', issueId: 'issue-1' },
+    }
+    const signal = new AbortController().signal
+
+    expect(
+      await read(
+        { ...binding, workspacePath: '/local-only', threadId: 'raw-runtime-id' },
+        { signal }
+      )
+    ).toBe(task)
+    expect(post).toHaveBeenCalledExactlyOnceWith('/runtime-work/project-task-snapshot', binding, {
+      signal,
+    })
+  })
+
   test('lists only the explicitly addressed computer and preserves cancellation', async () => {
     const get = vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 })
     const api = createRuntimeWorkApi({ get } as unknown as HttpClient)
@@ -239,7 +364,6 @@ describe('createRuntimeWorkApi', () => {
       accepted: true,
       deviceId: 'device-1',
       workspacePath: '/Users/crystal/Documents/hello-0',
-      runtime: 'codex',
     })
     const api = createRuntimeWorkApi({ post } as unknown as HttpClient)
 
@@ -247,20 +371,17 @@ describe('createRuntimeWorkApi', () => {
       api.openRuntimeWorkspace({
         deviceId: 'device-1',
         workspacePath: '/Users/crystal/Documents/hello-0',
-        runtime: 'codex',
         label: 'Hello project',
       })
     ).resolves.toEqual({
       accepted: true,
       deviceId: 'device-1',
       workspacePath: '/Users/crystal/Documents/hello-0',
-      runtime: 'codex',
     })
 
     expect(post).toHaveBeenCalledWith('/runtime-work/workspaces/open', {
       deviceId: 'device-1',
       workspacePath: '/Users/crystal/Documents/hello-0',
-      runtime: 'codex',
       label: 'Hello project',
     })
   })

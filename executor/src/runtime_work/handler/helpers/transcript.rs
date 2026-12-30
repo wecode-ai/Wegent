@@ -1,14 +1,16 @@
 fn cached_transcript_response(
     link: &RuntimeTaskLink,
+    shell_revisions: Vec<String>,
     mut messages: Vec<Value>,
-    context_usage: Option<Value>,
     running: bool,
     limit: Option<usize>,
     before_cursor: Option<&str>,
     after_cursor: Option<&str>,
 ) -> Value {
     normalize_overload_recovery_messages(&mut messages, &link.runtime_handle);
-    remove_superseded_transcript_turns(&mut messages, &link.runtime_handle);
+    let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
+    superseded.extend(shell_revisions);
+    retain_visible_transcript_turns(&mut messages, &superseded);
     let turn_navigation = transcript_turn_navigation(&messages);
     let history_unavailable = !running
         && link.runtime == "claude_code"
@@ -18,13 +20,13 @@ fn cached_transcript_response(
             .get("userMessagePresentations")
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty());
-    let mut response = transcript_response(TranscriptResponseInput {
+    let response = transcript_response(TranscriptResponseInput {
         canonical_turns: None,
         local_task_id: link.local_task_id.clone(),
         workspace_path: link.workspace_path.clone(),
         runtime: link.runtime.clone(),
         messages,
-        context_usage,
+        context_usage: None,
         running,
         pagination: if runtime_has_provider_transcript_reader(&link.runtime) {
             let (before_cursor, after_cursor) =
@@ -46,6 +48,25 @@ fn cached_transcript_response(
         turn_item_source: TranscriptTurnItemSource::CachedMessages,
         turn_navigation,
     });
+    finalize_cached_transcript(response, link, running, history_unavailable, superseded)
+}
+
+fn finalize_cached_transcript(
+    mut response: Value,
+    link: &RuntimeTaskLink,
+    running: bool,
+    history_unavailable: bool,
+    superseded: HashSet<String>,
+) -> Value {
+    // Native positions restart in each provider session. Cached pages already carry
+    // stable task-wide indexes, including when a turn straddles the page boundary.
+    if link.handoff_count > 0 {
+        for turn in response["turns"].as_array_mut().into_iter().flatten() {
+            if let Some(index) = turn["messageIndex"].as_u64() {
+                turn["position"] = json!(index);
+            }
+        }
+    }
     response["historyUnavailable"] = Value::Bool(history_unavailable);
     // Non-provider runtimes own their complete message text locally. Paging
     // limits message count, not text completeness. Native caches are not proof.
@@ -53,7 +74,25 @@ fn cached_transcript_response(
         response["fullItemContent"] = json!(true);
     }
     response["threadId"] = json!(link.thread_id);
-    response["supersededTurnIds"] = json!(superseded_transcript_turn_ids(&link.runtime_handle));
+    response["supersededTurnIds"] = json!(superseded);
+    // An admitted platform input is complete, but its answer is still running.
+    // A terminal assistant message owns the turn status as soon as it exists.
+    if running && link.has_platform_history() && response["hasMoreAfter"] == false {
+        let opening = response["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .filter(|message| message["role"] == "user")
+            .and_then(|message| string_field(message, "turnId"));
+        if let Some(turn) = opening.and_then(|id| {
+            response["turns"]
+                .as_array_mut()?
+                .last_mut()
+                .filter(|turn| turn["id"] == id)
+        }) {
+            turn["status"] = json!("running");
+            turn["runtimeStatus"] = json!("running");
+        }
+    }
     if link.runtime == "claude_code" && link.status == "interrupted" && !running {
         if let Some(turn) = response
             .get_mut("turns")
@@ -79,7 +118,10 @@ fn overload_recovery_turn_ids(runtime_handle: &Value) -> std::collections::HashS
 }
 
 fn normalize_overload_recovery_thread(thread: &mut Value, runtime_handle: &Value) {
-    let ids = overload_recovery_turn_ids(runtime_handle);
+    normalize_recovered_turns(thread,&overload_recovery_turn_ids(runtime_handle));
+}
+
+fn normalize_recovered_turns(thread: &mut Value, ids: &HashSet<&str>) {
     if let Some(turns) = thread.get_mut("turns").and_then(Value::as_array_mut) {
         for turn in turns {
             if turn
@@ -119,15 +161,15 @@ pub(super) fn remove_superseded_transcript_turns(
     messages: &mut Vec<Value>,
     runtime_handle: &Value,
 ) {
-    let superseded_turn_ids = superseded_transcript_turn_ids(runtime_handle);
-    if superseded_turn_ids.is_empty() {
-        return;
-    }
+    retain_visible_transcript_turns(messages, &superseded_transcript_turn_ids(runtime_handle));
+}
 
-    messages.retain(|message| {
-        transcript_message_turn_id(message)
-            .is_none_or(|turn_id| !superseded_turn_ids.contains(&turn_id))
-    });
+fn retain_visible_transcript_turns(messages: &mut Vec<Value>, superseded: &HashSet<String>) {
+    if !superseded.is_empty() {
+        messages.retain(|message| {
+            transcript_message_turn_id(message).is_none_or(|turn| !superseded.contains(&turn))
+        });
+    }
 }
 
 fn superseded_transcript_turn_ids(runtime_handle: &Value) -> HashSet<String> {
@@ -187,6 +229,7 @@ struct TranscriptResponseInput {
 }
 
 enum TranscriptPagination {
+    Page(crate::runtime_work::transcript_page::TranscriptPage),
     Offset {
         limit: Option<usize>,
         before_cursor: Option<String>,
@@ -206,6 +249,20 @@ struct ResolvedTranscriptPagination {
     before_cursor: Option<String>,
     has_more_after: bool,
     after_cursor: Option<String>,
+}
+
+impl From<crate::runtime_work::transcript_page::TranscriptPage> for ResolvedTranscriptPagination {
+    fn from(page: crate::runtime_work::transcript_page::TranscriptPage) -> Self {
+        Self {
+            messages: page.messages,
+            range_start: Some(page.range_start),
+            range_end: Some(page.range_end),
+            has_more_before: page.has_more_before,
+            before_cursor: page.before_cursor,
+            has_more_after: page.has_more_after,
+            after_cursor: page.after_cursor,
+        }
+    }
 }
 
 fn transcript_pagination(
@@ -268,16 +325,9 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
                 before_cursor.as_deref(),
                 after_cursor.as_deref(),
             );
-            ResolvedTranscriptPagination {
-                messages: page.messages,
-                range_start: Some(page.range_start),
-                range_end: Some(page.range_end),
-                has_more_before: page.has_more_before,
-                before_cursor: page.before_cursor,
-                has_more_after: page.has_more_after,
-                after_cursor: page.after_cursor,
-            }
+            page.into()
         }
+        TranscriptPagination::Page(page) => page.into(),
         TranscriptPagination::Opaque {
             before_cursor,
             after_cursor,
@@ -308,7 +358,6 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
         "running": running,
         "fullContent": full_content,
         "contextUsage": context_usage.unwrap_or(Value::Null),
-        "turnNavigation": turn_navigation,
         "rangeStart": range_start,
         "rangeEnd": range_end,
         "hasMoreBefore": has_more_before,
@@ -320,6 +369,7 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
             .map(Value::String)
             .unwrap_or(Value::Null),
     });
+    response["turnNavigation"] = Value::Array(turn_navigation);
     response["messages"] = Value::Array(messages);
     response["turns"] = Value::Array(turns);
     response
@@ -333,7 +383,7 @@ fn transcript_message_turn_id(message: &Value) -> Option<String> {
 }
 
 fn preparation_failure_message(link: &RuntimeTaskLink) -> Option<Value> {
-    if link.runtime != "codex" || link.status != "failed" || link.running {
+    if link.status != "failed" || link.running {
         return None;
     }
     let diagnostic = &link.runtime_handle["startupFailure"];
@@ -417,12 +467,28 @@ fn merge_preparation_failure_turn(turns: &mut Vec<Value>, turn_id: &str, mut dia
             );
             diagnostic["items"] = Value::Array(merged);
         }
+        if diagnostic.get("messageIndex").is_some_and(Value::is_null) {
+            if let Some(existing_index) = turn.get("messageIndex").filter(|value| !value.is_null())
+            {
+                diagnostic["messageIndex"] = existing_index.clone();
+            }
+        }
         if let (Some(turn), Some(diagnostic)) = (turn.as_object_mut(), diagnostic.as_object()) {
             turn.extend(diagnostic.clone());
         }
     } else {
         turns.push(diagnostic);
     }
+}
+
+fn frozen_handoff_turns(messages: &[Value]) -> Vec<Value> {
+    let mut turns = transcript_canonical_turns(messages, TranscriptTurnItemSource::CachedMessages);
+    for turn in &mut turns {
+        // All frozen rows precede the active native timeline, even on older pages.
+        turn["sessionOffset"] = json!(-1);
+        turn["position"] = turn["messageIndex"].clone();
+    }
+    turns
 }
 
 fn transcript_canonical_turns(
@@ -473,6 +539,7 @@ fn transcript_canonical_turns(
             "fileChanges",
             "references",
             "memoryCitations",
+            "source",
         ] {
             if let Some(value) = message.get(key) {
                 turn.insert(key.to_owned(), value.clone());
@@ -536,8 +603,10 @@ fn transcript_canonical_turns(
 
 fn append_runtime_message_items(items: &mut Vec<Value>, message: &Value) {
     if let (Some(item_id), Some(content)) = (
-        string_field(message, "id"),
-        string_field(message, "content"),
+        string_field(message, "assistantItemId").or_else(|| string_field(message, "id")),
+        // Provisional Claude text is matched against the cached body byte for byte.
+        crate::runtime_work::util::raw_string_field_ref(message, "content")
+            .filter(|body| !body.trim().is_empty()),
     ) {
         let mut item = json!({
             "id": item_id,
@@ -580,37 +649,65 @@ fn transcript_context_usage(thread: &Value) -> Option<Value> {
 }
 
 fn transcript_turn_navigation(messages: &[Value]) -> Vec<Value> {
-    let mut turns: Vec<Value> = Vec::new();
-    let mut pending_response_turn_indexes: Vec<usize> = Vec::new();
+    transcript_turn_navigation_rows(
+        messages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| transcript_navigation_row(i, row, None)),
+    )
+}
 
-    for (message_index, message) in messages.iter().enumerate() {
-        let role = string_field(message, "role").unwrap_or_default();
-        if !role.eq_ignore_ascii_case("user") {
-            if role.eq_ignore_ascii_case("assistant") && !pending_response_turn_indexes.is_empty() {
-                let response_preview = transcript_message_preview(message);
-                for turn_index in pending_response_turn_indexes.drain(..) {
-                    if let Some(turn) = turns.get_mut(turn_index).and_then(Value::as_object_mut) {
-                        turn.insert(
-                            "responsePreview".to_owned(),
-                            Value::String(response_preview.clone()),
-                        );
-                    }
-                }
-            }
-            continue;
-        }
+enum TranscriptNavigationRow<'a> {
+    Prompt(usize, &'a Value, &'a str),
+    Reply(&'a str),
+}
 
-        turns.push(json!({
-            "id": transcript_navigation_message_id(message, message_index),
-            "turnIndex": turns.len(),
-            "messageIndex": message_index,
-            "promptPreview": transcript_message_preview(message),
-            "responsePreview": "",
-            "cursor": format!("offset:{message_index}"),
-        }));
-        pending_response_turn_indexes.push(turns.len() - 1);
+fn transcript_navigation_row<'a>(
+    index: usize,
+    message: &'a Value,
+    restored: Option<&'a str>,
+) -> Option<TranscriptNavigationRow<'a>> {
+    if message["suppressedUserMessage"] == true {
+        return None;
     }
+    let role = message["role"].as_str()?.trim();
+    let content = restored
+        .or_else(|| message["content"].as_str())
+        .unwrap_or_default();
+    if role.eq_ignore_ascii_case("user") {
+        Some(TranscriptNavigationRow::Prompt(index, message, content))
+    } else if role.eq_ignore_ascii_case("assistant") {
+        Some(TranscriptNavigationRow::Reply(content))
+    } else {
+        None
+    }
+}
 
+fn transcript_turn_navigation_rows<'a>(
+    messages: impl Iterator<Item = TranscriptNavigationRow<'a>>,
+) -> Vec<Value> {
+    let mut turns: Vec<Value> = Vec::new();
+    let mut pending = 0;
+    for row in messages {
+        match row {
+            TranscriptNavigationRow::Prompt(index, message, content) => turns.push(json!({
+                "id": transcript_navigation_message_id(message, index),
+                "turnIndex": turns.len(),
+                "messageIndex": index,
+                "promptPreview": transcript_user_preview(content),
+                "responsePreview": "",
+                "cursor": format!("offset:{index}"),
+            })),
+            TranscriptNavigationRow::Reply(content) if pending < turns.len() => {
+                let response = truncate_navigation_preview(content);
+                for turn in &mut turns[pending..] {
+                    turn["responsePreview"] = Value::String(response.clone());
+                }
+                pending = turns.len();
+            }
+            TranscriptNavigationRow::Reply(_) => {}
+        }
+    }
     turns
 }
 
@@ -659,6 +756,62 @@ fn transcript_navigation_response(
         turn_item_source: TranscriptTurnItemSource::CodexItems,
         turn_navigation,
     })
+}
+
+/// Keep the history needed to discover questions and match their replies.
+fn project_interaction_history(response: &mut Value) {
+    fn interaction(block: &Value) -> bool {
+        block["render_payload"]["kind"] == "request_user_input"
+            || block["renderPayload"]["kind"] == "request_user_input"
+    }
+
+    fn keep_item(item: &Value) -> bool {
+        item["type"] == "user_message" || interaction(&item["block"])
+    }
+
+    if let Some(messages) = response.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.retain_mut(|message| {
+            let Some(object) = message.as_object_mut() else {
+                return false;
+            };
+            object.remove("fileChanges");
+            let keep_items = object
+                .get_mut("runtimeItems")
+                .and_then(Value::as_array_mut)
+                .is_some_and(|items| {
+                    items.retain(keep_item);
+                    !items.is_empty()
+                });
+            if object.get("role").and_then(Value::as_str) == Some("user") {
+                return true;
+            }
+            let keep_blocks = object
+                .get_mut("blocks")
+                .and_then(Value::as_array_mut)
+                .is_some_and(|blocks| {
+                    blocks.retain(interaction);
+                    !blocks.is_empty()
+                });
+            keep_items || keep_blocks
+        });
+    }
+    for field in ["turns", "runtimeTurns"] {
+        if let Some(turns) = response.get_mut(field).and_then(Value::as_array_mut) {
+            for turn in turns {
+                if let Some(object) = turn.as_object_mut() {
+                    object.remove("fileChanges");
+                }
+                if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
+                    items.retain(keep_item);
+                }
+            }
+        }
+    }
+    if let Some(response) = response.as_object_mut() {
+        for field in ["turnNavigation", "contextUsage"] {
+            response.remove(field);
+        }
+    }
 }
 
 fn project_conversation_context_messages(messages: &mut Vec<Value>) {
@@ -749,30 +902,60 @@ fn project_conversation_context_messages(messages: &mut Vec<Value>) {
 }
 
 fn transcript_navigation_message_id(message: &Value, message_index: usize) -> String {
-    string_field(message, "clientUserMessageId")
-        .or_else(|| string_field(message, "client_user_message_id"))
+    presentation_client_id(message)
+        .map(str::to_owned)
         .or_else(|| string_field(message, "id"))
         .unwrap_or_else(|| format!("message-{message_index}"))
 }
 
+pub(super) fn navigation_message(message: &Value) -> Value {
+    let mut row = serde_json::Map::new();
+    for key in ["id", "role", "turnId", "turn_id", "subtaskId", "subtask_id",
+        "clientUserMessageId", "client_user_message_id", "createdAt", "suppressedUserMessage"] {
+        if let Some(value) = message.get(key) {
+            row.insert(key.into(), value.clone());
+        }
+    }
+    row.insert("content".into(), Value::String(transcript_message_preview(message)));
+    Value::Object(row)
+}
+
 fn transcript_message_preview(message: &Value) -> String {
-    let content = string_field(message, "content").unwrap_or_default();
-    let visible_content = string_field(message, "role")
-        .filter(|role| role.eq_ignore_ascii_case("user"))
-        .map(|_| normalized_user_request_content(&content))
-        .unwrap_or(content);
-    truncate_navigation_preview(&visible_content)
+    let content = message["content"].as_str().unwrap_or_default();
+    if message["role"]
+        .as_str()
+        .is_some_and(|role| role.trim().eq_ignore_ascii_case("user"))
+    {
+        transcript_user_preview(content)
+    } else {
+        truncate_navigation_preview(content)
+    }
+}
+
+fn transcript_user_preview(content: &str) -> String {
+    truncate_navigation_preview(
+        crate::runtime_work::transcript::visible_user_request_content(content.trim()),
+    )
 }
 
 fn truncate_navigation_preview(content: &str) -> String {
-    let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut preview = String::new();
-    for (index, ch) in normalized.chars().enumerate() {
-        if index >= TRANSCRIPT_NAVIGATION_PREVIEW_CHARS {
-            preview.push('…');
-            return preview;
+    let mut space = false;
+    let mut count = 0;
+    for ch in content.chars() {
+        if ch.is_whitespace() {
+            space = !preview.is_empty();
+            continue;
         }
-        preview.push(ch);
+        for next in space.then_some(' ').into_iter().chain(std::iter::once(ch)) {
+            if count == TRANSCRIPT_NAVIGATION_PREVIEW_CHARS {
+                preview.push('…');
+                return preview;
+            }
+            preview.push(next);
+            count += 1;
+        }
+        space = false;
     }
     preview
 }
@@ -902,7 +1085,8 @@ fn cached_user_message(
         .and_then(Value::as_str)
         .or_else(|| payload.get("content").and_then(Value::as_str))
         .unwrap_or_default();
-    let attachments = normalized_attachments(payload.get("attachments"));
+    let created_at = now_ms();
+    let attachments = normalized_attachments(payload.get("attachments"), created_at);
     if content.trim().is_empty() && attachments.is_empty() {
         return None;
     }
@@ -915,14 +1099,14 @@ fn cached_user_message(
             if !request.subtask_id.trim().is_empty() {
                 request.subtask_id.clone()
             } else {
-                now_ms().to_string()
+                created_at.to_string()
             }
         )),
     );
     message.insert("role".to_owned(), Value::String("user".to_owned()));
     message.insert("content".to_owned(), Value::String(content.to_owned()));
     message.insert("status".to_owned(), Value::String("done".to_owned()));
-    message.insert("createdAt".to_owned(), Value::Number(now_ms().into()));
+    message.insert("createdAt".to_owned(), Value::Number(created_at.into()));
     if let Some(client_user_message_id) = payload
         .get("clientUserMessageId")
         .or_else(|| payload.get("client_user_message_id"))
@@ -948,7 +1132,7 @@ fn cached_user_message(
     Some(Value::Object(message))
 }
 
-fn normalized_attachments(value: Option<&Value>) -> Vec<Value> {
+fn normalized_attachments(value: Option<&Value>, fallback_created_at: i64) -> Vec<Value> {
     value
         .and_then(Value::as_array)
         .into_iter()
@@ -1006,7 +1190,13 @@ fn normalized_attachments(value: Option<&Value>) -> Vec<Value> {
                 );
             }
             normalized.insert("status".to_owned(), Value::String("ready".to_owned()));
-            normalized.insert("created_at".to_owned(), Value::Number(now_ms().into()));
+            let created_at = ["created_at", "createdAt"]
+                .into_iter()
+                .filter_map(|key| object.get(key))
+                .find(|value| value.is_i64() || value.as_str().is_some_and(|text| !text.is_empty()))
+                .cloned()
+                .unwrap_or_else(|| json!(fallback_created_at));
+            normalized.insert("created_at".to_owned(), created_at);
             Some(Value::Object(normalized))
         })
         .collect()
@@ -1065,6 +1255,7 @@ fn runtime_handle_json(link: &RuntimeTaskLink) -> Value {
         .cloned()
         .unwrap_or_else(Map::new);
     object.remove("collaborationMemberRuntimeProfiles");
+    crate::runtime_work::issue_wakeups::export(&mut object);
     object.insert(
         "threadId".to_owned(),
         link.thread_id

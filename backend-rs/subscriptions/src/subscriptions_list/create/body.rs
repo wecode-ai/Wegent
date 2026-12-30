@@ -638,7 +638,7 @@ impl Validator {
 
 /// Render an ISO-8601 datetime as Python's `datetime.isoformat()`; `None` when
 /// the value is not a supported datetime.
-fn normalize_datetime(raw: &str) -> Option<String> {
+pub(crate) fn normalize_datetime(raw: &str) -> Option<String> {
     if let Ok(aware) = chrono::DateTime::parse_from_rfc3339(raw) {
         let offset = aware.offset().to_string();
         let offset = if offset == "Z" {

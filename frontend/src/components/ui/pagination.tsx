@@ -34,6 +34,7 @@ interface PaginationProps {
   onPageSizeChange?: (pageSize: number) => void
   /** Loading state */
   disabled?: boolean
+  touchFriendly?: boolean
   /** Optional override for the total-count label; defaults to the knowledge copy */
   totalCountLabel?: string
 }
@@ -88,6 +89,7 @@ export function Pagination({
   onGoToPage,
   onPageSizeChange,
   disabled = false,
+  touchFriendly = false,
   totalCountLabel,
 }: PaginationProps) {
   const { t } = useTranslation('knowledge')
@@ -98,22 +100,26 @@ export function Pagination({
   const pageNumbers = generatePageNumbers(page, totalPages)
   const hasPrev = page > 1
   const hasNext = page < totalPages
+  const buttonSize = touchFriendly ? 'h-11 w-11 p-0 md:h-8 md:w-8' : 'h-8 w-8 p-0'
 
   return (
-    <div className="flex items-center justify-between px-4 py-3 border-t border-border">
+    <div
+      className={`flex items-center justify-between px-4 py-3 border-t border-border ${touchFriendly ? 'flex-col gap-2 md:flex-row' : ''}`}
+    >
       {/* Left: total count */}
       <div className="text-xs text-text-muted">
         {totalCountLabel ?? t('document.pagination.totalCount', { count: totalCount })}
       </div>
 
       {/* Center: page navigation */}
-      <div className="flex items-center gap-1">
+      <div className={`flex items-center gap-1 ${touchFriendly ? 'flex-wrap justify-center' : ''}`}>
         <Button
           variant="ghost"
           size="sm"
-          className="h-8 w-8 p-0"
+          className={buttonSize}
           onClick={() => onGoToPage(page - 1)}
           disabled={!hasPrev || disabled}
+          aria-label={t('common:common.previous')}
           data-testid="pagination-prev"
         >
           <ChevronLeft className="h-4 w-4" />
@@ -137,9 +143,10 @@ export function Pagination({
               key={pageNum}
               variant={isActive ? 'primary' : 'ghost'}
               size="sm"
-              className="h-8 w-8 p-0 text-xs"
+              className={`${buttonSize} text-xs`}
               onClick={() => onGoToPage(pageNum)}
               disabled={disabled}
+              aria-current={isActive ? 'page' : undefined}
               data-testid={`pagination-page-${pageNum}`}
             >
               {pageNum}
@@ -150,9 +157,10 @@ export function Pagination({
         <Button
           variant="ghost"
           size="sm"
-          className="h-8 w-8 p-0"
+          className={buttonSize}
           onClick={() => onGoToPage(page + 1)}
           disabled={!hasNext || disabled}
+          aria-label={t('common:common.next')}
           data-testid="pagination-next"
         >
           <ChevronRight className="h-4 w-4" />

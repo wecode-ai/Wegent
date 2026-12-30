@@ -14,8 +14,8 @@ import { FeedbackButton } from '@/features/layout/FeedbackButton'
 import { ThemeToggle } from '@/features/theme/ThemeToggle'
 import { paths } from '@/config/paths'
 import { getRuntimeConfigSync } from '@/lib/runtime-config'
+import { CodeXml, UserRound } from 'lucide-react'
 import {
-  UserCircleIcon,
   Cog6ToothIcon,
   ArrowRightOnRectangleIcon,
   ChevronUpIcon,
@@ -35,7 +35,8 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
   const [isExpanded, setIsExpanded] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const userDisplayName = user?.user_name || t('common:user.default_name')
+  const email = user?.email?.trim()
+  const userDisplayName = user?.user_name?.trim() || email || t('common:user.default_name')
   const isAdmin = user?.role === 'admin'
   const currentLanguage = getCurrentLanguage()
   const supportedLanguages = getSupportedLanguages()
@@ -106,8 +107,8 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
         aria-haspopup="true"
         className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-muted transition-all duration-200 group"
       >
-        <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center">
-          <UserCircleIcon className="w-5 h-5 text-primary" />
+        <div className="w-8 h-8 shrink-0 rounded-full bg-muted flex items-center justify-center">
+          <UserRound aria-hidden className="size-4 text-text-secondary" />
         </div>
         <div className="flex flex-col items-start flex-1 min-w-0">
           <div className="flex items-center gap-1.5">
@@ -151,6 +152,11 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
       >
         {/* Menu items */}
         <div className="py-1">
+          {email && email !== userDisplayName && (
+            <div className="truncate px-3 py-2 text-xs text-text-secondary" title={email}>
+              {email}
+            </div>
+          )}
           {/* Settings */}
           <button
             type="button"
@@ -160,6 +166,20 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
           >
             <Cog6ToothIcon className="w-4 h-4 text-text-muted" />
             {t('common:navigation.settings')}
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="developer-center-link"
+            onClick={() => {
+              router.push(paths.developer.getHref())
+              setIsExpanded(false)
+            }}
+            className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-sm text-text-primary hover:bg-muted"
+          >
+            <CodeXml className="h-4 w-4 text-text-muted" />
+            {t('common:navigation.developerCenter')}
           </button>
 
           {/* Group Manager */}

@@ -139,6 +139,24 @@ impl RuntimeReader {
         self.relay(device, method, params).await
     }
 
+    pub(super) async fn model_turn(
+        &self,
+        device: &str,
+        params: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.relay(device, "runtime.collaboration.model_turn", params)
+            .await
+    }
+
+    pub(super) async fn manager_profiles(
+        &self,
+        device: &str,
+        params: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.relay(device, "runtime.collaboration.manager_profiles", params)
+            .await
+    }
+
     pub(super) async fn record_assistant_placement(
         &self,
         device: &str,
@@ -219,7 +237,9 @@ impl RuntimeReader {
         let id = format!("runtime-relay-{}", uuid::Uuid::new_v4());
         // Match the desktop's operation budgets, bounded by this read's deadline.
         let timeout = Duration::from_secs(match method {
-            "runtime.tasks.transcript" => 15,
+            // Role status reads a bounded transcript. A disconnected target must not
+            // consume the shared reconciliation budget and stall other results.
+            "runtime.tasks.transcript" | "runtime.stand_in.role_task.status" => 15,
             "runtime.tasks.transcript.search" => 130,
             _ => 75,
         })

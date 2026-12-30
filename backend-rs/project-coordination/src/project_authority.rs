@@ -4,21 +4,32 @@
 //! Revalidation uses the shared project role query and the current revocable
 //! workspace resource grants. Definition ownership never grants project use.
 
+use crate::board_snapshot::permissions::PROJECT_TEAM_GRANT;
+use crate::cloud_projects::members::{MEMBERSHIP_COLUMNS, MembershipRow as Grant};
 use crate::project_store::{COLUMNS, LIVE, Node};
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use tokio::sync::OnceCell;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
-use wegent_resource_store::kind_rows::{self as resolution, KindRow};
+use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
+
+mod group;
+mod inference;
+pub(crate) use group::authorized_teams;
+pub use inference::{execution_device_on, execution_issue_metadata_on};
+
+pub(crate) const SUPPORTED_TEAM: &str = include_str!("../../../shared/data/collaboration-team.sql");
+
+pub(crate) fn collaboration_team_statement() -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = ? AND kinds.kind = 'Team' \
+         AND kinds.is_active AND {SUPPORTED_TEAM}"
+    )
+}
 
 #[derive(FromMysqlRow)]
 struct Parent {
     workspace_id: i64,
-}
-#[derive(FromMysqlRow)]
-struct Grant {
-    status: String,
-    role: String,
 }
 
 /// The project row the second permission check loads
@@ -68,7 +79,7 @@ struct WorkspaceState {
 /// current grants. Execution authorization only needs its effective priority
 /// and workspace ID.
 async fn permission_check_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     user_id: i64,
 ) -> Result<Option<(i64, Option<i64>)>> {
@@ -82,7 +93,7 @@ async fn permission_check_on(
 
 /// `require_cloud_project_role`'s `db.get(CloudProject, str(project_id))`
 /// (`cloud_projects/access.py:144`).
-async fn load_project_on(query: &mut impl MysqlQuery, project_id: &str) -> Result<Node> {
+async fn load_project_on(query: &mut impl MysqlExecutor, project_id: &str) -> Result<Node> {
     let row: Option<ProjectRow> = query
         .fetch_optional(project_load_statement(project_id), ())
         .await?;
@@ -152,10 +163,20 @@ struct LegacyAgentRow {
 /// and the legacy-binding probe, using the project's already-known workspace
 /// instead of a fresh parent aggregate.
 pub async fn team_execution_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     workspace_id: i64,
     team_id: i64,
+) -> Result<KindRow> {
+    scoped_team_execution_on(query, project_id, workspace_id, team_id, false).await
+}
+
+async fn scoped_team_execution_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    workspace_id: i64,
+    team_id: i64,
+    project_only: bool,
 ) -> Result<KindRow> {
     let workspace: Option<WorkspaceState> = query
         .fetch_optional(
@@ -167,18 +188,11 @@ pub async fn team_execution_on(
     if workspace.kind != "CollaborationWorkspace" || workspace.is_active == 0 {
         bail!("Project not found");
     }
-    let grant: Option<Grant> = query
-        .fetch_optional(team_grant_statement(workspace_id, team_id), ())
-        .await?;
-    // `db.get(Kind, team_id)`: the plain labeled by-id read; the kind and
-    // active checks stay in code, never in the predicate.
-    let team: Option<KindRow> = query
-        .fetch_optional(resolution::kind_by_id_statement(), (team_id,))
-        .await?;
-    let team = team.context("Agent resource authorization is revoked or unavailable")?;
-    if team.kind != "Team" || team.is_active == 0 {
-        bail!("Agent resource authorization is revoked or unavailable");
-    }
+    let grant = scoped_grant(query, project_id, workspace_id, team_id, project_only).await?;
+    let team: KindRow = query
+        .fetch_optional(collaboration_team_statement(), (team_id,))
+        .await?
+        .context("Agent resource authorization is revoked or unavailable")?;
     if grant.is_none() {
         let bindings: Vec<LegacyAgentRow> = query
             .fetch_all(legacy_bindings_statement(project_id, team_id), ())
@@ -200,7 +214,11 @@ pub async fn team_execution_on(
     if !grant.as_ref().is_some_and(approved) {
         bail!("Agent resource authorization is revoked or unavailable");
     }
-    // `require_binding`: the project still has an active agent bound to it.
+    // A v3 call already loaded the exact active binding by ID. A bare Team
+    // request must find an independently authorized pre-v3 installation.
+    if project_only {
+        return Ok(team);
+    }
     let binding: Option<MysqlRow> = query
         .fetch_optional(binding_probe_statement(project_id, team_id), ())
         .await?;
@@ -210,13 +228,43 @@ pub async fn team_execution_on(
     Ok(team)
 }
 
+async fn scoped_grant(
+    query: &mut impl MysqlExecutor,
+    project: &str,
+    workspace: i64,
+    team: i64,
+    project_only: bool,
+) -> Result<Option<Grant>> {
+    if project_only {
+        let grant: Option<Grant> = query
+            .fetch_optional(PROJECT_TEAM_GRANT, (team, project, project))
+            .await?;
+        return grant
+            .map(Some)
+            .context("Agent resource authorization is revoked or unavailable");
+    }
+    Ok(query
+        .fetch_optional(team_grant_statement(workspace, team), ())
+        .await?)
+}
+
 fn team_grant_statement(workspace_id: i64, team_id: i64) -> String {
     format!(
-        "SELECT status, role \nFROM resource_members \n\
+        "SELECT {MEMBERSHIP_COLUMNS} \nFROM resource_members \n\
          WHERE resource_members.resource_type = 'Team' \
          AND resource_members.resource_id = {team_id} \
          AND resource_members.entity_type = 'workspace' \
          AND resource_members.entity_id = '{workspace_id}' \n LIMIT 1"
+    )
+}
+
+fn project_agent_grant_statement(workspace_id: i64, agent_id: &str) -> String {
+    format!(
+        "SELECT {MEMBERSHIP_COLUMNS} \nFROM resource_members \n\
+         WHERE resource_members.resource_type = 'Workspace' \
+         AND resource_members.resource_id = {workspace_id} \
+         AND resource_members.entity_type = 'project_agent' \
+         AND resource_members.entity_id = '{agent_id}' \n LIMIT 1"
     )
 }
 
@@ -230,7 +278,7 @@ fn binding_probe_statement(project_id: &str, team_id: i64) -> String {
          AND CAST(CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"wegent_team_id\\\"') \
          WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, \
          '$.\\\"wegent_team_id\\\"')) END AS SIGNED INTEGER) = {team_id} \
-         AND loop_items.resource_type IN ('chat_agent') \n LIMIT 1"
+         AND NOT (JSON_EXTRACT(loop_items.metadata,'$.authorization_version') <=> 3) AND loop_items.resource_type IN ('chat_agent') \n LIMIT 1"
     )
 }
 
@@ -257,7 +305,7 @@ pub struct AuthorizedAgent {
 /// execution path: the agent Kind point read, its visibility, and the team
 /// authorization with the project's already-resolved workspace.
 pub async fn agent_execution_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     workspace_id: i64,
     agent_id: &str,
@@ -282,19 +330,21 @@ pub async fn agent_execution_on(
         bail!("Private Agent is not shared with this member");
     }
     let team = if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|v| *v != 0) {
-        Some(team_execution_on(query, project_id, workspace_id, team_id).await?)
+        Some(
+            scoped_team_execution_on(
+                query,
+                project_id,
+                workspace_id,
+                team_id,
+                metadata["authorization_version"] == 3,
+            )
+            .await?,
+        )
     } else {
         let grant: Option<Grant> = query
-            .fetch_optional(
-                "SELECT status,role FROM resource_members WHERE resource_type='Workspace' AND resource_id=? AND entity_type='project_agent' AND entity_id=? LIMIT 1",
-                (workspace_id, agent_id),
-            )
+            .fetch_optional(project_agent_grant_statement(workspace_id, agent_id), ())
             .await?;
-        if !grant.as_ref().is_some_and(approved)
-            && (grant.is_some() || truthy(&metadata["authorization_version"]))
-        {
-            bail!("Agent resource authorization is revoked or unavailable");
-        }
+        require_agent_grant(&metadata, grant.as_ref())?;
         None
     };
     Ok(Some(AuthorizedAgent { metadata, team }))
@@ -321,7 +371,7 @@ fn project_record_statement(project_id: &str) -> String {
 }
 
 async fn load_project_record_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
 ) -> Result<ProjectRecord> {
     query
@@ -331,18 +381,28 @@ async fn load_project_record_on(
 }
 
 /// Devices need an approved grant in both the workspace and the project.
-const DEVICE_GRANTS_QUERY: &str = "SELECT resource_id \nFROM resource_members \
-    WHERE resource_type = 'Device' AND status = 'approved' \
+macro_rules! device_grants_query {
+    ($filter:literal) => {
+        concat!(
+            "SELECT resource_id \nFROM resource_members \
+    WHERE ",
+            $filter,
+            "resource_type = 'Device' AND status = 'approved' \
     AND `role` IN ('Owner', 'Maintainer', 'Developer') \
     AND ((entity_type = 'workspace' AND entity_id = ?) \
       OR (entity_type = 'project' AND entity_id = ?)) \
-    GROUP BY resource_id HAVING COUNT(DISTINCT entity_type) = 2";
+    GROUP BY resource_id HAVING COUNT(DISTINCT entity_type) = 2"
+        )
+    };
+}
+const DEVICE_GRANTS_QUERY: &str = device_grants_query!("");
+const DEVICE_GRANT_QUERY: &str = device_grants_query!("resource_id = ? AND ");
 
 /// `execution_environment_ids` (`runner_routing.py:81-87`): the explicit
 /// project/workspace device consent plus, for one agent, its legacy
 /// owner-installed device reference.
 pub async fn execution_environment_ids_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     agent_id: &str,
 ) -> Result<std::collections::BTreeSet<i64>> {
@@ -350,7 +410,7 @@ pub async fn execution_environment_ids_on(
 }
 
 pub async fn execution_environment_ids_with_reads_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     agent_id: &str,
     reads: Option<&ProjectReads>,
@@ -413,7 +473,7 @@ fn legacy_device_grant_statement(workspace_id: i64, project_id: &str, device_id:
 }
 
 async fn legacy_project_environment_ids_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     agent_id: &str,
     workspace_id: i64,
@@ -472,7 +532,7 @@ async fn legacy_project_environment_ids_on(
 
 /// Resolve the current role for execution, then load the authorized project.
 pub async fn execution_access_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     user_id: i64,
 ) -> Result<ProjectAccess> {
@@ -480,7 +540,7 @@ pub async fn execution_access_on(
 }
 
 pub async fn execution_access_with_reads_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     user_id: i64,
     reads: Option<&ProjectReads>,
@@ -512,7 +572,7 @@ pub async fn require(mut mysql: &impl Mysql, project_id: &str, user_id: i64) -> 
 }
 
 pub async fn require_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     user_id: i64,
 ) -> Result<i64> {
@@ -526,14 +586,13 @@ pub async fn execution_priority(mysql: &impl Mysql, project_id: &str, user_id: i
 }
 
 pub async fn execution_priority_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     user_id: i64,
 ) -> Result<i64> {
-    let statement = crate::cloud_projects::collaboration_access::access_sql(
+    let statement = crate::cloud_projects::collaboration_access::access_sql_for_project_ids(
         i32::try_from(user_id)?,
-        Some(project_id.parse()?),
-        None,
+        &[project_id.parse()?],
     );
     let access: Option<MysqlRow> = query.fetch_optional(statement, ()).await?;
     let priority: i64 = access
@@ -567,8 +626,30 @@ pub async fn require_issue_with_priority(
     require_issue_with_priority_on(&mut mysql, project, issue, user, priority).await
 }
 
+/// Shared read rule for a bounded set of current Issue rows.
+pub fn issue_visibility_filter(project: &Node, actor: i32, priority: i64) -> String {
+    if priority <= 1 {
+        return String::new();
+    }
+    let default = default_issue_scope(project);
+    let related = crate::loop_tasks::loop_repository::related_item_predicate_sql(actor);
+    format!(
+        " AND (CASE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.security_level')) \
+           WHEN 'open' THEN 'open' WHEN 'related' THEN 'related' ELSE '{default}' END = 'open' \
+           OR ({related}))"
+    )
+}
+
+fn default_issue_scope(project: &Node) -> &'static str {
+    if project.metadata.0["default_issue_security"] == "related" {
+        "related"
+    } else {
+        "open"
+    }
+}
+
 pub async fn require_issue_with_priority_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &Node,
     issue: &Node,
     user: i64,
@@ -577,29 +658,37 @@ pub async fn require_issue_with_priority_on(
     if issue.cloud_project_id != project.id {
         bail!("Issue is not in this project")
     }
-    let security = issue.metadata.0["security_level"]
+    require_issue_reader_on(
+        query,
+        project,
+        &issue.id,
+        &issue.metadata.0,
+        user,
+        priority,
+        issue.created_by_user_id == user || issue.assignee_user_id == user,
+    )
+    .await
+}
+
+async fn require_issue_reader_on(
+    query: &mut impl MysqlExecutor,
+    project: &Node,
+    id: &str,
+    metadata: &serde_json::Value,
+    user: i64,
+    priority: i64,
+    participant: bool,
+) -> Result<()> {
+    let security = metadata["security_level"]
         .as_str()
         .filter(|v| matches!(*v, "open" | "related"))
-        .unwrap_or(
-            if project.metadata.0["default_issue_security"] == "related" {
-                "related"
-            } else {
-                "open"
-            },
-        );
-    if priority <= 1
-        || security == "open"
-        || issue.created_by_user_id == user
-        || issue.assignee_user_id == user
-    {
+        .unwrap_or_else(|| default_issue_scope(project));
+    if priority <= 1 || security == "open" || participant {
         return Ok(());
     }
-    let related = crate::loop_tasks::loop_repository::is_related_item_on(
-        query,
-        &issue.id,
-        i32::try_from(user)?,
-    )
-    .await?;
+    let related =
+        crate::loop_tasks::loop_repository::is_related_item_on(query, id, i32::try_from(user)?)
+            .await?;
     if !related {
         bail!("Issue is not accessible")
     }
@@ -610,7 +699,7 @@ pub async fn parent(mut mysql: &impl Mysql, project_id: &str) -> Result<i64> {
     parent_on(&mut mysql, project_id).await
 }
 
-pub async fn parent_on(query: &mut impl MysqlQuery, project_id: &str) -> Result<i64> {
+pub async fn parent_on(query: &mut impl MysqlExecutor, project_id: &str) -> Result<i64> {
     let row:Option<Parent>=query.fetch_optional("SELECT CAST(MIN(grant_row.entity_id) AS SIGNED) AS workspace_id FROM resource_members grant_row JOIN kinds workspace ON workspace.id=CAST(grant_row.entity_id AS SIGNED) AND workspace.kind='CollaborationWorkspace' AND workspace.is_active=true WHERE grant_row.resource_type='CloudProject' AND grant_row.resource_id=CAST(? AS SIGNED) AND grant_row.entity_type='workspace' AND grant_row.status='approved' GROUP BY grant_row.resource_id HAVING COUNT(DISTINCT grant_row.entity_id)=1",(project_id,)).await?;
     Ok(row
         .context("Project has no unique active Workspace parent")?
@@ -621,30 +710,94 @@ pub async fn team(mut mysql: &impl Mysql, project_id: &str, team_id: i64) -> Res
     team_on(&mut mysql, project_id, team_id).await
 }
 
+/// Compile a freshly loaded Project Agent under its own definition grant.
+pub async fn team_for_agent(mut mysql: &impl Mysql, agent: &Node, team_id: i64) -> Result<KindRow> {
+    if agent.resource_type != "chat_agent"
+        || agent.status != "active"
+        || integer(&agent.metadata.0["wegent_team_id"]) != Some(team_id)
+    {
+        bail!("Agent is not enabled in this project");
+    }
+    require_bound_team(&mut mysql, &agent.cloud_project_id, team_id, Some(agent)).await
+}
+
 pub async fn team_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     team_id: i64,
 ) -> Result<KindRow> {
+    require_bound_team(query, project_id, team_id, None).await
+}
+
+async fn require_bound_team(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    team_id: i64,
+    binding: Option<&Node>,
+) -> Result<KindRow> {
     let workspace = parent_on(query, project_id).await?;
+    require_bound_team_in(query, project_id, workspace, team_id, binding).await
+}
+
+async fn require_bound_team_in(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    workspace: i64,
+    team_id: i64,
+    binding: Option<&Node>,
+) -> Result<KindRow> {
     let team: KindRow = query
-        .fetch_optional(resolution::team_by_id_statement(), (team_id,))
+        .fetch_optional(collaboration_team_statement(), (team_id,))
         .await?
         .context("Agent resource authorization is revoked or unavailable")?;
-    let grant:Option<Grant>=query.fetch_optional("SELECT status,role FROM resource_members WHERE resource_type='Team' AND resource_id=? AND entity_type='workspace' AND entity_id=? LIMIT 1",(team_id,workspace.to_string())).await?;
+    let grant = scoped_grant(
+        query,
+        project_id,
+        workspace,
+        team_id,
+        binding.is_some_and(|a| a.metadata.0["authorization_version"] == 3),
+    )
+    .await?;
+    if let Some(grant) = grant {
+        if !approved(&grant) {
+            bail!("Agent resource authorization is revoked or unavailable")
+        }
+        if binding.is_none() {
+            let found: Option<i64> = query.fetch_optional(format!("SELECT 1 FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND NOT (JSON_EXTRACT(metadata,'$.authorization_version') <=> 3) AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS SIGNED)=? LIMIT 1"),(project_id,team_id)).await?;
+            if found.is_none() {
+                bail!("Agent is not enabled in this project")
+            }
+        }
+        return Ok(team);
+    }
+    // Legacy Teams may have a project binding older than explicit workspace grants.
+    // Reuse the exact active binding when it proves the same legacy condition.
+    if binding.is_some_and(|binding| legacy_team_binding(binding, team.user_id)) {
+        return Ok(team);
+    }
     let bindings:Vec<Node>=query.fetch_all(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS SIGNED)=?"),(project_id,team_id)).await?;
     if bindings.is_empty() {
         bail!("Agent is not enabled in this project")
     }
-    match grant {
-        Some(grant) if approved(&grant) => {}
-        None if bindings.iter().any(|binding| {
-            !truthy(&binding.metadata.0["authorization_version"])
-                && (team.user_id == 0 || binding.created_by_user_id == team.user_id)
-        }) => {}
-        _ => bail!("Agent resource authorization is revoked or unavailable"),
+    if !bindings
+        .iter()
+        .any(|binding| legacy_team_binding(binding, team.user_id))
+    {
+        bail!("Agent resource authorization is revoked or unavailable")
     }
     Ok(team)
+}
+
+fn legacy_team_binding(binding: &Node, team_owner: i64) -> bool {
+    legacy_owner_matches(
+        &binding.metadata.0["authorization_version"],
+        binding.created_by_user_id,
+        team_owner,
+    )
+}
+
+fn legacy_owner_matches(version: &serde_json::Value, creator: i64, owner: i64) -> bool {
+    !truthy(version) && (owner == 0 || creator == owner)
 }
 
 fn approved(grant: &Grant) -> bool {
@@ -663,7 +816,7 @@ pub async fn agent(
 }
 
 pub async fn agent_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     agent_id: &str,
     user_id: i64,
@@ -671,24 +824,38 @@ pub async fn agent_on(
 ) -> Result<Node> {
     let agent:Option<Node>=query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE}"),(agent_id,project_id)).await?;
     let agent = agent.context("Agent is not enabled in this project")?;
-    if check_visibility
-        && agent.metadata.0["visibility"] == "private"
-        && agent.created_by_user_id != user_id
-    {
-        bail!("Private Agent is not shared with this member")
+    if check_visibility {
+        require_visibility(&agent, user_id)?;
     }
     if let Some(team_id) = integer(&agent.metadata.0["wegent_team_id"]).filter(|v| *v != 0) {
-        team_on(query, project_id, team_id).await?;
+        require_bound_team(query, project_id, team_id, Some(&agent)).await?;
     } else {
         let workspace = parent_on(query, project_id).await?;
-        let grant:Option<Grant>=query.fetch_optional("SELECT status,role FROM resource_members WHERE resource_type='Workspace' AND resource_id=? AND entity_type='project_agent' AND entity_id=? LIMIT 1",(workspace,agent_id)).await?;
-        if !grant.as_ref().is_some_and(approved)
-            && (grant.is_some() || truthy(&agent.metadata.0["authorization_version"]))
-        {
-            bail!("Agent resource authorization is revoked or unavailable")
-        }
+        let grant: Option<Grant> = query
+            .fetch_optional(project_agent_grant_statement(workspace, agent_id), ())
+            .await?;
+        require_agent_grant(&agent.metadata.0, grant.as_ref())?;
     }
     Ok(agent)
+}
+
+pub(crate) fn require_visibility(agent: &Node, user_id: i64) -> Result<()> {
+    if agent.metadata.0["visibility"] == "private" && agent.created_by_user_id != user_id {
+        bail!("Private Agent is not shared with this member")
+    }
+    Ok(())
+}
+
+pub(crate) fn require_agent_grant(
+    metadata: &serde_json::Value,
+    grant: Option<&Grant>,
+) -> Result<()> {
+    if !grant.is_some_and(approved)
+        && (grant.is_some() || truthy(&metadata["authorization_version"]))
+    {
+        bail!("Agent resource authorization is revoked or unavailable")
+    }
+    Ok(())
 }
 
 pub fn integer(value: &serde_json::Value) -> Option<i64> {
@@ -765,7 +932,21 @@ mod tests {
         let grant = DEVICE_GRANTS_QUERY;
         assert!(grant.starts_with("SELECT resource_id \n"));
         assert!(statements[2].starts_with("SELECT 1 \n"));
-        assert!(team_grant_statement(2462052, 1).starts_with("SELECT status, role \n"));
+        let expected = "SELECT resource_members.status AS resource_members_status, \
+            resource_members.`role` AS resource_members_role";
+        assert_eq!(
+            team_grant_statement(2462052, 1)
+                .split_once(" \nFROM")
+                .unwrap()
+                .0,
+            expected
+        );
+        let project_agent = project_agent_grant_statement(353932, "6047433574573527341");
+        assert_eq!(project_agent.split_once(" \nFROM").unwrap().0, expected);
+        assert!(project_agent.contains(
+            "resource_members.resource_type = 'Workspace' AND resource_members.resource_id = 353932 \
+             AND resource_members.entity_type = 'project_agent' AND resource_members.entity_id = '6047433574573527341'"
+        ));
         assert!(grant.contains("resource_type = 'Device' AND status = 'approved'"));
         assert!(grant.contains("entity_type = 'workspace' AND entity_id = ?"));
         assert!(grant.contains("entity_type = 'project' AND entity_id = ?"));

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -78,6 +78,22 @@ export function createDesktopScenario(options) {
       await git('checkout', 'main')
 
       const builders = await loadMobileLocalPayloadBuilders()
+      const preferenceKey = builders.getProjectWorkPreferenceKey({
+        projectId: 7,
+        deviceId,
+        workspacePath: sourcePath,
+      })
+      assert.ok(preferenceKey)
+      const preferencePath = key =>
+        join(options.resultDir, createHash('sha256').update(key).digest('hex'))
+      const storage = {
+        read: key => readFile(preferencePath(key), 'utf8'),
+        write: (key, value) => writeFile(preferencePath(key), value),
+      }
+      const saved = { executionMode: 'git_worktree', worktreeBranch: 'feature/mobile' }
+      await new builders.ProjectWorkPreferences(storage).save(preferenceKey, saved)
+      const restored = await new builders.ProjectWorkPreferences(storage).load(preferenceKey)
+      assert.deepEqual(restored, saved)
       const probe = await builders.probeWorkspaceWorktreeAvailability({
         api: {
           getWorktreeCapabilities: input => rpc('runtime.worktrees.capabilities', input),
@@ -85,7 +101,7 @@ export function createDesktopScenario(options) {
         },
         workspace: { deviceId, workspacePath: sourcePath, available: true, tasks: [] },
         device: { device_id: deviceId, device_type: 'local', status: 'online' },
-        ref: 'feature/mobile',
+        ref: restored.worktreeBranch,
       })
       assert.equal(probe.available, true, JSON.stringify(probe))
       const listed = await builders.listWorkspaceBranches(
@@ -119,8 +135,8 @@ export function createDesktopScenario(options) {
           reasoningConfig: null,
           localDeviceId: deviceId,
           workspacePath,
-          workspaceSource: newSession ? 'git_worktree' : 'local_path',
-          ...(newSession ? { branch: 'feature/mobile' } : {}),
+          workspaceSource: newSession ? restored.executionMode : 'local_path',
+          ...(newSession ? { branch: restored.worktreeBranch } : {}),
           newSession,
           user: { id: 0, user_name: 'local', email: 'local@wework.local' },
         })
@@ -137,7 +153,9 @@ export function createDesktopScenario(options) {
         modelId: model.model_id,
         modelType: 'runtime',
         modelOptions,
-        execution: { workspace: { source: 'git_worktree', branch: 'feature/mobile' } },
+        execution: {
+          workspace: { source: restored.executionMode, branch: restored.worktreeBranch },
+        },
         executionRequest: executionRequest(true, sourcePath),
       })
       assert.equal(created.accepted, true, created.error)

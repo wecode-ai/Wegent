@@ -79,17 +79,18 @@ pub(super) fn persist(connection: &Connection, settings: &Value) -> Result<(), T
     Ok(())
 }
 
+const PERSONAL_RUNTIME_SHELLS: [(&str, &str); 3] = [
+    ("codex", "Codex"),
+    ("claude_code", "ClaudeCode"),
+    ("acp", "ACP"),
+];
+
 fn solo_definition(role: &Value, reference: &str) -> Result<Value, TaskRuntimeError> {
     let runtime = role["model"]["runtime"].as_str().unwrap_or("codex");
-    let shell = match runtime {
-        "codex" => "Codex",
-        "claude_code" => "ClaudeCode",
-        _ => {
-            return Err(TaskRuntimeError::Invalid(
-                "Unsupported personal Team runtime".into(),
-            ));
-        }
-    };
+    let (_, shell) = PERSONAL_RUNTIME_SHELLS
+        .into_iter()
+        .find(|(id, _)| *id == runtime)
+        .ok_or_else(|| TaskRuntimeError::Invalid("Unsupported personal Team runtime".into()))?;
     let bot = json!({"id":format!("{reference}-bot"),"name":role["name"],"shell_type":shell});
     Ok(
         json!({"id":reference,"name":role["name"],"runtime":runtime,"bot":[bot],"collaboration_model":"solo","system_prompt":"","additional_skills":[],"plugins":[]}),
@@ -145,9 +146,18 @@ pub(in crate::task_runtime::store) fn definition(
     solo_definition(&role, reference)
 }
 
+fn validate_portable_model_runtime(runtime: &str, policy: &Value) -> Result<(), TaskRuntimeError> {
+    if runtime == "acp" && policy["mode"] == "fixed" && policy["model"]["runtime"] != runtime {
+        return Err(TaskRuntimeError::Invalid(
+            "Choose a native ACP model for the Team's execution tool".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The transfer carries only executable public role fields. Device grants and
 /// credentials must be provisioned separately on the destination.
-fn portable(value: &Value) -> Result<Value, TaskRuntimeError> {
+fn portable(value: &Value) -> Result<(Value, &'static str), TaskRuntimeError> {
     let invalid = || {
         TaskRuntimeError::Invalid(
             "The Team definition contains an unsupported or device-bound capability".into(),
@@ -171,7 +181,13 @@ fn portable(value: &Value) -> Result<Value, TaskRuntimeError> {
     let mode = value["collaboration_model"].as_str().unwrap_or("single");
     let mut seen = HashSet::new();
     let mut members = Vec::new();
+    let mut lead_runtime = None;
     for bot in bots {
+        let (runtime, _) = PERSONAL_RUNTIME_SHELLS
+            .into_iter()
+            .find(|(_, shell)| bot["shell_type"].as_str() == Some(*shell))
+            .ok_or_else(invalid)?;
+        lead_runtime.get_or_insert(runtime);
         let mut fields = bot.as_object().ok_or_else(invalid)?.clone();
         fields.retain(|key, v| {
             !(matches!(key.as_str(), "mcp_servers" | "skills" | "plugins")
@@ -181,7 +197,6 @@ fn portable(value: &Value) -> Result<Value, TaskRuntimeError> {
         });
         if !(bot["id"].as_str().is_some_and(|s| !s.is_empty()) || bot["id"].is_i64())
             || (mode != "pipeline" && !seen.insert(&bot["id"]))
-            || !matches!(bot["shell_type"].as_str(), Some("ClaudeCode" | "Codex"))
             || !fields.iter().all(|(key, value)| match key.as_str() {
                 "id" => true,
                 "requireConfirmation" | "require_confirmation" => value.is_boolean(),
@@ -204,6 +219,7 @@ fn portable(value: &Value) -> Result<Value, TaskRuntimeError> {
     ) {
         return Err(invalid());
     }
+    let runtime = lead_runtime.ok_or_else(invalid)?;
     let mut definition = json!({"name":value["name"],"collaboration_model":mode,"bot":members,"system_prompt":value["system_prompt"].as_str().unwrap_or_default()});
     if let Some(policy) = value.get("model_policy").filter(|policy| !policy.is_null()) {
         // Fixed native models are bound to the destination role's device on import.
@@ -211,9 +227,10 @@ fn portable(value: &Value) -> Result<Value, TaskRuntimeError> {
             Some(&json!({"mode":"fixed","environment_id":"destination"})),
             Some(policy),
         )?;
+        validate_portable_model_runtime(runtime, policy)?;
         definition["model_policy"] = policy.clone();
     }
-    Ok(definition)
+    Ok((definition, runtime))
 }
 
 /// Fork the currently referenced local definition within the settings save transaction.
@@ -387,13 +404,9 @@ pub(super) fn import_transfer(
             "Transferred Team identity is invalid".into(),
         ));
     }
-    let mut metadata = portable(&input["definition"])?;
+    let (mut metadata, runtime) = portable(&input["definition"])?;
     metadata["id"] = json!(reference);
-    metadata["runtime"] = json!(if metadata["bot"][0]["shell_type"] == "ClaudeCode" {
-        "claude_code"
-    } else {
-        "codex"
-    });
+    metadata["runtime"] = json!(runtime);
     if metadata["model_policy"].is_object() {
         metadata["execution_policy"] =
             json!({"mode":"fixed","environment_id":role["executionDeviceId"]});
@@ -436,14 +449,9 @@ pub(in crate::task_runtime::store) fn project_definition(
             });
         }
     }
-    let mut result = portable(
+    let (mut result, runtime) = portable(
         &json!({"name":source["name"],"system_prompt":source["system_prompt"],"collaboration_model":source["collaboration_model"],"bot":bots}),
     )?;
-    let runtime = if result["bot"][0]["shell_type"] == "ClaudeCode" {
-        "claude_code"
-    } else {
-        "codex"
-    };
     if crate::task_runtime::store::record_rows::project_agent_runtime(project_agent) != runtime {
         return Err(TaskRuntimeError::Invalid(
             "Choose a project Agent with the source Team runtime".into(),
@@ -509,7 +517,7 @@ impl LocalTaskStore {
                 }
             }
         }
-        portable(&value)
+        portable(&value).map(|(definition, _)| definition)
     }
 
     pub fn bindable_personal_teams(
@@ -553,7 +561,7 @@ impl LocalTaskStore {
             "account-team-{:x}",
             Sha256::digest(json!([user, role, namespace, name]).to_string().as_bytes())
         );
-        let mut metadata = portable(&json!({
+        let (mut metadata, runtime) = portable(&json!({
             "name": team["metadata"]["displayName"],
             "bot": bots,
             "collaboration_model": team["spec"]["collaborationModel"],
@@ -562,13 +570,17 @@ impl LocalTaskStore {
         metadata["id"] = json!(reference);
         metadata["accountRoleId"] = json!(role);
         metadata["accountTeam"] = team["metadata"].clone();
-        metadata["runtime"] = json!(if metadata["bot"][0]["shell_type"] == "ClaudeCode" {
-            "claude_code"
-        } else {
-            "codex"
-        });
+        metadata["runtime"] = json!(runtime);
+        let policy = &definition["bot"]["spec"];
+        if runtime == "acp" {
+            crate::task_runtime::runner_routing::validate_policies(
+                policy.get("execution_policy"),
+                policy.get("model_policy"),
+            )?;
+            validate_portable_model_runtime(runtime, &policy["model_policy"])?;
+        }
         for key in ["model_policy", "execution_policy"] {
-            metadata[key] = definition["bot"]["spec"][key].clone();
+            metadata[key] = policy[key].clone();
         }
         write_definition(&*self.connection()?, user, &reference, &metadata)?;
         Ok(reference)
@@ -720,23 +732,44 @@ mod tests {
 
     #[test]
     fn account_team_refresh_keeps_identity_and_order_across_restart() {
+        assert_account_team_refresh(
+            "codex",
+            "Codex",
+            json!({
+                "execution_policy":{"mode":"user_select"},
+                "model_policy":{"mode":"user_select"}
+            }),
+        );
+        assert_account_team_refresh(
+            "acp",
+            "ACP",
+            json!({
+                "execution_policy":{"mode":"fixed","environment_id":"target"},
+                "model_policy":{"mode":"fixed","model":{"runtime":"acp","provider":"acp-opencode","model_id":"review-model"}}
+            }),
+        );
+    }
+
+    fn assert_account_team_refresh(runtime: &str, shell: &str, policy: Value) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("tasks.sqlite");
         let store = LocalTaskStore::open(&path).unwrap();
         let member = |name: &str, confirm: bool| {
             json!({
                 "member":{"role":"worker","requireConfirmation":confirm,"contextPassing":"previous_bot"},
-                "bot":{"metadata":{"name":name,"displayName":name},"spec":{"shellRef":{"name":"Codex"}}},
+                "bot":{"metadata":{"name":name,"displayName":name},"spec":{"shellRef":{"name":shell}}},
                 "ghost":{"spec":{"systemPrompt":format!("Work as {name}")}}
             })
         };
         let mut source = json!({"roleId":"review","team":{"metadata":{"name":"review","namespace":"personal-assistant","displayName":"Review"},"spec":{"collaborationModel":"pipeline","systemPrompt":"Team-wide review policy"}},
-            "bot":{"spec":{"execution_policy":{"mode":"user_select"},"model_policy":{"mode":"user_select"}}},
+            "bot":{"spec":policy},
             "members":[member("research",true),member("review",false)]});
         let reference = store.import_account_execution_team(7, &source).unwrap();
         drop(store);
         let reopened = LocalTaskStore::open(&path).unwrap();
         let saved = reopened.personal_execution_team(7, &reference).unwrap();
+        assert_eq!(saved["runtime"], runtime);
+        assert_eq!(saved["model_policy"], policy["model_policy"]);
         assert_eq!(saved["bot"][0]["requireConfirmation"], true);
         assert_eq!(saved["bot"][1]["system_prompt"], "Work as review");
         assert_eq!(saved["collaboration_model"], "pipeline");
@@ -811,11 +844,16 @@ mod tests {
     #[test]
     fn imported_definition_preserves_bot_order_across_save_and_reopen() {
         for mode in ["coordinate", "route", "collaborate"] {
-            assert_portable_team_round_trip(mode);
+            assert_portable_team_round_trip(mode, "codex", "Codex", "native");
         }
     }
 
-    fn assert_portable_team_round_trip(mode: &str) {
+    #[test]
+    fn portable_acp_team_keeps_its_native_provider_and_project_grants() {
+        assert_portable_team_round_trip("coordinate", "acp", "ACP", "acp-opencode");
+    }
+
+    fn assert_portable_team_round_trip(mode: &str, runtime: &str, shell: &str, provider: &str) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("tasks.sqlite");
         let store = LocalTaskStore::open(&path).unwrap();
@@ -823,16 +861,40 @@ mod tests {
         let mut role = empty_role("copy", "target");
         role["migrationSource"] = json!("[\"source\",7,\"original\"]");
         settings["roles"] = json!([role]);
-        let definition = json!({"name":"Review","collaboration_model":mode,"model_policy":{"mode":"fixed","model":{"runtime":"codex","provider":"native","model_id":"review-model"}},"bot":[
-            {"id":"lead","name":"Lead","shell_type":"Codex"},
-            {"id":"reader","name":"Reader","shell_type":"Codex","system_prompt":"Check the evidence"}
+        let definition = json!({"name":"Review","collaboration_model":mode,"model_policy":{"mode":"fixed","model":{"runtime":runtime,"provider":provider,"model_id":"review-model"}},"bot":[
+            {"id":"lead","name":"Lead","shell_type":shell},
+            {"id":"reader","name":"Reader","shell_type":shell,"system_prompt":"Check the evidence"}
         ]});
         settings["transferredTeamDefinition"] = json!({"roleId":"copy","definition":definition});
         let saved = store.save_personal_stand_in(7, "target", settings).unwrap();
         let team = saved["roles"][0]["teamRef"].as_str().unwrap();
         let resolved = store.personal_execution_team(7, team).unwrap();
         assert_eq!(resolved["bot"], definition["bot"]);
+        assert_eq!(resolved["runtime"], runtime);
+        assert_eq!(
+            resolved["execution_policy"],
+            json!({"mode":"fixed","environment_id":"target"})
+        );
         assert!(store.personal_execution_team(8, team).is_err());
+        if runtime == "acp" {
+            let mut mismatched = definition.clone();
+            mismatched["model_policy"]["model"]["runtime"] = json!("codex");
+            assert!(portable(&mismatched).is_err());
+
+            let connection = store.connection().unwrap();
+            let live_agent = json!({"runtime":"acp","bot":[
+                {"id":"lead","mcp_servers":[{"name":"project-only"}]},
+                {"id":"different"}
+            ]});
+            let project = project_definition(&connection, 7, team, &live_agent).unwrap();
+            assert_eq!(project["bot"][0]["shell_type"], "ACP");
+            assert_eq!(
+                project["bot"][0]["mcp_servers"],
+                live_agent["bot"][0]["mcp_servers"]
+            );
+            assert!(project["bot"][1]["mcp_servers"].is_null());
+            assert!(project_definition(&connection, 7, team, &json!({"runtime":"codex"})).is_err());
+        }
         store
             .save_personal_stand_in(7, "target", saved.clone())
             .unwrap();

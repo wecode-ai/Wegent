@@ -19,7 +19,7 @@ import './toolbar.css'
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import {
   KanbanBoard,
@@ -41,6 +41,21 @@ function classNames(
   ...values: Array<string | false | null | undefined>
 ): string {
   return values.filter(Boolean).join(' ')
+}
+
+function CardColumn({
+  columnKey,
+  groupBy,
+  children,
+}: {
+  columnKey: string
+  groupBy: ProjectBoardGroupBy
+  children: ReactNode
+}) {
+  const value = useMemo(() => ({ columnKey, groupBy }), [columnKey, groupBy])
+  return (
+    <ProjectBoardCardContext.Provider value={value}>{children}</ProjectBoardCardContext.Provider>
+  )
 }
 
 export function ProjectBoardScrollArea({
@@ -190,7 +205,7 @@ export interface ProjectBoardBodyProps<TItem> extends ProjectBoardTransferEvents
   renderBoardSettingsAction?(): ReactNode
   filterAction?: ReactNode
   toolbarAction?: ReactNode
-  rootLabel: string
+  rootLabel?: string
   rootUnitLabel: string
   translate: CollaborationTranslate
   searchPlaceholder: string
@@ -298,6 +313,7 @@ export function ProjectBoardBody<TItem>({
       other: otherCount,
     },
   )
+  const rootSummary = parentSummary ?? `${layerCount} ${rootUnitLabel}`
   const columnHeaderActions = (
     column: ProjectBoardColumn,
     items: readonly TItem[],
@@ -321,9 +337,7 @@ export function ProjectBoardBody<TItem>({
       dropFeedback.columnKey === column.key
     // Preserve the card's drag registration when feedback changes.
     return (
-      <ProjectBoardCardContext.Provider
-        value={{ columnKey: column.key, groupBy: state.groupBy }}
-      >
+      <CardColumn columnKey={column.key} groupBy={state.groupBy}>
         <div
           data-testid={highlighted ? 'board-drop-highlight' : undefined}
           className={
@@ -332,7 +346,7 @@ export function ProjectBoardBody<TItem>({
         >
           {renderItem(item, column, state)}
         </div>
-      </ProjectBoardCardContext.Provider>
+      </CardColumn>
     )
   }
   return (
@@ -380,10 +394,21 @@ export function ProjectBoardBody<TItem>({
           </span>
         </div>
       ) : (
-        <div className="project-board-toolbar flex min-w-0 shrink-0 items-start">
+        <div className="project-board-toolbar flex min-w-0 shrink-0 items-center gap-1 pb-3">
+          {/* Keep keyboard focus rings inside the scrollport without moving the controls. */}
           <div
             data-testid="cloud-board-toolbar"
-            className="scrollbar-none flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-6 pb-3"
+            className="scrollbar-none -my-1 flex min-w-0 flex-1 scroll-px-1 items-center gap-2 overflow-x-auto overscroll-x-contain py-1 pl-6 pr-1 last:pr-6"
+            onFocus={({ currentTarget, target }) => {
+              if (
+                currentTarget.contains(target) &&
+                target.matches(':focus-visible') &&
+                currentTarget.scrollWidth > currentTarget.clientWidth
+              ) {
+                const options = { block: 'nearest', inline: 'nearest', container: 'nearest' } as const
+                target.scrollIntoView(options)
+              }
+            }}
           >
             {isMyTasksBoard &&
             localProjectFilter &&
@@ -452,7 +477,7 @@ export function ProjectBoardBody<TItem>({
               </span>
             </Tooltip>
             {filterAction}
-            <label className="project-board-search relative min-w-52 flex-1">
+            <label className="relative min-w-32 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary" />
               <ControlInput
                 data-testid="cloud-board-search"
@@ -523,7 +548,7 @@ export function ProjectBoardBody<TItem>({
           {toolbarAction && (
             <div
               data-testid="project-board-toolbar-action"
-              className="flex shrink-0 items-center gap-2 pb-3 pr-6"
+              className="flex shrink-0 items-center gap-2 pr-6"
             >
               {toolbarAction}
             </div>
@@ -583,10 +608,12 @@ export function ProjectBoardBody<TItem>({
           </>
         ) : (
           <div className="flex items-baseline gap-3 px-2 pb-3.5 pt-1.5">
-            <h1 className="text-heading-sm font-semibold">{rootLabel}</h1>
-            <span className="text-xs text-text-muted">
-              {parentSummary ?? `${layerCount} ${rootUnitLabel}`}
-            </span>
+            <h1 className="text-heading-sm font-semibold">
+              {rootLabel ?? rootSummary}
+            </h1>
+            {rootLabel && (
+              <span className="text-xs text-text-muted">{rootSummary}</span>
+            )}
           </div>
         )}
       </nav>

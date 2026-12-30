@@ -53,7 +53,7 @@ use wegent_access::permissions::{
     EntityResolvers, ResolutionPurpose, accessible_namespace_ids, effective_roles_in_groups,
     iter_user_groups_with_roles, organization_names, user_groups,
 };
-use wegent_backend_persistence::sql_support::placeholders;
+use wegent_backend_persistence::sql_support::{placeholders, quote_sql_literal};
 use wegent_execution_preparation::resolution::{KIND_COLUMNS, KindRow};
 
 /// `_iter_team_member_default_knowledge_base_ids` for one resolved Ghost: its
@@ -586,12 +586,8 @@ async fn load_kinds_by_refs<M: Mysql>(
             .map(|(_, name)| name.to_string())
             .collect();
         if user_id != 0 {
-            // `Kind.user_id == user_id` renders the owner as an integer
-            // literal, so the owner slot binds as an integer.
-            let mut args = vec![BindingArg::Int(user_id)];
-            args.extend(names.iter().cloned().map(BindingArg::Str));
             let personal: Vec<KindRow> = mysql
-                .fetch_all(&kind_by_owner_names_statement(kind, names.len()), args)
+                .fetch_all(kind_by_owner_names_statement(kind, user_id, &names), ())
                 .await?;
             for row in personal {
                 result.insert((row.namespace.clone(), row.name.clone()), row);
@@ -603,10 +599,8 @@ async fn load_kinds_by_refs<M: Mysql>(
             .map(|(_, name)| name.to_string())
             .collect();
         if !missing.is_empty() {
-            let mut args = vec![BindingArg::Int(0)];
-            args.extend(missing.iter().cloned().map(BindingArg::Str));
             let public: Vec<KindRow> = mysql
-                .fetch_all(&kind_by_public_names_statement(kind, missing.len()), args)
+                .fetch_all(kind_by_owner_names_statement(kind, 0, &missing), ())
                 .await?;
             for row in public {
                 result.insert((row.namespace.clone(), row.name.clone()), row);
@@ -641,22 +635,17 @@ async fn load_kinds_by_refs<M: Mysql>(
 }
 
 /// `Kind.user_id == owner AND kind AND namespace = 'default' AND name IN (…)`.
-fn kind_by_owner_names_statement(kind: &str, name_count: usize) -> String {
+fn kind_by_owner_names_statement(kind: &str, owner: i64, names: &[String]) -> String {
+    let names = names
+        .iter()
+        .map(|name| quote_sql_literal(name))
+        .collect::<Vec<_>>();
     format!(
-        "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = ? \
-         AND kinds.kind = '{kind}' AND kinds.namespace = 'default' \
+        "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = {owner} \
+         AND kinds.kind = {} AND kinds.namespace = 'default' \
          AND kinds.name IN ({}) AND kinds.is_active = true",
-        placeholders(name_count)
-    )
-}
-
-/// `Kind.user_id = 0 AND kind AND namespace = 'default' AND name IN (…)`.
-fn kind_by_public_names_statement(kind: &str, name_count: usize) -> String {
-    format!(
-        "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = ? \
-         AND kinds.kind = '{kind}' AND kinds.namespace = 'default' \
-         AND kinds.name IN ({}) AND kinds.is_active = true",
-        placeholders(name_count)
+        quote_sql_literal(kind),
+        names.join(", ")
     )
 }
 
@@ -715,6 +704,15 @@ mod tests {
     use super::*;
     use crate::knowledge_access::knowledge_access_error;
     use serde_json::json;
+
+    #[test]
+    fn public_refs_quote_default_names_in_order() {
+        let sql = kind_by_owner_names_statement("Bot", 0, &["a'b".into(), "n?".into()]);
+        assert!(sql.ends_with(
+            "WHERE kinds.user_id = 0 AND kinds.kind = 'Bot' AND kinds.namespace = 'default' \
+             AND kinds.name IN ('a\\'b', 'n?') AND kinds.is_active = true"
+        ));
+    }
 
     /// `resource_members.resource_id` is a bigint column: the recorded read
     /// renders integer literals, so the target binds integers (a stringified

@@ -57,17 +57,21 @@ export function harnessAppInstallationIdFromPath(path: string): string | null {
   return match ? decodeURIComponent(match[1]) : null
 }
 
+export function subscribeHarnessAppTab(installationId: string, listener: () => void) {
+  const subscribers = listeners.get(installationId) ?? new Set()
+  listeners.set(installationId, subscribers)
+  subscribers.add(listener)
+  return () => {
+    subscribers.delete(listener)
+    if (!subscribers.size) listeners.delete(installationId)
+  }
+}
+
 export function useHarnessAppTabState(installationId: string | null): HarnessAppTabState {
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!installationId) return () => undefined
-      const subscribers = listeners.get(installationId) ?? new Set()
-      listeners.set(installationId, subscribers)
-      subscribers.add(listener)
-      return () => {
-        subscribers.delete(listener)
-        if (!subscribers.size) listeners.delete(installationId)
-      }
+      return subscribeHarnessAppTab(installationId, listener)
     },
     [installationId]
   )

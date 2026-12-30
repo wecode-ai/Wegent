@@ -8,6 +8,16 @@ struct RuntimeProfilesTests {
   private static let thirdScope = String(repeating: "c", count: 64)
 
   static func main() throws {
+    let manifest = ["rootfsSha256": "root", "baseRootfsSha256": "base", "executorSha256": "executor"]
+    let record = try JSONEncoder().encode(manifest)
+    precondition(RuntimeProfiles.matchesVersion(Data("root".utf8), manifest: manifest))
+    precondition(RuntimeProfiles.matchesVersion(record, manifest: manifest))
+    for key in manifest.keys {
+      var different = manifest
+      different[key] = "different"
+      precondition(!RuntimeProfiles.matchesVersion(record, manifest: different))
+    }
+    precondition(!RuntimeProfiles.matchesVersion(Data("{}".utf8), manifest: manifest))
     try missingDirectoriesRemainMissing()
     try listsOnlyCompleteEnvironmentsWithoutReadingContents()
     try ordersByModificationTimeThenScopeInMilliseconds()

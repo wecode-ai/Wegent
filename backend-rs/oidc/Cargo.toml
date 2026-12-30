@@ -9,14 +9,12 @@ description = "OIDC web and CLI authorization with shared provider caches"
 [dependencies]
 wegent-onboarding = { workspace = true }
 wegent-backend-persistence = { workspace = true }
-wegent-network-policy = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 wegent-backend-config = { workspace = true }
 wegent-identity = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-python-compat = { workspace = true }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
-anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }
@@ -25,7 +23,6 @@ brz-http-server = { workspace = true, features = ["macros"] }
 brz-json = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
-erased-serde = { workspace = true }
 getrandom = { workspace = true }
 jsonwebtoken = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

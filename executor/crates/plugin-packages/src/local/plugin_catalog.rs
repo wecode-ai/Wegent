@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::bundled_plugins::BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV;
 
 mod managed_paths;
+pub(crate) use managed_paths::plugin_digest;
 pub use managed_paths::{managed_plugin_root, ManagedPluginPathError};
 
 const COMPONENT_RESOURCES_ROOT_ENV: &str = "WEWORK_COMPONENT_RESOURCES_ROOT";

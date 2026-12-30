@@ -31,29 +31,38 @@
 pub mod backend;
 #[cfg(test)]
 mod consistency_tests;
+mod copy;
+pub use copy::copy_preset_attachment;
+mod crawl;
 mod external_storage;
 mod open;
+pub(super) use open::ApiKeyAuthUser;
 mod overwrite;
 mod response;
 mod s3;
 pub use s3::S3StorageBackend;
+mod statements;
 mod store;
+use wegent_backend_persistence::sql_support::StatementArg::{Int, Str};
 #[cfg(test)]
 mod tests;
+mod video_init;
 mod video_metadata;
+pub use video_init::{VideoInitRequest, VideoInitResponse};
 
 pub use backend::{
     AttachmentUploadBackend, ExternalAttachmentStorageResult, ExternalAttachmentUploadError,
     ExternalAttachmentUploadRequest, ImagePid, ImageUploadRequest, MySqlStorageBackend,
     StoreObjectRequest, UploadBackendError,
 };
-pub use overwrite::{OverwriteError, Param, Preflush, overwrite_attachment_internal};
+use overwrite::OverwriteError;
+pub use overwrite::Param;
 pub(crate) use response::AttachmentResponse;
 pub use store::refresh_context;
 use store::{
-    INSERT_CONTEXT_QUERY, UPDATE_BINARY_DATA_QUERY, UPDATE_FAILED_QUERY, UPDATE_PARSING_QUERY,
-    UPDATE_READY_QUERY, UPDATE_READY_WITH_IMAGE_QUERY, UPDATE_TYPE_DATA_QUERY, build_type_data,
-    merge_extra_type_data, type_data_json,
+    UPDATE_BINARY_DATA_QUERY, UPDATE_FAILED_QUERY, UPDATE_PARSING_QUERY, UPDATE_READY_QUERY,
+    UPDATE_READY_WITH_IMAGE_QUERY, UPDATE_TYPE_DATA_QUERY, build_type_data, merge_extra_type_data,
+    type_data_json,
 };
 use wegent_attachment_content::document;
 pub use wegent_attachment_content::document::max_file_size;
@@ -386,17 +395,14 @@ pub(crate) async fn upload_new_attachment(
     let outcome = state
         .mysql
         .with_transaction(async |transaction| {
-            let execution = transaction
-                .execute(
-                    INSERT_CONTEXT_QUERY,
-                    (
-                        effective_subtask_id_value,
-                        user_id_value,
-                        filename_owned.as_str(),
-                        insert_type_data.as_str(),
-                    ),
-                )
-                .await?;
+            let execution = statements::insert(
+                transaction,
+                effective_subtask_id_value,
+                user_id_value,
+                &filename_owned,
+                &insert_type_data,
+            )
+            .await?;
             let context_id = execution.last_insert_id as i64;
 
             let storage_key = generate_storage_key(context_id, user_id_value);
@@ -454,6 +460,28 @@ pub async fn upload_attachment_context(
     subtask_id: i64,
     lifecycle_owner: Option<&str>,
 ) -> Result<i64, UploadContextError> {
+    upload_with_metadata(
+        state,
+        user_id,
+        filename,
+        binary_data,
+        subtask_id,
+        lifecycle_owner,
+        None,
+    )
+    .await
+}
+
+/// Persist provider metadata only after the new attachment has been parsed.
+pub async fn upload_with_metadata(
+    state: UploadServices<'_>,
+    user_id: i64,
+    filename: &str,
+    binary_data: &[u8],
+    subtask_id: i64,
+    lifecycle_owner: Option<&str>,
+    image_metadata: Option<Value>,
+) -> Result<i64, UploadContextError> {
     // `_validate_attachment_input`: extension support and size limits. The
     // source raises `ValueError` before any database work.
     let extension = document::extension_of(filename);
@@ -496,17 +524,14 @@ pub async fn upload_attachment_context(
     let outcome = state
         .mysql
         .with_transaction(async |transaction| {
-            let execution = transaction
-                .execute(
-                    INSERT_CONTEXT_QUERY,
-                    (
-                        effective_subtask_id,
-                        user_id,
-                        filename_owned.as_str(),
-                        insert_type_data.as_str(),
-                    ),
-                )
-                .await?;
+            let execution = statements::insert(
+                transaction,
+                effective_subtask_id,
+                user_id,
+                &filename_owned,
+                &insert_type_data,
+            )
+            .await?;
             let context_id = execution.last_insert_id as i64;
 
             let storage_key = generate_storage_key(context_id, user_id);
@@ -532,7 +557,7 @@ pub async fn upload_attachment_context(
         .await
         .map_err(|_| UploadContextError)?;
 
-    finish_uploaded_context(state.mysql, outcome).await
+    finish_uploaded_context(state.mysql, outcome, user_id, image_metadata).await
 }
 
 /// `ContextService.upload_attachment`'s commit tail: the parsed path runs the
@@ -544,9 +569,16 @@ pub async fn upload_attachment_context(
 async fn finish_uploaded_context<M: brz_mysql::Mysql>(
     mysql: &M,
     outcome: (i64, UploadOutcome),
+    user_id: i64,
+    image_metadata: Option<Value>,
 ) -> Result<i64, UploadContextError> {
     match outcome {
         (context_id, UploadOutcome::Parsed { .. }) => {
+            if let Some(metadata) = image_metadata {
+                store::set_image_metadata(mysql, context_id, user_id, metadata)
+                    .await
+                    .map_err(|_| UploadContextError)?;
+            }
             store::refresh_context(mysql, context_id)
                 .await
                 .map_err(|_| UploadContextError)?;
@@ -610,11 +642,7 @@ pub async fn delete_unlinked_context(
         .map_err(|_| UploadContextError)
 }
 
-///
-/// The reset/store/parse stage is shared with the knowledge content update
-/// (`overwrite::overwrite_attachment_internal`); this wrapper adds the
-/// endpoint's owner check, its image-pid metadata merge, and the parse-failure
-/// rendering the upload endpoint applies.
+/// Overwrite an attachment after verifying its owner.
 async fn overwrite_attachment(
     state: UploadServices<'_>,
     context_id: i64,
@@ -625,12 +653,11 @@ async fn overwrite_attachment(
 ) -> Result<UploadOutcome, FastApiError> {
     let outcome = overwrite::overwrite_attachment_internal(
         state,
-        Some(user_id),
+        user_id,
         context_id,
         filename,
         binary_data,
         extra_type_data,
-        None,
     )
     .await
     .map_err(OverwriteError::into_upload_error)?;
@@ -744,16 +771,18 @@ async fn store_and_parse<T: MysqlTransaction>(
     };
 
     // The save's own `SubtaskContext` re-query, then its `type_data` flush.
-    let _reloaded: Option<context_store::SubtaskContextRow> = transaction
-        .fetch_optional(context_store::CONTEXT_BY_ID_QUERY, (context_id,))
-        .await?;
-    if external {
+    let _reloaded: Option<context_store::SubtaskContextRow> = {
         transaction
-            .execute(
-                UPDATE_TYPE_DATA_QUERY,
-                (type_data_json(&type_data), context_id),
-            )
-            .await?;
+            .fetch_optional(context_store::CONTEXT_BY_ID_QUERY, (context_id,))
+            .await?
+    };
+    if external {
+        statements::write(
+            transaction,
+            UPDATE_TYPE_DATA_QUERY,
+            vec![Str(type_data_json(&type_data)), Int(context_id)],
+        )
+        .await?;
     } else {
         transaction
             .execute(
@@ -769,12 +798,12 @@ async fn store_and_parse<T: MysqlTransaction>(
         "encryption_version".to_string(),
         Value::from(if encrypt { 1 } else { 0 }),
     );
-    transaction
-        .execute(
-            UPDATE_PARSING_QUERY,
-            (type_data_json(&type_data), context_id),
-        )
-        .await?;
+    statements::write(
+        transaction,
+        UPDATE_PARSING_QUERY,
+        vec![Str(type_data_json(&type_data)), Int(context_id)],
+    )
+    .await?;
 
     // `_parse_and_update_context`.
     let parsed = match parsed {
@@ -801,18 +830,18 @@ async fn store_and_parse<T: MysqlTransaction>(
         .filter(|value| !value.is_empty())
     {
         Some(image_base64) => {
-            transaction
-                .execute(
-                    UPDATE_READY_WITH_IMAGE_QUERY,
-                    (
-                        image_base64,
-                        parsed.text,
-                        parsed.text_length,
-                        ready_type_data,
-                        context_id,
-                    ),
-                )
-                .await?;
+            statements::write(
+                transaction,
+                UPDATE_READY_WITH_IMAGE_QUERY,
+                vec![
+                    Str(image_base64),
+                    Str(parsed.text),
+                    Int(parsed.text_length),
+                    Str(ready_type_data),
+                    Int(context_id),
+                ],
+            )
+            .await?;
         }
         None => {
             transaction
@@ -864,21 +893,7 @@ fn encryption_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// `generate_storage_key`: `attachments/{uuid12}_{ts}_{user_id}_{id}`.
-fn generate_storage_key(attachment_id: i64, user_id: i64) -> String {
-    let mut bytes = [0u8; 16];
-    let unique_id = if getrandom::getrandom(&mut bytes).is_ok() {
-        bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()[..12]
-            .to_string()
-    } else {
-        String::new()
-    };
-    let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S");
-    format!("attachments/{unique_id}_{timestamp}_{user_id}_{attachment_id}")
-}
+use statements::generate_storage_key;
 
 /// The `DocumentParseError` value the endpoint renders as a 400 `detail` dict.
 fn parse_error_value(error: &document::DocumentParseError) -> Value {

@@ -1,6 +1,7 @@
+import { findHarnessLaunchPolicy } from '@/providers'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Archive, Loader2, Sparkles, SquareTerminal, X } from 'lucide-react'
+import { Archive, List, Loader2, Sparkles, SquareTerminal, X } from 'lucide-react'
 
 import { createPortal } from 'react-dom'
 
@@ -16,7 +17,11 @@ import { SidebarTaskTitle } from './SidebarTaskTitle'
 
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 
-import { getDeviceRouteLabel, getDeviceRouteTitle } from './desktopSidebarHelpers'
+import {
+  getDeviceRouteLabel,
+  getDeviceRouteTitle,
+  getSidebarDeviceStatusLabel,
+} from './desktopSidebarHelpers'
 import type {
   ArchiveConversationsConfirmDialogProps,
   SidebarDeviceState,
@@ -158,16 +163,21 @@ export function SidebarReleaseNotesCard({
 
 export function ProjectDeviceInlineStatus({
   deviceState,
+  workspaceDeviceName,
+  compact,
   testId,
   className,
 }: {
   deviceState: SidebarDeviceState
+  workspaceDeviceName?: string | null
+  compact?: boolean
   testId: string
   className?: string
 }) {
   const { t } = useTranslation('common')
-  const label = getDeviceRouteLabel(deviceState)
-  const title = getDeviceRouteTitle(deviceState)
+  const label = getDeviceRouteLabel(deviceState) || workspaceDeviceName?.trim()
+  const title = getDeviceRouteTitle(deviceState) || label
+  const status = getSidebarDeviceStatusLabel(t, deviceState.status)
   const online = deviceState.status === 'online'
   const hasUpdate = online && Boolean(cloudUpgradeReminder(deviceState.device))
   const updateNotice = hasUpdate
@@ -175,31 +185,72 @@ export function ProjectDeviceInlineStatus({
     : undefined
 
   return (
-    <span
-      data-testid={testId}
-      title={updateNotice ? `${title} · ${updateNotice}` : title}
-      className={cn(
-        'ml-auto flex min-w-0 shrink-0 items-center gap-2 text-sm leading-[18px] text-[rgb(var(--color-sidebar-text-muted))]',
-        className
-      )}
+    <Tooltip
+      label={[compact && label !== title && label, title, updateNotice ?? status]
+        .filter(Boolean)
+        .join(' · ')}
+      onlyWhenTruncated="not-full"
     >
-      <span className="max-w-[96px] truncate">{label}</span>
-      {updateNotice && <span className="sr-only">{updateNotice}</span>}
       <span
-        data-testid={`${testId}-dot`}
-        aria-hidden="true"
+        data-testid={testId}
         className={cn(
-          'h-2 w-2 shrink-0 rounded-full',
-          hasUpdate && 'bg-warning',
-          !online && 'bg-[rgb(var(--color-sidebar-text-muted))] opacity-55'
+          'ml-auto flex min-w-0 shrink-0 items-center gap-1.5 text-xs leading-4 text-[rgb(var(--color-sidebar-text-secondary))]',
+          className
         )}
-        style={
-          online && !hasUpdate
-            ? { backgroundColor: 'rgb(var(--color-device-online, var(--color-success)))' }
-            : undefined
-        }
-      />
-    </span>
+      >
+        {label && (
+          <span className={compact ? 'sr-only' : 'min-w-0 max-w-24 truncate'}>{label}</span>
+        )}
+        <span className={online && (compact || label) ? 'sr-only' : 'shrink-0'}>
+          {updateNotice ?? status}
+        </span>
+        <span
+          data-testid={`${testId}-dot`}
+          aria-hidden="true"
+          className={cn(
+            'h-2 w-2 shrink-0 rounded-full',
+            hasUpdate && 'bg-warning',
+            !online && 'bg-[rgb(var(--color-sidebar-text-muted))] opacity-55'
+          )}
+          style={
+            online && !hasUpdate
+              ? { backgroundColor: 'rgb(var(--color-device-online, var(--color-success)))' }
+              : undefined
+          }
+        />
+      </span>
+    </Tooltip>
+  )
+}
+
+export function SidebarQueuedTaskStatus({
+  taskId,
+  position,
+  label,
+}: {
+  taskId: string
+  position: number | null
+  label: string
+}) {
+  return (
+    <Tooltip label={label}>
+      <span
+        data-testid={`runtime-local-task-queued-${taskId}`}
+        role="status"
+        aria-label={label}
+        className="flex h-8 min-w-8 items-center justify-center gap-1"
+      >
+        <List className="size-4" aria-hidden="true" />
+        {position && (
+          <span
+            data-testid={`runtime-local-task-queue-position-${taskId}`}
+            className="tabular-nums"
+          >
+            {position}
+          </span>
+        )}
+      </span>
+    </Tooltip>
   )
 }
 
@@ -217,7 +268,9 @@ export function LocalHarnessSessionRow({
   onClose?: (sessionId: string) => void | Promise<void>
 }) {
   const { t } = useTranslation('common')
-  const canArchive = session.harnessId === 'opencode'
+  const canArchive = Boolean(
+    findHarnessLaunchPolicy(session.harnessId)?.supportsArchiveSessionButton
+  )
   const canClose = !session.isPrimary
   const useArchiveTestId = canArchive && session.isPrimary
 
@@ -231,7 +284,7 @@ export function LocalHarnessSessionRow({
         onClick={() => onOpen?.(session.sessionId)}
         aria-current={selected ? 'page' : undefined}
         className={cn(
-          'flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 text-left text-sm',
+          'sidebar-row workbench-icon-label flex-1 rounded-[10px] px-2 text-left text-sm',
           indentClassName,
           selected
             ? 'bg-[rgb(var(--color-sidebar-active))] text-text-primary'

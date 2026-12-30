@@ -11,6 +11,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::{json, Value};
 use toml_edit::DocumentMut;
@@ -2323,35 +2324,6 @@ impl TempRoot {
 impl Drop for TempRoot {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-struct EnvGuard {
-    name: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(name: &'static str, value: String) -> Self {
-        let previous = env::var(name).ok();
-        env::set_var(name, value);
-        Self { name, previous }
-    }
-
-    fn remove(name: &'static str) -> Self {
-        let previous = env::var(name).ok();
-        env::remove_var(name);
-        Self { name, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            env::set_var(self.name, previous);
-        } else {
-            env::remove_var(self.name);
-        }
     }
 }
 

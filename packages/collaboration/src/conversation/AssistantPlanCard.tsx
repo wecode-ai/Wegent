@@ -46,7 +46,7 @@ export function AssistantPlanCard({
       className={cn(
         'my-2 min-w-0 overflow-hidden rounded-lg border border-border bg-background shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
         onOpenPlan &&
-          'cursor-pointer keyboard:focus-visible:outline keyboard:focus-visible:outline-2 keyboard:focus-visible:outline-offset-2 keyboard:focus-visible:outline-primary/70',
+          'cursor-pointer keyboard:focus-visible:outline keyboard:focus-visible:outline-2 keyboard:focus-visible:outline-offset-2 keyboard:focus-visible:outline-primary/70'
       )}
     >
       <div className="flex min-h-9 items-center justify-between gap-3 px-4 py-1.5 text-text-muted">
@@ -61,21 +61,13 @@ export function AssistantPlanCard({
               className="min-w-0 justify-start p-0 text-left"
             >
               <>
-                <ListChecks
-                  className="h-4 w-4 shrink-0"
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                />
+                <ListChecks className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
                 <span>{t('plan_card.title')}</span>
               </>
             </ControlButton>
           ) : (
             <>
-              <ListChecks
-                className="h-4 w-4 shrink-0"
-                strokeWidth={1.8}
-                aria-hidden="true"
-              />
+              <ListChecks className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
               <span>{t('plan_card.title')}</span>
             </>
           )}
@@ -173,15 +165,14 @@ function PlanCardActions({
           {t('plan_card.copy_success')}
         </span>
       ) : null}
-      {actions.map((action) => (
+      {actions.map(action => (
         <ControlButton
           variant="unstyled"
           key={action.key}
           type="button"
           data-testid={action.testId}
           aria-label={action.label}
-          title={action.label}
-          onClick={(event) => {
+          onClick={event => {
             event.stopPropagation()
             void action.onClick()
           }}
@@ -206,10 +197,7 @@ function downloadTextFile(content: string, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-function isNestedInteractiveElement(
-  target: EventTarget | null,
-  currentTarget: HTMLElement,
-) {
+function isNestedInteractiveElement(target: EventTarget | null, currentTarget: HTMLElement) {
   if (!(target instanceof HTMLElement)) return false
   const interactiveTarget = target.closest('button,a,input,textarea,select')
   return Boolean(interactiveTarget && interactiveTarget !== currentTarget)

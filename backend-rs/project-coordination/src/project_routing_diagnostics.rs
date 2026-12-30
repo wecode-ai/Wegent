@@ -7,10 +7,10 @@ use crate::project_authority as authority;
 use crate::sql_support::id_in_clause;
 use anyhow::Result;
 use brz_mysql::FromMysqlRow;
+use brz_mysql::MysqlExecutor;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(FromMysqlRow, Serialize)]
 struct Grant {
@@ -42,7 +42,7 @@ pub struct EnvironmentDenial<'a> {
 }
 
 impl EnvironmentDenial<'_> {
-    pub async fn record(self, query: &mut impl MysqlQuery) {
+    pub async fn record(self, query: &mut impl MysqlExecutor) {
         let evidence = self.evidence(query).await;
         tracing::warn!(
             event = "runner_environment_denied",
@@ -51,7 +51,7 @@ impl EnvironmentDenial<'_> {
         );
     }
 
-    async fn evidence(&self, query: &mut impl MysqlQuery) -> Value {
+    async fn evidence(&self, query: &mut impl MysqlExecutor) -> Value {
         let mut evidence = json!({
             "event": "runner_environment_denied",
             "phase": "execution",
@@ -78,7 +78,10 @@ impl EnvironmentDenial<'_> {
         evidence
     }
 
-    async fn details(&self, query: &mut impl MysqlQuery) -> Result<serde_json::Map<String, Value>> {
+    async fn details(
+        &self,
+        query: &mut impl MysqlExecutor,
+    ) -> Result<serde_json::Map<String, Value>> {
         let workspace_id = authority::parent_on(query, self.project_id).await?;
         let grants: Vec<Grant> = query
             .fetch_all(

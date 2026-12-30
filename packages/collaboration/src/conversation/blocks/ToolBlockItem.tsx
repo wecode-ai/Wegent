@@ -1,3 +1,4 @@
+import { connectorAuthText } from '../connectorAuth'
 import {
   CollapsibleRoot,
   CollapsibleTrigger,
@@ -40,8 +41,11 @@ function reviewReason(output: unknown): string | undefined {
   }
 }
 
+export type ToolApprovalDisplayState = 'pending' | 'declined' | 'expired' | 'cancelled'
+
 interface ToolBlockItemProps {
   block: Exclude<ProcessingBlock, SubagentBlock>
+  approvalState?: ToolApprovalDisplayState
   compact?: boolean
   durationStartedAt?: number
   durationEndAt?: number
@@ -59,6 +63,7 @@ interface ToolBlockItemProps {
 
 export function ToolBlockItem({
   block,
+  approvalState,
   compact = false,
   durationStartedAt,
   durationEndAt,
@@ -78,7 +83,7 @@ export function ToolBlockItem({
         ? `approval-review:${block.id}`
         : undefined),
   )
-  const isRunning = block.status !== 'done' && block.status !== 'error'
+  const isRunning = !approvalState && block.status !== 'done' && block.status !== 'error'
   const hasDetail = block.type === 'tool' && hasBlockDetail(block)
   const expanded = hasDetail && (forceExpanded || userExpanded)
 
@@ -208,7 +213,8 @@ export function ToolBlockItem({
     )
   }
 
-  const { icon, label } = getBlockLabel(block, translate)
+  const { icon, label: toolLabel } = getBlockLabel(block, translate)
+  const label = approvalState ? t(`tool_activity.approval_${approvalState}`) : toolLabel
   const workspaceFilePath = getWorkspaceFilePath(block)
   const labelContent = (
     <>
@@ -352,7 +358,9 @@ function ProcessTextBlockItem({
 }) {
   const { t } = useConversationTranslation()
 
-  if (!block.content) return null
+  const auth = block.type === 'text' ? connectorAuthText(block, block.content) : null
+  const content = auth?.content ?? block.content
+  if (!content) return null
 
   return (
     <div
@@ -371,7 +379,7 @@ function ProcessTextBlockItem({
     >
       <div className="min-w-0">
         <AssistantMarkdown
-          content={block.content}
+          content={content}
           isStreaming={isRunning}
           variant="process"
           onOpenFile={onOpenWorkspaceFile}

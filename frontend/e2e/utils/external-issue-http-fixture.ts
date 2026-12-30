@@ -9,49 +9,65 @@ export type ExternalIssueProvider = 'github' | 'gitlab'
 export async function createExternalIssueHttpFixture(
   provider: ExternalIssueProvider,
   creatorId: number,
-  security: 'open' | 'related'
+  security: 'open' | 'related',
+  issueCount: 1 | 2 = 1
 ) {
   const repository = `mention-e2e/${crypto.randomUUID()}`
   const token = `e2e-provider-${crypto.randomUUID()}`
-  const path =
+  const collection =
     provider === 'github'
-      ? `/repos/${repository}/issues/1`
-      : `/api/v4/projects/${encodeURIComponent(repository)}/issues/1`
+      ? `/repos/${repository}/issues`
+      : `/api/v4/projects/${encodeURIComponent(repository)}/issues`
   const labels = [`wegent:creator:${creatorId}`, `wegent:security:${security}`]
   const requests: { method: string | undefined; path: string; status: number }[] = []
   let assigneeId: number | undefined
-  const server = createServer((request, response) => {
+  const numbers = new Map([[`${collection}/1`, 1]])
+  if (issueCount === 2) numbers.set(`${collection}/2`, 2)
+  const issue = (number: number) => ({
+    ...(provider === 'github' ? { number } : { iid: number }),
+    title: 'External confidential Issue',
+    ...(provider === 'github'
+      ? { body: 'Provider-owned Issue description' }
+      : { description: 'Provider-owned Issue description' }),
+    state: provider === 'github' ? 'open' : 'opened',
+    labels: [...labels, ...(assigneeId ? [`wegent:assignee:user:${assigneeId}`] : [])].map(label =>
+      provider === 'github' ? { name: label } : label
+    ),
+    created_at: '2026-10-01T00:00:00Z',
+    updated_at: '2026-10-01T00:00:00Z',
+  })
+  const server = createServer(async (request, response) => {
     const url = new URL(request.url || '/', 'http://fixture')
-    const isDetail = request.url === path
-    const isList = url.pathname === path.slice(0, -2)
+    const isList = url.pathname === collection
+    const number = numbers.get(url.pathname)
     const authenticated =
       provider === 'github'
         ? request.headers.authorization === `Bearer ${token}`
         : request.headers['private-token'] === token
+    const update = number === 1 && request.method === (provider === 'github' ? 'PATCH' : 'PUT')
+    if (authenticated && update) {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const { labels } = JSON.parse(body) as { labels: string | string[] }
+      const values = Array.isArray(labels) ? labels : labels.split(',')
+      const owner = values.find(label => label.startsWith('wegent:assignee:user:'))
+      assigneeId = owner ? Number(owner.split(':')[3]) : undefined
+    }
     const status = !authenticated
       ? 401
-      : request.method === 'GET' && (isDetail || isList)
+      : update || (request.method === 'GET' && (number !== undefined || isList))
         ? 200
         : 404
     requests.push({ method: request.method, path: request.url || '', status })
     response.writeHead(status, { 'content-type': 'application/json' })
-    const issue = {
-      ...(provider === 'github' ? { number: 1 } : { iid: 1 }),
-      title: 'External confidential Issue',
-      ...(provider === 'github'
-        ? { body: 'Provider-owned Issue description' }
-        : { description: 'Provider-owned Issue description' }),
-      state: provider === 'github' ? 'open' : 'opened',
-      labels: [...labels, ...(assigneeId ? [`wegent:assignee:user:${assigneeId}`] : [])].map(
-        label => (provider === 'github' ? { name: label } : label)
-      ),
-      created_at: '2026-10-01T00:00:00Z',
-      updated_at: '2026-10-01T00:00:00Z',
+    if (status !== 200) {
+      response.end(JSON.stringify({ message: 'Unexpected provider request' }))
+      return
     }
-    const issues = Number(url.searchParams.get('page') || '1') === 1 ? [issue] : []
+    const firstPage = Number(url.searchParams.get('page') || '1') === 1
     response.end(
       JSON.stringify(
-        status === 200 ? (isList ? issues : issue) : { message: 'Unexpected provider request' }
+        number !== undefined ? issue(number) : firstPage ? Array.from(numbers.values(), issue) : []
       )
     )
   })

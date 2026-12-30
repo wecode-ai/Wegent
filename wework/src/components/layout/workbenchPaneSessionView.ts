@@ -1,3 +1,8 @@
+import {
+  persistentTurnTiming,
+  type PersistentTurnTiming,
+} from '@/features/workbench/runtimePaneStatus'
+import { hasPendingRuntimeMessageSequence } from '@/features/workbench/runtimeMessageSequenceStore'
 import type { PaneSessionExternal, PaneSessionFrame } from './workbenchPaneSessionFrame'
 import type { PaneCommands } from './workbenchPaneCommandContext'
 import { equalExcept } from './workbenchPaneConversationPresentation'
@@ -9,7 +14,8 @@ export function createPaneSessionView(
   attachmentCommands: Pick<
     PaneSessionExternal['attachmentState'],
     'handleFileSelect' | 'removeAttachment' | 'dismissAttachmentError'
-  >
+  >,
+  previousTiming: PersistentTurnTiming | null = null
 ) {
   const {
     queuedMessages,
@@ -53,6 +59,7 @@ export function createPaneSessionView(
     reloadRuntimeTranscript,
     loadMoreTranscriptBefore,
     loadTranscriptTurnNavigationItem,
+    loadTurnNavigation,
     loadTranscriptGap,
     sendContinuation,
     retryFailedMessageInPane,
@@ -67,6 +74,7 @@ export function createPaneSessionView(
     clearCodeComments,
     cancelQueuedMessage,
     forceStartQueuedMessage,
+    retryQueuedMessage,
     resumeQueuedMessages,
     resumeQueuedMessagesWithInput,
     clearQueuedMessages,
@@ -98,6 +106,9 @@ export function createPaneSessionView(
     messages,
     turns,
     queuedMessages,
+    hasPendingMessageSequence: Boolean(
+      frame.currentRuntimeTask && hasPendingRuntimeMessageSequence(frame.currentRuntimeTask)
+    ),
     queuedMessagesPaused,
     guidanceMessages,
     codeCommentContexts,
@@ -113,6 +124,7 @@ export function createPaneSessionView(
     setError,
     clearError,
     status: paneStatus,
+    persistentTiming: persistentTurnTiming(frame.taskLifecycle, turns.at(-1), previousTiming),
     sending: paneStatus.isSubmitting,
     waitingForAssistant: paneStatus.isWaitingForAssistantIndicator,
     answeredRequestUserInputIds,
@@ -133,6 +145,7 @@ export function createPaneSessionView(
     goalDraftActive,
     loadMoreTranscriptBefore,
     loadTranscriptTurnNavigationItem,
+    loadTurnNavigation,
     loadTranscriptGap,
     searchTranscript: runtimeTaskLoadTarget ? conversationSearch.search : undefined,
     ensureSearchMatch: runtimeTaskLoadTarget ? conversationSearch.ensureMatch : undefined,
@@ -152,6 +165,7 @@ export function createPaneSessionView(
     clearCodeComments,
     cancelQueuedMessage,
     forceStartQueuedMessage,
+    retryQueuedMessage,
     resumeQueuedMessages,
     resumeQueuedMessagesWithInput,
     clearQueuedMessages,

@@ -31,7 +31,7 @@ use brz_mysql::{FromMysqlRow, Json, Mysql};
 use crate::attachments::context_store::{AttachmentMetadata, SubtaskContextRow};
 use crate::attachments::storage;
 use crate::http_compat::FastApiError;
-use crate::state::AppState;
+use brz_mysql::MysqlService;
 use wegent_storage::minio_client::MinioConfig;
 
 /// `PUBLIC_TEAM_ICON_ASSET_TYPE` (`resource_library.py:37`).
@@ -93,20 +93,19 @@ impl From<TeamIconAssetRow> for SubtaskContextRow {
     }
 }
 
-/// GET /api/resource-library/assets/team-icons/{asset_id}: the public team
-/// icon free function, injecting the process-lifetime application state.
 #[brz_http_server::get(
     "/api/resource-library/assets/team-icons/:asset_id",
     access = public
 )]
 async fn get_public_team_icon(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] http: &brz_http::Client,
     asset_id: &str,
 ) -> Result<HttpResponse<Binary>, FastApiError> {
     let asset_id = asset_id
         .parse::<i64>()
         .map_err(|_| validation_error(asset_id))?;
-    team_icon(&state.mysql, &state.attachment_http, asset_id).await
+    team_icon(mysql, http, asset_id).await
 }
 
 /// `get_public_team_icon`: load the asset, gate on the public-asset marker,
@@ -209,26 +208,11 @@ fn validation_error(value: &str) -> FastApiError {
 mod tests {
     use super::*;
 
-    /// The cutover is real only when the route table selects the pattern the
-    /// handler registers. `config/routes.toml` lists
-    /// `/api/resource-library/assets/team-icons/:asset_id`.
     #[test]
-    fn route_table_selects_the_registered_team_icon_handler() {
+    fn registered_team_icon_handler() {
         const PATH: &str = "/api/resource-library/assets/team-icons/:asset_id";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
-
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(table.matches(
-            &http::Method::GET,
-            "/api/resource-library/assets/team-icons/1161376"
-        ));
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/resource-library/assets/team-icons/1161376"
-        ));
 
         let registered =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>

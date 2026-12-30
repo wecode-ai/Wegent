@@ -139,6 +139,34 @@ pub(crate) async fn create<T: MysqlTransaction>(
         &request.connector_slug,
     )
     .await?;
+    let source = connections::source_identity(&plugin.json["spec"]["source"]);
+    let proof = if local_login {
+        super::local_lifecycle::authorization_pending(
+            transaction,
+            user_id,
+            &source,
+            &request.connector_slug,
+            &binding,
+        )
+        .await?
+    } else {
+        None
+    };
+    let mut scoped_request = request.clone();
+    if let Some(account) = proof
+        .as_ref()
+        .and_then(|proof| proof["account_id"].as_str())
+    {
+        if scoped_request
+            .expected_account_id
+            .as_deref()
+            .is_some_and(|expected| expected != account)
+        {
+            return Err(AuthFailure::Refusal("plugin_auth_account_mismatch"));
+        }
+        scoped_request.expected_account_id = Some(account.to_owned());
+    }
+    let request = &scoped_request;
     if request.operation == MigrationOperation::Authorize
         && !definition
             .get("oauth2")
@@ -162,7 +190,7 @@ pub(crate) async fn create<T: MysqlTransaction>(
         .get("spec")
         .and_then(|spec| spec.get("source"))
         .ok_or(AuthFailure::Internal)?;
-    let spec = migration_spec(
+    let mut spec = migration_spec(
         request,
         &binding,
         &connections::source_identity(source),
@@ -171,6 +199,10 @@ pub(crate) async fn create<T: MysqlTransaction>(
         automatic,
         local_login,
     );
+    if let Some(proof) = proof {
+        spec["authorization_attempt_id"] = proof["id"].clone();
+        spec["login_generation"] = proof["generation"].clone();
+    }
     write_intent(transaction, lease, user_id, &spec)
         .await
         .map_err(|_| AuthFailure::Internal)
@@ -334,6 +366,10 @@ fn reusable(row: &MigrationRow, spec: &Value) -> bool {
     let Some(spec) = spec.as_object() else {
         return false;
     };
+    // Removing a proof is a new login intent, just like replacing its ID.
+    if current.get("authorization_attempt_id") != spec.get("authorization_attempt_id") {
+        return false;
+    }
     spec.iter().all(|(key, value)| {
         key == "expires_at" || key == "local_login" || current.get(key) == Some(value)
     })
@@ -395,6 +431,8 @@ pub(super) async fn validated_on<T: MysqlTransaction>(
     ).await.map_err(|_| AuthFailure::Internal)?;
     let intent = intent.ok_or(AuthFailure::Refusal("plugin_auth_migration_expired"))?;
     let spec = &intent.json["spec"];
+    super::local_lifecycle::validate_authorization(transaction, user_id, spec).await?;
+    super::recovery::validate_intent(transaction, user_id, spec).await?;
     if spec["expires_at"].as_i64().ok_or(AuthFailure::Internal)? <= unix_seconds() {
         return Err(AuthFailure::Refusal("plugin_auth_migration_expired"));
     }
@@ -482,6 +520,17 @@ mod tests {
             &row(json!({"spec": current.clone()}), true),
             &next
         ));
+        let mut authorized = current.clone();
+        authorized["authorization_attempt_id"] = json!("a".repeat(64));
+        let stored = row(json!({"spec": authorized.clone()}), true);
+        assert!(reusable(&stored, &authorized));
+        assert!(
+            !reusable(&stored, &next),
+            "removing a proof rotates the intent"
+        );
+        assert!(!reusable(&row(json!({"spec":next}), true), &authorized));
+        authorized["authorization_attempt_id"] = json!("b".repeat(64));
+        assert!(!reusable(&stored, &authorized));
     }
 
     #[test]

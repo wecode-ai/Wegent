@@ -8,9 +8,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { PublicationSettingsDialog } from '@/features/resource-library/components/PublicationSettingsDialog'
 import type { ResourceLibraryListing } from '@/features/resource-library/types'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/resource-library/components/CapabilityScopeSelector', () => ({
   CapabilityScopeSelector: () => <div data-testid="capability-scope-selector" />,

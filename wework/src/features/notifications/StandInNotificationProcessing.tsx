@@ -161,6 +161,11 @@ export function StandInNotificationProcessing({
         badge={
           state ? (
             <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs text-text-secondary">
+              {rowProps.badgeUnread && (
+                <span className="h-1 w-1 shrink-0 rounded-full bg-text-primary">
+                  <span className="sr-only">{rowProps.unreadLabel}：</span>
+                </span>
+              )}
               <StandInIcon className="h-3 w-3" />
               {t('notifications.stand_in_handling')}
             </span>

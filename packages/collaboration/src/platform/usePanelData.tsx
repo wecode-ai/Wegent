@@ -11,16 +11,24 @@ import {
 import type { CollaborationTranslate } from '../i18n'
 
 // Each mounted panel owns its requests; the settings shell never awaits them.
-export function usePanelData<T>(load: (() => Promise<T>) | undefined, enabled = true) {
+export function usePanelData<T>(
+  load: ((signal: AbortSignal) => Promise<T>) | undefined,
+  enabled = true,
+  version?: unknown
+) {
   const resource = useMemo(
     () =>
-      createAsyncResource<T>('panel', () => load!(), {
+      createAsyncResource<T>('panel', signal => load!(signal), {
         refreshOnSubscribe: true,
       }),
     [load]
   )
+  const subscribe = useCallback(
+    (listener: () => void) => resource.subscribe(listener, version),
+    [resource, version]
+  )
   const snapshot = useSyncExternalStore(
-    enabled && load ? resource.subscribe : subscribeIdleResource,
+    enabled && load ? subscribe : subscribeIdleResource,
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
@@ -49,6 +57,7 @@ export function usePanelData<T>(load: (() => Promise<T>) | undefined, enabled = 
 export function PanelFeedback({
   state,
   translate,
+  errorMessage,
   testId,
 }: {
   state: {
@@ -58,6 +67,7 @@ export function PanelFeedback({
     refresh(): Promise<void>
   }
   translate: CollaborationTranslate
+  errorMessage?: string
   testId: string
 }) {
   if (state.error !== undefined)
@@ -67,7 +77,9 @@ export function PanelFeedback({
         className="mb-4 flex items-center gap-3 text-sm text-destructive"
         data-testid={`${testId}-error`}
       >
-        <span>{translate('todo.load_collaboration_data_failed', '加载协作数据失败')}</span>
+        <span>
+          {errorMessage ?? translate('todo.load_collaboration_data_failed', '加载协作数据失败')}
+        </span>
         <ControlButton
           variant="unstyled"
           type="button"

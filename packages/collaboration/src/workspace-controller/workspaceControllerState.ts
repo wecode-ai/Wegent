@@ -2,10 +2,17 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { collectIssueSubtreeIds, removeIssueSubtree } from '../board'
+import { collectIssueSubtreeIds } from '../issue-archive/prepareIssueArchive'
 
 import { traceIssueStateChange } from './issueStateDiagnostics'
-import { mergeIssueReadState, newestIssue } from './issueReadState'
+import {
+  indexedIssue,
+  mergeIssueBatch,
+  mergeIssueReadState,
+  mergeIssueRelations,
+  newestIssue,
+  projectIssueSnapshot,
+} from './issueReadState'
 import { mergePersistedBoardMove } from '../project-board/useStandardCloudBoardController'
 
 import type { CollaborationIssue } from '../types'
@@ -33,7 +40,6 @@ export const initialCollaborationWorkspaceControllerState: CollaborationWorkspac
   boardLoadRevision: 0,
   selectedIssue: null,
   selectedIssueLoad: null,
-  attachments: [],
   comments: [],
   assignments: [],
   executions: [],
@@ -58,11 +64,19 @@ export function collaborationWorkspaceControllerReducer(
   state: CollaborationWorkspaceControllerState,
   action: CollaborationWorkspaceControllerAction
 ): CollaborationWorkspaceControllerState {
-  const next = mergeIssueReadState(
-    state,
-    reduceWorkspaceState(state, action),
-    action.type === 'issue-read' ? action.issue : undefined
-  )
+  const next =
+    action.type === 'merge-issues'
+      ? mergeIssueBatch(
+          state,
+          action.projectId,
+          action.issues,
+          state.project?.id === action.projectId
+        )
+      : mergeIssueReadState(
+          state,
+          reduceWorkspaceState(state, action),
+          action.type === 'issue-read' ? action.issue : undefined
+        )
   traceIssueStateChange(action.type, state.selectedIssue, next.selectedIssue)
   return next
 }
@@ -71,7 +85,7 @@ export function resolveLoadedIssue(
   state: Pick<CollaborationWorkspaceControllerState, 'issues' | 'selectedIssue'>,
   incoming: CollaborationIssue
 ): CollaborationIssue {
-  const listed = state.issues.find(issue => issue.id === incoming.id)
+  const listed = indexedIssue(state.issues, incoming.id)
   return newestIssue(state.selectedIssue, newestIssue(listed, incoming))
 }
 
@@ -86,12 +100,12 @@ function selectIssueFromSnapshot(
   ) {
     return current
   }
-  return listed ?? null
+  return listed ? mergeIssueRelations(current, listed) : null
 }
 
 function reduceWorkspaceState(
   state: CollaborationWorkspaceControllerState,
-  action: CollaborationWorkspaceControllerAction
+  action: Exclude<CollaborationWorkspaceControllerAction, { type: 'merge-issues' }>
 ): CollaborationWorkspaceControllerState {
   switch (action.type) {
     case 'loading':
@@ -138,17 +152,15 @@ function reduceWorkspaceState(
         errorSource: null,
       }
     case 'project-snapshot-loaded': {
-      const existing = new Map(
-        (state.projectItems[action.projectId] ?? []).map(item => [item.id, item])
-      )
-      const items = action.snapshot.items.map(item => newestIssue(existing.get(item.id), item))
+      const existing = state.projectItems[action.projectId] ?? []
+      const items = projectIssueSnapshot(existing, action.snapshot.items)
       return {
         ...state,
         selectedIssue:
           state.selectedIssue && state.project?.id === action.projectId
             ? selectIssueFromSnapshot(
                 state.selectedIssue,
-                items.find(item => item.id === state.selectedIssue?.id)
+                indexedIssue(items, state.selectedIssue.id)
               )
             : state.selectedIssue,
         issues: state.project?.id === action.projectId ? items : state.issues,
@@ -300,7 +312,6 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue: action.summary,
         selectedIssueLoad: loading,
-        attachments: [],
         comments: [],
         assignments: [],
         executions: [],
@@ -309,6 +320,17 @@ function reduceWorkspaceState(
     case 'issue-detail-loaded':
       return { ...state, selectedIssue: action.issue, selectedIssueLoad: null }
     case 'issue-load-failed':
+      if (action.unavailable) {
+        return {
+          ...state,
+          selectedIssue: null,
+          selectedIssueLoad: { issueId: action.issueId, status: 'unavailable' },
+          comments: [],
+          assignments: [],
+          executions: [],
+          loading: false,
+        }
+      }
       return {
         ...state,
         selectedIssueLoad: { issueId: action.issueId, status: 'failed' },
@@ -317,7 +339,6 @@ function reduceWorkspaceState(
       if (state.selectedIssue?.id !== action.issueId) return state
       return {
         ...state,
-        attachments: action.preserveAttachments ? state.attachments : action.attachments,
         comments: action.preserveComments ? state.comments : action.comments,
         assignments: action.preserveAssignments ? state.assignments : action.assignments,
         executions: action.executions,
@@ -335,7 +356,6 @@ function reduceWorkspaceState(
         externalPageLoading: {},
         selectedIssue: null,
         selectedIssueLoad: null,
-        attachments: [],
         comments: [],
         assignments: [],
         executions: [],
@@ -345,7 +365,6 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue: null,
         selectedIssueLoad: null,
-        attachments: [],
         comments: [],
         assignments: [],
         executions: [],
@@ -408,7 +427,7 @@ function reduceWorkspaceState(
         ...state,
         selectedIssue:
           state.selectedIssue?.id === action.issue.id
-            ? newestIssue(state.selectedIssue, action.issue)
+            ? mergeIssueRelations(state.selectedIssue, newestIssue(state.selectedIssue, action.issue))
             : state.selectedIssue,
         issues: replace(state.issues),
         projectItems: {
@@ -420,26 +439,25 @@ function reduceWorkspaceState(
       }
     }
     case 'remove-issue': {
-      // The server soft deletes the whole subtree, so drop descendants too.
-      const removedIds = collectIssueSubtreeIds(state.issues, action.issueId)
+      // Archive cascades only within the project that owns the root.
+      const { projectId, issueId } = action
+      const current = projectId === state.project?.id
+      const items = current ? state.issues : projectId ? (state.projectItems[projectId] ?? []) : []
+      const removedIds = collectIssueSubtreeIds(items, issueId)
+      const remaining = items.filter(issue => !removedIds.has(issue.id))
       return {
         ...state,
         selectedIssue:
           state.selectedIssue && removedIds.has(state.selectedIssue.id)
             ? null
             : state.selectedIssue,
-        issues: removeIssueSubtree(state.issues, action.issueId),
+        issues: current ? remaining : state.issues,
         myWork: state.myWork.filter(item => !removedIds.has(item.id)),
-        projectItems: Object.fromEntries(
-          Object.entries(state.projectItems).map(([projectId, items]) => [
-            projectId,
-            removeIssueSubtree(items, action.issueId),
-          ])
-        ),
+        projectItems: projectId
+          ? { ...state.projectItems, [projectId]: remaining }
+          : state.projectItems,
       }
     }
-    case 'replace-attachments':
-      return { ...state, attachments: action.attachments }
     case 'replace-comments':
       return { ...state, comments: action.comments }
     case 'replace-assignments':

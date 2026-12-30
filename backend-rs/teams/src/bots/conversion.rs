@@ -148,6 +148,8 @@ struct SkillRefMeta {
     is_public: bool,
     #[serde(default)]
     content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bind_shells: Option<Vec<String>>,
 }
 
 fn default_namespace() -> String {

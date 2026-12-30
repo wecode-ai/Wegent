@@ -9,7 +9,17 @@ import { createCollaborationTranslator } from '../i18n'
 import { useCollaborationTemplateStore } from '../templates/context'
 
 import { usePanelData } from './usePanelData'
+import {
+  canManageWorkspaceTeams,
+  collaborationGroupAgentId as workspaceAgentId,
+  groupStageDrafts,
+  participantKey,
+  projectGroupBindings,
+  updateMemberStages,
+  type GroupStageDraft,
+} from './agentTeamRoles'
 import { type GroupAgentAction, type GroupCandidate } from './GroupParticipantsEditor'
+import { groupCandidateIndex } from './groupCandidateIndex'
 
 import type {
   CollaborationAgent,
@@ -23,6 +33,12 @@ import type {
 
 type MemberRole = Exclude<CollaborationWorkspaceRole, 'Owner'>
 
+const emptyGroups: CollaborationGroup[] = []
+
+function stageValues(stages: GroupStageDraft[]) {
+  return stages.map(({ linkedRole: _role, independentDuty: _duty, ...stage }) => stage)
+}
+
 export function isCurrentDeviceCollaborationAgent(agent: CollaborationAgent): boolean {
   return [
     'current-device-agent',
@@ -35,6 +51,7 @@ export function isCurrentDeviceCollaborationAgent(agent: CollaborationAgent): bo
 }
 
 export interface WorkspaceResourceCommands {
+  listTemplateEnvironments?(): Promise<import('../types').CollaborationExecutionEnvironment[]>
   loadTemplateAgents?(
     group: CollaborationGroup
   ): Promise<import('../ports/SharedWorkspaceApi').WorkspaceProjectAgent[]>
@@ -132,10 +149,9 @@ const copy = {
   'zh-CN': {
     remove: '移除',
     cancel: '取消',
-    collaborationGroups: '协作小组',
-    collaborationGroupHint:
-      '把分组中的人与智能体组织成可复用的协作小组。负责人负责分解、委派、收敛和最终汇报。',
-    groupName: '协作小组名称',
+    collaborationGroups: '团队与分工',
+    collaborationGroupHint: '指定负责人，安排参与的智能体和成员各自负责的工作。',
+    groupName: '团队名称',
     groupDescription: '协作目标与边界',
     groupRule: '协作规则',
     leader: '负责人',
@@ -149,34 +165,33 @@ const copy = {
     environmentTagPlaceholder: '输入标签后按回车',
     manageGroup: '管理',
     saveGroup: '保存',
-    backToGroups: '返回协作小组',
-    createGroup: '创建协作小组',
-    noGroups: '分组中还没有协作小组',
-    noProjectGroups: '当前项目还没有使用协作小组',
+    backToGroups: '返回团队与分工',
+    createGroup: '创建团队',
+    noGroups: '分组中还没有团队',
+    noProjectGroups: '当前项目还没有使用团队',
     availableWorkspaceGroups: '可从协作分组添加',
     workspaceOwned: '分组资源',
     projectOwned: '项目资源',
     removeFromProject: '移出项目',
     deleteProjectGroup: '删除',
-    deleteGroup: '删除协作小组',
-    deleteGroupConfirm: '删除后无法恢复。确认删除这个协作小组吗？',
-    removeGroupConfirm: '确认移除此协作小组关联吗？小组源资源会保留。',
+    deleteGroup: '删除团队',
+    deleteGroupConfirm: '删除后无法恢复。确认删除这个团队吗？',
+    removeGroupConfirm: '确定将团队移出项目吗？原团队会保留。',
     deleting: '删除中…',
     operationFailed: '操作失败，请稍后重试',
     createAgent: '新建智能体',
-    createAgentHint: '配置一个仅属于当前协作小组的智能体',
-    copyAgent: '复制其他小组的智能体',
-    copyAgentHint: '复制配置并加入当前协作小组',
+    createAgentHint: '配置一个智能体并加入当前团队',
+    copyAgent: '复制其他团队的智能体',
+    copyAgentHint: '复制配置并加入当前团队',
     copyAgentTitle: '复制智能体配置',
     noCopyableAgents: '没有可复制的智能体',
   },
   en: {
     remove: 'Remove',
     cancel: 'Cancel',
-    collaborationGroups: 'Collaboration groups',
-    collaborationGroupHint:
-      'Organize people and agents into reusable execution units. The leader plans, delegates, consolidates, and reports.',
-    groupName: 'Group name',
+    collaborationGroups: 'Team and roles',
+    collaborationGroupHint: 'Choose a lead and assign responsibilities to agents and people.',
+    groupName: 'Team name',
     groupDescription: 'Goal and boundaries',
     groupRule: 'Collaboration rules',
     leader: 'Leader',
@@ -190,24 +205,24 @@ const copy = {
     environmentTagPlaceholder: 'Enter a tag and press Enter',
     manageGroup: 'Manage',
     saveGroup: 'Save',
-    backToGroups: 'Back to groups',
-    createGroup: 'Create group',
-    noGroups: 'No collaboration groups in this workspace',
-    noProjectGroups: 'This project is not using a collaboration group',
+    backToGroups: 'Back to team and roles',
+    createGroup: 'Create team',
+    noGroups: 'No teams in this workspace',
+    noProjectGroups: 'No teams in this project',
     availableWorkspaceGroups: 'Available from workspace',
     workspaceOwned: 'Workspace resource',
     projectOwned: 'Project resource',
     removeFromProject: 'Remove from project',
     deleteProjectGroup: 'Delete',
-    deleteGroup: 'Delete group',
-    removeGroupConfirm: 'Remove this group association? The source group will be retained.',
-    deleteGroupConfirm: 'This cannot be undone. Delete this collaboration group?',
+    deleteGroup: 'Delete team',
+    removeGroupConfirm: 'Remove this team from the project? The original team will be retained.',
+    deleteGroupConfirm: 'This cannot be undone. Delete this team?',
     deleting: 'Deleting…',
     operationFailed: 'Operation failed. Please try again.',
     createAgent: 'Create agent',
-    createAgentHint: 'Configure an agent owned only by this group',
-    copyAgent: 'Copy agent from another group',
-    copyAgentHint: 'Copy its configuration into this collaboration group',
+    createAgentHint: 'Configure an agent and add it to this team',
+    copyAgent: 'Copy an agent from another team',
+    copyAgentHint: 'Copy its configuration into this team',
     copyAgentTitle: 'Copy agent configuration',
     noCopyableAgents: 'No agents are available to copy',
   },
@@ -217,13 +232,14 @@ export function useGroupConfiguration({
   workspace,
   groups,
   collectionState = 'ready',
-  availableGroups = [],
+  availableGroups = emptyGroups,
   members: suppliedMembers,
   agents: suppliedAgents,
   loadParticipants,
   locale,
   currentUserId,
   includeCurrentUserByDefault = true,
+  initialLeaderAgentId,
   commands,
   canManage: canManageOverride,
   initialCreateOpen = false,
@@ -233,6 +249,7 @@ export function useGroupConfiguration({
   detailPresentation = 'page',
   agentActions,
   showGroupCollection = true,
+  projectRoles = false,
   agentConfiguration,
 }: {
   workspace?: CollaborationWorkspace
@@ -248,6 +265,7 @@ export function useGroupConfiguration({
   locale: 'zh-CN' | 'en'
   currentUserId?: number
   includeCurrentUserByDefault?: boolean
+  initialLeaderAgentId?: string
   commands: WorkspaceResourceCommands
   canManage?: boolean
   initialCreateOpen?: boolean
@@ -257,13 +275,45 @@ export function useGroupConfiguration({
   detailPresentation?: 'page' | 'dialog'
   agentActions?: CollaborationGroupAgentActions
   showGroupCollection?: boolean
+  projectRoles?: boolean
   agentConfiguration?: import('../project-agent-config/types').ProjectAgentConfigurationHost
 }) {
-  const messages = copy[locale]
+  const messages = !projectRoles && !initialLeaderAgentId ? copy[locale] : {
+    ...copy[locale],
+    ...(locale === 'zh-CN' ? {
+      collaborationGroups: workspace ? '协作成员' : '项目智能体',
+      collaborationGroupHint: '选择负责事项的智能体，为它安排协作成员。',
+      groupName: '分工名称',
+      manageGroup: '编辑分工',
+      backToGroups: '返回智能体',
+      createGroup: '设置协作分工',
+      noProjectGroups: workspace ? '请先在分组中添加智能体。' : '项目中暂无智能体',
+      deleteGroup: '删除分工',
+      deleteGroupConfirm: '确认删除这项分工吗？此操作无法撤销。',
+      removeGroupConfirm: '确定移除此分工吗？原分工会保留。',
+      createAgentHint: '配置智能体并添加为协作成员',
+      copyAgent: '复制智能体',
+      copyAgentHint: '复制配置并添加为协作成员',
+    } : {
+      collaborationGroups: workspace ? 'Collaborators' : 'Project agents',
+      collaborationGroupHint: 'Choose a lead agent and assign its assistants.',
+      groupName: 'Assignment name',
+      manageGroup: 'Edit roles',
+      backToGroups: 'Back to agents',
+      createGroup: 'Set up roles',
+      noProjectGroups: workspace ? 'Add an agent to the group first.' : 'No agents in this project',
+      deleteGroup: 'Delete assignment',
+      deleteGroupConfirm: 'Delete this assignment? This cannot be undone.',
+      removeGroupConfirm: 'Remove this assignment from the project? The original will be retained.',
+      createAgentHint: 'Configure an agent and add it as an assistant',
+      copyAgent: 'Copy agent',
+      copyAgentHint: 'Copy its configuration and add it as an assistant',
+    }),
+  }
   const templateStore = useCollaborationTemplateStore()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [leader, setLeader] = useState('')
+  const [leader, setLeader] = useState(initialLeaderAgentId ? `agent:${initialLeaderAgentId}` : '')
   const [createMembers, setCreateMembers] = useState<CollaborationGroup['members']>([])
   const [formOpen, setFormOpenState] = useState(initialCreateOpen)
   const setFormOpen = (open: boolean) => {
@@ -278,7 +328,7 @@ export function useGroupConfiguration({
     group: CollaborationGroup
     prefix: string
   } | null>(null)
-  const participants = usePanelData(loadParticipants, Boolean(formOpen || selectedGroupId))
+  const participants = usePanelData(loadParticipants, Boolean(projectRoles || formOpen || selectedGroupId))
   const members = participants.data?.members ?? suppliedMembers
   const agents = participants.data?.agents ?? suppliedAgents
   const participantsPending = Boolean(
@@ -294,7 +344,8 @@ export function useGroupConfiguration({
   const [draftInstructions, setDraftInstructions] = useState('')
   const [draftLeader, setDraftLeader] = useState('')
   const [draftMembers, setDraftMembers] = useState<CollaborationGroup['members']>([])
-  const [draftStages, setDraftStages] = useState<CollaborationGroup['stages']>([])
+  const [stageDrafts, setDraftStages] = useState<GroupStageDraft[]>([])
+  const draftStages = useMemo(() => stageValues(stageDrafts), [stageDrafts])
   const [draftRequiredEnvironmentTags, setDraftRequiredEnvironmentTags] = useState<string[]>([])
   const [environmentTagInput, setEnvironmentTagInput] = useState('')
   const [createdAgents, setCreatedAgents] = useState<CollaborationAgent[]>([])
@@ -302,20 +353,52 @@ export function useGroupConfiguration({
   const [copyAgentOpen, setCopyAgentOpen] = useState(false)
   const [agentActionBusy, setAgentActionBusy] = useState(false)
   const ruleEditorRef = useRef<HTMLTextAreaElement>(null)
-  const canManage =
-    canManageOverride ??
-    (workspace?.access_role === 'Owner' ||
-      workspace?.access_role === 'Maintainer' ||
-      workspace?.access_role === 'Developer')
-  const collaborationGroupAgentId = (agent: CollaborationAgent) => String(agent.team_id ?? agent.id)
+  const canManage = canManageOverride ?? canManageWorkspaceTeams(workspace)
+  const groupsById = useMemo(() => {
+    const byId = new Map<string, CollaborationGroup>()
+    for (const group of groups) {
+      const { id } = group
+      if (!byId.has(id)) byId.set(id, group)
+    }
+    return byId
+  }, [groups])
+  const selectedGroup = selectedGroupId === null ? null : groupsById.get(selectedGroupId) ?? null
+  const useProjectIds =
+    !workspace && (selectedGroup ? selectedGroup.owner_type === 'project' : projectRoles)
   const allAgents = useMemo(() => {
     const byId = new Map<string, CollaborationAgent>()
     ;[...agents, ...createdAgents].forEach(agent => {
-      byId.set(String(agent.team_id ?? agent.id), agent)
+      byId.set(useProjectIds ? agent.id : workspaceAgentId(agent), agent)
     })
+    // Templates without an embedded lead use the first candidate of the required kind.
+    if (initialLeaderAgentId) {
+      const initial = byId.get(initialLeaderAgentId)
+      if (initial) {
+        byId.delete(initialLeaderAgentId)
+        return [initial, ...byId.values()]
+      }
+    }
     return [...byId.values()]
-  }, [agents, createdAgents])
-  const candidates = [
+  }, [agents, createdAgents, initialLeaderAgentId, useProjectIds])
+  const bindings = useMemo(
+    () => (useProjectIds ? projectGroupBindings(allAgents) : undefined),
+    [allAgents, useProjectIds]
+  )
+  const collaborationGroupAgentId = useMemo(
+    () => bindings?.candidateId(selectedGroup) ?? workspaceAgentId,
+    [bindings, selectedGroup]
+  )
+  const directory = useMemo(
+    () =>
+      bindings && !selectedGroup
+        ? {
+            groups: groups.map(bindings.directoryGroup),
+            availableGroups: availableGroups.map(bindings.directoryGroup),
+          }
+        : { groups, availableGroups },
+    [bindings, selectedGroup, groups, availableGroups]
+  )
+  const candidates = useMemo(() => [
     ...allAgents.map(agent => ({
       value: `agent:${collaborationGroupAgentId(agent)}`,
       kind: 'agent' as const,
@@ -329,7 +412,8 @@ export function useGroupConfiguration({
       name:
         member.user_id === currentUserId ? (locale === 'zh-CN' ? '我' : 'Me') : member.user_name,
     })),
-  ]
+  ], [allAgents, members, locale, currentUserId, collaborationGroupAgentId])
+  const candidatesByKey = groupCandidateIndex(candidates, locale)
   // Persist display names with the roster so a manager can resolve "@name"
   // references in the group rules instead of seeing bare member ids. People
   // keep their real user name; the picker label ("我") is presentation only.
@@ -338,8 +422,7 @@ export function useGroupConfiguration({
     if (kind === 'human') {
       return members.find(member => String(member.user_id) === id)?.user_name || ''
     }
-    const candidate = candidates.find(entry => entry.kind === kind && entry.id === id)
-    return candidate?.name || storedName
+    return candidatesByKey.get(`${kind}:${id}`)?.candidate.name || storedName
   }
   const withCandidateName = <T extends { kind: 'human' | 'agent'; id: string; name?: string }>(
     member: T
@@ -347,17 +430,24 @@ export function useGroupConfiguration({
     ...member,
     name: persistedMemberName(member.kind, member.id, member.name),
   })
-  const selectedGroup = groups.find(group => group.id === selectedGroupId) ?? null
-  const agentIdsOwnedByOtherGroups = new Set(
-    groups.flatMap(group => {
-      if (group.id === selectedGroupId) return []
-      const ids = group.members.filter(member => member.kind === 'agent').map(member => member.id)
-      if (group.leader.kind === 'agent') ids.push(group.leader.id)
-      return ids
-    })
-  )
-  const copyableAgents = allAgents.filter(agent =>
-    agentIdsOwnedByOtherGroups.has(collaborationGroupAgentId(agent))
+  const otherGroupAgentIds = useMemo(() => {
+    if (!copyAgentOpen) return null
+    const ids = new Set<string>()
+    for (const group of groups) {
+      if (group.id === selectedGroupId) continue
+      if (group.leader.kind === 'agent') ids.add(group.leader.id)
+      for (const member of group.members) {
+        if (member.kind === 'agent') ids.add(member.id)
+      }
+    }
+    return ids
+  }, [copyAgentOpen, groups, selectedGroupId])
+  const copyableAgents = useMemo(
+    () =>
+      otherGroupAgentIds?.size
+        ? allAgents.filter(agent => otherGroupAgentIds.has(collaborationGroupAgentId(agent)))
+        : [],
+    [allAgents, collaborationGroupAgentId, otherGroupAgentIds]
   )
 
   const addCreatedAgent = (agent: CollaborationAgent) => {
@@ -447,15 +537,9 @@ export function useGroupConfiguration({
   }
 
   const restoreGroupDraft = useCallback((group: CollaborationGroup) => {
-    const leaderIdentity = group.leader.kind + ':' + group.leader.id
+    const leaderIdentity = participantKey(group.leader)
     const members = group.members
-    const stages = group.stages.map(stage => ({
-      ...stage,
-      assignee:
-        stage.assignee && stage.assignee.kind + ':' + stage.assignee.id !== leaderIdentity
-          ? { ...stage.assignee }
-          : null,
-    }))
+    const stages = groupStageDrafts(group)
     const tags = group.execution_requirements?.required_tags ?? []
     setDraftName(group.name)
     setDraftDescription(group.description)
@@ -471,7 +555,7 @@ export function useGroupConfiguration({
         group.instructions ?? '',
         leaderIdentity,
         members,
-        stages,
+        stageValues(stages),
         tags,
       ])
     )
@@ -499,14 +583,31 @@ export function useGroupConfiguration({
     ])
 
   const displayName = (kind: 'human' | 'agent', id: string) =>
-    candidates.find(candidate => candidate.kind === kind && candidate.id === id)?.name ?? ''
-  const executableDraftMembers = draftMembers.filter(
-    member =>
-      `${member.kind}:${member.id}` !== draftLeader && Boolean(displayName(member.kind, member.id))
+    candidatesByKey.get(`${kind}:${id}`)?.label ?? ''
+  const draftMembersByKey = useMemo(
+    () => new Map(draftMembers.map(member => [participantKey(member), member])),
+    [draftMembers]
   )
-  const executableDraftMemberIds = new Set(
-    executableDraftMembers.map(member => `${member.kind}:${member.id}`)
-  )
+  const executableDraftMembers = useMemo(() => {
+    const choices = []
+    for (const member of draftMembers) {
+      const key = participantKey(member)
+      const entry = candidatesByKey.get(key)
+      if (key !== draftLeader && entry?.label) choices.push(entry)
+    }
+    return choices
+  }, [candidatesByKey, draftLeader, draftMembers])
+
+  const updateMemberResponsibility = (candidate: GroupCandidate, responsibility: string) => {
+    const member = draftMembersByKey.get(candidate.value)
+    if (!member) return
+    setDraftMembers(current =>
+      current.map(row =>
+        participantKey(row) === candidate.value ? { ...row, responsibility } : row
+      )
+    )
+    setDraftStages(current => updateMemberStages(current, member, responsibility))
+  }
 
   const updateMemberSelection = (candidate: (typeof candidates)[number], selected: boolean) => {
     const identity = `${candidate.kind}:${candidate.id}`
@@ -559,7 +660,7 @@ export function useGroupConfiguration({
       }
       return current.filter(member => member.kind !== candidate.kind || member.id !== candidate.id)
     })
-    if (selected && !leader) {
+    if (selected && !leader && (!projectRoles || candidate.kind === 'agent')) {
       setLeader(candidate.value)
     }
   }
@@ -612,9 +713,10 @@ export function useGroupConfiguration({
     agentActions,
     agentConfiguration,
     agentCreatorOpen,
-    availableGroups,
+    availableGroups: directory.availableGroups,
     canManage,
     candidates,
+    candidatesByKey,
     collaborationGroupAgentId,
     commands,
     copyAgentOpen,
@@ -629,16 +731,16 @@ export function useGroupConfiguration({
     draftInstructions,
     draftLeader,
     draftMembers,
+    draftMembersByKey,
     draftName,
     draftRequiredEnvironmentTags,
     draftStages,
     environmentTagInput,
     error,
-    executableDraftMemberIds,
     executableDraftMembers,
     formOpen,
     groupAgentActions,
-    groups,
+    groups: directory.groups,
     collectionState,
     insertRuleMention,
     leader,
@@ -679,10 +781,13 @@ export function useGroupConfiguration({
     setSaving,
     setSelectedGroupId,
     showGroupCollection,
+    projectRoles,
+    fixedLeader: Boolean(initialLeaderAgentId || (workspace && projectRoles && leader && formOpen)),
     templateStore,
     translate,
     updateCreateMemberResponsibility,
     updateCreateMemberSelection,
+    updateMemberResponsibility,
     updateMemberSelection,
     withCandidateName,
     workspace,

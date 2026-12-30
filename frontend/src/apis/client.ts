@@ -128,7 +128,8 @@ class APIClient {
     requestOptions: RequestOptions = {},
     decode: (response: Response) => Promise<T> = response => response.json()
   ): Promise<T> {
-    const url = `${this.getBaseURL()}${endpoint}`
+    const baseURL = this.getBaseURL()
+    const url = `${baseURL}${endpoint}`
     const token = getToken()
     const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
 
@@ -147,7 +148,11 @@ class APIClient {
       const response = await fetch(url, config)
       // Handle authentication errors
       if (response.status === 401) {
-        if (requestOptions.redirectOnUnauthorized === false) {
+        if (
+          requestOptions.redirectOnUnauthorized === false ||
+          getToken() !== token ||
+          this.getBaseURL() !== baseURL
+        ) {
           const errorText = await response.text()
           throw this.createApiError(errorText || 'Authentication failed', response.status)
         }
@@ -186,6 +191,15 @@ class APIClient {
     } catch (error) {
       throw error
     }
+  }
+
+  /** Preserve serialized request bodies supplied by shared browser transports. */
+  requestJson<T>(endpoint: string, init: RequestInit = {}): Promise<T> {
+    return this.request<T>(endpoint, init, {
+      cache: init.cache,
+      signal: init.signal ?? undefined,
+      redirectOnUnauthorized: false,
+    })
   }
 
   async get<T>(endpoint: string, requestOptions?: RequestOptions): Promise<T> {

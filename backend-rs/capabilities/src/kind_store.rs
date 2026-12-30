@@ -75,6 +75,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
 /// rows; the cache decision and the statement text stay in one place.
 pub enum KindSql<'a, M: Mysql> {
     Pool(&'a M),
+    TextPool(&'a M),
     Request(&'a mut dyn RequestSql),
 }
 
@@ -87,6 +88,10 @@ impl<M: Mysql> KindSql<'_, M> {
     ) -> MysqlResult<Option<MysqlRow>> {
         match self {
             Self::Pool(mysql) => Mysql::fetch_optional(*mysql, statement, arguments).await,
+            Self::TextPool(mysql) => {
+                let sql = crate::sql_support::render_source_text(&statement, &arguments)?;
+                Mysql::fetch_optional(*mysql, sql, ()).await
+            }
             Self::Request(sql) => {
                 sql.fetch_optional_row(RouteKey::None, &statement, arguments)
                     .await
@@ -209,7 +214,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         kind: &str,
         namespace: &str,
         name: &str,
-    ) -> Result<Option<KindRecord>, ApiError> {
+    ) -> MysqlResult<Option<KindRecord>> {
         let idx_key = format!("kind:v2:idx:public:{kind}:{namespace}:{name}");
         self.resolve_by_index(sql, &idx_key, kind, namespace, name, IndexScope::Public)
             .await
@@ -223,7 +228,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         kind: &str,
         namespace: &str,
         name: &str,
-    ) -> Result<Option<KindRecord>, ApiError> {
+    ) -> MysqlResult<Option<KindRecord>> {
         let idx_key = format!("kind:v2:idx:personal:{kind}:{user_id}:{namespace}:{name}");
         self.resolve_by_index(
             sql,
@@ -248,9 +253,40 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         namespace: &str,
         name: &str,
     ) -> Result<Option<KindRecord>, ApiError> {
-        let mut sql = self.pool_sql();
-        self.get_by_name_and_namespace_with(&mut sql, user_id, kind, namespace, name)
+        self.get_by_name_and_namespace_mysql(user_id, kind, namespace, name)
             .await
+            .map_err(kind_query_failed)
+    }
+
+    /// Preserve the database error for callers distinguishing outages from missing grants.
+    pub async fn get_by_name_and_namespace_mysql(
+        &self,
+        user_id: i64,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> MysqlResult<Option<KindRecord>> {
+        self.get_by_name_and_namespace_with(&mut self.pool_sql(), user_id, kind, namespace, name)
+            .await
+    }
+
+    /// A background reader using the text protocol for a cache miss.
+    pub async fn get_by_name_and_namespace_text(
+        &self,
+        user_id: i64,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<KindRecord>, ApiError> {
+        self.get_by_name_and_namespace_with(
+            &mut KindSql::TextPool(self.mysql),
+            user_id,
+            kind,
+            namespace,
+            name,
+        )
+        .await
+        .map_err(kind_query_failed)
     }
 
     /// [`get_by_name_and_namespace`](Self::get_by_name_and_namespace) on the
@@ -263,9 +299,27 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         namespace: &str,
         name: &str,
     ) -> Result<Option<KindRecord>, ApiError> {
-        let mut sql = KindSql::Request(sql);
-        self.get_by_name_and_namespace_with(&mut sql, user_id, kind, namespace, name)
+        self.get_by_name_and_namespace_mysql_on(sql, user_id, kind, namespace, name)
             .await
+            .map_err(kind_query_failed)
+    }
+
+    pub(crate) async fn get_by_name_and_namespace_mysql_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        user_id: i64,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> MysqlResult<Option<KindRecord>> {
+        self.get_by_name_and_namespace_with(
+            &mut KindSql::Request(sql),
+            user_id,
+            kind,
+            namespace,
+            name,
+        )
+        .await
     }
 
     async fn get_by_name_and_namespace_with(
@@ -275,7 +329,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         kind: &str,
         namespace: &str,
         name: &str,
-    ) -> Result<Option<KindRecord>, ApiError> {
+    ) -> MysqlResult<Option<KindRecord>> {
         if namespace != "default" {
             // Group resource: `get_group`.
             return self.get_group_with(sql, kind, namespace, name).await;
@@ -301,7 +355,21 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         name: &str,
     ) -> Result<Option<KindRecord>, ApiError> {
         let mut sql = self.pool_sql();
-        self.get_group_with(&mut sql, kind, namespace, name).await
+        self.get_group_with(&mut sql, kind, namespace, name)
+            .await
+            .map_err(kind_query_failed)
+    }
+
+    /// A group cache miss on the caller's text-protocol path.
+    pub async fn get_group_text(
+        &self,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<KindRecord>, ApiError> {
+        self.get_group_with(&mut KindSql::TextPool(self.mysql), kind, namespace, name)
+            .await
+            .map_err(kind_query_failed)
     }
 
     async fn get_group_with(
@@ -310,7 +378,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         kind: &str,
         namespace: &str,
         name: &str,
-    ) -> Result<Option<KindRecord>, ApiError> {
+    ) -> MysqlResult<Option<KindRecord>> {
         let idx_key = format!("kind:v2:idx:group:{kind}:{namespace}:{name}");
         self.resolve_by_index(sql, &idx_key, kind, namespace, name, IndexScope::Group)
             .await
@@ -500,7 +568,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         namespace: &str,
         name: &str,
         scope: IndexScope,
-    ) -> Result<Option<KindRecord>, ApiError> {
+    ) -> MysqlResult<Option<KindRecord>> {
         match self.cached_by_index(idx_key, kind).await {
             IndexLookup::Hit(record) => return Ok(Some(record)),
             IndexLookup::Negative => return Ok(None),
@@ -508,7 +576,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         }
         let record = match scope {
             IndexScope::Public => {
-                self.fetch_where(
+                self.query_kinds(
                     sql,
                     "kinds.user_id = 0 AND kinds.kind = ? AND kinds.namespace = ? \
                      AND kinds.name = ? AND kinds.is_active = true",
@@ -521,7 +589,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
                 .await?
             }
             IndexScope::Personal(user_id) => {
-                self.fetch_where(
+                self.query_kinds(
                     sql,
                     "kinds.user_id = ? AND kinds.kind = ? AND kinds.namespace = ? \
                      AND kinds.name = ? AND kinds.is_active = true",
@@ -535,7 +603,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
                 .await?
             }
             IndexScope::Group => {
-                self.fetch_where(
+                self.query_kinds(
                     sql,
                     "kinds.kind = ? AND kinds.namespace = ? AND kinds.name = ? \
                      AND kinds.is_active = true",
@@ -588,13 +656,14 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         namespace: &str,
         name: &str,
     ) -> Result<Option<KindRecord>, ApiError> {
-        let mut sql = self.pool_sql();
+        let mut sql = KindSql::TextPool(self.mysql);
         self.fetch_where(
             &mut sql,
-            "kinds.user_id = ? AND kinds.kind = 'Team' AND kinds.namespace = ? \
+            "kinds.user_id = ? AND kinds.kind = ? AND kinds.namespace = ? \
              AND kinds.name = ? AND kinds.is_active = true",
             vec![
                 StatementArg::Int(owner_user_id),
+                StatementArg::Str("Team".into()),
                 StatementArg::Str(namespace.to_owned()),
                 StatementArg::Str(name.to_owned()),
             ],
@@ -666,12 +735,31 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         kind: &str,
         resource_id: i64,
     ) -> Result<Option<KindRecord>, ApiError> {
+        self.by_id_with(&mut self.pool_sql(), kind, resource_id)
+            .await
+    }
+
+    pub async fn get_by_id_text(
+        &self,
+        kind: &str,
+        resource_id: i64,
+    ) -> Result<Option<KindRecord>, ApiError> {
+        self.by_id_with(&mut KindSql::TextPool(self.mysql), kind, resource_id)
+            .await
+    }
+
+    async fn by_id_with(
+        &self,
+        sql: &mut KindSql<'_, M>,
+        kind: &str,
+        resource_id: i64,
+    ) -> Result<Option<KindRecord>, ApiError> {
         if let Some(cached) = self.cached_data(kind, resource_id).await {
             return Ok(Some(cached));
         }
         let record = self
             .fetch_where(
-                &mut self.pool_sql(),
+                sql,
                 "kinds.id = ? AND kinds.kind = ? AND kinds.is_active = true",
                 vec![
                     StatementArg::Int(resource_id),
@@ -844,117 +932,4 @@ fn cached_kind_timestamp(record: &Value, field: &str) -> chrono::NaiveDateTime {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn index_null_marker_decodes_as_negative_cache() {
-        // `_get_idx` maps `__NULL__` to -1 (a cached negative), and the
-        // reader returns None without the MySQL fallback; the marker bytes
-        // are exactly what `cached_index` compares against.
-        let raw = RedisBytes::from("__NULL__".as_bytes().to_vec());
-        assert_eq!(raw.as_ref(), b"__NULL__");
-        // A numeric index value decodes through the same raw-bytes path.
-        let numeric = RedisBytes::from("50369".as_bytes().to_vec());
-        let text = std::str::from_utf8(numeric.as_ref()).expect("utf8");
-        assert_eq!(text.trim().parse::<i64>().expect("id"), 50369);
-    }
-
-    #[test]
-    fn null_marker_is_a_miss() {
-        assert!(decode_cached_kind(b"__NULL__").is_none());
-    }
-
-    #[test]
-    fn json_document_decodes() {
-        let payload = br#"{"id": 110466, "user_id": 0, "kind": "Bot", "name": "wegent-chat",
-            "namespace": "default", "json": {"kind": "Bot"}, "is_active": 1}"#;
-        let record = decode_cached_kind(payload).expect("record");
-        assert_eq!(record.id, 110466);
-        assert_eq!(record.kind, "Bot");
-        assert_eq!(
-            record.json.0.get("kind").and_then(Value::as_str),
-            Some("Bot")
-        );
-    }
-
-    #[test]
-    fn cached_timestamps_decode_from_iso_strings() {
-        let payload = br#"{"id": 110467, "user_id": 0, "kind": "Team", "name": "wegent-chat",
-            "namespace": "default", "json": {}, "is_active": true,
-            "created_at": "2026-01-19T14:16:18", "updated_at": "2026-08-07T03:01:22"}"#;
-        let record = decode_cached_kind(payload).expect("record");
-        assert_eq!(
-            record.created_at.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            "2026-01-19T14:16:18"
-        );
-        assert_eq!(
-            record.updated_at.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            "2026-08-07T03:01:22"
-        );
-    }
-
-    #[test]
-    fn missing_cached_timestamps_keep_epoch_default() {
-        let payload = br#"{"id": 1, "user_id": 0, "kind": "Bot", "name": "b",
-            "namespace": "default", "json": {}, "is_active": true}"#;
-        let record = decode_cached_kind(payload).expect("record");
-        assert_eq!(record.created_at, chrono::NaiveDateTime::default());
-    }
-
-    #[test]
-    fn index_id_string_decodes_as_i64() {
-        let payload = br#"{"id": 50369, "user_id": 0, "kind": "Shell", "name": "Chat",
-            "namespace": "default", "json": {}, "is_active": true}"#;
-        let record = decode_cached_kind(payload).expect("record");
-        assert_eq!(record.id, 50369);
-        assert_eq!(record.is_active, 1);
-    }
-
-    #[test]
-    fn python_model_json_matches_the_recorded_setex_payload_shape() {
-        // The recorded Bot cache document for kind 110466 (`_set_data` for
-        // the Bot 110466 MySQL fallback): Python's `json.dumps` escaping and
-        // `model_to_dict`'s ISO timestamps.
-        let record = KindRecord {
-            id: 110466,
-            user_id: 0,
-            kind: "Bot".to_owned(),
-            name: "wegent-chat".to_owned(),
-            namespace: "default".to_owned(),
-            json: brz_mysql::Json(serde_json::json!({
-                "kind": "Bot",
-                "spec": {
-                    "ghostRef": {"name": "wegent-chat", "namespace": "default"},
-                    "modelRef": {"name": "example-model(公网)", "namespace": "default"},
-                    "shellRef": {"name": "Chat", "namespace": "default"}
-                },
-                "status": {"state": "Available"},
-                "metadata": {"name": "wegent-chat", "namespace": "default"},
-                "apiVersion": "agent.example.io/v1"
-            })),
-            is_active: 1,
-            created_at: chrono::NaiveDateTime::parse_from_str(
-                "2026-01-19 14:15:40",
-                "%Y-%m-%d %H:%M:%S",
-            )
-            .unwrap(),
-            updated_at: chrono::NaiveDateTime::parse_from_str(
-                "2026-06-04 15:40:34",
-                "%Y-%m-%d %H:%M:%S",
-            )
-            .unwrap(),
-        };
-        assert_eq!(
-            python_model_json(&record),
-            "{\"id\": 110466, \"user_id\": 0, \"kind\": \"Bot\", \"name\": \"wegent-chat\", \
-             \"namespace\": \"default\", \"json\": {\"kind\": \"Bot\", \"spec\": {\"ghostRef\": \
-             {\"name\": \"wegent-chat\", \"namespace\": \"default\"}, \"modelRef\": {\"name\": \
-             \"example-model(\\u516c\\u7f51)\", \"namespace\": \"default\"}, \
-             \"shellRef\": {\"name\": \"Chat\", \"namespace\": \"default\"}}, \"status\": \
-             {\"state\": \"Available\"}, \"metadata\": {\"name\": \"wegent-chat\", \"namespace\": \
-             \"default\"}, \"apiVersion\": \"agent.example.io/v1\"}, \"is_active\": true, \
-             \"created_at\": \"2026-01-19T14:15:40\", \"updated_at\": \"2026-06-04T15:40:34\"}"
-        );
-    }
-}
+mod tests;

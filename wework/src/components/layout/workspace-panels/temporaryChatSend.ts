@@ -1,6 +1,10 @@
 import { type PluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
-import type { runtimePaneQueue } from './runtimePaneQueues'
+import {
+  attachExternalApproval,
+  type ExternalApproval,
+} from '@/features/todo/standInExternalApproval'
+import { runtimePaneQueue } from './runtimePaneQueues'
 import { pendingRequestUserInputPayload } from '@/components/layout/requestUserInputOverlay'
 import type { ChatSubmitOptions } from '@/components/chat/ChatInput'
 import {
@@ -20,11 +24,17 @@ import {
 } from '@/features/workbench/runtimeConversationCache'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { appendAssistantExecutionMentionContext } from '@/lib/assistant-execution-mention-context'
 import { formatOperationError } from '@/lib/operation-error'
-import { persistAttachmentReferences } from '@/lib/attachments'
+import { isImageAttachment, persistAttachmentReferences } from '@/lib/attachments'
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
-import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
+import type {
+  Attachment,
+  ProjectWithTasks,
+  RuntimeSendRequest,
+  RuntimeTaskAddress,
+} from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import type { Dispatch, SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
@@ -43,10 +53,12 @@ interface TemporaryChatSendContext extends Pick<
   | 'interruptAndSendRuntimePaneMessage'
 > {
   address: RuntimeTaskAddress | null
+  opening?: boolean
   source: RuntimeTaskAddress | null
   active: boolean
   readOnly: boolean
   nativeConversation: boolean
+  isAssistantView?: boolean
   draft: TemporaryChatPanelProps['draft']
   historySource: TemporaryChatPanelProps['historySource']
   scopedHistory: { available: boolean }
@@ -83,17 +95,36 @@ interface TemporaryChatSendContext extends Pick<
   sendEphemeral: boolean
   canSendWithCurrentModel(): boolean
   sessionStartFields: Pick<RuntimeSendRequest, 'startNewSession' | 'expectedThreadId'>
+  replaceConversation?: RuntimeTaskAddress
   updateAddress(address: RuntimeTaskAddress | null): void
   setInput: TemporaryChatSessionCommands['setInput']
   setError: TemporaryChatSessionCommands['setError']
   setTrialGuide: Dispatch<SetStateAction<PluginTrialGuide | null>>
   setSending: TemporaryChatSessionCommands['setSending']
   setMessages: TemporaryChatSessionCommands['setMessages']
-  setAddress: Dispatch<SetStateAction<RuntimeTaskAddress | null>>
+  setAddress(address: RuntimeTaskAddress): void
   setGoalDraftActive: Dispatch<SetStateAction<boolean>>
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
+  takeExternalApproval?(): ExternalApproval | undefined
+  onValidatedSubmit?(): void
   onValidSubmit?(): void
+  onComposerMessageAdmitted?(id: string): void
+}
+
+const draftsWithImages = new WeakMap<readonly Attachment[], boolean>()
+
+export function temporaryChatRequiresText(
+  goalDraftActive: boolean,
+  attachments: readonly Attachment[]
+) {
+  if (goalDraftActive || !attachments.length) return true
+  let hasImage = draftsWithImages.get(attachments)
+  if (hasImage === undefined) {
+    hasImage = attachments.some(isImageAttachment)
+    draftsWithImages.set(attachments, hasImage)
+  }
+  return !hasImage
 }
 
 export async function sendTemporaryChatMessage(
@@ -107,6 +138,7 @@ export async function sendTemporaryChatMessage(
     active,
     readOnly,
     nativeConversation,
+    isAssistantView,
     draft,
     historySource,
     scopedHistory,
@@ -135,6 +167,7 @@ export async function sendTemporaryChatMessage(
     sendEphemeral,
     canSendWithCurrentModel,
     sessionStartFields,
+    replaceConversation,
     updateAddress,
     setInput,
     setError,
@@ -160,39 +193,52 @@ export async function sendTemporaryChatMessage(
   if (!active || readOnly || !sessionCommands.isCurrent()) return false
   const draftValue = valueOverride ?? input
   const draftText = draftValue.trim()
-  const standalone = options.standaloneAttachments !== undefined
+  const { standaloneAttachments } = options
+  const standalone = standaloneAttachments !== undefined
   if (
     !draftText &&
-    !options.standaloneAttachments?.length &&
-    (goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments))
+    (standalone
+      ? !standaloneAttachments.length
+      : temporaryChatRequiresText(goalDraftActive, sideChatProjectChat.attachments))
   )
     return false
   if (historySource && !scopedHistory.available) return false
-  if (nativeConversation && sessionCommands.nativeSubmissionPending()) return false
+  if (nativeConversation && address && sessionCommands.nativeSubmissionPending()) return false
   if (!canSendWithCurrentModel()) return false
+  context.onValidatedSubmit?.()
   if (!standalone) context.onValidSubmit?.()
   setError(null)
   const transactionalDraft =
-    !standalone && nativeConversation && address ? draft?.beginSubmission : undefined
+    !standalone && nativeConversation && address && !context.opening && !replaceConversation
+      ? draft?.beginSubmission
+      : undefined
   if (!standalone && !transactionalDraft) setInput('')
   if (!standalone) setTrialGuide(null)
 
-  const currentAttachments = options.standaloneAttachments
+  const currentAttachments = standaloneAttachments
     ? includeDraftAttachmentGroup({
-        submittedAttachments: options.standaloneAttachments,
+        submittedAttachments: standaloneAttachments,
         draftAttachments: sideChatProjectChat.attachments,
         sourceAttachmentId: options.draftAttachmentSourceId,
       })
     : captureAttachmentsForScope(instanceId)
-  const { content: message, attachments: messageAttachments } = composeImageMarkupMessage(
+  const { content, attachments: messageAttachments } = composeImageMarkupMessage(
     draftText,
     currentAttachments
   )
+  const externalApproval = standalone ? undefined : context.takeExternalApproval?.()
+  const message = externalApproval
+    ? attachExternalApproval(content, externalApproval, t('standIn.external.summary'))
+    : content
   const resetAttachments = () => {
     if (!standalone) sideChatProjectChat.resetAttachments()
   }
   const restoreAttachments = () => {
-    if (!standalone) currentAttachments.forEach(sideChatProjectChat.addExistingAttachment)
+    if (!standalone) {
+      persistAttachmentReferences(currentAttachments).forEach(attachment =>
+        sideChatProjectChat.addExistingAttachment(attachment)
+      )
+    }
   }
   const submittedDraftEditVersion = sessionCommands.getDraftEditVersion()
   const restoreInput = () => {
@@ -208,10 +254,13 @@ export async function sendTemporaryChatMessage(
           tokenBudget: null,
         })
       : undefined
-  const additionalContext = appendConversationMentionContext(
+  const referenceContext = appendConversationMentionContext(
     draftText,
     runtimeContext?.additionalContext
   )
+  const additionalContext = isAssistantView
+    ? appendAssistantExecutionMentionContext(draftText, referenceContext)
+    : referenceContext
   const submissionContext = {
     ...runtimeContext,
     ...(additionalContext ? { additionalContext } : {}),
@@ -227,7 +276,14 @@ export async function sendTemporaryChatMessage(
     ...sessionStartFields,
     ...submissionContext,
   }
-  if (nativeConversation && address) {
+  if (context.opening || (!address && sessionCommands.nativeSubmissionPending())) {
+    // An optimistic address can change or disappear. Keep one ordered draft
+    // queue until creation confirms the task that may consume it.
+    conversationQueue.enqueue(queuedMessage)
+    if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
+    return true
+  }
+  if (nativeConversation && address && !replaceConversation) {
     sessionCommands.setNativeSubmissionPending(true)
     setSending(true)
     let submission: ReturnType<NonNullable<typeof transactionalDraft>> | undefined
@@ -237,8 +293,12 @@ export async function sendTemporaryChatMessage(
         queuedMessage.id = submission.clientMessageId
       }
       const guideCurrentTurn =
-        !queuedMessage.startNewSession && paneStatus.isBusy && options.guideWhenBusy
+        !externalApproval &&
+        !queuedMessage.startNewSession &&
+        paneStatus.isBusy &&
+        options.guideWhenBusy
       conversationQueue.enqueue(queuedMessage)
+      if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
       const interrupt =
         !queuedMessage.startNewSession && paneStatus.isBusy && options.interruptWhenBusy
       const sent = guideCurrentTurn
@@ -249,6 +309,7 @@ export async function sendTemporaryChatMessage(
           })
       const pending = conversationQueue.getSnapshot().find(item => item.id === queuedMessage.id)
       if (!sent && pending?.status !== 'queued') {
+        if (externalApproval) conversationQueue.cancel(queuedMessage.id)
         setError(pending?.error || t('workbench.project_chat_send_failed'))
         if (!transactionalDraft) restoreInput()
         restoreAttachments()
@@ -269,7 +330,7 @@ export async function sendTemporaryChatMessage(
       setSending(false)
     }
   }
-  if (address && busy && !options.interruptWhenBusy) {
+  if (address && !replaceConversation && busy && !options.interruptWhenBusy) {
     conversationQueue.enqueue(queuedMessage)
     if (options.guideWhenBusy) {
       return sendQueuedMessageAsGuidance(queuedMessage)
@@ -285,7 +346,7 @@ export async function sendTemporaryChatMessage(
     setSending(false)
   }
 
-  let targetAddress: RuntimeTaskAddress | false | null = address
+  let targetAddress: RuntimeTaskAddress | false | null = replaceConversation ? null : address
   let optimisticAddress: RuntimeTaskAddress | null = null
   if (targetAddress && !sessionCommands.isCurrent()) return true
   if (!targetAddress) {
@@ -293,6 +354,7 @@ export async function sendTemporaryChatMessage(
       id: queuedMessage.id,
     })
     setMessages(current => [...current, optimisticUserMessage])
+    if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
     const handleOptimisticOpen = (nextAddress: RuntimeTaskAddress) => {
       if (!sessionCommands.isCurrent()) return
       optimisticAddress = nextAddress
@@ -300,26 +362,32 @@ export async function sendTemporaryChatMessage(
       setMessages(getRuntimeConversationMessages(nextAddress))
       setAddress(nextAddress)
     }
-    targetAddress = createTask
-      ? await createTask(message, {
-          attachments: messageAttachments,
-          ...(additionalContext ? { additionalContext } : {}),
-          initialGoal,
-          executionModel: selectedModelFields,
-          optimisticUserMessage,
-          onError: handleError,
-          onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
-        })
-      : await createTemporaryRuntimeTask(message, {
-          project: currentProject,
-          source,
-          executionModel: temporaryExecutionModel,
-          attachments: messageAttachments,
-          ...(additionalContext ? { additionalContext } : {}),
-          optimisticUserMessage,
-          onError: handleError,
-          onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
-        })
+    sessionCommands.setNativeSubmissionPending(true)
+    try {
+      targetAddress = createTask
+        ? await createTask(message, {
+            attachments: messageAttachments,
+            ...(additionalContext ? { additionalContext } : {}),
+            initialGoal,
+            executionModel: selectedModelFields,
+            optimisticUserMessage,
+            replaceConversation,
+            onError: handleError,
+            onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
+          })
+        : await createTemporaryRuntimeTask(message, {
+            project: currentProject,
+            source,
+            executionModel: temporaryExecutionModel,
+            attachments: messageAttachments,
+            ...(additionalContext ? { additionalContext } : {}),
+            optimisticUserMessage,
+            onError: handleError,
+            onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
+          })
+    } finally {
+      sessionCommands.setNativeSubmissionPending(false)
+    }
   }
 
   if (!targetAddress) {
@@ -330,14 +398,18 @@ export async function sendTemporaryChatMessage(
           })
         : current => current.filter(currentMessage => currentMessage.id !== queuedMessage.id)
     )
-    updateAddress(null)
+    updateAddress(replaceConversation ? address : null)
     if (nativeConversation) restoreInput()
     setSending(false)
     restoreAttachments()
     return false
   }
-  if (!address) {
+  if (!address || replaceConversation) {
     if (!sessionCommands.isCurrent()) return true
+    if (!address) {
+      const bound = runtimePaneQueue(lifecycleStore, targetAddress, instanceId)
+      conversationQueue.moveQueuedTo(bound)
+    }
     setMessages(getRuntimeConversationMessages(targetAddress))
     updateAddress(targetAddress)
     if (!standalone) setGoalDraftActive(false)
@@ -348,8 +420,8 @@ export async function sendTemporaryChatMessage(
   const deferLocalMessage = Boolean(
     pendingRequestUserInputPayload(getRuntimeConversationMessages(targetAddress))
   )
-  const turnIdsBeforeSend = getRuntimeConversationTurnIds(targetAddress)
-  if (!deferLocalMessage) {
+  const turnIdsBeforeSend = deferLocalMessage ? getRuntimeConversationTurnIds(targetAddress) : null
+  if (!turnIdsBeforeSend) {
     applyRuntimeConversationAction(targetAddress, {
       type: 'user_added',
       message: createRuntimeUserMessage(message, messageAttachments, {
@@ -384,7 +456,7 @@ export async function sendTemporaryChatMessage(
     }
   )
   if (sent) {
-    if (deferLocalMessage && !queued) {
+    if (turnIdsBeforeSend && !queued) {
       setMessages(
         appendAcceptedRuntimeConversationMessage(
           targetAddress,

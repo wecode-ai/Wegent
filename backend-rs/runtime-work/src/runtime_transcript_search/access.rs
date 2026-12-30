@@ -12,6 +12,7 @@ use crate::device_identity::{owned_device_identity_ids, resolve_owned_device_ali
 use crate::http_compat::FastApiError;
 use crate::loop_tasks::assignment_repository::{LOOP_ITEMS_UNLABELED, LoopItemGetRow};
 use crate::loop_tasks::loop_repository::{LoopItemRepository, has_permission};
+use crate::runtime_work_transcript_access::require_transcript_owner;
 
 use super::{database_error, error, request::SearchRequest};
 
@@ -44,14 +45,16 @@ pub(super) async fn resolve(
         });
     };
     require_issue(state, caller, project_id, issue_id).await?;
-    bound_target(
+    let target = bound_target(
         &state.devices.mysql,
         project_id,
         issue_id,
         &request.device_id,
         &request.task_id,
     )
-    .await
+    .await?;
+    require_transcript_owner(i64::from(caller), target.owner_id)?;
+    Ok(target)
 }
 
 async fn require_issue(
@@ -129,9 +132,15 @@ async fn require_external_issue(
         .rsplit_once('-')
         .and_then(|(_, number)| number.parse::<i64>().ok())
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Project task not found"))?;
-    let issue =
-        crate::loop_item_pages::get_issue(&state.issue_http, &state.auth.jwt_key, &project, number)
-            .await?;
+    let issue = crate::loop_item_pages::get_issue(
+        &state
+            .issue_http
+            .with_context(&brz_http_server::Context::current()),
+        &state.auth.jwt_key,
+        &project,
+        number,
+    )
+    .await?;
     let response = crate::loop_item_pages::projection::issue_response(
         &state.devices.mysql,
         &project,

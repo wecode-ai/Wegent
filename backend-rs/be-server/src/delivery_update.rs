@@ -1,5 +1,6 @@
-//! Atomic edits of delivered artifacts. Initial publication remains Python-owned.
+//! Atomic edits of delivered artifacts. Initial publication is handled separately.
 
+use brz_mysql::MysqlService;
 use std::collections::HashSet;
 
 use brz_http_server::{Multipart, StatusCode};
@@ -15,7 +16,7 @@ use crate::loop_node_storage;
 use crate::loop_tasks::{
     auth::FlexibleUser, http_error::HttpError, loop_repository::has_permission,
 };
-use crate::state::AppState;
+
 use wegent_project_coordination::loop_item_attachments::{
     handler::require_item_view_access, repository::get_task_item,
 };
@@ -41,7 +42,9 @@ struct NewFile {
     content_type: Option<String>,
 }
 
-struct ContentKeys<'a> {
+struct PreparedContent<'a> {
+    has_notes: bool,
+    message_count: u64,
     markdown: &'a str,
     chat: Option<&'a str>,
     manifest: &'a str,
@@ -114,7 +117,7 @@ fn storage_error() -> HttpError {
     )
 }
 
-fn safe_path(path: &str) -> bool {
+pub(crate) fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().count() <= 700
         && !path.contains('\\')
@@ -210,7 +213,8 @@ fn fulfillment_values(delivery: &DeliveryRow) -> Value {
 
 #[brz_http_server::patch("/api/v1/deliveries/:delivery_id")]
 async fn update_delivery(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(attachment_http)] attachment_http: &brz_http::Client,
     delivery_id: &str,
     #[auth] user: FlexibleUser,
     multipart: Multipart,
@@ -220,23 +224,23 @@ async fn update_delivery(
         .ok_or_else(|| invalid("Missing metadata"))?;
     let input: Update =
         serde_json::from_slice(&metadata.bytes).map_err(|_| invalid("Invalid metadata"))?;
-    let delivery: DeliveryRow = state.mysql.fetch_optional(
+    let delivery: DeliveryRow = mysql.fetch_optional(
         "SELECT id, loop_item_id, created_by_user_id, source_task_binding_id,
          source_task_snapshot, status, version, created_at, delivered_at, markdown_object_key,
          chat_object_key, manifest_object_key, metadata FROM loop_items
          WHERE id = ? AND resource_type = 'delivery' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))",
         (delivery_id,),
     ).await.map_err(HttpError::internal)?.ok_or_else(HttpError::todo_not_found)?;
-    let item = get_task_item(&state.mysql, &delivery.loop_item_id)
+    let item = get_task_item(mysql, &delivery.loop_item_id)
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(HttpError::todo_not_found)?;
-    require_item_view_access(&state.mysql, &item, user.id).await?;
+    require_item_view_access(mysql, &item, user.id).await?;
     let project_id = item
         .cloud_project_id
         .parse()
         .map_err(|_| HttpError::cloud_project_not_found())?;
-    let access = BoardSnapshotRepository::new(&state.mysql)
+    let access = BoardSnapshotRepository::new(mysql)
         .require_cloud_project_role(project_id, user.id)
         .await
         .map_err(HttpError::internal)?
@@ -244,7 +248,7 @@ async fn update_delivery(
     if !has_permission(&access.role, "Developer") {
         return Err(HttpError::insufficient_permission());
     }
-    let old_assets: Vec<Asset> = state.mysql.fetch_all(
+    let old_assets: Vec<Asset> = mysql.fetch_all(
         "SELECT id, kind, display_name, relative_path, content_type, size_bytes, sha256, object_key
          FROM loop_items WHERE delivery_id = ? AND resource_type = 'delivery_asset' ORDER BY relative_path",
         (delivery_id,),
@@ -315,16 +319,22 @@ async fn update_delivery(
     for (key, bytes) in &objects {
         // Include the attempted key: an interrupted upload may have reached storage.
         written.push(key.as_str());
-        if delivery_storage::write_object(&state.attachment_http, key, bytes)
+        if delivery_storage::write_object(attachment_http, key, bytes)
             .await
             .is_err()
         {
-            cleanup(state, &written).await;
+            cleanup(attachment_http, &written).await;
             return Err(storage_error());
         }
     }
-    let result = state
-        .mysql
+    let content = PreparedContent {
+        markdown: &markdown_key,
+        chat: chat_key.as_deref(),
+        manifest: &manifest_key,
+        has_notes: !input.markdown.trim().is_empty(),
+        message_count: message_count(input.chat.as_ref()) as u64,
+    };
+    let result = mysql
         .with_transaction(async |tx| {
             commit_update(
                 tx,
@@ -332,17 +342,13 @@ async fn update_delivery(
                 &item.cloud_project_id,
                 &input,
                 &new_assets,
-                ContentKeys {
-                    markdown: &markdown_key,
-                    chat: chat_key.as_deref(),
-                    manifest: &manifest_key,
-                },
+                content,
             )
             .await
         })
         .await;
     if let Err(error) = result {
-        cleanup(state, &written).await;
+        cleanup(attachment_http, &written).await;
         return Err(match &error {
             MysqlError::InvalidQuery { reason } if reason == "delivery_conflict" => conflict(),
             _ => HttpError::internal(error),
@@ -357,7 +363,7 @@ async fn update_delivery(
             .filter(|a| !input.retained_asset_ids.contains(&a.id))
             .map(|a| a.object_key.as_str()),
     );
-    cleanup(state, &obsolete).await;
+    cleanup(attachment_http, &obsolete).await;
     Ok(
         json!({"id": delivery.id, "title": input.title.trim(), "version": input.version + 1,
         "loop_item_id": delivery.loop_item_id, "created_by_user_id": delivery.created_by_user_id,
@@ -368,19 +374,33 @@ async fn update_delivery(
     )
 }
 
+pub(crate) fn message_count(chat: Option<&Value>) -> usize {
+    chat.and_then(|value| value.get("messages")?.as_array())
+        .map_or(0, |messages| {
+            messages
+                .iter()
+                .filter(|message| {
+                    message["content"].is_string()
+                        && (message["role"].is_string() || message["sender"]["type"].is_string())
+                })
+                .count()
+        })
+}
+
 async fn commit_update<T: MysqlTransaction>(
     tx: &mut T,
     delivery: &DeliveryRow,
     project_id: &str,
     input: &Update,
     assets: &[Asset],
-    keys: ContentKeys<'_>,
+    content: PreparedContent<'_>,
 ) -> brz_mysql::MysqlResult<()> {
     let changed = tx.execute(
         "UPDATE loop_items SET title = ?, markdown_object_key = ?, chat_object_key = ?, manifest_object_key = ?,
+         metadata = JSON_SET(COALESCE(metadata, JSON_OBJECT()), '$.has_notes', ?, '$.message_count', ?),
          version = version + 1, updated_at = UTC_TIMESTAMP() WHERE id = ? AND resource_type = 'delivery'
          AND status = 'delivered' AND version = ? AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))",
-        (input.title.trim(), keys.markdown, keys.chat.unwrap_or(""), keys.manifest, delivery.id.as_str(), input.version),
+        (input.title.trim(), content.markdown, content.chat.unwrap_or(""), content.manifest, content.has_notes, content.message_count, delivery.id.as_str(), input.version),
     ).await?;
     if changed.rows_affected != 1 {
         return Err(MysqlError::InvalidQuery {
@@ -425,7 +445,7 @@ async fn commit_update<T: MysqlTransaction>(
 }
 
 /// Match the Python LoopNode adapter: sentinels apply only to actual NOT NULL columns.
-fn asset_insert_sql(required: &HashSet<String>) -> String {
+pub(crate) fn asset_insert_sql(required: &HashSet<String>) -> String {
     let columns = [
         "id",
         "resource_type",
@@ -473,13 +493,16 @@ fn asset_insert_sql(required: &HashSet<String>) -> String {
     loop_node_storage::insert_sql(&columns, &values, required)
 }
 
-async fn cleanup(state: &AppState, keys: &[&str]) {
-    for key in keys.iter().filter(|key| !key.is_empty()) {
-        if delivery_storage::delete_object(&state.attachment_http, key)
-            .await
-            .is_err()
-        {
-            tracing::warn!("Could not remove obsolete delivery object");
-        }
-    }
+pub(crate) async fn cleanup(attachment_http: &brz_http::Client, keys: &[&str]) {
+    use futures_util::StreamExt;
+    futures_util::stream::iter(keys.iter().copied().filter(|key| !key.is_empty()))
+        .for_each_concurrent(4, |key| async move {
+            if delivery_storage::delete_object(attachment_http, key)
+                .await
+                .is_err()
+            {
+                tracing::warn!("Could not remove obsolete delivery object");
+            }
+        })
+        .await;
 }

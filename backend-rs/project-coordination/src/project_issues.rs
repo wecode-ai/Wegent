@@ -15,6 +15,7 @@ use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy)]
 pub struct IssueStore<'a> {
     pub mysql: &'a MysqlService,
     pub credential_key: &'a str,
@@ -43,28 +44,127 @@ pub async fn create(
         return create_external(state, project, owner, &title, description, tags).await;
     }
     let metadata = initial_metadata(project, owner, &title, description, tags, context);
-    let issue=state.mysql.with_transaction(async |tx| {
-        let project=store::locked(tx,"project",&project.id).await?.expect("authorized project");
-        let sequence=project.next_item_number;
-        let issue = insert_issue_on(
-            tx,
-            &project,
-            owner,
-            &title,
-            description,
-            context,
-            sequence,
-            metadata,
+    Ok(state
+        .mysql
+        .with_transaction(async |tx| {
+            let mut project = lock_issue_project(tx, &project.id).await?;
+            let sequence = reserve_issue_numbers(
+                tx,
+                &project.id,
+                &project.name,
+                &mut project.project_key,
+                project.next_item_number,
+                1,
+            )
+            .await?;
+            insert_issue_on(
+                tx,
+                &project,
+                owner,
+                &title,
+                description,
+                context,
+                sequence,
+                metadata,
+            )
+            .await
+        })
+        .await?)
+}
+
+/// Evaluate under the project lock. Imported projects may have a null or default
+/// counter. Archived Issues still own their numbers, and provider indexes may
+/// have only a numbered ID. Initialized counters avoid the history lookup.
+pub const NEXT_ISSUE_NUMBER_SQL: &str =
+    "CASE WHEN loop_items.next_item_number > 1 THEN loop_items.next_item_number
+    ELSE (SELECT COALESCE(MAX(CASE
+            WHEN prior.sequence_number > 0 THEN prior.sequence_number
+            WHEN prior.id REGEXP '^[A-Za-z0-9]{2,16}-[1-9][0-9]{0,9}$'
+                AND (NULLIF(TRIM(loop_items.project_key), '') IS NULL
+                    OR SUBSTRING_INDEX(prior.id, '-', 1) = loop_items.project_key)
+                AND CAST(SUBSTRING_INDEX(prior.id, '-', -1) AS SIGNED) <= 2147483647
+                THEN CAST(SUBSTRING_INDEX(prior.id, '-', -1) AS SIGNED)
+            ELSE 0 END), 0) + 1
+        FROM loop_items AS prior
+        WHERE prior.cloud_project_id = loop_items.id AND prior.resource_type = 'task')
+    END";
+
+pub async fn lock_issue_project(
+    tx: &mut impl MysqlTransaction,
+    project_id: &str,
+) -> brz_mysql::MysqlResult<Node> {
+    let row: brz_mysql::MysqlRow = tx
+        .fetch_one(
+            format!(
+                "SELECT {}, {NEXT_ISSUE_NUMBER_SQL} AS first_sequence
+                 FROM loop_items WHERE id=? AND resource_type='project' FOR UPDATE",
+                store::COLUMNS
+            ),
+            (project_id,),
         )
         .await?;
-        tx.execute("UPDATE loop_items SET next_item_number=next_item_number+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(project.id.as_str(),)).await?;
-        Ok(issue)
-    }).await?;
-    Ok(issue)
+    let next_item_number = row.get_required("first_sequence")?;
+    Ok(Node {
+        next_item_number,
+        ..Node::from_mysql_row(row)?
+    })
+}
+
+pub const ISSUE_NUMBER_LIMIT: &str = "Project issue number limit reached";
+
+/// Reserve one contiguous range under the existing project lock. The key and
+/// counter commit only with the Issues, including an entire assistant dispatch.
+pub async fn reserve_issue_numbers(
+    tx: &mut impl MysqlTransaction,
+    project_id: &str,
+    name: &str,
+    key: &mut String,
+    first: i64,
+    count: usize,
+) -> brz_mysql::MysqlResult<i64> {
+    let next = first
+        .checked_add_unsigned(count as u64)
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
+            reason: ISSUE_NUMBER_LIMIT.into(),
+        })?;
+    if !key.trim().is_empty() {
+        tx.execute(
+            "UPDATE loop_items SET next_item_number=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+            (next, project_id),
+        )
+        .await?;
+        return Ok(first);
+    }
+    // Match project creation. The unique index arbitrates concurrent key claims.
+    let prefix = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(8)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let prefix = if prefix.is_empty() { "PRJ" } else { &prefix };
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let suffix = store::new_uuid()[..6].to_ascii_uppercase();
+        let candidate = format!("{prefix}{suffix}");
+        match tx.execute(
+            "UPDATE loop_items SET project_key=?,next_item_number=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+            (candidate.as_str(), next, project_id),
+        ).await {
+            Ok(_) => {
+                *key = candidate;
+                return Ok(first);
+            }
+            Err(error) if error.database_code() == Some(1062) && attempt < 10 => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Insert one local Issue after the caller has locked the project and allocated
-/// its next sequence number. Batch creators own the sequence increment.
+/// the sequence number as part of its reservation.
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_issue_on(
     tx: &mut impl MysqlTransaction,
@@ -78,6 +178,26 @@ pub async fn insert_issue_on(
 ) -> brz_mysql::MysqlResult<Issue> {
     let title: String = title.chars().take(255).collect();
     let id = format!("{}-{sequence}", project.project_key);
+    let status = initial_issue_status(project, owner, context, &mut metadata);
+    store::insert(
+        tx,
+        "task",
+        json!({
+            "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
+        "created_by_user_id":owner,"title":title,"description":description,
+            "priority":"medium","status":status,"metadata":metadata
+        }),
+    )
+    .await?;
+    Ok(Issue { id, title })
+}
+
+pub fn initial_issue_status<'a>(
+    project: &'a Node,
+    owner: i64,
+    context: &Value,
+    metadata: &mut Value,
+) -> &'a str {
     let status = project.metadata.0["board_config"]["statuses"]
         .as_array()
         .map(|statuses| {
@@ -96,18 +216,8 @@ pub async fn insert_issue_on(
             &iso(Utc::now().naive_utc())
         )]);
     }
-    attribute_history(&mut metadata, "status_history", &automation_actor(context));
-    store::insert(
-        tx,
-        "task",
-        json!({
-            "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
-        "created_by_user_id":owner,"title":title,"description":description,
-            "priority":"medium","status":status,"metadata":metadata
-        }),
-    )
-    .await?;
-    Ok(Issue { id, title })
+    attribute_history(metadata, "status_history", &automation_actor(context));
+    status
 }
 
 pub fn issue_metadata(
@@ -140,6 +250,23 @@ fn initial_metadata(
     }
     add_change_request_badges(&mut metadata, &format!("{title}\n{description}"));
     metadata
+}
+
+/// Apply the project schema defaults before creating a new Issue snapshot.
+/// Explicit instances also need node defaults, even in the absence of stage mode.
+pub fn instantiate_workflow(definition: &Value) -> Value {
+    let input = brz_json::OpaqueJson::from(definition.clone());
+    let defaults =
+        crate::cloud_projects::workflow_definition::workflow_definition_value(Some(&input));
+    let mut normalized = json!(defaults);
+    if definition.get("stage_mode").is_none()
+        && normalized["nodes"]
+            .as_array()
+            .is_some_and(|nodes| !nodes.is_empty())
+    {
+        normalized["stage_mode"] = json!("dag");
+    }
+    instantiate(&normalized)
 }
 
 fn instantiate(definition: &Value) -> Value {
@@ -203,11 +330,14 @@ fn add_change_request_badges(metadata: &mut Value, content: &str) {
 }
 
 pub fn update_change_request_source(metadata: &mut Value, source: &str, content: &str) {
-    let regex = regex::Regex::new(r#"https?://[^\s<>\"'`\])}]+"#).expect("static URL pattern");
+    let regex =
+        regex::Regex::new(r#"(?i)https?://[^\s<>\"'`\])}（）【】］》」』”’、。，；：！？]+"#)
+            .expect("static URL pattern");
     let mut urls = std::collections::BTreeSet::new();
     for found in regex.find_iter(content) {
         let raw = found.as_str().trim_end_matches([
-            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？',
+            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '、', '）', ']',
+            '】', '］', '〉', '》', '」', '』', '”', '’',
         ]);
         if let Ok(url) = url::Url::parse(raw) {
             if !url.username().is_empty() || url.password().is_some() {
@@ -317,9 +447,14 @@ async fn provider_request(
         .as_str()
         .unwrap_or(&default)
         .trim_end_matches('/');
-    let client = brz_http::Client::builder()
-        .read_timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    static CLIENT: std::sync::OnceLock<brz_http::Client> = std::sync::OnceLock::new();
+    if CLIENT.get().is_none() {
+        let client = brz_http::Client::builder()
+            .read_timeout(std::time::Duration::from_secs(30))
+            .build()?;
+        let _ = CLIENT.set(client);
+    }
+    let client = CLIENT.get().context("Issue HTTP client unavailable")?;
     let url = format!("{base}{path}");
     let request = match method {
         "POST" => client.post(&url)?,
@@ -529,7 +664,10 @@ pub async fn load(state: &IssueStore<'_>, project: &Node, id: &str, user: i64) -
         project.metadata.0["task_provider"].as_str(),
         Some("github" | "gitlab")
     ) {
-        return store::get(state.mysql, "task", id)
+        // Dispatch may run inline immediately after Issue creation.
+        return state
+            .mysql
+            .with_transaction(async |tx| store::get_on(&mut &mut *tx, "task", id).await)
             .await?
             .filter(|issue| issue.cloud_project_id == project.id)
             .context("Automation task carrier is unavailable");
@@ -603,71 +741,56 @@ pub async fn load(state: &IssueStore<'_>, project: &Node, id: &str, user: i64) -
     snapshot.assignee_user_id = assigned_user;
     snapshot.metadata = Json(json!({"security_level":security}));
     authority::require_issue(state.mysql, project, &snapshot, user).await?;
-    state.mysql.with_transaction(async |tx|{
-        let existing=store::locked(tx,"task",id).await?;
-        let mut metadata=existing.as_ref().map(Node::meta).unwrap_or(json!({}));metadata["external_index"]=json!(true);metadata["security_level"]=json!(security);
-        metadata["tags"]=json!(labels.iter().filter(|label|!label.starts_with("wegent:")).collect::<Vec<_>>());
-        if existing.is_none(){store::insert(tx,"task",json!({"id":id,"cloud_project_id":project.id,"title":title,"description":description,"status":status,"priority":priority,"created_by_user_id":creator,"assignee_user_id":assigned_user,"metadata":metadata})).await?;}
-        else{tx.execute("UPDATE loop_items SET title=?,description=?,status=?,priority=?,created_by_user_id=?,assignee_user_id=?,metadata=? WHERE id=?",(title,description,status,priority,creator,assigned_user,Json(metadata),id)).await?;}
-        Ok(())
-    }).await?;
-    let issue = store::get(state.mysql, "task", id)
+    let tags = Value::Array(
+        labels
+            .into_iter()
+            .filter(|label| !label.starts_with("wegent:"))
+            .map(Value::from)
+            .collect(),
+    );
+    // Missing adjacent Issue IDs share an InnoDB gap under REPEATABLE READ.
+    // Lock only existing rows. If two readers discover the same new Issue,
+    // the unique key picks the creator and both refresh the locked winner.
+    let issue = state.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
+        let mut existing = store::locked(tx, "task", id).await?;
+        if existing.is_none() {
+            store::insert_once(tx, "task", json!({
+                "id": id, "cloud_project_id": project.id, "title": title,
+                "description": description, "status": status, "priority": priority,
+                "created_by_user_id": creator, "assignee_user_id": assigned_user,
+                "metadata":{"external_index":true,"security_level":security,"tags":tags}
+            })).await?;
+            existing = store::locked(tx, "task", id).await?;
+        }
+        let Some(row) = existing.filter(|row| row.cloud_project_id == project.id) else {
+            return Ok(None);
+        };
+        if row.title == title && row.description == description && row.status == status
+            && row.priority == priority && row.created_by_user_id == creator
+            && row.assignee_user_id == assigned_user && row.metadata.0["external_index"] == true
+            && row.metadata.0["security_level"] == security && row.metadata.0["tags"] == tags
+        {
+            return Ok(Some(row));
+        }
+        let mut metadata = row.meta();
+        metadata["external_index"] = json!(true);
+        metadata["security_level"] = json!(security);
+        metadata["tags"] = tags;
+        tx.execute(
+            "UPDATE loop_items SET title=?,description=?,status=?,priority=?,created_by_user_id=?,assignee_user_id=?,metadata=? WHERE id=?",
+            (title, description, status, priority, creator, assigned_user, Json(metadata), id),
+        ).await?;
+        // Dispatch needs the exact row just written, even before replication catches up.
+        store::get_on(&mut &mut *tx, "task", id).await
+    })
         .await?
         .context("Automation task carrier is unavailable")?;
     authority::require_issue(state.mysql, project, &issue, user).await?;
     Ok(issue)
 }
 
-pub async fn assign_external(
-    state: &IssueStore<'_>,
-    project: &Node,
-    issue: &Node,
-    kind: &str,
-    target: &str,
-    _name: &str,
-    user: i64,
-) -> Result<()> {
-    let number = issue
-        .id
-        .rsplit('-')
-        .next()
-        .and_then(|v| v.parse::<i64>().ok())
-        .context("TODO not found")?;
-    let value = provider_request(
-        state,
-        project,
-        "GET",
-        &issue_path(project, Some(number))?,
-        &Value::Null,
-    )
-    .await?;
-    let mut labels: Vec<String> = value["labels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|value| value.as_str().or_else(|| value["name"].as_str()))
-        .filter(|label| !label.starts_with("wegent:assignee:"))
-        .map(str::to_owned)
-        .collect();
-    let encoded = if kind == "human" { "user" } else { kind };
-    labels.push(format!("wegent:assignee:{encoded}:{target}"));
-    if kind != "human" && issue.status != "completed" {
-        labels.retain(|label| !label.starts_with("wegent:status:"));
-        labels.push("wegent:status:in_progress".into());
-    }
-    let github = project.metadata.0["task_provider"] == "github";
-    let body = json!({"labels":if github{json!(labels)}else{json!(labels.join(","))}});
-    provider_request(
-        state,
-        project,
-        if github { "PATCH" } else { "PUT" },
-        &issue_path(project, Some(number))?,
-        &body,
-    )
-    .await?;
-    let _ = user;
-    Ok(())
-}
+mod assignment;
+pub use assignment::assign_external;
 
 /// Keep the automation source distinct from the user used for authorization.
 pub fn automation_actor(context: &Value) -> Value {
@@ -739,6 +862,20 @@ mod tests {
         assert_eq!(result["nodes"][2]["status"], "blocked");
         assert_eq!(result["nodes"][3]["status"], "blocked");
     }
+    #[test]
+    fn issue_links_end_before_localized_punctuation() {
+        let mut metadata = json!({});
+        update_change_request_source(
+            &mut metadata,
+            "issue",
+            "https://gitlab.example/acme/app/-/merge_requests/3（已合并）HTTPS://github.com/acme/app/pull/7，待审核",
+        );
+        let badges = metadata["badges"].as_array().unwrap();
+        assert_eq!(badges.len(), 2);
+        assert_eq!(badges[0]["label"], "#7");
+        assert_eq!(badges[1]["label"], "!3");
+    }
+
     #[test]
     fn source_badges_preserve_unmanaged_and_other_activities_and_remove_only_their_source() {
         let mut metadata = json!({"badges":[{"id":"legacy","label":"old"}]});

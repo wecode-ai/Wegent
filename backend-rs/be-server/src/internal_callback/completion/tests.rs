@@ -177,7 +177,7 @@ async fn the_completed_event_owner_read_uses_the_two_state_predicate() {
     assert_eq!(sqls.len(), 1, "{sqls:?}");
     assert!(
         sqls[0].contains("tasks_0030")
-            && sqls[0].contains("WHERE id = ? AND kind = 'Task' AND is_active IN (1, 2)"),
+            && sqls[0].contains("WHERE tasks_0030.id = ? AND tasks_0030.kind = 'Task' AND tasks_0030.is_active IN (1, 2)"),
         "{sqls:?}"
     );
 }

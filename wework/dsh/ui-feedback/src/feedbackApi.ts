@@ -1,26 +1,30 @@
-import { getRuntimeConfig } from '@/config/runtime'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import type {
+  FeedbackDestination,
+  FeedbackResult,
+  FeedbackTarget,
+} from '../../../electron/src/host/feedback-contract'
 
-export interface FeedbackSubmitResult {
-  report_id: string
-  project_id: string
-  item_id: string
-  duplicate: boolean
-}
+export type {
+  FeedbackDestination,
+  FeedbackResult,
+  FeedbackReceipt,
+} from '../../../electron/src/host/feedback-contract'
 
-export interface FeedbackSubmitInput {
-  stagingId: string
-  title: string
-  description: string
-}
-
-export function createFeedbackApi() {
-  if (!getRuntimeConfig().feedbackUrl) return undefined
-  return {
-    async submit(input: FeedbackSubmitInput): Promise<FeedbackSubmitResult> {
-      return invokeDesktopHost<FeedbackSubmitResult>('feedback.submitBundle', {
-        request: input,
-      })
-    },
-  }
+export const feedbackApi = {
+  destination() {
+    return invokeDesktopHost<FeedbackDestination>('feedback.destination')
+  },
+  lookup(target: FeedbackTarget, reportId: string) {
+    return invokeDesktopHost<FeedbackResult>('feedback.lookup', {
+      request: { ...target, reportId },
+    })
+  },
+  submit(target: FeedbackTarget, stagingId: string, note: string) {
+    const description = note.trim()
+    const title = Array.from(description.split('\n', 1)[0]).slice(0, 255).join('')
+    return invokeDesktopHost<FeedbackResult>('feedback.submitBundle', {
+      request: { ...target, stagingId, title, description },
+    })
+  },
 }

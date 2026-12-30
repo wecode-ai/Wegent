@@ -37,7 +37,7 @@ def require_internal_service_token_configured() -> None:
     raise RuntimeError(
         "INTERNAL_SERVICE_TOKEN is required for Backend internal API authentication. "
         "Generate one with `openssl rand -hex 32` and configure the same value for "
-        "Backend, Chat Shell, Knowledge Runtime, and Knowledge Doc Converter."
+        "Backend, Executor Manager, Chat Shell, Knowledge Runtime, and Knowledge Doc Converter."
     )
 
 

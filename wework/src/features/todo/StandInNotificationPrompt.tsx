@@ -27,14 +27,14 @@ export function StandInNotificationPrompt({ scopeKey }: { scopeKey: string }) {
   return (
     <div
       data-testid="stand-in-notification-prompt"
-      className="mb-2 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-1 px-2 text-sm text-text-secondary"
+      className="mb-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1 rounded-xl border border-border bg-surface/60 px-2.5 py-1 text-xs text-text-secondary"
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2">
-        <div className="flex min-w-0 items-center gap-2 py-1">
-          <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <div className="flex min-w-0 items-center gap-1.5 py-0.5 text-text-primary">
+          <Bell className="h-3.5 w-3.5 shrink-0 text-text-secondary" aria-hidden="true" />
           <span>{t('standIn.desktop_notifications.title')}</span>
         </div>
-        <div className="flex min-w-0 flex-wrap items-center">
+        <div className="flex min-w-0 flex-wrap items-center gap-0.5">
           <Tooltip label={t('standIn.desktop_notifications.description')}>
             <Button
               variant="ghost"

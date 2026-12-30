@@ -351,20 +351,26 @@ pub fn registered(
             .unwrap_or(&payload.name)
             .to_owned()
     };
-    let execution_target_id = if payload.device_type == DeviceType::App {
-        route_id.clone()
+    let execution_target_id = execution_target_id(&route_id, payload);
+    Registered {
+        route_id,
+        execution_target_id,
+        display_name,
+        device_type: payload.device_type,
+    }
+}
+
+pub(super) fn execution_target_id(route_id: &str, payload: &RegisterPayload) -> String {
+    // A remote registration can receive a distinct route when another Runtime
+    // already owns its reported id. Never authorize work through that alias.
+    if matches!(payload.device_type, DeviceType::App | DeviceType::Remote) {
+        route_id.to_owned()
     } else {
         payload
             .app_device_id
             .clone()
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| payload.device_id.clone())
-    };
-    Registered {
-        route_id,
-        execution_target_id,
-        display_name,
-        device_type: payload.device_type,
     }
 }
 
@@ -389,6 +395,7 @@ pub fn normalize_runtime_transfer_host(value: Option<&str>) -> Option<String> {
 /// The executor-reported runtime-transfer fields carried into the `_set_online`
 /// Redis document.
 pub struct RuntimeTransfer<'a> {
+    pub personal_key_id: Option<i64>,
     pub host: Option<&'a str>,
     pub port: Option<i64>,
     pub instance_id: Option<&'a str>,
@@ -412,6 +419,9 @@ pub fn online_payload(
     last_heartbeat: &str,
 ) -> Value {
     let mut data = Map::new();
+    if let Some(id) = runtime.personal_key_id {
+        data.insert("personal_key_id".into(), id.into());
+    }
     data.insert("socket_id".into(), Value::String(socket_id.into()));
     data.insert("name".into(), Value::String(name.into()));
     data.insert("status".into(), Value::String("online".into()));
@@ -686,6 +696,7 @@ mod tests {
             Some("127.0.0.1"),
             &payload,
             &RuntimeTransfer {
+                personal_key_id: None,
                 host: Some("192.0.2.1"),
                 port: None,
                 instance_id: Some("runtime-1"),
@@ -881,5 +892,18 @@ mod tests {
         let payload = cloud_payload("executor-a4b5");
         let registered = registered(&row, &payload, false);
         assert_eq!(registered.display_name, "qingjieyun");
+    }
+
+    #[test]
+    fn remote_registration_uses_its_resolved_route_for_execution() {
+        let mut row = device_row("Remote");
+        row.name = "d-1-distinct-runtime".into();
+        let payload = RegisterPayload::parse(&serde_json::json!({
+            "device_id": "d-1", "name": "Remote", "device_type": "remote"
+        }))
+        .unwrap();
+        let registered = registered(&row, &payload, false);
+        assert_eq!(registered.route_id, "d-1-distinct-runtime");
+        assert_eq!(registered.execution_target_id, registered.route_id);
     }
 }

@@ -3,8 +3,13 @@ import type {
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
 } from '@/types/api'
-import { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
+import {
+  projectRuntimePaneTranscript,
+  supersededTurnReconciliationOptions,
+  transcriptRangeFromPage,
+} from '@wegent/chat-core/runtime-transcript-page'
 import type { RuntimePaneTranscript } from '@/types/workbench'
+import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
   abortableRuntimeRead,
@@ -19,6 +24,8 @@ import {
   beginRuntimeConversationHydration,
   beginRuntimeConversationOperation,
   completeRuntimeConversationHydration,
+  getRuntimeConversationTurns,
+  getRuntimeConversationHandoffSegments,
   runtimeConversationKey,
 } from './runtimeConversationCache'
 
@@ -34,16 +41,30 @@ type Reader = (
 ) => Promise<RuntimeTranscriptResponse>
 type ReadOptions = Omit<RuntimeTranscriptRequest, keyof RuntimeTaskAddress>
 type SynchronizationOptions = ReadOptions &
-  RuntimeReadOptions & { isolated?: boolean; authorityScope?: string }
+  RuntimeReadOptions & { isolated?: boolean; authorityScope?: string; refreshAfterTurnId?: string }
 interface Writer {
   threadId?: string | null
   generation: number
+  navigationRevision: number
   pending?: Promise<void>
   controllers: Set<AbortController>
 }
 const requests = new Map<string, SharedRuntimeRead<RuntimePaneTranscript>>()
 const conversations = new Map<string, Writer>()
 export class SupersededConversationRead extends Error {}
+
+function navigationScope(address: RuntimeTaskAddress, writer: Writer) {
+  const key = runtimeConversationKey(address)
+  const active = getRuntimeConversationHandoffSegments(address).active
+  return JSON.stringify([
+    key,
+    threadIdsByConversation.get(key) ?? writer.threadId,
+    active?.segmentId,
+    active?.nativeSessionId,
+    active?.firstTurnId,
+    writer.navigationRevision,
+  ])
+}
 
 /** Canonical page projection is shared by snapshot writers and isolated viewers. */
 async function readRuntimeConversation(
@@ -66,27 +87,32 @@ async function readRuntimeConversation(
 export function synchronizeRuntimeConversation(
   read: Reader,
   address: RuntimeTaskAddress,
-  { isolated, signal, authorityScope, ...options }: SynchronizationOptions = {}
+  { isolated, signal, authorityScope, refreshAfterTurnId, ...options }: SynchronizationOptions = {}
 ): Promise<RuntimePaneTranscript> {
   if (signal?.aborted) return Promise.reject(cancelledRuntimeRead())
   if (isolated) return readRuntimeConversation(read, address, options, signal)
   const conversationKey = runtimeConversationKey(address)
   const writer: Writer = conversations.get(conversationKey) ?? {
     generation: 0,
+    navigationRevision: 0,
     controllers: new Set(),
   }
-  if (address.threadId && writer.threadId && address.threadId !== writer.threadId) {
+  // An assistant's native thread can rotate while its viewers still hold the
+  // previous address. Only the transcript identifies its current thread.
+  const threadId = isStandInIdentityTask(address) ? undefined : address.threadId
+  if (threadId && writer.threadId && threadId !== writer.threadId) {
     writer.generation += 1
     for (const controller of writer.controllers) controller.abort()
     writer.pending = undefined
   }
-  if (address.threadId) writer.threadId = address.threadId
+  if (threadId) writer.threadId = threadId
   conversations.set(conversationKey, writer)
   const generation = writer.generation
+  const navigation = options.navigationOnly ? navigationScope(address, writer) : undefined
   const requestKey = JSON.stringify([
     conversationKey,
     authorityScope,
-    writer.threadId,
+    address.threadId ?? writer.threadId,
     generation,
     address.projectSession?.projectId ?? null,
     address.projectSession?.issueId ?? null,
@@ -96,8 +122,9 @@ export function synchronizeRuntimeConversation(
     options.afterCursor ?? null,
     options.includeFullContent ?? false,
     options.conversationContextOnly ?? false,
-    options.navigationOnly ?? false,
+    navigation,
     options.reconcileClientUserMessageIds?.slice().sort() ?? null,
+    refreshAfterTurnId ?? null,
   ])
   const existing = requests.get(requestKey)
   if (existing && !existing.controller.signal.aborted) {
@@ -117,21 +144,46 @@ export function synchronizeRuntimeConversation(
       )
     if (controller.signal.aborted) throw cancelledRuntimeRead()
     if (writer.generation !== generation) throw new SupersededConversationRead()
-    if (!options.navigationOnly) adoptRuntimeConversationThread(address, address.threadId)
+    const last = getRuntimeConversationHandoffSegments(address).activeWithFinalizedHistory
+    const session = last?.runtime === 'claude_code' ? last.nativeSessionId : undefined
+    const complete =
+      last?.executionState === 'completed' && (last.runtime !== 'claude_code' || !!session)
+    const pageOptions = options.navigationOnly
+      ? options
+      : {
+          ...options,
+          ...(complete ? { knownCompletedHandoffSegmentId: last.segmentId } : {}),
+          ...(complete && session ? { knownCompletedHandoffSessionId: session } : {}),
+          ...supersededTurnReconciliationOptions(
+            address,
+            options,
+            getRuntimeConversationTurns(address)
+          ),
+        }
+    if (!options.navigationOnly) adoptRuntimeConversationThread(address, threadId)
     const token = options.navigationOnly ? null : beginRuntimeConversationHydration(address)
     try {
       diagnoseRead('start', address, options)
       const transcript = await abortableRuntimeRead(
-        readRuntimeConversation(read, address, options, controller.signal),
+        readRuntimeConversation(read, address, pageOptions, controller.signal),
         controller.signal
       )
       diagnoseRead('resolved', address, options)
       if (writer.generation !== generation) throw new SupersededConversationRead()
+      // Only a page carrying replacement markers supersedes a concurrent preload.
+      // An empty page navigation list leaves the pane's existing markers intact.
+      if (
+        navigation !== undefined &&
+        (!operation.isCurrent() || navigation !== navigationScope(address, writer))
+      ) {
+        return { ...transcript, turnNavigation: undefined }
+      }
       if (
         token &&
         operation.isCurrent() &&
         hydrationByConversation.get(runtimeConversationKey(address))?.token === token
       ) {
+        if (transcript.turnNavigation?.length) writer.navigationRevision += 1
         const authorityThread =
           transcript.threadId ||
           threadIdsByConversation.get(runtimeConversationKey(address)) ||
@@ -141,15 +193,12 @@ export function synchronizeRuntimeConversation(
           token,
           transcript.turns,
           transcript.threadId,
-          transcript.supersededTurnIds
+          transcript.supersededTurnIds,
+          transcriptRangeFromPage(transcript),
+          transcript.handoffSegments
         )
         if (operation.isCurrent() && !controller.signal.aborted)
-          recordRuntimeTranscriptAuthority(
-            address,
-            transcript.turns,
-            authorityScope,
-            authorityThread
-          )
+          recordRuntimeTranscriptAuthority(address, transcript, authorityScope, authorityThread)
       } else if (token) {
         abortRuntimeConversationHydration(address, token)
       }
@@ -168,15 +217,15 @@ export function synchronizeRuntimeConversation(
       operation.dispose()
       if (requests.get(requestKey)?.promise === pending) requests.delete(requestKey)
       writer.controllers.delete(controller)
+      if (writer.controllers.size === 0) conversations.delete(conversationKey)
     })
-  // A cancelled queued subscriber must not let the next page bypass an active writer.
-  const barrier = Promise.allSettled([previous, pending]).then(() => undefined)
-  void barrier.then(() => {
-    if (writer.pending === barrier) conversations.delete(conversationKey)
-  })
+  // Navigation reads wait for earlier snapshots but never hold up the next page.
+  // A cancelled queued writer must still preserve its predecessor's barrier.
+  if (!options.navigationOnly) {
+    writer.pending = Promise.allSettled([previous, pending]).then(() => undefined)
+  }
   const shared = { promise: pending, controller, consumers: 0 }
   requests.set(requestKey, shared)
-  writer.pending = barrier
   return subscribeRuntimeRead(shared, signal)
 }
 

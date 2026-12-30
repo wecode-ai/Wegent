@@ -10,6 +10,7 @@ import type {
   WorkbenchServices,
 } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getWorkbenchDeviceDisplayName } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/devices'
 
 const EMPTY_PLUGIN_NAMES: string[] = []
@@ -110,7 +111,16 @@ export function useCurrentAgentDevice(
             { plugins: pluginNames.length, skills: skillCount }
           )
         : '',
-      currentDevice: device ? { id: device.device_id, name: device.name } : null,
+      currentDevice: device
+        ? {
+            id: device.device_id,
+            name: getWorkbenchDeviceDisplayName(
+              device,
+              device.device_id,
+              t('workbench.runtime_config_current_device_source')
+            ),
+          }
+        : null,
       loading,
     }),
     [device, loading, pluginNames, skillCount, t]

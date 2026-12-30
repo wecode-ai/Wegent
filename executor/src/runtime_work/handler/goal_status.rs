@@ -15,28 +15,67 @@ pub(super) struct GoalStatusRead {
 }
 
 impl GoalStatusRead {
-    pub(super) fn apply_if_current(self, update: impl FnOnce()) -> bool {
+    pub(super) fn apply_if_current(
+        self,
+        handler: &RuntimeWorkRpcHandler,
+        source: &RuntimeTaskLink,
+        goal: &Value,
+    ) -> Result<bool, AppIpcError> {
+        // Only serialize delivery, never the native RPC. Handoff retires the
+        // outgoing route under this same per-task gate.
+        let gate = handler.task_send_gate_for_canonical_id(&source.local_task_id);
+        let _delivery = gate
+            .codex_delivery
+            .lock()
+            .expect("Codex delivery gate poisoned");
+        let indexed = handler.check_goal_session(source)?;
         let mut revision = self.revision.lock().expect("Goal status revision poisoned");
-        if revision.mutating || revision.generation != self.generation {
-            return false;
+        if !indexed || revision.mutating || revision.generation != self.generation {
+            return Ok(false);
         }
-        update();
+        handler.hydrate_runtime_task_goal_status(source, string_field(goal, "status"))?;
         revision.generation = revision.generation.wrapping_add(1);
-        true
+        Ok(true)
+    }
+}
+
+impl RuntimeTaskLink {
+    pub(super) fn same_goal_session(&self, live: &Self) -> bool {
+        self.active_segment_id == live.active_segment_id
+            && self.runtime == live.runtime
+            && runtime_session_id_from_link(self) == runtime_session_id_from_link(live)
     }
 }
 
 pub(super) struct GoalStatusMutation(Arc<Mutex<GoalStatusRevision>>);
 
+impl GoalStatusMutation {
+    pub(super) fn lock_status(&self) -> std::sync::MutexGuard<'_, GoalStatusRevision> {
+        self.0.lock().expect("Goal status revision poisoned")
+    }
+}
+
 impl Drop for GoalStatusMutation {
     fn drop(&mut self) {
-        let mut revision = self.0.lock().expect("Goal status revision poisoned");
+        let mut revision = self.lock_status();
         revision.mutating = false;
         revision.generation = revision.generation.wrapping_add(1);
     }
 }
 
 impl RuntimeWorkRpcHandler {
+    // A native catalog-only thread has no local projection to update.
+    pub(super) fn check_goal_session(&self, source: &RuntimeTaskLink) -> Result<bool, AppIpcError> {
+        match self
+            .store
+            .read_task(&source.local_task_id, |live| source.same_goal_session(live))
+        {
+            Some(true) => Ok(true),
+            None if source.handoff_count == 0 => Ok(false),
+            _ => Err(super::tasks::stale_handoff_session()),
+        }
+    }
+
     fn goal_status_revision(&self, task: &str) -> Arc<Mutex<GoalStatusRevision>> {
         let task = self.canonical_local_task_id(task);
         let mut revisions = self

@@ -36,7 +36,8 @@ function buildFakeMenu(template: MenuItemConstructorOptions[]): Menu {
 
 function createMenu(
   platform: NodeJS.Platform = 'darwin',
-  closeWindow?: () => BrowserWindow | null
+  closeWindow?: () => BrowserWindow | null,
+  refreshWindow?: (window: BrowserWindow) => void
 ) {
   let built: Menu | null = null
   const dispatch = vi.fn()
@@ -58,6 +59,7 @@ function createMenu(
         webContents: { id: 1, reload },
       }) as unknown as BrowserWindow,
     closeWindow,
+    refreshWindow,
     dispatch,
     openDevTools: vi.fn(),
     openLogDirectory: vi.fn(async () => undefined),
@@ -140,6 +142,14 @@ describe('application menu model', () => {
       expect(built().getMenuItemById('view.refresh')!.label).toBe('刷新')
     }
   )
+
+  test('delegates View refresh to refreshWindow when provided', async () => {
+    const refreshWindow = vi.fn()
+    const { menu, reload } = createMenu('darwin', undefined, refreshWindow)
+    expect(await menu.activateForTesting('view.refresh', 'main')).toBe(true)
+    expect(refreshWindow).toHaveBeenCalledOnce()
+    expect(reload).not.toHaveBeenCalled()
+  })
 
   test('exposes every primary workbench surface with a stable id', () => {
     const { built } = createMenu()
@@ -241,6 +251,32 @@ describe('application menu model', () => {
     const item = built().getMenuItemById('window.close')!
     item.click!(item, target, {} as never)
     expect(close).toHaveBeenCalledOnce()
+  })
+
+  test.each(['darwin', 'win32'] as const)(
+    'routes the %s close shortcut to the foreground even on a fixed tab',
+    async platform => {
+      const { menu, built, dispatch } = createMenu(platform)
+      const item = built().getMenuItemById('file.closeTab')!
+      expect(item.visible).toBe(false)
+      expect(item.accelerator).toBe('CommandOrControl+W')
+      item.click(
+        item,
+        undefined,
+        platform === 'darwin' ? { metaKey: true } : { triggeredByAccelerator: true, ctrlKey: true }
+      )
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith('close-current', expect.anything())
+      menu.setCapabilities({ canCloseTab: true })
+      await menu.activateForTesting('file.closeTab', 'main')
+      expect(dispatch).toHaveBeenLastCalledWith('close-tab', expect.anything())
+    }
+  )
+
+  test('keeps the Linux Ctrl-W shortcut scoped to the workspace tab', () => {
+    const { built, dispatch } = createMenu('linux')
+    const controlW = built().getMenuItemById('file.closeTab')!
+    controlW.click(controlW, undefined, { triggeredByAccelerator: true, ctrlKey: true })
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith('close-tab', expect.anything())
   })
 
   test('localizes the menu without changing item ids', () => {

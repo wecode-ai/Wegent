@@ -21,13 +21,12 @@ use serde_json::Value;
 
 use crate::ResourceReadinessState;
 use crate::http_compat::FastApiError;
-use crate::sql_support::{StatementArg, placeholders};
+use crate::sql_support::quote_sql_literal;
 use wegent_access::group_membership::{ErpContext, effective_roles, user_group_memberships};
 use wegent_resource_store::kind_rows::{
     KindRow, ReferencedCapabilityRow, bind_model_pointers, named_kind_rows,
-    named_kind_rows_statement, named_reference_match_statement, named_rows_arguments,
-    namespace_ids_by_names_statement, pointers_from_rows, referenced_listing,
-    referenced_listing_statement,
+    named_kind_rows_statement, named_reference_match_statement, namespace_ids_by_names_statement,
+    pointers_from_rows, referenced_listing, referenced_listing_statement,
 };
 
 /// Kinds `list_referenced_capabilities_by_namespace` resolves.
@@ -45,6 +44,7 @@ enum DirectScope {
 pub struct CapabilityLookup<'a> {
     state: &'a ResourceReadinessState,
     pub user_id: i64,
+    single: bool,
     /// `names`: pending/resolved lookup names per kind (sorted like the
     /// source's `sorted(names)` before each batch).
     names: HashMap<String, BTreeSet<String>>,
@@ -66,6 +66,7 @@ impl<'a> CapabilityLookup<'a> {
         Self {
             state,
             user_id,
+            single: false,
             names: HashMap::new(),
             direct: HashMap::new(),
             references: HashMap::new(),
@@ -73,6 +74,17 @@ impl<'a> CapabilityLookup<'a> {
             model_reference_names: BTreeSet::new(),
             group_names: None,
         }
+    }
+
+    pub fn single(state: &'a ResourceReadinessState, user_id: i64) -> Self {
+        Self {
+            single: true,
+            ..Self::new(state, user_id)
+        }
+    }
+
+    pub fn is_single(&self) -> bool {
+        self.single
     }
 
     /// `self.names[kind].add(name)`: collect a dependency name without a read.
@@ -92,18 +104,18 @@ impl<'a> CapabilityLookup<'a> {
         name: &str,
         namespace: Option<&str>,
     ) -> Result<Option<KindRow>, FastApiError> {
-        let mut filters = format!("kinds.kind = '{kind}' AND kinds.user_id = ?");
-        let mut tail = vec![StatementArg::Int(self.user_id)];
+        let mut filters = format!("kinds.kind = '{kind}' AND kinds.user_id = {}", self.user_id);
         if let Some(namespace) = namespace {
-            filters.push_str(" AND kinds.namespace = ?");
-            tail.push(StatementArg::Str(namespace.to_string()));
+            filters.push_str(&format!(
+                " AND kinds.namespace = {}",
+                quote_sql_literal(namespace)
+            ));
         }
         self.read_direct(
             kind,
             name,
             DirectScope::Personal(namespace.map(str::to_string)),
             filters,
-            tail,
         )
         .await
     }
@@ -117,7 +129,7 @@ impl<'a> CapabilityLookup<'a> {
     ) -> Result<Option<KindRow>, FastApiError> {
         let filters =
             format!("kinds.kind = '{kind}' AND kinds.user_id = 0 AND kinds.namespace = 'default'");
-        self.read_direct(kind, name, DirectScope::Public, filters, Vec::new())
+        self.read_direct(kind, name, DirectScope::Public, filters)
             .await
     }
 
@@ -132,23 +144,14 @@ impl<'a> CapabilityLookup<'a> {
         if namespaces.is_empty() {
             return Ok(None);
         }
-        let filters = format!(
-            "kinds.kind = '{kind}' AND kinds.namespace IN ({})",
-            placeholders(namespaces.len())
-        );
-        let tail = namespaces
+        let namespaces_sql = namespaces
             .iter()
-            .cloned()
-            .map(StatementArg::Str)
-            .collect::<Vec<_>>();
-        self.read_direct(
-            kind,
-            name,
-            DirectScope::Group(namespaces.to_vec()),
-            filters,
-            tail,
-        )
-        .await
+            .map(|namespace| quote_sql_literal(namespace))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let filters = format!("kinds.kind = '{kind}' AND kinds.namespace IN ({namespaces_sql})");
+        self.read_direct(kind, name, DirectScope::Group(namespaces.to_vec()), filters)
+            .await
     }
 
     /// `lookup.referenced(kind, name, namespace)`: the approved reference
@@ -247,7 +250,6 @@ impl<'a> CapabilityLookup<'a> {
         name: &str,
         scope: DirectScope,
         filters: String,
-        tail: Vec<StatementArg>,
     ) -> Result<Option<KindRow>, FastApiError> {
         let key = (kind.to_owned(), scope);
         self.names
@@ -263,9 +265,8 @@ impl<'a> CapabilityLookup<'a> {
                 .collect()
         };
         if !pending.is_empty() {
-            let statement = named_kind_rows_statement(pending.len(), &filters);
-            let arguments = named_rows_arguments(&pending, tail);
-            let rows = named_kind_rows(&self.state.mysql, &statement, arguments)
+            let statement = named_kind_rows_statement(&pending, &filters);
+            let rows = named_kind_rows(&self.state.mysql, &statement, Vec::new())
                 .await
                 .map_err(internal)?;
             let index = self.direct.entry(key.clone()).or_default();
@@ -322,11 +323,8 @@ impl<'a> CapabilityLookup<'a> {
         }
         if !targets.is_empty() {
             let source_ids: Vec<i64> = targets.iter().map(|(id, _)| *id).collect();
-            let statement = named_reference_match_statement(missing.len(), source_ids.len());
-            let mut arguments: Vec<StatementArg> =
-                missing.iter().cloned().map(StatementArg::Str).collect();
-            arguments.extend(source_ids.iter().copied().map(StatementArg::Int));
-            let rows = named_kind_rows(&self.state.mysql, &statement, arguments)
+            let statement = named_reference_match_statement(&missing, &source_ids);
+            let rows = named_kind_rows(&self.state.mysql, &statement, Vec::new())
                 .await
                 .map_err(internal)?;
             for row in &rows {
@@ -389,21 +387,21 @@ impl<'a> CapabilityLookup<'a> {
             }
         }
         let mut clauses: Vec<String> = Vec::new();
-        let mut arguments: Vec<StatementArg> = Vec::new();
         for entity_type in entity_types {
             let ids: Vec<&str> = targets
                 .iter()
                 .filter(|(candidate, _, _)| candidate == entity_type)
                 .map(|(_, id, _)| id.as_str())
                 .collect();
+            let id_list = ids
+                .iter()
+                .map(|id| quote_sql_literal(id))
+                .collect::<Vec<_>>()
+                .join(", ");
             clauses.push(format!(
                 "resource_members.entity_type = '{entity_type}' AND \
-                 resource_members.entity_id IN ({})",
-                placeholders(ids.len())
+                 resource_members.entity_id IN ({id_list})"
             ));
-            for id in ids {
-                arguments.push(StatementArg::Str(id.to_string()));
-            }
         }
         let filter = if clauses.len() == 1 {
             clauses.remove(0)
@@ -412,7 +410,7 @@ impl<'a> CapabilityLookup<'a> {
         };
         let statement = referenced_listing_statement(kind, &filter);
         let rows: Vec<ReferencedCapabilityRow> =
-            referenced_listing(&self.state.mysql, &statement, arguments)
+            referenced_listing(&self.state.mysql, &statement, Vec::new())
                 .await
                 .map_err(internal)?;
         let mut namespace_by_target: HashMap<(String, String), String> = HashMap::new();
@@ -442,12 +440,11 @@ impl<'a> CapabilityLookup<'a> {
 
     /// The `Namespace.id/name` batch read for group reference targets.
     async fn namespace_ids(&self, names: &[String]) -> Result<Vec<(i64, String)>, FastApiError> {
-        let statement = namespace_ids_by_names_statement(names.len());
-        let arguments: Vec<StatementArg> = names.iter().cloned().map(StatementArg::Str).collect();
+        let statement = namespace_ids_by_names_statement(names);
         let rows: Vec<MysqlRow> = self
             .state
             .mysql
-            .fetch_all(statement.as_str(), arguments)
+            .fetch_all(statement.as_str(), ())
             .await
             .map_err(internal)?;
         let mut result = Vec::with_capacity(rows.len());
@@ -485,31 +482,30 @@ pub(crate) fn spec_of(kind: &KindRow) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wegent_resource_store::kind_rows::referenced_user_listing_statement;
 
-    /// The pending-name batch renders the source's derived-names relation and
-    /// binds the requested names before the scope filters.
+    /// The pending-name batch renders the source's derived-names relation with
+    /// the requested names inlined as text literals before the scope filters.
     #[test]
     fn named_personal_statement_matches_the_source_relation() {
         let statement = named_kind_rows_statement(
-            2,
-            "kinds.kind = 'Shell' AND kinds.user_id = ? AND kinds.namespace = ?",
+            &["Chat".to_string(), "ClaudeCode".to_string()],
+            "kinds.kind = 'Shell' AND kinds.user_id = 2009 AND kinds.namespace = 'default'",
         );
-        assert!(statement.contains("SELECT ? AS name UNION ALL SELECT ? AS name"));
+        assert!(statement.contains("SELECT 'Chat' AS name UNION ALL SELECT 'ClaudeCode' AS name"));
         assert!(statement.contains("INNER JOIN kinds ON kinds.name = anon_1.name"));
         assert!(statement.contains("kinds.is_active IS true AND kinds.kind = 'Shell'"));
         assert!(statement.contains("ORDER BY kinds.id"));
     }
 
     /// The reference listing is ordered by `kinds.id` and keeps the approved
-    /// user-target scope.
+    /// user-target scope with the Source's inline text literal.
     #[test]
     fn reference_listing_uses_the_user_target_scope() {
-        let statement = referenced_listing_statement(
-            "Shell",
-            "resource_members.entity_type = 'user' AND resource_members.entity_id IN (?)",
-        );
+        let statement = referenced_user_listing_statement("Shell", 2009);
         assert!(statement.contains("resource_members.resource_type = 'Shell'"));
         assert!(statement.contains("resource_members.entity_type = 'user'"));
+        assert!(statement.contains("resource_members.entity_id IN ('2009')"));
         assert!(statement.contains("kinds.user_id != 0"));
         assert!(statement.contains("ORDER BY kinds.id"));
     }

@@ -31,11 +31,22 @@ export function createUnownedDshCookieFixtures(protectedNames) {
 export async function prepareSmartAppCookieRegression(control, resultDir, installationId) {
   const mainOrigin = await control.command('getLocationOrigin', 'body')
   const client = await createDevtoolsClient(resultDir)
-  const targetFor = async (origin, type) => {
-    const targets = await client({ action: 'targets' })
-    const target = targets.find(item => item.type === type && item.url.startsWith(origin + '/'))
-    assert.ok(target, `Missing ${type} target for Smart app cookie verification`)
-    return target.id
+  const targetFor = async (origin, type, timeoutMs = 15_000) => {
+    const deadline = Date.now() + timeoutMs
+    let lastTargets = []
+    while (Date.now() < deadline) {
+      lastTargets = await client({ action: 'targets' })
+      const target = lastTargets.find(
+        item => item.type === type && item.url.startsWith(origin + '/')
+      )
+      if (target) return target.id
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.fail(
+      `Missing ${type} target for Smart app cookie verification at ${origin} (targets=${JSON.stringify(
+        lastTargets.map(item => ({ type: item.type, url: item.url }))
+      )})`
+    )
   }
   const command = (target, method, params) => client({ action: 'command', target, method, params })
   const names = async target => {

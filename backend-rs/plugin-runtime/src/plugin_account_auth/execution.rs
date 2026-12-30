@@ -61,7 +61,10 @@ pub(super) async fn execute_on<T: MysqlTransaction>(
 ) -> Result<Value, AuthFailure> {
     let (row, package, raw) = resolve_on(transaction, user_id, device_id, data).await?;
     let credential = business_credential(&row.json["spec"], raw)?;
-    Ok(json!({"success": true, "package": package, "credential": credential}))
+    Ok(
+        json!({"success": true, "package": package, "credential": credential,
+        "connection_id":row.name,"credential_generation":super::lifecycle_state::generation(&row.json["spec"])}),
+    )
 }
 
 pub(super) async fn resolve_on<T: MysqlTransaction>(
@@ -82,18 +85,30 @@ pub(super) async fn resolve_on<T: MysqlTransaction>(
         .await
         .map_err(AuthFailure::from_reason)?;
     let source = connections::source_identity(&plugin.json["spec"]["source"]);
-    let rows = connections::connection_rows(
-        transaction,
-        user_id,
-        &source,
-        slug,
-        data["account_id"].as_str(),
-    )
-    .await
-    .map_err(|_| AuthFailure::Internal)?;
+    let rows = if let Some(name) = data["connection_id"].as_str() {
+        connections::find_connection(transaction, user_id, name)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        connections::connection_rows(
+            transaction,
+            user_id,
+            &source,
+            slug,
+            data["account_id"].as_str(),
+        )
+        .await
+        .map_err(|_| AuthFailure::Internal)?
+    };
     let mut candidates = rows.into_iter().filter(|row| {
         let spec = &row.json["spec"];
         spec["installedPluginId"] == id
+            && spec["sourceIdentity"] == source
+            && spec["connectorSlug"] == slug
+            && data["account_id"]
+                .as_str()
+                .is_none_or(|account| spec["accountId"] == account)
             && spec["status"] == "connected"
             && spec["deviceGrants"]
                 .get(&binding.logical_device_id)

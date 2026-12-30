@@ -55,7 +55,6 @@ export function IssueChildrenProgress({
       type="button"
       data-testid={`collaboration-issue-children-${itemId}`}
       aria-label={hint}
-      title={hint}
       onClick={event => {
         event.stopPropagation()
         onOpen()

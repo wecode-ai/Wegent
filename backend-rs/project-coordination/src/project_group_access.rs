@@ -8,9 +8,9 @@ use crate::{
     project_store::{self as store, COLUMNS, LIVE, Node},
 };
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(FromMysqlRow)]
 struct Group {
@@ -75,63 +75,129 @@ pub fn current_dispatch_id(metadata: &Value) -> Option<String> {
     Some(format!("collaboration-group:{group}:{key}"))
 }
 
-async fn authorized_definition(
-    mut mysql: &MysqlService,
-    project_id: &str,
-    id: &str,
-    actor: i64,
-) -> Result<Value> {
-    authorized_definition_on(&mut mysql, project_id, id, actor).await
-}
-
-async fn authorized_definition_on(
-    query: &mut impl MysqlQuery,
+pub async fn authorized_definition_on(
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     id: &str,
     actor: i64,
 ) -> Result<Value> {
     authority::require_on(query, project_id, actor).await?;
     let workspace = authority::parent_on(query, project_id).await?;
-    let group:Option<Group>=query.fetch_optional("SELECT id,user_id,name,namespace,json FROM kinds WHERE id=? AND kind='CollaborationGroup' AND is_active=true",(id.parse::<i64>()?,)).await?;
-    let group = group.context("Collaboration group is unavailable")?;
-    let grant:Option<Id>=query.fetch_optional("SELECT id FROM resource_members WHERE resource_type='CollaborationGroup' AND resource_id=? AND entity_type='project' AND entity_id=? AND status='approved' AND role IN ('Owner','Maintainer','Developer') LIMIT 1",(group.id,project_id)).await?;
-    if grant.is_none() {
-        bail!("Collaboration group is not enabled in this project")
-    }
-    if group.namespace != format!("projects/{project_id}") {
-        let grant:Option<Id>=query.fetch_optional("SELECT id FROM resource_members WHERE resource_type='CollaborationGroup' AND resource_id=? AND entity_type='workspace' AND entity_id=? AND status='approved' AND role IN ('Owner','Maintainer','Developer') LIMIT 1",(group.id,workspace.to_string())).await?;
-        if grant.is_none() || group.namespace != format!("workspaces/{workspace}") {
-            bail!("Collaboration group resource authorization is revoked")
-        }
-    }
-    if group.json.0["status"]["state"] == "binding_required" {
-        bail!("Personal team project bindings require review");
-    }
-    if let Some(bindings) = group.json.0.pointer("/metadata/personalTeamSource/agents") {
-        let stale: Option<i64> = query.fetch_optional("SELECT 1 FROM JSON_TABLE(?, '$.*' COLUMNS(agent_id VARCHAR(64) PATH '$.id',team_id BIGINT PATH '$.teamId')) b LEFT JOIN loop_items a ON a.id=BINARY b.agent_id AND a.resource_type='chat_agent' AND a.cloud_project_id=? AND a.status='active' AND (a.deleted_at IS NULL OR a.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) WHERE a.id IS NULL OR b.team_id IS NULL OR NOT (CAST(b.team_id AS BINARY) <=> CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.runtime'))='wegent' THEN JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.wegent_team_id')) ELSE JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.teamRef')) END) LIMIT 1",(Json(bindings),project_id)).await?;
-        if stale.is_some() {
-            bail!("Personal team project Agent binding changed");
-        }
-    }
+    let group = granted_group_on(query, project_id, workspace, id.parse::<i64>()?).await?;
     let spec = &group.json.0["spec"];
     let snapshot = json!({"id":group.id,"workspace_id":workspace,"owner_type":if group.namespace.starts_with("projects/"){"project"}else{"workspace"},"owner_id":if group.namespace.starts_with("projects/"){project_id.parse::<i64>()?}else{workspace},"name":group.name,"description":spec["description"].as_str().unwrap_or(""),"instructions":spec["instructions"].as_str().unwrap_or(""),"leader":spec.get("leader").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),"members":spec["members"].as_array().cloned().unwrap_or_default(),"coordination_mode":spec["coordinationMode"].as_str().unwrap_or("manager"),"stages":spec["stages"].as_array().cloned().unwrap_or_default(),"execution_requirements":spec.get("executionRequirements").filter(|value|value.is_object()).cloned().unwrap_or(json!({"required_tags":[]})),"version":group.json.0["status"]["version"].as_i64().unwrap_or(1),"created_by_user_id":group.user_id});
     Ok(snapshot)
 }
 
+/// Inference is tied to an already admitted execution and the same active
+/// group. Starting or advancing work still checks the full participant set.
+pub async fn require_group_grant_on(
+    query: &mut impl MysqlExecutor,
+    access: &authority::ProjectAccess,
+    id: i64,
+) -> Result<()> {
+    // The gateway needs only the namespace and revocation flags. Keep
+    // personal-team binding data in MySQL, never in the inference request.
+    let (namespace, binding_required, personal): (String, bool, bool) = query
+        .fetch_optional(
+            "SELECT namespace, (json->>'$.status.state' <=> 'binding_required'),
+         json->'$.metadata.personalTeamSource.agents' IS NOT NULL
+         FROM kinds WHERE id=? AND kind='CollaborationGroup' AND is_active=true",
+            (id,),
+        )
+        .await?
+        .context("Collaboration group is unavailable")?;
+    require_grants_on(
+        query,
+        &access.project.id,
+        access.workspace_id,
+        id,
+        &namespace,
+        binding_required,
+        personal,
+    )
+    .await
+}
+
+async fn granted_group_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    workspace: i64,
+    id: i64,
+) -> Result<Group> {
+    let group:Option<Group>=query.fetch_optional("SELECT id,user_id,name,namespace,json FROM kinds WHERE id=? AND kind='CollaborationGroup' AND is_active=true",(id,)).await?;
+    let group = group.context("Collaboration group is unavailable")?;
+    require_grants_on(
+        query,
+        project_id,
+        workspace,
+        group.id,
+        &group.namespace,
+        group.json.0["status"]["state"] == "binding_required",
+        group
+            .json
+            .0
+            .pointer("/metadata/personalTeamSource/agents")
+            .is_some(),
+    )
+    .await?;
+    Ok(group)
+}
+
+async fn require_grants_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    workspace: i64,
+    id: i64,
+    namespace: &str,
+    binding_required: bool,
+    personal: bool,
+) -> Result<()> {
+    let grant:Option<Id>=query.fetch_optional("SELECT id FROM resource_members WHERE resource_type='CollaborationGroup' AND resource_id=? AND entity_type='project' AND entity_id=? AND status='approved' AND role IN ('Owner','Maintainer','Developer') LIMIT 1",(id,project_id)).await?;
+    if grant.is_none() {
+        bail!("Collaboration group is not enabled in this project")
+    }
+    if namespace != format!("projects/{project_id}") {
+        let grant:Option<Id>=query.fetch_optional("SELECT id FROM resource_members WHERE resource_type='CollaborationGroup' AND resource_id=? AND entity_type='workspace' AND entity_id=? AND status='approved' AND role IN ('Owner','Maintainer','Developer') LIMIT 1",(id,workspace.to_string())).await?;
+        if grant.is_none() || namespace != format!("workspaces/{workspace}") {
+            bail!("Collaboration group resource authorization is revoked")
+        }
+    }
+    if binding_required {
+        bail!("Personal team project bindings require review");
+    }
+    if personal {
+        let stale: Option<i64> = query.fetch_optional("SELECT 1 FROM kinds g JOIN JSON_TABLE(g.json->'$.metadata.personalTeamSource.agents', '$.*' COLUMNS(agent_id VARCHAR(64) PATH '$.id',team_id BIGINT PATH '$.teamId')) b LEFT JOIN loop_items a ON a.id=BINARY b.agent_id AND a.resource_type='chat_agent' AND a.cloud_project_id=? AND a.status='active' AND (a.deleted_at IS NULL OR a.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) WHERE g.id=? AND (a.id IS NULL OR b.team_id IS NULL OR NOT (CAST(b.team_id AS BINARY) <=> CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.runtime'))='wegent' THEN JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.wegent_team_id')) ELSE JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.teamRef')) END)) LIMIT 1",(project_id,id)).await?;
+        if stale.is_some() {
+            bail!("Personal team project Agent binding changed");
+        }
+    }
+    Ok(())
+}
+
 pub async fn authorize(
-    mysql: &MysqlService,
+    mut mysql: &MysqlService,
     project_id: &str,
     id: &str,
     actor: i64,
 ) -> Result<Value> {
-    let snapshot = authorized_definition(mysql, project_id, id, actor).await?;
+    authorize_on(&mut mysql, project_id, id, actor).await
+}
+
+pub async fn authorize_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    id: &str,
+    actor: i64,
+) -> Result<Value> {
+    let snapshot = authorized_definition_on(query, project_id, id, actor).await?;
     for member in participants(&snapshot)? {
-        validate_member(mysql, project_id, member, actor).await?;
+        validate_member_on(query, project_id, member, actor).await?;
     }
     Ok(snapshot)
 }
 
-fn participants(group: &Value) -> Result<Vec<&Value>> {
+pub(crate) fn participants(group: &Value) -> Result<Vec<&Value>> {
     let mut values = vec![&group["leader"]];
     if let Some(members) = group["members"].as_array() {
         values.extend(members)
@@ -158,17 +224,8 @@ pub fn member_id(value: &Value) -> String {
         .unwrap_or_default()
 }
 
-async fn validate_member(
-    mut mysql: &MysqlService,
-    project_id: &str,
-    member: &Value,
-    actor: i64,
-) -> Result<()> {
-    validate_member_on(&mut mysql, project_id, member, actor).await
-}
-
 async fn validate_member_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     member: &Value,
     actor: i64,
@@ -195,7 +252,7 @@ async fn validate_member_on(
 }
 
 pub async fn authorize_snapshot_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     snapshot: &Value,
     actor: i64,
@@ -222,25 +279,122 @@ pub async fn authorize_snapshot_on(
     Ok(())
 }
 
+// Match the functional index for project Agent bindings. Both checks choose the
+// same binding if an older group still references the Team rather than its Agent.
+const TEAM_KEY: &str = "CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24))";
+
+/// Match agent IDs first. For unresolved Team aliases, probe only the
+/// first active binding before fetching its potentially large metadata.
+pub(crate) fn group_agent_statement(
+    project: &str,
+    ids: &std::collections::BTreeSet<String>,
+    by_team: bool,
+    columns: &str,
+) -> (String, Vec<String>) {
+    let scope =
+        format!("cloud_project_id=? AND resource_type='chat_agent' AND status='active' AND {LIVE}");
+    if by_team {
+        let requests = vec!["SELECT ? AS requested_team"; ids.len()].join(" UNION ALL ");
+        let params = ids
+            .iter()
+            .cloned()
+            .chain(std::iter::once(project.to_owned()))
+            .collect();
+        let sql = format!(
+            "SELECT {TEAM_KEY} AS member_key, {columns} FROM ({requests}) requested
+             JOIN loop_items ON loop_items.id=(
+                 SELECT id FROM loop_items binding WHERE {scope}
+                 AND {TEAM_KEY}=requested.requested_team ORDER BY id LIMIT 1
+             )"
+        );
+        (sql, params)
+    } else {
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let params = std::iter::once(project.to_owned())
+            .chain(ids.iter().cloned())
+            .collect();
+        (
+            format!(
+                "SELECT id AS member_key, {columns} FROM loop_items WHERE {scope} AND id IN ({placeholders})"
+            ),
+            params,
+        )
+    }
+}
+
+/// An Issue reply is reauthorized against the whole dispatch, including the
+/// leader and stage assignees. Never open a wait for a recipient who cannot
+/// see one of those Agents. The dispatch itself has already been authorized.
+pub async fn can_answer_on(
+    query: &mut impl MysqlExecutor,
+    project: &str,
+    group: &Value,
+    agent: &str,
+    recipients: &std::collections::BTreeSet<i32>,
+) -> brz_mysql::MysqlResult<bool> {
+    let Ok(members) = participants(group) else {
+        return Ok(false);
+    };
+    let mut ids = members
+        .into_iter()
+        .filter(|m| m["kind"] == "agent")
+        .map(member_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    ids.insert(agent.to_owned());
+    let sole_recipient = recipients
+        .first()
+        .filter(|_| recipients.len() == 1)
+        .copied()
+        .map(i64::from);
+    // Older groups may refer to a Team rather than a project Agent. Resolve
+    // exact matches first, just like resolve_agent_on, then batch any Team IDs.
+    for by_team in [false, true] {
+        if ids.is_empty() {
+            break;
+        }
+        let (sql, params) = group_agent_statement(
+            project,
+            &ids,
+            by_team,
+            "CASE WHEN BINARY metadata->>'$.visibility'='private' THEN COALESCE(created_by_user_id,0) END",
+        );
+        let rows: Vec<(String, Option<i64>)> = query.fetch_all(sql, params).await?;
+        for (id, owner) in rows {
+            if ids.remove(&id) && owner.is_some() && owner != sole_recipient {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(ids.is_empty())
+}
+
 pub async fn resolve_agent(mut mysql: &MysqlService, project_id: &str, id: &str) -> Result<Node> {
     resolve_agent_on(&mut mysql, project_id, id).await
 }
 
-async fn resolve_agent_on(query: &mut impl MysqlQuery, project_id: &str, id: &str) -> Result<Node> {
-    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND (id=? OR CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=?) ORDER BY (id=?) DESC LIMIT 1"),(project_id,id,id,id)).await?.context("Collaboration group member Agent is unavailable")
+pub async fn resolve_agent_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    id: &str,
+) -> Result<Node> {
+    let exact: Option<Node> = query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE}"),(id,project_id)).await?;
+    if let Some(agent) = exact {
+        return Ok(agent);
+    }
+    // Older group definitions may store a Team ID instead of a Project Agent ID.
+    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND {TEAM_KEY}=? ORDER BY id LIMIT 1"),(project_id,id)).await?.context("Collaboration group member Agent is unavailable")
 }
 
-pub async fn apply_assignment_on(
+/// The caller holds the Issue row lock through assignment and admission.
+pub async fn apply_locked_assignment_on(
     tx: &mut impl MysqlTransaction,
     project: &Node,
+    current: &Node,
     issue: &Node,
     actor: i64,
     automation: &Value,
 ) -> brz_mysql::MysqlResult<()> {
-    let current = store::locked(tx, "task", &issue.id)
-        .await?
-        .ok_or(brz_mysql::MysqlError::RowNotFound)?;
-    if current.version != issue.version {
+    if current.id != issue.id || current.version != issue.version {
         return Err(brz_mysql::MysqlError::InvalidQuery {
             reason: "Issue changed before group assignment".into(),
         });
@@ -268,7 +422,7 @@ pub async fn apply_assignment_on(
             last["trigger"] = json!("collaboration_group_assignment");
         }
     }
-    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=0,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
+    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=NULL,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
     Ok(())
 }
 

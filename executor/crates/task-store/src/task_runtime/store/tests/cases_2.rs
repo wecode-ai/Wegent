@@ -9,17 +9,8 @@ fn local_execution_writeback_creates_missing_agent_comment() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Legacy run".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -28,20 +19,9 @@ fn local_execution_writeback_creates_missing_agent_comment() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
-                execution_payload: None,
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -98,17 +78,8 @@ fn local_read_cursor_persists_the_visible_activity_sequence() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Unread activity".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -130,17 +101,8 @@ fn local_direct_execution_completion_moves_issue_to_review() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Review me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -149,20 +111,10 @@ fn local_direct_execution_completion_moves_issue_to_review() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
                 execution_payload: Some(json!({"message": "run"})),
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -204,17 +156,9 @@ fn local_direct_execution_completion_moves_issue_to_review() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Already reviewed".to_owned(),
-                description: String::new(),
                 status: "in_review".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -223,20 +167,10 @@ fn local_direct_execution_completion_moves_issue_to_review() {
             &project.id,
             &second.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: second.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
                 execution_payload: Some(json!({"message": "run"})),
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -308,17 +242,8 @@ fn human_assignment_delivery_from_the_issue_settles_the_round() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "看下cpu占用".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: Vec::new(),
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -612,17 +537,8 @@ fn manual_approval_flow_and_claim_runs_once() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Approve me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -631,20 +547,10 @@ fn manual_approval_flow_and_claim_runs_once() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
                 execution_payload: Some(json!({"message": "run it"})),
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -686,17 +592,8 @@ fn local_task_responses_carry_execution_state() {
         .create_task(
             &project.id,
             TaskCreate {
-                milestone_id: None,
                 title: "Approve me".to_owned(),
-                description: String::new(),
-                status: "inbox".to_owned(),
-                priority: "none".to_owned(),
-                parent_id: None,
-                tags: vec![],
-                assignee_user_id: None,
-                assignee_agent_id: None,
-                assignee_group_id: None,
-                workflow: None,
+                ..task_input()
             },
         )
         .unwrap();
@@ -705,20 +602,9 @@ fn local_task_responses_carry_execution_state() {
             &project.id,
             &task.id,
             TaskUpdate {
-                milestone_id: None,
-                position: None,
-                assignee_group_id: None,
-                assignee_user_id: None,
                 version: task.version,
-                title: None,
-                description: None,
-                status: None,
-                priority: None,
-                parent_id: None,
-                tags: None,
                 assignee_agent_id: Some(Some(agent.id.clone())),
-                execution_payload: None,
-                workflow: None,
+                ..TaskUpdate::default()
             },
         )
         .unwrap();
@@ -751,26 +637,10 @@ fn chat_agent_persists_creator_id() {
         .create_chat_agent(
             &project.id,
             ChatAgentCreate {
-                execution_policy: None,
-                model_policy: None,
                 name: "Creator Bot".to_owned(),
-                display_name: None,
-                namespace: None,
-                runtime: "codex".to_owned(),
-                model: None,
-                model_type: None,
-                model_namespace: None,
-                allowed_models: Some(Vec::new()),
-                capability_description: None,
                 capability_mode: Some("manual".to_owned()),
-                system_prompt: None,
-                visibility: None,
-                execution_environment: Some("local".to_owned()),
                 execution_mode: Some("manual_approval".to_owned()),
                 execution_device_id: Some("local-device".to_owned()),
-                max_concurrent_executions: 1,
-                workspace_policy: "project".to_owned(),
-                local_project_id: None,
                 created_by_user_id: Some(42),
                 plugins: vec![json!({
                     "id": "github@openai",
@@ -778,8 +648,7 @@ fn chat_agent_persists_creator_id() {
                     "marketplaceId": "openai",
                     "displayName": "GitHub",
                 })],
-                additional_skills: Vec::new(),
-                mcp_servers: json!({}),
+                ..local_agent_input()
             },
         )
         .unwrap();

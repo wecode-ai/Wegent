@@ -43,6 +43,7 @@ describe('external link helpers', () => {
   test.each([
     'wework-conversation://%7B%22deviceId%22%3A%22device%22%2C%22taskId%22%3A%22task%22%7D',
     'wework-issue://project/issue',
+    'cloud://projects/2753648597973755964/todos/WEG-42',
   ])(
     'keeps validated internal reference handlers reachable without browser navigation: %s',
     href => {
@@ -69,6 +70,8 @@ describe('external link helpers', () => {
     'data:text/html,test',
     'file:///private/key',
     'vbscript:test',
+    'cloud://projects/42/files/file-1',
+    'cloud://projects/42/todos/WEG-42/extra',
   ])('blocks document navigation before renderer handlers for %s', href => {
     const cleanup = installExternalLinkHandler()
     const anchor = document.createElement('a')

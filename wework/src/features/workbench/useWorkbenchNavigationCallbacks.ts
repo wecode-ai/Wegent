@@ -2,9 +2,14 @@ import { workbenchCloudProjectPendingBindings } from '@/components/layout/workbe
 import { getWorkbenchPaneKey } from '@/components/layout/workbenchPaneIdentity'
 import { isPopoutWindowRuntime } from '@/appWindowIdentity'
 import type { ExecutorClient } from '@/api/executorAccess'
-import type { DeviceInfo } from '@/types/api'
+import type { DeviceInfo, ModelOptions, UnifiedModel } from '@/types/api'
 import type { RefreshWorkLists, WorkbenchSelectionOptions } from './workbenchContextTypes'
-import { findFirstSelectableProject, getProjectChatScopeKey } from './workbenchProviderHelpers'
+import {
+  findFirstSelectableProject,
+  getModelSelectionScopeKey,
+  getProjectChatScopeKey,
+  hasBlankComposerContent,
+} from './workbenchProviderHelpers'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import {
@@ -37,12 +42,16 @@ import type { WorkbenchState } from '@/types/workbench'
 import type { ActionDispatch, RefObject } from 'react'
 import { useCallback } from 'react'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import type { ScopedDraftStore } from './scopedDraftStore'
+import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import type { WorkbenchAction } from './workbenchReducer'
 import type { WorkbenchServices } from './workbenchServices'
 import {
+  findProjectDeviceWorkspace,
   findSelectableProject,
   getDefaultProjectDeviceWorkspaceId,
   getRememberedStandaloneDeviceId,
+  ordinaryStandaloneDeviceId,
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
 import {
@@ -134,10 +143,14 @@ export function useGetRemoteProjectRegistrations({
   removedRemoteProjectsRef,
   getRuntimeWorkSnapshot,
   sidebarDevicesRef,
+  getRemoteAccountScope,
+  getAuthorizedRemoteHostIds,
 }: {
   removedRemoteProjectsRef: RefObject<RuntimeProjectSyncTarget[]>
   getRuntimeWorkSnapshot: () => RuntimeWorkListResponse | null
   sidebarDevicesRef: RefObject<DeviceInfo[]>
+  getRemoteAccountScope?: () => string | undefined
+  getAuthorizedRemoteHostIds?: () => ReadonlySet<string> | undefined
 }) {
   return useCallback(
     (identity: LocalRuntimeSidebarIdentity) => {
@@ -154,9 +167,17 @@ export function useGetRemoteProjectRegistrations({
         localSidebarIdentity: identity,
         devices: sidebarDevicesRef.current,
         excludedTargets: removedRemoteProjectsRef.current,
+        accountScope: getRemoteAccountScope?.(),
+        authorizedRemoteHostIds: getAuthorizedRemoteHostIds?.(),
       })
     },
-    [getRuntimeWorkSnapshot, removedRemoteProjectsRef, sidebarDevicesRef]
+    [
+      getAuthorizedRemoteHostIds,
+      getRemoteAccountScope,
+      getRuntimeWorkSnapshot,
+      removedRemoteProjectsRef,
+      sidebarDevicesRef,
+    ]
   )
 }
 
@@ -173,6 +194,7 @@ export function useSelectProject({
   user: User
   state: WorkbenchState
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (projectId: number | null, options?: WorkbenchSelectionOptions) => {
       projectSelectionStartedRef.current = true
@@ -183,7 +205,7 @@ export function useSelectProject({
           standaloneDeviceId: getRememberedStandaloneDeviceId(
             user,
             state.devices,
-            state.standaloneDeviceId
+            ordinaryDeviceId
           ),
           standaloneWorkspacePath: null,
         })
@@ -202,7 +224,7 @@ export function useSelectProject({
       state.projects,
       state.runtimeWork,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       ownershipKey,
       dispatch,
       user,
@@ -251,13 +273,14 @@ export function useSelectStandaloneDevice({
   user: User
   dispatch: ActionDispatch<[action: WorkbenchAction]>
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (deviceId: string | null, options?: WorkbenchSelectionOptions) => {
       projectSelectionStartedRef.current = true
       writeLastProjectId(ownershipKey, null)
       const standaloneDeviceId = getPreferredStandaloneDeviceId(
         state.devices,
-        deviceId ?? user.preferences?.default_execution_target ?? state.standaloneDeviceId
+        deviceId ?? user.preferences?.default_execution_target ?? ordinaryDeviceId
       )
       dispatch({
         type: 'project_cleared',
@@ -271,7 +294,7 @@ export function useSelectStandaloneDevice({
       projectSelectionStartedRef,
       ownershipKey,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       user.preferences?.default_execution_target,
       dispatch,
     ]
@@ -282,6 +305,8 @@ export function useOpenStandaloneWorkspace({
   projectSelectionStartedRef,
   state,
   getSnapshot,
+  draftStore,
+  attachmentModel,
   workspaceTabId,
   executorClient,
   dispatch,
@@ -292,6 +317,8 @@ export function useOpenStandaloneWorkspace({
   projectSelectionStartedRef: RefObject<boolean>
   state: WorkbenchState
   getSnapshot(): { state: WorkbenchState }
+  draftStore: ScopedDraftStore
+  attachmentModel: ReturnType<typeof useWorkbenchAttachments>['model']
   workspaceTabId?: string
   executorClient: ExecutorClient
   dispatch: ActionDispatch<[action: WorkbenchAction]>
@@ -320,6 +347,9 @@ export function useOpenStandaloneWorkspace({
             : getSnapshot().state
         ),
       })
+      // Read after the requests finish, so edits made while they run are kept too.
+      const shouldStartFreshChat = () =>
+        !hasBlankComposerContent(getSnapshot().state.standaloneChatKey, draftStore, attachmentModel)
       const requestDeviceId = deviceId.trim()
       const normalizedWorkspacePath = workspacePath.trim()
       if (!requestDeviceId || !normalizedWorkspacePath) return
@@ -360,7 +390,6 @@ export function useOpenStandaloneWorkspace({
           projectKey: crypto.randomUUID(),
           name: projectName,
           roots: normalizedRoots,
-          runtime: 'codex',
         })
         if (!response.accepted) {
           throw new Error(response.error || 'Failed to register local project')
@@ -395,7 +424,7 @@ export function useOpenStandaloneWorkspace({
               },
             ],
           }),
-          startFreshChat: true,
+          startFreshChat: shouldStartFreshChat(),
         })
         if (launchOptions)
           queueWorkbenchWorkspaceLaunch(
@@ -411,7 +440,6 @@ export function useOpenStandaloneWorkspace({
       const response = await executorClient.runtime.openRuntimeWorkspace({
         deviceId: requestDeviceId,
         workspacePath: normalizedWorkspacePath,
-        runtime: 'codex',
         ...(normalizedLabel ? { label: normalizedLabel } : {}),
       })
       if (!response.accepted) {
@@ -436,6 +464,7 @@ export function useOpenStandaloneWorkspace({
         deviceId: openedDeviceId,
         workspacePath: openedWorkspacePath,
         label: normalizedLabel,
+        startFreshChat: shouldStartFreshChat(),
       })
       if (launchOptions)
         queueWorkbenchWorkspaceLaunch(
@@ -450,6 +479,8 @@ export function useOpenStandaloneWorkspace({
       projectSelectionStartedRef,
       state.devices,
       getSnapshot,
+      draftStore,
+      attachmentModel,
       workspaceTabId,
       executorClient.runtime,
       executorClient.commands,
@@ -469,6 +500,7 @@ export function useStartNewChat({
   workspaceTabId,
   user,
   setDraftInputForScope,
+  setModelForScope,
 }: {
   canNavigateWorkspaceTab: () => boolean
   state: WorkbenchState
@@ -477,7 +509,9 @@ export function useStartNewChat({
   workspaceTabId: string | undefined
   user: User
   setDraftInputForScope: (scopeKey: string, value: string) => void
+  setModelForScope?: (scope: string, model: UnifiedModel, options: ModelOptions) => void
 }) {
+  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (options?: NewWorkbenchChatOptions) => {
       if (!isPopoutWindowRuntime()) navigateTo('/')
@@ -495,17 +529,50 @@ export function useStartNewChat({
           initialInput
         )
       }
+      const workspace = options?.workspace
+      const currentProjectWorkspace = workspace
+        ? findProjectDeviceWorkspace(
+            state.runtimeWork,
+            state.currentProject?.id,
+            state.selectedDeviceWorkspaceId
+          )
+        : null
+      const sameProjectWorkspace = Boolean(
+        workspace &&
+        currentProjectWorkspace?.deviceId === workspace.deviceId &&
+        normalizeRuntimeWorkspacePath(currentProjectWorkspace.workspacePath) ===
+          normalizeRuntimeWorkspacePath(workspace.path)
+      )
       const project =
-        !options?.localDeviceId && state.currentProject
+        !options?.standalone &&
+        !options?.localDeviceId &&
+        state.currentProject &&
+        (!workspace || sameProjectWorkspace)
           ? findFirstSelectableProject(state.projects, state.runtimeWork, [state.currentProject.id])
           : null
+      const modelSelection = options?.modelSelection
+      const startFreshChat = Boolean(initialInput || modelSelection || workspace)
+      if (modelSelection) {
+        setModelForScope?.(
+          getModelSelectionScopeKey({
+            userId: user.id,
+            currentRuntimeTask: null,
+            currentProjectId: project?.id ?? null,
+            standaloneChatKey: state.standaloneChatKey + 1,
+          }),
+          modelSelection.model,
+          modelSelection.options
+        )
+      }
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
         dispatch({
           type: 'project_workspace_selected',
           project,
-          deviceWorkspaceId: getDefaultProjectDeviceWorkspaceId(state.runtimeWork, project.id),
-          ...(initialInput ? { startFreshChat: true } : {}),
+          deviceWorkspaceId: sameProjectWorkspace
+            ? currentProjectWorkspace?.id
+            : getDefaultProjectDeviceWorkspaceId(state.runtimeWork, project.id),
+          startFreshChat,
         })
         requestNewChatComposerFocus(workspaceTabId)
         return
@@ -515,10 +582,13 @@ export function useStartNewChat({
       dispatch({
         type: 'project_cleared',
         standaloneDeviceId:
+          workspace?.deviceId ??
           options?.localDeviceId ??
-          getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId),
-        standaloneWorkspacePath: null,
-        ...(initialInput ? { startFreshChat: true } : {}),
+          (options?.standalone
+            ? ordinaryDeviceId
+            : getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId)),
+        standaloneWorkspacePath: workspace?.path ?? null,
+        startFreshChat,
       })
       requestNewChatComposerFocus(workspaceTabId)
     },
@@ -528,9 +598,11 @@ export function useStartNewChat({
       state.projects,
       state.runtimeWork,
       state.devices,
-      state.standaloneDeviceId,
+      ordinaryDeviceId,
       state.standaloneChatKey,
+      state.selectedDeviceWorkspaceId,
       setDraftInputForScope,
+      setModelForScope,
       ownershipKey,
       dispatch,
       user,

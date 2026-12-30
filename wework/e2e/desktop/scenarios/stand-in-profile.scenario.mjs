@@ -7,6 +7,7 @@ import {
   openStandInManualCreate,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import { createStandInCoordinatorVerification } from '../modules/stand-in-coordinator.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -129,7 +130,7 @@ export function createDesktopScenario({
       await control.command('click', '[data-testid="stand-in-primary-connections-open"]')
       await openConnectionTypePicker(control)
       await control.command('waitFor', '[data-testid="stand-in-time-connections"]', {
-        text: '日历',
+        text: '日程',
       })
       assert.equal(
         await control.command('getElementCount', '[data-testid="stand-in-connections-empty"]'),
@@ -213,10 +214,9 @@ export function createDesktopScenario({
       const readyCount = control.readyCount
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
-      await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
+      await selectDesktopView(control, 'task', uiTimeoutMs)
+      await selectDesktopView(control, 'assistant', uiTimeoutMs)
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
       await control.command('waitFor', '[data-testid="stand-in-details-open"]')
       await openStandInMemory(control)

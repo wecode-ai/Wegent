@@ -8,6 +8,8 @@ description = "Claude native process execution, session resume, and stream inter
 
 [dependencies]
 dirs = "6"
+same-file = "1.0"
+serde = { version = "1", features = ["derive"] }
 wegent-hooks = { path = "../hooks" }
 wegent-plugin-packages = { path = "../plugin-packages" }
 wegent-multimodal = { path = "../multimodal" }
@@ -20,6 +22,9 @@ wegent-native-home = { path = "../native-home" }
 wegent-mcp-runtime = { path = "../mcp-runtime" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1.48", features = ["io-util", "process", "rt", "sync", "time", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 wegent-executor-test-support = { path = "../test-support" }

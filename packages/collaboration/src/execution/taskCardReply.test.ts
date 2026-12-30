@@ -223,6 +223,16 @@ describe("project-authorized comment dispatch", () => {
     expect(runtime.sendRuntimePaneMessage).not.toHaveBeenCalled();
     expect(runtime.createProjectRuntimeTask).not.toHaveBeenCalled();
   });
+  it('keeps a human-only reply without requesting an execution', async () => {
+    const { input, client } = setup()
+    const comment = { ...trigger, metadata: { execution_dispatch: 'comment_only' } }
+    vi.mocked(client.send).mockResolvedValue(comment)
+    client.executeTaskComment = vi.fn().mockRejectedValue(new Error('No execution'))
+    expect(await dispatchTaskCardReply(input)).toEqual({ ok: true, persisted: true })
+    expect(input.onMessages).toHaveBeenCalledWith([comment])
+    expect(client.executeTaskComment).not.toHaveBeenCalled()
+  })
+
   it("reports a saved reply whose server execution was rejected", async () => {
     const { input, client, runtime } = setup();
     client.executeTaskComment = vi

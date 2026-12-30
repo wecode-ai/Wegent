@@ -403,19 +403,23 @@ def test_cleanup_waits_for_index_then_cleans_once(
     )
 
 
+@pytest.mark.parametrize(
+    "error",
+    [missing_index(), MilvusException(700, "index not found[collection=test_kb_kb_1]")],
+)
 def test_cleanup_missing_index_exhausts_shared_budget(
+    error: MilvusException,
     cleanup_client: MagicMock,
     clock: MagicMock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    error = missing_index()
     timeouts = []
 
     def load(request: Any, *, timeout: float) -> common_pb2.Status:
         timeouts.append(timeout)
         assert 0 < timeout <= 5 - clock.now
         clock.now += min(1.0, timeout)
-        return common_pb2.Status(code=65535, reason=error.message)
+        return common_pb2.Status(code=error.code, reason=error.message)
 
     cleanup_client.load_collection.side_effect = error
     cleanup_client._get_connection.return_value._stub.LoadCollection.side_effect = load
@@ -449,6 +453,9 @@ def test_cleanup_missing_index_exhausts_shared_budget(
         missing_index("unrelated_field"),
         MilvusException(65535, "index sparse_embedding is corrupted"),
         MilvusException(65535, "permission denied"),
+        MilvusException(700, "index not found[collection=other]"),
+        MilvusException(700, "index metadata is corrupted"),
+        MilvusException(101, "index not found[collection=test_kb_kb_1]"),
     ],
 )
 @pytest.mark.parametrize("after_missing_index", [False, True])
@@ -541,11 +548,16 @@ def test_cleanup_does_not_start_rpc_after_sleep_exhausts_budget(
     cleanup_client.delete.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "first_error",
+    [missing_index(), MilvusException(700, "index not found[collection=test_kb_kb_1]")],
+)
 @pytest.mark.parametrize("final_state", [LoadState.Loaded, LoadState.Loading])
 def test_cleanup_single_rpcs_share_budget_with_real_sdk(
     cleanup_client: MagicMock,
     clock: MagicMock,
     final_state: LoadState,
+    first_error: MilvusException,
 ) -> None:
     """Keep SDK request/status handling real; replace only the gRPC transport."""
     handler = GrpcHandler.__new__(GrpcHandler)
@@ -563,7 +575,7 @@ def test_cleanup_single_rpcs_share_budget_with_real_sdk(
         assert request.collection_name == "test_kb_kb_1"
         if load_calls == 1:
             assert timeout == 20.0
-            return common_pb2.Status(code=65535, reason=missing_index().message)
+            return common_pb2.Status(code=first_error.code, reason=first_error.message)
         assert timeout == pytest.approx(4.8)
         clock.now += 4.0
         return common_pb2.Status()

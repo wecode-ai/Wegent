@@ -1566,6 +1566,15 @@ class AccessibleKnowledgeResponse(BaseModel):
 # ============== All Grouped Knowledge Schemas ==============
 
 
+class KnowledgeShareSource(BaseModel):
+    """Typed share label preserving person identities and non-person sources."""
+
+    source_type: Literal["user", "entity"]
+    user_id: Optional[int] = None
+    name: str
+    display_name: Optional[str] = None
+
+
 class KnowledgeBaseWithGroupInfo(BaseModel):
     """Schema for knowledge base with group info for all-grouped response."""
 
@@ -1574,6 +1583,8 @@ class KnowledgeBaseWithGroupInfo(BaseModel):
     description: Optional[str] = None
     kb_type: Optional[str] = "notebook"
     namespace: str
+    knowledge_level: Literal["personal", "organization", "company"] | None = None
+    organization_name: str | None = None
     document_count: int = 0
     updated_at: datetime
     created_at: datetime
@@ -1602,16 +1613,18 @@ class KnowledgeBaseWithGroupInfo(BaseModel):
         None,
         description="Multiple share source user names for multi-source shared KBs in All mode",
     )
+    shared_from_sources: list[KnowledgeShareSource] = Field(default_factory=list)
     # Share via entity type: 'user', 'namespace', or other registered entity types
     shared_via: Optional[str] = Field(
         None,
         description="Share via entity type: 'user', 'namespace', or other registered entity types",
     )
-    # Knowledge base creator name for display fallback
+    # Knowledge base creator account and optional display name
     owner_name: Optional[str] = Field(
         None,
         description="Knowledge base creator's user name",
     )
+    owner_display_name: str | None = None
 
 
 class AllGroupedPersonal(BaseModel):

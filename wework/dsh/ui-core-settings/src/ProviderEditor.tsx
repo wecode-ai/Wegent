@@ -686,6 +686,7 @@ export function ProviderEditor({
                             <ProviderModelFields
                               model={model}
                               provider={draft}
+                              connections={snapshot.providers}
                               onChange={value => patchModel(model.id, value)}
                             />
                           </CollapsiblePanel>

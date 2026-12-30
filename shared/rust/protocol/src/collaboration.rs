@@ -1,4 +1,31 @@
 use serde_json::Value;
+use std::borrow::Cow;
+
+/// A signed execution binding is not a bearer credential. Only the trusted
+/// gateway transport can combine it with a live device key.
+pub const DEVICE_MODEL_BINDING_PREFIX: &str = "wec1.";
+
+/// A personal model request can carry a restriction, never a project grant.
+pub const TASK_RESTRICTION_HEADER: &str = "x-wegent-task-restriction";
+
+/// Only automatic Issue activity uses a preview. Never shorten an explicit
+/// question, a directed reply or the report evaluated by the manager.
+pub const ACTIVITY_PREVIEW_CHARS: usize = 500;
+
+pub fn activity_preview(text: &str) -> Cow<'_, str> {
+    match text.char_indices().nth(ACTIVITY_PREVIEW_CHARS) {
+        Some((end, _)) => {
+            let prefix = &text[..end];
+            let summary = prefix
+                .rsplit_once('\n')
+                .map(|(lines, _)| lines.trim_end())
+                .filter(|lines| !lines.is_empty())
+                .unwrap_or(prefix);
+            Cow::Owned(format!("{summary}…"))
+        }
+        None => Cow::Borrowed(text),
+    }
+}
 
 /// Group references include its working lead, members and stage assignees.
 pub fn group_references_agent(group: &Value, agent_id: &str, source_team_id: Option<i64>) -> bool {

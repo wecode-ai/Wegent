@@ -241,6 +241,64 @@ describe('createAuthenticatedSocketClient', () => {
     expect(settled).toBe(true)
   })
 
+  test.each(['before', 'after'])(
+    'restores a live subscription when credentials rotate %s rejection',
+    async when => {
+      const initial = createMockSocket()
+      const renewed = createMockSocket()
+      mockIo.mockReturnValueOnce(initial.socket).mockReturnValueOnce(renewed.socket)
+      const refreshed = new EventTarget()
+      const lifetime = new AbortController()
+      let token = 'initial'
+      const client = createAuthenticatedSocketClient({
+        socketBaseUrl: () => 'http://socket',
+        getToken: () => token,
+        account: {
+          signal: lifetime.signal,
+          onRefresh(notify) {
+            refreshed.addEventListener('change', notify)
+            return () => refreshed.removeEventListener('change', notify)
+          },
+        },
+      })
+      const rotate = () => {
+        token = 'renewed'
+        refreshed.dispatchEvent(new Event('change'))
+      }
+      const event = vi.fn()
+      client.socket.on('update', event)
+      await client.connect()
+      if (when === 'before') rotate()
+      initial.trigger('connect_error', new Error('Unauthorized'))
+      if (when === 'after') rotate()
+      await vi.waitFor(() => expect(renewed.socket.connect).toHaveBeenCalledOnce())
+      renewed.trigger('connect')
+      refreshed.dispatchEvent(new Event('change'))
+      renewed.trigger('update', 4)
+      expect(event).toHaveBeenCalledWith(4)
+      expect(mockIo).toHaveBeenCalledTimes(2)
+      lifetime.abort()
+      await expect(client.ensureConnected()).rejects.toMatchObject({ name: 'AbortError' })
+      expect(client.socket.connected).toBe(false)
+    }
+  )
+
+  test('ending an account releases its pending connection without waiting for the timeout', async () => {
+    const initial = createMockSocket()
+    mockIo.mockReturnValue(initial.socket)
+    const lifetime = new AbortController()
+    const client = createAuthenticatedSocketClient({
+      socketBaseUrl: () => 'http://socket',
+      getToken: () => 'initial',
+      account: { signal: lifetime.signal, onRefresh: () => () => {} },
+    })
+    const connection = client.ensureConnected()
+    await vi.waitFor(() => expect(initial.socket.connect).toHaveBeenCalledOnce())
+    lifetime.abort()
+    await expect(connection).rejects.toMatchObject({ name: 'AbortError' })
+    expect(client.getRawSocket()).toBeNull()
+  })
+
   test('reports a connection error instead of waiting for an RPC acknowledgement', async () => {
     const rawSocket = createMockSocket()
     mockIo.mockReturnValue(rawSocket.socket)

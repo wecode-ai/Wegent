@@ -1,8 +1,12 @@
 import { dequal } from 'dequal'
+import { isOtherRuntimeTurn, runtimeSnapshotTurnPhase } from '@wegent/chat-core/conversation-queue'
 import {
+  advancesHandoffSegment,
+  isNewerRuntimeTaskSnapshotRevision,
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
   isRuntimeTaskConfirmedActive,
+  isStartupFailureFor,
   normalizeRuntimeTaskSummary,
   mergeRuntimeTaskSnapshotMetadata,
   isRuntimeTurnRunningStatus,
@@ -11,12 +15,25 @@ import type { RuntimeTaskLifecycleEvent, RuntimeTaskLifecycleState } from './typ
 
 function reduceNativeSnapshot(
   state: RuntimeTaskLifecycleState,
-  event: Extract<RuntimeTaskLifecycleEvent, { type: 'executor_snapshot_received' }>
+  event: Extract<RuntimeTaskLifecycleEvent, { type: 'executor_snapshot_received' }>,
+  handoffAddress: RuntimeTaskLifecycleState['address'] | null
 ): RuntimeTaskLifecycleState {
-  const execution = event.task.executionState
-  const previous = state.task?.executionState
-  if (!execution || (previous && BigInt(execution.revision) <= BigInt(previous.revision))) {
-    const task = state.task ? mergeRuntimeTaskSnapshotMetadata(state.task, event.task) : state.task
+  const incoming = event.task.executionState
+  const previous = handoffAddress ? undefined : state.task?.executionState
+  const advances = incoming && (!previous || BigInt(incoming.revision) > BigInt(previous.revision))
+  const task = !state.task
+    ? event.task
+    : advances
+      ? mergeRuntimeTaskSnapshotMetadata(event.task, state.task)
+      : mergeRuntimeTaskSnapshotMetadata(state.task, event.task)
+  const execution = task.executionState
+  // A rejection can advance persisted metadata without starting a native turn.
+  const startupRejected =
+    execution?.phase === 'idle' &&
+    state.activeTurnId === null &&
+    (state.expectedExecutorRunning === true || state.executionPhase === 'queued') &&
+    isStartupFailureFor(task, state.requestedMessageId)
+  if (!execution || (!advances && !startupRejected)) {
     return task === state.task ? state : { ...state, task }
   }
   // An idle revision for the previous turn cannot settle a new admission.
@@ -29,27 +46,29 @@ function reduceNativeSnapshot(
         previous.executionOutcome === execution.executionOutcome
       : state.latestTurnId === execution.latestTurnId)
   const pendingAdmission =
-    sameIdleTurn && (state.turnPhase === 'submitting' || state.turnPhase === 'awaiting')
+    sameIdleTurn &&
+    (state.turnPhase === 'submitting' || state.turnPhase === 'awaiting') &&
+    !startupRejected
   return {
     ...state,
-    address: mergeAddress(state.address, event.address),
-    task: state.task ? mergeRuntimeTaskSnapshotMetadata(event.task, state.task) : event.task,
+    // Keep the first snapshot detached from its caller. Subsequent turn events
+    // reuse the indexed address without rewriting the active-turn and task ID indexes.
+    address:
+      handoffAddress ??
+      (previous && state.address === event.address
+        ? state.address
+        : mergeAddress(state.address, event.address)),
+    task,
     executionPhase: pendingAdmission ? state.executionPhase : execution.phase,
-    turnPhase: pendingAdmission
-      ? state.turnPhase
-      : execution.turnId
-        ? 'streaming'
-        : execution.phase === 'starting'
-          ? 'awaiting'
-          : 'idle',
+    turnPhase: pendingAdmission ? state.turnPhase : runtimeSnapshotTurnPhase(execution),
     activeTurnId: execution.turnId,
     latestTurnId: execution.latestTurnId,
     turnOutcome: pendingAdmission ? state.turnOutcome : execution.outcome,
     sendCancelled: sameIdleTurn && state.sendCancelled,
-    goalStatus: event.task.goalStatus ?? null,
-    interactionStatus: event.task.interactionStatus ?? null,
+    goalStatus: task.goalStatus ?? null,
+    interactionStatus: task.interactionStatus ?? null,
     hasAuthoritativeGoalStatus: true,
-    continuable: event.task.continuable !== false,
+    continuable: task.continuable !== false,
     expectedExecutorRunning: pendingAdmission ? state.expectedExecutorRunning : null,
   }
 }
@@ -58,6 +77,14 @@ export function reduceRuntimeTaskLifecycle(
   state: RuntimeTaskLifecycleState,
   event: RuntimeTaskLifecycleEvent
 ): RuntimeTaskLifecycleState {
+  // A failure snapshot can arrive before the RPC or a silent retry's local admission.
+  if (
+    (event.type === 'send_requested' ||
+      event.type === 'send_accepted' ||
+      event.type === 'send_queued') &&
+    isStartupFailureFor(state.task, event.clientUserMessageId)
+  )
+    return state
   // RPC completion cannot settle native execution or the task's aggregate pending inputs.
   if (
     state.task?.executionState &&
@@ -97,8 +124,17 @@ export function reduceRuntimeTaskLifecycle(
               runtimeHandle: { ...event.task.runtimeHandle, origin: previousOrigin },
             }
           : event.task
-      if (event.task.executionState || state.task?.executionState) {
-        return reduceNativeSnapshot(state, { ...event, task })
+      const handoffAddress = advancesHandoffSegment(state.task, task)
+        ? {
+            ...state.address,
+            ...event.address,
+            runtime: task.runtime,
+            threadId: task.threadId ?? null,
+            runtimeHandle: task.runtimeHandle,
+          }
+        : null
+      if (task.executionState || (state.task?.executionState && !handoffAddress)) {
+        return reduceNativeSnapshot(state, { ...event, task }, handoffAddress)
       }
       const goalExecutionActive = isRuntimeGoalExecutionActive(event.task)
       const snapshotRunning =
@@ -111,6 +147,27 @@ export function reduceRuntimeTaskLifecycle(
       const hasIdentifiedActiveTurn = state.turnPhase === 'streaming' && state.activeTurnId !== null
       const terminalStatus = isTerminalTaskStatus(event.task.status)
       const queuedStatus = isQueuedTaskStatus(event.task.status)
+      // The commit precedes scheduling. Its idle fields belong to the outgoing
+      // turn, so adopt the new binding without settling the local admission.
+      if (
+        task.activeSegmentId &&
+        !snapshotRunning &&
+        !queuedStatus &&
+        (state.turnPhase === 'submitting' ||
+          state.turnPhase === 'awaiting' ||
+          state.executionPhase === 'queued') &&
+        !isStartupFailureFor(task, state.requestedMessageId)
+      ) {
+        if (handoffAddress) return { ...state, address: handoffAddress, task }
+        // An admission receipt can precede a replay of the same commit.
+        if (
+          state.task?.activeSegmentId === task.activeSegmentId &&
+          state.task.snapshotRevision &&
+          task.snapshotRevision &&
+          !isNewerRuntimeTaskSnapshotRevision(task.snapshotRevision, state.task.snapshotRevision)
+        )
+          return state
+      }
       const completionAdvanced =
         isRuntimeTaskAuthoritativeCompletion(event.task) &&
         event.task.completedAt !== state.task?.completedAt
@@ -125,10 +182,12 @@ export function reduceRuntimeTaskLifecycle(
         isRuntimeTaskAuthoritativeCompletion(state.task)
       const snapshotConfirmsSettlement =
         terminalStatus &&
-        // A terminal snapshot cannot settle an unresolved admission request.
-        !awaitingContinuationAdmission &&
-        (!hasIdentifiedActiveTurn || completionAdvanced) &&
-        (expectedRunning !== true || terminalSnapshotAdvanced)
+        ((expectedRunning === true &&
+          state.activeTurnId === null &&
+          isStartupFailureFor(task, state.requestedMessageId)) ||
+          (!awaitingContinuationAdmission &&
+            (!hasIdentifiedActiveTurn || completionAdvanced) &&
+            (expectedRunning !== true || terminalSnapshotAdvanced)))
       const transitionMismatch =
         snapshotRunning !== null && expectedRunning !== null && snapshotRunning !== expectedRunning
       const snapshotConfirmsAutonomousTurn = isRuntimeTaskConfirmedActive(event.task)
@@ -205,7 +264,7 @@ export function reduceRuntimeTaskLifecycle(
 
       const nextState: RuntimeTaskLifecycleState = {
         ...state,
-        address: mergeAddress(state.address, event.address),
+        address: handoffAddress ?? mergeAddress(state.address, event.address),
         task,
         executionPhase,
         turnPhase,
@@ -236,6 +295,7 @@ export function reduceRuntimeTaskLifecycle(
     case 'send_requested':
       return {
         ...state,
+        requestedMessageId: event.clientUserMessageId,
         ...(event.workspaceCreationKind
           ? { workspaceCreationKind: event.workspaceCreationKind }
           : {}),
@@ -376,7 +436,7 @@ export function reduceRuntimeTaskLifecycle(
       }
 
     case 'turn_settled': {
-      if (event.turnId && state.activeTurnId && event.turnId !== state.activeTurnId) {
+      if (isOtherRuntimeTurn(state.activeTurnId, event.turnId)) {
         return state
       }
       return {

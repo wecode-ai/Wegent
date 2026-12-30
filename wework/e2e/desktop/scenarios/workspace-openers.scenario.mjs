@@ -3,11 +3,16 @@ import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
-import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import { verifyWorkspaceFileEditing } from '../modules/workspace-file-editing.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
 const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
+const EDITING_FILE_NAME = 'workspace-file-editing.txt'
+const EDITING_FILE_CONTENT = 'Workspace file editing target'
+const DRAFT_TEXT = 'Draft written before adding a project'
+const DRAFT_FILE_NAME = 'draft-before-project.txt'
 const MISSING_TARGET_FRAGMENTS = [
   'The file or folder no longer exists. Refresh the workspace and try again.',
   '文件或文件夹已不存在。请刷新工作区后重试。',
@@ -57,16 +62,54 @@ async function createLocalProject(control, workspacePath, timeoutMs) {
   })
 }
 
+async function writeUnsentDraft(control, timeoutMs) {
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { visible: true, timeoutMs })
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: DRAFT_TEXT })
+  await control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
+    filename: DRAFT_FILE_NAME,
+    mimeType: 'text/plain',
+    value: Buffer.from('Attachment added before a project').toString('base64'),
+  })
+  await waitForUnsentDraft(control, timeoutMs)
+}
+
+async function waitForUnsentDraft(control, timeoutMs) {
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+    text: DRAFT_TEXT,
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="attachment-badge"]', {
+    text: DRAFT_FILE_NAME,
+    visible: true,
+    timeoutMs,
+  })
+}
+
+async function clearUnsentDraft(control, timeoutMs) {
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+  assert.equal(await control.command('getValue', ACTIVE_COMPOSER_SELECTOR), '')
+  await control.command('click', '[data-testid="remove-attachment-button"]')
+  await control.command('waitFor', '[data-testid="attachment-badge"]', {
+    visible: false,
+    timeoutMs,
+  })
+}
+
 async function readOpenerMenu(control, timeoutMs) {
   await control.command('clickWhenEnabled', '[data-testid="open-local-workspace-picker-button"]', {
     timeoutMs,
   })
-  await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
-    timeoutMs,
-  })
-  const testIds = JSON.parse(
-    await control.command('getTestIdOrder', '[data-testid="open-local-workspace-picker-menu"]')
+  const menu = '[data-testid="open-local-workspace-picker-menu"]'
+  await control.command('waitFor', menu, { timeoutMs })
+  // The menu can open while the first catalog is still loading. A settled
+  // catalog may legitimately be empty after the user hides the last opener.
+  await control.command(
+    'waitFor',
+    '[data-testid="open-local-workspace-picker-button"]:not([aria-busy="true"])',
+    { timeoutMs }
   )
+  const testIds = JSON.parse(await control.command('getTestIdOrder', menu))
   return testIds
     .filter(testId => testId.startsWith('open-local-workspace-option-'))
     .map(testId => testId.slice('open-local-workspace-option-'.length))
@@ -79,6 +122,46 @@ async function closeOpenerMenu(control) {
   await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
     visible: false,
   })
+}
+
+async function verifyMacFileOpenerPicker(control, fileOpeners) {
+  const menu = '[data-testid="workspace-file-open-file-picker-menu"]'
+  const optionPrefix = 'workspace-file-open-file-option-'
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="workspace-file-open-file-picker-button"]',
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', menu + ' [data-testid^="' + optionPrefix + '"]', { timeoutMs })
+  const testIds = JSON.parse(await control.command('getTestIdOrder', menu))
+  assert.deepEqual(
+    testIds.filter(testId => testId.startsWith(optionPrefix)),
+    fileOpeners.applications.map(application => optionPrefix + application.path),
+    'The file picker must display the system candidates in system order'
+  )
+  const icons = menu + ' img[src^="data:image/png;base64,"]'
+  await control.command('waitFor', icons, { timeoutMs })
+  const iconCount = Number(await control.command('getElementCount', icons))
+  assert.equal(iconCount, fileOpeners.applications.length, 'Each system app must show its icon')
+  if (fileOpeners.default_path) {
+    const selected = menu + ' [data-testid^="' + optionPrefix + '"][aria-current="true"]'
+    const defaultApplication = fileOpeners.applications.find(
+      app => app.path === fileOpeners.default_path
+    )
+    assert.equal(await control.command('getText', selected), defaultApplication?.name)
+    const buttonIcon = '[data-testid="workspace-file-open-file-button"] img'
+    await control.command('waitFor', buttonIcon, { timeoutMs })
+    assert.equal(
+      await control.command('getAttribute', buttonIcon, { value: 'src' }),
+      await control.command('getAttribute', selected + ' img', { value: 'src' }),
+      'Open must show the same icon as the system default application in the picker'
+    )
+  }
+  await control.command('press', menu, { key: 'Escape' })
+  await control.command('waitFor', menu, { visible: false, timeoutMs })
 }
 
 async function orderOf(control, id) {
@@ -161,7 +244,11 @@ export function createDesktopScenario(options) {
 
       const workspacePath = options.workspacePath
       assert.ok(workspacePath, 'The workspace-openers checkpoint requires a workspace path')
+      await writeUnsentDraft(control, options.uiTimeoutMs)
       await createLocalProject(control, workspacePath, options.uiTimeoutMs)
+      // Adding a project must keep the text and attachment that have not been sent.
+      await waitForUnsentDraft(control, options.uiTimeoutMs)
+      await clearUnsentDraft(control, options.uiTimeoutMs)
       await control.command('waitFor', '[data-testid="local-workspace-titlebar-control"]', {
         timeoutMs: options.uiTimeoutMs,
       })
@@ -190,6 +277,9 @@ export function createDesktopScenario(options) {
 
       const recoveryPath = join(workspacePath, RECOVERY_FILE_NAME)
       await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
+      const htmlName = 'workspace-refresh.html'
+      const htmlPath = join(workspacePath, htmlName)
+      await writeFile(htmlPath, '<h1>Preview version one</h1>')
       await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
       await control.command('click', '[data-testid="right-workspace-file-option"]')
       await control.command('waitFor', '[data-testid="workspace-file-path"]', {
@@ -203,6 +293,16 @@ export function createDesktopScenario(options) {
         text: RECOVERY_FILE_CONTENT,
         timeoutMs: options.uiTimeoutMs,
       })
+      if (process.platform === 'darwin') {
+        const fileOpeners = await invokeLocalHost(control, 'workspace.listFileOpeners', {
+          path: recoveryPath,
+        })
+        assert.ok(
+          fileOpeners.applications.length > 0,
+          'macOS must provide apps for the text fixture'
+        )
+        await verifyMacFileOpenerPicker(control, fileOpeners)
+      }
       await rm(recoveryPath, { force: true })
       await control.command('clickWhenEnabled', '[data-testid="workspace-file-open-file-button"]', {
         timeoutMs: options.uiTimeoutMs,
@@ -227,6 +327,76 @@ export function createDesktopScenario(options) {
         visible: false,
         timeoutMs: options.uiTimeoutMs,
       })
+
+      const refresh = '[data-testid="workspace-file-refresh-preview-button"]'
+      const htmlFrame = '[data-testid="workspace-html-file-preview"] iframe'
+      await control.command('clickWhenEnabled', `[data-item-path="${htmlName}"]`, {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('waitFor', `${htmlFrame}[srcdoc*="Preview version one"]`, {
+        visible: true,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await writeFile(htmlPath, '<h1>Preview version two</h1>')
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('waitFor', `${htmlFrame}[srcdoc*="Preview version two"]`, {
+        visible: true,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workspace-file-markdown-mode-button"]'
+      )
+      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+        text: 'Preview version two',
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await rm(htmlPath)
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('waitFor', '[data-testid="workspace-file-preview-error"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await writeFile(htmlPath, '<h1>Preview version three</h1>')
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+        text: 'Preview version three',
+        timeoutMs: options.uiTimeoutMs,
+      })
+
+      // Reuse the selected source tab and cross the executor's prefix boundary.
+      await writeFile(htmlPath, '<!--' + 'x'.repeat(256 * 1024) + '-->\n<h1>Streamed tail</h1>')
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('clickWhenEnabled', '[data-testid="workspace-preview-next"]', {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await control.command('waitFor', '[data-line]', {
+        target: '[data-testid="workspace-file-preview-code-view"]',
+        visible: true,
+        text: 'Streamed tail',
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workspace-file-markdown-mode-button"]'
+      )
+      await control.command('waitFor', htmlFrame + '[src^="wework-preview://"]', {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+
+      const editingPath = join(workspacePath, EDITING_FILE_NAME)
+      await writeFile(editingPath, EDITING_FILE_CONTENT)
+      await control.command('clickWhenEnabled', '[data-testid="workspace-file-refresh-button"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', `[data-item-path="${EDITING_FILE_NAME}"]`, {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+        text: EDITING_FILE_CONTENT,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await verifyWorkspaceFileEditing(control, editingPath, options.uiTimeoutMs)
 
       const canReorderOpeners = catalog.filter(opener => opener.available).length > 1
 

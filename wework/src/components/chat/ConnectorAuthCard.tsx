@@ -1,10 +1,18 @@
 import {
   authorizeWegentConnector,
+  hasPersonalCredentials,
+  listWegentConnectorApps,
+  notifyConnectorAuthorizationChanged,
+  saveWegentConnectorCredentials,
+  type WegentConnectorApp,
   connectorAuthorizationErrorMessage,
   waitForConnectorToolCatalog,
 } from '@/api/cloud/connectorApps'
+import { ApiError } from '@/api/http'
+import { ConnectorCredentialDialog } from '@/components/plugins/ConnectorCredentialDialog'
 import { githubVerificationUrl, isGithubCliTarget } from '@/api/local/githubCli'
-import { gitlabVerificationUrl, isGitlabCliTarget } from '@/api/local/gitlabCli'
+import { isGitlabCliTarget } from '@wegent/chat-core/git-access'
+import { gitlabVerificationUrl } from '@/api/local/gitlabCli'
 import type {
   LocalConnectorAuthResult,
   LocalConnectorAuthTarget,
@@ -21,8 +29,17 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { openConnectorAuthorizationWindow } from '@/lib/connector-authorization-window'
 import { openExternalUrl } from '@/lib/external-links'
 import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
+import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ExternalLink, Loader2, QrCode } from 'lucide-react'
+import {
+  CircleAlert,
+  Clock3,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  QrCode,
+  Smartphone,
+} from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 
 interface ConnectorAuthCardProps {
@@ -35,6 +52,7 @@ interface ConnectorAuthCardProps {
 }
 
 interface CloudConnectorAuthCardProps {
+  configurationName?: string
   slug: string
   apiBaseUrl?: string | null
   token?: string | null
@@ -45,10 +63,11 @@ interface CloudConnectorAuthCardProps {
 /**
  * Authorization card for an administrator-published Wegent connector app.
  *
- * These apps are authorized through the Wegent cloud OAuth flow instead of the
- * executor's local plugin login, so they get their own card.
+ * Resolve the authorization method against the signed-in user's catalog.
+ * The model can name an application but cannot supply a credential form.
  */
 export function CloudConnectorAuthCard({
+  configurationName,
   slug,
   apiBaseUrl,
   token,
@@ -58,9 +77,11 @@ export function CloudConnectorAuthCard({
   const { t } = useTranslation('common')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [personal, setPersonal] = useState<WegentConnectorApp>()
   const [identity, setIdentity] = useState({ apiBaseUrl, token, slug })
   if (identity.apiBaseUrl !== apiBaseUrl || identity.token !== token || identity.slug !== slug) {
     setIdentity({ apiBaseUrl, token, slug })
+    setPersonal(undefined)
     setBusy(false)
     setError(null)
   }
@@ -75,7 +96,7 @@ export function CloudConnectorAuthCard({
     }
   }, [apiBaseUrl, token, slug])
 
-  const authorize = async () => {
+  const authorize = async (fields?: Record<string, string>): Promise<string | undefined> => {
     if (!apiBaseUrl || !token) {
       setError(t('workbench.plugins_connector_cloud_required'))
       return
@@ -85,40 +106,67 @@ export function CloudConnectorAuthCard({
     setBusy(true)
     setError(null)
     try {
-      const connection = await authorizeWegentConnector(
-        apiBaseUrl,
-        token,
-        slug,
-        openConnectorAuthorizationWindow,
-        { isCurrent: isCurrentAttempt }
-      )
-      if (!isCurrentAttempt()) return
-      if (connection.status !== 'connected') {
-        setError(t('workbench.plugins_connector_auth_failed', { name: slug }))
-        return
-      }
-      // Resume only once the cloud catalog lists this app's tools *and* the
-      // local executor has applied them: the continuation runs on the local
-      // runtime, so a cloud-only confirmation would still start it without the
-      // connector. A timeout keeps the card retryable instead of resuming.
-      const catalogReady = await waitForConnectorToolCatalog(apiBaseUrl, token, slug)
-      if (!isCurrentAttempt()) return
-      if (!catalogReady) {
-        setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
-        return
-      }
-      if (isLocalFirstAppRuntime()) {
-        const synced = await waitForLocalConnectorSync({
+      let sync: Promise<boolean> | undefined
+      if (fields && personal && hasPersonalCredentials(personal)) {
+        try {
+          await saveWegentConnectorCredentials(
+            apiBaseUrl,
+            token,
+            slug,
+            personal.credential_revision,
+            fields
+          )
+        } catch (cause) {
+          if (!isCurrentAttempt()) return
+          if (cause instanceof ApiError && [404, 409].includes(cause.status)) {
+            setError(t('workbench.connector_credentials_changed'))
+            return
+          }
+          return t('workbench.connector_credentials_save_error')
+        }
+        sync = notifyConnectorAuthorizationChanged(slug)
+        if (!isCurrentAttempt()) return
+        setPersonal(undefined)
+      } else {
+        const apps = await listWegentConnectorApps(apiBaseUrl, token, undefined, slug)
+        if (!isCurrentAttempt()) return
+        const app = apps.find(item => item.slug === slug)
+        if (app && hasPersonalCredentials(app)) {
+          setPersonal(app)
+          return
+        }
+        if (app?.auth_type !== 'oauth2') {
+          setError(t('workbench.connector_credentials_changed'))
+          return
+        }
+        const connection = await authorizeWegentConnector(
           apiBaseUrl,
           token,
           slug,
-          isCurrent: isCurrentAttempt,
-        })
+          openConnectorAuthorizationWindow,
+          {
+            isCurrent: isCurrentAttempt,
+            onSync: pending => {
+              sync = pending
+            },
+          }
+        )
         if (!isCurrentAttempt()) return
-        if (!synced) {
-          setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
+        if (connection.status !== 'connected') {
+          setError(t('workbench.plugins_connector_auth_failed', { name: slug }))
           return
         }
+      }
+      // The local receipt already verifies the server's callable directory.
+      const ready = isLocalFirstAppRuntime()
+        ? await waitForLocalConnectorSync({ sync, slug, isCurrent: isCurrentAttempt })
+        : await waitForConnectorToolCatalog(apiBaseUrl, token, slug, {
+            isCurrent: isCurrentAttempt,
+          })
+      if (!isCurrentAttempt()) return
+      if (!ready) {
+        setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
+        return
       }
       onSuccess()
     } catch (cause) {
@@ -137,16 +185,27 @@ export function CloudConnectorAuthCard({
       className="mb-3 max-w-md rounded-2xl border bg-background p-4 shadow-sm"
       data-testid="cloud-connector-auth-card"
     >
+      {personal && (
+        <ConnectorCredentialDialog
+          app={personal}
+          pending={busy}
+          onSave={authorize}
+          onClose={() => setPersonal(current => (current === personal ? undefined : current))}
+        />
+      )}
       <div className="mb-3">
         <h3 className="text-sm font-semibold">
-          {t('workbench.plugins_connector_auth_title', { name: slug })}
+          {t('workbench.plugins_connector_auth_title', { name: configurationName ?? slug })}
         </h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          {t('workbench.connector_auth_description')}
+          {configurationName
+            ? t('workbench.connector_config_description')
+            : t('workbench.connector_auth_description')}
         </p>
       </div>
       <div className="flex flex-col items-center gap-3 rounded-xl bg-muted/30 p-4">
         <Button
+          type="button"
           data-testid="cloud-connector-auth-authorize"
           onClick={() => void authorize()}
           disabled={busy}
@@ -156,7 +215,7 @@ export function CloudConnectorAuthCard({
           ) : (
             <ExternalLink className="mr-2 h-4 w-4" />
           )}
-          {busy ? t('common.loading') : t('workbench.plugins_connector_auth_action')}
+          {busy ? t('common.loading') : t('workbench.connector_connect_app')}
         </Button>
         {error ? (
           <p
@@ -194,6 +253,40 @@ export function ConnectorAuthCard(props: ConnectorAuthCardProps) {
   )
 }
 
+function LoginQrPopover({ src, anchor }: { src: string; anchor: HTMLElement }) {
+  const { t } = useTranslation('common')
+  const [open, setOpen] = useState(true)
+  return (
+    <Popover modal={false} open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={<Button type="button" size="sm" data-testid="connector-auth-qr-toggle" />}
+      >
+        {t(open ? 'workbench.connector_qr_hide' : 'workbench.connector_qr_show')}
+      </PopoverTrigger>
+      <PopoverContent
+        anchor={anchor}
+        align="end"
+        side="top"
+        initialFocus="none"
+        finalFocus="none"
+        aria-label={t('workbench.connector_qr_alt')}
+        data-testid="connector-auth-qr-popover"
+        className="w-52 p-2 text-center"
+      >
+        <img
+          src={src}
+          alt={t('workbench.connector_qr_alt')}
+          className="mx-auto aspect-square w-full rounded-lg bg-white object-contain p-1"
+          data-testid="connector-auth-qr"
+        />
+        <p className="pb-1 text-sm text-text-secondary">
+          {t('workbench.connector_qr_instruction')}
+        </p>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 function ConnectorAuthCardSession({
   target,
   title,
@@ -204,8 +297,9 @@ function ConnectorAuthCardSession({
 }: ConnectorAuthCardProps) {
   const { t } = useTranslation('common')
   const githubCli = isGithubCliTarget(target)
-  const deviceCli = githubCli || isGitlabCliTarget(target)
-  const prefix = githubCli ? 'github-cli' : 'gitlab-cli'
+  const gitlabCli = isGitlabCliTarget(target)
+  const deviceCli = githubCli || gitlabCli
+  const prefix = githubCli ? 'github-cli' : gitlabCli ? 'gitlab-cli' : null
   const [loginRequested, setLoginRequested] = useState(!deviceCli)
   const [openFailed, setOpenFailed] = useState(false)
   const {
@@ -226,7 +320,7 @@ function ConnectorAuthCardSession({
     transport,
   })
   const verificationUrl =
-    !error && status?.status === 'waiting_browser'
+    deviceCli && !error && status?.status === 'waiting_browser'
       ? githubCli
         ? githubVerificationUrl(status.verificationUrl, status.userCode)
         : gitlabVerificationUrl(target, status.verificationUrl)
@@ -237,65 +331,98 @@ function ConnectorAuthCardSession({
     onCancel?.()
   }
 
+  const [qrAnchor, setQrAnchor] = useState<HTMLDivElement | null>(null)
+  const qrLogin = !deviceCli && !usesBrowser
+  const image = qrLogin ? qrSrc : null
+  const scanned = qrLogin && status?.status === 'scanned'
+  const expired = qrLogin && status?.status === 'expired'
+  const heading =
+    title ||
+    (gitlabCli
+      ? t('workbench.gitlab_cli_login_title', { host: new URL(target.instance!).host })
+      : githubCli
+        ? t('workbench.github_cli_login_title')
+        : usesBrowser
+          ? t('workbench.plugins_local_browser_title')
+          : scanned
+            ? t('workbench.connector_qr_scanned')
+            : t('workbench.plugins_local_qr_title'))
+  const message = !loginRequested
+    ? (description ?? t('workbench.git_auth_continue'))
+    : githubCli && status?.errorCode
+      ? t(`workbench.${status.errorCode}`, { defaultValue: t('workbench.gh_login_failed') })
+      : verificationUrl && status?.userCode
+        ? t('workbench.git_auth_device_instruction')
+        : scanned
+          ? t('workbench.connector_qr_confirm')
+          : image && !status?.hint
+            ? t('workbench.git_auth_continue')
+            : statusText
+  const loading =
+    loginRequested &&
+    !error &&
+    (busy ||
+      !status ||
+      status.status === 'verifying' ||
+      (qrLogin && !image && !scanned && status.status !== 'ok'))
+  const Icon = expired
+    ? Clock3
+    : error
+      ? CircleAlert
+      : scanned
+        ? Smartphone
+        : qrLogin
+          ? QrCode
+          : deviceCli
+            ? KeyRound
+            : ExternalLink
+
   return (
     <div
-      className="mb-3 max-w-md rounded-2xl border bg-background p-4 shadow-sm"
+      className="mb-2 w-full rounded-2xl border border-border bg-background px-4 py-3 text-text-primary"
+      ref={image ? setQrAnchor : undefined}
       data-testid="connector-auth-card"
     >
-      <div className="mb-3">
-        <h3 className="text-sm font-semibold">
-          {title ||
-            (usesBrowser
-              ? t('workbench.plugins_local_browser_title', '在浏览器中授权')
-              : t('workbench.plugins_local_qr_title', '扫码登录'))}
-        </h3>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {description ||
-            t(
-              'workbench.connector_auth_description',
-              '登录完成后会自动继续当前任务，无需在对话里输入“继续”。'
-            )}
-        </p>
-      </div>
-      <div className="flex flex-col items-center gap-3 rounded-xl bg-muted/30 p-4">
-        {deviceCli ? (
+      <div
+        className="flex flex-wrap items-center gap-x-4 gap-y-3"
+        data-testid={prefix ? `${prefix}-auth` : undefined}
+      >
+        <div className="flex min-w-0 flex-1 basis-48 items-center gap-3">
           <div
-            className="flex flex-col items-center gap-3 text-center"
-            data-testid={`${prefix}-auth`}
+            className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted text-text-secondary"
+            data-testid={!deviceCli && usesBrowser ? 'connector-auth-browser' : undefined}
           >
-            <p className="text-sm">
-              {t(
-                githubCli
-                  ? 'workbench.github_cli_login_description'
-                  : 'standIn.git.gitlab_login_description'
-              )}
+            {loading ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Icon className="size-4" aria-hidden="true" />
+            )}
+          </div>
+          <div
+            className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]"
+            role="status"
+            aria-atomic="true"
+          >
+            <h3 className="text-sm font-semibold">{heading}</h3>
+            <p
+              className={
+                error && !expired && status?.status !== 'cancelled'
+                  ? 'text-sm text-destructive'
+                  : 'text-sm text-text-secondary'
+              }
+              data-testid={
+                error ? 'connector-auth-error' : scanned ? 'connector-auth-scanned' : undefined
+              }
+            >
+              {message}
             </p>
-            {status?.userCode ? (
-              <code className="select-text text-code" data-testid={`${prefix}-device-code`}>
+            {prefix && status?.userCode && !canRetry && status.status !== 'ok' ? (
+              <code
+                className="select-text text-code font-medium"
+                data-testid={`${prefix}-device-code`}
+              >
                 {status.userCode}
               </code>
-            ) : null}
-            {!loginRequested ? (
-              <Button data-testid={`${prefix}-login`} onClick={() => setLoginRequested(true)}>
-                {t(githubCli ? 'workbench.github_cli_login' : 'standIn.git.login')}
-              </Button>
-            ) : verificationUrl ? (
-              <Button
-                data-testid={`${prefix}-open-browser`}
-                onClick={async () => {
-                  setOpenFailed(false)
-                  try {
-                    const opened = await openExternalUrl(verificationUrl, { target: 'system' })
-                    if (opened === false) setOpenFailed(true)
-                  } catch {
-                    setOpenFailed(true)
-                  }
-                }}
-              >
-                {t('workbench.github_cli_open_browser')}
-              </Button>
-            ) : busy || !status ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
             ) : null}
             {openFailed ? (
               <p className="text-sm text-destructive" role="alert">
@@ -303,80 +430,68 @@ function ConnectorAuthCardSession({
               </p>
             ) : null}
           </div>
-        ) : usesBrowser ? (
-          <div
-            className="flex h-52 w-52 flex-col items-center justify-center gap-3 rounded-lg border border-dashed bg-background"
-            data-testid="connector-auth-browser"
-          >
-            {status?.status === 'waiting_browser' ? (
-              <ExternalLink className="h-7 w-7 text-muted-foreground" />
-            ) : busy || !status ? (
-              <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" />
-            ) : (
-              <ExternalLink className="h-7 w-7 text-muted-foreground" />
-            )}
-          </div>
-        ) : qrSrc && !error ? (
-          <img
-            src={qrSrc}
-            alt="Login QR code"
-            className="h-52 w-52 rounded-lg bg-white p-2"
-            data-testid="connector-auth-qr"
-          />
-        ) : error ? (
-          <div className="flex h-52 w-52 flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-background p-3 text-center">
-            <QrCode className="h-7 w-7 text-muted-foreground" />
-            <p className="text-xs text-destructive" data-testid="connector-auth-error">
-              {error}
-            </p>
-          </div>
-        ) : (
-          <div className="flex h-52 w-52 items-center justify-center rounded-lg border border-dashed bg-background">
-            <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" />
-          </div>
-        )}
-        {!deviceCli || loginRequested ? (
-          <div className="flex items-center gap-2 text-sm" role="status">
-            {usesBrowser ? (
-              <ExternalLink className="h-4 w-4 text-muted-foreground" />
-            ) : (
-              <QrCode className="h-4 w-4 text-muted-foreground" />
-            )}
-            <span>
-              {githubCli && status?.errorCode
-                ? t(`workbench.${status.errorCode}`, {
-                    defaultValue: t('workbench.gh_login_failed'),
-                  })
-                : statusText}
-            </span>
-          </div>
-        ) : null}
-      </div>
-      <div className="mt-3 flex justify-end gap-2">
-        {canRetry ? (
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted"
-            data-testid="connector-auth-retry"
-            onClick={retry}
-          >
-            {usesBrowser
-              ? t('workbench.plugins_local_browser_retry', '重新授权')
-              : t('workbench.retry', '重试')}
-          </ControlButton>
-        ) : null}
-        {onCancel ? (
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted"
-            data-testid="connector-auth-cancel"
-            onClick={handleCancel}
-          >
-            {t('common.cancel', '取消')}
-          </ControlButton>
-        ) : null}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          {onCancel && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-testid="connector-auth-cancel"
+              onClick={handleCancel}
+            >
+              {status?.status === 'cancelled' ? t('common.close') : t('common.cancel')}
+            </Button>
+          )}
+          {!loginRequested ? (
+            <Button
+              type="button"
+              size="sm"
+              data-testid={`${prefix}-login`}
+              onClick={() => setLoginRequested(true)}
+            >
+              {t(githubCli ? 'workbench.github_cli_login' : 'workbench.gitlab_cli_login')}
+            </Button>
+          ) : canRetry ? (
+            <Button
+              type="button"
+              size="sm"
+              data-testid="connector-auth-retry"
+              onClick={() => {
+                setOpenFailed(false)
+                retry()
+              }}
+            >
+              {qrLogin
+                ? t('workbench.plugins_local_qr_refresh')
+                : t('workbench.plugins_local_browser_retry')}
+            </Button>
+          ) : image && qrAnchor ? (
+            <LoginQrPopover src={image} anchor={qrAnchor} />
+          ) : verificationUrl ? (
+            <Button
+              type="button"
+              size="sm"
+              data-testid={`${prefix}-open-browser`}
+              onClick={async () => {
+                setOpenFailed(false)
+                try {
+                  const opened = await openExternalUrl(verificationUrl, { target: 'system' })
+                  if (opened === false) setOpenFailed(true)
+                } catch {
+                  setOpenFailed(true)
+                }
+              }}
+            >
+              {t(
+                githubCli
+                  ? 'workbench.github_cli_open_browser'
+                  : 'workbench.gitlab_cli_open_browser'
+              )}
+              <ExternalLink aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
       </div>
     </div>
   )

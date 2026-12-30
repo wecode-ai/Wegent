@@ -50,12 +50,10 @@ pub fn build_bot_config(input: &BotConfigInput<'_>) -> Value {
         Value::Array(input.mcp_servers.clone()),
     );
     bot.insert("plugins".into(), Value::Array(input.plugins.clone()));
-    if !input.exclusive_resources.is_empty() {
-        bot.insert(
-            "exclusive_resources".into(),
-            serde_json::json!(input.exclusive_resources),
-        );
-    }
+    bot.insert(
+        "exclusive_resources".into(),
+        serde_json::json!(input.exclusive_resources),
+    );
     bot.insert("skills".into(), Value::Array(input.skills.clone()));
     bot.insert("skill_refs".into(), input.skill_refs.clone());
     bot.insert(
@@ -298,6 +296,7 @@ mod tests {
                 "system_prompt",
                 "mcp_servers",
                 "plugins",
+                "exclusive_resources",
                 "skills",
                 "skill_refs",
                 "preload_skills",

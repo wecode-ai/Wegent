@@ -40,6 +40,8 @@ The catalog covers all public host slots:
 - Navigation and apps: `wework.action`, `wework.app`, `wework.route`,
   `wework.sidebar.navigation`, `wework.settings.page`, and
   `wework.settings.section`.
+- Browser panel: `wework.browser.page` covers a matching HTTPS page. Return null
+  to reveal the underlying browser content.
 - Project and workspace: `wework.plugins.action`,
   `wework.project.create.section`, `wework.project.work.section`,
   `wework.workspace.menu.section`, `wework.workspace.tab`,

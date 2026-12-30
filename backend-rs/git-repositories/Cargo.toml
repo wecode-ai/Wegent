@@ -20,7 +20,6 @@ url = { workspace = true }
 tracing = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-identity = { workspace = true }
-wegent-network-policy = { workspace = true }
 
 [dev-dependencies]
 wegent-backend-test-support = { workspace = true }

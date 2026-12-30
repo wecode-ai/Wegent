@@ -1,3 +1,4 @@
+import type { PluginConnectorAuthState } from '@/api/local/localConnectorAuth'
 import { STAND_IN_DINGTALK_PROVIDER, type StandInRole } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor } from '@/api/standIn'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -19,19 +20,27 @@ import {
 import { useState, type ReactNode } from 'react'
 import { EMAIL_PROVIDER } from './StandInEmailConnections'
 import { GIT_CONNECTION_PREFIX } from './StandInGitConnections'
-import { hasAllDingTalkMessages } from './sourceConnectionsModel'
-import { hasConnectionDraft } from './standInConnectionSettingsModel'
+import { hasAllDingTalkMessages, isManagedCloudAuthInProgress } from './sourceConnectionsModel'
+import {
+  ASSISTANT_MARKET_VIEW,
+  hasConnectionDraft,
+  type PendingConnectionOperation,
+} from './standInConnectionSettingsModel'
 import {
   effectiveProjectSource,
   findStandInProject,
   hasAllCollaborationSources,
 } from './standInProjects'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function StandInConnectionCatalog({
   role,
   savedConfiguration,
   projects,
   providers,
+  pendingOperations,
+  isRemoteDevice = false,
+  managedAuthStateFor,
   loading,
   disabled,
   scheduling,
@@ -42,6 +51,9 @@ export function StandInConnectionCatalog({
   savedConfiguration?: Pick<StandInRole, 'connections' | 'collaboration'>
   projects: CollaborationProject[]
   providers: ConnectionProviderDescriptor[]
+  pendingOperations?: ReadonlyMap<string, PendingConnectionOperation>
+  isRemoteDevice?: boolean
+  managedAuthStateFor?(provider: ConnectionProviderDescriptor): PluginConnectorAuthState | null
   loading: boolean
   disabled: boolean
   scheduling: boolean
@@ -65,13 +77,14 @@ export function StandInConnectionCatalog({
   )
   const connections = role.connections ?? []
   const savedConnections = savedConfiguration?.connections ?? []
-  const providerIds = [
-    ...new Set([
-      ...providers.map(item => item.id),
-      ...connections.map(row => row.providerId),
-      ...savedConnections.map(row => row.providerId),
-    ]),
-  ]
+  const sourceIds = new Set([
+    ...providers.map(item => item.id),
+    ...connections.map(row => row.providerId),
+    ...savedConnections.map(row => row.providerId),
+  ])
+  // The marketplace manages watches for both installed and removed connectors.
+  sourceIds.delete(ASSISTANT_MARKET_VIEW)
+  const providerIds = [...sourceIds]
   const allProjectsLabel = source.excludedProjects.length
     ? t('standIn.workspace.all_projects_with_exclusions', { count: source.excludedProjects.length })
     : t(
@@ -162,30 +175,47 @@ export function StandInConnectionCatalog({
       })
       const prefix = isDingTalk ? 'dingtalk' : id
       const availability = provider?.availability.status
+      const pendingOperation = pendingOperations?.get(id)
+      const managedState =
+        isRemoteDevice && provider && availability === 'auth_required'
+          ? (managedAuthStateFor?.(provider) ?? null)
+          : null
       const ready = availability === 'ready'
       const status =
-        loading && !provider
-          ? t('standIn.loading')
-          : availability === 'auth_required'
-            ? t('standIn.workspace.connection_needs_auth')
-            : ready
-              ? t(
-                  !configured
-                    ? 'standIn.workspace.connection_not_configured'
-                    : 'standIn.workspace.connection_configured'
-                )
-              : provider?.availability.code
-                ? getStandInErrorMessage({ code: provider.availability.code })
-                : t('standIn.workspace.connection_status_' + availability, {
-                    defaultValue: t('standIn.workspace.connection_unavailable'),
-                  })
+        pendingOperation === 'installing'
+          ? t('standIn.workspace.installing_dependencies')
+          : pendingOperation === 'enabling'
+            ? t('standIn.workspace.enabling_plugin')
+            : loading && !provider
+              ? t('standIn.loading')
+              : availability === 'auth_required'
+                ? isRemoteDevice
+                  ? managedState === 'local_only'
+                    ? t('workbench.plugins_auth_local_only')
+                    : managedState === 'disabled'
+                      ? t('standIn.workspace.connection_cloud_auth_disabled')
+                      : isManagedCloudAuthInProgress(managedState)
+                        ? t(`workbench.plugins_auth_${managedState}`)
+                        : t('standIn.workspace.connection_needs_cloud_auth')
+                  : t('standIn.workspace.connection_needs_auth')
+                : ready
+                  ? t(
+                      !configured
+                        ? 'standIn.workspace.connection_not_configured'
+                        : 'standIn.workspace.connection_configured'
+                    )
+                  : provider?.availability.code
+                    ? getStandInErrorMessage({ code: provider.availability.code })
+                    : t('standIn.workspace.connection_status_' + availability, {
+                        defaultValue: t('standIn.workspace.connection_unavailable'),
+                      })
       return {
         id,
         testId: `stand-in-add-${prefix}-connection`,
         icon:
-          id === EMAIL_PROVIDER
+          provider?.channel === 'email' || id === EMAIL_PROVIDER
             ? Mail
-            : id.startsWith(GIT_CONNECTION_PREFIX)
+            : provider?.channel === 'git' || id.startsWith(GIT_CONNECTION_PREFIX)
               ? GitBranch
               : MessageSquare,
         name:
@@ -198,7 +228,7 @@ export function StandInConnectionCatalog({
         configured,
         pending: hasConnectionDraft(role, savedConfiguration, id),
         active: configured && ready,
-        quietStatus: ready,
+        quietStatus: !pendingOperation && ready,
         summary: configured ? (
           <>
             {summarySources.map((row, index) => (
@@ -217,7 +247,7 @@ export function StandInConnectionCatalog({
           t(
             isDingTalk
               ? 'standIn.workspace.message_connection_help'
-              : id === EMAIL_PROVIDER
+              : provider?.channel === 'email' || id === EMAIL_PROVIDER
                 ? 'standIn.workspace.connection_email_help'
                 : 'standIn.workspace.connection_select_help'
           )
@@ -326,7 +356,7 @@ export function StandInConnectionCatalog({
   )
 }
 
-function ConnectionRow({
+export function ConnectionRow({
   testId,
   icon: Icon,
   name,
@@ -364,12 +394,11 @@ function ConnectionRow({
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium">{name}</span>
         {summary && (
-          <span
-            className="mt-0.5 line-clamp-2 break-words text-sm text-text-secondary"
-            title={summaryLabel || undefined}
-          >
-            {summary}
-          </span>
+          <Tooltip label={(summaryLabel || undefined) ?? ''} onlyWhenTruncated="not-full">
+            <span className="mt-0.5 line-clamp-2 break-words text-sm text-text-secondary">
+              {summary}
+            </span>
+          </Tooltip>
         )}
         {status && (
           <span

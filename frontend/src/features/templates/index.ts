@@ -4,4 +4,3 @@
 
 export { TemplateSelectDialog, TemplateCard } from './components'
 export { useTemplates } from './hooks/useTemplates'
-export type { Template, TemplateInstantiateResponse, TemplateResources } from './types'

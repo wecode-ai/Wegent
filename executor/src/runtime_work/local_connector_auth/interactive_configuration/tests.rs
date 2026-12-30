@@ -153,6 +153,27 @@ async fn event(pipe: &AsyncFd<File>) -> String {
     .expect("The real configuration process must emit its fixture event")
 }
 
+async fn assert_service_closed(service: &AsyncFd<File>) {
+    tokio::time::timeout(Duration::from_secs(TIMEOUT), async {
+        let mut checks = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            // On macOS a drained FIFO may reach EOF without another readable event.
+            // Check the nonblocking read itself to observe the writer's closure.
+            let mut bytes = [0; 1];
+            match service.get_ref().read(&mut bytes) {
+                Ok(0) => return,
+                Ok(_) => panic!("Unexpected data from the configuration helper"),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    checks.tick().await;
+                }
+                Err(error) => panic!("Cannot read configuration helper service: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("Cancellation must close the helper service");
+}
+
 #[tokio::test]
 async fn concurrent_opens_and_idle_reopen_keep_the_same_process() {
     let root = fixture(
@@ -334,13 +355,15 @@ async fn startup_and_reopen_failures_reap_without_leaking_or_retrying() {
             });
             let root = fixture(&body);
             let args = command();
+            // Protocol failures must reach the child; reserve the short deadline for timeout cases.
+            let timeout = if failure == "timeout" { 1 } else { TIMEOUT };
             if reopen {
                 assert_eq!(
-                    open(root.path(), &args, 1).await.unwrap(),
+                    open(root.path(), &args, TIMEOUT).await.unwrap(),
                     json!({"status":"opened"})
                 );
             }
-            let error = open(root.path(), &args, 1).await.unwrap_err();
+            let error = open(root.path(), &args, timeout).await.unwrap_err();
             assert_eq!(error.code, "plugin_configuration_failed");
             assert!(!error.message.contains(SECRET));
             assert!(!registered(root.path()));
@@ -509,11 +532,7 @@ async fn cancelling_one_package_reaps_only_its_configuration_process() {
     super::super::cancel_plugin_configuration_sessions(removed_package.path()).await;
     assert!(!registered(removed_package.path()));
     assert_reaped(pids(removed_package.path())[0]);
-    assert_eq!(
-        event(&removed_service).await,
-        "",
-        "Cancellation must close the helper service before package replacement"
-    );
+    assert_service_closed(&removed_service).await;
     assert_exited_descendant(removed_helper);
     assert_eq!(unsafe { libc::kill(kept_helper, 0) }, 0);
     assert!(registered(kept_package.path()));
@@ -555,7 +574,7 @@ async fn cancelling_one_package_reaps_only_its_configuration_process() {
     ] {
         assert!(!registered(package.path()));
         assert_reaped(wrapper);
-        assert_eq!(event(service).await, "");
+        assert_service_closed(service).await;
         assert_exited_descendant(helper);
     }
 }

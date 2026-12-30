@@ -27,7 +27,10 @@ export interface WorkbenchSessionOperations {
   settleCanonicalRuntimeGuidance: typeof settleRuntimeConversationGuidance
   stableRefreshWorkLists: WorkbenchPaneContextValue['refreshWorkLists']
   syncRuntimeTaskSnapshot: (address: RuntimeTaskAddress) => void
-  syncRuntimeTaskUntilExecutorSettles: (address: RuntimeTaskAddress) => Promise<void>
+  syncRuntimeTaskUntilExecutorSettles: (
+    address: RuntimeTaskAddress,
+    turnId: string
+  ) => Promise<void>
   syncRuntimeGoalSnapshot: (address: RuntimeTaskAddress) => void
   updateCanonicalRuntimeContextUsage: (
     address: RuntimeTaskAddress,

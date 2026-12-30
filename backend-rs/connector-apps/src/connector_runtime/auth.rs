@@ -11,7 +11,7 @@
 //! exist under the token's `user_id` and `sub` username.
 
 use brz_http_server::StatusCode;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use jsonwebtoken::{Algorithm, DecodingKey, decode};
 use serde::Deserialize;
 
 use crate::apps_installed::db::{self, UserRow};
@@ -210,24 +210,42 @@ impl ConnectorClaims {
 /// require them, and reports a present-but-mismatched `aud` as a token error
 /// before the source's own claim checks run.
 fn verify_connector_token(token: &str, key: &str, algorithm: &str) -> Option<ConnectorClaims> {
+    let now = std::time::SystemTime::now();
+    verify_connector_token_at(
+        token,
+        key,
+        algorithm,
+        chrono::DateTime::<chrono::Utc>::from(now).timestamp(),
+    )
+}
+
+fn verify_connector_token_at(
+    token: &str,
+    key: &str,
+    algorithm: &str,
+    now: i64,
+) -> Option<ConnectorClaims> {
     let algorithm = match algorithm {
         "HS256" => Algorithm::HS256,
         "HS384" => Algorithm::HS384,
         "HS512" => Algorithm::HS512,
         _ => return None,
     };
-    let mut validation = Validation::new(algorithm);
-    validation.required_spec_claims.clear();
-    validation.validate_aud = false;
-    validation.validate_nbf = true;
-    validation.leeway = 0;
-    let claims = decode::<ConnectorClaims>(
+    let mut payload = decode::<serde_json::Value>(
         token,
         &DecodingKey::from_secret(key.as_bytes()),
-        &validation,
+        &wegent_identity::jwt_compat::jose_validation(algorithm),
     )
     .ok()?
     .claims;
+    // The shared jose verifier expects no audience. Validate the connector's
+    // audience separately, retaining both string and list semantics.
+    let audience = payload.as_object_mut()?.remove("aud");
+    if !wegent_identity::jwt_compat::jose_claims_valid(&payload, now) {
+        return None;
+    }
+    let mut claims: ConnectorClaims = serde_json::from_value(payload).ok()?;
+    claims.aud = audience.map(serde_json::from_value).transpose().ok()?;
     claims.audience_accepted().then_some(claims)
 }
 
@@ -286,6 +304,18 @@ mod tests {
         assert!(verify_with(TEST_KEY, "HS256", &token).is_none());
         let signed = make_token(TEST_KEY, &connector_claims(future_exp()));
         assert!(verify_with(TEST_KEY, "RS256", &signed).is_none());
+    }
+
+    #[test]
+    fn validates_the_signed_token_at_the_request_instant() {
+        let claims = connector_claims(200).replace("{", r#"{"nbf":100,"#);
+        let token = make_token(TEST_KEY, &claims);
+        let verify = |now| verify_connector_token_at(&token, TEST_KEY, "HS256", now);
+        assert!(verify(99).is_none());
+        assert!(verify(100).is_some());
+        assert!(verify(200).is_some());
+        assert!(verify(201).is_none());
+        assert!(verify_connector_token_at(&token, "wrong-key", "HS256", 150).is_none());
     }
 
     #[test]

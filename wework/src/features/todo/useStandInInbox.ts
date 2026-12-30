@@ -1,4 +1,5 @@
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
+import { dequal } from 'dequal'
 import { useMemo, useSyncExternalStore } from 'react'
 import {
   createAsyncResource,
@@ -6,46 +7,10 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import type { StandInExecutorApi, StandInInboxWork } from '@/api/standIn'
-import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 
-export function inboxRuntimeItem(
-  work: StandInInboxWork,
-  deviceId: string,
-  runtimeItem?: RuntimeTaskReminderItem
-): RuntimeTaskReminderItem {
-  // The backend task summary is account-filtered. Runtime snapshots may predate
-  // that projection and cannot replace its title or error.
-  const task = work.task ?? {
-    taskId: work.taskId,
-    title: work.title,
-    runtime: 'codex' as const,
-    workspacePath: '',
-    status: work.status === 'sent' ? 'done' : 'pending',
-    running: false,
-    updatedAt: work.updatedAt,
-  }
-  const origin = {
-    ...(task.runtimeHandle?.origin as Record<string, unknown>),
-    initiatedBy: 'stand_in',
-    standInId: work.roleId,
-    inboxWorkId: work.id,
-    inboxStatus: work.task ? undefined : work.status,
-    previewText: work.latestMessage?.text ?? '',
-    messageCount: work.messageCount,
-  }
-  return {
-    key: `${deviceId}\0${work.taskId}`,
-    address: { deviceId, taskId: work.taskId },
-    task: {
-      ...task,
-      error: task.error ?? work.error,
-      runtimeHandle: { ...task.runtimeHandle, origin },
-    },
-    projectName: work.source.name,
-    lifecycle: runtimeItem?.lifecycle,
-    workspace: { deviceId, available: true, workspacePath: task.workspacePath, tasks: [task] },
-  }
-}
+export { inboxRuntimeItem } from './standInInboxItem'
+
+const emptyItems: StandInInboxWork[] = []
 
 export function useStandInInbox(
   api: StandInExecutorApi | undefined,
@@ -57,28 +22,32 @@ export function useStandInInbox(
 ) {
   const scope = `${userId}:${deviceId}`
   const resourceScope = JSON.stringify([connectionScope, userId, deviceId])
-  const resource = useMemo(
-    () =>
-      createAsyncResource(
-        resourceScope,
-        async () => {
-          try {
-            return await api!.inbox(userId, deviceId!)
-          } catch (error) {
-            reportStandInError('load_inbox', error, deviceId)
-            throw error
-          }
-        },
-        {
-          refreshIntervalMs: poll ? 3000 : undefined,
-          refreshIntervalMode: 'after-settle',
-          refreshOnSubscribe: true,
+  const resource = useMemo(() => {
+    type Inbox = Awaited<ReturnType<StandInExecutorApi['inbox']>>
+    const inbox: ReturnType<typeof createAsyncResource<Inbox>> = createAsyncResource(
+      resourceScope,
+      async () => {
+        try {
+          const response = await api!.inbox(userId, deviceId!)
+          const previous = inbox.getSnapshot().data?.items ?? emptyItems
+          return dequal(previous, response.items) ? { ...response, items: previous } : response
+        } catch (error) {
+          reportStandInError('load_inbox', error, deviceId)
+          throw error
         }
-      ),
-    [api, userId, deviceId, resourceScope, poll]
-  )
+      },
+      {
+        refreshIntervalMs: poll ? 3000 : undefined,
+        refreshIntervalMode: 'after-settle',
+        refreshOnSubscribe: true,
+      }
+    )
+    return inbox
+  }, [api, userId, deviceId, resourceScope, poll])
   const query = useSyncExternalStore(
-    enabled && api && deviceId ? resource.subscribe : subscribeIdleResource,
+    api && deviceId && (enabled || resource.getSnapshot().status === 'loading')
+      ? resource.subscribe
+      : subscribeIdleResource,
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
@@ -88,7 +57,7 @@ export function useStandInInbox(
   return {
     ...query.data,
     scope: query.data ? scope : undefined,
-    items: query.data?.items ?? [],
+    items: query.data?.items ?? emptyItems,
     sourceErrors: query.data?.sourceErrors ?? [],
     error:
       query.status === 'error'

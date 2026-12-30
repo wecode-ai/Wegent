@@ -20,15 +20,30 @@ import { GroupMembersDialog } from './GroupMembersDialog'
 import { useUser } from '@/features/common/UserContext'
 import { canManageNamespace } from '@/utils/namespace-permissions'
 import { clearNamespaceRoleMapCache } from '@/features/knowledge/document/hooks/useNamespaceRoleMap'
+import client from '@/apis/client'
+import { GroupDeepLink } from './GroupDeepLink'
 
 interface GroupManagerProps {
   onGroupsChange?: () => void
 }
 
-export function GroupManager({ onGroupsChange }: GroupManagerProps) {
+export function GroupManager(props: GroupManagerProps) {
+  const { user } = useUser()
+  return (
+    <GroupManagerSession
+      key={JSON.stringify([user?.id, client.getCacheScope()])}
+      {...props}
+      currentUserId={user?.id}
+    />
+  )
+}
+
+function GroupManagerSession({
+  onGroupsChange,
+  currentUserId,
+}: GroupManagerProps & { currentUserId?: number }) {
   const { t } = useTranslation()
   const router = useRouter()
-  const { user } = useUser()
   const [groups, setGroups] = useState<Group[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -90,14 +105,18 @@ export function GroupManager({ onGroupsChange }: GroupManagerProps) {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-text-secondary">{t('common:actions.loading')}</div>
+      <div className="space-y-4">
+        <GroupDeepLink onSuccess={handleSuccess} />
+        <div className="flex items-center justify-center h-64">
+          <div className="text-text-secondary">{t('common:actions.loading')}</div>
+        </div>
       </div>
     )
   }
 
   return (
     <div className="space-y-4">
+      <GroupDeepLink onSuccess={handleSuccess} />
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-semibold text-text-primary">{t('groups:groups.title')}</h2>
@@ -280,7 +299,7 @@ export function GroupManager({ onGroupsChange }: GroupManagerProps) {
         }}
         onSuccess={handleSuccess}
         group={selectedGroup}
-        currentUserId={user?.id}
+        currentUserId={currentUserId}
       />
     </div>
   )

@@ -67,7 +67,6 @@ function deviceCatalogPage(
       onAddToWorkspace={async () => {}}
       onCreateAgent={() => {}}
       onCreateDevice={() => {}}
-      onCreateLocalAgent={() => {}}
       onCreateTeam={() => {}}
       onDeleteAgent={async () => {}}
       onDeleteTeam={async () => {}}

@@ -40,9 +40,20 @@ pub(super) fn effective_local_task_id(request: &ExecutionRequest) -> &str {
 }
 
 pub(super) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, String> {
+    shell_identity_env(request, true)
+}
+
+pub(super) fn shell_identity_env(
+    request: &ExecutionRequest,
+    turn_scoped: bool,
+) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     if request.project_group_execution() {
         env.insert("WEGENT_PLUGIN_AUTH_MODE".into(), "project".into());
+    } else if turn_scoped {
+        env.extend(crate::plugin_account_auth::broker::task_environment(
+            effective_local_task_id(request),
+        ));
     } else {
         env.extend(crate::plugin_account_auth::broker::environment());
     }

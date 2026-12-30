@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::device_identity::DeviceType;
 use crate::device_identity::{
-    DeviceKindRow, KINDS_DEVICE_QUERY, record_id_from_route, record_route_id, resolve_device_alias,
-    resolve_owned_device_alias,
+    DeviceKindRow, KINDS_DEVICE_QUERY, kinds_device_query, record_id_from_route, record_route_id,
+    resolve_device_alias, resolve_owned_device_alias,
 };
 use crate::devices::{cache_manager_get, online_key};
 
@@ -138,7 +138,7 @@ pub(crate) async fn identity_on<T: brz_mysql::MysqlTransaction>(
             .and_then(|row| identity_from_row(&row)));
     }
     let rows: Vec<DeviceKindRow> = transaction
-        .fetch_all(KINDS_DEVICE_QUERY, (user_id,))
+        .fetch_all(&kinds_device_query(user_id), ())
         .await?;
     Ok(resolve_device_alias(&rows, submitted).and_then(identity_from_row))
 }

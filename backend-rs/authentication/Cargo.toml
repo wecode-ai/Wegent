@@ -4,24 +4,25 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Password and device authentication endpoints"
+description = "Password, device and delegated OAuth endpoints"
 
 [dependencies]
+rsa = { version = "0.9.10", default-features = false, features = ["pem", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+wegent-backend-persistence.workspace = true
 sha2 = { workspace = true }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 wegent-backend-config = { workspace = true }
+wegent-python-compat.workspace = true
 wegent-identity = { workspace = true }
 wegent-http-compat = { workspace = true }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
-anyhow = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }
-brz-http = { workspace = true, features = ["json"] }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
-erased-serde = { workspace = true }
 getrandom = { workspace = true }
 jsonwebtoken = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

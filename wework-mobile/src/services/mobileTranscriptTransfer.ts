@@ -1,46 +1,81 @@
 import { base64 } from '@scure/base'
-import { readRuntimeTranscript } from '../../../packages/chat-core/src/runtime-transcript-transport'
-import { gunzipSync, strFromU8 } from 'fflate'
+import {
+  PackedTranscriptJson,
+  readRuntimeTranscript,
+  type RuntimeTranscriptDecoder,
+} from '../../../packages/chat-core/src/runtime-transcript-transport'
+import { createTranscriptDecoder, type TranscriptDecoder } from '../../modules/wework-transcript'
 
 export const TRANSCRIPT_PAGE_SIZE = 5
-export const TRANSCRIPT_TIMEOUT_MS = 15_000
+export {
+  TRANSCRIPT_TIMEOUT_MS,
+  TRANSCRIPT_ACK_TIMEOUT_MS,
+} from '../../../packages/chat-core/src/runtime-transcript-transport'
 
-const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
-  let value = index
-  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0)
-  return value >>> 0
-})
-
-/** Native adapter for the shared PC transcript transfer; fflate does not verify gzip trailers. */
-export async function decodeMobileTranscriptGzip(chunks: Uint8Array[]): Promise<string> {
-  const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0))
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.length
-  }
-  if (bytes.length < 18) throw new Error('Invalid gzip transcript')
-  const content = gunzipSync(bytes)
-  const trailer = new DataView(bytes.buffer, bytes.byteLength - 8)
-  let crc = 0xffffffff
-  for (const byte of content) crc = crcTable[(crc ^ byte) & 255]! ^ (crc >>> 8)
-  if (
-    trailer.getUint32(0, true) !== (crc ^ 0xffffffff) >>> 0 ||
-    trailer.getUint32(4, true) !== content.length >>> 0
-  )
-    throw new Error('Corrupted gzip transcript')
-  return strFromU8(content)
+// Both native decoders reject non-alphabet characters. Only the final quartet
+// needs a separate canonical padding check.
+function compressedLength(input: string): number {
+  if (!input.length || input.length % 4) throw new Error('Invalid base64 transcript')
+  if (!input.endsWith('=')) return (input.length / 4) * 3
+  return (input.length / 4 - 1) * 3 + base64.decode(input.slice(-4)).length
 }
 
-export function readMobileRuntimeTranscript<T>(
+class MobileTranscriptDecoder implements RuntimeTranscriptDecoder {
+  private readonly native: TranscriptDecoder = createTranscriptDecoder()
+  private readonly json = new PackedTranscriptJson()
+
+  constructor(private readonly assertCurrent?: () => void) {}
+
+  async push(payload: string, final: boolean): Promise<number> {
+    this.assertCurrent?.()
+    const count = compressedLength(payload)
+    let input: string | null = payload
+    for (;;) {
+      const { text, more, plain } = await this.readBlock(input, final)
+      this.json.push(text, plain)
+      if (!more) return count
+      input = null
+    }
+  }
+
+  private async readBlock(input: string | null, final: boolean) {
+    try {
+      return await this.native.read(input, final)
+    } finally {
+      // Account changes and closed views invalidate both output and late native errors.
+      this.assertCurrent?.()
+    }
+  }
+
+  finish(): unknown {
+    return this.json.finish()
+  }
+
+  release(): void {
+    this.native.release()
+  }
+}
+
+export async function decodeMobileGzipJson(
+  payload: string,
+  assertCurrent?: () => void
+): Promise<unknown> {
+  const decoder = new MobileTranscriptDecoder(assertCurrent)
+  try {
+    await decoder.push(payload, true)
+    return decoder.finish()
+  } finally {
+    decoder.release()
+  }
+}
+
+export async function readMobileRuntimeTranscript<T>(
   params: Record<string, unknown>,
-  request: (params: Record<string, unknown>) => Promise<unknown>
+  request: (params: Record<string, unknown>) => Promise<unknown>,
+  assertCurrent?: () => void
 ): Promise<T> {
-  // The decoder allocates a fresh ArrayBuffer for each chunk.
-  return readRuntimeTranscript(
-    params,
-    request,
-    decodeMobileTranscriptGzip,
-    payload => base64.decode(payload) as Uint8Array<ArrayBuffer>
-  )
+  return readRuntimeTranscript<T>(params, request, {
+    createDecoder: () => new MobileTranscriptDecoder(assertCurrent),
+    readAhead: false,
+  })
 }

@@ -46,8 +46,13 @@ COPY shared/assets /workspace/src/shared/assets
 COPY sdk/plugin-creator /workspace/src/sdk/plugin-creator
 COPY sdk/plugin-auth /workspace/src/sdk/plugin-auth
 COPY shared/protocol /workspace/src/shared/protocol
+COPY shared/data/collaboration-templates.json /workspace/src/shared/data/collaboration-templates.json
+COPY shared/data/collaboration-templates.en.json /workspace/src/shared/data/collaboration-templates.en.json
+# Compile workspace members for functional checks without optimizing each
+# change. The release profile and optimized third-party layer stay identical.
 RUN find src crates /workspace/src/shared/rust -type f -exec touch {} + \
-    && cargo build --release --locked --bin wegent-executor --config 'profile.release.package."*".opt-level=3'
+    && CARGO_PROFILE_RELEASE_OPT_LEVEL=0 cargo build --release --locked --bin wegent-executor \
+        --config 'profile.release.package."*".opt-level=3'
 
 # Desktop consumers need only the compiled binary, before the image is exported.
 FROM scratch AS executor-binary
@@ -64,11 +69,9 @@ ENV EXECUTOR_MODE=docker
 
 CMD ["/app/executor"]
 
-# Fork image builds receive the already-exported binary via a named Buildx context.
+# CI publishes the desktop artifact first, then adds the same bytes to the image.
 FROM runtime-base AS runtime-from-binary
-COPY --from=executor-binary-context /wegent-executor /app/executor
-RUN chmod 0755 /app/executor
+COPY --link --chmod=0755 --from=executor-binary-context /wegent-executor /app/executor
 
 FROM runtime-base AS runtime
-COPY --from=builder /workspace/src/executor/target/release/wegent-executor /app/executor
-RUN chmod 0755 /app/executor
+COPY --link --chmod=0755 --from=builder /workspace/src/executor/target/release/wegent-executor /app/executor

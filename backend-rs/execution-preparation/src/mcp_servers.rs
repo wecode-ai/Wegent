@@ -159,10 +159,42 @@ pub fn merge_mcp_servers(system: Vec<Value>, bot: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// Scheduled tasks expose silent_exit through the authenticated System MCP.
+pub fn subscription_server(
+    base: &str,
+    prefix: &str,
+    token: &str,
+) -> Result<Value, url::ParseError> {
+    let mut url = url::Url::parse(base.trim())?;
+    let mut path = url.path().trim_end_matches('/').to_owned();
+    let prefix = prefix.trim_matches('/');
+    if !prefix.is_empty() && !path.ends_with(&format!("/{prefix}")) {
+        path.push('/');
+        path.push_str(prefix);
+    }
+    url.set_path(&format!("{path}/mcp/system"));
+    Ok(
+        serde_json::json!({"name":"wegent-system","url":url.as_str(),"type":"streamable-http","auth":{"Authorization":format!("Bearer {token}")}}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn subscription_system_prefix_is_applied_once() {
+        for base in ["https://example.test", "https://example.test/api/"] {
+            let server = subscription_server(base, "/api", "test").unwrap();
+            assert_eq!(server["url"], "https://example.test/api/mcp/system");
+            assert_eq!(server["auth"]["Authorization"], "Bearer test");
+        }
+        assert_eq!(
+            subscription_server("https://example.test/base", "", "test").unwrap()["url"],
+            "https://example.test/base/mcp/system"
+        );
+    }
 
     #[test]
     fn ghost_mcp_servers_keep_the_crd_shape() {

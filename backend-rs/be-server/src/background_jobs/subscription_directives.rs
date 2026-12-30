@@ -127,10 +127,6 @@ pub(crate) fn parse(message: &str) -> Directives {
     result
 }
 
-pub(crate) fn strip(message: Option<String>) -> Option<String> {
-    message.map(|value| parse(&value).content)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,7 +185,7 @@ mod tests {
             assert_eq!(parsed.content, "Report");
             assert_eq!(parsed.silent, silent);
             assert_eq!(parsed.mentions, mentions);
-            assert_eq!(strip(Some(parsed.content)).as_deref(), Some("Report"));
+            assert_eq!(parse(&parsed.content).content, "Report");
         }
     }
 

@@ -96,6 +96,7 @@ export function useProjectTaskPages(
         try {
           const response = await projectApis.getProjectTasks(projectId, 50, cursor, {
             includeTotal: false,
+            includePendingCleanup: true,
           })
           if (!isCurrent()) return
           updateProjects(projects =>
@@ -173,6 +174,7 @@ export function useProjectTaskPages(
       try {
         const response = await projectApis.getProjectTasks(projectId, 50, undefined, {
           includeTotal: false,
+          includePendingCleanup: true,
         })
         if (!isCurrent()) return
         updateProjects(projects =>
@@ -195,11 +197,25 @@ export function useProjectTaskPages(
     [updateProjects]
   )
 
+  const reloadProjectTasks = useCallback(
+    async (projectId: number): Promise<void> => {
+      if (!pagesRef.current[projectId]) return
+      requestsRef.current.delete(projectId)
+      headRequestsRef.current.delete(projectId)
+      const pages = { ...pagesRef.current }
+      delete pages[projectId]
+      pagesRef.current = pages
+      await loadProjectTasks(projectId)
+    },
+    [loadProjectTasks]
+  )
+
   return {
     projectTaskPages,
     loadProjectTasks,
     loadAllProjectTasks,
     resetProjectTasks,
     refreshProjectTaskHead,
+    reloadProjectTasks,
   }
 }

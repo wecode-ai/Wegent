@@ -12,7 +12,7 @@ import type {
 } from '@/types/api'
 import { Command, CommandInput, CommandItem, CommandList } from '@ui-sdk/react/command'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
-import { controlInput, controlOption } from '@wegent/collaboration/controls/recipes'
+import { controlOption } from '@wegent/collaboration/controls/recipes'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Loader2, Search, X } from 'lucide-react'
@@ -97,18 +97,18 @@ function WorkbenchSearchDialogPanel({
             ref={dialogRef}
             aria-label={t('workbench.search_conversations')}
             data-testid="workbench-search-dialog"
-            className="w-full max-w-[520px] overflow-hidden rounded-[18px] bg-popover text-text-primary shadow-[0_24px_70px_rgba(15,23,42,0.20)] ring-[0.5px] ring-border"
+            className="w-full max-w-[520px] overflow-hidden rounded-[18px] border border-border bg-popover text-text-primary shadow-xl"
           />
         }
       >
         <Command query={query} filter={false} loop={false} onQueryChange={setQuery}>
-          <div className="group/search flex h-14 items-center gap-3 border-b border-border/70 px-4">
+          <div className="group/search flex h-12 items-center gap-2.5 border-b border-border/50 px-3.5">
             <Search className="h-4 w-4 shrink-0 text-text-muted group-focus-within/search:text-text-primary" />
             <CommandInput
               aria-label={t('workbench.search_conversations')}
               data-testid="workbench-search-input"
               placeholder={t('workbench.search_conversations')}
-              className={cn(controlInput, 'min-w-0 flex-1')}
+              className="-mx-1 h-8 min-w-0 flex-1 rounded-md border-0 bg-transparent px-1 text-sm text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
             />
             {loading && <Loader2 className="h-4 w-4 animate-spin text-text-muted" />}
             <ControlButton
@@ -116,7 +116,7 @@ function WorkbenchSearchDialogPanel({
               type="button"
               data-testid="workbench-search-close-button"
               onClick={onClose}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface hover:text-text-primary"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
               aria-label={t('workbench.close_dialog')}
             >
               <X className="h-4 w-4" />
@@ -124,11 +124,11 @@ function WorkbenchSearchDialogPanel({
           </div>
 
           <CommandList
-            className="max-h-[420px] min-h-[120px] overflow-y-auto px-2 py-3"
+            className="max-h-[min(420px,calc(75vh-6rem))] overflow-y-auto border-border/50 p-1.5 empty:hidden md:border-b"
             aria-label={t('workbench.chats')}
           >
             {items.length > 0 && (
-              <div className="px-3 pb-2 text-xs text-text-muted">{t('workbench.chats')}</div>
+              <div className="px-3 py-1.5 text-xs text-text-secondary">{t('workbench.chats')}</div>
             )}
             {items.map((item, index) => (
               <CommandItem
@@ -156,7 +156,7 @@ function WorkbenchSearchDialogPanel({
                     {renderHighlightedSnippet(item.snippet, trimmedQuery)}
                   </div>
                 </div>
-                <div className="flex max-w-[150px] shrink-0 flex-col items-end gap-1 text-xs text-text-muted">
+                <div className="flex max-w-[35%] shrink-0 flex-col items-end gap-1 text-xs text-text-secondary">
                   <span className="max-w-full truncate">
                     {item.project?.name || item.deviceName}
                   </span>
@@ -169,6 +169,21 @@ function WorkbenchSearchDialogPanel({
               </div>
             )}
           </CommandList>
+          <div className="hidden items-center gap-4 px-4 py-2 text-xs text-text-secondary md:flex">
+            {items.length > 0 && (
+              <>
+                <span>
+                  <kbd>↑↓</kbd> {t('workbench.search_select')}
+                </span>
+                <span>
+                  <kbd>↵</kbd> {t('workbench.search_open')}
+                </span>
+              </>
+            )}
+            <span>
+              <kbd>Esc</kbd> {query ? t('workbench.search_clear') : t('workbench.close_dialog')}
+            </span>
+          </div>
         </Command>
       </DialogSurface>
     </div>
@@ -185,7 +200,9 @@ function renderHighlightedSnippet(snippet: string, query: string) {
   return (
     <>
       {before}
-      <mark className="rounded bg-primary/15 px-0.5 text-primary">{match}</mark>
+      <mark className="rounded bg-focus/15 px-0.5 font-semibold text-[color:color-mix(in_srgb,rgb(var(--color-focus))_80%,rgb(var(--color-text-primary)))]">
+        {match}
+      </mark>
       {after}
     </>
   )

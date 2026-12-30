@@ -32,6 +32,59 @@ function task(
 }
 
 describe('native lifecycle ownership', () => {
+  test.each([true, false])(
+    'only a matching startup failure releases a repeated admission (native: %s)',
+    native => {
+      const store = new RuntimeTaskLifecycleStore('startup-failure-retry')
+      const failure = (revision: number, clientUserMessageId: string): RuntimeTaskSummary => {
+        const failed = task(String(revision), 'idle', null, 'previous-turn')
+        if (native) failed.executionState!.executionOutcome = 'failed'
+        else delete failed.executionState
+        return {
+          ...failed,
+          goalStatus: null,
+          status: 'failed',
+          completedAt: 1000 + revision,
+          runtimeHandle: { lastTurnId: 'previous-turn', startupFailure: { clientUserMessageId } },
+        }
+      }
+      store.syncRuntimeTask(address, failure(1, 'first'))
+      store.sendRequested(address, { clientUserMessageId: 'second' })
+      store.sendAccepted(address, 'second')
+      store.syncRuntimeTask(address, failure(2, 'first'))
+      expect(store.getTask(address)?.derived.isBusy).toBe(true)
+      store.syncRuntimeTask(address, failure(3, 'second'))
+      expect(store.getTask(address)?.derived.canSend).toBe(true)
+
+      store.sendRequested(address, { clientUserMessageId: 'third' })
+      store.sendQueued(address, 6, 'second')
+      expect(store.getTask(address)?.turn.phase).toBe('submitting')
+      store.syncRuntimeTask(address, failure(4, 'third'))
+      store.sendAccepted(address, 'third')
+      expect(store.getTask(address)?.derived.canSend).toBe(true)
+    }
+  )
+
+  test('a newer failure receipt releases only the matching pending send, never a running turn', () => {
+    const store = new RuntimeTaskLifecycleStore('startup-failure-metadata')
+    const idle = { ...task('3', 'idle', null, 'previous-turn'), snapshotRevision: '10' }
+    const receipt = {
+      ...idle,
+      snapshotRevision: '11',
+      runtimeHandle: { startupFailure: { clientUserMessageId: 'retry' } },
+    }
+    store.syncRuntimeTask(address, idle)
+    store.sendRequested(address, { clientUserMessageId: 'retry' })
+    store.sendAccepted(address, 'retry')
+    store.syncRuntimeTask(address, { ...receipt, snapshotRevision: '9' })
+    expect(store.getTask(address)?.derived.isBusy).toBe(true)
+    store.syncRuntimeTask(address, receipt)
+    expect(store.getTask(address)?.derived.canSend).toBe(true)
+    store.syncRuntimeTask(address, task('4', 'running', 'new-turn'))
+    store.syncRuntimeTask(address, { ...receipt, snapshotRevision: '12' })
+    expect(store.getTask(address)?.turn.id).toBe('new-turn')
+  })
+
   test('keeps an authoritative Goal clear stable until the Goal status changes', () => {
     const store = new RuntimeTaskLifecycleStore('native-goal-clear-identity')
     store.syncRuntimeTask(address, { ...task('2', 'idle', null, 'turn-1'), goalStatus: null })
@@ -85,7 +138,6 @@ describe('native lifecycle ownership', () => {
     store.sendRequested(address)
     store.sendAccepted(address)
     store.syncTranscript(address, {
-      taskId: address.taskId,
       messages: [],
       turns: [{ id: 'turn-1', status: 'streaming', items: [] }],
       running: true,
@@ -152,6 +204,36 @@ describe('native lifecycle ownership', () => {
     expect(store.getTask(address)?.execution.phase).toBe('idle')
     expect(store.getTask(address)?.derived.isBusy).toBe(false)
   })
+  test('invalidates indexed native tasks in machine order even inside a batch', () => {
+    const store = new RuntimeTaskLifecycleStore('native-executor-replacement-index')
+    const legacy = { ...address, taskId: 'legacy' }
+    const second = { ...address, taskId: 'second' }
+    const removed = { ...address, taskId: 'removed' }
+    const renamed = { ...second, taskId: 'renamed' }
+
+    store.syncRuntimeTask(address, { ...task('1', 'idle', null), executionState: undefined })
+    store.syncRuntimeTask(legacy, {
+      ...task('1', 'idle', null),
+      ...legacy,
+      executionState: undefined,
+    })
+    store.syncRuntimeTask(second, { ...task('2', 'running', 'turn-2'), ...second })
+    store.syncRuntimeTask(removed, { ...task('2', 'running', 'turn-3'), ...removed })
+    store.remove(removed)
+
+    const legacySnapshot = store.getTask(legacy)
+    store.batch(() => {
+      store.rename(second, renamed)
+      store.syncRuntimeTask(address, task('2', 'idle', null))
+      expect(store.invalidateNativeExecutions()).toEqual([address, renamed])
+      expect(store.invalidateNativeExecutions()).toEqual([])
+    })
+
+    expect(store.getTask(address)?.task?.executionState).toBeUndefined()
+    expect(store.getTask(renamed)?.task?.executionState).toBeUndefined()
+    expect(store.getTask(legacy)).toBe(legacySnapshot)
+  })
+
   test('RPC completion cannot stop an existing Goal continuation', () => {
     const store = new RuntimeTaskLifecycleStore('native-rpc-handoff')
     store.syncRuntimeTask(address, task('1793351778604000000', 'running', 'turn-2'))
@@ -166,6 +248,23 @@ describe('native lifecycle ownership', () => {
     expect(pane.canSendQueuedMessage).toBe(false)
   })
 
+  test('publishes newer turn revisions without replacing an unchanged active address', () => {
+    const store = new RuntimeTaskLifecycleStore('native-active-address')
+    store.syncRuntimeTask(address, task('1', 'running', 'turn-1'))
+    const [current] = store.getActiveTurnAddresses()
+    expect(current).not.toBe(address)
+
+    store.syncRuntimeTask(current, task('2', 'running', 'turn-1'))
+    expect(store.getTask(address)?.task?.executionState?.revision).toBe('2')
+    expect(store.getTaskAddressById(address.taskId)).toBe(current)
+    expect(store.getActiveTurnAddresses()[0]).toBe(current)
+
+    store.syncRuntimeTask({ ...current, threadId: 'new-thread' }, task('3', 'running', 'turn-1'))
+    expect(store.getTaskAddressById(address.taskId)?.threadId).toBe('new-thread')
+    expect(store.getActiveTurnAddresses()[0].threadId).toBe('new-thread')
+    expect(current.threadId).toBeUndefined()
+  })
+
   test('orders snapshots precisely even beyond the JavaScript integer limit', () => {
     const store = new RuntimeTaskLifecycleStore('native-snapshot-order')
     store.syncRuntimeTask(address, task('1793351778604000001', 'running', 'turn-2'))
@@ -178,7 +277,6 @@ describe('native lifecycle ownership', () => {
     const store = new RuntimeTaskLifecycleStore('native-history-order')
     store.syncRuntimeTask(address, task('2', 'running', 'turn-2'))
     store.syncTranscript(address, {
-      taskId: address.taskId,
       messages: [],
       turns: [{ id: 'turn-1', status: 'done', items: [], completedAt: 100 }],
       running: false,

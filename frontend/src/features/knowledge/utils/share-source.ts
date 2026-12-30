@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { formatKnowledgePersonName } from './person-name'
 import type { KnowledgeBaseWithGroupInfo } from '@/types/knowledge'
 
 /**
@@ -11,6 +12,13 @@ import type { KnowledgeBaseWithGroupInfo } from '@/types/knowledge'
  */
 export function getKbShareSourceLabels(kb: KnowledgeBaseWithGroupInfo): string[] {
   const labels: string[] = []
+  if (kb.shared_from_sources?.length) {
+    return kb.shared_from_sources.map(source =>
+      source.source_type === 'user'
+        ? formatKnowledgePersonName({ displayName: source.display_name, accountName: source.name })
+        : source.name
+    )
+  }
 
   if (kb.source_group) {
     labels.push(kb.source_group)

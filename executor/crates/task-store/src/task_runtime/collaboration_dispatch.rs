@@ -444,8 +444,12 @@ fn dispatch_assignments(
         }
         match assignee_type {
             "agent" => {
-                validate_group_agent(group, assignee_id)?;
-                let agent = collaboration_agent(connection, turn.project, assignee_id)?;
+                let member = group_agent(group, assignee_id)?;
+                let mut agent = collaboration_agent(connection, turn.project, assignee_id)?;
+                if member["model_override"].is_object() {
+                    agent.metadata["model_policy"] =
+                        json!({"mode":"fixed","model":member["model_override"]});
+                }
                 if (manager_payload["project_coordination"].is_object()
                     || manager_payload.get("automation_run_id").is_some())
                     && !agent.metadata["execution_policy"].is_object()
@@ -498,6 +502,12 @@ fn dispatch_assignments(
                 if turn.execution.is_none() {
                     payload["human_coordination_member"] =
                         json!({"issue":turn.issue,"member":assignee_id});
+                    if !agent.metadata["execution_policy"].is_object()
+                        && member["model_override"].is_object()
+                    {
+                        payload["human_coordination_member"]["model_override"] =
+                            member["model_override"].clone();
+                    }
                 }
                 if let Some(context) = manager_payload.get("project_coordination") {
                     payload["project_coordination"] = context.clone();
@@ -703,24 +713,22 @@ fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, TaskRunti
         .ok_or_else(|| TaskRuntimeError::Invalid(format!("{key} is required")))
 }
 
-fn validate_group_agent(group: &Value, agent_id: &str) -> Result<(), TaskRuntimeError> {
+fn group_agent<'a>(group: &'a Value, agent_id: &str) -> Result<&'a Value, TaskRuntimeError> {
     reject_group_leader(group, "agent", agent_id)?;
-    let member_matches = group
+    group
         .get("members")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .any(|member| {
+        .find(|member| {
             member.get("kind").and_then(Value::as_str) == Some("agent")
                 && member.get("id").and_then(Value::as_str) == Some(agent_id)
-        });
-    if member_matches {
-        Ok(())
-    } else {
-        Err(TaskRuntimeError::Invalid(
-            "workflow plan assignee is not an agent in the collaboration group".to_owned(),
-        ))
-    }
+        })
+        .ok_or_else(|| {
+            TaskRuntimeError::Invalid(
+                "workflow plan assignee is not an agent in the collaboration group".to_owned(),
+            )
+        })
 }
 
 fn validate_group_human(group: &Value, human_id: &str) -> Result<String, TaskRuntimeError> {

@@ -3,5 +3,6 @@
       name: '@wegent/dsh-executor-runtime'
       inject:
         - webServer
+        - weworkDesktop
         - weworkRequestSecurity
         - sessions

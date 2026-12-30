@@ -164,7 +164,7 @@ export const MarketplaceCatalogView = memo(function MarketplaceCatalogView({
                   )
                   if (marketplace) onSelectLocalMarketplaceTab(marketplace)
                 }}
-                className="w-max min-w-full"
+                className="w-max min-w-full md:w-max"
               />
             </div>
             <div

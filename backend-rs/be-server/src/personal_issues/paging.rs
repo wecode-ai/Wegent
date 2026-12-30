@@ -1,5 +1,6 @@
 //! Permission-filtered keyset pages share ordering with every personal Issue list.
 use super::*;
+use brz_mysql::MysqlService;
 
 #[derive(Deserialize)]
 pub(super) struct ListQuery {
@@ -101,7 +102,7 @@ fn cursor(row: &Issue, query: &ListQuery, user: i32) -> Result<String, FastApiEr
 
 #[brz_http_server::get("/api/v1/personal-issues")]
 pub(super) async fn list_issues(
-    #[inject(state)] state: &AppState,
+    #[inject(mysql)] mysql: &MysqlService,
     #[auth] user: SessionUser,
     query: Query<ListQuery>,
 ) -> Result<Value, FastApiError> {
@@ -132,8 +133,7 @@ pub(super) async fn list_issues(
         return Err(invalid("Cursor does not match this Issue query"));
     }
     let invited = collaborator_exists("loop_items.id", "?");
-    let mut rows: Vec<Issue> = state
-        .mysql
+    let mut rows: Vec<Issue> = mysql
         .fetch_all(
             format!(
                 "{} WHERE {LIVE}

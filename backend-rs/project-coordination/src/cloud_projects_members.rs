@@ -28,7 +28,9 @@ use brz_mysql::Mysql;
 
 use crate::ProjectState;
 use crate::cloud_projects::members::{self, MemberResponse};
-use crate::cloud_projects::{CloudMetadataInput, parse_project_id, project_access_details};
+use crate::cloud_projects::{
+    AccessSession, CloudMetadataInput, parse_project_id, project_access_details,
+};
 use crate::http_compat::FastApiError;
 use wegent_identity::flexible_auth::FlexibleUser;
 
@@ -44,7 +46,7 @@ async fn list_cloud_project_members(
 }
 
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}/members`.
-async fn list_members<M: Mysql>(
+pub(crate) async fn list_members<M: Mysql>(
     mysql: &M,
     project_id: &str,
     user_id: i32,
@@ -55,7 +57,7 @@ async fn list_members<M: Mysql>(
 
     // `require_cloud_project_role(db, project_id, user_id, Viewer)`: the
     // access statement plus the caller's permission-source reads.
-    let Some(access) = project_access_details(mysql, project_id, user_id)
+    let Some(access) = project_access_details(mysql, project_id, user_id, AccessSession::Request)
         .await
         .map_err(internal_error)?
     else {

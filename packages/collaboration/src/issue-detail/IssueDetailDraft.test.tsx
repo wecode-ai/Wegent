@@ -169,6 +169,13 @@ it("restores cached content and merges clean fields after an editor remount", ()
   expect(current.draft.description).toBe("Keep my draft");
   expect(current.draft.title).toBe("New server title");
   expect(current.restoredContentDirty).toBe(true);
+  act(() => root.render(render({ ...next, version: 3, description: 'Other edit' }, true)))
+  expect(current.getDescriptionBase()).toEqual({
+    version: original.version,
+    description: original.description,
+  })
+  act(() => current.setField('description', 'Other edit'))
+  expect(current.getDescriptionBase()).toBeUndefined()
 });
 
 it("keeps drafts isolated while navigating between projects with matching issue IDs", () => {

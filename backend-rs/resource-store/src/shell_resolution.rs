@@ -12,6 +12,8 @@
 //! the `kind:v2:*` cache, so it issues no Redis reads or writes.
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 
+use wegent_backend_persistence::sql_support::quote_sql_literal;
+
 use crate::owned_kind::{KIND_COLUMNS, OwnedKindRow};
 
 /// `db.query(Kind).filter(Kind.user_id == user_id, Kind.kind == "Shell",
@@ -81,11 +83,12 @@ where
          WHERE resource_members.resource_type = 'Shell' \
          AND resource_members.status = 'approved' \
          AND resource_members.entity_type = '{entity_type}' \
-         AND resource_members.entity_id IN (?) \
+         AND resource_members.entity_id IN ({}) \
          AND kinds.kind = 'Shell' AND kinds.user_id != 0 AND kinds.is_active IS true \
-         ORDER BY kinds.id"
+         ORDER BY kinds.id",
+        quote_sql_literal(&entity_id)
     );
-    mysql.fetch_all(sql.as_str(), (entity_id.as_str(),)).await
+    mysql.fetch_all(sql.as_str(), ()).await
 }
 
 /// `get_shell_by_name`'s group branch for a non-`default` namespace.
@@ -184,9 +187,9 @@ mod tests {
         assert!(sql.contains("INNER JOIN kinds ON kinds.id = resource_members.resource_id"));
         assert!(sql.contains("resource_members.resource_type = 'Shell'"));
         assert!(sql.contains("resource_members.entity_type = 'user'"));
-        assert!(sql.contains("resource_members.entity_id IN (?)"));
+        assert!(sql.contains("resource_members.entity_id IN ('157')"));
         assert!(sql.contains("kinds.user_id != 0 AND kinds.is_active IS true ORDER BY kinds.id"));
-        assert_eq!(queries[0].args, 1);
+        assert_eq!(queries[0].args, 0);
     }
 
     /// The public step reads `user_id = 0` in namespace `default` directly.

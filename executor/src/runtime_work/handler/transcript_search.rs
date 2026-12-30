@@ -3,10 +3,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::runtime_work::transcript_search_projection::search_ranges;
+use crate::runtime_work::runtime_handle_messages::iter_user_message_presentations;
+#[cfg(test)]
+use crate::runtime_work::transcript_search_text::canonical_turn_search_regions;
 use crate::runtime_work::transcript_search_text::{
-    canonical_turn_search_regions, AsyncReplySearchProjection,
+    is_host_activity_prompt, AsyncReplySearchProjection, SearchUserPresentations,
 };
+
+mod frozen;
+mod matches;
+pub(super) use frozen::handoff_match_link;
+use matches::{search_cached_transcript_with_mode, search_messages_with_cursor};
 
 const MAX_TRANSCRIPT_SEARCH_MATCHES: usize = 250;
 const CACHED_SEARCH_CURSOR_PREFIX: &str = "wework-cached-search:";
@@ -21,107 +28,180 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn search_transcript(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        if let Some(link) = self
-            .local_task_link(&task_id)
-            .filter(super::super::conversation_sessions::is_identity_conversation)
+        let requested = runtime_session_id_from_payload(&payload);
+        self.require_device_task_address(&task_id, requested.as_deref())?;
+        if let Some(search) = frozen::Search::prepare(&self.store, &task_id, requested.as_deref())?
         {
-            return self.search_conversation_sessions(payload, &link).await;
+            return search.run(self, &payload).await;
         }
-        self.search_thread_transcript(payload).await
+        let link = self.local_task_link(&task_id);
+        if let Some(link) = link
+            .as_ref()
+            .filter(|link| super::super::conversation_sessions::is_identity_conversation(link))
+        {
+            return self.search_conversation_sessions(payload, link).await;
+        }
+        self.search_thread_transcript(&payload, link.as_ref(), &OnceLock::new())
+            .await
     }
 
     pub(super) async fn search_thread_transcript(
         &self,
-        payload: Value,
+        payload: &Value,
+        link: Option<&RuntimeTaskLink>,
+        presentations: &OnceLock<Arc<SearchUserPresentations>>,
     ) -> Result<Value, AppIpcError> {
-        let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        let query = string_field(&payload, "query").unwrap_or_default();
-        let limit = integer_field(&payload, "limit")
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(MAX_TRANSCRIPT_SEARCH_MATCHES)
-            .min(MAX_TRANSCRIPT_SEARCH_MATCHES);
+        self.search_thread(payload, link, presentations, false)
+            .await
+    }
+
+    async fn search_thread(
+        &self,
+        payload: &Value,
+        link: Option<&RuntimeTaskLink>,
+        presentations: &OnceLock<Arc<SearchUserPresentations>>,
+        native_materialized: bool,
+    ) -> Result<Value, AppIpcError> {
+        let query = string_field(payload, "query").unwrap_or_default();
+        let (limit, outcome_only) = search_options(payload);
         if query.trim().is_empty() {
             return Ok(transcript_search_response(Vec::new(), 0, false));
         }
-        let link = self.local_task_link(&task_id).map(|link| {
-            runtime_session_id_from_payload(&payload)
-                .filter(|thread| {
-                    super::super::conversation_sessions::is_closed_thread(&link, thread)
-                })
-                .map(|thread| super::super::conversation_sessions::history_link(&link, &thread))
-                .unwrap_or(link)
-        });
-        let linked_session_id = link.as_ref().and_then(runtime_session_id_from_link);
-        let requested_session_id = runtime_session_id_from_payload(&payload);
+        let linked_session_id = link.and_then(runtime_session_id_from_link);
+        let requested_session_id = runtime_session_id_from_payload(payload);
+        if link.is_some_and(super::super::conversation_sessions::is_identity_conversation)
+            && requested_session_id
+                .as_ref()
+                .is_some_and(|requested| Some(requested) != linked_session_id.as_ref())
+        {
+            return Err(AppIpcError::new(
+                "history_cursor_invalid",
+                "Session does not belong to this conversation",
+            ));
+        }
         let direct_thread_override = requested_session_id
             .as_deref()
             .zip(linked_session_id.as_deref())
             .is_some_and(|(requested, linked)| requested != linked);
         let session_id = requested_session_id.or(linked_session_id);
-        let cached_only = link.as_ref().is_some_and(|link| {
+        let cached_only = link.is_some_and(|link| {
             link.ephemeral
                 || !runtime_has_provider_transcript_reader(&link.runtime)
                 || session_id.is_none()
-                || (!direct_thread_override && provider_transcript_is_unmaterialized(link))
+                || (!direct_thread_override
+                    && !native_materialized
+                    && provider_transcript_is_unmaterialized(link))
         });
         if cached_only {
-            let link = link.as_ref().expect("cached search requires a local task");
-            let messages = cached_search_messages(link);
-            return Ok(search_cached_transcript(&messages, &query, limit));
+            let link = link.expect("cached search requires a local task");
+            let revision_sources = self.store.shell_revision_sources(link).map_err(|error| {
+                AppIpcError::new("runtime_storage_unavailable", error.to_string())
+            })?;
+            let messages = cached_search_messages(link, &revision_sources);
+            return Ok(search_cached_transcript_with_mode(
+                &messages,
+                &query,
+                limit,
+                outcome_only,
+            ));
         }
         let Some(thread_id) = session_id else {
             return Ok(transcript_search_response(Vec::new(), 0, false));
         };
         let client = link
-            .as_ref()
-            .map(|link| {
-                self.codex_app_server
-                    .for_request(&runtime_event_request_from_link(link))
-            })
+            .map(|link| self.conversation_history_client(link))
             .unwrap_or_else(|| Ok(self.codex_app_server.clone()))
             .map_err(|error| AppIpcError::new("codex_error", error))?;
         let excluded_turn_ids = link
-            .as_ref()
             .filter(|_| !direct_thread_override)
             .map(|link| superseded_transcript_turn_ids(&link.runtime_handle))
             .unwrap_or_default();
-        let user_content_by_client_id = link
-            .as_ref()
-            .filter(|_| !direct_thread_override)
-            .map(search_user_content_by_client_id)
-            .unwrap_or_default();
-        crate::runtime_work::codex_transcript_search::search_codex_transcript(
+        let presentations = match link.filter(|_| !direct_thread_override) {
+            Some(link) => {
+                Arc::clone(presentations.get_or_init(|| Arc::new(search_user_presentations(link))))
+            }
+            None => Arc::default(),
+        };
+        crate::runtime_work::codex_transcript_search::search_codex_transcript_with_mode(
             &client,
             &thread_id,
             &query,
             limit,
             &excluded_turn_ids,
-            &user_content_by_client_id,
+            presentations,
+            outcome_only,
         )
         .await
         .map_err(|error| AppIpcError::new("transcript_search_failed", error))
     }
 }
 
-fn search_user_content_by_client_id(link: &RuntimeTaskLink) -> HashMap<String, String> {
-    user_message_presentations(link)
-        .iter()
-        .filter_map(|presentation| {
-            let id = string_field(presentation, "clientUserMessageId")
-                .or_else(|| string_field(presentation, "client_user_message_id"))?;
-            let content = string_field(presentation, "content").unwrap_or_default();
-            user_presentation_restores_content(
-                &content,
-                !normalized_attachments(presentation.get("attachments")).is_empty(),
-            )
-            .then_some((id, content))
-        })
-        .collect()
+fn search_options(payload: &Value) -> (usize, bool) {
+    let limit = integer_field(payload, "limit")
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(MAX_TRANSCRIPT_SEARCH_MATCHES)
+        .min(MAX_TRANSCRIPT_SEARCH_MATCHES);
+    let outcome_only = bool_field(payload, "outcomeOnly")
+        .or_else(|| bool_field(payload, "outcome_only"))
+        .unwrap_or(false);
+    (limit, outcome_only)
 }
 
-fn cached_search_messages(link: &RuntimeTaskLink) -> Vec<Value> {
+fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations {
+    let mut result = SearchUserPresentations::default();
+    let mut activity_turns = HashMap::new();
+    for presentation in iter_user_message_presentations(link) {
+        let Some(id) = string_field(presentation, "clientUserMessageId")
+            .or_else(|| string_field(presentation, "client_user_message_id"))
+        else {
+            continue;
+        };
+        if bool_field(presentation, "suppressUserMessage") == Some(true) {
+            result.hidden_clients.insert(id);
+            if let Some(turn) = string_field(presentation, "turnId")
+                .or_else(|| string_field(presentation, "turn_id"))
+            {
+                result.hidden_turn_prompts.insert(turn);
+            }
+            continue;
+        }
+        if is_host_activity_prompt(presentation) {
+            result.activity_clients.insert(id.clone());
+            if presentation["clientUserMessageId"].is_string() {
+                if let Some(turn) = opening_prompt_turn_id(presentation) {
+                    activity_turns.insert(turn, 0usize);
+                }
+            }
+        }
+        let content = raw_string_field(presentation, "content").unwrap_or_default();
+        if user_presentation_restores_content(
+            presentation,
+            &content,
+            !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
+        ) {
+            result.restored.insert(id, content);
+        }
+    }
+    // Match native binding without indexing unrelated turns or cloning the task history.
+    if !activity_turns.is_empty() {
+        for presentation in iter_user_message_presentations(link) {
+            if let Some(count) =
+                opening_prompt_turn_id(presentation).and_then(|id| activity_turns.get_mut(id))
+            {
+                *count += 1;
+            }
+        }
+        result.activity_turns = activity_turns
+            .into_iter()
+            .filter(|(_, count)| *count == 1)
+            .map(|(turn, _)| turn.to_owned())
+            .collect();
+    }
+    result
+}
+
+fn cached_search_messages(link: &RuntimeTaskLink, revision_sources: &[String]) -> Vec<Value> {
     let mut messages = if link.ephemeral {
         cached_temporary_transcript_messages(link)
     } else {
@@ -130,27 +210,28 @@ fn cached_search_messages(link: &RuntimeTaskLink) -> Vec<Value> {
         messages
     };
     normalize_overload_recovery_messages(&mut messages, &link.runtime_handle);
-    remove_superseded_transcript_turns(&mut messages, &link.runtime_handle);
-    let mut presentations = user_message_presentations(link);
-    if !link.ephemeral {
-        for presentation in &mut presentations {
-            presentation["ensureVisible"] = json!(false);
-        }
+    let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
+    superseded.extend(revision_sources.iter().cloned());
+    retain_visible_transcript_turns(&mut messages, &superseded);
+    let mut presentations = iter_user_message_presentations(link).peekable();
+    if presentations.peek().is_some() {
+        // Only temporary transcripts synthesize missing prompts. An empty page
+        // still allows restoration and suppression of existing user messages.
+        let page = PresentationPage::new(
+            if link.ephemeral { &messages } else { &[] },
+            &[],
+            true,
+            true,
+        );
+        apply_user_message_presentations(&mut messages, presentations, page);
     }
-    let page_messages = messages.clone();
-    attach_user_message_presentations_for_page(
-        &mut messages,
-        presentations,
-        &page_messages,
-        &[],
-        true,
-        true,
-    );
+    messages.retain(|message| message["suppressedUserMessage"] != true);
     messages
 }
 
 pub(super) fn cached_search_match_response(
     link: &RuntimeTaskLink,
+    revision_sources: &[String],
     cursor: &str,
     limit: Option<usize>,
     running: bool,
@@ -167,7 +248,7 @@ pub(super) fn cached_search_match_response(
             format!("Invalid cached search cursor: {error}"),
         )
     })?;
-    let all_messages = cached_search_messages(link);
+    let all_messages = cached_search_messages(link, revision_sources);
     let index = all_messages
         .iter()
         .position(|message| string_field(message, "id").as_deref() == Some(&id))
@@ -366,79 +447,9 @@ fn transcript_search_response(matches: Vec<Value>, total: usize, capped: bool) -
     })
 }
 
+#[cfg(test)]
 fn search_cached_transcript(messages: &[Value], query: &str, limit: usize) -> Value {
-    if query.trim().is_empty() {
-        return transcript_search_response(Vec::new(), 0, false);
-    }
-    let (projection, mut user_texts) = cached_async_reply_search_projection(messages);
-    let mut normalized = messages.to_vec();
-    let mut source_by_item = HashMap::new();
-    for (index, message) in normalized.iter_mut().enumerate() {
-        let Some(id) = string_field(message, "id") else {
-            continue;
-        };
-        if transcript_message_turn_id(message).is_none() {
-            message["turnId"] = json!(format!("cached-search-message-{index}"));
-            message.as_object_mut().unwrap().remove("runtimeStatus");
-        }
-        source_by_item.insert(id.clone(), index);
-        if let Some(alias) = string_field(message, "clientUserMessageId")
-            .or_else(|| string_field(message, "client_user_message_id"))
-        {
-            source_by_item.insert(alias.clone(), index);
-            if let Some(text) = user_texts.get(&id).cloned() {
-                user_texts.insert(alias, text);
-            }
-        }
-        for item in message["runtimeItems"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(message["blocks"].as_array().into_iter().flatten())
-        {
-            if let Some(item_id) = string_field(item, "id") {
-                source_by_item.insert(item_id, index);
-            }
-        }
-    }
-    let mut matches = Vec::new();
-    let mut total = 0;
-    for turn in transcript_canonical_turns(&normalized, TranscriptTurnItemSource::CachedMessages) {
-        for region in canonical_turn_search_regions(&turn, &user_texts) {
-            let Some(&source_index) = source_by_item.get(&region.id) else {
-                continue;
-            };
-            let message = &messages[source_index];
-            let Some(message_id) = string_field(message, "id") else {
-                continue;
-            };
-            let ranges = search_ranges(&region.text, query);
-            total += ranges.len();
-            for (occurrence, range) in ranges
-                .into_iter()
-                .take(limit.saturating_sub(matches.len()))
-                .enumerate()
-            {
-                let mut item = json!({
-                    "itemId": region.id, "regionId": region.id, "range":range,
-                    "occurrence": occurrence,
-                    "cursor": format!("{CACHED_SEARCH_CURSOR_PREFIX}{}", json!(message_id)),
-                });
-                if let Some(turn_id) = transcript_message_turn_id(message) {
-                    item["turnId"] = json!(turn_id);
-                }
-                if message["role"] == "user" {
-                    item["messageId"] = json!(region.id);
-                    if let Some(questions) = projection.reply_questions(&message_id) {
-                        item["replyQuestions"] = json!(questions);
-                    }
-                }
-                matches.push(item);
-            }
-        }
-    }
-    let capped = total > matches.len();
-    transcript_search_response(matches, total, capped)
+    search_cached_transcript_with_mode(messages, query, limit, false)
 }
 
 #[cfg(test)]
@@ -494,11 +505,15 @@ mod tests {
                 {"clientUserMessageId":"empty-user", "content":"",
                  "attachments":[{"filename":"notes.md"}]},
                 {"clientUserMessageId":"ordinary-user", "content":"original request"},
+                {"clientUserMessageId":"edited-user", "content":"    run()  \n", "restoreContent":true},
+                {"clientUserMessageId":"hidden-user", "content":"internal", "restoreContent":true, "suppressUserMessage":true},
             ]}),
             ..RuntimeTaskLink::default()
         };
-        let content_by_id = search_user_content_by_client_id(&link);
-        assert_eq!(content_by_id.len(), 2);
+        let content_by_id = search_user_presentations(&link).restored;
+        assert_eq!(content_by_id.len(), 3);
+        assert_eq!(content_by_id["edited-user"], "    run()  \n");
+        assert!(!content_by_id.contains_key("hidden-user"));
         for (id, expected) in &content_by_id {
             let mut messages = vec![json!({
                 "id":"provider-user", "role":"user", "clientUserMessageId":id,
@@ -506,6 +521,58 @@ mod tests {
             })];
             attach_user_message_presentations(&mut messages, user_message_presentations(&link));
             assert_eq!(messages[0]["content"].as_str(), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
+    fn search_skips_only_host_authorization_prompts() {
+        let messages = [
+            json!({"id":"prompt","role":"user","turnId":"auth","content":"needle",
+                "clientUserMessageId":"runtime-retry-continuation-auth-sample"}),
+            json!({"id":"answer","role":"assistant","turnId":"auth","content":"needle"}),
+            json!({"id":"manual","role":"user","turnId":"next","content":"needle"}),
+        ];
+        let result = search_cached_transcript(&messages, "needle", 250);
+        assert_eq!(result["totalMatches"], 2, "{result}");
+        assert_eq!(result["matches"][0]["itemId"], "answer");
+        assert_eq!(result["matches"][1]["itemId"], "manual");
+    }
+
+    #[test]
+    fn search_skips_hidden_corrections_but_keeps_their_answers() {
+        let link = RuntimeTaskLink {
+            runtime_handle: json!({
+                "messages":[
+                    {"id":"prompt","role":"user","turnId":"correction","content":"hidden needle"},
+                    {"id":"answer","role":"assistant","turnId":"correction","content":"visible needle"}
+                ],
+                "userMessagePresentations":[{
+                    "clientUserMessageId":"client-correction","turnId":"correction",
+                    "content":"internal","suppressUserMessage":true
+                }]
+            }),
+            ..RuntimeTaskLink::default()
+        };
+        let messages = cached_search_messages(&link, &[]);
+        let result = search_cached_transcript(&messages, "needle", 250);
+        assert_eq!(result["totalMatches"], 1, "{result}");
+        assert_eq!(result["matches"][0]["itemId"], "answer");
+
+        for (turn_id, client_id) in [
+            ("unbound", json!("client-correction")),
+            ("correction", Value::Null),
+        ] {
+            let turn = json!({"id":turn_id,"status":"completed","items":[
+                {"type":"userMessage","id":"prompt","clientId":client_id,"text":"hidden needle"},
+                {"type":"agentMessage","id":"answer","text":"visible needle"}
+            ]});
+            let sources = crate::runtime_work::transcript_search_text::codex_turn_search_sources(
+                &turn,
+                &search_user_presentations(&link),
+                None,
+                &mut Default::default(),
+            );
+            assert_eq!(sources, vec![("answer".into(), "visible needle".into())]);
         }
     }
 
@@ -524,7 +591,7 @@ mod tests {
             }),
             ..RuntimeTaskLink::default()
         };
-        let messages = cached_search_messages(&link);
+        let messages = cached_search_messages(&link, &[]);
         assert_eq!(
             search_cached_transcript(&messages, "markdown", 250)["totalMatches"],
             0
@@ -533,6 +600,7 @@ mod tests {
         assert_eq!(result["totalMatches"], 2);
         let response = cached_search_match_response(
             &link,
+            &[],
             result["matches"][1]["cursor"].as_str().unwrap(),
             Some(5),
             false,
@@ -700,6 +768,33 @@ mod tests {
     }
 
     #[test]
+    fn revised_messages_are_removed_from_results_and_cannot_anchor_a_search_page() {
+        let link = RuntimeTaskLink {
+            runtime_handle: json!({"messages": [
+                {"id":"original","role":"assistant","turnId":"source","content":"needle before edit"},
+                {"id":"edited","role":"assistant","turnId":"replacement","content":"needle after edit"},
+            ]}),
+            ..RuntimeTaskLink::default()
+        };
+        let sources = ["source".to_owned()];
+        let messages = cached_search_messages(&link, &sources);
+        assert_eq!(
+            search_cached_transcript(&messages, "needle", 250)["totalMatches"],
+            1
+        );
+        assert_eq!(messages[0]["id"], "edited");
+        assert!(cached_search_match_response(
+            &link,
+            &sources,
+            r#"wework-cached-search:"original""#,
+            Some(3),
+            false,
+            false,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn cached_search_context_pages_continue_without_repeating_the_anchor() {
         let link = RuntimeTaskLink {
             runtime_handle: json!({"messages": (0..9).map(|index| json!({
@@ -710,6 +805,7 @@ mod tests {
         };
         let initial = cached_search_match_response(
             &link,
+            &[],
             "wework-cached-search:\"message-4\"",
             Some(3),
             false,
@@ -736,6 +832,7 @@ mod tests {
         ] {
             let page = cached_search_match_response(
                 &link,
+                &[],
                 initial[field].as_str().unwrap(),
                 Some(3),
                 false,
@@ -753,5 +850,160 @@ mod tests {
                 false
             );
         }
+    }
+
+    #[test]
+    fn outcome_only_search_keeps_each_root_reply_and_excludes_nested_output() {
+        let messages = vec![json!({
+            "id": "assistant-turn-1",
+            "turnId": "turn-1",
+            "role": "assistant",
+            "status": "done",
+            "content": "First needle\n\nSecond needle",
+            "runtimeItems": [
+                {"id": "ack", "type": "block", "block": {"id": "ack", "type": "text", "content": "Ack needle"}},
+                {"id": "tool-1", "type": "block", "block": {"id": "tool-1", "type": "tool", "toolName": "read", "status": "done", "content": "tool needle"}},
+                {"id": "child", "type": "block", "block": {"id": "child", "type": "text", "parent_tool_use_id": "tool-1", "content": "Nested needle"}},
+                {"id": "update", "type": "block", "block": {"id": "update", "type": "text", "content": "Update needle"}},
+                {"id": "reply-1", "type": "assistant_text", "content": "First needle"},
+                {"id": "reply-2", "type": "assistant_text", "content": "Second needle"}
+            ]
+        })];
+
+        let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
+        assert_eq!(outcome["totalMatches"], 4, "{outcome}");
+        let items: Vec<_> = outcome["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["regionId"].as_str().unwrap().to_owned(),
+                    entry["occurrence"].as_u64().unwrap(),
+                    entry["range"]["start"].as_u64().unwrap(),
+                    entry["range"]["end"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            vec![
+                ("ack".to_owned(), 0, 4, 10),
+                ("update".to_owned(), 0, 7, 13),
+                ("reply-1".to_owned(), 0, 6, 12),
+                ("reply-2".to_owned(), 0, 7, 13),
+            ]
+        );
+    }
+
+    #[test]
+    fn outcome_only_search_keeps_earlier_bubble_when_final_reply_fails() {
+        let messages = vec![json!({
+            "id": "assistant-failed",
+            "turnId": "turn-failed",
+            "role": "assistant",
+            "status": "failed",
+            "error": "API error: needle",
+            "content": "API error: needle",
+            "runtimeItems": [
+                {"id": "ack", "type": "block", "block": {"id": "ack", "type": "text", "content": "Checking needle"}},
+                {"id": "final-err", "type": "assistant_text", "content": "API error: needle"}
+            ]
+        })];
+
+        let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
+        assert_eq!(outcome["totalMatches"], 1, "{outcome}");
+        assert_eq!(outcome["matches"][0]["regionId"], "ack");
+        assert_eq!(outcome["matches"][0]["occurrence"], 0);
+    }
+
+    #[test]
+    fn outcome_only_search_keeps_acknowledgement_after_directive_only_assistant_text() {
+        let messages = vec![json!({
+            "id": "assistant-directive",
+            "turnId": "turn-directive",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {"id": "directive", "type": "assistant_text", "content": "::archive-thread{}\n"},
+                {
+                    "id": "ack",
+                    "type": "block",
+                    "block": {"id": "ack", "type": "text", "content": "Ack needle"}
+                }
+            ]
+        })];
+
+        let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
+        assert_eq!(outcome["totalMatches"], 1, "{outcome}");
+        assert_eq!(outcome["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            outcome["matches"][0]["range"],
+            json!({"start": 4, "end": 10})
+        );
+    }
+
+    #[test]
+    fn outcome_only_search_preserves_text_block_directives_but_strips_assistant_text_directives() {
+        let block_messages = vec![json!({
+            "id": "assistant-block",
+            "turnId": "turn-block",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {
+                    "id": "ack",
+                    "type": "block",
+                    "block": {
+                        "id": "ack",
+                        "type": "text",
+                        "content": "::archive-thread{}\nAck needle"
+                    }
+                }
+            ]
+        })];
+
+        let archive = search_cached_transcript_with_mode(&block_messages, "archive", 250, true);
+        assert_eq!(archive["totalMatches"], 1, "{archive}");
+        assert_eq!(archive["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            archive["matches"][0]["range"],
+            json!({"start": 2, "end": 9})
+        );
+
+        let needle = search_cached_transcript_with_mode(&block_messages, "needle", 250, true);
+        assert_eq!(needle["totalMatches"], 1, "{needle}");
+        assert_eq!(needle["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            needle["matches"][0]["range"],
+            json!({"start": 23, "end": 29})
+        );
+
+        let assistant_messages = vec![json!({
+            "id": "assistant-text",
+            "turnId": "turn-text",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {
+                    "id": "reply",
+                    "type": "assistant_text",
+                    "content": "::archive-thread{}\nAck needle"
+                }
+            ]
+        })];
+
+        assert_eq!(
+            search_cached_transcript_with_mode(&assistant_messages, "archive", 250, true)
+                ["totalMatches"],
+            0
+        );
+        let reply = search_cached_transcript_with_mode(&assistant_messages, "needle", 250, true);
+        assert_eq!(reply["totalMatches"], 1, "{reply}");
+        assert_eq!(reply["matches"][0]["regionId"], "reply");
+        assert_eq!(reply["matches"][0]["range"], json!({"start": 4, "end": 10}));
     }
 }

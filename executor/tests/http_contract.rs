@@ -8,6 +8,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use axum::{
     body::Body,
@@ -218,7 +219,7 @@ async fn cancel_endpoint_waits_for_runtime_cancellation_ack() {
 
 #[tokio::test]
 async fn codex_router_accepts_request_bodies_larger_than_axum_default() {
-    let app = create_router(AppState::new(RecordingRunner::default()));
+    let app = local_model_proxy::model_proxy_router();
     let payload = vec![b'x'; 3 * 1024 * 1024];
 
     let response = app
@@ -316,7 +317,7 @@ async fn official_codex_proxies_http_paths_to_the_registered_upstream() {
         },
         None,
     );
-    let app = create_router(AppState::new(RecordingRunner::default()));
+    let app = local_model_proxy::model_proxy_router();
     for (method, path, content_type, status) in [
         (
             Method::POST,
@@ -403,7 +404,7 @@ async fn workspace_routes_list_and_download_task_files() {
     fs::create_dir_all(workspace_root.join("123/src")).unwrap();
     fs::write(workspace_root.join("123/README.md"), "hello workspace").unwrap();
     fs::write(workspace_root.join("123/src/main.rs"), "fn main() {}\n").unwrap();
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let app = create_router(AppState::new(RecordingRunner::default()));
 
     let list_response = app
@@ -611,7 +612,7 @@ async fn envd_filesystem_routes_resolve_logical_task_workspace_paths() {
     // Canonicalize so the logical path round-trips on platforms where the temp
     // directory is reached through a symlink.
     let workspace_root = fs::canonicalize(&workspace_dir).unwrap();
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let app = create_router(AppState::new(RecordingRunner::default()));
 
     let legacy_response = app
@@ -745,7 +746,7 @@ async fn workspace_directory_download_rejects_symbolic_links() {
     fs::write(&outside_secret, "outside secret").unwrap();
     std::os::unix::fs::symlink(&outside_secret, workspace_root.join("123/src/secret-link"))
         .unwrap();
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let app = create_router(AppState::new(RecordingRunner::default()));
 
     let response = app
@@ -768,7 +769,7 @@ async fn workspace_routes_reject_paths_outside_workspace() {
     fs::create_dir_all(&workspace_root).unwrap();
     let outside = unique_dir("executor-http-outside");
     fs::create_dir_all(&outside).unwrap();
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let app = create_router(AppState::new(RecordingRunner::default()));
 
     let response = app
@@ -855,8 +856,8 @@ async fn envd_files_endpoint_accepts_multipart_uploads_under_home() {
     let home = unique_dir("executor-http-upload-home");
     fs::create_dir_all(&workspace_root).unwrap();
     fs::create_dir_all(&home).unwrap();
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
+    let _home = EnvGuard::set("HOME", &home);
     let app = create_router(AppState::new(RecordingRunner::default()));
     let target = home.join("123:executor:attachments/456/input.txt");
     let boundary = "wegent-boundary";
@@ -952,7 +953,7 @@ async fn envd_files_endpoint_uses_env_download_size_limit() {
     let _lock = env_lock().lock().await;
     let home = unique_dir("executor-http-envd-download-limit");
     fs::create_dir_all(&home).unwrap();
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let _limit = EnvGuard::set("MAX_WORKSPACE_DOWNLOAD_MB", "1");
     let app = create_router(AppState::new(RecordingRunner::default()));
     let oversized = home.join("oversized.bin");
@@ -983,8 +984,8 @@ async fn envd_files_endpoint_allows_absolute_paths_outside_home_like_python() {
     fs::create_dir_all(&workspace_root).unwrap();
     fs::create_dir_all(&process_home).unwrap();
     fs::create_dir_all(&outside_home).unwrap();
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
-    let _home = EnvGuard::set("HOME", &process_home.display().to_string());
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
+    let _home = EnvGuard::set("HOME", &process_home);
     let app = create_router(AppState::new(RecordingRunner::default()));
     let target = outside_home.join("123:executor:attachments/456/input.txt");
     let boundary = "wegent-boundary";
@@ -1016,7 +1017,7 @@ async fn envd_process_start_runs_foreground_command_via_connect_stream() {
     let _lock = env_lock().lock().await;
     let home = unique_dir("executor-http-process-home");
     fs::create_dir_all(&home).unwrap();
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _home = EnvGuard::set("HOME", &home);
     let app = create_router(AppState::new(RecordingRunner::default()));
     let source = home.join("x");
     let target = home.join("x.txt");
@@ -1154,21 +1155,12 @@ async fn envd_archive_routes_upload_and_restore_executor_runtime_snapshot() {
         "session-789",
     )
     .unwrap();
-    let _executor = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor.display().to_string());
-    let _workbench = EnvGuard::set(
-        "WEGENT_WORKBENCH_HOME",
-        &home.join(".wegent/workbench").display().to_string(),
-    );
-    let _codex = EnvGuard::set(
-        "WEGENT_CODEX_HOME",
-        &home.join(".codex").display().to_string(),
-    );
-    let _claude = EnvGuard::set(
-        "WEGENT_CLAUDE_HOME",
-        &home.join(".claude").display().to_string(),
-    );
-    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root.display().to_string());
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
+    let _executor = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor);
+    let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", home.join(".wegent/workbench"));
+    let _codex = EnvGuard::set("WEGENT_CODEX_HOME", home.join(".codex"));
+    let _claude = EnvGuard::set("WEGENT_CLAUDE_HOME", home.join(".claude"));
+    let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
+    let _home = EnvGuard::set("HOME", &home);
     let app = create_router(AppState::new(RecordingRunner::default()));
     let stored_archive = Arc::new(Mutex::new(Vec::<u8>::new()));
     let storage_url = spawn_storage_server(Arc::clone(&stored_archive)).await;
@@ -1306,27 +1298,4 @@ fn decode_connect_json_messages(bytes: &[u8]) -> Vec<Value> {
         messages.push(serde_json::from_slice(data).unwrap());
     }
     messages
-}
-
-struct EnvGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
 }

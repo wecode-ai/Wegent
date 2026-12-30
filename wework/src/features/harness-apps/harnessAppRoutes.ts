@@ -1,3 +1,4 @@
+import type { HarnessAppRouteTokens } from '@/api/local/harnessApps'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   takeHarnessAppAdditionalProxyTokens,
@@ -5,13 +6,6 @@ import {
   takeHarnessAppDecisionToken,
   takeHarnessAppProxyToken,
 } from './harnessAppTabs'
-
-export interface HarnessAppRouteTokens {
-  proxyToken?: string | null
-  additionalProxyTokens?: readonly string[]
-  contextToken?: string | null
-  decisionToken?: string | null
-}
 
 /**
  * Releases every route registration an installation owns. The routes are

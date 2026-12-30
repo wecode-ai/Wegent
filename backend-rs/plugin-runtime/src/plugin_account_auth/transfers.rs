@@ -28,6 +28,12 @@ use super::credential_cipher::CredentialCipher;
 use super::migrations::{MigrationCreate, MigrationOperation, MigrationResponse};
 use super::{DEVICE_NOT_FOUND, DEVICE_UPGRADE_REQUIRED, migrations, native_credential, route};
 
+mod unstaged;
+mod validation;
+pub(super) use unstaged::abort_unstaged_on;
+use validation::validate_binding_and_plugin;
+pub(super) use validation::validated;
+
 /// `_query(db, user_id).filter(installed_plugin_id == ..., connector_slug == ...)`
 /// ordered by primary-key insertion order; SQLAlchemy's `.all()` keeps the
 /// database's natural order because the query declares no `ORDER BY`.
@@ -165,7 +171,15 @@ pub(super) async fn stage_on<T: MysqlTransaction>(
             .as_ref()
             .and_then(|row| row.json["spec"]["localAuthSources"].get(logical_device));
         let observation = source_observation(&cipher, user_id, &spec, payload, previous)?;
-        if previous == Some(&observation) {
+        if target.as_ref().is_some_and(|row| {
+            super::lifecycle_state::source_unchanged(
+                &row.json["spec"],
+                &definition,
+                previous.unwrap_or(&Value::Null),
+                &observation,
+                super::lifecycle_state::fresh_authorization(&spec, &definition),
+            )
+        }) {
             return Err(AuthFailure::Refusal("plugin_auth_source_unchanged"));
         }
         spec["source_observation"] = observation;
@@ -395,6 +409,12 @@ pub(super) async fn enroll_on<T: MysqlTransaction>(
         .as_str()
         .ok_or(AuthFailure::Internal)?;
     let payload = native_credential::validated_payload(credential, credential_type)?;
+    if spec["recovery_request_id"].is_string()
+        && credential_type == "oauth2"
+        && super::execution::requires_refresh(&payload, super::revocations::unix_seconds())
+    {
+        return Err(AuthFailure::Refusal("plugin_auth_invalid_credential"));
+    }
     lease
         .verify_owned()
         .await
@@ -415,9 +435,15 @@ pub(super) async fn enroll_on<T: MysqlTransaction>(
         .and_then(|row| row.json["spec"]["localAuthSources"].get(device));
     let observation = source_observation(&cipher, user_id, &spec, payload, previous)?;
     if automatic {
+        let fresh_authorization = super::lifecycle_state::fresh_authorization(&spec, &definition);
         if let Some(row) = &target
-            && previous == Some(&observation)
-            && row.json["spec"]["status"] == "connected"
+            && super::lifecycle_state::source_unchanged(
+                &row.json["spec"],
+                &definition,
+                previous.unwrap_or(&Value::Null),
+                &observation,
+                fresh_authorization,
+            )
         {
             super::local_lifecycle::finish_login(transaction, lease, user_id, &spec).await?;
             return connection_reply(&row.name, &row.json["spec"]);
@@ -475,7 +501,9 @@ async fn activate_transfer<T: MysqlTransaction>(
             account
         ])))
     );
-    require_no_pending_transfer(transaction, user_id, source, account).await?;
+    if !(source["recovery_request_id"].is_string() && definition["credentialType"] != "oauth2") {
+        require_no_pending_transfer(transaction, user_id, source, account).await?;
+    }
     let row = connections::find_connection(transaction, user_id, &name).await?;
     let previous = row
         .as_ref()
@@ -487,6 +515,12 @@ async fn activate_transfer<T: MysqlTransaction>(
     ) {
         return Err(AuthFailure::Refusal("plugin_auth_revocation_pending"));
     }
+    super::lifecycle_state::require_refresh_replacement(
+        previous,
+        super::lifecycle_state::fresh_authorization(source, &definition),
+        source["recovery_request_id"].is_string() && definition["credentialType"] != "oauth2",
+        super::revocations::unix_seconds(),
+    )?;
     let revision = source["expected_revision"]
         .as_i64()
         .ok_or(AuthFailure::Internal)?;
@@ -534,6 +568,13 @@ async fn activate_transfer<T: MysqlTransaction>(
     connections::preserve_native_fields(previous, &mut connection);
     let context = connections::credential_context(user_id, &connection);
     connection["credential"] = cipher.encrypt(credential, &context)?;
+    super::recovery::retire_pending(transaction, user_id, previous).await?;
+    super::lifecycle_state::replaced(
+        &mut connection,
+        previous,
+        credential,
+        Some(json!({"kind":"device","id":device,"binding":source["binding"]})),
+    );
     let document = python_json_value(&json!({"spec": connection}));
     lease
         .verify_owned()
@@ -768,17 +809,27 @@ async fn source_sync_target<T: MysqlTransaction>(
         .get("account_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let row: Option<DeviceKindRow> = transaction
-        .fetch_optional(
-            target_statement(),
-            (user_id, source_identity, connector_slug, account_id),
-        )
-        .await
-        .map_err(|_| AuthFailure::Internal)?;
+    let row: Option<DeviceKindRow> = if let Some(name) = spec["recovery_connection_id"].as_str() {
+        connections::find_connection(transaction, user_id, name).await?
+    } else {
+        transaction
+            .fetch_optional(
+                target_statement(),
+                (user_id, source_identity, connector_slug, account_id),
+            )
+            .await
+            .map_err(|_| AuthFailure::Internal)?
+    };
     let Some(row) = row else {
         return Ok(None);
     };
     let current = json_spec(&row);
+    if current["sourceIdentity"] != source_identity
+        || current["connectorSlug"] != connector_slug
+        || current["accountId"] != account_id
+    {
+        return Err(AuthFailure::Refusal("plugin_auth_account_mismatch"));
+    }
     let disabled = current
         .get("status")
         .and_then(Value::as_str)
@@ -799,15 +850,18 @@ async fn source_sync_target<T: MysqlTransaction>(
     if disabled || revoked {
         return Err(AuthFailure::Refusal("plugin_auth_connection_disabled"));
     }
-    validate_current_plugin(transaction, user_id, &current).await?;
-    if current
-        .get("oauthRefresh")
-        .and_then(|refresh| refresh.get("state"))
-        .and_then(Value::as_str)
-        == Some("in_flight")
-    {
-        return Err(AuthFailure::Refusal("plugin_auth_refresh_in_progress"));
-    }
+    let updated_definition = (spec["local_login"] == true
+        && spec["login_generation"].is_string()
+        && current["installedPluginId"] == spec["installed_plugin_id"])
+        .then_some(&spec["auth_definition"]);
+    validate_current_plugin(transaction, user_id, &current, updated_definition).await?;
+    super::lifecycle_state::require_refresh_replacement(
+        &current,
+        super::lifecycle_state::fresh_authorization(spec, &spec["auth_definition"]),
+        spec["recovery_request_id"].is_string()
+            && spec["auth_definition"]["credentialType"] != "oauth2",
+        super::revocations::unix_seconds(),
+    )?;
     Ok(Some(row))
 }
 
@@ -816,6 +870,7 @@ async fn validate_current_plugin<T: MysqlTransaction>(
     transaction: &mut T,
     user_id: i64,
     current: &Value,
+    updated_definition: Option<&Value>,
 ) -> Result<(), AuthFailure> {
     let plugin_id = current
         .get("installedPluginId")
@@ -834,7 +889,8 @@ async fn validate_current_plugin<T: MysqlTransaction>(
         .ok_or(AuthFailure::Internal)?;
     let identity_matches = Value::String(connections::source_identity(source))
         == *current.get("sourceIdentity").unwrap_or(&Value::Null);
-    if !identity_matches || definition != *current.get("authDefinition").unwrap_or(&Value::Null) {
+    if !identity_matches || &definition != updated_definition.unwrap_or(&current["authDefinition"])
+    {
         return Err(AuthFailure::Refusal("plugin_auth_definition_changed"));
     }
     Ok(())
@@ -889,90 +945,5 @@ async fn check_target<T: MysqlTransaction>(
     Ok(())
 }
 
-/// `PluginAuthTransferService._validated` (without `allow_aborted`).
-pub(super) async fn validated<T: MysqlTransaction>(
-    transaction: &mut T,
-    user_id: i64,
-    device_id: &str,
-    spec: &Value,
-) -> Result<(DeviceKindRow, Value), AuthFailure> {
-    validate_binding_and_plugin(transaction, user_id, device_id, spec, false).await
-}
-
-async fn validate_binding_and_plugin<T: MysqlTransaction>(
-    transaction: &mut T,
-    user_id: i64,
-    device_id: &str,
-    spec: &Value,
-    allow_aborted: bool,
-) -> Result<(DeviceKindRow, Value), AuthFailure> {
-    let binding = route::device_binding_on(transaction, user_id, device_id)
-        .await
-        .map_err(binding_failure)?;
-    if spec["device_id"] != binding.logical_device_id
-        || Some(&binding.document) != spec.get("binding")
-    {
-        return Err(AuthFailure::Refusal(
-            "plugin_auth_migration_device_mismatch",
-        ));
-    }
-    if !allow_aborted && spec["state"] == "aborted" {
-        return Err(AuthFailure::Refusal("plugin_auth_source_changed"));
-    }
-    let plugin_id = spec
-        .get("installed_plugin_id")
-        .and_then(Value::as_i64)
-        .ok_or(AuthFailure::Internal)?;
-    let connector_slug = spec
-        .get("connector_slug")
-        .and_then(Value::as_str)
-        .ok_or(AuthFailure::Internal)?;
-    let (plugin, definition) =
-        connections::plugin(transaction, user_id, plugin_id, connector_slug).await?;
-    let source = plugin
-        .json
-        .get("spec")
-        .and_then(|spec| spec.get("source"))
-        .ok_or(AuthFailure::Internal)?;
-    if Value::String(connections::source_identity(source))
-        != *spec.get("source_identity").unwrap_or(&Value::Null)
-        || definition != *spec.get("auth_definition").unwrap_or(&Value::Null)
-    {
-        return Err(AuthFailure::Refusal("plugin_auth_plugin_mismatch"));
-    }
-    Ok((plugin, definition))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_transfer_query_keeps_the_recorded_predicates() {
-        let sql = transfer_statement();
-        assert!(sql.contains("kinds.kind = 'ConnectorTransfer'"));
-        assert!(sql.contains("kinds.namespace = 'plugin-auth'"));
-        assert!(sql.contains(
-            "CASE JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), \
-             '$.\"installed_plugin_id\"') WHEN 'null' THEN NULL ELSE \
-             CAST(JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), \
-             '$.\"installed_plugin_id\"') AS SIGNED INTEGER) END = ?"
-        ));
-        assert!(sql.contains(
-            "CASE JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), \
-             '$.\"connector_slug\"') WHEN 'null' THEN NULL ELSE \
-             JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), \
-             '$.\"connector_slug\"')) END = ?"
-        ));
-        assert!(!sql.contains("ORDER BY"));
-    }
-
-    #[test]
-    fn the_target_query_filters_the_account_identity_with_limit_one() {
-        let sql = target_statement();
-        assert!(sql.contains("'$.\"sourceIdentity\"'"));
-        assert!(sql.contains("'$.\"connectorSlug\"'"));
-        assert!(sql.contains("'$.\"accountId\"'"));
-        assert!(sql.ends_with("LIMIT 1"));
-    }
-}
+mod tests;

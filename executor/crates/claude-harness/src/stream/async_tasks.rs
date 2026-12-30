@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::{non_empty_string_field, ClaudeSubagentUpdate};
+use super::{is_root_result, non_empty_string_field, ClaudeSubagentUpdate};
 
 #[derive(Debug)]
 struct Subagent {
@@ -14,15 +14,25 @@ struct Subagent {
     status: &'static str,
 }
 
+impl Subagent {
+    fn complete(&mut self, status: &'static str, active_tasks: &mut usize) {
+        if self.status == "running" {
+            *active_tasks -= 1;
+        }
+        self.status = status;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ClaudeAsyncTaskTracker {
     tasks: BTreeMap<String, Subagent>,
+    active_tasks: usize,
     result_error: Option<String>,
 }
 
 impl ClaudeAsyncTaskTracker {
     pub fn observe(&mut self, value: &Value) {
-        if value["type"] == "result" && value["parent_tool_use_id"].is_null() {
+        if is_root_result(value) {
             // A later notification can start another parent turn. Only its
             // latest result describes the final subagent accounting.
             self.result_error = result_subagent_error(value);
@@ -34,13 +44,16 @@ impl ClaudeAsyncTaskTracker {
         let tool_use_id = non_empty_string_field(value, "tool_use_id");
         if value["subtype"] == "task_started" && value["task_type"] == "local_agent" {
             if let Some(id) = task_id.or_else(|| tool_use_id.clone()) {
-                self.tasks.insert(
+                let previous = self.tasks.insert(
                     id,
                     Subagent {
                         tool_use_id,
                         status: "running",
                     },
                 );
+                if previous.is_none_or(|task| task.status != "running") {
+                    self.active_tasks += 1;
+                }
             }
             return;
         }
@@ -53,18 +66,18 @@ impl ClaudeAsyncTaskTracker {
             return;
         };
         if let Some(task) = task_id.as_ref().and_then(|id| self.tasks.get_mut(id)) {
-            task.status = status;
+            task.complete(status, &mut self.active_tasks);
         } else if let Some(id) = tool_use_id {
             for task in self.tasks.values_mut() {
                 if task.tool_use_id.as_deref() == Some(id.as_str()) {
-                    task.status = status;
+                    task.complete(status, &mut self.active_tasks);
                 }
             }
         }
     }
 
     pub fn has_active_task(&self) -> bool {
-        self.tasks.values().any(|task| task.status == "running")
+        self.active_tasks != 0
     }
 
     pub(super) fn completion_error(&self) -> Option<String> {

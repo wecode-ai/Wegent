@@ -1,8 +1,10 @@
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
 } from "@wegent/chat-core/runtime-permission";
 import { normalizeModelOptionValue } from "@wegent/chat-core/local-runtime-model";
+import { modelRunnerRuntime } from "@wegent/chat-core/runtime-model-selection";
 export {
   normalizeModelOptionValue,
   normalizeModelOptionAliases,
@@ -13,6 +15,8 @@ import {
 } from "@wegent/chat-core/codex-catalog";
 import { getCloudModelReasoning } from "@wegent/chat-core/model-execution";
 import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
+import { formatModelName, getConfigUi, getModelNameParts } from './model-name'
+export { getModelBaseLabel } from './model-name'
 import {
   MODEL_INTERFACE_REASONING_OPTIONS,
   OPENAI_REASONING_CONTROL,
@@ -77,12 +81,6 @@ interface ModelUiMetadata {
 }
 
 type LabelResolver = (key: string, fallback: string) => string;
-
-const REGION_LABELS: Record<string, string> = {
-  intranet: "内网",
-  public: "公网",
-  overseas: "海外",
-};
 
 const FAMILY_ORDER = [
   "codex-official",
@@ -195,13 +193,6 @@ export const MODEL_FAMILY_CONFIGS: ModelFamilyConfig[] = [
   { id: "other", label: "其他", order: 100, controls: [] },
 ];
 
-function getConfigUi(model: UnifiedModel): Record<string, unknown> {
-  const ui = model.config?.ui;
-  return ui && typeof ui === "object" && !Array.isArray(ui)
-    ? (ui as Record<string, unknown>)
-    : {};
-}
-
 export function isModelPickerDefault(model: UnifiedModel | null): boolean {
   if (!model) return false;
   const ui = getConfigUi(model);
@@ -225,21 +216,60 @@ export function isCodexOfficialModel(model: UnifiedModel | null): boolean {
   return Boolean(model && getWeworkModelKind(model) === "codex-official");
 }
 
+export function supportsPersistentMode(model: UnifiedModel | null): boolean {
+  return model?.type === 'runtime' && getConfigUi(model).supportsPersistentMode === true
+}
+
+export function withPersistentMode(
+  options: ModelOptions,
+  previousReasoning?: string
+): ModelOptions {
+  if (options.reasoning === 'persistent') return options
+  const { reasoningBeforePersistent: _, ...rest } = options
+  return previousReasoning
+    ? { ...rest, reasoningBeforePersistent: previousReasoning, reasoning: 'persistent' }
+    : { ...rest, reasoning: 'persistent' }
+}
+
+/** Keep all unrelated selection and routing fields when reverting to a fixed effort. */
+export function withoutPersistentMode(options: ModelOptions): ModelOptions {
+  if (options.reasoning !== 'persistent') return options
+  const { reasoningBeforePersistent, ...fixed } = options
+  if (reasoningBeforePersistent && reasoningBeforePersistent !== 'persistent') {
+    fixed.reasoning = reasoningBeforePersistent
+  } else {
+    delete fixed.reasoning
+  }
+  return fixed
+}
+
 export function isModelInterfaceModel(model: UnifiedModel | null): boolean {
   if (!model) return false;
   const kind = getWeworkModelKind(model);
   return kind === "model-interface" || kind.startsWith("model-interface:");
 }
 
-export function modelSelectionKey(model: UnifiedModel): string {
-  return JSON.stringify([
+function modelIdentity(model: UnifiedModel): string[] {
+  return [
     model.type,
-    model.name,
+    modelConfigString(model, "providerModelFamilyId") || model.name,
     modelConfigString(model, "codexProviderId") ||
       (model.type === "runtime" ? (model.runtime?.provider ?? "") : ""),
     model.namespace ?? "",
     String(model.resourceUserId ?? ""),
-  ]);
+  ];
+}
+
+/** Per-tool preferences already include the tool in their storage key. */
+export function modelSelectionKeyWithinTool(model: UnifiedModel): string {
+  return JSON.stringify(modelIdentity(model));
+}
+
+export function modelSelectionKey(model: UnifiedModel): string {
+  const identity = modelIdentity(model);
+  const runtime = modelRunnerRuntime(model);
+  if (runtime) identity.push(runtime);
+  return JSON.stringify(identity);
 }
 
 export function isSameModelSelection(
@@ -362,24 +392,6 @@ function familyOrderValue(familyId: string, configuredOrder: number): number {
   return baseOrder >= 0 ? baseOrder : configuredOrder;
 }
 
-function inferRegion(model: UnifiedModel): string | undefined {
-  const explicit = getConfigUi(model).region;
-  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
-
-  const text = [model.displayName, model.name, model.modelId]
-    .filter(Boolean)
-    .join(" ");
-  if (text.includes("海外") || /overseas/i.test(text)) return "overseas";
-  if (text.includes("公网") || /public/i.test(text)) return "public";
-  if (text.includes("内网") || /intranet|internal/i.test(text))
-    return "intranet";
-  return undefined;
-}
-
-function stripRegionPrefix(label: string): string {
-  return label.replace(/^(内网|公网|海外)\s*[:：]\s*/, "").trim();
-}
-
 function getExplicitSupportedControls(
   ui: Record<string, unknown>,
 ): Set<string> {
@@ -417,7 +429,7 @@ function getSupportedReasoningEfforts(ui: Record<string, unknown>): string[] {
       values
         .filter((value): value is string => typeof value === "string")
         .map((value) => normalizeModelOptionValue("reasoning", value) ?? value)
-        .filter(Boolean),
+        .filter(value => value && value !== 'persistent'),
     ),
   );
 }
@@ -487,7 +499,7 @@ function catalogReasoningLevels(
         .map(
           (effort) => normalizeModelOptionValue("reasoning", effort) ?? effort,
         )
-        .filter(Boolean),
+        .filter(effort => effort && effort !== 'persistent'),
     ),
   );
   if (efforts.length === 0) return null;
@@ -519,10 +531,6 @@ export function getModelUiMetadata(model: UnifiedModel): ModelUiMetadata {
   const defaultReasoningEffort =
     ui.defaultReasoningEffort ?? getCloudModelReasoning(model).effort;
   const reasoningEfforts = ui.reasoningEfforts ?? ui.supportedReasoningEfforts;
-  const modelLabel =
-    typeof ui.modelLabel === "string" && ui.modelLabel.trim()
-      ? ui.modelLabel.trim()
-      : stripRegionPrefix(model.displayName || model.modelId || model.name);
   const sortOrder = typeof ui.sortOrder === "number" ? ui.sortOrder : 100;
   const familyLabel =
     typeof ui.familyLabel === "string" && ui.familyLabel.trim()
@@ -532,8 +540,7 @@ export function getModelUiMetadata(model: UnifiedModel): ModelUiMetadata {
   return {
     family: inferModelFamily(model),
     familyLabel,
-    region: inferRegion(model),
-    modelLabel,
+    ...getModelNameParts(model, model.modelId || model.name, ui),
     sortOrder,
     supportedControls: getExplicitSupportedControls(ui),
     reasoningEffortsDeclared: Array.isArray(reasoningEfforts),
@@ -667,9 +674,6 @@ export function getModelDisplayLabel(
 
   const metadata = getModelUiMetadata(model);
   const controls = getControlsForModel(model);
-  const regionLabel = metadata.region
-    ? (REGION_LABELS[metadata.region] ?? metadata.region)
-    : "";
   const controlLabels = controls
     .filter((control) => control.includeInLabel !== "never")
     .map((control) => {
@@ -687,10 +691,7 @@ export function getModelDisplayLabel(
     })
     .filter(Boolean);
 
-  return [
-    regionLabel ? `${regionLabel}:${metadata.modelLabel}` : metadata.modelLabel,
-    ...controlLabels,
-  ].join(" ");
+  return [formatModelName(metadata), ...controlLabels].join(' ')
 }
 
 function resolveOptionLabel(
@@ -715,7 +716,11 @@ function selectedControlValue(
   control: ModelControlConfig,
   options: ModelOptions,
 ): string {
-  const selected = normalizeModelOptionValue(control.id, options[control.id]);
+  const value =
+    control.id === 'reasoning' && options.reasoning === 'persistent'
+      ? options.reasoningBeforePersistent
+      : options[control.id]
+  const selected = normalizeModelOptionValue(control.id, value)
   return control.options.some((option) => option.value === selected)
     ? selected!
     : control.defaultValue;
@@ -723,7 +728,7 @@ function selectedControlValue(
 
 function presetReasoning(options: ModelOptions): string | undefined {
   const intent = options[MODEL_SELECTION_OPTION];
-  return intent && intent !== "model"
+  return intent && intent !== 'model' && options.reasoning !== 'persistent'
     ? normalizeModelOptionValue("reasoning", options.reasoning)
     : undefined;
 }
@@ -732,6 +737,9 @@ export function getSelectedReasoningOption(
   model: UnifiedModel | null,
   options: ModelOptions,
 ): ModelControlOption | undefined {
+  if (options.reasoning === 'persistent' && supportsPersistentMode(model)) {
+    return reasoningOption('persistent')
+  }
   const preset = presetReasoning(options);
   if (preset) return reasoningOption(preset);
   const control = getControlsForModel(model).find(
@@ -746,6 +754,7 @@ export function getSelectedModelDisplayLabel(
   model: UnifiedModel | null,
   options: ModelOptions = {},
   resolveLabel?: LabelResolver,
+  includeProvider = true,
 ): string {
   if (!model) return "";
 
@@ -753,9 +762,6 @@ export function getSelectedModelDisplayLabel(
   const controls = getControlsForModel(model).filter(
     (control) => control.id !== "reasoning",
   );
-  const regionLabel = metadata.region
-    ? (REGION_LABELS[metadata.region] ?? metadata.region)
-    : "";
   const controlLabels = controls
     .map((control) => {
       const selected = selectedControlValue(control, options);
@@ -775,8 +781,12 @@ export function getSelectedModelDisplayLabel(
     })
     .filter(Boolean);
 
+  const providerLabel = includeProvider
+    ? modelConfigString(model, "harnessProviderLabel")
+    : "";
+  const modelLabel = formatModelName(metadata)
   return [
-    regionLabel ? `${regionLabel}:${metadata.modelLabel}` : metadata.modelLabel,
+    providerLabel ? `${providerLabel} · ${modelLabel}` : modelLabel,
     resolveOptionSummaryLabel(
       getSelectedReasoningOption(model, options),
       resolveLabel,
@@ -824,7 +834,13 @@ export function normalizeModelOptions(
     permissionMode === "workspace-write" ||
     permissionMode === "full-access"
   ) {
-    normalized.permissionMode = permissionMode;
+    const supportedPermissionModes = restrictedRuntimePermissionModes(model);
+    if (
+      !supportedPermissionModes ||
+      supportedPermissionModes.includes(permissionMode)
+    ) {
+      normalized.permissionMode = permissionMode;
+    }
   }
   if (options[RUNTIME_COMMAND_APPROVAL_OPTION] !== undefined) {
     normalized[RUNTIME_COMMAND_APPROVAL_OPTION] =
@@ -835,6 +851,10 @@ export function normalizeModelOptions(
   }
   const presetEffort = presetReasoning(options);
   if (presetEffort) normalized.reasoning = presetEffort;
+  if (options.reasoning === 'persistent' && supportsPersistentMode(model)) {
+    if (normalized.reasoning) normalized.reasoningBeforePersistent = normalized.reasoning
+    normalized.reasoning = 'persistent'
+  }
   // Native task routing is execution identity, not a model-picker control.
   if (model.type === "runtime" && options.runnerModelProvider) {
     normalized.runnerModelProvider = options.runnerModelProvider;
@@ -892,7 +912,7 @@ function compareCodexPickerModels(
   );
 }
 
-export function groupModelsByFamily(models: UnifiedModel[]) {
+export function groupModelsByFamily(models: UnifiedModel[], includeHidden = false) {
   const groups = new Map<
     string,
     { models: UnifiedModel[]; familyLabel?: string }
@@ -900,12 +920,14 @@ export function groupModelsByFamily(models: UnifiedModel[]) {
   for (const model of models) {
     const metadata = getModelUiMetadata(model);
     const family = metadata.family;
-    if (HIDDEN_MODEL_FAMILIES.has(family)) continue;
+    if (!includeHidden && HIDDEN_MODEL_FAMILIES.has(family)) continue;
     const group = groups.get(family);
-    groups.set(family, {
-      models: [...(group?.models ?? []), model],
-      familyLabel: group?.familyLabel ?? metadata.familyLabel,
-    });
+    if (group) {
+      group.models.push(model);
+      group.familyLabel ??= metadata.familyLabel;
+    } else {
+      groups.set(family, { models: [model], familyLabel: metadata.familyLabel });
+    }
   }
 
   return [...groups.entries()]

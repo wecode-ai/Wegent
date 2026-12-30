@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import {
+  CONVERSATION_SCROLL_WRITE_SOURCE,
+  observeConversationScrollIntentReset,
+  observeConversationScrollWrites,
+} from './conversationScrollWrite'
+import {
   createConversationScrollState,
   type ConversationScrollInput,
 } from './conversationScrollState'
@@ -11,17 +16,85 @@ import {
 } from './conversationViewportCache'
 import { createMarkdownWindowingScope } from '../markdown/MarkdownWindowingScope'
 import { createMessageListViewportPort } from './messageListViewportPort'
+import { restoreConversationAnchor } from './conversationScrollGeometry'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
-it('offers to jump to latest after restoring a reading position without a native scroll event', () => {
+it('keeps the opened message readable as a short transcript fills in, then follows a local send', () => {
+  const viewport = document.createElement('div')
+  let height = 431
+  Object.defineProperties(viewport, {
+    clientHeight: { value: height },
+    scrollHeight: { get: () => height },
+  })
+  const prompt = {
+    id: 'prompt',
+    role: 'user',
+    content: 'Review',
+    status: 'done',
+    createdAt: '',
+  } as const
+  const context = { ...prompt, id: 'context', role: 'assistant' } as const
+  const input: ConversationScrollInput = {
+    messages: [prompt, context],
+    scrollRef: { current: viewport },
+    initialScrollPosition: 'latest',
+    messageTarget: { messageId: context.id, requestKey: 'open' },
+  }
+  const ports = {
+    scrollRef: input.scrollRef,
+    externalScrollInteractionRef: undefined,
+    contentRef: { current: null },
+    virtualizerRef: { current: null },
+    owner: { lease: null },
+  }
+  const state = createConversationScrollState(null, input)
+  const dispose = state.subscribe(() => {})
+  try {
+    state.update({ ...input, messages: [], messageTarget: undefined }, ports)
+    // The child starts navigation before the controller commits the first page.
+    state.handleTurnNavigationScrollTargetChange(context.id)
+    state.update(input, ports)
+    state.handleTurnNavigationScrollTargetChange(null)
+    height = 581
+    state.handleContentLayoutChange()
+    expect(viewport.scrollTop).toBe(0)
+    const messages = [...input.messages, { ...prompt, id: 'answer' }, { ...context, id: 'result' }]
+    state.update({ ...input, messages }, ports)
+    expect(viewport.scrollTop).toBe(0)
+    expect(state.getSnapshot().showScrollButton).toBe(true)
+    // A local send can precede the next message while earlier pages are loading.
+    const latest = { ...input, messageTarget: 'latest', loading: true, messages } as const
+    state.update(latest, ports)
+    expect(viewport.scrollTop).toBe(150)
+    height += 40
+    state.update({ ...latest, messages: [...messages, { ...prompt, id: 'followup' }] }, ports)
+    expect(viewport.scrollTop).toBe(190)
+  } finally {
+    dispose()
+  }
+})
+
+it('offers a jump after restoring a reader and follows a growing bottom during the jump', () => {
   const key = 'restore-reading'
   cacheConversationScrollSnapshot(key, { pinnedToBottom: false, distanceFromBottomPx: 600 })
+  const requestFrame = vi.fn((_callback: FrameRequestCallback) => 1)
+  vi.stubGlobal('requestAnimationFrame', requestFrame)
+  vi.stubGlobal('performance', { now: () => 0 })
   const viewport = document.createElement('div')
+  let height = 1600
   Object.defineProperties(viewport, {
     clientHeight: { value: 400 },
-    scrollHeight: { value: 1600 },
+    scrollHeight: { get: () => height },
+    scrollTo: {
+      value: ({ top, behavior }: ScrollToOptions) => {
+        if (behavior !== 'smooth') viewport.scrollTop = top ?? 0
+      },
+    },
   })
   const input: ConversationScrollInput = {
     messages: [{ id: 'reply', role: 'assistant', content: 'Done', status: 'done', createdAt: '' }],
@@ -38,6 +111,22 @@ it('offers to jump to latest after restoring a reading position without a native
   })
   expect(viewport.scrollTop).toBe(600)
   expect(state.getSnapshot().showScrollButton).toBe(true)
+
+  state.handleScrollToBottom()
+  expect(state.getSnapshot().showScrollButton).toBe(false)
+  requestFrame.mock.lastCall?.[0](100)
+  expect(viewport.scrollTop).toBeGreaterThan(600)
+  expect(viewport.scrollTop).toBeLessThan(1200)
+  const beforeGrowth = viewport.scrollTop
+  state.endInput()
+  height += 300
+  state.handleContentLayoutChange()
+  requestFrame.mock.lastCall?.[0](116)
+  expect(viewport.scrollTop).toBeGreaterThan(beforeGrowth)
+  expect(viewport.scrollTop - beforeGrowth).toBeLessThan(300)
+  requestFrame.mock.lastCall?.[0](260)
+  expect(viewport.scrollTop).toBe(1500)
+  expect(getConversationScrollSnapshot(key)?.pinnedToBottom).toBe(true)
   dispose()
   evictConversationViewport(key)
 })
@@ -173,7 +262,65 @@ it.each(['message-item', null] as const)('restores same-height anchor for %s', i
   }
 })
 
-it.each(['done', 'streaming'] as const)('restores the visible %s tail in the same commit', status => {
+it.each([
+  [0, 0],
+  [24, 0],
+  [24, 24],
+])('persists rewritten Markdown with %ipx growth and %ipx movement', async (delta, shift) => {
+  const key = 'streaming-math-reader'
+  let height = 1600
+  let top = 614
+  const viewport = document.body.appendChild(document.createElement('div'))
+  viewport.innerHTML = '<div data-message-id="reply"><p data-scroll-anchor>Read $x</p></div>'
+  const paragraph = viewport.querySelector('p')!
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 400 },
+    scrollHeight: { get: () => height },
+  })
+  viewport.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400)
+  paragraph.getBoundingClientRect = () => new DOMRect(0, top - viewport.scrollTop, 600, 24)
+  const input: ConversationScrollInput = {
+    messages: [
+      { id: 'reply', role: 'assistant', content: 'Read $x', status: 'streaming', createdAt: '' },
+    ],
+    scrollRef: { current: viewport },
+  }
+  const state = createConversationScrollState(key, input)
+  const dispose = state.subscribe(() => {})
+  try {
+    state.update(input, {
+      scrollRef: input.scrollRef,
+      externalScrollInteractionRef: undefined,
+      contentRef: { current: viewport },
+      virtualizerRef: { current: null },
+      owner: { lease: null },
+    })
+    viewport.scrollTop = 600
+    state.markInput(new WheelEvent('wheel', { deltaY: -600 }))
+    state.scroll()
+    state.endInput()
+    expect(getConversationScrollSnapshot(key)?.anchor?.text).toBe('Read $x')
+
+    // Closing the math delimiter can coincide with reflow above the same paragraph.
+    height += delta
+    top += shift
+    paragraph.innerHTML = 'Read <span>x</span>'
+    state.handleContentLayoutChange()
+    // Leave before any further scrollend. The deferred cleanup persists the last snapshot.
+    dispose()
+    await Promise.resolve()
+    const saved = getConversationScrollSnapshot(key)!
+    expect(saved.anchor?.text).toBe('Read x')
+    viewport.scrollTop = 550
+    expect(restoreConversationAnchor(viewport, saved)).toBe(true)
+    expect(viewport.scrollTop).toBe(600 + shift)
+  } finally {
+    viewport.remove()
+    evictConversationViewport(key)
+  }
+})
+
+it.each(['done', 'streaming'] as const)('restores the visible %s tail in one commit', status => {
   const viewport = document.createElement('div')
   const content = viewport.appendChild(document.createElement('div'))
   const disconnect = vi.fn()
@@ -249,6 +396,49 @@ it.each(['done', 'streaming'] as const)('restores the visible %s tail in the sam
   dispose()
 })
 
+it('skips intermediate virtual rows when jumping more than two viewports to the end', () => {
+  const viewport = document.createElement('div')
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 400 },
+    scrollHeight: { value: 20000 },
+    scrollTo: {
+      value: ({ top, behavior }: ScrollToOptions) => {
+        if (behavior !== 'smooth') viewport.scrollTop = top ?? 0
+      },
+    },
+  })
+  const input: ConversationScrollInput = {
+    messages: [{ id: 'tail', role: 'assistant', content: 'Done', status: 'done', createdAt: '' }],
+    scrollRef: { current: viewport },
+  }
+  const engine = {
+    options: { count: 100, scrollMargin: 0, overscan: 2 },
+    range: { endIndex: 4 },
+    getTotalSize: () => viewport.scrollHeight,
+    setOptions: vi.fn(),
+    cancelScroll: vi.fn(),
+  } as unknown as ConversationVirtualizer
+  const state = createConversationScrollState(null, input)
+  const dispose = state.subscribe(() => {})
+  state.update(input, {
+    scrollRef: input.scrollRef,
+    externalScrollInteractionRef: undefined,
+    contentRef: { current: null },
+    virtualizerRef: { current: engine },
+    owner: { lease: null },
+  })
+  state.markInput(new WheelEvent('wheel', { deltaY: -18000 }))
+  viewport.scrollTop = 1600
+  state.scroll()
+  state.endInput()
+  expect(state.getSnapshot().showScrollButton).toBe(true)
+
+  state.handleScrollToBottom()
+  expect(viewport.scrollTop).toBe(19600)
+  expect(state.getSnapshot()).toMatchObject({ showScrollButton: false, virtualAnchorToEnd: true })
+  dispose()
+})
+
 it('retargets native follow on layout changes and ignores earlier scrollend events', () => {
   let nextFrameId = 0
   const requestFrame = vi.fn((_callback: FrameRequestCallback) => ++nextFrameId)
@@ -302,6 +492,12 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
   expect(readScrollHeight).toHaveBeenCalledOnce()
   expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 1360, behavior: 'smooth' })
   expect(state.getSnapshot().virtualAnchorToEnd).toBe(false)
+
+  const readOffset = vi.spyOn(viewport, 'scrollTop', 'get')
+  viewport.scrollTop = 900
+  state.scroll()
+  expect(readOffset).not.toHaveBeenCalled()
+  readOffset.mockRestore()
 
   scrollHeight += 100
   state.handleVirtualLayoutChange()
@@ -421,6 +617,87 @@ it('restores the bottom immediately after width changes even while streaming', (
   expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount + 1)
   requestFrame.mock.calls[previousFrameCount][0](32)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 2960, behavior: 'smooth' })
+  releaseContent()
+  dispose()
+})
+
+it('notifies scroll intent reset on user input and jump-to-bottom and marks smooth follow writes non-instant', () => {
+  let nextFrameId = 1
+  const requestFrame = vi
+    .spyOn(window, 'requestAnimationFrame')
+    .mockImplementation(() => nextFrameId++)
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+  let notifyResize = () => {}
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        notifyResize = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const viewport = document.createElement('div')
+  const content = viewport.appendChild(document.createElement('div'))
+  let scrollHeight = 2000
+  viewport.scrollTop = 1360
+  Object.defineProperties(viewport, {
+    clientWidth: { value: 736 },
+    clientHeight: { value: 640 },
+    scrollHeight: { get: () => scrollHeight },
+    scrollTo: {
+      value: vi.fn(({ top, behavior }: ScrollToOptions) => {
+        if (behavior !== 'smooth') viewport.scrollTop = top ?? 0
+      }),
+    },
+  })
+  const intentResets = vi.fn()
+  const writes: Array<{ source: number; instant: boolean }> = []
+  const stopIntent = observeConversationScrollIntentReset(viewport, intentResets)
+  const stopWrites = observeConversationScrollWrites(viewport, event => {
+    writes.push({ source: event.source, instant: event.instant })
+  })
+  const message = {
+    id: 'reply',
+    role: 'assistant',
+    content: 'Start',
+    status: 'streaming',
+    createdAt: '',
+  } as const
+  const input = { messages: [message], scrollRef: { current: viewport } }
+  const ports = {
+    scrollRef: input.scrollRef,
+    externalScrollInteractionRef: undefined,
+    contentRef: { current: content },
+    virtualizerRef: { current: null },
+    owner: { lease: null },
+  }
+  const state = createConversationScrollState(null, input)
+  const dispose = state.subscribe(() => {})
+  state.update(input, ports)
+  const releaseContent = state.bindContent(content, ports)
+
+  // Smooth follow records a non-instant controllerBottom write.
+  scrollHeight = 2600
+  state.update({ ...input, messages: [{ ...message, content: 'Start and continue' }] }, ports)
+  notifyResize()
+  requestFrame.mock.lastCall?.[0](16)
+  expect(writes).toContainEqual({
+    source: CONVERSATION_SCROLL_WRITE_SOURCE.controllerBottom,
+    instant: false,
+  })
+
+  // User wheel input and jump-to-bottom both immediately notify intent reset,
+  // even when the viewport is already at the bottom.
+  state.markInput(new WheelEvent('wheel', { deltaY: -40 }))
+  expect(intentResets).toHaveBeenCalledTimes(1)
+  viewport.scrollTop = scrollHeight - 640
+  state.handleScrollToBottom()
+  expect(intentResets).toHaveBeenCalledTimes(2)
+
+  stopIntent()
+  stopWrites()
   releaseContent()
   dispose()
 })

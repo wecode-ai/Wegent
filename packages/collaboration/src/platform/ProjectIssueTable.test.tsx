@@ -6,10 +6,11 @@ import { sdkSelectValue } from '../test/selectControl'
 // SPDX-License-Identifier: Apache-2.0
 
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { CollaborationAssignment, CollaborationIssue } from '../types'
+import { createCollaborationTranslator } from '../i18n'
 import { ProjectIssueTable } from './ProjectIssueTable'
 import { visibleIssueAssignments } from './model'
 
@@ -68,20 +69,8 @@ const secondAssignment = {
 } satisfies CollaborationAssignment
 
 describe('ProjectIssueTable', () => {
-  let container: HTMLDivElement
-  let root: Root
 
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot()
 
   function render(
     assignmentsByIssueId: Record<string, CollaborationAssignment[]>,
@@ -90,7 +79,7 @@ describe('ProjectIssueTable', () => {
     projectKey?: string
   ) {
     act(() => {
-      root.render(
+      view.root.render(
         <ProjectIssueTable
           issues={issues}
           assignmentsByIssueId={assignmentsByIssueId}
@@ -131,31 +120,33 @@ describe('ProjectIssueTable', () => {
         />
       )
     }
-    act(() => root.render(<FilteredTable />))
+    act(() => view.root.render(<FilteredTable />))
     expect(
-      container.querySelector('[data-testid="collaboration-issue-table-empty"]')
+      view.container.querySelector('[data-testid="collaboration-issue-table-empty"]')
     ).not.toBeNull()
-    const create = container.querySelector<HTMLButtonElement>(
+    const create = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="collaboration-issue-table-empty-create"]'
     )!
     act(() => create.click())
     expect(onCreate).toHaveBeenCalledOnce()
-    expect(container.querySelectorAll('.collaboration-primary-button')).toHaveLength(1)
+    expect(view.container.querySelectorAll('.collaboration-primary-button')).toHaveLength(1)
     act(() =>
-      container
+      view.container
         .querySelector<HTMLButtonElement>('[data-testid="restore-milestone-filter"]')!
         .click()
     )
-    expect(container.querySelector('[data-testid="collaboration-issue-table-empty"]')).toBeNull()
-    expect(container.textContent).toContain(issue.title)
-    expect(container.querySelectorAll('.collaboration-primary-button')).toHaveLength(1)
+    expect(view.container.querySelector('[data-testid="collaboration-issue-table-empty"]')).toBeNull()
+    expect(view.container.textContent).toContain(issue.title)
+    expect(view.container.querySelectorAll('.collaboration-primary-button')).toHaveLength(1)
   })
 
   it('opens an issue through a native keyboard-accessible button', () => {
     const onOpen = render({ [issue.id]: [assignment] })
-    const trigger = container.querySelector('tbody tr button[title]') as HTMLButtonElement
+    const trigger = view.container.querySelector(
+      'tbody tr button[data-tooltip-label]'
+    ) as HTMLButtonElement
     expect(trigger.tagName).toBe('BUTTON')
-    expect(trigger.title).toBe(issue.title)
+    expect(trigger.getAttribute('data-tooltip-label')).toBe(issue.title)
     trigger.focus()
     expect(document.activeElement).toBe(trigger)
 
@@ -179,33 +170,33 @@ describe('ProjectIssueTable', () => {
   it('uses stable business-column widths instead of compressing filter headers', () => {
     render({ [issue.id]: [assignment] }, vi.fn(), [issue], 'PROJ')
 
-    expect(container.querySelector('col.collaboration-issue-table-col-status')).not.toBeNull()
-    expect(container.querySelector('col.collaboration-issue-table-col-assignee')).not.toBeNull()
-    expect(container.querySelector('col.collaboration-issue-table-col-tags')).not.toBeNull()
-    expect(container.querySelector('col.collaboration-issue-table-col-start')).not.toBeNull()
-    expect(container.querySelector('col.collaboration-issue-table-col-due')).not.toBeNull()
+    expect(view.container.querySelector('col.collaboration-issue-table-col-status')).not.toBeNull()
+    expect(view.container.querySelector('col.collaboration-issue-table-col-assignee')).not.toBeNull()
+    expect(view.container.querySelector('col.collaboration-issue-table-col-tags')).not.toBeNull()
+    expect(view.container.querySelector('col.collaboration-issue-table-col-start')).not.toBeNull()
+    expect(view.container.querySelector('col.collaboration-issue-table-col-due')).not.toBeNull()
     expect(
-      container.querySelector('[data-testid="collaboration-issue-table-sort-status"] span')
+      view.container.querySelector('[data-testid="collaboration-issue-table-sort-status"] span')
         ?.textContent
     ).toBe('Status')
     expect(
-      container.querySelector('[data-testid="collaboration-issue-table-status-filter"]')
+      view.container.querySelector('[data-testid="collaboration-issue-table-status-filter"]')
     ).not.toBeNull()
-    expect(container.textContent).toContain('Start')
-    expect(container.textContent).toContain('End')
-    expect(container.querySelector('.collaboration-issue-key')).toBeNull()
-    expect(container.textContent).not.toContain('PROJ-1')
+    expect(view.container.textContent).toContain('Start')
+    expect(view.container.textContent).toContain('End')
+    expect(view.container.querySelector('.collaboration-issue-key')).toBeNull()
+    expect(view.container.textContent).not.toContain('PROJ-1')
   })
 
   it('shows real assignment target names and preserves an authoritative empty list', () => {
     render({ [issue.id]: [assignment] })
-    expect(container.textContent).toContain('真实智能体')
-    expect(container.textContent).not.toContain('旧负责人')
+    expect(view.container.textContent).toContain('真实智能体')
+    expect(view.container.textContent).not.toContain('旧负责人')
 
     render({ [issue.id]: [] })
-    expect(container.textContent).toContain('—')
-    expect(container.textContent).not.toContain('Issue 内分配')
-    expect(container.textContent).not.toContain('旧负责人')
+    expect(view.container.textContent).toContain('—')
+    expect(view.container.textContent).not.toContain('Issue 内分配')
+    expect(view.container.textContent).not.toContain('旧负责人')
     expect(visibleIssueAssignments(issue, [])).toEqual([])
     expect(visibleIssueAssignments(issue, undefined)).toEqual([])
   })
@@ -220,25 +211,25 @@ describe('ProjectIssueTable', () => {
       [issue, secondIssue]
     )
 
-    const rows = () => container.querySelectorAll('[data-testid^="collaboration-issue-table-row-"]')
+    const rows = () => view.container.querySelectorAll('[data-testid^="collaboration-issue-table-row-"]')
     const change = async (testId: string, value: string) => {
-      const select = container.querySelector(`[data-testid="${testId}"]`) as HTMLElement
+      const select = view.container.querySelector(`[data-testid="${testId}"]`) as HTMLElement
       await sdkSelectValue(select, value)
     }
 
     await change('collaboration-issue-table-status-filter', 'in_progress')
     expect(rows()).toHaveLength(1)
-    expect(container.textContent).toContain(secondIssue.title)
+    expect(view.container.textContent).toContain(secondIssue.title)
 
     await change('collaboration-issue-table-status-filter', '')
     await change('collaboration-issue-table-assignee-filter', 'agent:agent-1')
     expect(rows()).toHaveLength(1)
-    expect(container.textContent).toContain(issue.title)
+    expect(view.container.textContent).toContain(issue.title)
 
     await change('collaboration-issue-table-assignee-filter', '')
     await change('collaboration-issue-table-tag-filter', 'backend')
     expect(rows()).toHaveLength(1)
-    expect(container.textContent).toContain(secondIssue.title)
+    expect(view.container.textContent).toContain(secondIssue.title)
   })
 
   it('sorts filtered issues by sortable table columns', () => {
@@ -262,11 +253,11 @@ describe('ProjectIssueTable', () => {
     )
 
     const visibleTitles = () =>
-      [...container.querySelectorAll('.collaboration-issue-title')].map(node => node.textContent)
-    const titleHeader = container
+      [...view.container.querySelectorAll('.collaboration-issue-title')].map(node => node.textContent)
+    const titleHeader = view.container
       .querySelector('[data-testid="collaboration-issue-table-sort-title"]')
       ?.closest('th')
-    const titleSort = container.querySelector(
+    const titleSort = view.container.querySelector(
       '[data-testid="collaboration-issue-table-sort-title"]'
     ) as HTMLButtonElement
 
@@ -278,7 +269,7 @@ describe('ProjectIssueTable', () => {
     expect(visibleTitles()).toEqual([undatedSecondIssue.title, datedIssue.title])
     expect(titleHeader?.getAttribute('aria-sort')).toBe('descending')
 
-    const startSort = container.querySelector(
+    const startSort = view.container.querySelector(
       '[data-testid="collaboration-issue-table-sort-start_at"]'
     ) as HTMLButtonElement
     act(() => startSort.click())
@@ -295,7 +286,7 @@ describe('ProjectIssueTable', () => {
       [issue, secondIssue],
       'PROJ'
     )
-    const status = container.querySelector(
+    const status = view.container.querySelector(
       '[data-testid="collaboration-issue-table-status-filter"]'
     ) as HTMLElement
     await sdkSelectValue(status, 'in_progress')
@@ -304,7 +295,7 @@ describe('ProjectIssueTable', () => {
 
     expect(await sdkSelectValue(status)).toBe('')
     expect(
-      container.querySelectorAll('[data-testid^="collaboration-issue-table-row-"]')
+      view.container.querySelectorAll('[data-testid^="collaboration-issue-table-row-"]')
     ).toHaveLength(1)
   })
 
@@ -316,9 +307,17 @@ describe('ProjectIssueTable', () => {
         'worktree_persistent_storage_unverified: Persistent Worktree storage is not verified',
     } satisfies CollaborationIssue
     act(() => {
-      root.render(
+      view.root.render(
         <ProjectIssueTable
-          issues={[failedIssue]}
+          issues={[
+            failedIssue,
+            {
+              ...failedIssue,
+              id: 'missing-credentials',
+              execution_error: '401 Unauthorized: Missing authentication credentials',
+            },
+          ]}
+          translate={createCollaborationTranslator('en')}
           assignmentsByIssueId={{ [failedIssue.id]: [assignment] }}
           emptyLabel="Empty"
           issueLabel="Issue"
@@ -331,17 +330,21 @@ describe('ProjectIssueTable', () => {
       )
     })
 
-    const cell = container.querySelector(
+    const cell = view.container.querySelector(
       `[data-testid="collaboration-issue-table-execution-${failedIssue.id}"]`
     ) as HTMLTableCellElement
     expect(cell.textContent).toBe('failed')
-    expect(cell.title).toBe(failedIssue.execution_error)
+    expect(cell.getAttribute('data-tooltip-label')).toBe(failedIssue.execution_error)
+    const authCell = view.container.querySelector(
+      '[data-testid="collaboration-issue-table-execution-missing-credentials"]'
+    )
+    expect(authCell?.getAttribute('data-tooltip-label')).toContain('on the execution device')
   })
 
   it('selects visible issues and applies a batch status update', async () => {
     const onBulkStatusChange = vi.fn().mockResolvedValue([])
     act(() => {
-      root.render(
+      view.root.render(
         <ProjectIssueTable
           issues={[issue, secondIssue]}
           assignmentsByIssueId={{
@@ -360,21 +363,21 @@ describe('ProjectIssueTable', () => {
       )
     })
 
-    const selectAll = container.querySelector(
+    const selectAll = view.container.querySelector(
       '[data-testid="collaboration-issue-table-select-all"]'
     ) as HTMLInputElement
     act(() => {
       selectAll.click()
     })
     expect(
-      container.querySelector('[data-testid="collaboration-issue-table-batch"]')
+      view.container.querySelector('[data-testid="collaboration-issue-table-batch"]')
     ).not.toBeNull()
 
-    const batchStatus = container.querySelector(
+    const batchStatus = view.container.querySelector(
       '[data-testid="collaboration-issue-table-batch-status"]'
     ) as HTMLElement
     await sdkSelectValue(batchStatus, 'in_progress')
-    const apply = container.querySelector(
+    const apply = view.container.querySelector(
       '[data-testid="collaboration-issue-table-batch-apply"]'
     ) as HTMLButtonElement
     await act(async () => {
@@ -382,7 +385,7 @@ describe('ProjectIssueTable', () => {
     })
 
     expect(onBulkStatusChange).toHaveBeenCalledWith([issue, secondIssue], 'in_progress')
-    expect(container.querySelector('[data-testid="collaboration-issue-table-batch"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="collaboration-issue-table-batch"]')).toBeNull()
   })
 
   it.each(['all', 'partial', 'unexpected'] as const)(
@@ -396,7 +399,7 @@ describe('ProjectIssueTable', () => {
       if (mode === 'unexpected')
         onBulkStatusChange.mockRejectedValueOnce(new Error('Network unavailable'))
       act(() =>
-        root.render(
+        view.root.render(
           <ProjectIssueTable
             issues={[issue, secondIssue]}
             assignmentsByIssueId={{}}
@@ -413,25 +416,25 @@ describe('ProjectIssueTable', () => {
       )
       act(() =>
         (
-          container.querySelector(
+          view.container.querySelector(
             '[data-testid="collaboration-issue-table-select-all"]'
           ) as HTMLInputElement
         ).click()
       )
       await sdkSelectValue(
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-table-batch-status"]'
         ) as HTMLElement,
         'in_progress'
       )
       const apply = () =>
         (
-          container.querySelector(
+          view.container.querySelector(
             '[data-testid="collaboration-issue-table-batch-apply"]'
           ) as HTMLButtonElement
         ).click()
       await act(async () => apply())
-      const error = container.querySelector(
+      const error = view.container.querySelector(
         '[data-testid="collaboration-issue-table-batch-error"]'
       )!
       expect(error.getAttribute('role')).toBe('alert')
@@ -440,7 +443,7 @@ describe('ProjectIssueTable', () => {
         mode === 'unexpected' ? 'Status update failed' : 'Permission denied'
       )
       const selected = [
-        ...container.querySelectorAll<HTMLInputElement>('tbody [role="checkbox"]'),
+        ...view.container.querySelectorAll<HTMLInputElement>('tbody [role="checkbox"]'),
       ].filter(input => input.getAttribute('aria-checked') === 'true')
       expect(selected).toHaveLength(mode === 'partial' ? 1 : 2)
       onBulkStatusChange.mockResolvedValue([])
@@ -448,15 +451,15 @@ describe('ProjectIssueTable', () => {
       expect(onBulkStatusChange.mock.calls[1][0]).toEqual(
         mode === 'partial' ? [secondIssue] : [issue, secondIssue]
       )
-      expect(container.querySelector('[role="alert"]')).toBeNull()
-      expect(container.querySelector('[data-testid="collaboration-issue-table-batch"]')).toBeNull()
+      expect(view.container.querySelector('[role="alert"]')).toBeNull()
+      expect(view.container.querySelector('[data-testid="collaboration-issue-table-batch"]')).toBeNull()
     }
   )
 
   it('limits batch actions to selected issues that remain visible', async () => {
     const onBulkStatusChange = vi.fn().mockResolvedValue([])
     act(() => {
-      root.render(
+      view.root.render(
         <ProjectIssueTable
           issues={[issue, secondIssue]}
           assignmentsByIssueId={{
@@ -477,26 +480,26 @@ describe('ProjectIssueTable', () => {
 
     act(() => {
       ;(
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-table-select-all"]'
         ) as HTMLInputElement
       ).click()
     })
     await sdkSelectValue(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-table-status-filter"]'
       ) as HTMLElement,
       'in_progress'
     )
     await sdkSelectValue(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-table-batch-status"]'
       ) as HTMLElement,
       'in_progress'
     )
     await act(async () => {
       ;(
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-table-batch-apply"]'
         ) as HTMLButtonElement
       ).click()
@@ -514,7 +517,7 @@ describe('ProjectIssueTable', () => {
     const onDelete = vi.fn()
     const onBulkDelete = vi.fn()
     act(() => {
-      root.render(
+      view.root.render(
         <ProjectIssueTable
           issues={[issue, secondIssue, readOnlyIssue]}
           assignmentsByIssueId={{
@@ -536,23 +539,25 @@ describe('ProjectIssueTable', () => {
       )
     })
 
-    const archive = container.querySelector(
+    const archive = view.container.querySelector(
       `[data-testid="collaboration-issue-table-delete-${issue.id}"]`
     ) as HTMLButtonElement
     expect(archive.textContent).toBe('')
     expect(archive.querySelector('svg')).not.toBeNull()
-    expect(archive.title).toBe('Archive issue')
+    expect(archive.getAttribute('data-tooltip-label')).toBe('Archive issue')
     act(() => archive.click())
     expect(onDelete).toHaveBeenCalledWith(issue)
     expect(
-      container.querySelector(`[data-testid="collaboration-issue-table-delete-${readOnlyIssue.id}"]`)
+      view.container.querySelector(
+        `[data-testid="collaboration-issue-table-delete-${readOnlyIssue.id}"]`
+      )
     ).toBeNull()
 
-    const selectAll = container.querySelector(
+    const selectAll = view.container.querySelector(
       '[data-testid="collaboration-issue-table-select-all"]'
     ) as HTMLInputElement
     act(() => selectAll.click())
-    const bulkArchive = container.querySelector(
+    const bulkArchive = view.container.querySelector(
       '[data-testid="collaboration-issue-table-batch-delete"]'
     ) as HTMLButtonElement
     expect(bulkArchive.disabled).toBe(false)

@@ -1,40 +1,17 @@
+import { catalogRecord, catalogString } from './codex-composer-catalog'
 import type { InstalledPlugin } from './installed-plugin-types'
 import {
   decodeRuntimeComposerSnapshot,
   type RuntimeComposerCatalogTarget,
 } from './runtime-composer-snapshot'
-import type { LocalDeviceSkill } from './runtime-composer-catalog'
 import type { CloudRuntimeIpcClient } from './runtime-ipc'
 import type { RuntimeWorkspaceSearchResponse } from './runtime-workspace-search'
 
-export function decodeRuntimeSkills(stdout: unknown): LocalDeviceSkill[] {
-  const data: unknown = typeof stdout === 'string' ? JSON.parse(stdout) : stdout
-  if (!Array.isArray(data)) throw new Error('Invalid runtime skill catalog')
-  const skills = new Map<string, LocalDeviceSkill>()
-  for (const item of data) {
-    if (
-      !item ||
-      typeof item !== 'object' ||
-      typeof item.name !== 'string' ||
-      typeof item.path !== 'string'
-    )
-      throw new Error('Invalid runtime skill catalog entry')
-    const skill = item as LocalDeviceSkill
-    const key = skill.name.trim().toLowerCase()
-    if (!key) continue
-    const previous = skills.get(key)
-    const rank = skill.source_priority ?? 99
-    const previousRank = previous?.source_priority ?? 99
-    if (
-      !previous ||
-      rank < previousRank ||
-      (rank === previousRank && (skill.mtime ?? 0) > (previous.mtime ?? 0))
-    )
-      skills.set(key, skill)
-  }
-  return [...skills.values()].sort((left, right) =>
-    left.name.localeCompare(right.name, undefined, { sensitivity: 'base' })
-  )
+export { decodeRuntimeSkills } from './runtime-composer-catalog'
+
+export interface RuntimeComposerPluginImage {
+  mimeType: string
+  bytesBase64: string
 }
 
 export function createRuntimeComposerApi(
@@ -42,33 +19,47 @@ export function createRuntimeComposerApi(
   listCloudInstalledPlugins: (deviceId: string) => Promise<InstalledPlugin[]>
 ) {
   return {
-    readCatalog: async (address: RuntimeComposerCatalogTarget, forceRefresh = false) => {
+    readCatalog: async (
+      address: RuntimeComposerCatalogTarget,
+      forceRefresh = false,
+      options?: { deviceOnly?: boolean }
+    ) => {
       if (!address.deviceId.trim() || (!('scope' in address) && !address.taskId.trim()))
         throw new Error('Composer device and task are required')
-      const [response, cloudInventory] = await Promise.all([
-        ipc.request<unknown>(
-          'runtime.composer.catalog.read',
-          {
-            ...('scope' in address
-              ? { scope: address.scope, workspacePath: address.workspacePath }
-              : { taskId: address.taskId }),
-            forceRefresh,
-          },
-          address.deviceId
-        ),
+      const readCloudInventory = () =>
         listCloudInstalledPlugins(address.deviceId).then(
-          items => ({ items, error: null }),
-          error => ({
-            items: [] as InstalledPlugin[],
-            error: error instanceof Error ? error : new Error(String(error)),
-          })
+          plugins => ({ plugins }),
+          (error: unknown) => ({ error })
         )
-      ])
-      const snapshot = decodeRuntimeComposerSnapshot(address, response, cloudInventory.items)
-      if (!cloudInventory.error) return snapshot
+      const concurrentCloudInventory =
+        !options?.deviceOnly && address.runtime === 'codex' ? readCloudInventory() : null
+      const response = await ipc.request<unknown>(
+        'runtime.composer.catalog.read',
+        {
+          ...('scope' in address
+            ? {
+                scope: address.scope,
+                workspacePath: address.workspacePath,
+                ...(address.runtime ? { runtime: address.runtime } : {}),
+              }
+            : { taskId: address.taskId }),
+          forceRefresh,
+        },
+        address.deviceId
+      )
+      const snapshot = decodeRuntimeComposerSnapshot(address, response)
+      if (options?.deviceOnly || (snapshot.runtime !== undefined && snapshot.runtime !== 'codex'))
+        return snapshot
+      const inventory = await (concurrentCloudInventory ?? readCloudInventory())
+      if ('plugins' in inventory)
+        return {
+          ...snapshot,
+          cloudInstalledPlugins: inventory.plugins,
+          cloudInventoryDeviceId: address.deviceId,
+        }
       console.warn(
         '[Wework] Failed to read cloud plugin membership; keeping the runtime catalog.',
-        cloudInventory.error
+        inventory.error
       )
       return {
         ...snapshot,
@@ -76,6 +67,23 @@ export function createRuntimeComposerApi(
         unavailableSources: [
           ...new Set([...(snapshot.unavailableSources ?? []), 'cloud-installed-plugins']),
         ],
+      }
+    },
+    readPluginImage: async (
+      deviceId: string,
+      path: string
+    ): Promise<RuntimeComposerPluginImage> => {
+      if (!deviceId.trim() || !path.trim())
+        throw new Error('Plugin image device and path are required')
+      const response = await ipc.request<unknown>(
+        'runtime.composer.plugin_image.read',
+        { path },
+        deviceId
+      )
+      const image = catalogRecord(response)
+      return {
+        mimeType: catalogString(image.mimeType),
+        bytesBase64: catalogString(image.bytesBase64),
       }
     },
     searchWorkspaceEntries: (

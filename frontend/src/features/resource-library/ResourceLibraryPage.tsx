@@ -43,17 +43,20 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { canEditContent } from '@/types/base-role'
-import type { Group } from '@/types/group'
 import type { Team } from '@/types/api'
+import { getGroup } from '@/apis/groups'
 import { listSkillMarketProviders, type SkillMarketProvider } from '@/apis/skillMarketplace'
+import type { Group } from '@/types/group'
+import { useUser } from '@/features/common/UserContext'
 import { DiscoverResources } from './components/DiscoverResources'
 import { FeaturedScenarios } from './components/FeaturedScenarios'
-import { InstalledResources } from './components/InstalledResources'
+import { InstalledResources, SharedSkillActionsProvider } from './components/InstalledResources'
 import { McpMarketplace } from './components/McpMarketplace'
 import { MyResources } from './components/MyResources'
 import { PublishedResources } from './components/PublishedResources'
 import type { ResourceCreateRequest } from './components/ResourceCreateButton'
 import { ResourceTypeFilter } from './components/ResourceTypeFilter'
+import dynamic from 'next/dynamic'
 import { CollaborationTemplateMarketplace } from './CollaborationTemplateMarketplace'
 import { SkillMarketplaceSearch } from './components/SkillMarketplaceSearch'
 import type { ManagedResourceType, ResourceNavigationType } from './types'
@@ -63,12 +66,11 @@ import {
 } from './externalMarketplaceDeepLink'
 import { getResourceSearchPlaceholderKey } from './resourceSearch'
 import { useTeamCapabilityGroups } from './useTeamCapabilityGroups'
-import {
-  SkillListWithScope,
-  type ResourceListState,
-} from '@/features/settings/components/SkillListWithScope'
 
-type ActiveResourceNavigationType = Exclude<ResourceNavigationType, 'all' | 'template'>
+type ActiveResourceNavigationType = Exclude<
+  ResourceNavigationType,
+  'all' | 'template' | 'workbench'
+>
 
 const discoverTypes: ActiveResourceNavigationType[] = ['agent', 'skill', 'mcp']
 const mineTypes: ManagedResourceType[] = ['agent', 'skill', 'model', 'shell', 'retriever']
@@ -85,6 +87,7 @@ const advancedCreateTypes: Array<{ type: ManagedResourceType; icon: typeof Bot }
 type MineSource = 'all' | 'mine' | 'personal' | 'group' | 'system' | 'installed'
 
 const mineSources: MineSource[] = ['all', 'mine', 'personal', 'group', 'system', 'installed']
+const ALL_TEAM_SCOPES = ':all'
 
 function isMineSource(value: string | null): value is MineSource {
   return mineSources.includes(value as MineSource)
@@ -94,71 +97,14 @@ function getGroupDisplayName(group: { name: string; display_name?: string | null
   return group.display_name || group.name
 }
 
-const initialResourceListState: ResourceListState = {
-  loading: true,
-  hasItems: false,
-  hasError: false,
-}
+const WorkbenchMarketplace = dynamic(() => import('./WorkbenchMarketplace'))
 
-function TeamSkillResources({
-  groupName,
-  groups,
-  keyword,
-}: {
-  groupName: string
-  groups: Group[]
-  keyword: string
-}) {
-  const { t } = useTranslation('resource-library')
-  const { t: tCommon } = useTranslation('common')
-  const [listState, setListState] = useState<ResourceListState>(initialResourceListState)
-  const isLoading = !listState.hasItems && listState.loading
-  const isEmpty = !listState.hasItems && !listState.loading && !listState.hasError
-
-  return (
-    <div className="space-y-6" data-testid="team-skill-resources">
-      <SkillListWithScope
-        scope="group"
-        selectedGroup={groupName}
-        groups={groups}
-        sourceFilter="group"
-        sortMode="latest"
-        showAutoEnabledSkills={false}
-        hideCreateActions
-        hideEmptyState
-        hideLoadingState
-        compact
-        searchQuery={keyword}
-        onListStateChange={setListState}
-      />
-      {isLoading && (
-        <div
-          className="flex min-h-[260px] items-center justify-center text-text-secondary"
-          data-testid="team-skill-resources-loading"
-        >
-          {tCommon('skills.loading')}
-        </div>
-      )}
-      {isEmpty && (
-        <div
-          className="flex min-h-[260px] items-center justify-center rounded-lg border border-border bg-surface p-6 text-sm text-text-secondary"
-          data-testid="team-skill-resources-empty"
-        >
-          {t('states.empty')}
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** Routes collaboration templates to their dedicated marketplace page. */
+/** Dedicated workspaces never mount the discovery page or load its provider lists. */
 export function ResourceLibraryPage() {
-  const searchParams = useSearchParams()
-  return searchParams.get('type') === 'template' ? (
-    <CollaborationTemplateMarketplace />
-  ) : (
-    <ResourceLibraryContent />
-  )
+  const type = useSearchParams().get('type')
+  if (type === 'workbench') return <WorkbenchMarketplace />
+  if (type === 'template') return <CollaborationTemplateMarketplace />
+  return <ResourceLibraryContent />
 }
 
 /** Resource library body with URL-driven marketplace search state. */
@@ -212,11 +158,51 @@ function ResourceLibraryContent() {
     (resourceType === 'agent' || resourceType === 'skill') &&
     Boolean(keywordParam.trim())
   const selectedGroupName = searchParams.get('group')
+  const { user } = useUser()
+  const accountId = user?.id
   const teamGroupState = useTeamCapabilityGroups({
-    enabled: isMineView && effectiveSource === 'group',
+    enabled: accountId !== undefined && isMineView && effectiveSource === 'group',
+    accountId,
     initialGroupName: selectedGroupName || undefined,
   })
-  const selectedGroup = teamGroupState.groups.find(group => group.name === selectedGroupName)
+  const groupInCatalog = teamGroupState.groups.find(group => group.name === selectedGroupName)
+  const [linkedGroup, setLinkedGroup] = useState<{ accountId: number; group: Group } | null>(null)
+  const selectedGroup =
+    groupInCatalog ??
+    (linkedGroup &&
+    linkedGroup.accountId === accountId &&
+    linkedGroup.group.name === selectedGroupName
+      ? linkedGroup.group
+      : null)
+  const lookupLinkedGroup =
+    isMineView &&
+    effectiveSource === 'group' &&
+    selectedGroupName &&
+    !groupInCatalog &&
+    teamGroupState.status !== 'loading'
+      ? selectedGroupName
+      : null
+
+  useEffect(() => {
+    if (!lookupLinkedGroup || accountId === undefined) return
+    let active = true
+    void getGroup(lookupLinkedGroup).then(
+      group => {
+        if (active) setLinkedGroup({ accountId, group })
+      },
+      () => {
+        if (active) setLinkedGroup(null)
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [accountId, lookupLinkedGroup])
+
+  const selectableGroups =
+    selectedGroup && !groupInCatalog
+      ? [selectedGroup, ...teamGroupState.groups]
+      : teamGroupState.groups
   const selectedGroupLabel = selectedGroup
     ? getGroupDisplayName(selectedGroup)
     : selectedGroupName || t('sources.all_groups')
@@ -498,9 +484,9 @@ function ResourceLibraryContent() {
 
   /** Switches resource types while resetting filters that no longer apply. */
   const handleTypeChange = (nextType: ResourceNavigationType | 'all') => {
-    if (nextType === 'template') {
+    if (nextType === 'template' || nextType === 'workbench') {
       replaceParams({
-        type: 'template',
+        type: nextType,
         tab: null,
         keyword: null,
         source: null,
@@ -561,6 +547,12 @@ function ResourceLibraryContent() {
       </span>
     </DropdownMenuItem>
   )
+
+  const showsInstalledResources = effectiveSource === 'installed' && supportsInstalledSource
+  const showsTeamSkills =
+    effectiveSource === 'group' && supportsInstalledSource && managedResourceType === 'skill'
+  const usesSharedSkillActions =
+    isMineView && !isPublishedView && !isTeamAddMode && (showsInstalledResources || showsTeamSkills)
 
   const renderContent = () => {
     if (!isMineView) {
@@ -654,7 +646,7 @@ function ResourceLibraryContent() {
         />
       )
     }
-    if (effectiveSource === 'installed' && supportsInstalledSource) {
+    if (showsInstalledResources) {
       return (
         <InstalledResources
           key={`installed:${resourceType}`}
@@ -664,8 +656,8 @@ function ResourceLibraryContent() {
       )
     }
     if (effectiveSource === 'group' && supportsInstalledSource) {
-      if (teamGroupState.status === 'error') {
-        return (
+      const groupError =
+        teamGroupState.status === 'error' ? (
           <div
             className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-lg border border-border bg-surface p-6 text-center"
             data-testid="team-resources-error"
@@ -682,7 +674,9 @@ function ResourceLibraryContent() {
               {t('actions.retry')}
             </Button>
           </div>
-        )
+        ) : null
+      if (groupError && (!selectedGroupName || managedResourceType === 'agent')) {
+        return groupError
       }
       if (!selectedGroupName && teamGroupState.status === 'loading') {
         return (
@@ -711,24 +705,20 @@ function ResourceLibraryContent() {
           />
         )
       }
-      if (selectedGroupName) {
-        return (
-          <TeamSkillResources
-            groupName={selectedGroupName}
-            groups={teamGroupState.groups}
-            keyword={keywordParam}
-          />
-        )
-      }
       return (
-        <InstalledResources
-          resourceType="skill"
-          keyword={keywordParam}
-          groupNamespaces={
-            selectedGroupName ? [selectedGroupName] : teamGroupState.groups.map(group => group.name)
-          }
-          groups={teamGroupState.groups}
-        />
+        <div data-testid="team-skill-resources">
+          {groupError}
+          <InstalledResources
+            resourceType="skill"
+            keyword={keywordParam}
+            groupNamespaces={
+              selectedGroupName
+                ? [selectedGroupName]
+                : teamGroupState.groups.map(group => group.name)
+            }
+            groups={selectableGroups}
+          />
+        </div>
       )
     }
 
@@ -761,7 +751,9 @@ function ResourceLibraryContent() {
   const pageTitle = isMineView ? t('mine.title') : t('title')
   const pageDescription = isMineView ? t('mine.description') : t('description')
   const headerSearchPlaceholderKey = isMineView
-    ? getResourceSearchPlaceholderKey(managedResourceType)
+    ? showsTeamSkills
+      ? 'search.team_skill_placeholder'
+      : getResourceSearchPlaceholderKey(managedResourceType)
     : resourceType === 'agent' || resourceType === 'skill'
       ? getResourceSearchPlaceholderKey(resourceType)
       : 'search.placeholder'
@@ -955,11 +947,11 @@ function ResourceLibraryContent() {
 
                   {effectiveSource === 'group' && (
                     <Select
-                      value={selectedGroupName || 'all'}
+                      value={selectedGroupName || ALL_TEAM_SCOPES}
                       onValueChange={value =>
                         replaceParams({
-                          group: value === 'all' ? null : value,
-                          keyword: null,
+                          group: value === ALL_TEAM_SCOPES ? null : value,
+                          ...(managedResourceType === 'skill' ? {} : { keyword: null }),
                           teamAction: null,
                         })
                       }
@@ -971,18 +963,21 @@ function ResourceLibraryContent() {
                         data-testid="resource-library-team-select"
                       >
                         <span className="min-w-0 flex-1 truncate text-left">
-                          <SelectValue />
+                          <SelectValue>{selectedGroupLabel}</SelectValue>
                         </span>
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="all" data-testid="resource-library-team-all-option">
+                        <SelectItem
+                          value={ALL_TEAM_SCOPES}
+                          data-testid="resource-library-team-all-option"
+                        >
                           {t('sources.all_groups')}
                         </SelectItem>
-                        {teamGroupState.groups.map(group => (
+                        {selectableGroups.map(group => (
                           <SelectItem
                             key={group.id}
                             value={group.name}
-                            data-testid={`resource-library-team-${group.name}-option`}
+                            data-testid={`resource-library-team-${group.name === 'all' ? 'group:all' : group.name}-option`}
                           >
                             {getGroupDisplayName(group)}
                           </SelectItem>
@@ -1024,7 +1019,10 @@ function ResourceLibraryContent() {
         </section>
 
         <section className="pt-3" data-testid="resource-library-content">
-          {renderContent()}
+          <SharedSkillActionsProvider>
+            {usesSharedSkillActions ? renderContent() : null}
+          </SharedSkillActionsProvider>
+          {!usesSharedSkillActions && renderContent()}
         </section>
       </div>
 

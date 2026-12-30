@@ -7,6 +7,7 @@ import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { expect, type APIRequestContext, type TestInfo } from '@playwright/test'
+import { createBackendRequestHeaders } from './api-client'
 import { prepareArtifactDeviceUser } from './artifact-device-user'
 
 export { artifactDatabaseState, prepareArtifactDatabaseState } from './artifact-database-state'
@@ -37,8 +38,8 @@ type ExecutorDeviceOptions = {
   nativeUserInputTimeoutMs?: number
 }
 
-export function artifactHeaders(token: string) {
-  return { Authorization: `Bearer ${token}` }
+export function artifactHeaders(token: string): Record<string, string> {
+  return createBackendRequestHeaders(token)
 }
 
 export async function stopOwnedProcess(child: ChildProcess, closed: Promise<void>): Promise<void> {

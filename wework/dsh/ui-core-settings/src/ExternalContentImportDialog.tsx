@@ -1,4 +1,4 @@
-import { createLocalCodexPluginApi, type ExternalContentSource } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension, type ExternalContentSource } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
@@ -11,15 +11,13 @@ interface ExternalContentImportDialogProps {
   onClose: () => void
 }
 
-const sources: Array<{ id: ExternalContentSource; name: string }> = [
-  { id: 'codex', name: 'Codex' },
-  { id: 'claude-code', name: 'Claude Code' },
-]
-
 export function ExternalContentImportDialog({ onClose }: ExternalContentImportDialogProps) {
   const { t } = useTranslation('common')
-  const api = useMemo(() => createLocalCodexPluginApi(), [])
-  const [source, setSource] = useState<ExternalContentSource>('codex')
+  const pluginService = resolveRuntimeProviderExtension('plugins')
+  const sources = pluginService.externalImportSources
+  const api = useMemo(() => pluginService.createLocalPluginApi(), [pluginService])
+  const [source, setSource] = useState<ExternalContentSource>(() => sources[0]?.id ?? '')
+  const selectedSource = sources.find(item => item.id === source)
   const [importing, setImporting] = useState(false)
   const [completed, setCompleted] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -127,7 +125,7 @@ export function ExternalContentImportDialog({ onClose }: ExternalContentImportDi
           </>
         )}
 
-        {source === 'codex' && (
+        {selectedSource?.supportsAccountSignIn && (
           <ControlButton
             variant="link"
             size="sm"

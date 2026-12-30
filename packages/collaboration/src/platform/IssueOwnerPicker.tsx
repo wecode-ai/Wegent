@@ -1,4 +1,4 @@
-import { AtSign, Bot, UserRound, UsersRound } from 'lucide-react'
+import { AtSign, Bot, UserRound } from 'lucide-react'
 import type { ControlDensity } from '../controls/recipes'
 import { SearchableSelect } from '../controls/SearchableSelect'
 import type { CollaborationTranslate } from '../i18n'
@@ -31,12 +31,11 @@ export function IssueOwnerPicker({
       icon: <UserRound aria-hidden="true" className="h-4 w-4" />,
     },
     ...owners.map(member => {
-      const Icon =
-        member.owner.kind === 'agent' ? Bot : member.owner.kind === 'group' ? UsersRound : UserRound
+      const Icon = member.displayKind === 'user' ? UserRound : Bot
       return {
         value: member.id,
         label: member.title,
-        group: translate(`issue_creation.${member.owner.kind}`),
+        group: member.metaLabel,
         searchText: member.owner.id,
         testId: `collaboration-issue-owner-${member.owner.kind === 'user' ? member.owner.id : member.id}`,
         icon: <Icon aria-hidden="true" className="h-4 w-4" />,

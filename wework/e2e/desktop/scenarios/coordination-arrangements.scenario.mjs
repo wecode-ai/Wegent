@@ -9,6 +9,7 @@ import {
   createSse,
   delegatedTaskResultEvents,
   isReplyPredictionRequest,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -50,15 +51,20 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      const resultEvents = delegatedTaskResultEvents(body)
+      if (isReplyPredictionRequest(body)) return false
+      const input = Array.isArray(body.input) ? body.input : []
+      const message = modelMessageText(input.findLast(item => item.role === 'user'))
+      // Background intake is independent of the scheduled work being counted.
+      const resultEvents = message.startsWith('Review this silent intake batch')
+        ? []
+        : delegatedTaskResultEvents(body)
       if (resultEvents) {
         const id = `arrangement-result-${Date.now()}`
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         response.end(createSse([responseCreated(id), ...resultEvents, responseCompleted(id)]))
         return true
       }
-      if (isReplyPredictionRequest(body) || !JSON.stringify(body.input ?? []).includes(MARKER))
-        return false
+      if (!JSON.stringify(input).includes(MARKER)) return false
       calls++
       const id = `arrangement-model-${calls}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })

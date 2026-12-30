@@ -1,8 +1,10 @@
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Loader2 } from 'lucide-react'
 
-import { type LocalCodexAccounts } from '@/api/local/codexAuth'
-import { type LocalRuntimeAuthStatus } from '@/api/local/runtimeAuthStatus'
+import type {
+  RuntimeProviderAccounts as LocalCodexAccounts,
+  RuntimeProviderAuthStatus as LocalRuntimeAuthStatus,
+} from '@/providers'
 
 import { useTranslation } from '@/hooks/useTranslation'
 

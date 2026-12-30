@@ -1,5 +1,8 @@
 import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
-import { pluginMarketplaceIdentity } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
+
+const pluginMarketplaceIdentity = (pluginName: string, marketplaceName: string) =>
+  resolveRuntimeProviderExtension('plugins').pluginMarketplaceIdentity(pluginName, marketplaceName)
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import { INTERNAL_DEVICE_MARKETPLACE_ID } from '@/features/plugins/marketplaceIdentity'
 import type { PluginReference } from '@/features/plugins/pluginNavigation'

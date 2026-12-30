@@ -16,6 +16,8 @@ import {
 import { restartCodexWhenIdle } from './executor-restart-readiness.mjs'
 import {
   CONCURRENT_CASES,
+  CONCURRENT_EVIDENCE_FILENAME,
+  CONCURRENT_REQUESTS_PER_CASE,
   CONCURRENT_SCENARIO,
   CONCURRENT_QUESTION_ID,
   concurrentCompletion,
@@ -40,7 +42,7 @@ const mcpOption = '[data-testid="request-user-input-option-audience-1"]'
 const ordinaryOption = `[data-testid="request-user-input-option-${CONCURRENT_QUESTION_ID}-0"]`
 const mcpCard = `[data-testid="request-user-input-card"]:has(${mcpOption})`
 const ordinaryCard = `[data-testid="request-user-input-card"]:has(${ordinaryOption})`
-const evidencePath = join(resultDir, 'mcp-elicitation-result.jsonl.concurrent')
+const evidencePath = join(resultDir, CONCURRENT_EVIDENCE_FILENAME)
 
 async function waitForEvidence(predicate, description, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
   const deadline = performance.now() + timeoutMs
@@ -169,6 +171,8 @@ async function verifyConcurrentCases(control, runtime) {
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL, ACTIVE_WORKBENCH_SELECTOR)
   for (const [index, action] of CONCURRENT_CASES.entries()) {
     const ordinaryFirst = action === 'ordinary_first'
+    const mcpEnteredAbort = new AbortController()
+    control.concurrentMcpSignal = mcpEnteredAbort.signal
     let releaseOrdinary
     control.concurrentOrdinaryReady = new Promise(resolve => {
       releaseOrdinary = resolve
@@ -187,9 +191,11 @@ async function verifyConcurrentCases(control, runtime) {
       )
       let taskId
       if (ordinaryFirst) {
-        // Resolve the active task before starting the timed form. The model has
-        // yielded its MCP cell and is waiting to publish the ordinary question.
-        await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, index * 5 + 3)
+        // Open the form once the MCP cell yields, before releasing the ordinary question.
+        await control.awaitScenarioRequestCount(
+          CONCURRENT_SCENARIO,
+          index * CONCURRENT_REQUESTS_PER_CASE + 3
+        )
         taskId = await readActiveTaskId(control)
         // The composer shows the newest pending card, so open the MCP form first.
         await writeFile(`${evidencePath}.concurrent_${action}.ready`, 'ready')
@@ -205,13 +211,14 @@ async function verifyConcurrentCases(control, runtime) {
       // Read the restored state after reload so this step proves persistence
       // without spending the MCP form deadline on duplicate pre-reload checks.
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
-      const [, , transcript] = await Promise.all([
-        waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS).then(() =>
-          visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
-        ),
+      // The control queue is shared with transcript reads. Complete the renderer
+      // checks first so a slow read cannot block them during the form deadline.
+      await Promise.all([
+        waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS),
         assertWaiting(control, runtime, taskId, true),
-        runtime.transcript(taskId),
       ])
+      await visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
+      const transcript = await runtime.transcript(taskId)
       const interactions = await readMcpInteractions(control, taskId, () => transcript)
       const original = interactions.find(
         payload => payload.interactionKind === 'mcp_form' && payload.interactionStatus === 'pending'
@@ -268,13 +275,24 @@ async function verifyConcurrentCases(control, runtime) {
       }
 
       if (ordinaryFirst) await settleMcp(control, action, restoredOption)
-      else await control.command('click', ordinaryOption)
+      else {
+        await control.command('click', ordinaryOption)
+        await waitForEvidence(
+          async () =>
+            (await readMatchingElicitation(control, taskId, ordinary, runtime.transcript))
+              .interactionStatus === 'answered',
+          'The executor did not persist the ordinary answer'
+        )
+      }
       await writeFile(
         join(resultDir, `permission-concurrent-${action}-transcript.json`),
         JSON.stringify(transcript)
       )
       releaseMcp()
-      await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, (index + 1) * 5)
+      await control.awaitScenarioRequestCount(
+        CONCURRENT_SCENARIO,
+        (index + 1) * CONCURRENT_REQUESTS_PER_CASE
+      )
       // Assert before allowing the model to finish: turn completion cannot clear waiting for us.
       await assertWaiting(control, runtime, taskId, false)
       await reloadMainWindow(control, 'Reload failed after the last concurrent request settled')
@@ -304,6 +322,8 @@ async function verifyConcurrentCases(control, runtime) {
         `permission-concurrent-${action}-settled-reloaded.png`
       )
     } finally {
+      mcpEnteredAbort.abort()
+      control.concurrentMcpSignal = null
       releaseOrdinary()
       releaseMcp()
       control.releaseScenarioResponse(CONCURRENT_SCENARIO)

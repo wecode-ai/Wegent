@@ -202,6 +202,12 @@ export function createQuestionAnswerEditorRegression({ workspacePath }) {
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
         { text: DONE }
       )
+      const plain = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="user-message-content"]:not(:has([data-testid="user-message-question-reply"]))`
+      await control.command('waitFor', plain, { text: MANUAL_REPLY, timeoutMs: 3000 })
+      const readyCount = control.readyCount
+      await control.command('reloadMainWindow', 'body')
+      await control.awaitReadyAfter(readyCount)
+      await control.command('waitFor', plain, { text: MANUAL_REPLY, timeoutMs: 5000 })
       assert.ok(readFile)
     },
   }

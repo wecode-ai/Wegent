@@ -5,8 +5,10 @@ import { issueAssignmentRevision, sameIssueAssignment } from './issueAssignmentR
 import { useIssueActivityHistory } from './useIssueActivityHistory'
 import { isPublicStandInMessage } from './issueActivityRole'
 import { useActivityExecutionBinding } from './useActivityExecutionStatus'
-import { useNotificationEntity } from '@/features/notifications/NotificationEntityContext'
-import { notificationCommentFocus } from '@/features/notifications/notificationCommentFocus'
+import {
+  ReplyDestinationContext,
+  useNotificationEntity,
+} from '@/features/notifications/NotificationEntityContext'
 import { useIssueActivityScroll } from '@wegent/collaboration/issue-detail/useIssueActivityScroll'
 import { useTaskActivityState } from './useTaskActivityState'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -27,6 +29,7 @@ import { issueTaskSummaryForMessage, useIssueMentionCandidates } from '@wegent/c
 import {
   groupIssueActivityThreads,
   groupIssueTimelineThreads,
+  issueDiscussionCards,
   issueActivityTimeline,
   collapsedIssueActivity,
   createCollaborationTranslator,
@@ -57,6 +60,7 @@ import { type ProjectChatControls, type ProjectWorkControls } from '@/components
 
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
+import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
 import { useScopedComposerAttachments } from '@/features/workbench/useScopedComposerAttachments'
 import {
   getRuntimeTaskLifecycleKey,
@@ -65,6 +69,7 @@ import {
 
 import {
   selectActivityRerunModel,
+  isCommentOnly,
   refreshTaskAfterComment,
   startTaskAiRun,
 } from './taskAiExecution'
@@ -85,9 +90,34 @@ import {
   type ActivityExecutionDetail,
   type TaskCardQueuedReply,
 } from './taskActivityTypes'
-import { indexIssueDiscussion, type DiscussionMode } from './issueDiscussionIndex'
+import {
+  indexIssueDiscussion,
+  projectDiscussionRows,
+  type DiscussionMode,
+} from '@wegent/collaboration/issue-detail/issueDiscussionIndex'
 
 const EMPTY_ACTIVITY_ENTRIES: ReturnType<typeof issueActivityTimeline> = []
+const EMPTY_COMMENT_CARDS: IssueActivityThreadModel<ProjectChatMessage>[] = []
+const EMPTY_PROJECT_MEMBERS: NonNullable<TaskActivityViewProps['projectMembers']> = []
+
+function projectThreadMessages(messages: ProjectChatMessage[], taskId: string, cloud: boolean) {
+  return messages
+    .filter(message => message.taskId === taskId)
+    .map(message =>
+      cloud && message.traceState !== 'available' && message.runtimeAddress
+        ? { ...message, runtimeAddress: null }
+        : message
+    )
+}
+
+function discussionTimelineForCards(cards: IssueActivityThreadModel<ProjectChatMessage>[]) {
+  return issueActivityTimeline({
+    cards,
+    enabled: true,
+    statusHistory: [],
+    assignmentHistory: [],
+  })
+}
 
 export function useTaskActivityController({
   commentActions,
@@ -97,6 +127,7 @@ export function useTaskActivityController({
   project,
   task,
   currentUserId,
+  onCommentPersisted,
   onTaskRead,
   onTaskUpdated,
   projectChatAgentApi,
@@ -107,7 +138,7 @@ export function useTaskActivityController({
   deviceNamesById,
   taskBindings = [],
   statusHistory = EMPTY_STATUS_HISTORY,
-  projectMembers = [],
+  projectMembers = EMPTY_PROJECT_MEMBERS,
   issueTimeline = false,
   onOpenTask,
   onOpenRuntimeTask,
@@ -246,8 +277,19 @@ export function useTaskActivityController({
     task.id,
     activityInput
   )
-  const { messages, projectChatAgents, chatCurrentUserId, loading, sending, error, readError } =
-    activitySnapshot
+  const {
+    messages,
+    discussionStructureMessages,
+    projectChatAgents,
+    chatCurrentUserId,
+    loading,
+    sending,
+    error: activityError,
+    badgeRefreshError,
+    refreshError,
+    readError,
+  } = activitySnapshot
+  const error = activityError ?? refreshError ?? badgeRefreshError
   const reportError = activity.reportError
   const updateActivityTask = activity.taskUpdated
   const assignedAgent = useMemo(
@@ -269,9 +311,18 @@ export function useTaskActivityController({
     [assignedAgent]
   )
   const [modelSelectionOverridden, setModelSelectionOverridden] = useState(false)
+  const commentModelDeviceId = useMemo(
+    () =>
+      projectLocation === 'local'
+        ? resolveRemoteModelDeviceId(state.devices, task.ai_state?.runtime_device_id)
+        : null,
+    [projectLocation, state.devices, task.ai_state?.runtime_device_id]
+  )
   const modelSelection = useWorkbenchModels({
     api: services.modelApi,
     locked: false,
+    cloudOnly: projectLocation === 'cloud',
+    deviceId: commentModelDeviceId,
     scopeKey: `task-activity-${project.id}`,
     persistSelection: false,
     selectionConfig: assignedAgentModelSelection,
@@ -337,16 +388,24 @@ export function useTaskActivityController({
       selectedModelOptions,
     ]
   )
+  const separateHistory = linear && issueTimeline
+  const cloudProject = projectLocation === 'cloud'
+  const sourceMessages = separateHistory ? discussionStructureMessages : messages
   const threadMessages = useMemo(
-    () => messages.filter(message => message.taskId === task.id),
-    [messages, task.id]
+    () => projectThreadMessages(sourceMessages, task.id, cloudProject),
+    [sourceMessages, task.id, cloudProject]
   )
-  const commentCards = useMemo<IssueActivityThreadModel<ProjectChatMessage>[]>(
+  const { cards: commentCards, executions: executionCards } = useMemo(
     () =>
-      issueTimeline
-        ? groupIssueTimelineThreads(threadMessages)
-        : groupIssueActivityThreads(threadMessages),
-    [issueTimeline, threadMessages]
+      separateHistory
+        ? issueDiscussionCards(threadMessages, activityTranslate('activity.delegated_by_assistant'))
+        : {
+            cards: issueTimeline
+              ? groupIssueTimelineThreads(threadMessages)
+              : groupIssueActivityThreads(threadMessages),
+            executions: EMPTY_COMMENT_CARDS,
+          },
+    [issueTimeline, threadMessages, separateHistory, activityTranslate]
   )
   const {
     text: newCommentDraft,
@@ -356,8 +415,15 @@ export function useTaskActivityController({
     replyFocusRequest,
     beginReply,
   } = useIssueCommentDraft(commentDraftScope)
+  const replyCards = useMemo(
+    () =>
+      separateHistory
+        ? [...executionCards, ...commentCards].map(card => card.replyContext ?? card)
+        : commentCards,
+    [commentCards, separateHistory, executionCards]
+  )
   const replyTarget = selectedReplyTarget
-    ? (commentCards.find(card => card.root.messageId === selectedReplyTarget.root.messageId) ??
+    ? (replyCards.find(card => card.root.messageId === selectedReplyTarget.root.messageId) ??
       selectedReplyTarget)
     : null
   const replyComposerRef = useRef<HTMLDivElement>(null)
@@ -381,19 +447,18 @@ export function useTaskActivityController({
       ? assignment
       : null
   }
-  function cardHasExecution(card: TaskReplyCard) {
-    return [card.root, ...card.replies].some(
-      message =>
-        message.sender.type === 'agent' &&
-        message.metadata.externalInvocation !== true &&
-        (message.metadata.execution_dispatch !== 'comment_only' ||
-          message.metadata.collaboration_turn_start === true)
+  function hasReplyExecution(message: ProjectChatMessage) {
+    return (
+      message.sender.type === 'agent' &&
+      message.metadata.externalInvocation !== true &&
+      (message.metadata.execution_dispatch !== 'comment_only' ||
+        message.metadata.collaboration_turn_start === true)
     )
   }
-  function cardReplyLabel(card: TaskReplyCard) {
-    if (humanDispatchForCard(card)) return t('workbench.task_activity_reply_start_new_task')
+  function cardReplyLabel(card: TaskReplyCard, isHumanDispatch: boolean) {
+    if (isHumanDispatch) return t('workbench.task_activity_reply_start_new_task')
     return t(
-      cardHasExecution(card)
+      hasReplyExecution(card.root) || card.replies.some(hasReplyExecution)
         ? 'workbench.task_activity_reply_action'
         : 'workbench.task_activity_reply_discussion'
     )
@@ -426,19 +491,61 @@ export function useTaskActivityController({
     t('workbench.task_activity_stop_failed')
   )
   const cancellingMessageId = cancellation.stoppingMessageId
+  const [expandedExecutionScope, setExpandedExecutionScope] = useState<string | null>(null)
   const [expandedActivityScope, setExpandedActivityScope] = useState<string | null>(null)
   const activityScope = `${project.project_store}:${project.id}:${task.id}`
   const executionBinding = useActivityExecutionBinding(messages, executionDetail?.messageId)
   const compact = rail || linear
   const visibleContentRevision = task.content_revision ?? task.version
+  const latestThreadSequence = useMemo(() => {
+    let latest = 0
+    for (const message of threadMessages) {
+      if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latest) {
+        latest = message.sequenceNumber
+      }
+    }
+    return latest
+  }, [threadMessages])
+  const [ackedReadByScope, setAckedReadByScope] = useState<
+    Record<string, { sequence: number; revision: number; consumedAll: boolean }>
+  >({})
+  const [explicitReadByScope, setExplicitReadByScope] = useState<Record<string, number>>({})
+  const [markingDiscussionReadScope, setMarkingDiscussionReadScope] = useState<string | null>(null)
+  const markingDiscussionRead = markingDiscussionReadScope === activityScope
   const markActivityRead = useCallback(
-    (sequence: number) => activity.markRead(sequence, visibleContentRevision),
-    [activity, visibleContentRevision]
+    async (sequence: number) => {
+      const scope = activityScope
+      const revision = visibleContentRevision
+      const consumedAll = latestThreadSequence > 0 && sequence >= latestThreadSequence
+      await activity.markRead(sequence, revision)
+      setAckedReadByScope(current => {
+        const existing = current[scope]
+        const nextSeq = Math.max(existing?.sequence ?? 0, sequence)
+        const nextRev = Math.max(existing?.revision ?? -1, revision)
+        const nextConsumed = Boolean(existing?.consumedAll) || consumedAll
+        if (
+          existing &&
+          existing.sequence === nextSeq &&
+          existing.revision === nextRev &&
+          existing.consumedAll === nextConsumed
+        ) {
+          return current
+        }
+        return {
+          ...current,
+          [scope]: { sequence: nextSeq, revision: nextRev, consumedAll: nextConsumed },
+        }
+      })
+    },
+    [activity, activityScope, latestThreadSequence, visibleContentRevision]
   )
   const ownsNotification =
     notificationEntity?.projectId === project.id &&
     notificationEntity?.issueId === task.id &&
     notificationEntity?.store === project.project_store
+  const replyDestination = useContext(ReplyDestinationContext)
+  const openDiscussion =
+    ownsNotification && replyDestination?.showPrivateReply ? replyDestination.toggle : null
   const filterScope = ownsNotification ? (notificationEntity?.id ?? null) : focusedCommentRequestKey
   const [filters, setFilters] = useState<{
     scope: typeof filterScope
@@ -451,38 +558,83 @@ export function useTaskActivityController({
     setFilters({ scope: filterScope, mode, author: discussionAuthor })
   const setDiscussionAuthor = (author: string) =>
     setFilters({ scope: filterScope, mode: discussionFilter, author })
-  const [openedReadSequence] = useState(
-    () => task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity)
+  const [openedReadState, setOpenedReadState] = useState(() => ({
+    scope: activityScope,
+    sequence: task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity),
+  }))
+  if (openedReadState.scope !== activityScope) {
+    setOpenedReadState({
+      scope: activityScope,
+      sequence: task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity),
+    })
+  }
+  const localAckedReadSequence = ackedReadByScope[activityScope]?.sequence ?? 0
+  const localConsumedAll = ackedReadByScope[activityScope]?.consumedAll ?? false
+  const explicitReadSequence = explicitReadByScope[activityScope] ?? 0
+  const currentServerReadSequence = Math.max(
+    task.activity_read_sequence ?? 0,
+    localAckedReadSequence
   )
-  const [unreadReveal, setUnreadReveal] = useState<{ id: string; revision: number } | null>(null)
-  const revealedUnreadId = unreadReveal?.id
-  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom, checkVisibleRead } =
+  const fullyConsumedByScroll =
+    localConsumedAll || (latestThreadSequence > 0 && localAckedReadSequence >= latestThreadSequence)
+  // Latch scroll-consumed progress into the session baseline so a newly arriving
+  // comment only marks itself unread instead of reverting already-read comments.
+  if (
+    fullyConsumedByScroll &&
+    openedReadState.scope === activityScope &&
+    localAckedReadSequence > openedReadState.sequence
+  ) {
+    setOpenedReadState({
+      scope: activityScope,
+      sequence: localAckedReadSequence,
+    })
+  }
+  const effectiveReadSequence = Math.max(
+    openedReadState.sequence,
+    explicitReadSequence,
+    fullyConsumedByScroll ? localAckedReadSequence : 0
+  )
+  const [unreadReveal, setUnreadReveal] = useState<{
+    id: string
+    revision: number
+    contextKey: string
+  } | null>(null)
+  const [unreadJumpPendingScope, setUnreadJumpPendingScope] = useState<string | null>(null)
+  const unreadJumpPending = unreadJumpPendingScope === activityScope
+  const completeUnreadJump = useCallback(() => {
+    setUnreadJumpPendingScope(current => (current === activityScope ? null : current))
+  }, [activityScope])
+  const scrollMessages = useMemo(
+    () => (separateHistory ? replyCards.map(card => card.root) : threadMessages),
+    [separateHistory, replyCards, threadMessages]
+  )
+  const { listRef, followCard, scrollToLatestActivity, revealCardBottom, checkVisibleRead } =
     useIssueActivityScroll({
-      messages: threadMessages,
+      messages: scrollMessages,
       loading: loading || !activityLoaded,
       issueId: issueTimeline ? task.id : undefined,
-      readSequence: task.activity_read_sequence ?? 0,
+      readSequence: currentServerReadSequence,
       unread: Boolean(task.is_unread),
       // Inbox notifications can arrive after the Issue content was already read.
       // A visible visit must still acknowledge them through the shared read API.
       unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
-      visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}`,
+      visibilityRevision: `${expandedExecutionScope ?? ''}:${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
       onReadSequence:
-        issueTimeline && projectDeliveryApi && discussionFilter === 'all' && !discussionAuthor
+        issueTimeline &&
+        projectDeliveryApi &&
+        discussionFilter === 'all' &&
+        !discussionAuthor &&
+        !unreadJumpPending
           ? markActivityRead
           : undefined,
-      linear,
-      compact,
       cardTestIdPrefix: 'cloud-task-activity-card-',
     })
+  const notificationFocus = activitySnapshot.notificationFocus
   const notificationCommentId = ownsNotification
-    ? notificationCommentFocus(
-        threadMessages,
-        notificationEntity?.address,
-        notificationEntity?.sourceMessageIds,
-        state.devices
-      )
+    ? notificationFocus?.requestId === notificationEntity.id
+      ? notificationFocus.commentId
+      : null
     : undefined
   const flashedCommentId = useFocusedComment(
     listRef,
@@ -532,7 +684,7 @@ export function useTaskActivityController({
     projectId: project.id,
     issueId: task.id,
     store: project.project_store,
-    cards: commentCards,
+    cards: replyCards,
     draftScope: commentDraftScope,
   })
   const notificationComposer = notificationReply?.composing ? notificationReply : null
@@ -541,86 +693,195 @@ export function useTaskActivityController({
     issueId: task.id,
     store: project.project_store,
   })
+  const assignmentAgents = useMemo(
+    () =>
+      projectLocation === 'local' ? new Map(agents.map(agent => [agent.id, agent])) : undefined,
+    [agents, projectLocation]
+  )
+  const timelineCards = separateHistory ? EMPTY_COMMENT_CARDS : commentCards
   const activityEntries = useMemo(
     () =>
       issueActivityTimeline({
-        cards: commentCards,
+        cards: timelineCards,
         enabled: issueTimeline,
         createdAt: task.created_at,
         ...activityHistory,
+        assignmentAgents,
       }),
-    [activityHistory, commentCards, issueTimeline, task.created_at]
+    [activityHistory, assignmentAgents, timelineCards, issueTimeline, task.created_at]
   )
-  const separateHistory = linear && issueTimeline
+  const discussionTimeline = useMemo(
+    () => (separateHistory ? discussionTimelineForCards(commentCards) : EMPTY_ACTIVITY_ENTRIES),
+    [commentCards, separateHistory]
+  )
+  const executionTimeline = useMemo(
+    () => discussionTimelineForCards(executionCards),
+    [executionCards]
+  )
+  const discussionMemberNames = useMemo(
+    () => new Map(projectMembers.map(member => [String(member.user_id), member.user_name])),
+    [projectMembers]
+  )
   const discussionIndex = useMemo(
     () =>
       separateHistory
         ? indexIssueDiscussion(
-            activityEntries,
+            discussionTimeline,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            openedReadSequence
+            discussionMemberNames,
+            activityTranslate('activity.delegated_by_assistant')
           )
         : null,
-    [activityEntries, chatCurrentUserId, currentUserId, openedReadSequence, separateHistory]
+    [
+      discussionTimeline,
+      chatCurrentUserId,
+      currentUserId,
+      discussionMemberNames,
+      separateHistory,
+      activityTranslate,
+    ]
   )
   const discussionGroups = discussionIndex?.groups
   const selectedDiscussion = discussionAuthor
     ? discussionIndex?.byAuthor.get(discussionAuthor)
     : discussionGroups
   const discussionEntries = separateHistory
-    ? (selectedDiscussion?.[discussionFilter] ?? EMPTY_ACTIVITY_ENTRIES)
+    ? ((discussionFilter === 'unread'
+        ? selectedDiscussion?.unreadAt(effectiveReadSequence)
+        : selectedDiscussion?.[discussionFilter]) ?? EMPTY_ACTIVITY_ENTRIES)
     : activityEntries
+  const firstUnread = discussionGroups?.firstUnread(effectiveReadSequence)
   const discussion = {
     entries: discussionEntries,
     total: discussionGroups?.all.length ?? 0,
-    unread: discussionIndex?.unreadMessageCount ?? 0,
+    unread: discussionIndex?.unreadMessageCount(effectiveReadSequence) ?? 0,
     mentions: discussionGroups?.mentions.length ?? 0,
-    firstUnreadId: discussionGroups?.unread[0]?.card.root.messageId,
+    firstUnreadId: firstUnread?.card.root.messageId,
     authors: discussionIndex?.authors,
   }
-  const issueHistory = discussionIndex?.history ?? EMPTY_ACTIVITY_ENTRIES
-  const latestAssignment = activityEntries.findLast(activity => activity.kind === 'assignment')
+  const issueHistory = useMemo(
+    () => (separateHistory ? [...activityEntries].reverse() : EMPTY_ACTIVITY_ENTRIES),
+    [activityEntries, separateHistory]
+  )
+  const latestAssignment = useMemo(
+    () => activityEntries.findLast(activity => activity.kind === 'assignment'),
+    [activityEntries]
+  )
+  const anchorContextKey = [
+    activityScope,
+    filterScope ?? '',
+    notificationCommentId ?? '',
+    focusedCommentId ?? '',
+    discussionFilter,
+    replyTarget?.root.messageId ?? '',
+  ].join('|')
+  const unreadFilterAnchor =
+    discussionFilter === 'unread' ? firstUnread?.card.root.messageId : undefined
+  const replyTargetMessageId = replyTarget?.root.messageId
+  const activeUnreadRevealId =
+    unreadReveal && unreadReveal.contextKey === anchorContextKey ? unreadReveal.id : undefined
+  const anchorActivityMessageIds = useMemo(() => {
+    const ids: string[] = []
+    for (const candidate of [
+      activeUnreadRevealId,
+      notificationCommentId,
+      focusedCommentId,
+      replyTargetMessageId,
+      unreadFilterAnchor,
+    ]) {
+      if (candidate && !ids.includes(candidate)) ids.push(candidate)
+    }
+    return ids
+  }, [
+    activeUnreadRevealId,
+    unreadFilterAnchor,
+    focusedCommentId,
+    notificationCommentId,
+    replyTargetMessageId,
+  ])
   const collapsedActivity = useMemo(
     () =>
       collapsedIssueActivity(
         discussionEntries,
-        expandedActivityScope === activityScope ||
-          Boolean(notificationCommentId ?? focusedCommentId) ||
-          Boolean(replyTarget)
+        expandedActivityScope === activityScope,
+        anchorActivityMessageIds
       ),
-    [
-      discussionEntries,
-      activityScope,
-      expandedActivityScope,
-      notificationCommentId,
-      focusedCommentId,
-      replyTarget,
-    ]
+    [discussionEntries, activityScope, expandedActivityScope, anchorActivityMessageIds]
   )
-  const firstUnread = discussionGroups?.unread[0]
   const revealFirstUnread = () => {
     if (!firstUnread) return
+    setUnreadJumpPendingScope(activityScope)
     const id = firstUnread.card.root.messageId
-    setUnreadReveal(previous => ({ id, revision: (previous?.revision ?? 0) + 1 }))
+    setUnreadReveal(previous => ({
+      id,
+      revision: (previous?.revision ?? 0) + 1,
+      contextKey: anchorContextKey,
+    }))
   }
-  const visibleActivity = useMemo(() => {
-    if (
-      !firstUnread ||
-      firstUnread.card.root.messageId !== revealedUnreadId ||
-      discussionFilter !== 'all' ||
-      discussionAuthor ||
-      collapsedActivity.some(row => row.kind === 'activity' && row.activity === firstUnread)
-    )
-      return collapsedActivity
-    return collapsedActivity.flatMap<(typeof collapsedActivity)[number]>(row =>
-      row.kind === 'collapsed'
-        ? [
-            { ...row, count: row.count - 1 },
-            { kind: 'activity' as const, activity: firstUnread },
-          ]
-        : [row]
-    )
-  }, [collapsedActivity, discussionAuthor, discussionFilter, firstUnread, revealedUnreadId])
+  const latestDiscussionSequence = Math.max(
+    latestThreadSequence,
+    discussionIndex?.latestSequence ?? 0
+  )
+  const canMarkDiscussionRead =
+    Boolean(projectDeliveryApi) && !loading && Boolean(activityLoaded) && !markingDiscussionRead
+  const markAllDiscussionRead = useCallback(async () => {
+    if (!projectDeliveryApi || markingDiscussionRead || loading || !activityLoaded) return
+    const scope = activityScope
+    const targetSequence = Math.max(currentServerReadSequence, latestDiscussionSequence)
+    setMarkingDiscussionReadScope(scope)
+    try {
+      await markActivityRead(targetSequence)
+      setExplicitReadByScope(current => {
+        const previous = current[scope] ?? 0
+        const next = Math.max(previous, targetSequence)
+        return previous === next ? current : { ...current, [scope]: next }
+      })
+    } catch {
+      // activity.markRead already surfaces readError and preserves unread count.
+    } finally {
+      setMarkingDiscussionReadScope(current => (current === scope ? null : current))
+    }
+  }, [
+    activityLoaded,
+    activityScope,
+    currentServerReadSequence,
+    latestDiscussionSequence,
+    loading,
+    markActivityRead,
+    markingDiscussionRead,
+    projectDeliveryApi,
+  ])
+  const streamPositions = useMemo(() => {
+    const positions = new Map<string, number>()
+    if (separateHistory)
+      discussionStructureMessages.forEach((message, position) => {
+        if (message.status === 'streaming') positions.set(message.messageId, position)
+      })
+    return positions
+  }, [discussionStructureMessages, separateHistory])
+  const visibleActivity = useMemo(
+    () =>
+      separateHistory && messages !== discussionStructureMessages
+        ? projectDiscussionRows(collapsedActivity, messages, streamPositions)
+        : collapsedActivity,
+    [collapsedActivity, messages, discussionStructureMessages, streamPositions, separateHistory]
+  )
+  const executionRows = useMemo(
+    () =>
+      collapsedIssueActivity(
+        executionTimeline,
+        expandedExecutionScope === activityScope,
+        anchorActivityMessageIds
+      ),
+    [executionTimeline, expandedExecutionScope, activityScope, anchorActivityMessageIds]
+  )
+  const visibleExecutions = useMemo(
+    () =>
+      messages !== discussionStructureMessages
+        ? projectDiscussionRows(executionRows, messages, streamPositions)
+        : executionRows,
+    [executionRows, messages, discussionStructureMessages, streamPositions]
+  )
   const currentReceipts = sameIssueAssignment(
     assignmentReceipts,
     task.id,
@@ -630,14 +891,6 @@ export function useTaskActivityController({
   )
     ? assignmentReceipts
     : null
-  const replySessionAddresses = useMemo(() => {
-    const addresses = new Map<string, RuntimeTaskAddress>()
-    for (const card of commentCards) {
-      const address = cardSessionAddress(card)
-      if (address) addresses.set(getRuntimeTaskLifecycleKey(address), address)
-    }
-    return addresses
-  }, [commentCards])
   const readReplySessionBusy = useCallback(
     (key: string) => {
       const runtime = lifecycleStore.getSnapshot().tasks.get(key)
@@ -645,6 +898,38 @@ export function useTaskActivityController({
     },
     [lifecycleStore]
   )
+  function cardSessionActive(card: TaskReplyCard) {
+    if (onStartHumanTaskFromReply && humanDispatchForCard(card)) return false
+    return sharedCardSessionActive(card, address =>
+      readReplySessionBusy(getRuntimeTaskLifecycleKey(address))
+    )
+  }
+  const replyQueue = useTaskReplyQueue({
+    store: taskReplyQueueStore,
+    scope: JSON.stringify([
+      'task-activity',
+      cloud?.apiBaseUrl ?? '',
+      cloud?.user?.id ?? null,
+      state.user?.id ?? currentUserId ?? LOCAL_USER.id,
+      currentUserId ?? null,
+      projectLocation,
+      project.id,
+      task.id,
+    ]),
+    cards: replyCards,
+    enabled: Boolean(client) && !sending,
+    busy: cardSessionActive,
+    dispatch: dispatchCardReply,
+    sendFailedText: t('workbench.project_chat_send_failed'),
+  })
+  const replySessionAddresses = useMemo(() => {
+    const addresses = new Map<string, RuntimeTaskAddress>()
+    for (const card of replyQueue.pendingCards) {
+      const address = cardSessionAddress(card)
+      if (address) addresses.set(getRuntimeTaskLifecycleKey(address), address)
+    }
+    return addresses
+  }, [replyQueue.pendingCards])
   const subscribeReplySessions = useCallback(
     (notify: () => void) => {
       let notifiedSnapshot: ReturnType<typeof lifecycleStore.getSnapshot> | undefined
@@ -673,32 +958,9 @@ export function useTaskActivityController({
     [readReplySessionBusy, replySessionAddresses]
   )
   useSyncExternalStore(subscribeReplySessions, getReplySessionsSnapshot, getReplySessionsSnapshot)
-  function cardSessionActive(card: TaskReplyCard) {
-    if (onStartHumanTaskFromReply && humanDispatchForCard(card)) return false
-    return sharedCardSessionActive(card, address =>
-      readReplySessionBusy(getRuntimeTaskLifecycleKey(address))
-    )
-  }
-  const replyQueue = useTaskReplyQueue({
-    store: taskReplyQueueStore,
-    scope: JSON.stringify([
-      'task-activity',
-      cloud?.apiBaseUrl ?? '',
-      cloud?.user?.id ?? null,
-      state.user?.id ?? currentUserId ?? LOCAL_USER.id,
-      currentUserId ?? null,
-      projectLocation,
-      project.id,
-      task.id,
-    ]),
-    cards: commentCards,
-    enabled: Boolean(client) && !sending,
-    busy: cardSessionActive,
-    dispatch: dispatchCardReply,
-    sendFailedText: t('workbench.project_chat_send_failed'),
-  })
   function messageRuntimeAddress(message: ProjectChatMessage): RuntimeTaskAddress | null {
     const address = message.runtimeAddress
+    if (projectLocation === 'cloud' && message.traceState !== 'available') return null
     if (!address?.deviceId || !address.taskId) return null
     // The activity owns this address; the workbench list may not include a new run yet.
     return address
@@ -708,8 +970,10 @@ export function useTaskActivityController({
       message,
       taskBindings,
       task.title,
-      onOpenTask,
-      issueTimeline && project.project_store === 'backend' ? onOpenRuntimeTask : undefined
+      projectLocation === 'local' || message.traceState === 'available' ? onOpenTask : undefined,
+      message.traceState === 'available' && issueTimeline && project.project_store === 'backend'
+        ? onOpenRuntimeTask
+        : undefined
     )
   }
   function deviceNameForMessage(message: ProjectChatMessage): string | null {
@@ -814,7 +1078,9 @@ export function useTaskActivityController({
           model: null,
         })
         persisted = true
+        onCommentPersisted?.()
         if (!isCurrent()) return { ok: true, persisted: true }
+        if (separateHistory) followCard(message.messageId)
         activity.receiveMessages([message])
         void persistConversationAttachments(reply.attachments ?? [])
         await onStartHumanTaskFromReply({
@@ -840,9 +1106,10 @@ export function useTaskActivityController({
         messages,
         executionProject: null,
         models: availableModels,
-        onPersisted: () => {
+        onPersisted: message => {
+          onCommentPersisted?.()
           if (!isCurrent()) return
-          followCard(card.root.messageId)
+          followCard(separateHistory ? message.messageId : card.root.messageId)
           void persistConversationAttachments(reply.attachments ?? [])
         },
         onMessages: incoming => activity.receiveMessages(incoming),
@@ -856,7 +1123,7 @@ export function useTaskActivityController({
         startFailedText: t('workbench.project_chat_agent_start_failed'),
         sendFailedText: t('workbench.project_chat_send_failed'),
       })
-      if (isCurrent() && result.persisted) revealCardBottom(card.root.messageId)
+      if (!separateHistory && isCurrent() && result.persisted) revealCardBottom(card.root.messageId)
       return result
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : t('workbench.project_chat_send_failed')
@@ -922,14 +1189,16 @@ export function useTaskActivityController({
           : {}),
       })
       persisted = true
+      onCommentPersisted?.()
       if (!isCurrent()) return true
       followCard(message.messageId)
       activity.receiveMessages([message])
       setNewCommentDraft('')
       attachmentSelection.resetAttachments()
-      scrollTaskCommentsToBottom()
+      scrollToLatestActivity()
       void persistConversationAttachments(attachments)
-      if (!submission?.commentOnly && client.executeTaskComment) {
+      if (submission?.commentOnly || isCommentOnly(message)) return true
+      if (client.executeTaskComment) {
         const incoming = await client.executeTaskComment({
           projectId: project.id,
           taskId: task.id,
@@ -937,7 +1206,7 @@ export function useTaskActivityController({
           attachmentIds: prepared.attachments.map(file => file.id),
         })
         activity.receiveMessages(incoming)
-      } else if (!submission?.commentOnly && assignedAgent && !selfManagedExecution) {
+      } else if (assignedAgent && !selfManagedExecution) {
         await startTaskAiRun({
           client,
           services: taskAiServices,
@@ -1012,10 +1281,16 @@ export function useTaskActivityController({
     requestDialogs,
     acceptTask,
     activeUserId,
+    cancelExternalTask:
+      projectLocation === 'cloud' ? services.agentResourceApi?.cancelExternalTask : undefined,
     activity,
-    activityEntries,
     discussion,
     revealFirstUnread,
+    unreadJumpPending,
+    completeUnreadJump,
+    canMarkDiscussionRead,
+    markAllDiscussionRead,
+    markingDiscussionRead,
     discussionAuthor,
     discussionFilter,
     setDiscussionAuthor,
@@ -1026,6 +1301,7 @@ export function useTaskActivityController({
     activityTranslate,
     approveTaskRun,
     assignedAgent,
+    openDiscussion,
     beginReply,
     canApproveCurrentRun,
     checkVisibleRead,
@@ -1036,6 +1312,7 @@ export function useTaskActivityController({
     client,
     commentActions,
     commentAssignment,
+    commentCards,
     commentProjectChat,
     commentProjectWork,
     compact,
@@ -1085,6 +1362,7 @@ export function useTaskActivityController({
     services,
     setExecutionDetail,
     setExpandedActivityScope,
+    setExpandedExecutionScope,
     setNewCommentDraft,
     setReplyTarget,
     stopRuntimeTask,
@@ -1095,5 +1373,6 @@ export function useTaskActivityController({
     taskSummaryForMessage,
     threadMessages,
     visibleActivity,
+    visibleExecutions,
   }
 }

@@ -4,6 +4,103 @@
 //! Project plugin-owned Python stdio commands into the desktop runtime copy.
 
 use super::*;
+use std::io::Read;
+
+/// Read the connection's MCP declarations from the verified package, never from a runtime copy.
+pub fn managed_plugin_mcp_config(root: &Path) -> Result<Value, CapabilitySyncError> {
+    let codex = read_managed_mcp_json(root, Path::new(CODEX_PLUGIN_MANIFEST_PATH), false)?;
+    let claude = read_managed_mcp_json(root, Path::new(CLAUDE_PLUGIN_MANIFEST_PATH), false)?;
+    let [manifest, _] = normalized_plugin_manifests(codex.as_ref(), claude.as_ref())?;
+    let document = match &manifest["mcpServers"] {
+        servers @ Value::Object(_) => servers.clone(),
+        Value::String(path) => {
+            read_managed_mcp_json(root, Path::new(path), true)?.expect("required MCP configuration")
+        }
+        Value::Null => {
+            let mut config = None;
+            for path in [".mcp.json", "mcp.json"] {
+                config = read_managed_mcp_json(root, Path::new(path), false)?;
+                if config.is_some() {
+                    break;
+                }
+            }
+            return config.map_or(Ok(Value::Null), managed_mcp_server_map);
+        }
+        _ => return Err(invalid_managed_mcp()),
+    };
+    managed_mcp_server_map(document)
+}
+
+pub fn is_managed_plugin_python_mcp(
+    root: &Path,
+    server: &Value,
+) -> Result<bool, CapabilitySyncError> {
+    is_plugin_python_stdio(server, root, true)
+}
+
+/// Resolve a file or a working directory inside the verified package.
+pub fn managed_plugin_mcp_path(
+    root: &Path,
+    path: &Path,
+    directory: bool,
+) -> Result<PathBuf, CapabilitySyncError> {
+    let relative = if path.is_absolute() {
+        path.strip_prefix(root).map_err(|_| invalid_managed_mcp())?
+    } else {
+        path
+    };
+    package_path(root, relative, true, directory)?.ok_or_else(invalid_managed_mcp)
+}
+
+fn managed_mcp_server_map(mut document: Value) -> Result<Value, CapabilitySyncError> {
+    if let Some(key) = mcp_wrapper(&document) {
+        document = document[key].take();
+    }
+    if !document.is_object() {
+        return Err(invalid_managed_mcp());
+    }
+    Ok(document)
+}
+
+fn mcp_wrapper(document: &Value) -> Option<&'static str> {
+    // A bare server may share a wrapper's name.
+    ["mcpServers", "mcp_servers"].into_iter().find(|key| {
+        document.get(key).is_some_and(|value| {
+            value.is_object() && !value["command"].is_string() && !value["url"].is_string()
+        })
+    })
+}
+
+fn read_managed_mcp_json(
+    root: &Path,
+    relative: &Path,
+    required: bool,
+) -> Result<Option<Value>, CapabilitySyncError> {
+    if relative.is_absolute() {
+        return Err(invalid_managed_mcp());
+    }
+    if !required {
+        match fs::symlink_metadata(root.join(relative)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+    }
+    let path = managed_plugin_mcp_path(root, relative, false)?;
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(invalid_managed_mcp());
+    }
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+fn invalid_managed_mcp() -> CapabilitySyncError {
+    CapabilitySyncError::invalid_payload("Invalid managed MCP configuration")
+}
 
 impl GlobalCapabilityStore {
     pub(super) fn prepare_runtime_copy(&self, root: &Path) -> Result<(), CapabilitySyncError> {
@@ -144,14 +241,7 @@ fn project_file(
             .expect("validated package file")
             .to_owned();
         let mut config: Value = serde_json::from_slice(&fs::read(file)?)?;
-        // A bare server may share a wrapper's name; its command or URL identifies it.
-        let is_server = |value: &Value| value["command"].is_string() || value["url"].is_string();
-        let wrapper = ["mcpServers", "mcp_servers"].into_iter().find(|key| {
-            config
-                .get(key)
-                .is_some_and(|value| value.is_object() && !is_server(value))
-        });
-        let changed = if let Some(key) = wrapper {
+        let changed = if let Some(key) = mcp_wrapper(&config) {
             update_config(&mut config[key], root, python, require_source_files)?
         } else {
             update_config(&mut config, root, python, require_source_files)?
@@ -178,6 +268,15 @@ fn package_file(
     root: &Path,
     relative: &Path,
     required: bool,
+) -> Result<Option<PathBuf>, CapabilitySyncError> {
+    package_path(root, relative, required, false)
+}
+
+fn package_path(
+    root: &Path,
+    relative: &Path,
+    required: bool,
+    directory: bool,
 ) -> Result<Option<PathBuf>, CapabilitySyncError> {
     let mut normalized = PathBuf::new();
     for component in relative.components() {
@@ -230,7 +329,7 @@ fn package_file(
             return Ok(None);
         }
     }
-    if path.is_file() {
+    if (directory && path.is_dir()) || (!directory && path.is_file()) {
         Ok(Some(path))
     } else if required {
         Err(CapabilitySyncError::invalid_payload(format!(

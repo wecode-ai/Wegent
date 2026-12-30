@@ -257,7 +257,9 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Serialize process-wide runtime environment across test runtimes.
     async fn plugin_configuration_timeout_reaps_its_child() {
+        let _lock = crate::test_env::lock();
         let temp = tempfile::tempdir().unwrap();
         fs::write(
             temp.path().join("wait.sh"),

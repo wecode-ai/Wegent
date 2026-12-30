@@ -15,13 +15,18 @@ import {
   resetMarketplaceCatalogEncoding,
   type CachedCatalog,
 } from './pluginMarketplaceCatalogCache'
-import { applyInstalledPluginsToMarketplaceItems } from '@/api/local/codexPlugins'
 import {
-  isOpenAiOfficialRemoteMarketplaceItem,
-  openAiRemoteCatalog,
-  type RemotePluginCatalogSnapshot,
-} from '@/api/local/codexRemoteCatalog'
-import { reconcileCodexInstallations } from '@/api/local/codexPluginInstallation'
+  advancePluginInventoryMutationVersion,
+  advancePluginMarketplaceAccountEpoch,
+  getPluginInventoryMutationVersion,
+  getPluginMarketplaceAccountEpoch,
+  registerRemoteCatalogAccountInvalidator,
+} from './pluginCatalogEpoch'
+import { resolveRuntimeProviderExtension, type RemotePluginCatalogSnapshot } from '@/providers'
+
+const getPluginService = () => resolveRuntimeProviderExtension('plugins')
+
+export { getPluginInventoryMutationVersion, getPluginMarketplaceAccountEpoch }
 import {
   inventoryIdentity,
   indexLocalPluginSources,
@@ -89,18 +94,6 @@ type StoredSnapshot =
 
 let snapshot: PluginMarketplaceCacheSnapshot | null = null
 let scopeRevision = 0
-let inventoryMutationVersion = 0
-let accountEpoch = 0
-
-/** Logout invalidates directory metadata without coupling it to plugin mutations. */
-export function getPluginMarketplaceAccountEpoch(): number {
-  return accountEpoch
-}
-
-/** Session fence shared by native inventory readers; presentation refreshes do not advance it. */
-export function getPluginInventoryMutationVersion(): number {
-  return inventoryMutationVersion
-}
 
 function adoptSnapshot(next: PluginMarketplaceCacheSnapshot | null): void {
   if (!next || snapshot?.cacheKey !== next.cacheKey || snapshot?.deviceId !== next.deviceId)
@@ -208,10 +201,11 @@ function toPersistedSnapshot(
   next: PluginMarketplaceCacheSnapshot,
   slimItems = true
 ): PluginMarketplaceCacheSnapshot {
+  const pluginService = next.openAiCatalogFetchedAt == null ? null : getPluginService()
   const marketplaceItems =
-    next.openAiCatalogFetchedAt == null
+    pluginService == null
       ? next.marketplaceItems
-      : next.marketplaceItems.filter(item => !isOpenAiOfficialRemoteMarketplaceItem(item))
+      : next.marketplaceItems.filter(item => !pluginService.isOfficialRemoteMarketplaceItem(item))
   const logosStripped =
     next.logosStripped === true ||
     marketplaceItems.some(item => hasOversizedLogo(item.interface)) ||
@@ -509,13 +503,14 @@ export function setPluginMarketplaceCache(
   next: PluginMarketplaceCacheSnapshot,
   options?: { persistImmediately?: boolean; mutation?: boolean; remoteCatalog?: boolean }
 ): void {
-  if (options?.mutation) inventoryMutationVersion += 1
+  if (options?.mutation) advancePluginInventoryMutationVersion()
   // Catalog refreshes do not own app authorization. Preserve that source only
   // within the same account and device; explicit empty arrays clear it.
   const previous = getPluginMarketplaceCache(next.cacheKey)
   const sameDevice = previous?.deviceId === next.deviceId
   if (sameDevice && previous && !options?.mutation) {
-    const installedPlugins = reconcileCodexInstallations(
+    const pluginService = getPluginService()
+    const installedPlugins = pluginService.reconcileRemoteInstallations(
       previous.installedPlugins,
       next.installedPlugins
     )
@@ -523,7 +518,7 @@ export function setPluginMarketplaceCache(
       next = {
         ...next,
         installedPlugins,
-        marketplaceItems: applyInstalledPluginsToMarketplaceItems(
+        marketplaceItems: pluginService.applyInstalledPluginsToMarketplaceItems(
           next.marketplaceItems,
           installedPlugins
         ),
@@ -533,12 +528,17 @@ export function setPluginMarketplaceCache(
   // Local/catalog readers never own the remote slice. Overlay current membership
   // on the retained metadata so late reads cannot undo remote refreshes or installs.
   if (sameDevice && previous?.openAiCatalogFetchedAt != null && !options?.remoteCatalog) {
+    const pluginService = getPluginService()
     next = {
       ...next,
       marketplaceItems: [
-        ...next.marketplaceItems.filter(item => !isOpenAiOfficialRemoteMarketplaceItem(item)),
-        ...applyInstalledPluginsToMarketplaceItems(
-          previous.marketplaceItems.filter(isOpenAiOfficialRemoteMarketplaceItem),
+        ...next.marketplaceItems.filter(
+          item => !pluginService.isOfficialRemoteMarketplaceItem(item)
+        ),
+        ...pluginService.applyInstalledPluginsToMarketplaceItems(
+          previous.marketplaceItems.filter(item =>
+            pluginService.isOfficialRemoteMarketplaceItem(item)
+          ),
           next.installedPlugins
         ),
       ],
@@ -603,6 +603,7 @@ export function projectOpenAiRemoteCatalog(
     previous && (!previous.deviceId || previous.deviceId === deviceId) ? previous : null
   if (!catalog && current?.openAiCatalogFetchedAt == null) return
   const installedPlugins = current?.installedPlugins ?? []
+  const pluginService = getPluginService()
   setPluginMarketplaceCache(
     {
       ...current,
@@ -610,9 +611,12 @@ export function projectOpenAiRemoteCatalog(
       deviceId,
       marketplaceItems: [
         ...(current?.marketplaceItems ?? []).filter(
-          item => !isOpenAiOfficialRemoteMarketplaceItem(item)
+          item => !pluginService.isOfficialRemoteMarketplaceItem(item)
         ),
-        ...applyInstalledPluginsToMarketplaceItems(catalog?.items ?? [], installedPlugins),
+        ...pluginService.applyInstalledPluginsToMarketplaceItems(
+          catalog?.items ?? [],
+          installedPlugins
+        ),
       ],
       installedPlugins,
       marketplaces: current?.marketplaces ?? [],
@@ -631,11 +635,13 @@ export function detachOpenAiRemoteCatalog(cacheKey: string): boolean {
 }
 
 export function invalidateOpenAiRemoteCatalogAccount(): void {
-  accountEpoch += 1
-  openAiRemoteCatalog.clear()
+  advancePluginMarketplaceAccountEpoch()
+  getPluginService().clearRemoteCatalog()
   if (snapshot && detachOpenAiRemoteCatalog(snapshot.cacheKey)) return
   for (const listener of listeners) listener(snapshot)
 }
+
+registerRemoteCatalogAccountInvalidator(invalidateOpenAiRemoteCatalogAccount)
 
 export interface PluginInventoryUninstallIdentity {
   installedIds: Array<string | number | null | undefined>
@@ -749,9 +755,9 @@ export function removePluginMarketplaceInstallation(
 }
 
 export function clearPluginMarketplaceCache(): void {
-  accountEpoch += 1
-  inventoryMutationVersion += 1
-  openAiRemoteCatalog.clear()
+  advancePluginMarketplaceAccountEpoch()
+  advancePluginInventoryMutationVersion()
+  getPluginService().clearRemoteCatalog()
   clearPersistTimer()
   pendingPersist = null
   lastPersistedSignature = ''
@@ -777,9 +783,24 @@ export function subscribePluginMarketplaceCache(listener: MarketplaceCacheListen
   }
 }
 
+/** Observe confirmed writes without invalidating remote views on ordinary catalog reads. */
+export function subscribePluginInventoryMutations(cacheKey: string, invalidate: () => void) {
+  let revision = snapshot?.cacheKey === cacheKey ? (snapshot.mutationRevision ?? 0) : 0
+  return subscribePluginMarketplaceCache(next => {
+    if (next?.cacheKey !== cacheKey) {
+      revision = 0
+      return
+    }
+    const current = next.mutationRevision ?? 0
+    const changed = current > revision
+    revision = current
+    if (changed) invalidate()
+  })
+}
+
 /** Test helper: drop memory without clearing durable storage. */
 export function resetPluginMarketplaceCacheMemory(): void {
-  inventoryMutationVersion += 1
+  advancePluginInventoryMutationVersion()
   flushPluginMarketplaceCachePersist()
   adoptSnapshot(null)
 }
@@ -800,6 +821,7 @@ export function marketplaceItemsSignature(items: PluginMarketplaceItem[]): strin
         item.installedLocally ? '1' : '0',
         item.installedVersion ?? '',
         item.installedPluginId ?? '',
+        item.accountInstalled,
         item.updateAvailable ? '1' : '0',
         item.enabled ? '1' : '0',
         item.grantUserCount ?? 0,
@@ -843,6 +865,7 @@ export function installedPluginsSignature(items: InstalledPluginItem[]): string 
         JSON.stringify(item.raw.spec.interface),
         JSON.stringify(item.raw.spec.componentStates),
         item.raw.spec.sourcePayload?.localPresent,
+        item.raw.spec.sourcePayload?.cloudPluginId,
         JSON.stringify(item.raw.status.devices),
         pluginComponentsSignature(item.raw.spec.components),
       ].join(':')

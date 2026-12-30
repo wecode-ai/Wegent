@@ -72,7 +72,7 @@ pub struct UserGetRow {
 /// `db.get(LoopItem, item_id)`: the polymorphic task row selected with the
 /// source's unlabeled projection and no `deleted_at` filter.
 pub async fn loop_item(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
 ) -> MysqlResult<Option<LoopItemGetRow>> {
     query
@@ -97,7 +97,7 @@ pub async fn loop_item_access<M: Mysql>(
 }
 
 pub async fn loop_item_access_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
 ) -> MysqlResult<Option<LoopItemGetRow>> {
     query

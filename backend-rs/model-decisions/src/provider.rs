@@ -22,13 +22,9 @@ pub fn build_client() -> anyhow::Result<brz_http::Client> {
         .read_timeout(TIMEOUT)
         .timeout(TIMEOUT)
         .configure(|builder| {
-            let builder = builder
+            builder
                 .redirect(brz_http::reqwest::redirect::Policy::none())
-                .retry(brz_http::reqwest::retry::never());
-            match wegent_network_policy::http_trust::trust_anchor() {
-                Some(anchor) => builder.add_root_certificate(anchor),
-                None => builder,
-            }
+                .retry(brz_http::reqwest::retry::never())
         })
         .build()?)
 }
@@ -137,6 +133,7 @@ impl Execution<'_> {
             let key = self
                 .credentials
                 .provider_api_key(CredentialRequest {
+                    http: None,
                     api_key: &self.config.api_key,
                     api_key_template: self.config.api_key_template.as_deref(),
                     user_id: i64::from(self.user.id),

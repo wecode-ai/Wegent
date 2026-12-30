@@ -1038,7 +1038,7 @@ export function MermaidDiagram({ code, className = '' }: MermaidDiagramProps) {
 
         {/* Diagram content */}
         <div
-          className="max-h-[620px] min-h-[220px] overflow-auto bg-[radial-gradient(circle_at_1px_1px,rgba(148,163,184,0.20)_1px,transparent_0)] bg-[length:20px_20px] p-4 dark:bg-[radial-gradient(circle_at_1px_1px,rgba(71,85,105,0.35)_1px,transparent_0)] sm:p-6"
+          className="max-h-[620px] min-h-[220px] overflow-auto scrollbar-gutter-stable bg-[radial-gradient(circle_at_1px_1px,rgba(148,163,184,0.20)_1px,transparent_0)] bg-[length:20px_20px] p-4 dark:bg-[radial-gradient(circle_at_1px_1px,rgba(71,85,105,0.35)_1px,transparent_0)] sm:p-6"
           onWheel={handleWheel}
         >
           <div ref={diagramRef} className="w-full" data-testid="mermaid-fit-container">

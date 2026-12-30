@@ -85,6 +85,9 @@ describe('mobile file identity', () => {
         attachment({ id: 1, workspace_file: { ...reference, device_id: 'other-device' } })
       )
     )
+    expect(mobileFileKey({ ...first, taskId: 'task-a' })).not.toBe(
+      mobileFileKey({ ...first, taskId: 'task-b' })
+    )
   })
 
   it('keeps diff artifact caches separate across original workspaces and devices', () => {

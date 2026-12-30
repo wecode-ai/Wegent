@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { isGitlabCliTarget } from '@wegent/chat-core/git-access'
 import type { TFunction } from 'i18next'
 import {
   isLocalBrowserConnector,
@@ -11,10 +12,7 @@ import {
   type LocalConnectorAuthTarget,
   type LocalConnectorAuthTransport,
 } from '@/api/local/localConnectorAuth'
-import {
-  createLocalConnectorAuthSessionSource,
-  isBrowserAuthStatus,
-} from './localConnectorAuthSessionSource'
+import { createLocalConnectorAuthSessionSource } from './localConnectorAuthSessionSource'
 
 export type LocalConnectorAuthTranslate = TFunction
 
@@ -28,6 +26,7 @@ export function localConnectorAuthStatusText(
 ): string {
   const { usesBrowser, error, t } = options
   if (error) return error
+  if (status?.status === 'ok') return t('workbench.plugin_connector_connected')
   if (usesBrowser) {
     if (status?.status === 'verifying') {
       return t('workbench.plugins_local_browser_verifying', '正在验证本机登录状态…')
@@ -40,7 +39,7 @@ export function localConnectorAuthStatusText(
   if (status?.status === 'scanned') {
     return t('workbench.plugins_local_qr_scanned', '已扫码，请在手机上确认登录')
   }
-  if (status?.status === 'waiting_scan' || status?.status === 'need_scan') {
+  if (status?.qrImage?.dataUrl) {
     return (
       status?.hint || t('workbench.plugins_local_qr_waiting', '请使用对应 App 扫描二维码完成授权')
     )
@@ -71,8 +70,13 @@ export function useLocalConnectorAuthSession({
   const marketplaceId = target.marketplaceId
   const pluginRoot = target.pluginRoot ?? null
   const instance = target.instance ?? undefined
+  const purpose = target.purpose
+  const preferLocalLogin = target.preferLocalLogin
+  const actionScope = target.actionScope
+  const accountId = target.accountId
+  const connectionId = target.connectionId
   const intervalMs = pollIntervalMs(target.localAuth)
-  const targetUsesBrowser = isLocalBrowserConnector(target)
+  const targetUsesBrowser = isLocalBrowserConnector(target) || isGitlabCliTarget(target)
   const source = useMemo(
     () =>
       createLocalConnectorAuthSessionSource(
@@ -82,6 +86,11 @@ export function useLocalConnectorAuthSession({
           connectorSlug,
           marketplaceId,
           ...(pluginRoot ? { pluginRoot } : {}),
+          ...(purpose ? { purpose } : {}),
+          ...(preferLocalLogin ? { preferLocalLogin } : {}),
+          ...(actionScope ? { actionScope } : {}),
+          ...(accountId !== undefined ? { accountId } : {}),
+          ...(connectionId !== undefined ? { connectionId } : {}),
         },
         { start, poll, cancel },
         targetUsesBrowser,
@@ -93,6 +102,11 @@ export function useLocalConnectorAuthSession({
       connectorSlug,
       marketplaceId,
       pluginRoot,
+      purpose,
+      preferLocalLogin,
+      actionScope,
+      accountId,
+      connectionId,
       start,
       poll,
       cancel,
@@ -101,12 +115,11 @@ export function useLocalConnectorAuthSession({
     ]
   )
   const view = source.observe({ t, onSuccess })
-  const { status, error, busy } = useSyncExternalStore(
+  const { status, error, busy, usesBrowser } = useSyncExternalStore(
     enabled ? view.subscribe : subscribeIdleResource,
     source.getSnapshot,
     source.getSnapshot
   )
-  const usesBrowser = targetUsesBrowser || isBrowserAuthStatus(status)
   return {
     status,
     error,
@@ -114,11 +127,7 @@ export function useLocalConnectorAuthSession({
     usesBrowser,
     statusText: localConnectorAuthStatusText(status, { usesBrowser, error, t }),
     qrSrc: status?.qrImage?.dataUrl || null,
-    canRetry:
-      Boolean(error) ||
-      status?.status === 'expired' ||
-      status?.status === 'error' ||
-      status?.status === 'cancelled',
+    canRetry: Boolean(error),
     retry: source.retry,
     cancelActiveSession: source.cancelActiveSession,
   }

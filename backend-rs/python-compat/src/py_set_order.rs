@@ -28,11 +28,26 @@ const MIN_SIZE: usize = 8;
 const PERTURB_SHIFT: u32 = 5;
 
 /// A CPython `set[int]` order emulator.
-#[derive(Default)]
 pub struct SetOrder {
     table: Vec<Option<i64>>,
     used: usize,
     fill: usize,
+}
+
+impl Default for SetOrder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FromIterator<i64> for SetOrder {
+    fn from_iter<T: IntoIterator<Item = i64>>(iter: T) -> Self {
+        let mut set = Self::new();
+        for v in iter {
+            set.add(v)
+        }
+        set
+    }
 }
 
 impl SetOrder {
@@ -97,18 +112,75 @@ impl SetOrder {
         } else {
             self.used * 4
         };
+        self.resize(min_size)
+    }
+
+    fn resize(&mut self, min_size: usize) {
         let mut new_size = MIN_SIZE;
         while new_size <= min_size {
             new_size <<= 1;
         }
-        let old: Vec<i64> = self.table.iter().flatten().copied().collect();
-        self.table = vec![None; new_size];
+        if self.table.len() == new_size {
+            return;
+        }
+        let old = std::mem::replace(&mut self.table, vec![None; new_size]);
         self.fill = self.used;
-        for value in old {
+        for value in old.into_iter().flatten() {
             if let Some(index) = Self::find(&self.table, value) {
                 self.table[index] = Some(value);
             }
         }
+    }
+
+    pub fn contains(&self, value: &i64) -> bool {
+        Self::find(&self.table, *value).is_none()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.used == 0
+    }
+
+    /// CPython set_merge reserves for both sets before inserting any member.
+    /// Repeated add() can pick a different table size and iteration order.
+    pub fn update(&mut self, other: &Self) {
+        if other.used == 0 {
+            return;
+        }
+        if (self.fill + other.used) * 5 >= (self.table.len() - 1) * 3 {
+            self.resize((self.used + other.used) * 2);
+        }
+        if self.used == 0 && self.table.len() == other.table.len() {
+            self.table.clone_from(&other.table);
+            self.used = other.used;
+            self.fill = other.fill;
+            return;
+        }
+        for &v in other.table.iter().flatten() {
+            self.add(v);
+        }
+    }
+
+    /// Binary union first copies the left set into a fresh table.
+    pub fn union(&self, other: &Self) -> Self {
+        let mut result = Self::new();
+        result.update(self);
+        result.update(other);
+        result
+    }
+
+    /// set_intersection iterates the smaller operand, the right on ties.
+    pub fn intersection(&self, other: &Self) -> Self {
+        let (scan, lookup) = if self.used < other.used {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        scan.table
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&v| lookup.contains(&v))
+            .collect()
     }
 
     /// `list(the_set)` — the slot-ascending iteration order.
@@ -213,5 +285,26 @@ mod tests {
             ids.add(id);
         }
         assert_eq!(ids.order(), (1..=9).collect::<Vec<i64>>());
+    }
+
+    #[test]
+    fn union_reserves_before_insertion_and_keeps_python_iteration_order() {
+        let a: SetOrder = [91, 33, 9, 67, 12].into_iter().collect();
+        let b: SetOrder = [
+            15, 32, 47, 29, 76, 6, 34, 43, 98, 27, 50, 85, 16, 36, 88, 65, 33, 91,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            a.union(&b).order(),
+            [
+                65, 67, 6, 9, 12, 76, 15, 16, 85, 88, 91, 27, 29, 32, 33, 34, 98, 36, 43, 47, 50
+            ]
+        );
+        assert_eq!(a.intersection(&b).order(), [33, 91]);
+        let mut copy = SetOrder::default();
+        copy.update(&a);
+        copy.update(&b);
+        assert_eq!(copy.order(), a.union(&b).order());
     }
 }

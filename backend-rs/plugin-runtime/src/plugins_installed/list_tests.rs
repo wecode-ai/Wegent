@@ -45,10 +45,10 @@ async fn fixture(
     MysqlRows::start_results(move |sql| {
         if sql.contains("FROM users") {
             let row = vec![
-                ("id", Cell::I64(7)),
-                ("user_name", Cell::Text("list-fixture".into())),
-                ("is_active", Cell::I8(1)),
-                ("role", Cell::Text("user".into())),
+                ("users_id", Cell::I64(7)),
+                ("users_user_name", Cell::Text("list-fixture".into())),
+                ("users_is_active", Cell::I8(1)),
+                ("users_role", Cell::Text("user".into())),
             ];
             return (row.clone(), vec![row]);
         }
@@ -333,4 +333,39 @@ async fn database_failures_propagate_from_each_batch_stage() {
         assert!(error.to_string().contains("fixture read failure"));
         assert!(observed.take_reads().last().unwrap().0.contains(failing));
     }
+}
+
+#[tokio::test]
+async fn committed_install_refreshes_receipts_owner_and_latest_release_in_order() {
+    let fixture = MysqlRows::start_results(|sql| {
+        let row = if sql.contains("FROM plugin_device_installations") {
+            assert!(sql.contains("plugin_device_installations.installed_kind_id IN (42) ORDER BY plugin_device_installations.device_id"));
+            let mut receipt = installation(42, "host-1", 10, "installed");
+            receipt.insert(0, ("id", Cell::I64(1)));
+            let names = ["id","installed_kind_id","user_id","device_id","desired_release_id","actual_release_id","state","error_code","error_message","attempt_count","last_sync_at","updated_at"];
+            let aliases = ["plugin_device_installations_id","plugin_device_installations_installed_kind_id","plugin_device_installations_user_id","plugin_device_installations_device_id","plugin_device_installations_desired_release_id","plugin_device_installations_actual_release_id","plugin_device_installations_state","plugin_device_installations_error_code","plugin_device_installations_error_message","plugin_device_installations_attempt_count","plugin_device_installations_last_sync_at","plugin_device_installations_updated_at"];
+            receipt.into_iter().zip(names.into_iter().zip(aliases)).map(|((key, val), (name,alias))| {assert_eq!(key,name);(alias,val)}).collect()
+        } else if sql.contains("FROM kinds") {
+            assert!(sql.contains("kinds.user_id = 7 AND kinds.kind = 'Device'"));
+            assert!(sql.contains("kinds.is_active IS true"));
+            device(7, 1001, "host-1")
+        } else {
+            assert!(sql.contains("plugins.latest_release_id AS plugins_latest_release_id FROM plugins WHERE plugins.id IN (8)"));
+            vec![("plugins_id", Cell::I64(8)), ("plugins_latest_release_id", Cell::I64(11))]
+        };
+        (row.clone(), vec![row])
+    }).await;
+    let mut item = installed_document(8);
+    item["metadata"]["labels"] = json!({"id":"42"});
+    item["status"] = json!({});
+    super::super::list::enrich_after_install(&fixture.mysql, 7, 42, &mut item, Some("host-1"))
+        .await
+        .unwrap();
+    let reads = fixture.queries();
+    assert_eq!(reads.len(), 3);
+    assert!(reads[0].contains("FROM plugin_device_installations"));
+    assert!(reads[1].contains("FROM kinds"));
+    assert!(reads[2].contains("FROM plugins"));
+    assert_eq!(item["status"]["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(item["spec"]["installState"], "update_available");
 }

@@ -2,7 +2,7 @@ import type { PersonalStandInSettings, StandInIdentity } from '@/api/personalSta
 import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { RuntimeWorkListResponse } from '@/types/api'
+import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
@@ -14,6 +14,7 @@ import {
 import { useMemo, useSyncExternalStore } from 'react'
 import { StandInGhostEvidence } from './StandInGhostEvidence'
 import { StandInProposalDiff } from './StandInProposalDiff'
+import { canResumeStandInProposal, hasUnrevertedTransferWork } from './resolveStandInProposal'
 import {
   hasStandInWorkspaceChange,
   normalizeStandInWorkspace,
@@ -27,6 +28,7 @@ export function StandInProposalCard({
   busy,
   onResolve,
   projects,
+  currentDeviceId,
   result,
   api,
   deviceId,
@@ -38,11 +40,14 @@ export function StandInProposalCard({
   current: PersonalStandInSettings
   busy: boolean
   projects: CollaborationProject[]
-  onResolve(accept: boolean): Promise<void>
+  currentDeviceId?: string
+  onResolve(accept: boolean, options?: { discardPartialTransfer?: boolean }): Promise<void>
   result?: 'accepted' | 'rejected'
   api?: StandInExecutorApi
   deviceId?: string
-  devices?: ReadonlyArray<{ device_id: string; name?: string | null }>
+  devices?: ReadonlyArray<
+    Pick<DeviceInfo, 'device_id'> & Partial<Pick<DeviceInfo, 'name' | 'app_device_id'>>
+  >
   runtimeWork?: RuntimeWorkListResponse | null
   runtimeWorkApi?: WorkbenchServices['runtimeWorkApi']
 }) {
@@ -143,7 +148,10 @@ export function StandInProposalCard({
     const names: Record<string, string> = {}
     for (const device of devices) {
       const label = device.name?.trim()
-      if (label) names[device.device_id] = label
+      if (label) {
+        names[device.device_id] = label
+        if (device.app_device_id) names[device.app_device_id] = label
+      }
     }
     return names
   }, [devices])
@@ -161,9 +169,14 @@ export function StandInProposalCard({
     getIdleResourceSnapshot
   )
   const account = snapshot.data?.items.find(item => item.id === providerId)?.availability
+  const partialApplied = hasUnrevertedTransferWork(proposal.transferRecovery)
   const stale =
     proposal.settings.executionDeviceId === current.executionDeviceId &&
-    proposal.settings.version !== current.version
+    proposal.settings.version !== current.version &&
+    !canResumeStandInProposal(proposal, current.executionDeviceId, current.version)
+  const primaryDeviceChanged = Boolean(
+    proposal.targetPrimaryDeviceId && proposal.targetPrimaryDeviceId !== current.executionDeviceId
+  )
   const title = t(
     `standIn.workspace.${result ? `proposal_${result}` : proposal.training ? 'ghost_proposal_title' : 'proposal_title'}`
   )
@@ -199,6 +212,8 @@ export function StandInProposalCard({
                   identity={role}
                   previous={previous}
                   projects={projects}
+                  currentDeviceId={currentDeviceId}
+                  profileDeviceId={current.executionDeviceId}
                   dingTalkAccount={account}
                   deviceId={
                     role.executionDeviceId || proposal.settings.executionDeviceId || deviceId
@@ -218,19 +233,31 @@ export function StandInProposalCard({
                 })}
               </p>
             ))}
-            {primaryChanged && proposal.settings.primary && (
-              <StandInProposalDiff
-                name={t('standIn.workspace.update_primary')}
-                identity={proposal.settings.primary}
-                previous={current.primary}
-                projects={projects}
-                dingTalkAccount={account}
-                deviceId={proposal.settings.executionDeviceId || deviceId}
-                previousDeviceId={current.executionDeviceId || deviceId}
-                deviceProjects={deviceProjects}
-                deviceNamesById={deviceNamesById}
-              />
-            )}
+            {(primaryChanged || primaryDeviceChanged) &&
+              (proposal.settings.primary || primaryDeviceChanged) && (
+                <StandInProposalDiff
+                  name={t('standIn.workspace.update_primary')}
+                  identity={{
+                    ...proposal.settings.primary,
+                    executionDeviceId: proposal.targetPrimaryDeviceId ?? current.executionDeviceId,
+                  }}
+                  previous={{
+                    ...current.primary,
+                    executionDeviceId: current.executionDeviceId,
+                  }}
+                  projects={projects}
+                  currentDeviceId={currentDeviceId}
+                  dingTalkAccount={account}
+                  deviceId={
+                    proposal.targetPrimaryDeviceId ||
+                    proposal.settings.executionDeviceId ||
+                    deviceId
+                  }
+                  previousDeviceId={current.executionDeviceId || deviceId}
+                  deviceProjects={deviceProjects}
+                  deviceNamesById={deviceNamesById}
+                />
+              )}
             {hasWorkspaceChange && (
               <p
                 className="py-2 text-xs text-text-muted"
@@ -264,7 +291,13 @@ export function StandInProposalCard({
       {!result && (
         <footer className="shrink-0 border-t border-border bg-background px-4 py-3">
           <p className="mt-2 text-xs text-text-muted">
-            {t(stale ? 'standIn.workspace.proposal_stale' : 'standIn.workspace.proposal_help')}
+            {t(
+              stale
+                ? 'standIn.workspace.proposal_stale'
+                : partialApplied
+                  ? 'standIn.workspace.proposal_partial_transfer_help'
+                  : 'standIn.workspace.proposal_help'
+            )}
           </p>
           <div className="mt-3 flex justify-end gap-2">
             <ControlButton
@@ -272,10 +305,16 @@ export function StandInProposalCard({
               type="button"
               data-testid="stand-in-proposal-reject"
               disabled={busy}
-              onClick={() => void onResolve(false)}
+              onClick={() =>
+                void onResolve(false, partialApplied ? { discardPartialTransfer: true } : undefined)
+              }
               className="min-h-8 rounded-md px-3 text-sm hover:bg-muted"
             >
-              {t('standIn.workspace.proposal_reject')}
+              {t(
+                partialApplied
+                  ? 'standIn.workspace.proposal_stop_keep_changes'
+                  : 'standIn.workspace.proposal_reject'
+              )}
             </ControlButton>
             <ControlButton
               variant="primary"
@@ -286,7 +325,11 @@ export function StandInProposalCard({
               onClick={() => void onResolve(true)}
               className="min-h-8 rounded-md bg-text-primary px-3 text-sm text-background disabled:opacity-50"
             >
-              {t('standIn.workspace.proposal_accept')}
+              {t(
+                partialApplied
+                  ? 'standIn.workspace.proposal_resume'
+                  : 'standIn.workspace.proposal_accept'
+              )}
             </ControlButton>
           </div>
         </footer>

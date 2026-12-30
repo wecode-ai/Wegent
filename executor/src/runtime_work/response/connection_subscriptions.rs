@@ -12,6 +12,10 @@ pub(crate) fn task_connection_subscriptions<'a>(
     subscriptions
         .into_iter()
         .filter_map(|subscription| {
+            // Point removals leave holes so the remaining subscriptions keep their order.
+            if subscription.is_null() {
+                return None;
+            }
             if subscription["status"] != "delivered" {
                 return Some(subscription.clone());
             }

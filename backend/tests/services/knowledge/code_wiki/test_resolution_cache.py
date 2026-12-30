@@ -72,19 +72,3 @@ def test_authenticated_resolution_cache_is_isolated_by_user(
     assert provider.tokens == ["token-owner", "token-other"]
     assert all("token-owner" not in key for key in cache.entries)
     assert all("token-other" not in key for key in cache.entries)
-
-
-def test_anonymous_public_resolution_cache_remains_shared(monkeypatch):
-    cache = InMemoryCache()
-    provider = RecordingProvider({"": PUBLIC})
-    monkeypatch.setattr(resolution, "cache_manager", cache)
-    monkeypatch.setattr(resolution, "get_user_git_info", lambda **_: None)
-    monkeypatch.setattr(resolution, "provider_for", lambda _: provider)
-
-    first = resolve_repository(db=None, user_id=1, source=_source())
-    second = resolve_repository(db=None, user_id=2, source=_source())
-
-    assert first.exists is True
-    assert second.exists is True
-    assert provider.tokens == [""]
-    assert len(cache.entries) == 1

@@ -17,8 +17,6 @@ export type SubscriptionVisibility = 'public' | 'private' | 'market'
 export type SubscriptionTriggerType = 'cron' | 'interval' | 'one_time' | 'event'
 
 // Event trigger sub-type enumeration
-export type SubscriptionEventType = 'webhook' | 'git_push' | 'inbox_message'
-
 export type SubscriptionExecutionTargetType = 'managed' | 'local' | 'cloud' | 'remote'
 
 export interface SubscriptionExecutionTarget {
@@ -37,37 +35,6 @@ export type BackgroundExecutionStatus =
   | 'CANCELLED'
 
 // Trigger configuration types
-export interface CronTriggerConfig {
-  expression: string
-  timezone?: string
-  workday_only?: boolean
-}
-
-export interface IntervalTriggerConfig {
-  value: number
-  unit: 'minutes' | 'hours' | 'days'
-}
-
-export interface OneTimeTriggerConfig {
-  execute_at: string // ISO datetime string
-}
-
-export interface GitPushEventConfig {
-  repository: string
-  branch?: string
-}
-
-export interface EventTriggerConfig {
-  event_type: SubscriptionEventType
-  git_push?: GitPushEventConfig
-}
-
-export type SubscriptionTriggerConfig =
-  | CronTriggerConfig
-  | IntervalTriggerConfig
-  | OneTimeTriggerConfig
-  | EventTriggerConfig
-
 // Model reference for Subscription
 export interface SubscriptionModelRef {
   name: string
@@ -290,17 +257,6 @@ export interface BackgroundExecutionListResponse {
   items: BackgroundExecution[]
 }
 
-// Timeline filter options
-export interface SubscriptionTimelineFilter {
-  time_range?: 'today' | '7d' | '30d' | 'custom'
-  start_date?: string
-  end_date?: string
-  status?: BackgroundExecutionStatus[]
-  subscription_ids?: number[]
-  team_ids?: number[]
-  task_types?: SubscriptionTaskType[]
-}
-
 // ========== Subscription Follow/Visibility Types ==========
 
 // Follow type enumeration
@@ -462,11 +418,6 @@ export interface RentalCountResponse {
 export type NotificationLevel = 'silent' | 'default' | 'notify'
 
 // Subscription follow config
-export interface SubscriptionFollowConfig {
-  notification_level: NotificationLevel
-  notification_channel_ids?: number[]
-}
-
 // Follow subscription request with notification settings
 export interface FollowSubscriptionRequest {
   notification_level?: NotificationLevel
@@ -477,6 +428,7 @@ export interface FollowSubscriptionRequest {
 export interface UpdateFollowSettingsRequest {
   notification_level: NotificationLevel
   notification_channel_ids?: number[]
+  expected_notification_settings_revision?: number
 }
 
 // Notification channel info
@@ -493,6 +445,7 @@ export interface FollowSettingsResponse {
   notification_channel_ids: number[]
   notification_channels: NotificationChannelInfo[]
   available_channels: NotificationChannelInfo[]
+  notification_settings_revision: number
 }
 
 // Developer notification settings response
@@ -501,6 +454,7 @@ export interface DeveloperNotificationSettingsResponse {
   notification_channel_ids: number[]
   available_channels: NotificationChannelInfo[]
   channel_binding_configs: NotificationChannelBindingConfig[]
+  channel_binding_revision: number
 }
 
 // Update developer notification settings request
@@ -508,6 +462,7 @@ export interface DeveloperNotificationSettingsUpdateRequest {
   notification_level: NotificationLevel
   notification_channel_ids?: number[]
   channel_binding_configs?: NotificationChannelBindingConfig[]
+  expected_channel_binding_revision?: number
 }
 
 export interface NotificationChannelBindingConfig {
@@ -526,6 +481,8 @@ export interface DeveloperBindingSessionStartRequest {
 
 export interface DeveloperBindingSessionCancelRequest {
   channel_id: number
+  session_id?: string
+  clear_group_binding?: boolean
 }
 
 export interface DeveloperBindingSessionResponse {
@@ -534,6 +491,12 @@ export interface DeveloperBindingSessionResponse {
   channel_id: number
   bind_private?: boolean
   bind_group?: boolean
+  session_id?: string
+  applied?: boolean
+  notification_level?: NotificationLevel
+  notification_channel_ids?: number[]
+  channel_binding_revision?: number
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }
 
 /**
@@ -543,6 +506,12 @@ export interface SubscriptionGroupInfoPayload {
   channel_id: number
   group_name: string
   group_conversation_id: string
+  subscription_id?: number
+  session_id?: string
+  notification_level?: NotificationLevel
+  notification_channel_ids?: number[]
+  channel_binding_revision?: number
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }
 
 /**
@@ -556,4 +525,9 @@ export interface SubscriptionBindingUpdatePayload {
   completed: boolean
   status: 'partial' | 'success'
   subscription_id?: number
+  session_id?: string
+  notification_level?: NotificationLevel
+  notification_channel_ids?: number[]
+  channel_binding_revision?: number
+  channel_binding_configs?: NotificationChannelBindingConfig[]
 }

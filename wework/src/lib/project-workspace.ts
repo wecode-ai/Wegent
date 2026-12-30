@@ -1,5 +1,6 @@
 import type { ProjectWithTasks } from '@/types/api'
 import { executorWorkspaceRoot, joinDevicePath } from './device-workspace-path'
+import { isAbsoluteWorkspacePath } from './workspace-file-contract'
 
 export interface ProjectWorkspaceRootApi {
   getProjectWorkspaceRoot(deviceId: string): Promise<string>
@@ -29,7 +30,7 @@ export async function resolveProjectWorkspacePath(
   api: ProjectWorkspaceRootApi
 ): Promise<string | undefined> {
   const path = configuredWorkspacePath(project)
-  if (!path || !isGitWorkspace(project) || path.startsWith('/')) {
+  if (!path || !isGitWorkspace(project) || path.startsWith('/') || isAbsoluteWorkspacePath(path)) {
     return path
   }
 

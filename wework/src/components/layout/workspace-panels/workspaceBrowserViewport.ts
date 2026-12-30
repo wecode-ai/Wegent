@@ -85,12 +85,19 @@ export function createBrowserViewport(model: BrowserSessionModel) {
       model.runtime.deviceFitScale = 1
       model.set('deviceVisualRect', current => (current === null ? current : null))
       if (!isCurrent()) return false
-      if (!deviceState.isEnabled) {
-        await setEmbeddedBrowserDeviceMetrics(null, model.options.label)
+      if (bounds) {
+        try {
+          await setEmbeddedBrowserBounds(bounds, nativeVisible, model.options.label)
+        } catch (error) {
+          if (!deviceState.isEnabled && isCurrent()) {
+            await setEmbeddedBrowserDeviceMetrics(null, model.options.label).catch(() => undefined)
+          }
+          throw error
+        }
         if (!isCurrent()) return false
       }
-      if (bounds) {
-        await setEmbeddedBrowserBounds(bounds, nativeVisible, model.options.label)
+      if (!deviceState.isEnabled) {
+        await setEmbeddedBrowserDeviceMetrics(null, model.options.label)
         if (!isCurrent()) return false
       }
     }
@@ -198,6 +205,10 @@ export function createBrowserViewport(model: BrowserSessionModel) {
     }
     await setEmbeddedBrowserBounds({ x: 0, y: 0, width: 1, height: 1 }, false, model.options.label)
   }
+  const clearPostOpenBoundsSync = (): void => {
+    model.runtime.postOpenSyncTimer.forEach(timer => window.clearTimeout(timer))
+    model.runtime.postOpenSyncTimer = []
+  }
   const clearScheduledBoundsSync = (): void => {
     if (model.runtime.syncBoundsAnimationFrame !== null) {
       window.cancelAnimationFrame(model.runtime.syncBoundsAnimationFrame)
@@ -207,8 +218,7 @@ export function createBrowserViewport(model: BrowserSessionModel) {
       window.clearTimeout(model.runtime.syncBoundsTimer)
       model.runtime.syncBoundsTimer = null
     }
-    model.runtime.postOpenSyncTimer.forEach(timer => window.clearTimeout(timer))
-    model.runtime.postOpenSyncTimer = []
+    clearPostOpenBoundsSync()
   }
   const scheduleEmbeddedBrowserBoundsSync = (visible = model.options.active): void => {
     if (model.runtime.syncBoundsAnimationFrame !== null) {
@@ -232,13 +242,14 @@ export function createBrowserViewport(model: BrowserSessionModel) {
       })
     }, EMBEDDED_BROWSER_BOUNDS_DEBOUNCE_MS)
   }
-  const schedulePostOpenBoundsSync = (visible = model.options.active): void => {
+  const schedulePostOpenBoundsSync = (): void => {
+    clearPostOpenBoundsSync()
     EMBEDDED_BROWSER_POST_OPEN_SYNC_DELAYS_MS.forEach(delay => {
       const timer = window.setTimeout(() => {
         model.runtime.postOpenSyncTimer = model.runtime.postOpenSyncTimer.filter(
           pendingTimer => pendingTimer !== timer
         )
-        model.actions.scheduleEmbeddedBrowserBoundsSync(visible)
+        model.actions.scheduleEmbeddedBrowserBoundsSync(model.options.active)
       }, delay)
       model.runtime.postOpenSyncTimer.push(timer)
     })

@@ -1,39 +1,23 @@
 import type {
-  ProjectExecutionMode,
+  ProjectWorkPreference,
   ProjectWithTasks,
   RuntimeDeviceWorkspace,
   UserPreferences,
 } from '@/types/api'
 import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-workspace'
 
-export interface ProjectWorkPreferenceScope {
-  projectId: number
-  deviceWorkspaceId?: number | null
-  deviceId?: string | null
-  repoRootFingerprint?: string | null
-  workspacePath?: string | null
-}
+import {
+  getProjectWorkPreferenceKey,
+  normalizeProjectWorkPreference,
+  type NormalizedProjectWorkPreference,
+  type ProjectWorkPreferenceScope,
+} from '../../../../packages/chat-core/src/project-work-preferences'
 
-export interface NormalizedProjectWorkPreference {
-  executionMode: ProjectExecutionMode
-  worktreeBranch: string | null
-}
+export { getProjectWorkPreferenceKey, type ProjectWorkPreferenceScope }
 
 export interface ProjectWorkPreferenceReadResult {
   preference: NormalizedProjectWorkPreference
   source: 'workspace' | 'legacy_project' | 'default'
-}
-
-type ProjectWorkPreferencePatch = Partial<NormalizedProjectWorkPreference>
-
-function normalizeIdentityPart(value?: string | null): string | null {
-  const normalized = value?.trim()
-  return normalized ? encodeURIComponent(normalized) : null
-}
-
-function normalizeWorkspacePath(value?: string | null): string | null {
-  const normalized = value?.trim().replace(/\\/g, '/').replace(/\/+$/, '')
-  return normalized || null
 }
 
 export function resolveProjectWorkPreferenceScope(
@@ -53,33 +37,6 @@ export function resolveProjectWorkPreferenceScope(
 
 export function getLegacyProjectWorkPreferenceKey(projectId: number): string {
   return `project:${projectId}`
-}
-
-export function getProjectWorkPreferenceKey(
-  scope: ProjectWorkPreferenceScope | null | undefined
-): string | null {
-  if (!scope) return null
-  if (scope.deviceWorkspaceId != null) {
-    return `project:${scope.projectId}:workspace:${scope.deviceWorkspaceId}`
-  }
-
-  const deviceId = normalizeIdentityPart(scope.deviceId)
-  const repositoryIdentity = normalizeIdentityPart(
-    scope.repoRootFingerprint ?? normalizeWorkspacePath(scope.workspacePath)
-  )
-  if (!deviceId || !repositoryIdentity) return null
-
-  return `project:${scope.projectId}:workspace:${deviceId}:${repositoryIdentity}`
-}
-
-export function normalizeProjectWorkPreference(value?: {
-  executionMode?: ProjectExecutionMode | null
-  worktreeBranch?: string | null
-}): NormalizedProjectWorkPreference {
-  return {
-    executionMode: value?.executionMode === 'git_worktree' ? 'git_worktree' : 'current_workspace',
-    worktreeBranch: value?.worktreeBranch?.trim() || null,
-  }
 }
 
 export function readProjectWorkPreference(
@@ -114,7 +71,7 @@ export function readProjectWorkPreference(
 export function mergeProjectWorkPreference(
   preferences: UserPreferences | null | undefined,
   scope: ProjectWorkPreferenceScope,
-  patch: ProjectWorkPreferencePatch
+  patch: ProjectWorkPreference
 ): UserPreferences | null {
   const workspaceKey = getProjectWorkPreferenceKey(scope)
   if (!workspaceKey) return null

@@ -1,8 +1,11 @@
 import type { RuntimeWorkListResponse } from '@/types/api'
-import { beforeEach, describe, expect, test } from 'vitest'
+import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   buildRuntimeTaskTitle,
   findProjectDeviceWorkspace,
+  findRuntimeTask,
+  findRuntimeTaskProjectWork,
   findRuntimeTaskForPinRequest,
   getDefaultProjectDeviceWorkspaceId,
   getRuntimeTaskThreadId,
@@ -72,6 +75,78 @@ describe('workbenchRuntimeHelpers', () => {
       expect(runtimeWork.chats[0].tasks[0].title).toBe('Original')
     }
   )
+
+  test('updates every matching inventory entry through an alias without rereading other task identities', () => {
+    const otherTaskId = vi.fn(() => 'shared')
+    const otherProjectId = vi.fn(() => 19)
+    const workspace = (deviceId: string, remoteHostId?: string) => ({
+      deviceId,
+      remoteHostId,
+      workspacePath: `/workspace/${deviceId}`,
+      available: true,
+      tasks: [{ taskId: 'shared', title: 'Original', runtime: 'acp' }],
+    })
+    const chat = workspace('local', 'local-alias')
+    const project = {
+      project: { key: 'project', name: 'Project', id: 17 },
+      deviceWorkspaces: [workspace('local', 'local-alias')],
+    }
+    const otherProject = {
+      project: {
+        key: 'other',
+        name: 'Other',
+        get id() {
+          return otherProjectId()
+        },
+      },
+      deviceWorkspaces: [
+        {
+          ...workspace('other'),
+          tasks: [
+            {
+              title: 'Other device',
+              runtime: 'acp',
+              get taskId() {
+                return otherTaskId()
+              },
+            },
+          ],
+        },
+      ],
+    }
+    const inventory: RuntimeWorkListResponse = {
+      projects: [project, otherProject],
+      chats: [chat],
+      totalTasks: 3,
+    }
+    const address = { deviceId: 'local-alias', taskId: 'shared' }
+
+    expect(findRuntimeTask(inventory, address)).toBe(chat.tasks[0])
+    expect(otherProjectId).toHaveBeenCalled()
+    otherProjectId.mockClear()
+    expect(findRuntimeTaskProjectWork(inventory, address)).toBe(project)
+    expect(findRuntimeProjectWorkByUiId(inventory, 17)).toBe(project)
+    expect(findRuntimeProjectWorkByUiId(inventory, 19)).toBe(otherProject)
+    expect(findRuntimeProjectWorkByUiId(inventory, 21)).toBeNull()
+    expect(otherProjectId).not.toHaveBeenCalled()
+    otherTaskId.mockClear()
+
+    const updated = updateRuntimeWorkTask(inventory, address, { title: 'Accepted' })
+    expect(findRuntimeTask(updated, address)?.title).toBe('Accepted')
+    expect(findRuntimeTaskProjectWork(updated, address)?.deviceWorkspaces[0].tasks[0].title).toBe(
+      'Accepted'
+    )
+    expect(updated.projects[1]).toBe(otherProject)
+    expect(findRuntimeProjectWorkByUiId(updated, 17)).toBe(updated.projects[0])
+    expect(findRuntimeProjectWorkByUiId(updated, 19)).toBe(otherProject)
+    expect(otherProjectId).not.toHaveBeenCalled()
+    expect(findRuntimeTask(inventory, address)?.title).toBe('Original')
+    expect(otherTaskId).not.toHaveBeenCalled()
+
+    const reidentified = updateRuntimeWorkTask(updated, address, { taskId: 'new-id' })
+    expect(findRuntimeTask(reidentified, address)).toBeNull()
+    expect(findRuntimeTask(reidentified, { ...address, taskId: 'new-id' })?.title).toBe('Accepted')
+  })
 
   test.each([null])('does not create a runtime list from %s', runtimeWork => {
     expect(
