@@ -7,8 +7,19 @@ export function isRetiredWorkspaceTabRoute(contentRoute: string): boolean {
 export interface FixedWorkspaceWindowDescriptor {
   label: string
   route: string
+  additionalRoutes: string[]
   title: string
 }
+
+export interface ReturnedAppPin {
+  installationId: string
+  isPinned(): boolean
+}
+
+export type ClaimReturnedPins = (
+  current: ReturnedAppPin | undefined,
+  liveTabs: ReadonlySet<string>
+) => ReturnedAppPin | undefined
 
 function defaultContentRoute(kind: string): string | null {
   if (kind === 'task') return '/'
@@ -30,12 +41,23 @@ function workspaceTabRoute(contentRoute: string, id: string, title: string): str
  */
 export function fixedTabsReturnedFromWindow(
   fixedWorkspaceTabs: unknown,
-  windowLabel: string
+  windowLabels: ReadonlySet<string>,
+  visitMainApp?: (tabId: string, installationId: string, moved: boolean) => void
 ): unknown[] | null {
   if (!Array.isArray(fixedWorkspaceTabs)) return null
   let returned = false
   const tabs = fixedWorkspaceTabs.map(tab => {
-    if (!tab || typeof tab !== 'object' || tab.windowLabel !== windowLabel) return tab
+    if (!tab || typeof tab !== 'object') return tab
+    const label = typeof tab.windowLabel === 'string' ? tab.windowLabel.trim() : ''
+    const moved = windowLabels.has(label)
+    if (
+      (!label || moved) &&
+      tab.kind === 'smart_app' &&
+      typeof tab.id === 'string' &&
+      typeof tab.installationId === 'string'
+    )
+      visitMainApp?.(tab.id.trim(), tab.installationId.trim(), moved)
+    if (!moved) return tab
     returned = true
     const preference = { ...tab }
     delete preference.windowLabel
@@ -48,8 +70,9 @@ export function fixedWorkspaceWindowDescriptors(
   preferences: Record<string, unknown>
 ): FixedWorkspaceWindowDescriptor[] {
   if (!Array.isArray(preferences.fixedWorkspaceTabs)) return []
-  return preferences.fixedWorkspaceTabs.flatMap(value => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return []
+  const windows = new Map<string, FixedWorkspaceWindowDescriptor>()
+  for (const value of preferences.fixedWorkspaceTabs) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
     const record = value as Record<string, unknown>
     const id = typeof record.id === 'string' ? record.id.trim() : ''
     const kind = typeof record.kind === 'string' ? record.kind : ''
@@ -70,18 +93,16 @@ export function fixedWorkspaceWindowDescriptors(
       isRetiredWorkspaceTabRoute(contentRoute) ||
       !/^workspace-[a-zA-Z0-9_-]+$/.test(label)
     ) {
-      return []
+      continue
     }
     try {
-      return [
-        {
-          label,
-          route: workspaceTabRoute(contentRoute, id, title),
-          title,
-        },
-      ]
+      const route = workspaceTabRoute(contentRoute, id, title)
+      const existing = windows.get(label)
+      if (existing) existing.additionalRoutes.push(route)
+      else windows.set(label, { label, route, title, additionalRoutes: [] })
     } catch {
-      return []
+      console.warn('[workspace-window] Ignoring a pinned tab with an invalid route')
     }
-  })
+  }
+  return [...windows.values()]
 }

@@ -180,6 +180,7 @@ export function useDesktopWorkbenchLayoutModel({
     loadTranscript: onLoadRuntimeTranscriptForPane,
     services,
     blankPaneKey,
+    draftStore: projectChat.draftStore,
     get showHarnessSessions() {
       return showHarnessSessions
     },

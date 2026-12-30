@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import * as yauzl from 'yauzl'
+import { SmartAppWindows } from './smart-app-windows.js'
 import { SmartAppManager } from './smart-app-manager.js'
 
 vi.mock('electron', () => ({
@@ -126,6 +127,7 @@ async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'wework-smart-app-installation-'))
   roots.push(root)
   const manager = new SmartAppManager({
+    windows: new SmartAppWindows(),
     dataDirectory: root,
     documentsDirectory: () => root,
     downloadsDirectory: () => root,
