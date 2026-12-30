@@ -37,36 +37,9 @@ export function readDesktopPaneRuntimeTaskSummary(
   )
 }
 
-function buildPaneContext(
-  currentRuntimeTask: RuntimeTaskAddress | null,
-  runtimeTaskSummary: ReturnType<typeof findRuntimeTask>,
+interface PaneContextSnapshot {
+  runtimeTaskSummary: ReturnType<typeof findRuntimeTask>
   connectionEventSubscriptions: unknown
-) {
-  const handoffOrRuntimeTransitioned = Boolean(
-    currentRuntimeTask &&
-    runtimeTaskSummary &&
-    (runtimeTaskSummary.runtime !== currentRuntimeTask.runtime ||
-      runtimeTaskSummary.threadId === null ||
-      (runtimeTaskSummary.handoffCount ?? 0) > 0)
-  )
-  const currentRuntimeConversationSource: RuntimeTaskAddress | null =
-    currentRuntimeTask && runtimeTaskSummary
-      ? {
-          ...currentRuntimeTask,
-          runtime: runtimeTaskSummary.runtime,
-          workspacePath: runtimeTaskSummary.workspacePath || currentRuntimeTask.workspacePath,
-          threadId: handoffOrRuntimeTransitioned
-            ? (runtimeTaskSummary.threadId ?? undefined)
-            : (runtimeTaskSummary.threadId ?? currentRuntimeTask.threadId),
-          runtimeHandle: runtimeTaskSummary.runtimeHandle ?? currentRuntimeTask.runtimeHandle,
-        }
-      : currentRuntimeTask
-  return {
-    currentRuntimeTask,
-    runtimeTaskSummary,
-    currentRuntimeConversationSource,
-    connectionEventSubscriptions,
-  }
 }
 
 /** One pane/account owns its live execution context and bound-address navigation. */
@@ -102,7 +75,7 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
       const current = input.current ?? null
       const listedTask = findRuntimeTask(input.runtimeWork, current)
       let lifecycleSnapshot: ReturnType<RuntimeTaskLifecycleStore['getSnapshot']> | undefined
-      let snapshot: ReturnType<typeof buildPaneContext> | undefined
+      let snapshot: PaneContextSnapshot | undefined
       const getSnapshot = () => {
         const next = store.getSnapshot()
         if (snapshot && lifecycleSnapshot === next) return snapshot
@@ -116,7 +89,7 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
           snapshot.runtimeTaskSummary !== summary ||
           snapshot.connectionEventSubscriptions !== subscriptions
         ) {
-          snapshot = buildPaneContext(current, summary, subscriptions)
+          snapshot = { runtimeTaskSummary: summary, connectionEventSubscriptions: subscriptions }
         }
         return snapshot
       }

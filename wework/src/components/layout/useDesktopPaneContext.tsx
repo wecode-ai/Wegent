@@ -528,7 +528,25 @@ export function useDesktopPaneContext({
     contextView.getSnapshot,
     contextView.getSnapshot
   )
-  const currentRuntimeConversationSource = contextSnapshot.currentRuntimeConversationSource
+  // Keep address consumers stable across progress, title and timestamp updates.
+  const summary = contextSnapshot.runtimeTaskSummary
+  const runtime = summary?.runtime
+  const workspacePath = summary?.workspacePath || currentRuntimeTask?.workspacePath
+  const runtimeHandle = summary?.runtimeHandle ?? currentRuntimeTask?.runtimeHandle
+  const threadId =
+    runtime !== currentRuntimeTask?.runtime ||
+    summary?.threadId === null ||
+    (summary?.handoffCount ?? 0) > 0
+      ? (summary?.threadId ?? undefined)
+      : (summary?.threadId ?? currentRuntimeTask?.threadId)
+  const hasSummary = Boolean(summary)
+  const currentRuntimeConversationSource = useMemo(
+    () =>
+      currentRuntimeTask && hasSummary
+        ? { ...currentRuntimeTask, runtime, workspacePath, threadId, runtimeHandle }
+        : (currentRuntimeTask ?? null),
+    [currentRuntimeTask, hasSummary, runtime, workspacePath, threadId, runtimeHandle]
+  )
   const workItemContextAvailable = Boolean(
     currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
   )
@@ -669,7 +687,7 @@ export function useDesktopPaneContext({
     deviceApi,
     t,
     tChat,
-    currentRuntimeTask: contextSnapshot.currentRuntimeTask,
+    currentRuntimeTask: currentRuntimeTask ?? null,
     currentProject,
     paneModelChat,
     paneProjectChat,

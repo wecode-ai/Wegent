@@ -58,6 +58,9 @@ export function TaskDetailScrollArea({
         tabIndex={hasConversation ? 0 : undefined}
         data-embedded-browser-label={defaultEmbeddedBrowserLabel}
         style={{
+          // The frame owns both dimensions. Growing transcript content only
+          // changes the scroll range, never the pane's intrinsic size.
+          contain: 'size',
           overflowX: 'hidden',
           overflowY: hasConversation ? 'auto' : 'hidden',
           ...(lockViewportWidth ? { width: `${viewportWidth}px` } : undefined),
