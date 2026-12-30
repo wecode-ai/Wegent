@@ -5,10 +5,13 @@ import LanguageDetector from 'i18next-browser-languagedetector'
 import { extensionI18nResources } from '@extensions/i18n'
 import { personalIssueMessages } from '@wegent/collaboration/platform'
 
-const sources = import.meta.glob<string>(
-  ['./locales/*/*.json', '!./locales/*/componentCatalog.json'],
-  { eager: true, query: '?raw', import: 'default' }
-)
+const loadNamespace = import.meta.glob<
+  () => Record<string, unknown> & { todo?: Record<string, unknown> }
+>(['./locales/*/*.json', '!./locales/*/componentCatalog.json'], {
+  eager: true,
+  query: '?raw&namespace',
+  import: 'default',
+})
 // i18next probes the first nonempty resource before the user's language is applied.
 // Keep that probe small so it doesn't parse the entire default dictionary.
 const namespaces = [
@@ -32,7 +35,7 @@ function languageResources(locale: keyof typeof personalIssueMessages) {
       configurable: true,
       enumerable: true,
       get() {
-        const value = JSON.parse(sources[`./locales/${locale}/${namespace}.json`])
+        const value = loadNamespace[`./locales/${locale}/${namespace}.json`]()
         if (namespace === 'common') {
           const issues = personalIssueMessages[locale]
           const todo = { ...value.todo, ...issues.todo }

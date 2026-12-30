@@ -6,6 +6,7 @@ import { createLogger, defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileViewerRenderers } from '@file-viewer/vite-plugin'
 import { excalidrawAssets } from './vite/excalidrawAssets'
+import { translationNamespaces } from './vite/translationNamespaces'
 import { lucideIconChunks } from './vite/lucideIconChunks'
 import { verificationSourceMaps } from './vite/verificationSourceMaps'
 import {
@@ -120,6 +121,7 @@ export default defineConfig({
     react(),
     excalidrawAssets(),
     lucideIconChunks(),
+    translationNamespaces,
     ...internalVitePlugins,
     preserveDshUiEntryExports(),
     fileViewerRenderers({
