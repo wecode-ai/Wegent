@@ -554,6 +554,13 @@ export function createWorkbenchDataRefreshSource(
   let runtimeTaskPinRequestId = 0
   const supervisorSnapshots = new RuntimeSupervisorSnapshots()
   const archivedTasks = createArchivedTaskIndex()
+  // A list can confirm removal before a creation response reaches another client.
+  // Only a restore event can make a late receipt valid again.
+  const archivedReceiptKeys = new Set<string>()
+  const restoreTask = (address: RuntimeTaskAddress) => {
+    archivedReceiptKeys.delete(getRuntimeTaskLifecycleKey(address))
+    archivedTasks.release(address)
+  }
   // Hidden workbenches keep their last rendered inventory until activation.
   const pendingCreations = new Map<string, CreatedRuntimeTask>()
   const applyRuntimeTaskOverrides = (
@@ -1127,7 +1134,7 @@ export function createWorkbenchDataRefreshSource(
     const state = readState()
     const user = readUser()
     const isCurrent = captureOwner()
-    options?.unarchivedTasks?.forEach(archivedTasks.release)
+    options?.unarchivedTasks?.forEach(restoreTask)
     // A send may span device updates. Decide against the current inventory.
     const policy = options?.refreshDevices
     const refreshDeviceList =
@@ -1200,7 +1207,9 @@ export function createWorkbenchDataRefreshSource(
   })
   const invalidateWork = (restored?: RuntimeTaskAddress, archived?: RuntimeTaskAddress) => {
     if (archived) {
-      pendingCreations.delete(getRuntimeTaskLifecycleKey(archived))
+      const key = getRuntimeTaskLifecycleKey(archived)
+      pendingCreations.delete(key)
+      archivedReceiptKeys.add(key)
       archivedTasks.add([archived])
       // Let the existing archive refresh remove this row, even before its first listing.
       const task: PendingInventoryTask | null = findRuntimeTask(readState().runtimeWork, archived)
@@ -1213,7 +1222,7 @@ export function createWorkbenchDataRefreshSource(
         dispatch({ type: 'runtime_task_snapshot_updated', address: archived, task: released })
       }
     }
-    if (restored) archivedTasks.release(restored)
+    if (restored) restoreTask(restored)
     if (viewActive) return refreshQueue.refresh()
     invalidatedThrough = runtimeLoadGeneration
     workListRefreshRevision++
@@ -1644,21 +1653,20 @@ export function createWorkbenchDataRefreshSource(
       ? latestKnownCloudHostIds
       : undefined
   const deviceDiscovery = new Map<boolean, Promise<void>>()
-  const resolveCreation = ({
-    identity,
-    project,
-    workspace,
-    task,
-  }: CreatedRuntimeTask): CreatedRuntimeTask | undefined => {
+  const rejectsCreation = ({ workspace, task }: CreatedRuntimeTask) => {
     const address = { deviceId: workspace.deviceId, taskId: task.taskId }
-    if (
-      !isActive() ||
+    return (
       isRuntimeConversationArchived(address) ||
+      archivedReceiptKeys.has(getRuntimeTaskLifecycleKey(address)) ||
       removedReceiptHosts.has(workspace.remoteHostId || workspace.deviceId) ||
       archivedTasks.has(address) ||
       archivedTasks.has({ ...address, workspacePath: workspace.workspacePath })
     )
-      return
+  }
+  const resolveCreation = (created: CreatedRuntimeTask): CreatedRuntimeTask | undefined => {
+    if (!isActive() || rejectsCreation(created)) return
+    const { identity, project, workspace, task } = created
+    const address = { deviceId: workspace.deviceId, taskId: task.taskId }
     const device = findWorkbenchDevice(readState().devices, address.deviceId)
     const activeIdentity = device && getLocalRuntimeSourceIdentity(device)
     if (
@@ -1711,9 +1719,7 @@ export function createWorkbenchDataRefreshSource(
   })
   const commands = {
     publishCreatedTask(created: CreatedRuntimeTask) {
-      const { workspace } = created
-      if (!removedReceiptHosts.has(workspace.remoteHostId || workspace.deviceId))
-        creations.publish(created)
+      if (!rejectsCreation(created)) creations.publish(created)
     },
     getRuntimeWorkSnapshot,
     getRemoteHostRetention,

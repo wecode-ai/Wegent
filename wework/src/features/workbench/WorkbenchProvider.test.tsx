@@ -12408,7 +12408,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
   })
 
-  test('drops an unlisted creation only after device discovery confirms host removal', async () => {
+  test('rejects delayed creation receipts until a removed host or archived task returns', async () => {
     const host = createDevice({
       device_id: 'cloud-created',
       device_type: 'cloud',
@@ -12459,6 +12459,19 @@ describe('WorkbenchProvider runtime tasks', () => {
         },
         task: { taskId: 'pending', title: 'New task', workspacePath: '/chat', running: true },
       }
+      const address = { deviceId: host.device_id, taskId: receipt.task.taskId }
+      await source.invalidateWork(undefined, address)
+      await source.commands.refreshWorkLists()
+      source.commands.publishCreatedTask(receipt)
+      expect(work()?.totalTasks).toBe(0)
+      await source.invalidateWork(address)
+      source.commands.publishCreatedTask(receipt)
+      expect(work()?.totalTasks).toBe(1)
+      await source.invalidateWork(undefined, address)
+      await source.commands.refreshWorkLists()
+      source.commands.publishCreatedTask(receipt)
+      expect(work()?.totalTasks).toBe(0)
+      await source.commands.refreshWorkLists({ unarchivedTasks: [address] })
       source.commands.publishCreatedTask(receipt)
       expect(work()?.totalTasks).toBe(1)
       listDevices.mockRejectedValueOnce(new Error('device discovery failed'))
