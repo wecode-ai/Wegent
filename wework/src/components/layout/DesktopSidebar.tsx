@@ -54,11 +54,7 @@ import { runtimeSidebarScrollMetrics } from '@/features/workbench/runtimeSidebar
 import { isRuntimeTaskSelected } from './runtimeTaskSidebarHelpers'
 
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
-import {
-  getDesktopSidebarStorageScope,
-  getRuntimeTaskSortableId,
-  getRuntimeTaskSplitGroup,
-} from './desktopSidebarHelpers'
+import { getRuntimeTaskSortableId, getRuntimeTaskSplitGroup } from './desktopSidebarHelpers'
 import { DesktopSidebarProjectList } from './DesktopSidebarProjectList'
 import type { SidebarProject } from './sidebarDeviceGroups'
 import { ProjectItem } from './DesktopSidebarProjectItem'
@@ -66,6 +62,7 @@ import { RuntimeTaskRow } from './DesktopSidebarTaskRow'
 import { SidebarDelegatedTaskGroup } from './SidebarDelegatedTaskGroup'
 import type { DesktopSidebarProps } from './desktopSidebarTypes'
 import { LocalHarnessSessionRow, SidebarReleaseNotesCard } from './DesktopSidebarWidgets'
+import { getDesktopSidebarStorageScope } from './desktopSidebarPreferences'
 import { useDesktopSidebarModel } from './useDesktopSidebarModel'
 
 const delegationGroupId = (group: RuntimeSidebarDelegationGroup) => group.key
@@ -75,7 +72,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
   const [toolDialog, setToolDialog] = useState<ReactNode>(null)
   return (
     <SidebarTaskRenameProvider
-      scope={getDesktopSidebarStorageScope(props.user)}
+      scope={getDesktopSidebarStorageScope(props.user?.id)}
       onRename={props.onRenameRuntimeTask}
     >
       <DesktopSidebarContent props={props} setToolDialog={setToolDialog} />

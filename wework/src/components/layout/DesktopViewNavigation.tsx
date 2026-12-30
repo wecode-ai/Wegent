@@ -16,7 +16,7 @@ import {
 } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { WorkspaceTabText } from '@/features/workspace-tabs/CollaborationTabExposure'
 import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
-import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
+import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
 import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WORKBENCH_LAUNCHER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
@@ -33,10 +33,15 @@ interface Props {
   menuActions?: (close: () => void) => ReactNode
 }
 
+function TaskNavigationBadge() {
+  const { taskUnreadCount: count } = useWorkbenchSidebarReminders()
+  return <SidebarUnreadBadge count={count} unit="tasks" testId="workspace-tab-task-unread-count" />
+}
+
 export function AssistantNavigationBadge() {
   const { standInUnreadCount } = useWorkbenchSidebarReminders()
   if (standInUnreadCount <= 0) return null
-  return <StandInUnreadBadge count={standInUnreadCount} testId="personal-stand-in-unread-count" />
+  return <SidebarUnreadBadge count={standInUnreadCount} testId="personal-stand-in-unread-count" />
 }
 
 function CollaborationTabLabel({ label }: { label: string }) {
@@ -168,12 +173,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
         }}
         render={<div className="contents" />}
       >
-        {/* Cap badge reservations so the first tab retains at least 14% at large text sizes. */}
+        {/* Share space evenly across the three short labels and bound the longer Pending tab. */}
         <TabsList
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className={`mx-1 grid grid-cols-[minmax(0,1fr)_repeat(2,minmax(min(4.5em,25%),1fr))_minmax(min(5.5em,36%),1fr)] items-center gap-0 ${viewText}`}
+          className={`mx-1 grid grid-cols-[repeat(3,minmax(0,1fr))_minmax(min(5.5em,30%),1fr)] items-center gap-0 ${viewText}`}
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab
@@ -204,6 +209,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
               ) : (
                 <span className="truncate">{label}</span>
               )}
+              {value === 'task' && <TaskNavigationBadge />}
               {value === 'assistant' && <AssistantNavigationBadge />}
             </TabsTab>
           ))}
