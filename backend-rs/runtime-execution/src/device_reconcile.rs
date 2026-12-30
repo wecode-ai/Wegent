@@ -171,6 +171,20 @@ pub async fn reconcile_after_register<F, Fut>(
         {
             continue;
         }
+        // A manager conversation is reused. Its previous terminal status can still
+        // be visible while the next queued comment is starting.
+        if let Some(turn) = &reference.manager_turn_id
+            && !reference.revoked
+            && !reference.cancel_requested
+            && !running
+            && let Some(status) = terminal_status(
+                &runtime_status.trim().to_ascii_lowercase(),
+                &turn_status.unwrap_or("").trim().to_ascii_lowercase(),
+            )
+            && !snapshot.is_some_and(|s| s.confirms_turn(turn, status))
+        {
+            continue;
+        }
         let member_result = snapshot.and_then(|snapshot| snapshot.member_result(&reference));
         match reconcile_one(
             state,
@@ -210,6 +224,7 @@ struct ReconcileExecution {
     owner_id: Option<i64>,
     device_id: Option<String>,
     attempt_no: Option<i64>,
+    manager_turn_id: Option<String>,
     member_turn_id: Option<String>,
     cancel_requested: bool,
     revoked: bool,
@@ -217,35 +232,41 @@ struct ReconcileExecution {
 
 impl ReconcileExecution {
     fn requested_outcome(&self) -> Option<&str> {
-        self.member_turn_id.as_deref().filter(|_| !self.revoked)
+        self.manager_turn_id
+            .as_deref()
+            .or(self.member_turn_id.as_deref())
+            .filter(|_| !self.revoked)
     }
 
     fn matches(&self, row: &ExecutionRow) -> bool {
+        let (manager, member) = runtime_projection::collaboration_turns(row);
         row.loop_item_id == self.issue_id
             && row.runtime_task_id.as_deref() == Some(self.task_id.as_str())
             && row.executor_owner_user_id == self.owner_id
             && row.runtime_device_id == self.device_id
             && row.attempt_no == self.attempt_no
-            && self.member_turn_id
-                == runtime_projection::is_collaboration_member(row)
-                    .then(|| runtime_projection::execution_runtime_turn_id(row))
+            && self.manager_turn_id == manager
+            && self.member_turn_id == member
     }
 }
 
 fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<ReconcileExecution> {
     executions
         .iter()
-        .map(|row| ReconcileExecution {
-            id: row.id,
-            issue_id: row.loop_item_id.clone(),
-            cancel_requested: row.status_or_empty() == "cancel_requested",
-            revoked: row.authorization_revoked(),
-            task_id: row.runtime_task_id.clone().unwrap_or_default(),
-            owner_id: row.executor_owner_user_id,
-            device_id: row.runtime_device_id.clone(),
-            attempt_no: row.attempt_no,
-            member_turn_id: runtime_projection::is_collaboration_member(row)
-                .then(|| runtime_projection::execution_runtime_turn_id(row)),
+        .map(|row| {
+            let (manager_turn_id, member_turn_id) = runtime_projection::collaboration_turns(row);
+            ReconcileExecution {
+                id: row.id,
+                issue_id: row.loop_item_id.clone(),
+                cancel_requested: row.status_or_empty() == "cancel_requested",
+                revoked: row.authorization_revoked(),
+                task_id: row.runtime_task_id.clone().unwrap_or_default(),
+                owner_id: row.executor_owner_user_id,
+                device_id: row.runtime_device_id.clone(),
+                attempt_no: row.attempt_no,
+                manager_turn_id,
+                member_turn_id,
+            }
         })
         .collect()
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
 import {
@@ -71,11 +71,65 @@ test('device checks are on demand and never substitute account or previous devic
   expect(screen.queryByTestId('stand-in-connection-scope')).not.toBeInTheDocument()
   expect(search).not.toHaveBeenCalled()
   fireEvent.click(screen.getByTestId(row))
+  expect(screen.getByTestId(row)).toHaveTextContent(/需要登录授权|Sign-in required/i)
+  rerender(panel('third'))
+  expect(await screen.findByTestId(row)).toHaveTextContent(/待检查|Not checked/i)
   expect(
     query.mock.calls.filter(([deviceId, options]) => deviceId === 'second' && !options?.providerId)
   ).toHaveLength(1)
   expect(query.mock.calls.every(([, options]) => options?.catalogSource === 'device')).toBe(true)
 })
+
+test.each([
+  ['plugin_disabled', /连接插件已停用|Connection plugin is disabled/i],
+  ['dependency_disabled', /依赖插件已停用|Required plugin is disabled/i],
+  ['unchecked', /连接可用|Connection available/i],
+] as const)(
+  'a refreshed %s directory replaces the expanded account and ignores late checks',
+  async (status, summary) => {
+    const provider = createMetadataMailProvider()
+    const replacement = createMetadataMailProvider({
+      availability: { status: 'ready', accountName: 'New account' },
+    })
+    const firstCheck = Promise.withResolvers<{ items: ConnectionProviderDescriptor[] }>()
+    const refresh = Promise.withResolvers<{ items: ConnectionProviderDescriptor[] }>()
+    const recheck = Promise.withResolvers<{ items: ConnectionProviderDescriptor[] }>()
+    const query = vi
+      .fn<StandInExecutorApi['connectionProviders']>()
+      .mockResolvedValueOnce({ items: [{ ...provider, availability: { status: 'unchecked' } }] })
+      .mockReturnValueOnce(firstCheck.promise)
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce({ items: [provider] })
+      .mockReturnValueOnce(recheck.promise)
+      .mockResolvedValueOnce({ items: [replacement] })
+    const api = { connectionProviders: query } as unknown as StandInExecutorApi
+    render(
+      <DeviceConnections api={api} deviceId="cloud" localDeviceId="local" deviceName="Cloud" />
+    )
+    const row = 'device-auth-provider-' + provider.id
+    fireEvent.click(await screen.findByTestId(row))
+    fireEvent.click(screen.getByTestId(row))
+    fireEvent.click(screen.getByTestId('device-auth-refresh'))
+    fireEvent.click(screen.getByTestId(row))
+    await screen.findByText('Workspace Mail')
+    fireEvent.click(screen.getByTestId('device-auth-recheck'))
+    refresh.resolve({
+      items: [{ ...provider, displayName: 'Updated mail', availability: { status } }],
+    })
+    await screen.findByText('Updated mail')
+    expect(screen.queryByText('Workspace Mail')).not.toBeInTheDocument()
+    const message = status === 'unchecked' ? 'New account' : summary
+    expect(await screen.findByText(message)).toBeVisible()
+    await act(async () => {
+      firstCheck.resolve({ items: [] })
+      recheck.resolve({ items: [provider] })
+    })
+    expect(screen.queryByText('Workspace Mail')).not.toBeInTheDocument()
+    expect(screen.getByText(message)).toBeVisible()
+    fireEvent.click(screen.getByTestId(row))
+    expect(screen.getByTestId(row)).toHaveTextContent(summary)
+  }
+)
 
 test('metadata-driven email-channel list provider auto-loads multiple accounts, hides search form, binds multiple accounts, and shows email outbound policy', async () => {
   const provider = createMetadataMailProvider()

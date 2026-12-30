@@ -1,5 +1,8 @@
 import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
-import { openPrimaryWorkspaceView } from '@/features/workspace-tabs/workspaceDisplayTabs'
+import {
+  openPrimaryWorkspaceView,
+  workspaceContentTab,
+} from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { subscribeWorkbenchService } from './workbenchService'
 import { subscribeDesktopHostEvents, type DesktopHostEvent } from '@/api/dsh/desktopHost'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
@@ -69,15 +72,13 @@ export function createWorkspaceMenuService() {
             } else if (action === APPLICATION_MENU_ACTIONS.newProjectSpaceTab) {
               current.openTab('board')
             } else if (isCloseAction(action)) {
+              const target = workspaceContentTab(current)
               if (
                 action === APPLICATION_MENU_ACTIONS.closeCurrent &&
-                requestWorkspaceClose(
-                  current.activeTab,
-                  (current.display?.tabs ?? current.tabs).length
-                )
+                requestWorkspaceClose(target, (current.display?.tabs ?? current.tabs).length)
               )
                 return
-              if (!current.activeTab.fixed) current.closeTab(current.activeTabId)
+              if (!target.fixed) current.closeTab(target.id)
             } else if (
               action === APPLICATION_MENU_ACTIONS.openTasks ||
               action === APPLICATION_MENU_ACTIONS.openProjectSpaces
@@ -102,7 +103,7 @@ export function createWorkspaceMenuService() {
         [APPLICATION_MENU_CAPABILITIES.taskSurface]:
           !isSettingsRoute(pathname) &&
           (tabs.activeTab.kind === 'task' || tabs.activeTab.kind === 'board'),
-        [APPLICATION_MENU_CAPABILITIES.canCloseTab]: !tabs.activeTab.fixed,
+        [APPLICATION_MENU_CAPABILITIES.canCloseTab]: !workspaceContentTab(tabs).fixed,
       }
       const nextKey = JSON.stringify(capabilities)
       if (nextKey === capabilitiesKey) return

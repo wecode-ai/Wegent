@@ -12,6 +12,7 @@ import {
 import { ActivityIndicator, Keyboard, View } from 'react-native'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 import { WorkbenchDrawer } from './WorkbenchDrawer'
+import { SidebarQuota } from './SidebarQuota'
 import { WorkspaceContext, type WorkspaceName } from './workspaceContext'
 import type { CollaborationProps } from './collaboration/context'
 
@@ -140,6 +141,7 @@ export function WorkbenchWorkspace({
   return (
     <WorkspaceContext.Provider value={context}>
       <WorkbenchDrawer
+        quota={<SidebarQuota api={cloudConnected && userId ? api : null} phone={phone} />}
         onOpen={onOpen}
         accountScope={accountScope}
         devicePinScope={devicePinScope}
