@@ -332,6 +332,45 @@ describe('desktop host events', () => {
     expect(sockets).toHaveLength(2)
   })
 
+  test('starts an isolated surface at the current host sequence without replaying history', async () => {
+    vi.useFakeTimers()
+    const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+    window.__WEWORK_RUNTIME_CONFIG__ = {
+      ...runtimeConfig,
+      desktopHost: 'electron',
+      desktopWindowLabel: 'isolated-surface',
+    }
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: URL) {
+          super(url)
+          sockets.push(this)
+        }
+      }
+    )
+    const { subscribeDesktopHostEvents, readDesktopHostEventCursor } = await import('./desktopHost')
+    const handler = vi.fn()
+    const unsubscribe = subscribeDesktopHostEvents(handler)
+    expect(sockets).toHaveLength(1)
+    expect(sockets[0].url.searchParams.get('after')).toBe(String(Number.MAX_SAFE_INTEGER))
+
+    // The host skips historical events for a cursor above its latest sequence and
+    // returns the actual sequence for subsequent reconnects.
+    sockets[0].deliver({ events: [], latestSequence: 28, historyLost: false })
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(readDesktopHostEventCursor()).toBe(28)
+    sockets[0].close()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(sockets).toHaveLength(2)
+    expect(sockets[1].url.searchParams.get('after')).toBe('28')
+    expect(window.sessionStorage.getItem('wework.desktopHostEventCursor')).toBe('28')
+    unsubscribe()
+    window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+  })
+
   test('keeps only the latest browser page state for each browser in a batch', async () => {
     const sockets: FakeSocket[] = []
     vi.stubGlobal(

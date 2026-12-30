@@ -12,7 +12,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { DshSlotSurface } from '@/features/dsh-runtime/DshSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { SystemDragPanel } from '@/features/system-drag/SystemDragPanel'
-import { isDesktopRuntime } from '@/lib/runtime-environment'
+import { isDesktopRuntime, isIsolatedSurfaceWindow } from '@/lib/runtime-environment'
 import { DesktopDownloadNotice } from '@/desktop/DesktopDownloadNotice'
 import { TelemetryBridge } from '@/telemetry/TelemetryBridge'
 import type { ReactNode } from 'react'
@@ -22,6 +22,7 @@ import { isPopoutWindowRuntime } from './appWindowIdentity'
 export { WorkspaceTabSurface } from './AppWorkspaceRoutes'
 
 export default function App() {
+  const isolatedWindow = isIsolatedSurfaceWindow()
   const path = useCurrentRoute(pathname =>
     pathname === '/system-drag' || pathname === '/process-explorer' ? pathname : '/'
   )
@@ -42,7 +43,7 @@ export default function App() {
     >
       <DshSlotSurface className="contents" slot={WEWORK_DSH_SLOTS.shellBefore} />
       {content}
-      <ComputerUseActivityIndicator />
+      {!isolatedWindow && <ComputerUseActivityIndicator />}
       <DshSlotSurface className="contents" slot={WEWORK_DSH_SLOTS.shellAfter} />
     </AppEnvironment>
   )

@@ -1,6 +1,7 @@
 import { dshRpcTimeoutMs, scheduleDshRequest, executorRequestPriority } from './backgroundRequests'
 import { createRequestId } from '@/lib/request-id'
 import { deliverRuntimeTransport, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
+import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 
 export interface DesktopHostErrorPayload {
   code: string
@@ -48,6 +49,9 @@ const desktopHostEventHandlers = new Set<DesktopHostEventHandler>()
 const desktopHostEventHistory: DesktopHostEvent[] = []
 const MAX_DESKTOP_HOST_EVENT_HISTORY = 1024
 const DESKTOP_HOST_EVENT_CURSOR_KEY = 'wework.desktopHostEventCursor'
+// Start a new isolated renderer at the host's current sequence so it never replays
+// main-window history. The first empty batch reports the real sequence to continue from.
+const ISOLATED_SURFACE_EVENT_CURSOR_START = Number.MAX_SAFE_INTEGER
 const ATTACHMENT_REQUEST_TIMEOUT_MS = 15_000
 // Leave time for the Electron host's 15-minute preparation deadline to return an error.
 const HOST_PREPARATION_TIMEOUT_MS = 15 * 60_000 + 10_000
@@ -332,8 +336,12 @@ function desktopHostEventCoalescingKey(event: DesktopHostEvent): string | null {
 
 function loadDesktopHostEventCursor(): number {
   if (typeof window === 'undefined') return 0
-  const parsed = Number(window.sessionStorage.getItem(DESKTOP_HOST_EVENT_CURSOR_KEY))
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
+  const stored = window.sessionStorage.getItem(DESKTOP_HOST_EVENT_CURSOR_KEY)
+  if (stored !== null) {
+    const parsed = Number(stored)
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed
+  }
+  return getDesktopWindowLabel() === 'isolated-surface' ? ISOLATED_SURFACE_EVENT_CURSOR_START : 0
 }
 
 function saveDesktopHostEventCursor(cursor: number): void {

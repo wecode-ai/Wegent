@@ -27,7 +27,10 @@ vi.mock('@/i18n', () => ({
     on: mocks.i18nOn,
   },
 }))
-vi.mock('@/lib/runtime-environment', () => ({ getDesktopWindowLabel: () => 'main' }))
+vi.mock('@/lib/runtime-environment', () => ({
+  getDesktopWindowLabel: () => 'main',
+  isIsolatedSurfaceWindow: () => false,
+}))
 vi.mock('@/lib/navigation', () => ({ navigateTo: mocks.navigate }))
 vi.mock('@/lib/developerCommandMenu', () => ({
   openDeveloperCommandMenu: mocks.openDeveloperCommandMenu,
