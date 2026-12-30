@@ -67,12 +67,13 @@ pub const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub const INTERNAL_DEVICE_COMMAND_KEYS: [&str; 2] = ["environment_prepare", "sync_git_credentials"];
 
 /// `command_service.REMOTE_READ_ONLY_COMMAND_KEYS`.
-const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 27] = [
+const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 28] = [
     "task_artifact",
     "pwd",
     "home_dir",
     "project_home",
     "ls_dirs",
+    "ls_skills",
     "workspace_tree",
     "workspace_read_text_file",
     "workspace_read_file_chunk",
@@ -227,10 +228,10 @@ pub fn remote_command_allowed(key: &str, device_type: &str) -> bool {
         || registered_scope(key).is_some_and(|types| types.contains(&device_type))
 }
 
-/// Only built-in home queries can be delegated to the executor without
-/// losing user-provided arguments, environment, or a configured override.
-pub(crate) fn native_home_query(key: &str, no_args: bool, no_env: bool) -> bool {
-    matches!(key, "home_dir" | "project_home")
+/// Only built-in read-only queries without caller arguments, environment, or a
+/// configured override can be delegated natively to the executor.
+pub(crate) fn native_executor_query(key: &str, no_args: bool, no_env: bool) -> bool {
+    matches!(key, "home_dir" | "project_home" | "ls_skills")
         && no_args
         && no_env
         && configured_commands().is_ok_and(|commands| !commands.contains_key(key))
@@ -498,11 +499,14 @@ mod tests {
     fn cloud_and_remote_allow_native_clone_without_opening_other_local_commands() {
         for device in ["cloud", "remote"] {
             assert!(remote_command_allowed("git_clone", device));
+            assert!(remote_command_allowed("ls_skills", device));
             assert!(remote_command_allowed("project_home", device));
             assert!(!remote_command_allowed("path_exists", device));
             assert!(!remote_command_allowed("git_config", device));
+            assert!(!remote_command_allowed("setup_shared_skills", device));
         }
         assert!(!is_internal_command_key("git_clone"));
+        assert!(!is_internal_command_key("ls_skills"));
         let definition = resolve_local_device_command("git_clone").unwrap().unwrap();
         let mut payload = Map::new();
         add_executor_command_key(&mut payload, "git_clone", definition.native_git);

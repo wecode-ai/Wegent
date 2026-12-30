@@ -673,12 +673,16 @@ fn command_payload(
         "max_output_bytes".to_string(),
         Value::Number(max_output_bytes.into()),
     );
-    let home = crate::device_commands::native_home_query(
+    let native_query = crate::device_commands::native_executor_query(
         &request.command_key,
         request.args.is_empty(),
         request.env.is_empty(),
     );
-    add_executor_command_key(&mut payload, &request.command_key, native_git || home);
+    add_executor_command_key(
+        &mut payload,
+        &request.command_key,
+        native_git || native_query,
+    );
     Value::Object(payload)
 }
 
@@ -792,11 +796,11 @@ mod tests {
     }
 
     #[test]
-    fn home_query_preserves_arguments_and_environment() {
-        let build = |r: &DeviceCommandRequest| command_payload(r, "sh", &[], 10, 4096, false);
-        for key in ["home_dir", "project_home"] {
+    fn native_queries_preserve_arguments_and_environment() {
+        for key in ["home_dir", "project_home", "ls_skills"] {
             let mut req = request();
             req.command_key = key.into();
+            let build = |r: &DeviceCommandRequest| command_payload(r, "sh", &[], 10, 4096, false);
             assert_eq!(build(&req)["command_key"], key);
             req.args.push("arg".into());
             assert!(build(&req).get("command_key").is_none());
