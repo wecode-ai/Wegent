@@ -104,23 +104,30 @@ export function useDesktopPaneWorkspaceTargets({
   }, [effectiveWorkspaceTarget, projectFileWorkspaceTargets])
   const soleProjectWorkspaceTarget =
     projectFileWorkspaceTargets.length === 1 ? projectFileWorkspaceTargets[0] : null
-  const composerWorkspaceTarget =
-    workspaceTarget ??
-    (activeDeviceId && state.standaloneWorkspacePath
-      ? {
-          deviceId: activeDeviceId,
-          path: state.standaloneWorkspacePath,
-          source: 'runtime' as const,
-        }
-      : null) ??
-    soleProjectWorkspaceTarget ??
-    (activeDeviceId && soleActiveDeviceWorkspacePath
+  const composerWorkspaceTarget = useMemo(() => {
+    if (workspaceTarget) return workspaceTarget
+    if (activeDeviceId && state.standaloneWorkspacePath) {
+      return {
+        deviceId: activeDeviceId,
+        path: state.standaloneWorkspacePath,
+        source: 'runtime' as const,
+      }
+    }
+    if (soleProjectWorkspaceTarget) return soleProjectWorkspaceTarget
+    return activeDeviceId && soleActiveDeviceWorkspacePath
       ? {
           deviceId: activeDeviceId,
           path: soleActiveDeviceWorkspacePath,
           source: 'runtime' as const,
         }
-      : null)
+      : null
+  }, [
+    workspaceTarget,
+    activeDeviceId,
+    state.standaloneWorkspacePath,
+    soleProjectWorkspaceTarget,
+    soleActiveDeviceWorkspacePath,
+  ])
   const imageDeviceId = currentRuntimeConversationSource?.workspacePath
     ? currentRuntimeConversationSource.deviceId
     : composerWorkspaceTarget?.deviceId

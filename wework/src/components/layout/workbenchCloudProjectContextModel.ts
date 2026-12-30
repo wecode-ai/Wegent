@@ -1,3 +1,4 @@
+import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
 import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import {
@@ -14,12 +15,31 @@ import type {
   RuntimeTaskAddress,
   RuntimeTaskCreateRequest,
 } from '@/types/api'
+export interface ContextSnapshot {
+  taskScope: string | null
+  deliveryItem: Omit<LocalWorkItem, 'projectId'> | null
+  boundCloudProject: CloudProject | null
+  boundCloudItem: CloudLoopItem | null
+  replacingIssue: boolean
+  boundRuntimeTaskAddress: RuntimeTaskAddress | null
+  pendingCloudProject: CloudProject | null
+  pendingTodoItem: CloudLoopItem | null
+  deliveryDialogOpen: boolean
+  todoBindingError: string | null
+  contextAvailabilityError: string | null
+  dismissedDefaultCloudProjectKey: string | null
+  cloudActionNotice: string | null
+  taskBoardAssociation: TaskBoardAssociationState | null
+  mentions: { scope: string; candidates: ComposerCloudMentionCandidate[] } | null
+}
 export interface PendingTodoBinding {
   paneKey: string
   project: CloudProject
   item: CloudLoopItem | null
   target: RuntimeTaskAddress | null
   description: string
+  /** The default project was joined without the user choosing it. */
+  automatic?: boolean
 }
 export interface PendingAutoJoinResolution {
   projectSpace: RuntimeProjectSpaceRef | null

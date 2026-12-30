@@ -101,6 +101,34 @@ test('keeps a newer work item chosen before the earlier input returned', () => {
   expect(visible.prepareSubmission('Summarize').origin).toMatchObject({ loopItemId: newer.id })
 })
 
+test('returns the selected work item in place of an automatically joined default project', () => {
+  const { item, task, registry, observation } = selectedItem()
+  const submitting = createWorkbenchCloudProjectContextSource(observation, registry)
+  const leave = submitting.subscribe(observation, vi.fn())
+  const submission = submitting.prepareSubmission('Summarize')
+  submission.onRuntimeTaskCreated(task)
+  leave()
+
+  const defaultProject = { id: 'default', name: 'Default', project_store: 'backend' }
+  const withDefault = {
+    ...observation,
+    defaultProjectSpace: { projectStore: 'backend', projectId: defaultProject.id },
+    projectCatalog: {
+      ...observation.projectCatalog,
+      byKey: new Map([[`backend:${defaultProject.id}`, defaultProject]]),
+      defaultProject,
+    },
+  } as unknown as CloudProjectContextObservation
+  const visible = createWorkbenchCloudProjectContextSource(withDefault, registry)
+  visible.subscribe(withDefault, vi.fn())
+  expect(registry.get(null, 'blank')).toMatchObject({ project: { id: 'default' }, item: null })
+  submission.onRuntimeTaskCreationAbandoned?.(task)
+  submission.onRuntimeTaskSubmissionRestored?.()
+
+  expect(visible.getSnapshot().pendingTodoItem).toBe(item)
+  expect(visible.prepareSubmission('Summarize').origin).toMatchObject({ loopItemId: item.id })
+})
+
 test('links the task to its work item again when a failed launch is repeated', () => {
   const { item, task, registry, observation } = selectedItem()
   const source = createWorkbenchCloudProjectContextSource(observation, registry)

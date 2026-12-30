@@ -35,9 +35,8 @@ export interface BottomWorkspacePanelHandle {
 
 interface BottomWorkspacePanelProps {
   ref?: Ref<BottomWorkspacePanelHandle>
-  open: boolean
+  open: boolean | undefined
   active?: boolean
-  preserveContent?: boolean
   testIdsEnabled?: boolean
   currentProject: ProjectWithTasks | null
   devices: DeviceInfo[]
@@ -57,9 +56,8 @@ function createTerminalTab(index: number): BottomWorkspacePanelTab {
 
 export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
   ref,
-  open,
+  open: requestedOpen,
   active = true,
-  preserveContent = false,
   testIdsEnabled = true,
   currentProject,
   devices,
@@ -93,8 +91,7 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
   const activeTerminalTab = tabs.find(tab => tab.id === resolvedActiveTabId) ?? null
   const activeExtensionTab = extensionTabs.find(tab => tab.id === resolvedActiveTabId) ?? null
   const activeMenuActions = activeTerminalTab ? menuActionsByTab[activeTerminalTab.id] : undefined
-  const renderContent = open || preserveContent
-  const panelActive = active && open
+  const open = active && requestedOpen === true
   const contentTestIdsEnabled = testIdsEnabled && open
   const testId = (value: string) => (testIdsEnabled ? value : undefined)
   const remindOnUse = useCloudDeviceUpgradeReminder()
@@ -228,7 +225,7 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
       }}
       aria-hidden={!open}
     >
-      {renderContent && (
+      {requestedOpen !== undefined && (
         <>
           <div
             data-testid={contentTestIdsEnabled ? 'bottom-workspace-resize-handle' : undefined}
@@ -296,57 +293,56 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
               />
             </TabsList>
           </TabsRoot>
-          <div className="relative flex min-h-0 flex-1 overflow-hidden">
-            {tabs.map(tab => (
-              <BottomWorkspaceTabContent
-                key={tab.id}
-                tab={tab}
-                active={activeTerminalTab?.id === tab.id}
-                showWorkbenchBackground={showWorkbenchBackground}
-                currentProject={currentProject}
-                devices={devices}
-                workspaceTarget={workspaceTarget}
-                preferLocalTerminal={preferLocalTerminal}
-                terminalContextTitle={terminalContextTitle}
-                workspaceSessionApi={workspaceSessionApi}
-                panelActive={panelActive}
-                testIdsEnabled={contentTestIdsEnabled}
-                onCloseTab={closeTab}
-                onUpdateTabTitle={updateTabTitle}
-                onMenuActionsChange={handleMenuActionsChange}
-              />
-            ))}
-            {extensionTabs.map(tab => {
-              const extensionActive = activeExtensionTab?.id === tab.id
-              return (
-                <div
-                  key={tab.id}
-                  hidden={!extensionActive}
-                  className="absolute inset-0 min-h-0 w-full"
-                  data-testid={
-                    contentTestIdsEnabled
-                      ? `bottom-workspace-extension-content-${tab.id}`
-                      : undefined
-                  }
-                >
-                  <DshContributionSlotSurface
-                    attachedClassName="h-full"
-                    entryId={tab.id}
-                    props={{
-                      active: panelActive && extensionActive,
-                      currentProject,
-                      devices,
-                      visible: extensionActive,
-                      workspaceTarget,
-                    }}
-                    slot={WEWORK_DSH_SLOTS.workspaceBottomPanelTab}
-                  />
-                </div>
-              )
-            })}
-          </div>
         </>
       )}
+      {/* Keep terminal readiness checks and extension lifetimes independent of the controls. */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {tabs.map(tab => (
+          <BottomWorkspaceTabContent
+            key={tab.id}
+            tab={tab}
+            active={activeTerminalTab?.id === tab.id}
+            showWorkbenchBackground={showWorkbenchBackground}
+            currentProject={currentProject}
+            devices={devices}
+            workspaceTarget={workspaceTarget}
+            preferLocalTerminal={preferLocalTerminal}
+            terminalContextTitle={terminalContextTitle}
+            workspaceSessionApi={workspaceSessionApi}
+            panelActive={open}
+            testIdsEnabled={contentTestIdsEnabled}
+            onCloseTab={closeTab}
+            onUpdateTabTitle={updateTabTitle}
+            onMenuActionsChange={handleMenuActionsChange}
+          />
+        ))}
+        {extensionTabs.map(tab => {
+          const extensionActive = activeExtensionTab?.id === tab.id
+          return (
+            <div
+              key={tab.id}
+              hidden={!extensionActive}
+              className="absolute inset-0 min-h-0 w-full"
+              data-testid={
+                contentTestIdsEnabled ? `bottom-workspace-extension-content-${tab.id}` : undefined
+              }
+            >
+              <DshContributionSlotSurface
+                attachedClassName="h-full"
+                entryId={tab.id}
+                props={{
+                  active: open && extensionActive,
+                  currentProject,
+                  devices,
+                  visible: extensionActive,
+                  workspaceTarget,
+                }}
+                slot={WEWORK_DSH_SLOTS.workspaceBottomPanelTab}
+              />
+            </div>
+          )
+        })}
+      </div>
     </section>
   )
 })

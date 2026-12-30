@@ -1,3 +1,4 @@
+import { projectSelectionSession } from '@/features/todo/projectTaskSelectionState'
 import {
   publishProjectSpaceTaskBindingChanged,
   type ProjectSpaceTaskBindingChange,
@@ -33,7 +34,6 @@ function createPendingBindings() {
   const bindingErrorListeners = new Map<string, Set<() => void>>()
   const listeners = new Set<(update: BoundProjectSpaceContextUpdate) => void>()
   const restoreListeners = new Set<(binding: PendingTodoBinding) => void>()
-  const confirmed = new WeakSet<BoundProjectSpaceContextUpdate>()
   let publication: ProjectSpaceTaskBindingChange | null = null
   const setBindingError = (key: string, message: string | null) => {
     if ((bindingErrors.get(key) ?? null) === message) return
@@ -56,6 +56,19 @@ function createPendingBindings() {
     const key = runtimeTaskKey(update.task)
     discardDeferredBinding(key, true)
     setBindingError(key, null)
+    // Commit the selection even if its pane closed while the write was pending.
+    const change: ProjectSpaceTaskBindingChange = {
+      task: runtimeContextAddress(update.task),
+      project: projectSpaceRef(update.project),
+      type: 'bound',
+      itemId: update.item.id,
+    }
+    publication = change
+    try {
+      publishProjectSpaceTaskBindingChanged(change)
+    } finally {
+      publication = null
+    }
     listeners.forEach(listener => listener(update))
   }
   const operations = new WeakMap<ProjectTaskRuntimeApi, Map<string, Promise<CloudLoopItem>>>()
@@ -76,7 +89,9 @@ function createPendingBindings() {
       pending = new Map()
       operations.set(api, pending)
     }
+    const session = projectSelectionSession()
     const key = JSON.stringify([
+      session,
       runtimeTaskKey(task),
       projectSpaceKey(projectSpaceRef(binding.project)),
       binding.item?.id,
@@ -89,7 +104,7 @@ function createPendingBindings() {
         : (await api.trackProjectTask(binding.project.id, task, title, binding.description)).item
       clear(binding)
       const update = { task, project: binding.project, item }
-      publishBound(update)
+      if (session === projectSelectionSession()) publishBound(update)
       return item
     })()
     pending.set(key, request)
@@ -118,22 +133,6 @@ function createPendingBindings() {
       }
     },
     getPublication: () => publication,
-    confirmBound(update: BoundProjectSpaceContextUpdate) {
-      if (confirmed.has(update)) return
-      confirmed.add(update)
-      const change: ProjectSpaceTaskBindingChange = {
-        task: runtimeContextAddress(update.task),
-        project: projectSpaceRef(update.project),
-        type: 'bound',
-        itemId: update.item.id,
-      }
-      publication = change
-      try {
-        publishProjectSpaceTaskBindingChanged(change)
-      } finally {
-        publication = null
-      }
-    },
     get(task: RuntimeTaskAddress | null, paneKey: string) {
       return task ? (tasks.get(runtimeTaskKey(task)) ?? null) : (panes.get(paneKey) ?? null)
     },
@@ -146,10 +145,11 @@ function createPendingBindings() {
     },
     /**
      * Gives a selection back to its blank pane, which can already be mounted again.
-     * A selection made there since the submission wins.
+     * A project or issue the user chose there since the submission wins.
      */
     restore(binding: PendingTodoBinding) {
-      if (panes.has(binding.paneKey)) return
+      const current = panes.get(binding.paneKey)
+      if (current && !current.automatic) return
       const restored = { ...binding, target: null, description: '' }
       panes.set(restored.paneKey, restored)
       restoreListeners.forEach(listener => listener(restored))

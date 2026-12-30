@@ -197,6 +197,7 @@ struct PreparedCreate {
     /// dispatched turn starts a new session.
     new_session: bool,
     setup: ChatSessionSetup,
+    created_git_repository: Option<serde_json::Value>,
 }
 
 /// Resolve the create scope on the caller's request transaction: the cached
@@ -216,6 +217,7 @@ async fn resolve_create_scope(
     crd_timestamp: &str,
     auto_delete_executor: Option<&str>,
     pipeline_confirm: bool,
+    code_workspace: Option<&super::schema::CodeWorkspace>,
 ) -> Result<PreparedCreate, FastApiError> {
     let user_id = i64::from(user.id);
     // `openapi_responses.py:522-547`: a `previous_response_id` follow-up
@@ -453,6 +455,11 @@ async fn resolve_create_scope(
     let marketplace_labels = team_id_label
         .as_deref()
         .map(|id| [(super::marketplace::TEAM_LABEL, id)]);
+    // A continuation always uses its stored Workspace, even if tools are repeated.
+    let repository = code_workspace
+        .filter(|_| continuation.is_none())
+        .map(|ws| ws.repository());
+    let created_git_repository = repository.as_ref().map(WorkspaceRepository::to_json);
     let setup = setup_chat_session_with_labels(
         state.task_store.as_ref(),
         transaction,
@@ -491,11 +498,11 @@ async fn resolve_create_scope(
                 auto_delete_executor,
                 omit_mcp_binary_output: input.omit_mcp_binary_output,
                 device_id: device_id.as_deref(),
-                git_workspace: false,
+                git_workspace: repository.is_some(),
                 created_at: crd_timestamp,
                 updated_at: crd_timestamp,
             },
-            repository: WorkspaceRepository::default(),
+            repository: repository.unwrap_or_default(),
             client_origin: "frontend",
             project_id,
             created_at: row_timestamp,
@@ -534,6 +541,7 @@ async fn resolve_create_scope(
         project_id,
         device_id,
         new_session,
+        created_git_repository,
         setup,
     })
 }
@@ -626,6 +634,7 @@ async fn create_response_flow(
                 &crd_timestamp,
                 auto_delete_executor.as_deref(),
                 pipeline_confirm,
+                tool_settings.code_workspace.as_ref(),
             )
             .await
             {
@@ -654,6 +663,7 @@ async fn create_response_flow(
             bot_ids,
             device_id,
             setup,
+            created_git_repository,
             new_session,
             ..
         },
@@ -790,18 +800,6 @@ async fn create_response_flow(
     // Task keeps its stored workspace refs, project id, and labels, while a new
     // Task carries the rewrite. The builder reads this snapshot directly.
     let task_json = setup.task_json.clone();
-    // `_get_current_knowledge_base_refs` / `_get_inherited_knowledge_base_refs`
-    // (`openapi_responses.py:237-254`): this request's normalized KB refs, else
-    // the task's persisted API scopes. The inherited refs only feed
-    // `enable_tools`; they are not passed to `build_execution_request`.
-    let current_kb_refs = tool_settings.knowledge_base_refs.clone();
-    let has_inherited_kb_refs = current_kb_refs.is_empty()
-        && task_json
-            .get("spec")
-            .and_then(|spec| spec.get("knowledgeBaseScopes"))
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|refs| !refs.is_empty());
-
     let (bot_role, team_member_prompt) =
         team_member_context(&team.json.0, &task_json, &bot.name, &bot.namespace);
 
@@ -840,14 +838,10 @@ async fn create_response_flow(
         device_id,
         executor_name: &setup.assistant_executor_name,
         executor_namespace: &setup.assistant_executor_namespace,
-        // `enable_tools`: `enable_chat_bot or current/inherited KB refs`
-        // (`openapi_responses.py:762-770`).
-        enable_tools: enable_chat_bot
-            || !tool_settings.preload_skills.is_empty()
-            || !current_kb_refs.is_empty()
-            || has_inherited_kb_refs,
+        created_git_repository: created_git_repository.as_ref(),
+        enable_tools: tool_settings.enable_tools(&task_json),
         preload_skills: &tool_settings.preload_skills,
-        knowledge_base_refs: &current_kb_refs,
+        knowledge_base_refs: &tool_settings.knowledge_base_refs,
         knowledge_base_names: &tool_settings.knowledge_base_names,
         enable_chat_bot,
         enable_web_search: enable_chat_bot && seam::web_search_enabled(),
