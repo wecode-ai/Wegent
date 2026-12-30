@@ -1483,7 +1483,8 @@ export async function createDesktopScenario({
         project.id,
         investigation.id,
         collectorAgentId,
-        await request('/api/users/me')
+        await request('/api/users/me'),
+        MARKER
       )
       await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
       await managerEvent.verify(

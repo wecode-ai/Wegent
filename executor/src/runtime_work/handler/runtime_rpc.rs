@@ -1531,6 +1531,7 @@ mod outcome_tests {
 
     #[test]
     fn provider_receipt_is_bound_to_the_launched_request() {
+        use crate::runtime_work::local_execution::PersistedLocalExecution;
         for runtime in ["claude_code", "acp"] {
             let mut task = RuntimeTaskLink::new_pending_with_runtime(
                 "task".into(),
@@ -1538,7 +1539,8 @@ mod outcome_tests {
                 "Issue".into(),
                 runtime,
             );
-            task.runtime_handle = json!({"lastTurnId":"request"});
+            task.runtime_handle =
+                json!({"lastTurnId":"request","origin":{"dispatchRole":"manager"}});
             task.running = false;
             task.status = "done".into();
             assert_eq!(manager_outcome(&task, "request"), None);
@@ -1551,7 +1553,26 @@ mod outcome_tests {
                 task.status = status.into();
                 assert_eq!(manager_outcome(&task, "request"), Some(expected));
                 assert_eq!(manager_outcome(&task, "next"), None);
+                let saved = PersistedLocalExecution::from_runtime(&task).unwrap();
+                task.completed_at = None;
+                saved.restore(&mut task);
+                assert_eq!(manager_outcome(&task, "request"), Some(expected));
             }
+            let previous = PersistedLocalExecution::from_runtime(&task).unwrap();
+            task.runtime_handle["lastTurnId"] = json!("next");
+            task.running = true;
+            task.status = "running".into();
+            task.completed_at = None;
+            let tail =
+                json!({"role":"assistant","turnId":"request","status":"done","completedAt":1});
+            let saved =
+                PersistedLocalExecution::from_runtime_with_latest_message(&task, Some(&tail))
+                    .unwrap();
+            task.running = false;
+            saved.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), None);
+            previous.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), None);
         }
     }
 

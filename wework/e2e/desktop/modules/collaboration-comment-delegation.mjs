@@ -94,7 +94,7 @@ export function commentDelegationStory(projectId, issueId, developerId, reviewer
   return { events, verify }
 }
 
-export function investigationStory(projectId, issueId, developerId, user) {
+export function investigationStory(projectId, issueId, developerId, user, marker) {
   const start = '请发起确认。'
   const question = '是否允许修改实现？'
   const waiting = '已请求确认，尚未实施。'
@@ -127,7 +127,8 @@ export function investigationStory(projectId, issueId, developerId, user) {
               {
                 assignment_id: 'trace',
                 title: '日志',
-                instructions: '只读检查日志',
+                // Sandboxed investigations omit the agent profile carrying the mock routing marker.
+                instructions: `${marker} 只读检查日志`,
                 assignee_type: 'investigator',
                 assignee_id: developerId,
               },

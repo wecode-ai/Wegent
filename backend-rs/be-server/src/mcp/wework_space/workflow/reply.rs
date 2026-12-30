@@ -12,14 +12,19 @@ impl DeviceManager {
 impl DecisionReply {
     pub(super) fn claim(&self, root: &mut Value, root_id: i64, status: &str) -> Result<(), Error> {
         let current = root["manager_reply_execution_id"] == self.execution;
+        let retained = current
+            && match root.get("manager_answer") {
+                Some(answer) => {
+                    answer["execution_id"] == self.execution && answer["comment_id"] == self.comment
+                }
+                None => root["investigation_comment_id"] == self.comment,
+            };
         if self.comment <= root_id
             || (self.comment
                 <= root["investigation_comment_id"]
                     .as_i64()
                     .unwrap_or_default()
-                && !(current
-                    && root["manager_answer"]["execution_id"] == self.execution
-                    && root["manager_answer"]["comment_id"] == self.comment))
+                && !retained)
             || (current && root["manager_reply_comment_id"] != self.comment)
             || (!current
                 && (status != "active"
@@ -194,6 +199,29 @@ fn investigation_preserves_confirmation_and_rejects_stale_or_duplicate_turns() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn retained_progress_reply_can_continue_once_after_investigation() {
+    let reply = DecisionReply {
+        execution: 16,
+        comment: 13,
+    };
+    let mut root = json!({});
+    reply.claim(&mut root, 9, "active").unwrap();
+    reply
+        .admit_investigation(&mut root, 9, "inspect", None)
+        .unwrap();
+    assert!(
+        reply
+            .admit_investigation(&mut root, 9, "duplicate", None)
+            .is_err()
+    );
+    reply
+        .admit_plan(&mut root, 9, "active", "next", None)
+        .unwrap();
+    reply.hand_back(&mut root, &mut json!({}));
+    assert!(reply.claim(&mut root, 9, "active").is_err());
 }
 
 #[test]

@@ -52,6 +52,25 @@ impl PersistedLocalExecution {
         if !matches!(task.runtime.as_str(), "claude_code" | "acp") {
             return None;
         }
+        // A reused manager conversation can still end with the previous reply.
+        if task.runtime_handle["origin"]["dispatchRole"] == "manager" {
+            return Some(Self {
+                status: if task.running {
+                    "running".into()
+                } else {
+                    task.status.clone()
+                },
+                turn_status: task.turn_status.clone(),
+                completed_at: if task.running {
+                    None
+                } else {
+                    task.completed_at
+                },
+                turn_id: task.runtime_handle["lastTurnId"]
+                    .as_str()
+                    .map(str::to_owned),
+            });
+        }
         // Completion and its message must survive even if the process exits before
         // the separate in-memory execution control has been released.
         // An ACP preparation failure has no new assistant message. The last
@@ -119,6 +138,19 @@ impl PersistedLocalExecution {
         }
         if !matches!(task.runtime.as_str(), "claude_code" | "acp") {
             return;
+        }
+        if task.runtime_handle["origin"]["dispatchRole"] == "manager" {
+            if task.running {
+                return;
+            }
+            if self.turn_id.as_deref().is_none_or(str::is_empty)
+                || self.turn_id.as_deref() != task.runtime_handle["lastTurnId"].as_str()
+            {
+                task.status = "interrupted".into();
+                task.turn_status = Some("interrupted".into());
+                task.completed_at = None;
+                return;
+            }
         }
         // A saved process state is never evidence that a process survived restart.
         let interrupted = matches!(self.status.as_str(), "running" | "starting");

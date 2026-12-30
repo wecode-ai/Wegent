@@ -33,7 +33,15 @@ pub(crate) fn investigation_matches(root: &Value, batch: &Value) -> bool {
         return false;
     }
     if root["pending_reply"].is_object() {
-        return current == saved && root["pending_reply"]["question_id"] == *question;
+        let pending = &root["pending_reply"];
+        // Exhausted answer retries restore the original question and remove
+        // reply authority. Only the same question can resume without that ID.
+        let restored = current.is_null()
+            && root["manager_answer"].is_null()
+            && pending["after_comment_id"]
+                .as_i64()
+                .is_some_and(|id| id > question.as_i64().unwrap_or_default());
+        return (current == saved || restored) && pending["question_id"] == *question;
     }
     let answer = &root["manager_answer"];
     current.as_i64().is_some_and(|id| id > 0)

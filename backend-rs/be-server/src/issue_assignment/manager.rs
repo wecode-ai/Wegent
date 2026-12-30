@@ -312,7 +312,7 @@ impl Manager {
             .authorized_reply(tx, board.lookup, dispatch, issue, user, device)
             .await?;
         if batch_id > 0 {
-            // A refreshed answer token names the exact finished investigation.
+            // A refreshed token names the exact finished investigation and reply.
             let parent = dispatch.context();
             let dispatch_id = parent["dispatch_id"].as_str().ok_or_else(denied)?;
             let key = coordination_key(
@@ -328,7 +328,12 @@ impl Manager {
                  JOIN project_chat_messages r ON r.message_id=? AND r.message_type='coordination'
                  WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.agent_id=?
                  AND r.status='active' AND r.metadata->>'$.last_batch'=b.message_id
-                 AND r.metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+                 AND (r.metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+                      OR (r.metadata->'$.manager_answer' IS NULL
+                          AND r.metadata->'$.pending_reply' IS NULL
+                          AND b.metadata->'$.investigation_execution_id'=r.metadata->'$.manager_reply_execution_id'
+                          AND b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_reply_comment_id'
+                          AND b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.investigation_comment_id'))
                  AND r.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
                  AND (b.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
                       OR (CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)>0

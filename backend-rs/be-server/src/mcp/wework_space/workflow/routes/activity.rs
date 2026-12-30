@@ -283,7 +283,7 @@ FOR UPDATE OF m",
         )
         .await
         .map_err(internal)?;
-    } else {
+    } else if !card.investigation {
         plan::project_owner(
             tx,
             &issue,
@@ -311,6 +311,7 @@ FOR UPDATE OF m",
 }
 
 struct Card {
+    investigation: bool,
     id: String,
     agent: String,
     name: String,
@@ -352,6 +353,7 @@ fn member(
         }
     }
     Ok(Card {
+        investigation: false,
         id: hash(format!("{}\0{}\0{assignment}", r.dispatch, r.round)),
         agent: field(entry, "agent_id", 128)?.into(),
         name: entry["agent_name"].as_str().unwrap_or("AI").into(),
@@ -390,6 +392,12 @@ fn only_investigation_may_resume_with_unchanged_confirmation() {
     assert!(resume_allowed(&admitted, &batch));
     admitted["manager_answer"]["question"]["question_id"] = json!(2);
     assert!(!resume_allowed(&admitted, &batch));
+    batch["manager_reply_execution_id"] = json!(2);
+    assert!(!resume_allowed(&waiting, &batch));
+    let mut restored = json!({"pending_reply":{"question_id":3,"after_comment_id":6}});
+    assert!(resume_allowed(&restored, &batch));
+    restored["pending_reply"]["question_id"] = json!(4);
+    assert!(!resume_allowed(&restored, &batch));
     batch["investigation_question_id"] = Value::Null;
     batch["manager_reply_execution_id"] = json!(5);
     assert!(resume_allowed(&answered, &batch));
@@ -456,6 +464,7 @@ async fn resume(
         .filter(|a| a.cloud_project_id == issue.cloud_project_id && a.status == "active")
         .ok_or_else(denied)?;
     Ok(Card {
+        investigation: data["investigation_execution_id"].is_i64(),
         id: manager_resume_id(r.dispatch, r.round),
         agent: run.agent_id.clone(),
         name: if agent.title.is_empty() {

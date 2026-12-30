@@ -408,6 +408,7 @@ async fn admit(
                 data["investigation_execution_id"] = json!(reply.execution);
                 data["investigation_question_id"] = root["pending_reply"]["question_id"].clone();
                 data["manager_reply_execution_id"] = root["manager_reply_execution_id"].clone();
+                data["manager_reply_comment_id"] = root["manager_reply_comment_id"].clone();
             } else {
                 reply.hand_back(&mut root, &mut data);
             }
