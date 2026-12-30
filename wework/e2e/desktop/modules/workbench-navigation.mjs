@@ -286,4 +286,54 @@ export async function verifyPendingPreview(control, { question, context, draft, 
     visible
   )
   await control.command('waitFor', preview, { ...visible, text: question })
+  await verifySettingsChrome(control, { question, timeoutMs })
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKSPACE} [data-testid="workspace-tab-select-fixed-board"][aria-selected="true"]`,
+    visible
+  )
+}
+
+async function verifySettingsChrome(control, { question, timeoutMs }) {
+  const visible = { visible: true, timeoutMs }
+  const rail = '[data-testid="workspace-rail-header"]'
+  const preview = `${rail} [data-testid="pending-preview"]`
+  const launcher = `${rail} [data-testid="workbench-launcher"]`
+  const back = '[data-testid="settings-back-button"]'
+
+  await control.command(
+    'clickWhenEnabled',
+    `${ACTIVE_WORKSPACE} [data-testid="sidebar-open-settings"]`,
+    visible
+  )
+  await control.command('waitFor', '[data-testid="wework-settings-page"]', visible)
+  await control.command('waitFor', preview, { ...visible, text: question })
+
+  const metrics = JSON.parse(
+    await control.command(
+      'getElementMetrics',
+      [rail, launcher, preview, '[data-testid="workspace-title"]'].join(', '),
+      { value: 'includeText' }
+    )
+  )
+  const header = singleControl(metrics, 'workspace-rail-header')
+  const launcherBox = singleControl(metrics, 'workbench-launcher')
+  const previewBox = singleControl(metrics, 'pending-preview')
+  const titleBox = singleControl(metrics, 'workspace-title')
+
+  assert.equal(launcherBox.width, 28, 'Use the compact workbench launcher inside the fixed rail')
+  assert.equal(launcherBox.height, 28, 'Use the desktop toolbar height for the compact launcher')
+  assert.ok(launcherBox.hitTestVisible, 'Compact workbench launcher must be unobstructed')
+  assert.ok(previewBox.hitTestVisible, 'Pending preview in Settings must be unobstructed')
+  assert.ok(
+    launcherBox.right + 4 <= previewBox.left && previewBox.right <= header.right,
+    'Keep the pending preview inside the Settings rail header without overlapping the launcher'
+  )
+  assert.match(titleBox.text, /^(设置|Settings)$/, 'Show Settings in the single-tab titlebar')
+
+  await control.command('clickWhenEnabled', back, visible)
+  await control.command('waitFor', '[data-testid="wework-settings-page"]', {
+    visible: false,
+    timeoutMs,
+  })
 }

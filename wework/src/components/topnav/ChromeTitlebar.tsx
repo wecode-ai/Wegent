@@ -1,3 +1,4 @@
+import { useCurrentRoute } from '@/appLocation'
 import { workspaceContentTab } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useSidebarWidth } from '@/components/layout/useResizableSidebar'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
@@ -10,9 +11,11 @@ import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspa
 import { useWorkspaceDisplayTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
+import { usePendingSummary } from '@/features/notifications/usePendingQueue'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
 import { NotificationCenter } from '@/features/notifications/NotificationCenter'
 import { cn } from '@/lib/utils'
+import { isSettingsRoute } from '@/lib/navigation'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
 import {
@@ -253,11 +256,15 @@ function WorkspaceTitlebar({
   )
 }
 
+// Reserve enough room in the fixed-width rail for both the labeled launcher and pending preview.
+const RAIL_LABELED_LAUNCHER_WITH_PREVIEW_MIN_WIDTH = 320
+
 function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   const width = useSidebarWidth()
   const multiple = useWorkspaceDisplayTabs().length > 1
   const actions = usePortalTargetRef(WORKSPACE_RAIL_ACTIONS_PORTAL_ID)
   const { activeTabId } = useWorkspaceTabs()
+  const pendingSummary = usePendingSummary()
   const launcherTarget = usePortalTarget(
     getWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID, activeTabId),
     false
@@ -271,10 +278,17 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   )
   // Keep the tab strip anchored to the split even when the selected view hides its sidebar.
   const reserveRail = multiple || !sidebarCollapsed
+  const hasPendingPreview =
+    reserveRail &&
+    activeTabId !== INTERACTIONS_TAB_ID &&
+    Boolean(pendingSummary?.request || pendingSummary?.project)
+  const compactLauncher =
+    (sidebarCollapsed || !launcherTarget) &&
+    (multiple || (hasPendingPreview && width < RAIL_LABELED_LAUNCHER_WITH_PREVIEW_MIN_WIDTH))
   return (
     <div
       className={cn(
-        'flex h-full shrink-0 items-center gap-1 pr-1',
+        'flex h-full shrink-0 items-center gap-1 overflow-hidden pr-1',
         // Below md, reserve room for the window controls and four 44px targets in either state.
         multiple && 'max-md:min-w-[18.75rem]'
       )}
@@ -305,7 +319,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       />
       <WorkbenchLauncher
         triggerTarget={sidebarCollapsed ? null : launcherTarget}
-        compact={multiple && (sidebarCollapsed || !launcherTarget)}
+        compact={compactLauncher}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
       {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
@@ -350,6 +364,8 @@ function WorkspaceContentHeader({
 function WorkspaceTitle({ multiple }: { multiple: boolean }) {
   const tabs = useWorkspaceTabs()
   const content = workspaceContentTab(tabs)
+  const settingsRoute =
+    useCurrentRoute(pathname => (isSettingsRoute(pathname) ? 'settings' : '')) === 'settings'
   const { t } = useTranslation('common')
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, content.id)
   const headerRef = usePortalTargetRef(id)
@@ -368,12 +384,17 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
         )}
       />
       {!multiple && (
-        <div className="electron-titlebar-drag-region hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex sm:px-3">
-          {content.kind !== 'board' && (
+        <div
+          data-testid="workspace-title"
+          className="electron-titlebar-drag-region hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex sm:px-3"
+        >
+          {(settingsRoute || content.kind !== 'board') && (
             <span className="truncate">
-              {content.contentRoute.split('?')[0] === '/stand-in'
-                ? t('workbench.assistant_view')
-                : content.title}
+              {settingsRoute
+                ? t('workbench.settings', '设置')
+                : content.contentRoute.split('?')[0] === '/stand-in'
+                  ? t('workbench.assistant_view')
+                  : content.title}
             </span>
           )}
         </div>
