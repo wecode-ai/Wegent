@@ -20,6 +20,8 @@ import { useIsMobile } from '@/hooks/useIsMobile'
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import {
   getDefaultModelOptions,
+  isAntigravityModel,
+  isAntigravityProviderId,
   isSameModelSelection,
   MODEL_SELECTION_OPTION,
   withPersistentMode,
@@ -59,7 +61,7 @@ import type {
 import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
 import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
-import { ComposerErrorBanner } from '@wegent/collaboration/composer'
+import { applySwarmCommandPrefix, ComposerErrorBanner } from '@wegent/collaboration/composer'
 import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
@@ -272,7 +274,7 @@ export interface ChatInputProps {
   onResumeQueueWithInput?: (
     valueOverride?: string,
     options?: ChatSubmitOptions
-  ) => void | Promise<void>
+  ) => boolean | void | Promise<boolean | void>
   onClearQueue?: () => void
   onCancelGuidanceMessage?: (id: string) => void
   onClearCodeComments?: () => void
@@ -336,6 +338,7 @@ export interface ChatSubmitOptions {
 interface PendingQueuedSend {
   valueOverride?: string
   options?: ChatSubmitOptions
+  swarmMode?: boolean
 }
 
 interface PendingModelSelection {
@@ -509,9 +512,24 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     [sequenceSteps]
   )
   const activeQueuedEdit = queuedEdit?.scope === messageSequenceTarget?.scope ? queuedEdit : null
+  const swarmDraftRevisionRef = useRef(0)
+  const externalSetValueDepthRef = useRef(0)
+  const runExternalSetValue = (nextValue: string, selectionOffset?: number) => {
+    externalSetValueDepthRef.current += 1
+    try {
+      composerRef.current?.setValue(nextValue, selectionOffset)
+    } finally {
+      externalSetValueDepthRef.current -= 1
+    }
+  }
   const changeComposerValue = activeQueuedEdit
     ? (value: string) => setQueuedEdit(edit => (edit && !edit.saving ? { ...edit, value } : edit))
-    : onChange
+    : (nextValue: string) => {
+        if (externalSetValueDepthRef.current === 0) {
+          swarmDraftRevisionRef.current += 1
+        }
+        onChange(nextValue)
+      }
   const [pendingModelSelection, setPendingModelSelection] = useState<PendingModelSelection | null>(
     null
   )
@@ -532,8 +550,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       focus: () => composerRef.current?.focus(),
       getValue: () => composerRef.current?.getValue() ?? value,
       insertReference: reference => composerRef.current?.insertReference(reference),
-      setValue: (nextValue, selectionOffset) =>
-        composerRef.current?.setValue(nextValue, selectionOffset),
+      setValue: (nextValue, selectionOffset) => runExternalSetValue(nextValue, selectionOffset),
     }),
     [value]
   )
@@ -639,6 +656,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     listLocalApps: async () => [],
   }
   const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
+  const [swarmDraft, setSwarmDraft] = useState<{ scope: string | undefined; active: boolean }>({
+    scope: controls.scopeKey,
+    active: false,
+  })
   const clearSequenceDraft = useStableEvent(
     (scope: string, expected: string, ids: number[], revision: number) => {
       if (
@@ -663,13 +684,19 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }, [projectPhrases, runtimeWork, projectId])
   const taskId = projectWork?.currentRuntimeTask?.taskId
   const deviceId = projectWork?.currentRuntimeTask?.deviceId
-  const quotaWait = useMemo(
-    () =>
-      deviceId && taskId
-        ? findRuntimeTask(runtimeWork, { deviceId, taskId })?.runtimeHandle?.quotaWait
-        : undefined,
+  const currentRuntimeTaskSummary = useMemo(
+    () => (deviceId && taskId ? findRuntimeTask(runtimeWork, { deviceId, taskId }) : undefined),
     [runtimeWork, deviceId, taskId]
   )
+  const quotaWait = currentRuntimeTaskSummary?.runtimeHandle?.quotaWait
+  const effectiveModel = controls.selectedModel ?? controls.activeModel ?? null
+  const isAntigravityTool = effectiveModel
+    ? isAntigravityModel(effectiveModel)
+    : projectWork?.currentRuntimeTask?.runtime === 'acp' &&
+      isAntigravityProviderId(
+        projectWork.currentRuntimeTask.runtimeHandle?.providerInstanceId ??
+          currentRuntimeTaskSummary?.runtimeHandle?.providerInstanceId
+      )
   const applyTrialTemplate = (template: PluginPathComponent) => {
     if (activeQueuedEdit?.saving) return
     const editor = composerRef.current
@@ -746,8 +773,18 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const availableMenu = sequenceMenu ?? messageSequence?.menu
   const editingQueuedStep = Boolean(activeQueuedEdit)
-  const draftEditorHidden =
-    hideDraftEditor || Boolean(messageSequence?.draftOpen && !editingQueuedStep)
+  const sequenceDraftOpen = Boolean(messageSequence?.draftOpen)
+  const canUseSwarmMode = isAntigravityTool && !sequenceDraftOpen
+  if (swarmDraft.active && (!canUseSwarmMode || swarmDraft.scope !== controls.scopeKey)) {
+    setSwarmDraft({ scope: controls.scopeKey, active: false })
+  }
+  const swarmModeActive =
+    canUseSwarmMode &&
+    !goalDraftActive &&
+    !planModeActive &&
+    swarmDraft.scope === controls.scopeKey &&
+    swarmDraft.active
+  const draftEditorHidden = hideDraftEditor || Boolean(sequenceDraftOpen && !editingQueuedStep)
   const draftEditorReady =
     !sequenceQueueOnly && !editingQueuedStep && !draftEditorHidden && !disabled
   useImperativeHandle(draftEditorReadyRef, () => draftEditorReady, [draftEditorReady])
@@ -757,15 +794,43 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     [availableMenu, editingQueuedStep]
   )
 
-  const handleSetPlanMode = () => {
+  const handleSetPlanMode = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
     if (goalDraftActive) {
       onCancelGoalDraft?.()
     }
+    setSwarmDraft(current =>
+      current.active ? { scope: controls.scopeKey, active: false } : current
+    )
     controls.setSelectedModelOption('collaborationMode', 'plan')
-  }
-  const handleClearPlanMode = () => {
+  })
+  const handleClearPlanMode = useStableEvent(() => {
     controls.setSelectedModelOption('collaborationMode', 'default')
-  }
+  })
+  const handleSetSwarmMode = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
+    if (goalDraftActive) {
+      onCancelGoalDraft?.()
+    }
+    if (planModeActive) {
+      controls.setSelectedModelOption('collaborationMode', 'default')
+    }
+    setSwarmDraft({ scope: controls.scopeKey, active: true })
+  })
+  const handleClearSwarmMode = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
+    setSwarmDraft(current =>
+      current.active ? { scope: controls.scopeKey, active: false } : current
+    )
+  })
+  const handleSetGoalEvent = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
+    setSwarmDraft(current =>
+      current.active ? { scope: controls.scopeKey, active: false } : current
+    )
+    onSetGoal?.()
+  })
+  const handleSetGoal = onSetGoal ? handleSetGoalEvent : undefined
   const handleCompactContext = useCallback(() => {
     void onSubmit('/compact')
   }, [onSubmit])
@@ -938,6 +1003,43 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controlSetSelectedModelOption,
   ])
 
+  const restoreSwarmOnRejection = (
+    result: boolean | void | Promise<boolean | void>,
+    submitScope: string | undefined,
+    submitRevision: number
+  ) => {
+    const restoreSwarmDraft = () => {
+      if (swarmDraftRevisionRef.current !== submitRevision) return
+      setSwarmDraft(current =>
+        current.scope === submitScope ? { scope: submitScope, active: true } : current
+      )
+    }
+    void Promise.resolve(result).then(accepted => {
+      if (accepted === false) restoreSwarmDraft()
+    }, restoreSwarmDraft)
+  }
+
+  const submitToHost = (
+    valueOverride: string | undefined,
+    options: ChatSubmitOptions | undefined,
+    useSwarmPrefix: boolean
+  ) => {
+    const submitScope = controls.scopeKey
+    const submitRevision = ++swarmDraftRevisionRef.current
+    const preparedValue = useSwarmPrefix
+      ? applySwarmCommandPrefix(valueOverride ?? value)
+      : valueOverride
+    if (useSwarmPrefix) {
+      setSwarmDraft({ scope: submitScope, active: false })
+    }
+    const result =
+      options === undefined ? onSubmit(preparedValue) : onSubmit(preparedValue, options)
+    if (useSwarmPrefix) {
+      restoreSwarmOnRejection(result, submitScope, submitRevision)
+    }
+    return result
+  }
+
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
     if (activeQueuedEdit) {
       void saveSequenceStep((valueOverride ?? activeQueuedEdit.value).trim())
@@ -947,36 +1049,46 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     const submittedValue = (valueOverride ?? value).trim()
     if (isPersistentTurnActive) {
       // Cover all submission paths, including an expanded editor and alternate shortcuts.
-      void onSubmit(valueOverride, { guideWhenBusy: true })
+      void submitToHost(valueOverride, { guideWhenBusy: true }, swarmModeActive)
       return
     }
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
-      setPendingQueuedSend({ valueOverride, options })
+      setPendingQueuedSend({ valueOverride, options, swarmMode: swarmModeActive })
       return
     }
-    if (options === undefined) {
-      void onSubmit(valueOverride)
-      return
-    }
-    void onSubmit(valueOverride, options)
+    void submitToHost(valueOverride, options, swarmModeActive)
   }
 
   const sendWithQueue = (clearQueue: boolean) => {
     if (!pendingQueuedSend || unsupportedPermission) return
-    const { valueOverride, options } = pendingQueuedSend
+    const { valueOverride, options, swarmMode } = pendingQueuedSend
+    const useSwarmPrefix = Boolean(swarmMode && isAntigravityTool)
     setPendingQueuedSend(null)
     if (clearQueue) {
       onClearQueue?.()
-      void onSubmit(valueOverride, options)
+      void submitToHost(valueOverride, options, useSwarmPrefix)
       return
     }
     if (onResumeQueueWithInput) {
-      composerRef.current?.setValue('', 0)
+      const submitScope = controls.scopeKey
+      const submitRevision = ++swarmDraftRevisionRef.current
+      const preparedValue = useSwarmPrefix
+        ? applySwarmCommandPrefix(valueOverride ?? value)
+        : valueOverride
+      if (useSwarmPrefix) {
+        setSwarmDraft({ scope: submitScope, active: false })
+      }
+      runExternalSetValue('', 0)
       onChange('')
-      void onResumeQueueWithInput(valueOverride, options)
+      const result = onResumeQueueWithInput(preparedValue, options)
+      if (useSwarmPrefix) {
+        restoreSwarmOnRejection(result, submitScope, submitRevision)
+      }
       return
     }
-    void Promise.resolve(onSubmit(valueOverride, options)).finally(() => onResumeQueue?.())
+    void Promise.resolve(submitToHost(valueOverride, options, useSwarmPrefix)).finally(() =>
+      onResumeQueue?.()
+    )
   }
 
   const composerProps = {
@@ -1226,7 +1338,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             planModeActive={planModeActive}
             onSetPlanMode={handleSetPlanMode}
             onClearPlanMode={handleClearPlanMode}
-            onSetGoal={onSetGoal}
+            swarmModeActive={swarmModeActive}
+            onSetSwarmMode={canUseSwarmMode ? handleSetSwarmMode : undefined}
+            onClearSwarmMode={handleClearSwarmMode}
+            onSetGoal={handleSetGoal}
             onConfigureSupervisor={onConfigureSupervisor}
             supervisorEnabled={supervisorEnabled}
             supervisorPending={supervisorPending}
@@ -1399,7 +1514,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           planModeActive={planModeActive}
           onSetPlanMode={handleSetPlanMode}
           onClearPlanMode={handleClearPlanMode}
-          onSetGoal={onSetGoal}
+          swarmModeActive={swarmModeActive}
+          onSetSwarmMode={canUseSwarmMode ? handleSetSwarmMode : undefined}
+          onClearSwarmMode={handleClearSwarmMode}
+          onSetGoal={handleSetGoal}
           goalDraftActive={goalDraftActive}
           onCancelGoalDraft={onCancelGoalDraft}
           onRemoveAttachment={attachmentId => {

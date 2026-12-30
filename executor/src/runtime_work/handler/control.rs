@@ -905,7 +905,10 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(|| AppIpcError::new("bad_request", "Goal objective is required"))?;
                 let binding = Self::local_control_binding(&link);
                 self.validate_local_control_target(&link, &binding)?;
-                if !is_codex_runtime(&link.runtime) && !is_claude_runtime(&link.runtime) {
+                if !is_codex_runtime(&link.runtime)
+                    && !is_claude_runtime(&link.runtime)
+                    && !acp_turns::is_antigravity_acp_task(&link)
+                {
                     return Err(AppIpcError::new(
                         "bad_request",
                         "Runtime does not support goals",
