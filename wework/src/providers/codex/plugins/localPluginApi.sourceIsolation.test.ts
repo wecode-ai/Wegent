@@ -851,11 +851,15 @@ describe('local plugin source isolation', () => {
 
   test('rejects a local enablement write if the executor changes before dispatch', async () => {
     const api = createLocalProjectDevicePluginApi(mocks.deviceId)
-    const { items: plugins } = await api.readInstalledPlugins()
-    const personal = plugins.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')!
+    const inventory = await api.readInstalledPlugins()
+    expect(inventory.isCurrent()).toBe(true)
+    const personal = inventory.items.find(
+      plugin => plugin.spec.source.pluginKey === 'personal-tool'
+    )!
     expect(personal).toBeDefined()
     const pending = api.setPluginEnabled(personal, false)
     mocks.runtimeInstanceId = 'replacement'
+    expect(inventory.isCurrent()).toBe(false)
     await expect(pending).rejects.toBeInstanceOf(ExpiredPluginInventoryRequest)
     expect(mocks.request.mock.calls.some(([, data]) => data?.method === 'config/value/write')).toBe(
       false

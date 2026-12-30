@@ -53,6 +53,12 @@ async fn manager_questions_resume_once_for_a_matching_reply() -> anyhow::Result<
                 trigger.id = id;
                 assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,user).await?, ReplyRoute::Discussion));
             }
+            let mut ordinary = bound.clone();
+            ordinary.metadata = None;
+            ordinary.message_id = "different".into();
+            trigger.reply_to_message_id = ordinary.message_id.clone();
+            assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&ordinary,&trigger,7).await?,ReplyRoute::Ordinary));
+            trigger.reply_to_message_id = "q".into();
             trigger.thread_root_message_id = "q".into();
             trigger.id += 1;
             let route = ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?;
@@ -205,6 +211,30 @@ async fn verify_resumed_question(
         "{stale:?}"
     );
     let current = question("2");
+    let (root_id,): (i64,) = tx
+        .fetch_one(
+            "SELECT id FROM project_chat_messages WHERE message_id=?",
+            (key,),
+        )
+        .await?;
+    let verified = |round: &str, waiting| super::super::authority::VerifiedAnswer {
+        root: root_id,
+        waiting,
+        resumed_round: Some(round.to_owned()),
+    };
+    for (who, round, waiting) in [(&old, "1", false), (&current, "2", true)] {
+        let result = reply::ask(
+            tx,
+            dispatch,
+            (who, Some(verified(round, waiting))),
+            "blocked",
+            "blocked",
+            11,
+            audience,
+        )
+        .await;
+        assert!(matches!(result,Err(WriteError::Request(err)) if err.status().as_u16()==409));
+    }
     reply::ask(tx, dispatch, (&current, None), "next", "next", 11, audience)
         .await
         .unwrap();
@@ -215,6 +245,25 @@ async fn verify_resumed_question(
         )
         .await?;
     assert_eq!(root["pending_reply"]["thread"], "next");
+    tx.execute("UPDATE project_chat_messages SET metadata=JSON_REMOVE(metadata,'$.pending_reply') WHERE id=?",(root_id,)).await?;
+    reply::ask(
+        tx,
+        dispatch,
+        (&current, Some(verified("2", false))),
+        "follow",
+        "follow",
+        12,
+        audience,
+    )
+    .await
+    .unwrap();
+    let (Json(follow_up),): (Json<Value>,) = tx
+        .fetch_one(
+            "SELECT metadata FROM project_chat_messages WHERE id=?",
+            (root_id,),
+        )
+        .await?;
+    assert_eq!(follow_up["pending_reply"]["thread"], "follow");
     assert_eq!(
         root["pending_reply"]["turn_id"],
         manager_round_turn("d", "2")

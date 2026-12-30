@@ -223,7 +223,7 @@ Automatic scrolling pauses when you hover over the strip, focus it or scroll man
 
 Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
 
-Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace stays visible on the right. The same applies to **Handled** records. Select **Context** or **View issue** to expand the content in the popover.
+Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace and its title stay visible on the right, and the same tab stays selected in the top bar. The same applies to **Handled** records. Select **Context** or **View issue** to expand the content in the popover.
 
 In **Pending → Projects**, each ordinary issue tells you whether to review a result, reply to a discussion or follow up. For **Review the result**, check the work and select **Confirm complete** at the top of the issue if satisfied. Request changes in the discussion if needed. **Completed** on an execution only means that run finished.
 

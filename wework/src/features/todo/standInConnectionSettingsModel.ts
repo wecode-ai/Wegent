@@ -169,10 +169,18 @@ export type PendingConnectionOperation = 'installing' | 'enabling'
 
 const EMPTY_PENDING_OPERATIONS: ReadonlyMap<string, PendingConnectionOperation> = new Map()
 const CATALOG_TIMEOUT_MS = 15_000
+type CatalogSource = 'device' | 'account' | 'temporary'
+
+interface DirectoryEntry {
+  provider: ConnectionProviderDescriptor
+  source: CatalogSource
+  checkedStatus?: string
+}
 
 interface InFlightCatalogQuery {
   promise: Promise<{ items: ConnectionProviderDescriptor[] }>
   epoch: number
+  directoryEntry?: DirectoryEntry
 }
 
 interface SharedCatalogState {
@@ -202,22 +210,25 @@ function getOrStartCatalogQuery(
   deviceId: string,
   options: {
     providerId?: string
-    catalogSource: 'device' | 'account' | 'temporary'
+    catalogSource: CatalogSource
     checkAccounts: boolean
-  }
+  },
+  directoryEntry?: DirectoryEntry
 ): Promise<{ items: ConnectionProviderDescriptor[] }> {
   const state = getSharedCatalogState(api)
   const epoch = state.mutationEpochs.get(deviceId) ?? 0
   const key = JSON.stringify([options.catalogSource, options.providerId, options.checkAccounts])
   let deviceQueries = state.inFlightByDevice.get(deviceId)
   const existing = deviceQueries?.get(key)
-  if (existing && existing.epoch === epoch) return existing.promise
+  // An inline check belongs to one directory revision, even if the provider ID stays the same.
+  if (existing && existing.epoch === epoch && existing.directoryEntry === directoryEntry)
+    return existing.promise
   if (!deviceQueries) {
     deviceQueries = new Map()
     state.inFlightByDevice.set(deviceId, deviceQueries)
   }
   const promise = api.connectionProviders(deviceId, options)
-  const entry: InFlightCatalogQuery = { promise, epoch }
+  const entry: InFlightCatalogQuery = { promise, epoch, directoryEntry }
   const owningDeviceQueries = deviceQueries
   owningDeviceQueries.set(key, entry)
   const clear = () => {
@@ -292,6 +303,10 @@ export function providerPackageName(provider: ConnectionProviderDescriptor): str
   return slash > 0 ? provider.id.slice(0, slash) : undefined
 }
 
+export function isConnectionProviderBlocked(provider: ConnectionProviderDescriptor) {
+  return !['unchecked', 'ready', 'auth_required'].includes(provider.availability.status)
+}
+
 export interface ConnectionSettingsInput {
   api?: StandInExecutorApi
   deviceId: string
@@ -347,12 +362,12 @@ export function createConnectionSettingsModel(
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
   const internalWaiters = new Set<() => void>()
-  type CatalogSource = (typeof catalogSources)[number] | 'temporary'
   function createCatalog(
     owner: ConnectionSettingsInput,
     catalogSource: CatalogSource,
     providerId?: string,
-    checkAccounts = false
+    checkAccounts = false,
+    directoryEntry?: DirectoryEntry
   ) {
     return createAsyncResource(
       JSON.stringify([
@@ -367,11 +382,12 @@ export function createConnectionSettingsModel(
         if (!owner.api) return []
         try {
           const result = await awaitWithSignalAndTimeout(
-            getOrStartCatalogQuery(owner.api, owner.deviceId, {
-              providerId,
-              catalogSource,
-              checkAccounts,
-            }),
+            getOrStartCatalogQuery(
+              owner.api,
+              owner.deviceId,
+              { providerId, catalogSource, checkAccounts },
+              directoryEntry
+            ),
             signal,
             CATALOG_TIMEOUT_MS
           )
@@ -402,7 +418,7 @@ export function createConnectionSettingsModel(
   let directoryCache:
     | {
         dataRefs: readonly (ConnectionProviderDescriptor[] | undefined)[]
-        available: Map<string, { provider: ConnectionProviderDescriptor; source: CatalogSource }>
+        available: Map<string, DirectoryEntry>
         providers: ConnectionProviderDescriptor[]
       }
     | undefined
@@ -415,10 +431,7 @@ export function createConnectionSettingsModel(
     ) {
       return directoryCache
     }
-    const available = new Map<
-      string,
-      { provider: ConnectionProviderDescriptor; source: CatalogSource }
-    >()
+    const available = new Map<string, DirectoryEntry>()
     directories.forEach(({ source }, index) => {
       for (const provider of dataRefs[index] ?? []) {
         const previous = available.get(provider.id)
@@ -478,7 +491,9 @@ export function createConnectionSettingsModel(
       api: input.api,
       deviceId: input.deviceId,
       locale: input.locale,
-      detailResolved: Boolean(installedProvider),
+      detailResolved: Boolean(
+        installedProvider || (inline && provider && isConnectionProviderBlocked(provider))
+      ),
       installed:
         installedProvider?.availability.status === 'unchecked' &&
         installedProvider.dependencies.length > 0,
@@ -544,13 +559,8 @@ export function createConnectionSettingsModel(
     } else if (!stopDirectories.length) {
       stopDirectories = directories.map(({ query }) =>
         query.subscribe(() => {
-          if (
-            inline &&
-            view &&
-            query.getSnapshot().status === 'ready' &&
-            !readDirectoryCatalog().available.has(view)
-          ) {
-            view = null
+          if (inline && view && query.getSnapshot().status === 'ready') {
+            if (!readDirectoryCatalog().available.has(view)) view = null
             observeAccount()
           }
           publish()
@@ -565,17 +575,13 @@ export function createConnectionSettingsModel(
     source: CatalogSource,
     provider: ConnectionProviderDescriptor
   ) {
-    if (
-      account ||
-      !needsAccountQuery(provider.id) ||
-      !['unchecked', 'ready', 'auth_required'].includes(provider.availability.status)
-    ) {
+    if (account || !needsAccountQuery(provider.id) || isConnectionProviderBlocked(provider)) {
       return
     }
     account = createCatalog(owner, source, provider.id, true)
     stopAccount = account.subscribe(publish)
   }
-  function observeAccount() {
+  function stopAccountQueries() {
     stopDetail?.()
     stopDetail = undefined
     detail = undefined
@@ -585,6 +591,9 @@ export function createConnectionSettingsModel(
     stopAccountCandidate?.()
     stopAccountCandidate = undefined
     accountCandidate = undefined
+  }
+  function observeAccount() {
+    stopAccountQueries()
     if (
       view &&
       !['time', 'projects', ASSISTANT_MARKET_VIEW].includes(view) &&
@@ -596,11 +605,14 @@ export function createConnectionSettingsModel(
       const source = detailSource
       // A single catalog has no alternative source to resolve before checking an account.
       const direct = catalogSources.length === 1
+      const directoryEntry = inline ? readDirectoryCatalog().available.get(view) : undefined
+      if (directoryEntry && isConnectionProviderBlocked(directoryEntry.provider)) return
       const current = createCatalog(
         owner,
         source,
         providerId,
-        direct && needsAccountQuery(providerId)
+        direct && needsAccountQuery(providerId),
+        directoryEntry
       )
       detail = current
       if (direct) {
@@ -669,7 +681,8 @@ export function createConnectionSettingsModel(
     else if (detail) {
       observeAccount()
       pending = waitForDetailSettlement(view)
-    } else if (!view && input.api) {
+    } else if ((!view || inline) && input.api) {
+      if (inline) invalidateDeviceCatalog(input.api, input.deviceId)
       const failedQueries = directories.filter(
         ({ query }) => query.getSnapshot().status === 'error'
       )
@@ -696,7 +709,10 @@ export function createConnectionSettingsModel(
       await action(owner.api, owner.deviceId)
       invalidateDeviceCatalog(owner.api, owner.deviceId)
       if (sameOwner()) {
-        if (view === item.id) observeAccount()
+        if (view === item.id) {
+          if (inline) stopAccountQueries()
+          else observeAccount()
+        }
         if (inline || !view) {
           void directories.find(({ source }) => source === 'device')?.query.reload()
         }
@@ -710,6 +726,7 @@ export function createConnectionSettingsModel(
   }
   return {
     getSnapshot: () => snapshot,
+    checkedStatus: (id: string) => directoryCache?.available.get(id)?.checkedStatus,
     subscribe(listener: () => void, next: ConnectionSettingsInput) {
       const changed =
         input.api !== next.api || input.deviceId !== next.deviceId || input.locale !== next.locale
@@ -745,8 +762,16 @@ export function createConnectionSettingsModel(
     },
     setView(next: string | null) {
       if (next === view) return
+      const { available } = readDirectoryCatalog()
+      const previous = inline && view ? available.get(view) : undefined
+      if (previous) {
+        previous.checkedStatus =
+          snapshot.detailResolved && !snapshot.loading && !snapshot.error
+            ? snapshot.provider?.availability.status
+            : undefined
+      }
       detailSource =
-        readDirectoryCatalog().available.get(next ?? '')?.source ??
+        available.get(next ?? '')?.source ??
         (next?.startsWith('temporary-connection:') ? 'temporary' : 'device')
       view = next
       scopeTitle = null

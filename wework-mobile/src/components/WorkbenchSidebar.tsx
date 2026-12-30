@@ -2,7 +2,7 @@ import { InterfaceIcon } from './InterfaceIcon'
 import workbenchLogo from '../../assets/wework-logo-transparent.png'
 import { useWorkspace, type WorkspaceName } from './workspaceContext'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type MutableRefObject } from 'react'
 import {
   ActivityIndicator,
   Animated,
@@ -33,6 +33,7 @@ import type { DeviceInfo } from '@/types/runtime'
 
 interface WorkbenchSidebarProps {
   visible: boolean
+  quota?: ReactNode
   dragging?: boolean
   progress?: Animated.Value
   releaseVelocityRef?: MutableRefObject<number>
@@ -62,6 +63,7 @@ const SIDEBAR_SPRING = {
 
 export function WorkbenchSidebar({
   visible,
+  quota,
   dragging = false,
   progress: externalProgress,
   releaseVelocityRef,
@@ -325,6 +327,7 @@ export function WorkbenchSidebar({
               )
             })}
         </ScrollView>
+        {visible && quota}
         <View collapsable={false} ref={deviceDockRef} style={styles.bottomDock}>
           <LiquidGlassGroup spacing={8} style={styles.bottomDockGroup}>
             {devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (

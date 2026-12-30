@@ -9,6 +9,7 @@ mod arm;
 pub(in crate::runtime_work::handler) mod ci;
 mod cloud;
 mod conditions;
+mod git_target;
 mod goal_reconciliation;
 mod guidance;
 mod inquiries;
@@ -861,6 +862,10 @@ impl RuntimeWorkRpcHandler {
         }
         let key = args["subscription_key"].as_str().unwrap();
         if key.len() > 256 {
+            if operation == "subscribe_connection_events" {
+                return Err(workbench_control::event_arguments::Step::Subscribe
+                    .error("subscription_key", "expected at most 256 bytes"));
+            }
             return Err(invalid("subscription_key exceeds 256 bytes"));
         }
         let id = self.subscription_id(task, key);
