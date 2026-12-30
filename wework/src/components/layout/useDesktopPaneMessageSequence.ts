@@ -42,20 +42,6 @@ export function useDesktopPaneMessageSequence({
   if (!task && !create) return undefined
   if (task && !runtime?.controlRuntimeMessageSequence) return undefined
 
-  const uploadedFiles = new Map<string | File, Attachment>()
-  const preparedSteps = new Map<string, RuntimeMessageSequenceStep>()
-  async function upload(file: string | File) {
-    const cached = uploadedFiles.get(file)
-    if (cached) return cached
-    const selected = typeof file === 'string' ? (await readDroppedFiles([file]))[0] : file
-    if (!attachmentApi || !selected) {
-      throw new Error(t('workbench.message_sequence_attachment_unavailable'))
-    }
-    const attachment = await attachmentApi.uploadAttachment(selected)
-    uploadedFiles.set(file, attachment)
-    return attachment
-  }
-
   return {
     scope,
     draftOwner,
@@ -85,15 +71,22 @@ export function useDesktopPaneMessageSequence({
           }
         : undefined,
     async prepare(batch, drafts, preparationDeviceId) {
+      const uploadedFiles = new Map<string | File, Attachment>()
+      async function upload(file: string | File) {
+        const cached = uploadedFiles.get(file)
+        if (cached) return cached
+        const selected = typeof file === 'string' ? (await readDroppedFiles([file]))[0] : file
+        if (!attachmentApi || !selected) {
+          throw new Error(t('workbench.message_sequence_attachment_unavailable'))
+        }
+        const attachment = await attachmentApi.uploadAttachment(selected)
+        uploadedFiles.set(file, attachment)
+        return attachment
+      }
+
       const targetDeviceId = preparationDeviceId ?? task?.deviceId ?? deviceId
       const steps: RuntimeMessageSequenceStep[] = []
       for (const [index, step] of batch.steps.entries()) {
-        const key = JSON.stringify([batch.id, targetDeviceId, step.id])
-        const cached = preparedSteps.get(key)
-        if (cached) {
-          steps.push(cached)
-          continue
-        }
         const draft = drafts[index]
         const records = [...(step.attachments ?? [])]
         for (const file of [...(draft.attachmentPaths ?? []), ...(draft.files ?? [])]) {
@@ -109,9 +102,7 @@ export function useDesktopPaneMessageSequence({
               attachmentApi?.uploadLocalAttachmentToCloud
             )
           : { attachments }
-        const prepared = { ...step, content, ...transport }
-        preparedSteps.set(key, prepared)
-        steps.push(prepared)
+        steps.push({ ...step, content, ...transport })
       }
       return { ...batch, steps }
     },
