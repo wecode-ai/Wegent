@@ -23,12 +23,12 @@ pub use read::{
 pub mod response;
 pub(crate) mod workflow_definition;
 
-pub(crate) use access::work_projects_statement;
 pub use access::{
     LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN, WORKSPACE_ID_EXPRESSION, entity_columns,
     project_access_point_statement, project_permission_statement, provider_access_statement,
     role_for_priority,
 };
+pub(crate) use access::{sweep_access_statement, work_projects_statement};
 use response::{CloudProjectBody, WorkspaceContext};
 
 /// The Source session behind one point access check.

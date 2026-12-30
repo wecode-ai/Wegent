@@ -16,6 +16,7 @@ import { createActiveNotificationPreferencesStore } from '@/features/notificatio
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
+  RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
@@ -23,7 +24,16 @@ import type {
 import {
   getRuntimeTaskAddress,
   getRuntimeTaskWorkspaceTitle,
+  isRuntimeChatWorkspace,
+  isRuntimeSidebarTaskVisible,
 } from '@/components/layout/runtimeTaskSidebarHelpers'
+import { useProjectDeviceFilter } from '@/features/cloud-devices/useProjectDeviceVisibility'
+import {
+  getDesktopSidebarStorageScope,
+  useOfflineDeviceItems,
+} from '@/components/layout/desktopSidebarPreferences'
+import { isRuntimeWorkspaceOffline } from '@/components/layout/sidebarDeviceGroups'
+import { haveDevicesChangedForRuntimeWork } from './workbenchCloudStatus'
 import { useStandInMessageReminders } from './useStandInMessageReminders'
 import { getRuntimeTaskLifecycleKey as getRuntimeTaskReminderKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 import { useUnlistedStandInTasks } from '@/features/notifications/useUnlistedStandInTasks'
@@ -55,7 +65,7 @@ export function useWorkbenchTaskReminders(): RuntimeTaskReminderState {
   return useContext(RuntimeTaskRemindersContext) ?? EMPTY_RUNTIME_TASK_REMINDERS
 }
 
-const emptySidebar = { ...EMPTY_RUNTIME_TASK_REMINDERS, standInUnreadCount: 0 }
+const emptySidebar = { ...EMPTY_RUNTIME_TASK_REMINDERS, standInUnreadCount: 0, taskUnreadCount: 0 }
 
 export function useWorkbenchSidebarReminders() {
   return useContext(WorkbenchSidebarRemindersContext) ?? emptySidebar
@@ -70,47 +80,74 @@ export function getRuntimeTaskReminderItemKey(
   return getRuntimeTaskReminderKey(getRuntimeTaskAddress(workspace, task))
 }
 
+// Keep notification rows unique without discarding alternative locations in the sidebar.
 function indexRuntimeTaskReminderItems(runtimeWork: RuntimeWorkListResponse | null | undefined) {
-  const items = new Map<string, RuntimeTaskReminderItem>()
-  if (!runtimeWork) return items
-  for (const projectWork of runtimeWork.projects) {
-    for (const workspace of projectWork.deviceWorkspaces) {
-      for (const task of workspace.tasks) {
-        const address = getRuntimeTaskAddress(workspace, task)
-        const key = getRuntimeTaskReminderKey(address)
-        if (items.has(key)) continue
-        items.set(key, {
-          key,
-          address,
-          task,
-          workspace,
-          projectName: projectWork.project.name || getRuntimeTaskWorkspaceTitle(workspace),
-        })
-      }
-    }
-  }
-  for (const workspace of runtimeWork.chats) {
+  const rows = new Map<string, RuntimeTaskReminderItem>()
+  const projects = new Map<RuntimeDeviceWorkspace, RuntimeProjectWork>()
+  const aliases = new Map<string, RuntimeDeviceWorkspace[]>()
+  function addWorkspace(workspace: RuntimeDeviceWorkspace, project?: RuntimeProjectWork) {
+    if (project) projects.set(workspace, project)
     for (const task of workspace.tasks) {
       const address = getRuntimeTaskAddress(workspace, task)
       const key = getRuntimeTaskReminderKey(address)
-      if (items.has(key)) continue
-      items.set(key, {
+      if (rows.has(key)) {
+        if (isRuntimeSidebarTaskVisible(task)) {
+          const placements = aliases.get(key) ?? []
+          placements.push(workspace)
+          aliases.set(key, placements)
+        }
+        continue
+      }
+      rows.set(key, {
         key,
         address,
         task,
         workspace,
-        projectName: workspace.label || getRuntimeTaskWorkspaceTitle(workspace),
+        projectName:
+          (project ? project.project.name : workspace.label) ||
+          getRuntimeTaskWorkspaceTitle(workspace),
       })
     }
   }
+  for (const project of runtimeWork?.projects ?? []) {
+    for (const workspace of project.deviceWorkspaces) addWorkspace(workspace, project)
+  }
+  for (const workspace of runtimeWork?.chats ?? []) addWorkspace(workspace)
+  return { rows, projects, aliases }
+}
 
-  return items
+const EMPTY_DEVICES: DeviceInfo[] = []
+
+function useSidebarMembership(
+  inventory: ReturnType<typeof indexRuntimeTaskReminderItems>,
+  devices: DeviceInfo[] = EMPTY_DEVICES,
+  userId?: number
+) {
+  const filter = useProjectDeviceFilter(devices)
+  const { showOfflineDeviceItems } = useOfflineDeviceItems(getDesktopSidebarStorageScope(userId))
+  const onlineFilter = showOfflineDeviceItems ? null : devices
+  return useMemo(() => {
+    const { rows, projects, aliases } = inventory
+    const visible = (workspace: RuntimeDeviceWorkspace) => {
+      if (onlineFilter && isRuntimeWorkspaceOffline(workspace, onlineFilter)) return false
+      const project = projects.get(workspace)
+      return project ? !filter || filter.visible(project) : isRuntimeChatWorkspace(workspace)
+    }
+    return (key: string) => {
+      const row = rows.get(key)
+      if (!row) return false
+      return (
+        (isRuntimeSidebarTaskVisible(row.task) && visible(row.workspace)) ||
+        Boolean(aliases.get(key)?.some(visible))
+      )
+    }
+  }, [filter, inventory, onlineFilter])
 }
 
 export function collectRuntimeTaskReminderItems(
   runtimeWork: RuntimeWorkListResponse | null | undefined
 ): RuntimeTaskReminderItem[] {
-  return Array.from(indexRuntimeTaskReminderItems(runtimeWork).values())
+  return Array.from(indexRuntimeTaskReminderItems(runtimeWork).rows.values())
 }
 
 export function useRuntimeTaskReminders({
@@ -139,13 +176,23 @@ export function useRuntimeTaskReminders({
     notificationPreferencesStore.getSnapshot
   )
 
-  const { sidebarItems, listedIssues } = useMemo(() => {
-    const rows = indexRuntimeTaskReminderItems(runtimeWork)
+  const { inventory, sidebarItems, listedIssues } = useMemo(() => {
+    const inventory = indexRuntimeTaskReminderItems(runtimeWork)
+    const { rows } = inventory
     return {
+      inventory,
       sidebarItems: Array.from(rows.values()),
       listedIssues: getListedIssueIndex(runtimeWork, rows),
     }
   }, [runtimeWork])
+  const [routeDevices, setRouteDevices] = useState(devices)
+  if (
+    devices !== routeDevices &&
+    (!devices || !routeDevices || haveDevicesChangedForRuntimeWork(routeDevices, devices))
+  ) {
+    setRouteDevices(devices)
+  }
+  const inSidebar = useSidebarMembership(inventory, routeDevices, userId)
   const {
     rows: listedItems,
     loaded,
@@ -187,7 +234,7 @@ export function useRuntimeTaskReminders({
     items,
     lifecycleStore,
     notificationPreferences,
-    devices,
+    routeDevices,
     userId,
     services,
     runtimeWork != null,
@@ -200,6 +247,7 @@ export function useRuntimeTaskReminders({
       source.subscribe(listener, {
         items,
         listedItems,
+        inSidebar,
         notificationPreferences,
         unreadMessageCounts,
         runningProjectIssues,
@@ -210,6 +258,7 @@ export function useRuntimeTaskReminders({
       source,
       items,
       listedItems,
+      inSidebar,
       notificationPreferences,
       unreadMessageCounts,
       runningProjectIssues,
@@ -217,7 +266,10 @@ export function useRuntimeTaskReminders({
       publish,
     ]
   )
-  const unreadTaskKeys = useSyncExternalStore(subscribe, source.getSnapshot)
+  const { unreadTaskKeys, taskUnreadCount } = useSyncExternalStore(
+    subscribe,
+    source.getUnreadSnapshot
+  )
   const hasRunningTasks = lifecycleSnapshot.runningTaskKeys.size > 0
   return useMemo(
     () => ({
@@ -230,10 +282,12 @@ export function useRuntimeTaskReminders({
         items,
         markRuntimeTaskRead: source.markRuntimeTaskRead,
       }),
+      taskUnreadCount,
       standInUnreadCount,
       unreadKeySource: source,
     }),
     [
+      taskUnreadCount,
       standInUnreadCount,
       unreadTaskKeys,
       unreadMessageCounts,

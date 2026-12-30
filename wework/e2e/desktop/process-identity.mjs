@@ -1,10 +1,32 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-function linuxIdentity(pid) {
+let linuxClock
+
+// procfs uses the clock rate supplied by the kernel in the process auxiliary vector.
+export function linuxProcessClock() {
+  if (linuxClock) return linuxClock
+  const bootSeconds = Number(readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)$/m)?.[1])
+  const auxv = readFileSync('/proc/self/auxv')
+  const Word =
+    process.arch.includes('64') || process.arch === 's390x' ? BigUint64Array : Uint32Array
+  const words = new Word(auxv.buffer, auxv.byteOffset, auxv.byteLength / Word.BYTES_PER_ELEMENT)
+  const AT_CLKTCK = 17
+  for (let i = 0; i + 1 < words.length && words[i]; i += 2) {
+    if (Number(words[i]) !== AT_CLKTCK) continue
+    const ticksPerSecond = Number(words[i + 1])
+    if (!Number.isSafeInteger(bootSeconds) || bootSeconds <= 0) break
+    if (!Number.isSafeInteger(ticksPerSecond) || ticksPerSecond <= 0) break
+    linuxClock = { bootSeconds, ticksPerSecond }
+    return linuxClock
+  }
+  throw new Error('Linux process clock is unavailable')
+}
+
+function linuxIdentity(pid, readFile = readFileSync) {
   let stat
   try {
-    stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    stat = readFile(`/proc/${pid}/stat`, 'utf8')
   } catch (error) {
     // A process may exit between opening its procfs stat file and reading it.
     if (error.code === 'ENOENT' || error.code === 'ESRCH') {
@@ -22,8 +44,10 @@ function linuxIdentity(pid) {
     .trim()
     .split(/\s+/)
   if (
-    end < 0 ||
+    !stat.startsWith(`${pid} (`) ||
+    end <= stat.indexOf('(') ||
     !/^\d+$/.test(fields[19] ?? '') ||
+    !Number.isSafeInteger(Number(fields[19])) ||
     !Number.isSafeInteger(Number(fields[1])) ||
     Number(fields[1]) < 0 ||
     !Number.isSafeInteger(Number(fields[2])) ||
@@ -42,17 +66,28 @@ function linuxIdentity(pid) {
 /** Fresh native identity; null means an observed exit, never a query failure. */
 export function readNativeProcessIdentity(
   pid,
-  { platform = process.platform, readLinux = linuxIdentity, execute = execFileSync } = {}
+  {
+    platform = process.platform,
+    readFile = readFileSync,
+    clock = linuxProcessClock,
+    execute = execFileSync,
+  } = {}
 ) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Identity requires a positive PID')
   try {
-    const before = platform === 'linux' ? readLinux(pid) : null
-    if (platform === 'linux' && before === null) return null
-    if (platform !== 'linux' && platform !== 'darwin') {
+    if (platform === 'linux') {
+      const { bootSeconds, ticksPerSecond } = clock()
+      // Derive ps lstart and the exact instance token from the same kernel record.
+      const identity = linuxIdentity(pid, readFile)
+      if (!identity) return null
+      const startedAt =
+        (bootSeconds + Math.floor(Number(identity.instanceToken) / ticksPerSecond)) * 1000
+      return { pid, startedAt, precisionMs: 1000, ...identity }
+    }
+    if (platform !== 'darwin') {
       throw new Error(`Native process identity is unavailable on ${platform}`)
     }
     // Unlike systeminformation's Unix `etime` estimate, lstart is stable.
-    // Its one-second resolution is explicit; Linux also pins kernel start ticks.
     const output = execute('/bin/ps', ['-p', String(pid), '-o', 'pid=,ppid=,pgid=,stat=,lstart='], {
       encoding: 'utf8',
       timeout: 1000,
@@ -64,22 +99,13 @@ export function readNativeProcessIdentity(
     if (!row || Number(row[1]) !== pid || !Number.isFinite(startedAt)) {
       throw new Error(`Process ${pid} has no readable creation time`)
     }
-    const after = platform === 'linux' ? readLinux(pid) : null
-    if (platform === 'linux' && after === null) return null
-    if (before && before.instanceToken !== after.instanceToken) {
-      throw new Error(`Process ${pid} changed identity during collection`)
-    }
-    if (['Z', 'X', 'x'].includes(row[4][0])) {
-      if (platform === 'darwin') return null
-      throw new Error(`Process ${pid} changed state during collection`)
-    }
+    if (['Z', 'X', 'x'].includes(row[4][0])) return null
     return {
       pid,
       startedAt,
       precisionMs: 1000,
       parentPid: Number(row[2]),
       processGroupId: Number(row[3]),
-      ...(after ?? {}),
     }
   } catch (error) {
     // ps exits with status 1 for an absent macOS PID. Confirm exit separately.

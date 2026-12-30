@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A bounded view of the affected rows in the permission writer's transaction.
+//! Transaction-local rows for permission writes and revocation sweeps.
 use super::super::runner_annotation::{DeviceConsent, device_consent, legacy_device};
+use super::super::runner_eligibility::AGENT_COLUMNS;
 use super::{ChatAgentRow, ExecutionRow, QueueExecution, quote_sql_literal};
 use crate::loop_item_executions::runner_annotation::IssueMeta;
 use crate::loop_tasks::loop_repository::LoopItemRepository;
@@ -73,10 +74,10 @@ impl AuthorityBatch {
             }
         }
         if !agents.is_empty() {
-            let sql = format!("SELECT id AS loop_items_id, cloud_project_id AS loop_items_cloud_project_id,
-                status AS loop_items_status, created_by_user_id AS loop_items_created_by_user_id,
-                deleted_at AS loop_items_deleted_at, metadata AS loop_items_metadata, name AS loop_items_name,
-                title AS loop_items_title FROM loop_items WHERE resource_type='chat_agent' AND id IN ({})",literals(agents));
+            let sql = format!(
+                "SELECT {AGENT_COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND id IN ({})",
+                literals(agents)
+            );
             let rows: Vec<ChatAgentRow> = mysql.fetch_all(sql, ()).await?;
             batch
                 .agents
@@ -174,4 +175,50 @@ impl DeviceChecks {
                 .await?
                 .is_some_and(|(device, _)| device == id))
     }
+}
+
+// A sweep reads Issue and agent identities on demand after checking access.
+// Never retain a permission decision, or carry a row into another project or transaction.
+pub(in super::super) struct SweepRows<T>(HashMap<String, Option<T>>);
+
+impl<T> Default for SweepRows<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T> SweepRows<T> {
+    pub(in super::super) async fn resolve(
+        &mut self,
+        id: &str,
+        read: impl Future<Output = MysqlResult<Option<T>>>,
+    ) -> MysqlResult<Option<&T>> {
+        if !self.0.contains_key(id) {
+            let row = read.await?;
+            if self.0.len() == 128 {
+                self.0.clear();
+            }
+            self.0.insert(id.to_owned(), row);
+        }
+        Ok(self.0.get(id).and_then(Option::as_ref))
+    }
+}
+
+#[tokio::test]
+async fn sweep_bounds_negative_lookups_and_propagates_read_errors() -> MysqlResult<()> {
+    let mut rows = SweepRows::default();
+    let failed = || async {
+        Err(brz_mysql::MysqlError::InvalidQuery {
+            reason: "read".into(),
+        })
+    };
+    assert!(rows.resolve("key", failed()).await.is_err());
+    assert!(rows.resolve("key", failed()).await.is_err());
+    assert_eq!(rows.resolve("key", async { Ok(None) }).await?, None);
+    assert_eq!(rows.resolve("key", failed()).await?, None);
+    for id in 0..128 {
+        rows.resolve(&id.to_string(), async { Ok(None) }).await?;
+    }
+    assert_eq!(rows.resolve("key", async { Ok(Some(7)) }).await?, Some(&7));
+    Ok(())
 }

@@ -15,6 +15,7 @@ import {
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
+import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
@@ -543,6 +544,13 @@ export function ProjectItem({
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
+                {!expanded && projectUnreadTaskCount > 0 && (
+                  <SidebarUnreadBadge
+                    count={projectUnreadTaskCount}
+                    unit="tasks"
+                    testId={`project-unread-count-${project.id}`}
+                  />
+                )}
                 {!expanded && projectActiveTaskCount > 0 && (
                   <Tooltip label={projectRunningLabel ?? ''} onlyWhenTruncated="not-full">
                     <span

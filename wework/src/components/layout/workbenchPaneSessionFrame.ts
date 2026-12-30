@@ -110,7 +110,6 @@ export function createPaneSessionFrame(
   const browserAnnotationCommand = state.browserAnnotationCommand
   const { inputScopeKey, projectId } = external
   const attachmentState = external.attachmentState
-  const addExistingAttachmentForScope = projectChat.addExistingAttachmentForScope
   const {
     addExistingAttachment,
     handleFileSelect,
@@ -157,6 +156,7 @@ export function createPaneSessionFrame(
   const pendingGoalState = state.pendingGoalState
   const goalDraftActive = projectChat.goalDraftActiveByScope?.[inputScopeKey] ?? false
   const setGoalDraftActiveForScope = projectChat.setGoalDraftActiveForScope
+  const moveGoalDraftToScope = projectChat.moveGoalDraftToScope
   const currentRuntimeTaskLoadTarget = (() =>
     currentRuntimeTask ? runtimeTaskLoadTargetFromAddress(currentRuntimeTask) : null)()
   const retainedRuntimeTaskLoadTarget = state.retainedRuntimeTaskLoadTarget
@@ -265,7 +265,6 @@ export function createPaneSessionFrame(
     inputScopeKey,
     projectId,
     attachmentState,
-    addExistingAttachmentForScope,
     addExistingAttachment,
     handleFileSelect,
     removeAttachment,
@@ -290,6 +289,7 @@ export function createPaneSessionFrame(
     pendingGoalState,
     goalDraftActive,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     currentRuntimeTaskLoadTarget,
     retainedRuntimeTaskLoadTarget,
     candidateRuntimeTaskLoadTarget,

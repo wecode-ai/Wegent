@@ -28,7 +28,7 @@ export const WorkbenchSidebarRemindersContext = createContext<
   | (Pick<
       RuntimeTaskReminderState,
       'unreadTaskKeys' | 'markRuntimeTaskRead' | 'unreadKeySource'
-    > & { standInUnreadCount: number })
+    > & { standInUnreadCount: number; taskUnreadCount: number })
   | null
 >(null)
 
