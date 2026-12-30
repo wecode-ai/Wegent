@@ -1253,6 +1253,63 @@ it('shows and announces only the current chat count across sessions and device a
   expect(screen.queryByTestId('stand-in-role-unread-count')).not.toBeInTheDocument()
 })
 
+it('keeps the selected device draft when another device publishes the same role ID first', async () => {
+  const user = userEvent.setup()
+  const local = { ...newStandInRole('device', 'reviewer'), name: 'Local reviewer' }
+  const remote = { ...newStandInRole('remote', 'reviewer'), name: 'Remote reviewer' }
+  const { props } = standInOverviewFixture([local])
+  render(<div id="stand-in-sidebar-list" />)
+  render(
+    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+      <StandInOverviewPage
+        {...props}
+        initialDeviceId="device"
+        initialSelectedRoleId="reviewer"
+        roleLocations={[{ deviceId: 'remote', role: remote }]}
+      />
+    </RuntimeTaskLifecycleProvider>
+  )
+  await user.click(await screen.findByTestId('stand-in-details-open'))
+  expect(await screen.findByTestId('stand-in-details-popover')).toHaveTextContent('Local reviewer')
+  expect(screen.getByTestId('stand-in-overview-role-reviewer-device')).toHaveAttribute(
+    'aria-current',
+    'page'
+  )
+  expect(screen.getByTestId('stand-in-overview-role-reviewer-remote')).toHaveTextContent(
+    'Remote reviewer'
+  )
+})
+
+it('opens sidebar details on the primary device when only a removed-device definition remains', async () => {
+  const user = userEvent.setup()
+  const { props } = standInOverviewFixture([])
+  const account = makeAccount([
+    { roleId: '@primary', name: 'Primary', deviceId: 'device' },
+    { roleId: 'reviewer', name: 'Reviewer', deviceId: 'removed' },
+  ])
+  render(<div id="stand-in-sidebar-list" />)
+  render(
+    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+      <StandInOverviewPage
+        {...props}
+        account={account}
+        initialDeviceId="device"
+        primaryDeviceId="device"
+        isKnownAssistantDevice={id => id === 'device'}
+        onSelectLocation={vi.fn()}
+      />
+    </RuntimeTaskLifecycleProvider>
+  )
+  const id = 'stand-in-overview-role-reviewer'
+  const row = await screen.findByTestId(id)
+  await user.pointer({ target: row, keys: '[MouseRight]' })
+  await user.click(await screen.findByTestId(id + '-details-menu'))
+  expect(await screen.findByTestId('stand-in-details-popover')).toHaveTextContent('Reviewer')
+  expect(screen.queryByTestId('stand-in-profile-panel')).toBeNull()
+  expect(screen.getByTestId('stand-in-details-open')).toHaveAttribute('aria-expanded', 'true')
+  expect(row).toHaveAttribute('aria-current', 'page')
+})
+
 it('opens a settings link once across an Executor remount and accepts a new link', async () => {
   const local = 'local-dev'
   const cloud = 'cloud-dev'

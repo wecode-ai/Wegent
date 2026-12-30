@@ -33,6 +33,7 @@ export type {
   ComposerMentionProject,
 } from './composerExecutionMentions'
 
+export { applySwarmCommandPrefix } from './composerCatalogCommands'
 export {
   createComposerAutocompleteState,
   type ComposerAutocompleteState,

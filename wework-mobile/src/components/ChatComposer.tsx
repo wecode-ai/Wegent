@@ -15,7 +15,16 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { Image, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native'
+import {
+  Image,
+  Keyboard,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text as NativeText,
+  TextInput,
+  View,
+} from 'react-native'
 import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
@@ -96,6 +105,8 @@ const defaultTestIDs: ChatComposerTestIDs = {
 const emptyMenuAnchor: ComposerMenuAnchor = { x: 12, y: 120, width: 320, height: 56 }
 
 const COMPACT_COMPOSER_HEIGHT = 48
+const MIN_INPUT_HEIGHT = 44
+const MAX_INPUT_HEIGHT = 132
 const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - conversationBody.lineHeight) / 2
 const compactTextOpticalOffset = Platform.OS === 'ios' ? 2 : 0
 let photoReorderHintDismissed = false
@@ -177,6 +188,7 @@ export function ChatComposer({
     captureSubmission,
   } = useComposerDraft(composerDraft, attachmentScopeKey)
   const [focused, setFocused] = useState(false)
+  const [contentHeight, setContentHeight] = useState(MIN_INPUT_HEIGHT)
   const [reorderingAttachmentId, setReorderingAttachmentId] = useState<number | null>(null)
   const photoHintDismissed = useSyncExternalStore(
     subscribePhotoHintDismissed,
@@ -398,6 +410,10 @@ export function ChatComposer({
     active && !message && !voiceActive && !hasExpandedContext && !menuVisible
   )
   const suggestion = prediction?.text
+  const measureInput = Platform.OS === 'ios' && expanded && !!message
+  useLayoutEffect(() => {
+    setContentHeight(MIN_INPUT_HEIGHT)
+  }, [measureInput, conversationKey])
   const acceptSuggestion = () => {
     if (!suggestion) return
     prediction.accept()
@@ -722,11 +738,34 @@ export function ChatComposer({
                   styles.input,
                   suggestion && expanded && styles.predictionInput,
                   expanded ? styles.expandedInput : styles.compactInput,
+                  measureInput && { minHeight: contentHeight },
                   { color: theme.colors.onSurface },
                 ]}
                 testID={resolvedTestIDs.input}
                 value={message}
               />
+              {/* Measure independently of the editor's previous minimum height. */}
+              {measureInput ? (
+                <NativeText
+                  key={conversationKey}
+                  accessible={false}
+                  accessibilityElementsHidden
+                  numberOfLines={8}
+                  pointerEvents="none"
+                  testID="composer-draft-measure"
+                  style={[styles.input, styles.expandedInput, styles.draftMeasure]}
+                  onLayout={({ nativeEvent: { layout } }) =>
+                    setContentHeight(
+                      Math.max(
+                        MIN_INPUT_HEIGHT,
+                        Math.min(MAX_INPUT_HEIGHT, Math.ceil(layout.height))
+                      )
+                    )
+                  }
+                >
+                  {message.endsWith('\n') ? message + '\u200b' : message}
+                </NativeText>
+              ) : null}
               {suggestion ? (
                 <Text
                   pointerEvents="none"
@@ -890,10 +929,11 @@ const styles = StyleSheet.create({
   },
   inputRow: { flexDirection: 'row', alignItems: 'center' },
   compactInputRow: { height: COMPACT_COMPOSER_HEIGHT },
-  expandedInputRow: { minHeight: 44 },
+  expandedInputRow: { minHeight: MIN_INPUT_HEIGHT },
   inputContainer: { flex: 1, justifyContent: 'center' },
   input: { width: '100%', ...conversationBody },
   predictionInput: { position: 'absolute', top: 0, height: '100%' },
+  draftMeasure: { position: 'absolute', top: 0, opacity: 0 },
   compactPrediction: { position: 'absolute', left: 4, right: 4 },
   expandedPrediction: { marginHorizontal: 9, marginVertical: 6, minHeight: 32 },
   compactInput: {
@@ -902,7 +942,12 @@ const styles = StyleSheet.create({
     paddingTop: compactInputVerticalInset - compactTextOpticalOffset,
     paddingBottom: compactInputVerticalInset + compactTextOpticalOffset,
   },
-  expandedInput: { minHeight: 44, maxHeight: 132, paddingHorizontal: 9, paddingVertical: 6 },
+  expandedInput: {
+    minHeight: MIN_INPUT_HEIGHT,
+    maxHeight: MAX_INPUT_HEIGHT,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
   acceptPrediction: {
     minWidth: 44,
     minHeight: 44,

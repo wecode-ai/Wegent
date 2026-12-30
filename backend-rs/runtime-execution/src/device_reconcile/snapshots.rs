@@ -20,11 +20,22 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn confirms_turn(&self, turn: &str, status: &str) -> bool {
+        self.execution_outcome.as_ref().is_some_and(|result| {
+            result["executionId"] == self.execution_id
+                && result["turnId"] == turn
+                && result["status"] == status
+        })
+    }
+
     pub(super) fn member_result(&self, reference: &ReconcileExecution) -> Option<&str> {
         member_outcome(
             self.execution_outcome.as_ref()?,
             reference.id,
-            reference.requested_outcome()?,
+            reference
+                .member_turn_id
+                .as_deref()
+                .filter(|_| !reference.revoked)?,
         )
     }
 }

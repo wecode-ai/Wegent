@@ -4,6 +4,7 @@ import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Loader2 } from 'lucide-react'
 import {
+  isConnectionProviderBlocked,
   providerPackageName,
   type createConnectionSettingsModel,
 } from './standInConnectionSettingsModel'
@@ -27,7 +28,7 @@ export function ConnectionProviderStatus({
     local && Boolean(providerPackageName(provider)) && Boolean(api?.enableConnectionPlugin)
   const { t } = useTranslation('common')
   const status = provider.availability.status
-  if (['unchecked', 'ready', 'auth_required'].includes(status)) return null
+  if (!isConnectionProviderBlocked(provider)) return null
   const message = provider.availability.code
     ? getStandInErrorMessage({ code: provider.availability.code })
     : t('standIn.workspace.connection_status_' + status, {

@@ -882,6 +882,7 @@ export function createHybridWorkbenchServices(
       return runtime === localServices.runtimeWorkApi ? local : remote
     }
     const api: ProjectDevicePluginApi = {
+      getCacheScope: () => `${local.getCacheScope()}:${remote.getCacheScope()}`,
       observeDevice: device => remote.observeDevice?.(device),
       invalidate() {
         local.invalidate?.()

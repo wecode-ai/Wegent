@@ -137,15 +137,15 @@ pub(super) async fn authorized(
 
 fn answer_identity(claims: &Value, user: i32) -> Option<Manager> {
     let execution = claims["device_manager_execution_id"].as_i64()?;
+    let batch = claims["subtask_id"].as_i64().filter(|v| *v >= 0)?;
     (claims["user_id"] == user
         && claims["project_group_execution"] == true
         && execution > 0
-        && claims["task_id"] == 0
-        && claims["subtask_id"] == 0)
+        && claims["task_id"] == 0)
         .then_some(Manager {
             execution,
             task: Some(0),
-            batch: Some(0),
+            batch: Some(batch),
         })
 }
 
@@ -154,25 +154,21 @@ fn answer_identity(claims: &Value, user: i32) -> Option<Manager> {
 pub(super) struct VerifiedAnswer {
     pub root: i64,
     pub waiting: bool,
+    pub resumed_round: Option<String>,
 }
 
-// A manager's question may be followed by another question in the
-// authenticated answer turn. The responder never inherits device ownership.
+// A signed reply may ask a follow-up, but cannot displace an unanswered
+// question or reuse a turn already handed to a batch.
 async fn require_answer_turn(
     tx: &mut MysqlTransactionService,
     board: &Board<'_>,
-    auth: &AuthConfig,
     dispatch: &CommentExecution,
     who: &Identity,
-    header: Option<&str>,
+    signed: Manager,
 ) -> Result<VerifiedAnswer, WriteError> {
     let denied = || FastApiError::forbidden("The current manager answer is required");
     let row = &dispatch.execution;
-    let token = header
-        .and_then(extract_token_from_header)
-        .ok_or_else(denied)?;
-    let (claims, _) = verify_mcp_task_token(auth, token).map_err(|_| denied())?;
-    let signed = answer_identity(&claims, board.actor.id).ok_or_else(denied)?;
+
     if !matches!(row.status.as_str(), "claimed" | "running")
         || !who.wait_for_reply
         || who.phase.is_some()
@@ -182,7 +178,7 @@ async fn require_answer_turn(
     let issue = project_store::locked(tx, "task", &row.loop_item_id)
         .await?
         .ok_or_else(denied)?;
-    let comment = signed
+    let (comment, resumed_round) = signed
         .decision_trigger(
             tx,
             board,
@@ -198,16 +194,25 @@ async fn require_answer_turn(
     );
     let answer: Option<(i64,i64)> = tx.fetch_optional(
         "SELECT id, CAST(JSON_CONTAINS_PATH(metadata,'one','$.pending_reply') AS SIGNED) FROM project_chat_messages WHERE message_id=? AND message_type='coordination'
-         AND status='active' AND metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
-         AND metadata->'$.manager_answer.comment_id'=CAST(? AS SIGNED)
-         AND metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
-         AND metadata->'$.manager_reply_comment_id'=CAST(? AS SIGNED) FOR UPDATE",
-        (root,signed.execution,comment,signed.execution,comment),
+         AND status='active' AND id < ?
+         AND COALESCE(metadata->>'$.last_manager_turn','') <> ?
+         AND (JSON_CONTAINS_PATH(metadata,'one','$.manager_answer')=0
+              OR (metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+                  AND metadata->'$.manager_answer.comment_id'=CAST(? AS SIGNED)))
+         AND (CAST(COALESCE(metadata->>'$.manager_reply_comment_id','0') AS SIGNED) < ?
+              OR (metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                  AND metadata->'$.manager_reply_comment_id'=CAST(? AS SIGNED)))
+         AND IF(? = 0, CAST(COALESCE(metadata->>'$.investigation_comment_id','0') AS SIGNED) < ?,
+                metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                AND metadata->'$.manager_reply_comment_id'=CAST(? AS SIGNED))
+         FOR UPDATE",
+        (root,comment,who.turn_id.as_deref().ok_or_else(denied)?,signed.execution,comment,comment,signed.execution,comment,signed.batch.unwrap_or_default(),comment,signed.execution,comment),
     ).await?;
     let (root, waiting) = answer.ok_or_else(denied)?;
     Ok(VerifiedAnswer {
         root,
         waiting: waiting != 0,
+        resumed_round,
     })
 }
 
@@ -228,14 +233,40 @@ pub(super) async fn dispatch<'a>(
     let row = &dispatch.execution;
     check_snapshot(dispatch.origin(), item)?;
     let owner = i32::try_from(row.executor_owner_user_id).map_err(|_| denied())?;
-    let answer = if owner != user.id {
+    let reply_turn = who.wait_for_reply
+        && who.turn_id.as_deref().is_some_and(|turn| {
+            turn.strip_prefix(who.task_id.as_str())
+                .is_some_and(|tail| tail.starts_with("-execution-"))
+        });
+    // A resumed reply carries a round hash even when the commenter owns the device.
+    let signed = if who.wait_for_reply {
+        header
+            .and_then(extract_token_from_header)
+            .and_then(|token| verify_mcp_task_token(auth, token).ok())
+            .and_then(|(claims, _)| answer_identity(&claims, user.id))
+    } else {
+        None
+    };
+    let resumed = signed
+        .as_ref()
+        .is_some_and(|m| m.execution != row.id && m.batch.is_some_and(|id| id > 0));
+    let answer = if owner != user.id || reply_turn || resumed {
         let project = row.cloud_project_id.parse().map_err(|_| denied())?;
         let board = Board {
             lookup,
             actor: user,
             project,
         };
-        Some(Box::pin(require_answer_turn(tx, &board, auth, dispatch, who, header)).await?)
+        Some(
+            Box::pin(require_answer_turn(
+                tx,
+                &board,
+                dispatch,
+                who,
+                signed.ok_or_else(denied)?,
+            ))
+            .await?,
+        )
     } else if !same_device(
         &TransactionView::new(tx, lookup.mysql),
         row.executor_owner_user_id,
@@ -263,6 +294,12 @@ mod tests {
         let claims = json!({"user_id":7,"project_group_execution":true,"task_id":0,"subtask_id":0,"device_manager_execution_id":51});
         assert_eq!(answer_identity(&claims, 7).unwrap().execution, 51);
         assert!(answer_identity(&claims, 8).is_none());
+        let mut resumed = claims.clone();
+        resumed["subtask_id"] = json!(23);
+        assert_eq!(answer_identity(&resumed, 7).unwrap().batch, Some(23));
+        assert!(answer_identity(&resumed, 8).is_none());
+        resumed["subtask_id"] = json!(-1);
+        assert!(answer_identity(&resumed, 7).is_none());
         for key in [
             "project_group_execution",
             "task_id",

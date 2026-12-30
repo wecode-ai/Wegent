@@ -115,6 +115,13 @@ pub(super) fn approval_mode_id(
     match requested {
         ApprovalMode::Default => "default",
         ApprovalMode::WorkspaceEdits => "accept-edits",
+        ApprovalMode::Plan => {
+            if !modes.has_advertised_modes() || modes.has_mode("plan") {
+                "plan"
+            } else {
+                "default"
+            }
+        }
         ApprovalMode::AutoReview => {
             if supports_auto_review(capabilities, modes) {
                 "auto"
