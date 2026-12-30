@@ -114,7 +114,7 @@ pub(super) async fn reconcile_on(
     // a disabled policy or an unresolvable identity ends only the grant, while
     // `reconcile` keeps its original identity for the Local/App decision.
     if let Some(lease) = lease {
-        grant_current_device(transaction, lease, user_id, device_id).await?;
+        grant_current_device(transaction, lease, user_id, device_id, &identity).await?;
     } else if !request.prepare_only
         || !matches!(identity.device_type, DeviceType::Local | DeviceType::App)
     {
@@ -334,8 +334,15 @@ async fn grant_current_device<T: MysqlTransaction>(
     lease: &PluginWriteLease<'_, brz_redis::RedisService>,
     user_id: i64,
     device_id: &str,
+    reconciled: &route::RuntimeIdentity,
 ) -> Result<bool, &'static str> {
     lease.verify_owned().await.map_err(|_| EXCHANGE_FAILED)?;
+    // An empty scope cannot grant anything. If the instance disappeared since
+    // the socket check, retain the policy-gated binding error below.
+    let empty_scope = matches!(lease.installation_ids(), Some([]));
+    if empty_scope && reconciled.runtime_instance_id.is_some() {
+        return Ok(false);
+    }
     if !owner_policy_enabled(transaction, user_id).await? {
         return Ok(false);
     }
@@ -349,9 +356,7 @@ async fn grant_current_device<T: MysqlTransaction>(
         return Ok(false);
     }
     let binding = route::device_binding_on(transaction, user_id, device_id).await?;
-    // No row can pass owns_installation for an explicitly empty scope.
-    // Otherwise refresh the connections after acquiring the installation leases.
-    if matches!(lease.installation_ids(), Some([])) {
+    if empty_scope {
         return Ok(false);
     }
     let logical = binding.logical_device_id.as_str();
