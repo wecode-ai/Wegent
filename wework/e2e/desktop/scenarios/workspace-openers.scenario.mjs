@@ -97,12 +97,20 @@ async function clearUnsentDraft(control, timeoutMs) {
   })
 }
 
+const openerMenu = '[data-testid="open-local-workspace-picker-menu"]'
+
+async function readVisibleOpenerIds(control) {
+  const testIds = JSON.parse(await control.command('getTestIdOrder', openerMenu))
+  return testIds
+    .filter(testId => testId.startsWith('open-local-workspace-option-'))
+    .map(testId => testId.slice('open-local-workspace-option-'.length))
+}
+
 async function readOpenerMenu(control, timeoutMs) {
   await control.command('clickWhenEnabled', '[data-testid="open-local-workspace-picker-button"]', {
     timeoutMs,
   })
-  const menu = '[data-testid="open-local-workspace-picker-menu"]'
-  await control.command('waitFor', menu, { timeoutMs })
+  await control.command('waitFor', openerMenu, { timeoutMs })
   // The menu can open while the first catalog is still loading. A settled
   // catalog may legitimately be empty after the user hides the last opener.
   await control.command(
@@ -110,19 +118,12 @@ async function readOpenerMenu(control, timeoutMs) {
     '[data-testid="open-local-workspace-picker-button"]:not([aria-busy="true"])',
     { timeoutMs }
   )
-  const testIds = JSON.parse(await control.command('getTestIdOrder', menu))
-  return testIds
-    .filter(testId => testId.startsWith('open-local-workspace-option-'))
-    .map(testId => testId.slice('open-local-workspace-option-'.length))
+  return readVisibleOpenerIds(control)
 }
 
 async function closeOpenerMenu(control) {
-  await control.command('press', '[data-testid="open-local-workspace-picker-menu"]', {
-    key: 'Escape',
-  })
-  await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
-    visible: false,
-  })
+  await control.command('press', openerMenu, { key: 'Escape' })
+  await control.command('waitFor', openerMenu, { visible: false })
 }
 
 async function verifyOpenerRefreshRecovery(control, availableOpeners, captureScreenshot) {
@@ -133,10 +134,14 @@ async function verifyOpenerRefreshRecovery(control, availableOpeners, captureScr
   await gates.arm({ ...refresh, id: 'opener-refresh', drop: true })
   try {
     // Lose one real response after discovery. The last successful catalog must stay usable.
-    const menu = await readOpenerMenu(control, DEFAULT_STEP_TIMEOUT_MS)
+    assert.deepEqual(await readOpenerMenu(control, DEFAULT_STEP_TIMEOUT_MS), availableOpeners)
     assert.equal((await gates.wait('opener-refresh')).dropped, true)
     await control.command('waitFor', alert, { visible: true })
-    assert.deepEqual(menu, availableOpeners)
+    assert.deepEqual(
+      await readVisibleOpenerIds(control),
+      availableOpeners,
+      'A failed refresh must preserve every available app in menu order'
+    )
     await control.command('waitFor', '[data-testid="open-local-workspace-option-file-manager"]')
     await closeOpenerMenu(control)
     assert.match(
