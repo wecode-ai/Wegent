@@ -5,6 +5,7 @@ import { Button } from '../markdown/Button'
 import { BindingModel } from '../platform/AgentMemberModel'
 import type { AgentTeamCopy } from '../platform/agentTeamMessages'
 import { usePanelData } from '../platform/usePanelData'
+import type { CollaborationExecutionEnvironment } from '../types'
 import type { ProjectAgentConfigurationHost } from './types'
 
 export type ProjectBinding = {
@@ -17,7 +18,27 @@ export const deferredBinding: ProjectBinding = {
   modelPolicy: { mode: 'user_select' },
 }
 
+export function bindingDevices(
+  devices: readonly CollaborationExecutionEnvironment[] | undefined,
+  copy: AgentTeamCopy,
+  offered?: boolean
+) {
+  const choices = [
+    { value: 'user_select', label: offered ? copy.offeredDevice : copy.choose },
+    { value: 'project_pool', label: copy.projectPool },
+  ]
+  for (const device of devices ?? []) {
+    if (device.can_use === false) continue
+    const label =
+      device.status === 'offline' ? device.name + ' · ' + copy.offlineDevice : device.name
+    choices.push({ value: device.id, label })
+  }
+  return choices
+}
+
 interface Props {
+  knownDevices?: readonly CollaborationExecutionEnvironment[]
+  currentDevice?: string
   host: ProjectAgentConfigurationHost
   copy: AgentTeamCopy
   projectId: string
@@ -29,6 +50,8 @@ interface Props {
 }
 
 export function ProjectBindingFields({
+  knownDevices,
+  currentDevice,
   host,
   copy,
   projectId,
@@ -42,21 +65,15 @@ export function ProjectBindingFields({
     () => host.listTemplateAgentEnvironments!(projectId, 'cloud'),
     [host, projectId]
   )
-  const devices = usePanelData(load, Boolean(host.listTemplateAgentEnvironments))
+  const devices = usePanelData(load, !knownDevices && Boolean(host.listTemplateAgentEnvironments))
   const { executionPolicy, modelPolicy } = value
   const environmentId = executionPolicy.environment_id
   const options = useMemo(() => {
-    const choices = [
-      { value: 'user_select', label: offeredDevice ? copy.offeredDevice : copy.choose },
-      { value: 'project_pool', label: copy.projectPool },
-    ]
-    for (const device of devices.data ?? []) {
-      if (device.can_use !== false) choices.push({ value: device.id, label: device.name })
-    }
+    const choices = bindingDevices(knownDevices ?? devices.data, copy, offeredDevice)
     if (environmentId && !choices.some(item => item.value === environmentId))
-      choices.push({ value: environmentId, label: copy.unavailable })
+      choices.push({ value: environmentId, label: currentDevice ?? copy.unavailable })
     return choices
-  }, [devices.data, copy, environmentId, offeredDevice])
+  }, [knownDevices, currentDevice, devices.data, copy, environmentId, offeredDevice])
   return (
     <div className="grid gap-3 py-2 text-sm sm:grid-cols-3">
       <div className="grid gap-1.5">

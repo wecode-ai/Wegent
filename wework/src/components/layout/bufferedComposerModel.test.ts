@@ -18,7 +18,7 @@ it.each([true, false])(
     model.setDraft(message)
     expect(model.preview(input)).toBe(message)
 
-    model.handleSubmit()
+    const result = model.handleSubmit()
 
     expect(input.onSubmit).toHaveBeenCalledWith(message)
     expect(input.onChange).toHaveBeenLastCalledWith('')
@@ -27,7 +27,7 @@ it.each([true, false])(
     expect(model.preview(acknowledgedInput)).toBe('')
 
     submission.resolve(accepted)
-    await submission.promise
+    await expect(result).resolves.toBe(accepted)
 
     expect(model.preview(input)).toBe(accepted ? '' : message)
     expect(model.preview(acknowledgedInput)).toBe(accepted ? '' : message)

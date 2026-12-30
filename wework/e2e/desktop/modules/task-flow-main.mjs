@@ -530,6 +530,16 @@ async function sendProjectAiCheckpointPrompt(
     : Number(await control.command('getElementCount', '[data-testid="message-assistant"]'))
   const requestCount = control.scenarioRequests.get('checkpoint_task')?.length ?? 0
   await sendPrompt(control, composerSelector, CHECKPOINT_TASK_PROMPT)
+  if (createsConversation) {
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => {
+        const taskId = snapshot.pane?.currentRuntimeTask?.taskId
+        return Boolean(taskId) && taskId !== activeTaskIdBefore
+      },
+      'The project prompt did not open a new task before the model request check'
+    )
+  }
   const request = await control.awaitScenarioRequestCount('checkpoint_task', requestCount + 1)
   await waitForWorkbenchDebugState(
     control,

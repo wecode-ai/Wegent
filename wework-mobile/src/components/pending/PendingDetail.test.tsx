@@ -3,7 +3,13 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { PendingEntry } from '@/domain/pendingWork'
 import type { PendingPerson } from '@/services/pendingAssignment'
-import { Context } from '../collaboration/context'
+import { Context, createAsyncResource, type Screen } from '../collaboration/context'
+import { PendingContext } from './context'
+import { PendingDetailScreen } from './PendingScreens'
+vi.mock('@react-navigation/native', () => ({ useIsFocused: () => true }))
+vi.mock('./PendingList', () => ({ PendingList: 'PendingList' }))
+vi.mock('expo-crypto', () => ({}))
+vi.mock('expo-file-system/legacy', () => ({}))
 import { PendingDetail } from './PendingDetail'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -113,6 +119,74 @@ it('never offers ordinary replies to an approval and revokes action on a cached 
     answers: { __codex_approval: { answers: ['allow_once'] } },
   })
 })
+
+it.each(['backend', 'local'] as const)(
+  'cancels opening a %s discussion on disconnect and waits for a new tap',
+  async store => {
+    const row: PendingEntry = {
+      id: 'project',
+      source: 'project',
+      title: 'Task',
+      question: 'Review',
+      timestamp: 1,
+      cached: true,
+      projectItem: true,
+      issue: { store, projectId: 'p', issueId: 'i' },
+    }
+    const navigate = vi.fn()
+    const project = { id: 'p', project_store: store }
+    const gate = Promise.withResolvers<(typeof project)[]>()
+    const load = vi.fn(async () => [project]).mockReturnValueOnce(gate.promise)
+    const catalog = createAsyncResource('projects', load)
+    const service = store === 'local' ? { localProjects: catalog } : { cloudProjects: catalog }
+    const queue = {
+      subscribe: () => () => {},
+      getSnapshot: () => row,
+      find: () => row,
+      isBusy: () => false,
+      getDraft: () => '',
+    } as unknown as React.ContextType<typeof PendingContext>
+    const props = {
+      navigation: { navigate },
+      route: { params: { id: row.id, history: false } },
+    } as unknown as Screen<'pendingDetail'>
+    function screen(ready: boolean) {
+      const value = {
+        service,
+        phone: {},
+        localReady: store !== 'local' || ready,
+        cloudReady: store !== 'backend' || ready,
+      } as unknown as React.ContextType<typeof Context>
+      return (
+        <Context.Provider value={value}>
+          <PendingContext.Provider value={queue}>
+            <PendingDetailScreen {...props} />
+          </PendingContext.Provider>
+        </Context.Provider>
+      )
+    }
+    const open = () => act(async () => find('pending-discussion')[0]!.props.onPress())
+    await act(() => {
+      renderer = create(screen(true))
+    })
+    await open()
+    expect(find('pending-dismiss')[0]!.props.disabled).toBe(true)
+    await act(() => renderer.update(screen(false)))
+    expect(find('pending-discussion')).toHaveLength(0)
+    expect(find('pending-dismiss')[0]!.props.disabled).toBe(false)
+    await act(async () => gate.resolve([project]))
+    await act(() => renderer.update(screen(true)))
+    expect(navigate).not.toHaveBeenCalled()
+    await open()
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(
+      'issue',
+      expect.objectContaining({ project, id: 'i' })
+    )
+    await open()
+    expect(navigate).toHaveBeenCalledTimes(2)
+    expect(load).toHaveBeenCalledTimes(2)
+  }
+)
 
 it('loads only project members on demand, revokes a stale selection and never submits an answer when assigning', async () => {
   const members = vi.fn().mockResolvedValue([{ user_id: 8, user_name: 'other' }])

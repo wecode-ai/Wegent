@@ -123,6 +123,32 @@ describe('model control surfaces', () => {
     expect(props.onLoadModels).toHaveBeenLastCalledWith(true)
   })
 
+  it('retries the connection without forcing a device catalog refresh', async () => {
+    const retry = vi.fn(async () => {})
+    const props = await picker({ connectionIssue: { error: 'Offline', retry } })
+    await act(async () => renderer.root.findByType(ErrorNotice).props.onRetry())
+    expect(retry).toHaveBeenCalledOnce()
+    expect(props.onLoadModels).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it('offers independent retries when both sources fail', async () => {
+    const retry = vi.fn(async () => {})
+    const props = await picker({
+      error: 'Device unavailable',
+      connectionIssue: { error: 'Offline', retry },
+    })
+    expect(props.onLoadModels).toHaveBeenCalledExactlyOnceWith(true)
+    const notices = renderer.root.findAllByType(ErrorNotice)
+    await act(async () => notices.find(n => n.props.error === 'Offline')!.props.onRetry())
+    expect(props.onLoadModels).toHaveBeenCalledOnce()
+    await act(async () =>
+      notices.find(n => n.props.error === 'Device unavailable')!.props.onRetry()
+    )
+    expect(props.onLoadModels).toHaveBeenCalledTimes(2)
+    expect(props.onLoadModels).toHaveBeenLastCalledWith(true)
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
   it('selects the actual catalog model and closes its menu', async () => {
     const props = await picker()
     await act(() => control('advanced-model-row').props.onPress())

@@ -1,3 +1,4 @@
+import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useWorkspaceTools } from '@/features/workspace-tabs/workspaceTools'
 import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { useDesktopSidebarSectionArchives } from './useDesktopSidebarSectionArchives'
@@ -231,6 +232,8 @@ export function useDesktopSidebarModel({
   )
   const [prioritySession, setPrioritySession] = useState<DesktopSidebarPrioritySession | null>(null)
   const priorityFilterActive = prioritySession !== null
+  const unified = useUnifiedWorkspace()
+  const assistantVisible = unified && activeItem === 'stand-in'
   const priorityFilterShortcut = useConfiguredKeybinding(TOGGLE_PRIORITY_FILTER_COMMAND)
   const collapseReadShortcut = useConfiguredKeybinding(COLLAPSE_READ_CONVERSATIONS_COMMAND)
   const [priorityScope, setPriorityScope] = useState(storageScope)
@@ -744,7 +747,7 @@ export function useDesktopSidebarModel({
       event.stopPropagation()
       action()
     },
-    { capture: true }
+    { capture: true, enabled: !assistantVisible }
   )
 
   type ScrollDependencies = { taskId: string | null; taskKey: string | null; rowVisible: boolean }
@@ -824,6 +827,8 @@ export function useDesktopSidebarModel({
     onNewChat,
     onOpenStandIn,
     activeItem,
+    unified,
+    assistantVisible,
     sidebarWorklistsScrollRef,
     sidebarScrolled,
     paneDragOutsideSidebar,

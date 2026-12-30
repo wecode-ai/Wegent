@@ -339,11 +339,11 @@ In **My assistants → select an assistant → Assistant details → Manage assi
 
 In **Collaboration → My work → Stand-in**, select **Chat** and use the composer’s model selector to switch models temporarily. Before the first message, the selection applies directly. Execution devices that support thread-based routing switch providers in the original session, preserving its identity, history and draft. Older devices may show a compatibility prompt and start a new session on the next message. Finish the active turn before switching. Temporary selections apply only to that chat.
 
-Assistant conversations use a tool and model on the selected execution device. When the default assistant has no saved model, choose the tool and model in the composer before sending the first message. If the tool cannot satisfy the task’s operation approval policy, choose an available tool in the execution settings.
+Assistant conversations use a tool and model on the selected execution device. When the default assistant has no saved model, choose the tool and model in the composer before sending the first message. If the tool cannot satisfy the task’s operation approval policy, choose an available tool in the execution settings. Conversations with other assistants and assistant teams also show the model selector when the assistant has no saved model. It lists only models of the tool that the assistant uses, and a selection applies only to that conversation. If you do not choose a model, the execution device decides the default.
 
 Archiving an assistant conversation and then messaging the assistant creates a separate conversation. You can restore and continue the old conversation with its original history and delegated tasks. The assistant entry continues to open the new conversation.
 
-If the current model is unavailable, select **Reload models** in the chat. When an older session’s provider cannot be read or is incompatible with the profile model, select **Continue in a new session**. After confirmation, your next message starts a new session in the same stand-in chat and preserves its history and draft.
+If the current model is unavailable, select **Reload models** in the chat. When an older session’s provider cannot be read or is incompatible with the profile model, select **Continue in a new session**. After confirmation, your next message starts a new session in the same stand-in chat and preserves its history and draft. If the chat shows a model selector, you can also choose another available model there.
 
 <a id="stand-in-task-permissions"></a>
 

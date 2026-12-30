@@ -1,4 +1,5 @@
 import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
+import { isAntigravityProviderId } from '@wegent/collaboration/controls/model-ui'
 import { formatOperationError } from '@/lib/operation-error'
 import { reduceWorkbenchMessages } from '@wegent/chat-core'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
@@ -203,6 +204,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     const submissionFrame = sessionOwner.frame
     let pending: ReturnType<typeof takePendingInput> | undefined
     const takeNewerInput = (address: RuntimeTaskAddress) => {
+      if (sequenceAdmission) sequenceAdmission.relaunch = undefined
       pending = takePendingInput(submissionFrame, address)
     }
     const reportScopeError = (scopeKey: string, cause: unknown) => {
@@ -341,12 +343,26 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       return false
     }
     if (!compact && goalDraftActive && !standalone) {
+      const submissionSelection = resolveSubmissionModelSelection()
       const goalRuntime =
         handoff?.target.runtime ??
         (currentRuntimeTask
           ? (sessionOwner.frame.taskLifecycle?.task?.runtime ?? sessionOwner.frame.currentRuntime)
-          : options.runtime)
-      if (goalRuntime && !supportsRuntimeCapability(goalRuntime, 'supportsGoal')) {
+          : (options.runtime ??
+            ('runtime' in submissionSelection ? submissionSelection.runtime : undefined)))
+      const goalProviderInstanceId =
+        handoff?.target.providerInstanceId ??
+        handoff?.target.modelSelection?.options?.providerInstanceId ??
+        (currentRuntimeTask
+          ? (sessionOwner.frame.taskLifecycle?.task?.runtimeHandle?.providerInstanceId ??
+            currentRuntimeTask.runtimeHandle?.providerInstanceId)
+          : undefined) ??
+        submissionSelection.modelSelection?.options?.providerInstanceId
+      const goalSupported =
+        !goalRuntime ||
+        supportsRuntimeCapability(goalRuntime, 'supportsGoal') ||
+        (goalRuntime === 'acp' && isAntigravityProviderId(goalProviderInstanceId))
+      if (!goalSupported) {
         setError(i18n.t('todo.automation_goal_provider_unavailable'))
         return false
       }
@@ -715,6 +731,20 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         ? { attachmentsByDevice: new Map() }
         : undefined
       const submissionModel = resolveSubmissionModelSelection()
+      const relaunchSequence = async () => {
+        let address: RuntimeTaskAddress | undefined
+        await sessionOwner.commands.send(inputOverride, {
+          ...options,
+          ...submissionModel,
+          initialSequenceCodeComments: codeCommentContexts,
+          onRuntimeTaskReady: ready => {
+            address = ready
+            options.onRuntimeTaskReady?.(ready)
+          },
+        })
+        if (!address) throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
+        return address
+      }
       const launchOptions: SendCurrentInputOptions = {
         launchBatch,
         forceNewTask: true,
@@ -775,6 +805,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           },
           onRuntimeTaskOptimisticOpen: (address, context) => {
             primaryAddress = address
+            if (sequenceAdmission) sequenceAdmission.relaunch = relaunchSequence
             errorScopeKey = getRuntimeTaskChatScopeKey(address)
             submissionScopeKey = errorScopeKey
             restoreRevisions.set(submissionScopeKey, {

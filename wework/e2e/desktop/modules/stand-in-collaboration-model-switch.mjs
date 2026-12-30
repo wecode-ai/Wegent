@@ -359,7 +359,10 @@ export function createCollaborationUnavailableModelSwitchRegression({
 
       // Return to the task tab so subsequent scenarios in the shared checkpoint
       // reload onto the main workbench sidebar (personal-stand-in-button).
-      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', `${TASK_CONTENT}[aria-hidden="false"]`, {
         timeoutMs: uiTimeoutMs,
       })

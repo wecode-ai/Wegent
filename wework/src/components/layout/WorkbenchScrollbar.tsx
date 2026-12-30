@@ -97,7 +97,7 @@ export function SidebarScrollArea({
         orientation="vertical"
         testId={`${testIdPrefix}-scrollbar`}
         thumbTestId={`${testIdPrefix}-scrollbar-thumb`}
-        className="sidebar-worklists-scrollbar w-[8px] -translate-x-[3px] px-px opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 group-has-[:focus-visible]/sidebar:opacity-100 data-[hovering]:opacity-100 data-[dragging]:opacity-100 active:opacity-100 motion-reduce:transition-none"
+        className="sidebar-worklists-scrollbar w-[8px] -translate-x-[3px] px-px opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 keyboard:group-focus-within/sidebar:opacity-100 data-[hovering]:opacity-100 data-[dragging]:opacity-100 active:opacity-100 motion-reduce:transition-none"
         thumbClassName="sidebar-worklists-scrollbar-thumb"
       />
     </ScrollArea>

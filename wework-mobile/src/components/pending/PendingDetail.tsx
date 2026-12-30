@@ -324,7 +324,7 @@ export function PendingDetail(props: DetailProps) {
   const history = row.answeredAt != null
   const time = formatNotificationTime(row.answeredAt ?? row.timestamp)
   const wait = waitingTime(row)
-  const discussion = openDiscussion ?? (row.issue && !row.conversation ? openOriginal : undefined)
+  const discussion = openDiscussion
   const showIssue = !history && row.projectItem && discussion
   const status = requestStatus(row)
   const multi = row.replyTarget === 'shared' && (row.sharedRequest?.questions?.length ?? 0) > 1

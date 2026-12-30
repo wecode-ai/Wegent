@@ -390,10 +390,10 @@ export function runtimeTaskPinPatch(pinned: boolean): Partial<RuntimeTaskSummary
   return { pinned, ...(!pinned ? { pinnedOrder: undefined } : {}) }
 }
 
-export function mapChanged<T>(items: T[], update: (item: T) => T): T[] {
+export function mapChanged<T>(items: T[], update: (item: T, index: number) => T): T[] {
   let result = items
   items.forEach((item, index) => {
-    const updated = update(item)
+    const updated = update(item, index)
     if (item === updated) return
     if (result === items) result = items.slice()
     result[index] = updated

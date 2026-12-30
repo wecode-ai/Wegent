@@ -416,3 +416,36 @@ test('samples owned files once at a configured time without disk pressure or ano
   assert.equal(result.records.filter(record => record.diskUsage).length, 1)
   assert.equal(result.records.at(-1).exitCode, 23)
 })
+
+test('executor browser failures retain only a bounded Chromium diagnostic', () => {
+  const observer = fileURLToPath(new URL('./executor-browser-diagnostics.cjs', import.meta.url))
+  const probe = spawnSync(
+    process.execPath,
+    [
+      '--require',
+      observer,
+      '-e',
+      String.raw`
+        const { channel } = require('node:diagnostics_channel')
+        const { EventEmitter } = require('node:events')
+        const child = Object.assign(new EventEmitter(), {
+          spawnfile: '/private/bin/chrome-headless-shell', pid: 504, stderr: new EventEmitter()
+        })
+        channel('child_process').publish({ process: child })
+        child.emit('spawn')
+        const write = text => child.stderr.emit('data', Buffer.from(text))
+        write('[504:510:1230/090048.1:INFO:CONSOLE:4] FATAL:secret.cc:9] secret\n')
+        write('secret'.repeat(20000) + '\n[504:504:1230/090048.2:FAT')
+        write('AL:base/threading/platform_thread_posix.cc:162] Check failed: secret')
+        child.emit('exit', null, 'SIGTRAP')
+        write(' https://private.invalid/?secret\n')
+        child.emit('close', null, 'SIGTRAP')
+      `,
+    ],
+    { encoding: 'utf8' }
+  )
+  assert.equal(probe.status, 0, probe.stderr)
+  assert.match(probe.stderr, /exit=null signal=SIGTRAP/)
+  assert.match(probe.stderr, /chrome-headless-shell.*platform_thread_posix\.cc:162.*check-failed/)
+  assert.doesNotMatch(probe.stderr, /private|secret|https:/)
+})

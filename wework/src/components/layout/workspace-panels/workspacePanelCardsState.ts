@@ -10,6 +10,7 @@ import {
   localPathExists,
   startLocalTerminal,
 } from '@/lib/local-terminal'
+import { formatTerminalStartError } from '@/lib/terminal-start-error'
 import type { ProjectWithTasks } from '@/types/api'
 import {
   buildLocalTerminalEnv,
@@ -41,7 +42,7 @@ export interface WorkspacePanelCardsContext {
   deviceSurfaceMenuItem: DeviceSurfaceWorkspaceMenuItem | null
   deviceOnline: boolean
   unavailableMessage: string
-  startErrorMessage: string
+  localUnavailableMessage: string
   onTerminalTitleChange?: (title: string) => void
   onMenuActionsChange?: (actions: WorkspacePanelMenuActions | null) => void
   onRequestClose?: () => void
@@ -213,8 +214,6 @@ export function createWorkspacePanelCardsState() {
     })
     return promise
   }
-  const unavailable = () =>
-    publishTools({ availableTools: { terminal: false }, error: context?.startErrorMessage ?? null })
   async function startTerminal(projectKey: string) {
     const input = context
     if (
@@ -286,7 +285,7 @@ export function createWorkspacePanelCardsState() {
         return
       }
       if (input.localTerminalSupported) {
-        unavailable()
+        publishTools({ availableTools: { terminal: false }, error: input.localUnavailableMessage })
         return
       }
       const api = input.workspaceSessionApi
@@ -322,8 +321,7 @@ export function createWorkspacePanelCardsState() {
       })
     } catch (error) {
       if (!owns()) return
-      console.error('Failed to start project terminal:', error)
-      unavailable()
+      publishTools({ error: formatTerminalStartError(error, input.activeWorkspacePath) })
     } finally {
       if (launch === owner) {
         launch = null

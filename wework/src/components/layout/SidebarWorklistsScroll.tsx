@@ -106,8 +106,6 @@ export function SidebarWorklistsScroll({
   // The worklist can leave the sidebar even when there is no selected task to reveal.
   const bindViewport = useCallback(
     (node: HTMLDivElement | null) => {
-      const previous = viewportRef.current
-      if (previous) scrollTopRef.current = previous.scrollTop
       viewportRef.current = node
       if (node && scrollTopRef.current) node.scrollTop = scrollTopRef.current
     },
@@ -165,9 +163,13 @@ export function SidebarWorklistsScroll({
 
   const handleContentMount = useCallback(
     (node: HTMLDivElement | null) => {
-      if (!node) clearNumberedTasks()
+      if (!node) {
+        clearShowNumbersTimer()
+        clearNumberedTasks()
+        setShowNumbers(false)
+      }
     },
-    [clearNumberedTasks]
+    [clearNumberedTasks, clearShowNumbersTimer]
   )
 
   useMutationEvent(viewportRef, syncNumberedTasks, {
@@ -195,6 +197,7 @@ export function SidebarWorklistsScroll({
       <ScrollAreaViewport
         ref={bindViewport}
         data-testid="sidebar-worklists-scroll"
+        data-sidebar-worklists-viewport=""
         data-scrolled={scrolled}
         data-show-task-numbers={showNumbers || undefined}
         onScroll={onScroll}

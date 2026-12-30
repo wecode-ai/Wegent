@@ -8,4 +8,7 @@ export E2E_BROWSER_HOST_GATEWAY="$runner_gateway"
 # Runner processes (Backend, Executors) reach fixture servers through this address.
 container_address="$(node "$script_dir/e2e-runner-network.mjs" --container-address)"
 export E2E_TEST_CONTAINER_ADDRESS="$container_address"
+if [[ "${E2E_EXECUTOR_PROJECT:-}" == executor-chromium ]]; then
+  export NODE_OPTIONS="${NODE_OPTIONS:-} --require=$script_dir/executor-browser-diagnostics.cjs"
+fi
 exec "$@"

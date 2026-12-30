@@ -106,36 +106,31 @@ fn check_repository_with(
     source: &Value,
     index: Option<&ChangeRequestIndex>,
 ) -> Result<(), AppIpcError> {
-    let object = &source["monitoredObjects"][0];
-    let mode = if object["entityKind"] == "change_request" {
-        "checks"
-    } else {
-        "run"
-    };
-    let (topic, _, github) = conditions::selection(source, mode)?;
-    let profile: Value = serde_json::from_str(source["profile"].as_str().ok_or_else(denied)?)
-        .map_err(|_| denied())?;
-    let instance = profile[0].as_str().ok_or_else(denied)?;
-    let repo = source["name"].as_str().ok_or_else(denied)?;
-    if object.as_object().is_none_or(|fields| fields.len() != 2)
-        || !instance.starts_with("https://")
-        || github != (instance == "https://github.com")
-        || !topic.starts_with(&format!("{instance}/{repo}/"))
-    {
-        return Err(denied());
-    }
+    check_target(link, &GitTarget::source(source, true)?, index)
+}
+
+pub(super) fn check_target(
+    link: &RuntimeTaskLink,
+    target: &GitTarget,
+    index: Option<&ChangeRequestIndex>,
+) -> Result<(), AppIpcError> {
+    let GitTarget {
+        topic,
+        github,
+        run,
+        instance,
+        repo,
+        ..
+    } = target;
     let origin = &link.runtime_handle["origin"];
     if let Some(target) = origin["roleDelegation"].get(TARGET) {
         // An explicit target also narrows a role that happens to have a workspace.
-        if origin["type"] != "stand_in_task"
-            || mode != "checks"
-            || !matches_topic(target, &topic, github)
-        {
+        if origin["type"] != "stand_in_task" || *run || !matches_topic(target, topic, *github) {
             return Err(denied());
         }
         return Ok(());
     }
-    if contains_target(link, index, &topic, github) {
+    if contains_target(link, index, topic, *github) {
         return Ok(());
     }
     let key = repository_key(instance, repo);

@@ -42,11 +42,13 @@ export function createProjectParticipantSections({
       content: (
         <div
           className={projectSettingsPageClassName}
+          style={{ width: '100%', maxWidth: 'none' }}
           data-testid="collaboration-project-members-page"
         >
           <div className={projectSettingsContentClassName}>
+            <h1 className="mb-2 text-lg font-semibold text-text-primary">{group.label}</h1>
             <div data-testid="collaboration-project-agents-page">{agentsContent}</div>
-            <div className="mt-8">{membersContent}</div>
+            <div className="mt-6">{membersContent}</div>
           </div>
         </div>
       ),

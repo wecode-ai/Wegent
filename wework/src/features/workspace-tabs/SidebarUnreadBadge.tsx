@@ -1,7 +1,8 @@
+import { memo } from 'react'
 import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 
-export function SidebarUnreadBadge({
+export const SidebarUnreadBadge = memo(function SidebarUnreadBadge({
   count,
   selected = false,
   unit = 'messages',
@@ -15,7 +16,7 @@ export function SidebarUnreadBadge({
   const { t } = useTranslation('common')
   return (
     <SidebarCountBadge
-      count={count > 99 ? '99+' : count}
+      count={count}
       data-testid={testId}
       aria-label={t(
         unit === 'tasks' ? 'workbench.project_hover_unread_count' : 'notifications.total_unread',
@@ -24,4 +25,4 @@ export function SidebarUnreadBadge({
       inverted={selected}
     />
   )
-}
+})

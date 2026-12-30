@@ -349,13 +349,7 @@ export function useComposerMessageSequence({
         status: 'sending',
       })),
       (bind, retryTarget: ComposerMessageSequenceTarget = target) =>
-        // Submitting replaces the blank pane. A retry from there must use the pane that is shown now.
-        (retryTarget.scope === target.scope ? retryTarget : target).submit(
-          batch,
-          prepare,
-          bind,
-          modelSnapshot
-        ),
+        retryTarget.submit(batch, prepare, bind, modelSnapshot),
       t('workbench.message_sequence_submit_failed')
     )
     if (!start) return

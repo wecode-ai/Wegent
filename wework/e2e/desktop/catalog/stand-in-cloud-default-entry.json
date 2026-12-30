@@ -22,6 +22,12 @@
     "cloud": { "order": 43490, "shard": 4, "position": 7990 }
   },
   "paths": [
+    "wework/e2e/desktop/modules/remote-model-sync.mjs",
+    "wework/e2e/desktop/modules/stand-in-role-model-scope.mjs",
+    "wework/src/features/todo/StandInConversation.tsx",
+    "wework/src/features/todo/StandInOverviewPage.tsx",
+    "wework/src/features/todo/useStandInConversationModel.ts",
+    "wework/src/features/todo/useStandInModels.ts",
     "wework/e2e/desktop/modules/assistant-a2a.mjs",
     "backend-rs/be-server/src/collaboration_agent_access/a2a.rs",
     "backend-rs/be-server/src/collaboration_agent_access/a2a/**",
