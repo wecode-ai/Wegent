@@ -291,12 +291,21 @@ function runtimeWorkspaceMatchesTaskPinRequest(
 }
 
 // Only build this index for workspaces that have actually used the pin actions.
-const threadPositions = new WeakMap<RuntimeTaskSummary[], BTreeEx<string, number[]>>()
+interface ThreadPositions {
+  base: ReadonlyMap<string, readonly number[]>
+  edits?: BTreeEx<string, readonly number[]>
+}
+
+const threadPositions = new WeakMap<RuntimeTaskSummary[], ThreadPositions>()
+
+function positionsForThread(positions: ThreadPositions, id: string) {
+  return positions.edits?.get(id) ?? positions.base.get(id)
+}
 
 function pinPositions(tasks: RuntimeTaskSummary[]) {
   const cached = threadPositions.get(tasks)
   if (cached) return cached
-  const positions = new BTreeEx<string, number[]>()
+  const positions = new Map<string, number[]>()
   for (const [index, task] of tasks.entries()) {
     const id = getRuntimeTaskThreadId(task)
     if (id === null) continue
@@ -304,8 +313,9 @@ function pinPositions(tasks: RuntimeTaskSummary[]) {
     if (indexes) indexes.push(index)
     else positions.set(id, [index])
   }
-  threadPositions.set(tasks, positions)
-  return positions
+  const index = { base: positions }
+  threadPositions.set(tasks, index)
+  return index
 }
 
 export function reuseRuntimeTaskPositions(
@@ -316,26 +326,28 @@ export function reuseRuntimeTaskPositions(
   reuseRuntimeSidebarWorkspaceInventory(before, after, indexes)
   const previous = threadPositions.get(before.tasks)
   if (!previous) return
-  let positions = previous
+  let edits: BTreeEx<string, readonly number[]> | undefined
   for (const index of indexes) {
     const oldId = getRuntimeTaskThreadId(before.tasks[index])
     const newId = getRuntimeTaskThreadId(after.tasks[index])
     if (oldId === newId) continue
-    if (positions === previous) positions = previous.clone()
+    edits ??= previous.edits?.clone() ?? new BTreeEx<string, readonly number[]>()
+    const positions = { base: previous.base, edits }
     if (oldId !== null) {
-      const remaining = positions.get(oldId)!.filter(value => value !== index)
-      if (remaining.length) positions.set(oldId, remaining)
-      else positions.delete(oldId)
+      const remaining = positionsForThread(positions, oldId)!.filter(value => value !== index)
+      // Empty positions mask a base entry. Transient identities need no tombstone.
+      if (remaining.length || previous.base.has(oldId)) edits.set(oldId, remaining)
+      else edits.delete(oldId)
     }
     if (newId !== null) {
-      const next = [...(positions.get(newId) ?? []), index]
-      positions.set(
+      const next = [...(positionsForThread(positions, newId) ?? []), index]
+      edits.set(
         newId,
         next.sort((a, b) => a - b)
       )
     }
   }
-  threadPositions.set(after.tasks, positions)
+  threadPositions.set(after.tasks, edits ? { base: previous.base, edits } : previous)
 }
 
 export function findRuntimeTaskForPinRequest(
@@ -355,14 +367,14 @@ export function findRuntimeTaskForPinRequest(
       ) {
         continue
       }
-      const index = pinPositions(workspace.tasks).get(request.threadId)?.[0]
+      const index = positionsForThread(pinPositions(workspace.tasks), request.threadId)?.[0]
       if (index !== undefined) return workspace.tasks[index]
     }
   }
 
   for (const workspace of runtimeWork.chats) {
     if (!runtimeWorkspaceMatchesTaskPinRequest(workspace, request)) continue
-    const index = pinPositions(workspace.tasks).get(request.threadId)?.[0]
+    const index = positionsForThread(pinPositions(workspace.tasks), request.threadId)?.[0]
     if (index !== undefined) return workspace.tasks[index]
   }
 
@@ -394,8 +406,8 @@ export function updateRuntimeWorkTaskPinned(
     }
 
     const positions = pinPositions(workspace.tasks)
-    const changedPositions = positions.get(request.threadId)
-    if (!changedPositions) return workspace
+    const changedPositions = positionsForThread(positions, request.threadId)
+    if (!changedPositions?.length) return workspace
     const tasks = workspace.tasks.slice()
     for (const index of changedPositions) {
       tasks[index] = normalizeRuntimeTaskSummary({
