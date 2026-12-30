@@ -111,7 +111,6 @@ export function createRuntimeInteractionsPageState(
   let current: PageView | undefined
   let observation: { view: PageView; binding: PageObservation } | undefined
   let generation = 0
-  let attached = false
   let registered: { view: PageView; id: string | null } | undefined
   let finishPending = false
   const listeners = new Set<() => void>()
@@ -186,9 +185,7 @@ export function createRuntimeInteractionsPageState(
           synchronize()
           if (
             view.active &&
-            (!attached ||
-              !previous?.active ||
-              previous.interactions?.refresh !== view.interactions?.refresh)
+            (!previous?.active || previous.interactions?.refresh !== view.interactions?.refresh)
           )
             void view.interactions?.refresh()
           const interactions = view.interactions
@@ -214,12 +211,12 @@ export function createRuntimeInteractionsPageState(
               }
             })
           }
-          attached = true
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
               if (listeners.size) return
-              attached = false
+              // A hidden Activity can detach without publishing an inactive view.
+              current = undefined
               // Escape only closes the preview for this visit, even when the tab is retained.
               if (state.closedId !== null) state = { ...state, closedId: null }
               generation++

@@ -1,3 +1,4 @@
+import { Activity } from 'react'
 import { render } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -121,12 +122,14 @@ export function view(
     markRuntimeTaskRead: harness.read,
     refresh: harness.refresh,
   }
-  const tree = (taskSource: TaskSource, accountKey = 'test:1') => (
+  const tree = (taskSource: TaskSource, accountKey = 'test:1', hidden = false) => (
     <NotificationTaskContext.Provider value={{ taskSource }}>
       <RuntimeInteractionsProvider accountKey={accountKey}>
         {probe}
         <RuntimeInteractionNotice />
-        <RuntimeInteractionsPage active={active} previousTabId={previousTabId} />
+        <Activity mode={hidden ? 'hidden' : 'visible'}>
+          <RuntimeInteractionsPage active={active} previousTabId={previousTabId} />
+        </Activity>
       </RuntimeInteractionsProvider>
     </NotificationTaskContext.Provider>
   )
@@ -134,8 +137,8 @@ export function view(
   return {
     ...rendered,
     taskSource,
-    rerenderSource: (source: TaskSource, accountKey?: string) =>
-      rendered.rerender(tree(source, accountKey)),
+    rerenderSource: (source: TaskSource, accountKey?: string, hidden = false) =>
+      rendered.rerender(tree(source, accountKey, hidden)),
   }
 }
 

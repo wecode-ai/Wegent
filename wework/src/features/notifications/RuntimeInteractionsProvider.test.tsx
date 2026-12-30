@@ -23,6 +23,30 @@ import {
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
 describe('unified human response', () => {
+  it('keeps a reopened inbox visible when its last request cleared while hidden', async () => {
+    const { taskSource, rerenderSource } = view(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+      false,
+      'board'
+    )
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    rerenderSource(taskSource, undefined, true)
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(true)
+    })
+    expect(context!.pending).toHaveLength(0)
+    rerenderSource(taskSource)
+    await screen.findByTestId('interactions-empty')
+    await act(async () => {
+      await context!.refresh()
+    })
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+  })
+
   it('returns to the previous tab after the last answer without a returnTo parameter', async () => {
     const { taskSource, rerenderSource } = view(
       undefined,
