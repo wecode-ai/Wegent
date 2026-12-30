@@ -3345,7 +3345,10 @@ async function configureDesktopRuntime(): Promise<void> {
       }
       desktopHostEvents.publish('computerUse.changed', { currentTool, paused, pendingApp })
     },
-    new ComputerUsePreview(computerUsePanel),
+    new ComputerUsePreview(
+      computerUsePanel,
+      process.platform === 'linux' ? () => mainWindow : undefined
+    ),
     permissionGuide
   )
   const runtimeRoot = environment.WEWORK_HARNESS_RUNTIME_ROOT?.trim()

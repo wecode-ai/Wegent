@@ -1,10 +1,13 @@
 import type { ToolResult } from '@trycua/cua-driver'
+import type { BrowserWindow } from 'electron'
 import type { ComputerUsePanel } from './computer-use-panel.js'
-import { objectArgs, type DesktopWindow } from './computer-use-delivery.js'
+import { hostWindowTarget, objectArgs, type DesktopWindow } from './computer-use-delivery.js'
 
 const PERIOD_MS = 500
 const IDLE_MS = 5_000
 const MAX_FRAME_BYTES = 3 * 1024 * 1024
+const MAX_DIMENSION = 512
+const JPEG_QUALITY = 72
 export interface PreviewFrame {
   app?: string
   image: string
@@ -19,9 +22,9 @@ export function captureArguments(target: DesktopWindow, supportsCaptureTimeout: 
     include_screenshot: true,
     include_accessibility_tree: false,
     capture_timeout_ms: supportsCaptureTimeout ? 1000 : undefined,
-    max_image_dimension: 512,
+    max_image_dimension: MAX_DIMENSION,
     screenshot_format: 'jpeg',
-    screenshot_quality: 72,
+    screenshot_quality: JPEG_QUALITY,
   })
 }
 
@@ -56,6 +59,10 @@ export function previewFrame(target: DesktopWindow, result: ToolResult): Preview
 }
 
 type Capture = (target: DesktopWindow) => Promise<PreviewFrame | undefined>
+type WorkbenchWindow = Pick<
+  BrowserWindow,
+  'isDestroyed' | 'isVisible' | 'isEnabled' | 'getMediaSourceId' | 'capturePage'
+>
 interface PreviewAction {
   tool: string
   capture: Capture
@@ -76,7 +83,10 @@ export class ComputerUsePreview {
   private nextCaptureAt = 0
   private unavailable = false
 
-  constructor(private readonly panel: Pick<ComputerUsePanel, 'show' | 'close' | 'isOwnWindow'>) {}
+  constructor(
+    private readonly panel: Pick<ComputerUsePanel, 'show' | 'close' | 'isOwnWindow'>,
+    private readonly linuxWorkbench?: () => WorkbenchWindow | null
+  ) {}
 
   begin(tool: string, capture: Capture, takeOver: () => void) {
     clearTimeout(this.timer)
@@ -199,7 +209,39 @@ export class ComputerUsePreview {
   }
 
   private async capture(action: PreviewAction, target: DesktopWindow) {
-    if (target.pid === process.pid && this.panel.isOwnWindow(target.window_id)) return
+    if (target.pid !== process.pid) return action.capture(target)
+    if (this.panel.isOwnWindow(target.window_id)) return
+    // X11 Cua composites our floating panel as a same-process popup. For the workbench
+    // itself only, read its own surface so the panel never appears inside its preview.
+    const main = this.linuxWorkbench?.()
+    if (
+      main &&
+      !main.isDestroyed() &&
+      hostWindowTarget(main.getMediaSourceId())?.window_id === target.window_id
+    ) {
+      if (!main.isVisible() || !main.isEnabled()) return
+      const frame = await main.capturePage()
+      if (
+        this.current !== action ||
+        action.target !== target ||
+        this.unavailable ||
+        this.linuxWorkbench?.() !== main ||
+        main.isDestroyed() ||
+        !main.isVisible() ||
+        !main.isEnabled() ||
+        hostWindowTarget(main.getMediaSourceId())?.window_id !== target.window_id ||
+        frame.isEmpty()
+      )
+        return
+      const { width, height } = frame.getSize()
+      const scaled =
+        Math.max(width, height) <= MAX_DIMENSION
+          ? frame
+          : frame.resize(width >= height ? { width: MAX_DIMENSION } : { height: MAX_DIMENSION })
+      const bytes = scaled.toJPEG(JPEG_QUALITY)
+      if (!bytes.length || bytes.length > (MAX_FRAME_BYTES * 3) / 4) return
+      return { image: 'data:image/jpeg;base64,' + bytes.toString('base64') }
+    }
     return action.capture(target)
   }
 }

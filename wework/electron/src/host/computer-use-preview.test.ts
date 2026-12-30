@@ -155,3 +155,48 @@ test('limits capture across rapid actions and target changes, and stops on rende
   expect(capture).toHaveBeenCalledTimes(3)
   view.close()
 })
+
+test('isolates Linux workbench frames from other targets and a replaced main window', async () => {
+  vi.useFakeTimers()
+  const panel = { show: vi.fn(), close: vi.fn(), isOwnWindow: (id: number) => id === 99 }
+  const frame = {
+    isEmpty: () => false,
+    getSize: () => ({ width: 240, height: 160 }),
+    toJPEG: vi.fn(() => Buffer.from('abc')),
+  }
+  const late = Promise.withResolvers<typeof frame>()
+  const main = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isEnabled: () => true,
+    getMediaSourceId: () => 'window:42:0',
+    capturePage: vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue(frame),
+  }
+  let current = main
+  const view = new ComputerUsePreview(panel, () => current)
+  const native = vi.fn().mockResolvedValue(undefined)
+  const self = { pid: process.pid, window_id: 42 }
+  const show = (target: typeof self) => view.begin('verify_state', native, vi.fn()).target(target)
+  show(self)
+  current = { ...main }
+  late.resolve(frame)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(frame.toJPEG).not.toHaveBeenCalled()
+  expect(panel.show.mock.lastCall![0].image).toBeUndefined()
+  show(self)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(panel.show.mock.lastCall![0].image).toBe('data:image/jpeg;base64,YWJj')
+  show({ ...self, window_id: 99 })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(native).not.toHaveBeenCalled()
+  for (const other of [
+    { ...self, window_id: 43 },
+    { ...self, pid: process.pid + 1 },
+  ]) {
+    show(other)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(native).toHaveBeenLastCalledWith(other)
+  }
+  expect(main.capturePage).toHaveBeenCalledTimes(2)
+  view.close()
+})
