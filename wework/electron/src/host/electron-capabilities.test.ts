@@ -513,6 +513,64 @@ function createWebContents(input: {
   return { capturePage, contents, debuggerSession }
 }
 
+test('drag activation requires context permission before consuming pending drops', async () => {
+  let title: string | null = 'Previous'
+  const pending = [{ action: 'stash' as const, text: 'draft', paths: [] }]
+  const { router } = createIsolatedClipboardRouter(true, {
+    setSystemDragContext: context => {
+      title = context.conversationTitle
+    },
+    takePendingSystemDrops: () => pending.splice(0),
+  })
+  const activation = { windowLabel: 'main', conversationTitle: null, requestedAt: 1 }
+  router.grant('reader', ['systemDrag.takePending'])
+  await expect(router.invoke('reader', 'systemDrag.takePending', activation)).rejects.toMatchObject(
+    {
+      code: 'capability_denied',
+    }
+  )
+  expect(title).toBe('Previous')
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.takePending', activation)
+  ).resolves.toEqual([{ action: 'stash', text: 'draft', paths: [] }])
+  expect(title).toBeNull()
+})
+
+test('drag recovery publishes a missing title without overwriting a newer window', async () => {
+  let title: string | null = null
+  const { router } = createIsolatedClipboardRouter(true, {
+    setSystemDragContext: context => {
+      title = context.conversationTitle
+    },
+    takePendingSystemDrops: () => [],
+  })
+  const recover = () =>
+    router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.takePending', {
+      windowLabel: 'main',
+      conversationTitle: 'A',
+      requestedAt: 2,
+      recovery: true,
+    })
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.setContext', {
+    conversationTitle: 'Old',
+    requestedAt: 1,
+  })
+  await recover()
+  expect(title).toBe('A')
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.setContext', {
+    conversationTitle: 'B',
+    requestedAt: 2,
+  })
+  await recover()
+  expect(title).toBe('B')
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.setContext', {
+    conversationTitle: null,
+    requestedAt: 3,
+  })
+  await recover()
+  expect(title).toBeNull()
+})
+
 function createIsolatedClipboardRouter(
   focused = true,
   popoutHost?: Partial<ElectronE2EHost>,
