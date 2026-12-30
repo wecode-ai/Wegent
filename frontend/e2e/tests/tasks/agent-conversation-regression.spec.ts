@@ -4294,7 +4294,7 @@ with SessionLocal() as db:
   ): Promise<string[]> {
     const markers: string[] = []
     const commandStep = (items: string[]): PhaseRegressionStep => {
-      const marker = makeContextToken('git_success')
+      const marker = makeContextToken(`git_success_${crypto.randomUUID()}`)
       markers.push(marker)
       const command = ['set -eu', ...items, `printf '%s\\n' '${marker}'`].join('\n')
       return {
