@@ -31,12 +31,17 @@ test('PR builds and trusted main warmup share exact artifacts and complete nativ
   const dependencies = steps.find(step => step.id === 'dependencies')
   assert.ok(dependencies.with.path.includes('${{ runner.temp }}/executor-target'))
   assert.ok(dependencies.with.path.includes('${{ runner.temp }}/backend-rs-target'))
-  for (const name of [
-    'Set up Node workspace',
-    'Set up sccache',
+  const nativeBuilds = [
     'Build Windows Wework Electron E2E application',
     'Build Rust Backend Windows E2E gateway',
-  ]) {
+  ]
+  for (const name of nativeBuilds) {
+    assert.equal(
+      steps.find(step => step.name === name).env.CARGO_PROFILE_DEV_DEBUG,
+      '${{ steps.build-key.outputs.devDebug }}'
+    )
+  }
+  for (const name of ['Set up Node workspace', 'Set up sccache', ...nativeBuilds]) {
     assert.equal(
       steps.find(step => step.name === name).if,
       "steps.build-cache.outputs.cache-hit != 'true'"
@@ -84,6 +89,7 @@ test('Windows package reuse follows build inputs and toolchain, independently of
     git('init', '-q')
     write('wework/src/main.ts', 'renderer')
     let before = await key()
+    assert.equal(before.devDebug, '0')
     write('wework/e2e/scenarios.mjs', 'changed test assertions')
     write('wework-mobile/src/components/ChatComposer.test.tsx', 'mobile tests')
     write('wework-mobile/src/domain/chatReducer.test.ts', 'domain tests')

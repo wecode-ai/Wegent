@@ -5,7 +5,11 @@ import { finished } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 
 export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
-  const toolchainDigest = createHash('sha256').update(toolchain).digest('hex')
+  // Both native binaries keep dev assertions. The E2E package does not ship PDBs.
+  const devDebug = '0'
+  const toolchainDigest = createHash('sha256')
+    .update(JSON.stringify({ toolchain, devDebug }))
+    .digest('hex')
   const digest = createHash('sha256').update(`${toolchainDigest}\n`)
   // The packaged client imports this build config from the otherwise excluded test tree.
   const mobileConfig = 'wework/e2e/desktop/modules/mobile-local-payload-builders.mjs'
@@ -59,6 +63,7 @@ export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
   const [[code, signal]] = await Promise.all([once(manifest, 'close'), finished(manifest.stdout)])
   if (code !== 0) throw new Error(`git ls-files failed (${signal ?? code})`)
   return {
+    devDebug,
     key: `Windows-wework-desktop-e2e-v1-${digest.digest('hex')}`,
     toolchain: toolchainDigest,
   }
