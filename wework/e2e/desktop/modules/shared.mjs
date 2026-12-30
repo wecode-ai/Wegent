@@ -1649,6 +1649,7 @@ async function createSingleRootLocalProject(
     )
   }
   await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]', {
+    visible: true,
     timeoutMs,
   })
   await control.command('click', '[data-testid="project-create-local-option"]')

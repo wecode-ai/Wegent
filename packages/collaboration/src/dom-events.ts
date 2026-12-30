@@ -1416,6 +1416,34 @@ export function useHorizontalScrollFade(
   }, [element, enabled]);
 }
 
+// One observer per scrolling list. Keep the rows themselves available to focus and sorting.
+const rowObservers = new WeakMap<Element, IntersectionObserver>()
+const rowListeners = new WeakMap<Element, (visible: boolean) => void>()
+
+export function observeRowProximity(
+  element: HTMLElement,
+  viewport: Element | null,
+  listener: (visible: boolean) => void
+) {
+  if (!viewport || typeof IntersectionObserver === 'undefined') {
+    listener(true)
+    return
+  }
+  let observer = rowObservers.get(viewport)
+  if (!observer) {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) rowListeners.get(entry.target)?.(entry.isIntersecting)
+    }, { root: viewport, rootMargin: '384px 0px' })
+    rowObservers.set(viewport, observer)
+  }
+  rowListeners.set(element, listener)
+  observer.observe(element)
+  return () => {
+    observer.unobserve(element)
+    rowListeners.delete(element)
+  }
+}
+
 const animationObservers = new WeakMap<Document, IntersectionObserver>()
 
 /** Share visibility tracking across looping animations within each window. */

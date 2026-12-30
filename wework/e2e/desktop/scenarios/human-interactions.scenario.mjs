@@ -32,6 +32,7 @@ import {
 } from '../modules/human-interaction-dismiss-all.mjs'
 import {
   readReplyPresentation,
+  selectDesktopView,
   verifyPendingPreview,
   verifyTaskNavigation,
 } from '../modules/workbench-navigation.mjs'
@@ -182,7 +183,7 @@ export function createDesktopScenario({
         })
       }
       await verifyPendingInteractionsTab(control, 0, { openFromMenu: true })
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       await createSingleRootLocalProject(control, workspacePath, 'human-interactions')
       await selectE2EModel(control)
       if (checkpoint === 'human-interactions-issue') {
