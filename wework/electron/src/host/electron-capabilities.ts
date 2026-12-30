@@ -2058,18 +2058,6 @@ export function createElectronCapabilityRouter(
       booleanParam(params, 'active') ?? false
     )
   })
-  router.register('smartApps.takeProxyToken', params =>
-    requiredSmartApps(smartApps).takeProxyToken(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.takeAdditionalProxyTokens', params =>
-    requiredSmartApps(smartApps).takeAdditionalProxyTokens(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.takeContextToken', params =>
-    requiredSmartApps(smartApps).takeContextToken(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.takeDecisionToken', params =>
-    requiredSmartApps(smartApps).takeDecisionToken(stringParam(params, 'installationId'))
-  )
   return router
 }
 

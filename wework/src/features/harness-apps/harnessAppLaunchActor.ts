@@ -180,13 +180,13 @@ export function createHarnessAppLaunchActor(installationId: string) {
         if (started) {
           await harnessAppsApi.stop(installationId)
           unregisterHarnessAppTab(installationId)
-        }
-        await releaseHarnessAppRoutes(installationId, modelApi, decisionApi, {
-          proxyToken,
-          additionalProxyTokens,
-          contextToken,
-          decisionToken,
-        })
+        } else
+          await releaseHarnessAppRoutes(modelApi, decisionApi, {
+            proxyToken,
+            additionalProxyTokens,
+            contextToken,
+            decisionToken,
+          })
         if (!closed) {
           failHarnessAppLaunch(
             installationId,

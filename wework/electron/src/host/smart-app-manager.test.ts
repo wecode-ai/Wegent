@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { SmartAppRuntimeHost } from './smart-app-manager.js'
+import { SmartAppWindows } from './smart-app-windows.js'
 import * as workbenchDshRuntime from '../runtime/workbench-dsh-runtime.js'
 import { WorkbenchRuntimeManager } from '../runtime/workbench-runtime.js'
 import { testNodeRuntime } from '../runtime/test-helpers.js'
@@ -41,6 +42,58 @@ afterEach(async () => {
 })
 
 describe('SmartAppManager', () => {
+  test('keeps only unconfirmed routes when the cleanup renderer is replaced', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workbench-release-'))
+    roots.push(root)
+    const windows = new SmartAppWindows()
+    const active = new Set<string>()
+    const released: string[] = []
+    let interrupted = false
+    const manager = createManager(
+      root,
+      undefined,
+      {},
+      {
+        open: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+        runtime: () => null,
+        unregister: async (_kind, token) => {
+          if (token === 'secondary' && interrupted) throw new Error('Interrupted')
+          if (!active.delete(token)) throw new Error('Duplicate release')
+          released.push(token)
+        },
+      }
+    )
+    for (const windowId of [2, 3]) {
+      windows.setMainReady(true)
+      windows.retain(windowId, 'canvas')
+      for (const token of ['primary', 'context', 'secondary', 'other', 'decision'])
+        active.add(token)
+      manager.storeProxyToken('canvas', 'primary')
+      manager.storeAdditionalProxyTokens('canvas', ['secondary', 'other'])
+      manager.storeContextToken('canvas', 'context')
+      manager.storeDecisionToken('canvas', 'decision')
+      const first = windows.takeUnused(windows.close(windowId))
+      interrupted = true
+      expect(await windows.stopUnused(first, id => manager.stop(id))).toEqual({
+        stopped: [],
+        failed: ['canvas'],
+      })
+      expect(active).toEqual(new Set(['secondary']))
+      windows.setMainReady(false)
+      windows.setMainReady(true)
+      const pending = windows.takeUnused([])
+      interrupted = false
+      expect(await windows.stopUnused(pending, id => manager.stop(id))).toEqual({
+        stopped: ['canvas'],
+        failed: [],
+      })
+      expect(active.size).toBe(0)
+      expect(windows.cleaningUnused('canvas')).toBe(false)
+    }
+    expect(released).toHaveLength(10)
+  })
+
   test('coalesces concurrent closes, isolates failures and preserves intervening reads', async () => {
     const root = await mkdtemp(join(tmpdir(), 'workbench-close-'))
     roots.push(root)
@@ -63,7 +116,8 @@ describe('SmartAppManager', () => {
         close: async id => {
           if (id === 'smart-app:canvas-1') throw new Error('Close interrupted')
         },
-        runningTabIds: () => new Set(),
+        runtime: () => null,
+        unregister: vi.fn().mockResolvedValue(undefined),
       }
     )
     const pending = Promise.allSettled(apps.slice(0, -1).map(app => manager.stop(app.id)))
@@ -126,7 +180,8 @@ describe('SmartAppManager', () => {
           return runtimes.open(input)
         },
         close: id => runtimes.close(id),
-        runningTabIds: () => new Set(runtimes.list().map(item => item.tabId)),
+        runtime: id => runtimes.get(id),
+        unregister: vi.fn().mockResolvedValue(undefined),
       }
     )
     try {
@@ -806,7 +861,8 @@ describe('SmartAppManager', () => {
     const runtimeHost: SmartAppRuntimeHost = {
       open: vi.fn().mockResolvedValue({ url: 'http://127.0.0.1:4173/' }),
       close: vi.fn().mockResolvedValue(undefined),
-      runningTabIds: () => new Set(),
+      runtime: () => null,
+      unregister: vi.fn().mockResolvedValue(undefined),
     }
     const manager = createManager(root, undefined, {}, runtimeHost)
     const archivePath = await createSmartAppArchive(root, validManifest())

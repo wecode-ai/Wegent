@@ -7,7 +7,7 @@ export class SmartAppWindows {
   private readonly apps = new Map<number, Set<string>>()
   // Development previews share a process, but are not canvas capture targets.
   private readonly previews = new Map<number, Map<string, Set<string>>>()
-  private readonly previewCounts = new Map<string, number>()
+  private readonly previewWindows = new Map<string, Set<number>>()
   private readonly pending = new Set<string>()
   private readonly cleaning = new Set<string>()
   private readonly stopped = new Map<number, Set<string>>()
@@ -55,6 +55,20 @@ export class SmartAppWindows {
 
   cleaned(id: string): boolean {
     return this.cleaning.delete(id)
+  }
+
+  async stopUnused(ids: readonly string[], stop: (id: string) => Promise<void>) {
+    const claimed = [...new Set(ids)].filter(id => this.cleaningUnused(id))
+    // Dispatch together so the manager only parses and writes the registry once.
+    const results = await Promise.allSettled(claimed.map(stop))
+    const stopped: string[] = []
+    const failed: string[] = []
+    for (const [index, result] of results.entries()) {
+      const id = claimed[index]
+      if (result.status === 'rejected') failed.push(id)
+      else if (this.cleaned(id)) stopped.push(id)
+    }
+    return { stopped, failed }
   }
 
   // A catalog refresh may already be waiting for the Web Lock when the stop
@@ -110,7 +124,7 @@ export class SmartAppWindows {
   }
 
   unused(installationId: string): boolean {
-    return !this.windows.has(installationId) && !this.previewCounts.has(installationId)
+    return !this.windows.has(installationId) && !this.previewWindows.has(installationId)
   }
 
   retainPreview(windowId: number, id: string, view: string): void {
@@ -120,7 +134,9 @@ export class SmartAppWindows {
     views.add(view)
     apps.set(id, views)
     this.previews.set(windowId, apps)
-    this.previewCounts.set(id, (this.previewCounts.get(id) ?? 0) + 1)
+    const windows = this.previewWindows.get(id) ?? new Set<number>()
+    windows.add(windowId)
+    this.previewWindows.set(id, windows)
     this.pending.delete(id)
     this.cleaning.delete(id)
   }
@@ -129,20 +145,38 @@ export class SmartAppWindows {
     const apps = this.previews.get(windowId)
     const views = apps?.get(id)
     if (!apps || !views?.delete(view)) return false
-    if (!views.size) apps.delete(id)
+    if (!views.size) {
+      apps.delete(id)
+      const windows = this.previewWindows.get(id)
+      windows?.delete(windowId)
+      if (!windows?.size) this.previewWindows.delete(id)
+    }
     if (!apps.size) this.previews.delete(windowId)
-    const count = this.previewCounts.get(id)!
-    if (count > 1) this.previewCounts.set(id, count - 1)
-    else this.previewCounts.delete(id)
     return this.unused(id)
   }
 
   exclusivePreview(windowId: number, id: string, view: string): boolean {
     return (
       !this.windows.has(id) &&
-      this.previewCounts.get(id) === 1 &&
+      this.previewWindows.get(id)?.size === 1 &&
+      this.previews.get(windowId)?.get(id)?.size === 1 &&
       this.previews.get(windowId)?.get(id)?.has(view) === true
     )
+  }
+
+  // Invalidate the exact views before another launch can reuse this installation.
+  stopPreviews(id: string): Map<number, string[]> {
+    const stopped = new Map<number, string[]>()
+    for (const windowId of this.previewWindows.get(id) ?? []) {
+      const apps = this.previews.get(windowId)
+      const views = apps?.get(id)
+      if (!apps || !views) continue
+      stopped.set(windowId, [...views])
+      apps.delete(id)
+      if (!apps.size) this.previews.delete(windowId)
+    }
+    this.previewWindows.delete(id)
+    return stopped
   }
 
   // A reloaded renderer keeps its WebContents ID but may restore a different

@@ -133,13 +133,13 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
         const retained = await operation?.()
         if (!operation) await harnessAppsApi.stop(installation.id)
         stopHarnessAppTabs(installation.id, workspaceTabs.closeTabs)
-        await releaseHarnessAppRoutes(
-          installation.id,
-          services.localHarnessModelApi,
-          services.localDecisionRouterApi,
-          retained
-        )
         await window.weworkElectronLifecycle?.smartAppWindow?.('stopped', installation.id)
+        if (retained)
+          await releaseHarnessAppRoutes(
+            services.localHarnessModelApi,
+            services.localDecisionRouterApi,
+            retained
+          )
       })
       if (refresh) await onRefresh()
       return true

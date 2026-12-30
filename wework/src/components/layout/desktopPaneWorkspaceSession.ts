@@ -612,7 +612,10 @@ export function createDesktopPaneWorkspaceSession(
             }
             if (accountOwner !== group) {
               const previous = group.sessions.get(next.paneKey)
-              previous?.retire(false)
+              if (previous) {
+                previous.retire(false)
+                browserService.adoptPreviews()
+              }
               owners.set(next.workspaceTabId, group)
               accountOwner = group
               group.sessions.set(next.paneKey, { retire })

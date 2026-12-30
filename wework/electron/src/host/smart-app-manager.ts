@@ -81,7 +81,11 @@ export interface SmartAppSavedExport extends SmartAppExport {
 export interface SmartAppRuntimeHost {
   open(launch: WorkbenchRuntimeLaunch): Promise<WorkbenchRuntimeSnapshot>
   close(tabId: string): Promise<void>
-  runningTabIds(): ReadonlySet<string>
+  runtime(tabId: string): WorkbenchRuntimeSnapshot | null
+  unregister(
+    route: 'harness_proxy' | 'harness_context' | 'decision_proxy',
+    token: string
+  ): Promise<void>
 }
 
 export interface SmartAppManagerOptions {
@@ -177,7 +181,14 @@ export class SmartAppManager {
   private readonly additionalProxyTokens = new Map<string, string[]>()
   private readonly contextTokens = new Map<string, string>()
   private readonly decisionTokens = new Map<string, string>()
-  private readonly startupIds = new Map<string, string>()
+  private readonly startups = new Map<
+    string,
+    {
+      id: string
+      pid: number | null
+      installation: SmartAppInstallation
+    }
+  >()
   private readonly verificationService: SmartAppVerificationService
   private operation = Promise.resolve()
   private pendingStops?: { ids: Set<string>; result: Promise<Map<string, unknown>> }
@@ -226,7 +237,7 @@ export class SmartAppManager {
       const installations = installationId
         ? registry.filter(item => item.id === installationId)
         : registry
-      const running = this.options.runtimeHost()?.runningTabIds() ?? new Set()
+      const runtimeHost = this.options.runtimeHost()
       let changed = false
       for (const installation of installations) {
         if (!installation.source) {
@@ -237,7 +248,7 @@ export class SmartAppManager {
           changed = (await refreshLinkedInstallation(installation)) || changed
         }
         changed = this.syncGrantedCapabilities(installation) || changed
-        const active = running.has(tabId(installation.id))
+        const active = Boolean(runtimeHost?.runtime(tabId(installation.id)))
         const state = active ? 'running' : installation.state === 'failed' ? 'failed' : 'installed'
         if (
           installation.state !== state ||
@@ -385,7 +396,7 @@ export class SmartAppManager {
       if (installation.source === 'market') {
         throw new Error('Copy the marketplace Smart app before editing its plugins')
       }
-      if (this.options.runtimeHost()?.runningTabIds().has(tabId(installationId))) {
+      if (this.options.runtimeHost()?.runtime(tabId(installationId))) {
         throw new Error('Stop the Smart app before adding a DSH plugin')
       }
       const packageRoot = await requiredSmartAppDirectory(
@@ -492,7 +503,7 @@ export class SmartAppManager {
         input.smartAppId === null || input.smartAppId === undefined
           ? preview.manifest.name
           : `market-${input.smartAppId}`
-      const running = this.options.runtimeHost()?.runningTabIds().has(tabId(id)) ?? false
+      const running = Boolean(this.options.runtimeHost()?.runtime(tabId(id)))
       observe?.('running_guard', running)
       if (running) {
         throw new Error('Stop the Smart app before installing a new version')
@@ -566,10 +577,11 @@ export class SmartAppManager {
         input.decisionProtocolVersion
       )
       const id = tabId(installation.id)
-      if (runtimeHost.runningTabIds().has(id)) {
+      if (runtimeHost.runtime(id)) {
         return installation
       }
-      this.startupIds.delete(installation.id)
+      this.startups.delete(installation.id)
+      await this.unregisterRoutes(installation.id, runtimeHost)
       // Validate every handle before starting. A native close can destroy the
       // requesting renderer before it receives the response, so the host must
       // already own the registrations when the runtime becomes observable.
@@ -580,10 +592,6 @@ export class SmartAppManager {
       if (decision && !decisionRoute) throw new Error('Missing Smart app decision route')
       if (additional.length && additional.length !== additionalModels.length)
         throw new Error('Smart app model route count does not match')
-      if (proxy) this.storeProxyToken(installation.id, proxy)
-      if (additional.length) this.storeAdditionalProxyTokens(installation.id, additional)
-      if (context) this.storeContextToken(installation.id, context)
-      if (decision) this.storeDecisionToken(installation.id, decision)
       let opened = false
       try {
         const prepared = await prepareWorkbenchDshLaunch({
@@ -616,7 +624,16 @@ export class SmartAppManager {
         installation.runtimeVersion = prepared.version
         installation.error = null
         await this.writeRegistry(installations)
-        if (input.startupId) this.startupIds.set(installation.id, input.startupId)
+        if (proxy) this.storeProxyToken(installation.id, proxy)
+        if (additional.length) this.storeAdditionalProxyTokens(installation.id, additional)
+        if (context) this.storeContextToken(installation.id, context)
+        if (decision) this.storeDecisionToken(installation.id, decision)
+        if (input.startupId)
+          this.startups.set(installation.id, {
+            id: input.startupId,
+            pid: runtime.pid,
+            installation: { ...installation },
+          })
         return installation
       } catch (error) {
         if (opened) await runtimeHost.close(id)
@@ -633,10 +650,17 @@ export class SmartAppManager {
   // start. A different running instance must never be mistaken for this one.
   startResult(installationId: string, startupId: string) {
     return this.serial(async () => {
-      if (!this.requiredRuntimeHost().runningTabIds().has(tabId(installationId))) return null
-      if (this.startupIds.get(installationId) !== startupId)
+      const runtime = this.requiredRuntimeHost().runtime(tabId(installationId))
+      if (!runtime) return null
+      const launch = this.startups.get(installationId)
+      if (
+        !launch ||
+        launch.id !== startupId ||
+        launch.pid !== runtime.pid ||
+        launch.installation.webUrl !== runtime.url
+      )
         throw new Error('A different Smart app launch is running')
-      return requiredInstallation(await this.readRegistry(), installationId)
+      return launch.installation
     })
   }
 
@@ -659,8 +683,10 @@ export class SmartAppManager {
     if (this.pendingStops?.ids === ids) this.pendingStops = undefined
     for (const id of ids) {
       try {
-        await this.options.runtimeHost()?.close(tabId(id))
-        this.startupIds.delete(id)
+        const host = this.requiredRuntimeHost()
+        await host.close(tabId(id))
+        this.startups.delete(id)
+        await this.unregisterRoutes(id, host)
       } catch (error) {
         failures.set(id, error)
       }
@@ -704,7 +730,7 @@ export class SmartAppManager {
       const installation = requiredInstallation(installations, installationId)
       if (
         updates.modelKey !== undefined &&
-        this.options.runtimeHost()?.runningTabIds().has(tabId(installationId))
+        this.options.runtimeHost()?.runtime(tabId(installationId))
       ) {
         throw new Error('Stop the Smart app before changing its model')
       }
@@ -736,7 +762,7 @@ export class SmartAppManager {
       )
         throw new Error('Installation changed during confirmation')
       await this.options.runtimeHost()?.close(tabId(installationId))
-      this.startupIds.delete(installationId)
+      this.startups.delete(installationId)
       if (installation.source !== 'linked') {
         await rm(dirname(installation.packagePath), { recursive: true, force: true })
       }
@@ -844,6 +870,32 @@ export class SmartAppManager {
       redirect: 'error',
     })
     if (!response.ok) throw new Error(`Smart app upload failed with HTTP ${response.status}`)
+  }
+
+  // Keep failed registrations on the host across renderer shutdown. The next
+  // close or start drains only outstanding routes, under the manager's lock.
+  private async unregisterRoutes(id: string, host: SmartAppRuntimeHost) {
+    const release = async (
+      tokens: Map<string, string>,
+      kind: Parameters<SmartAppRuntimeHost['unregister']>[0]
+    ) => {
+      const token = tokens.get(id)
+      if (!token) return
+      await host.unregister(kind, token)
+      tokens.delete(id)
+    }
+    const additional = this.additionalProxyTokens.get(id) ?? []
+    const [primary, context, decision, ...extra] = await Promise.allSettled([
+      release(this.proxyTokens, 'harness_proxy'),
+      release(this.contextTokens, 'harness_context'),
+      release(this.decisionTokens, 'decision_proxy'),
+      ...additional.map(token => host.unregister('harness_proxy', token)),
+    ])
+    const pending = additional.filter((_, index) => extra[index].status === 'rejected')
+    if (pending.length) this.additionalProxyTokens.set(id, pending)
+    else this.additionalProxyTokens.delete(id)
+    if (pending.length || [primary, context, decision].some(result => result.status === 'rejected'))
+      throw new Error('Could not release all Smart app routes')
   }
 
   storeProxyToken(installationId: string, token: string): void {

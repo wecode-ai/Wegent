@@ -4,11 +4,11 @@ declare global {
   interface Window {
     weworkElectronLifecycle?: {
       restoreSmartAppWindows?(ids: string[]): Promise<void>
+      stopUnusedSmartApps?(ids: string[]): Promise<{ stopped: string[]; failed: string[] }>
       smartAppWindow?(
         action:
           | 'retain'
           | 'release'
-          | 'unused'
           | 'cleaned'
           | 'stopped'
           | 'confirm-stop'
@@ -19,7 +19,7 @@ declare global {
         previewId?: string
       ): Promise<boolean>
       onSmartAppsUnused?(listener: (ids: string[]) => void): () => void
-      onSmartAppStopped?(listener: (id: string) => void): () => void
+      onSmartAppStopped?(listener: (id: string, previewIds: string[]) => void): () => void
       onSystemResume(listener: () => void): () => void
       setBrowserOpenTarget?(id: string, target: BrowserOpenTarget | null): void
       onWindowFocusChanged?(listener: (focused: boolean) => void): () => void

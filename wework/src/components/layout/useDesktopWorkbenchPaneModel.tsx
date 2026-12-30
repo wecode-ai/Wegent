@@ -1334,8 +1334,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onLocalHarnessSessionClose: props.onLocalHarnessSessionClose,
     paneActive: paneContext.paneActive,
     paneVisible: paneContext.paneVisible,
-    services: paneContext.services,
-    workspaceTabId: paneContext.workspaceTabId,
     t: paneContext.t,
     currentRuntimeTask: paneContext.currentRuntimeTask,
     currentProject: paneContext.currentProject,

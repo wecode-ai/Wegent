@@ -278,6 +278,7 @@ export function useDesktopPaneBrowserActions({
           localHarnessModelApi: services.localHarnessModelApi,
           localDecisionRouterApi: services.localDecisionRouterApi,
           missingWebUrlMessage,
+          sharedMessage: t('workbench.smart_app_preview_shared'),
           notFoundMessage: t('workbench.smart_app_preview_not_found', '找不到要预览的智能工作台'),
         })
         if (!running || !isCurrent()) return

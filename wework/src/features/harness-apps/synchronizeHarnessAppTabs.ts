@@ -1,16 +1,14 @@
 import { harnessAppsApi } from '@/api/local/harnessApps'
-import { createLocalAppServices } from '@/api/local/localServices'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { workspaceAppInstallations } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { notifyHarnessAppInstallationsChanged } from './harnessAppInstallationsChanged'
 import { updateHarnessAppTabState } from './harnessAppLaunchState'
-import { releaseHarnessAppRoutes } from './harnessAppRoutes'
-import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
+import { releaseUnusedRuntimes, runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
 
 function updateWindow(
   installationId: string,
-  action: 'retain' | 'release' | 'unused' | 'release-preview',
+  action: 'retain' | 'release' | 'release-preview',
   previewId?: string
 ) {
   return runHarnessAppRuntimeOperation(installationId, async () => {
@@ -20,13 +18,7 @@ function updateWindow(
     if (action === 'retain' || !unused) return
     // The last tab may destroy its renderer immediately. The primary window
     // owns cleanup and acknowledges it only after both operations finish.
-    const services = createLocalAppServices()
     await harnessAppsApi.stop(installationId)
-    await releaseHarnessAppRoutes(
-      installationId,
-      services.localHarnessModelApi,
-      services.localDecisionRouterApi
-    )
     await update('cleaned', installationId)
     notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
   }).catch(error => {
@@ -34,7 +26,14 @@ function updateWindow(
   })
 }
 
+const previewClosers = new Map<string, () => void>()
+
+export function trackHarnessAppPreview(viewId: string, close: () => void) {
+  previewClosers.set(viewId, close)
+}
+
 export function releaseHarnessAppPreview(preview: { installationId: string; viewId: string }) {
+  previewClosers.delete(preview.viewId)
   return updateWindow(preview.installationId, 'release-preview', preview.viewId)
 }
 
@@ -48,7 +47,13 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
   if (label !== 'main' && !label.startsWith('workspace-')) return
   const session = {}
   owner = session
-  const unsubscribeStop = window.weworkElectronLifecycle?.onSmartAppStopped?.(id => {
+  const unsubscribeStop = window.weworkElectronLifecycle?.onSmartAppStopped?.((id, previewIds) => {
+    for (const view of previewIds) {
+      const close = previewClosers.get(view)
+      previewClosers.delete(view)
+      close?.()
+    }
+    if (!current?.has(id)) return
     // A delayed explicit stop must not close a newly started canvas.
     void runHarnessAppRuntimeOperation(id, async () => {
       const stopped = await window.weworkElectronLifecycle?.smartAppWindow?.('confirm-stop', id)
@@ -62,7 +67,14 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
       ? window.weworkElectronLifecycle?.onSmartAppsUnused?.(ids => {
           // A native window close can destroy its renderer without a tab action.
           // Recheck under the same lock in case another window has since opened.
-          for (const id of ids) void updateWindow(id, 'unused')
+          void releaseUnusedRuntimes(ids, async claimed => {
+            const stop = window.weworkElectronLifecycle?.stopUnusedSmartApps
+            if (!stop) throw new Error('Smart app window tracking is unavailable')
+            const { stopped, failed } = await stop(claimed)
+            for (const installationId of stopped)
+              notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
+            if (failed.length) throw new Error(`Failed to stop ${failed.length} unused Smart apps`)
+          }).catch(error => console.error('[Wework] Smart app cleanup failed', error))
         })
       : undefined
   const synchronize = (next: ReadonlySet<string>) => {

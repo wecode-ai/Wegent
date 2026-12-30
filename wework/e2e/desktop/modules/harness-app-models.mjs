@@ -518,7 +518,8 @@ async function verifyCloseDuringTokenHandoff(
     // The host now retains all model routes in start, before returning the
     // running installation. Hold its response before the renderer publishes it.
     await armHostResponse(gates, ids[0], 'smartApps.start')
-    await armHostResponse(gates, ids[1], 'smartApps.takeAdditionalProxyTokens')
+    // The host acknowledges stop only after it unregisters every route.
+    await armHostResponse(gates, ids[1], 'smartApps.stop')
     await selectOwnedAppsTab(control, ownedTabId, uiTimeoutMs)
     await control.command(
       'clickWhenEnabled',
@@ -578,6 +579,7 @@ async function verifyCloseDuringTokenHandoff(
     assert.equal(await gates.read(ids[2]), null, 'Reopening raced the old token handoff')
     await gates.release(ids[0])
     await gates.wait(ids[1])
+    await waitForReleasedRoutes(oldRoutes, 60_000)
     assert.equal(await gates.read(ids[2]), null, 'Reopening raced the old route release')
     await gates.release(ids[1])
     await gates.wait(ids[2], undefined, 600_000)

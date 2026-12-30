@@ -103,6 +103,18 @@ describe('Smart app window ownership', () => {
       expect(windows.unused('canvas')).toBe(false)
       expect(windows.releasePreview(windowId, 'canvas', 'first')).toBe(true)
       expect(windows.releasePreview(windowId, 'canvas', 'first')).toBe(false)
+      windows.retainPreview(1, 'canvas', 'primary')
+      windows.retainPreview(2, 'canvas', 'secondary')
+      windows.retainPreview(2, 'other', 'separate')
+      expect(windows.stopPreviews('canvas')).toEqual(
+        new Map([
+          [1, ['primary']],
+          [2, ['secondary']],
+        ])
+      )
+      expect(windows.unused('canvas')).toBe(true)
+      expect(windows.releasePreview(2, 'other', 'separate')).toBe(true)
+      expect(windows.stopPreviews('canvas').size).toBe(0)
       windows.retainPreview(windowId, 'canvas', 'third')
       windows.retain(1, 'canvas')
       expect(windows.restore(windowId, new Set(windowId === 1 ? ['canvas'] : []))).toEqual([])

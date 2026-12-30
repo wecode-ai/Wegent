@@ -28,7 +28,8 @@ export function createManager(
   runtimeHost: SmartAppRuntimeHost = {
     open: vi.fn(),
     close: vi.fn(),
-    runningTabIds: () => new Set(),
+    runtime: () => null,
+    unregister: vi.fn().mockResolvedValue(undefined),
   }
 ): SmartAppManager {
   return new SmartAppManager({

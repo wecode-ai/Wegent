@@ -13,7 +13,10 @@ import {
   isDuplicateBrowserPopupRequest,
 } from '@/features/browser-tabs/browserPopupRouting'
 import { consumeSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
-import { releaseHarnessAppPreview } from '@/features/harness-apps/synchronizeHarnessAppTabs'
+import {
+  releaseHarnessAppPreview,
+  trackHarnessAppPreview,
+} from '@/features/harness-apps/synchronizeHarnessAppTabs'
 import type { WorkbenchPaneWorkspaceState } from './desktopWorkbenchMainHelpers'
 import {
   browserLabelForRightWorkspaceTab,
@@ -161,7 +164,57 @@ export function createDesktopPaneBrowserService(
       )
     }, label)
   }
+  function closePreviews(
+    removed: ReadonlyArray<readonly [RightWorkspaceBrowserTab, RightWorkspaceBrowserState]>,
+    stopped = false
+  ) {
+    if (!removed.length) return
+    const snapshot = state.getSnapshot()
+    const states = snapshot.browserStates
+    const next = { ...states }
+    for (const [tab, browser] of removed) {
+      resources.smartAppDevelopmentPreviewRequestsRef.current.set(
+        tab,
+        (resources.smartAppDevelopmentPreviewRequestsRef.current.get(tab) ?? 0) + 1
+      )
+      if (!stopped && browser.developmentPreview)
+        void releaseHarnessAppPreview(browser.developmentPreview)
+      delete next[tab]
+    }
+    void closeEmbeddedBrowsers(removed.map(([, browser]) => browser)).catch(error =>
+      console.error('Failed to close Smart app browsers with their workspace tabs:', error)
+    )
+    const closedTabs = new Set(removed.map(([tab]) => tab))
+    recordBrowserStatesDelta(states, next, [...closedTabs])
+    const tabs = snapshot.rightPanelTabs.filter(
+      tab => !closedTabs.has(tab as RightWorkspaceBrowserTab)
+    )
+    state.replaceSnapshot({
+      ...snapshot,
+      browserStates: next,
+      rightPanelTabs: tabs,
+      rightPanelOpen: tabs.length ? snapshot.rightPanelOpen : false,
+      rightPanelExpanded: tabs.length ? snapshot.rightPanelExpanded : false,
+      rightPanelView: !tabs.length
+        ? 'launcher'
+        : closedTabs.has(snapshot.rightPanelView as RightWorkspaceBrowserTab)
+          ? tabs[tabs.length - 1]
+          : snapshot.rightPanelView,
+    })
+  }
+  function trackPreview(tab: RightWorkspaceBrowserTab, viewId: string) {
+    trackHarnessAppPreview(viewId, () => {
+      const browser = state.getSnapshot().browserStates[tab]
+      if (browser?.developmentPreview?.viewId === viewId) closePreviews([[tab, browser]], true)
+    })
+  }
   return {
+    adoptPreviews() {
+      for (const [tab, browser] of Object.entries(state.getSnapshot().browserStates)) {
+        const preview = browser?.developmentPreview
+        if (preview) trackPreview(tab as RightWorkspaceBrowserTab, preview.viewId)
+      }
+    },
     reconcile(next: DesktopPaneBrowserInput) {
       input = next
       running = true
@@ -256,17 +309,19 @@ export function createDesktopPaneBrowserService(
       if (next.active && !previousActive) {
         const preview = consumeSmartAppDevelopmentPreview()
         if (preview) {
+          const viewId = crypto.randomUUID()
           const tab = next.openBrowserTab(null, undefined, {
             label: preview.displayName,
             developmentPreview: {
               installationId: preview.installationId,
-              viewId: crypto.randomUUID(),
+              viewId,
               displayName: preview.displayName,
               workspaceTabId: next.workspaceTabId,
               status: 'starting',
               verificationStatus: 'unverified',
             },
           })
+          trackPreview(tab, viewId)
           void next.loadSmartPreview(tab, preview.installationId, false, preview.displayName)
         }
       }
@@ -282,37 +337,7 @@ export function createDesktopPaneBrowserService(
           ? [[tab as RightWorkspaceBrowserTab, browser] as const]
           : []
       })
-      if (!removed.length) return
-      const next = { ...states }
-      for (const [tab, browser] of removed) {
-        resources.smartAppDevelopmentPreviewRequestsRef.current.set(
-          tab,
-          (resources.smartAppDevelopmentPreviewRequestsRef.current.get(tab) ?? 0) + 1
-        )
-        if (browser.developmentPreview) void releaseHarnessAppPreview(browser.developmentPreview)
-        delete next[tab]
-      }
-      void closeEmbeddedBrowsers(removed.map(([, browser]) => browser)).catch(error =>
-        console.error('Failed to close Smart app browsers with their workspace tabs:', error)
-      )
-      const closedTabs = new Set(removed.map(([tab]) => tab))
-      recordBrowserStatesDelta(states, next, [...closedTabs])
-      const snapshot = state.getSnapshot()
-      const tabs = snapshot.rightPanelTabs.filter(
-        tab => !closedTabs.has(tab as RightWorkspaceBrowserTab)
-      )
-      state.replaceSnapshot({
-        ...snapshot,
-        browserStates: next,
-        rightPanelTabs: tabs,
-        rightPanelOpen: tabs.length ? snapshot.rightPanelOpen : false,
-        rightPanelExpanded: tabs.length ? snapshot.rightPanelExpanded : false,
-        rightPanelView: !tabs.length
-          ? 'launcher'
-          : closedTabs.has(snapshot.rightPanelView as RightWorkspaceBrowserTab)
-            ? tabs[tabs.length - 1]
-            : snapshot.rightPanelView,
-      })
+      closePreviews(removed)
     },
     suspend() {
       running = false

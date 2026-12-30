@@ -6,6 +6,10 @@ import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 import { persistWorkspaceTabs, workspaceTabRoute, createWorkspaceRouteTab } from './workspaceTabs'
 import { useNamedWorkspaceTab } from './workspaceTabTitles'
 import {
+  releaseUnusedRuntimes,
+  runHarnessAppRuntimeOperation,
+} from '../harness-apps/harnessAppRuntimeOperations'
+import {
   clearStagedWorkspaceTabTransfer,
   consumeWorkspaceTabTransfer,
   publishWorkspaceTabTransferState,
@@ -13,6 +17,35 @@ import {
 } from './workspaceTabTransfer'
 
 describe('workspace tab transfer state', () => {
+  test('holds a native window cleanup batch through the close and a queued reopen', async () => {
+    const ids = Array.from({ length: 64 }, (_, i) => 'view-' + i)
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const order: string[] = []
+    const close = releaseUnusedRuntimes(ids, async batch => {
+      entered.resolve()
+      expect(new Set(batch)).toEqual(new Set(ids))
+      await resume.promise
+      order.push('closed')
+    })
+    try {
+      await entered.promise
+      const reopen = runHarnessAppRuntimeOperation(ids[1], async () => {
+        order.push('reopened')
+      })
+      await runHarnessAppRuntimeOperation('sibling', async () => {
+        order.push('unrelated')
+      })
+      expect(order).toEqual(['unrelated'])
+      resume.resolve()
+      await Promise.all([close, reopen])
+      expect(order).toEqual(['unrelated', 'closed', 'reopened'])
+    } finally {
+      resume.resolve()
+      await close
+    }
+  })
+
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()

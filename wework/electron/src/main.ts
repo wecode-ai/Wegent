@@ -2634,12 +2634,17 @@ function installIpc(): void {
         new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
       )
         throw new Error('Invalid Smart app window operation')
-      if (action === 'restore') {
+      if (action === 'restore' || (action === 'unused' && label === 'main')) {
         if (
           !Array.isArray(installationId) ||
           !installationId.every(id => typeof id === 'string' && id.trim())
         )
           throw new Error('Invalid Smart app window snapshot')
+        if (action === 'unused') {
+          const manager = smartApps
+          if (!manager) throw new Error('Smart app manager is unavailable')
+          return smartAppWindows.stopUnused(installationId, id => manager.stop(id))
+        }
         if (label === 'main') smartAppWindows.setMainReady(true)
         notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
         return
@@ -2672,8 +2677,6 @@ function installIpc(): void {
         notifyUnusedSmartApps([installationId])
         return false
       }
-      if (action === 'unused' && label === 'main')
-        return smartAppWindows.cleaningUnused(installationId)
       if (action === 'cleaned' && label === 'main') return smartAppWindows.cleaned(installationId)
       if (action === 'can-start') return smartAppWindows.canStart(event.sender.id, installationId)
       if (action === 'stopped' || action === 'confirm-stop') {
@@ -2683,14 +2686,16 @@ function installIpc(): void {
         )
           return false
         const owners = smartAppWindows.owners(installationId)
-        if (!owners || desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)) return false
-        if (action === 'confirm-stop') return owners.has(event.sender.id)
-        for (const owner of owners) {
-          if (owner === event.sender.id) continue
+        if (desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)) return false
+        if (action === 'confirm-stop') return owners?.has(event.sender.id) === true
+        const previews = smartAppWindows.stopPreviews(installationId)
+        for (const owner of new Set([...(owners ?? []), ...previews.keys()])) {
+          const stopTabs = owner !== event.sender.id && owners?.has(owner)
+          if (!stopTabs && !previews.has(owner)) continue
           const target = webContents.fromId(owner)
           if (target && !target.isDestroyed()) {
-            smartAppWindows.markStopped(owner, installationId)
-            target.send('window:smart-app-stopped', installationId)
+            if (stopTabs) smartAppWindows.markStopped(owner, installationId)
+            target.send('window:smart-app-stopped', installationId, previews.get(owner) ?? [])
           }
         }
         return true
@@ -3038,7 +3043,15 @@ function smartAppRuntimeHost(): SmartAppRuntimeHost | null {
   return {
     open: launch => runtime.openWorkbenchRuntime(launch),
     close: tabId => runtime.closeWorkbenchRuntime(tabId),
-    runningTabIds: () => new Set(runtime.diagnostics().workbenchRuntimes.map(item => item.tabId)),
+    runtime: id => runtime.workbenchRuntime(id),
+    unregister: async (route, token) => {
+      const result = await runtime.requestExecutor<{ unregistered: boolean }>(
+        `runtime.${route}.unregister`,
+        { token }
+      )
+      if (result?.unregistered !== true)
+        throw new Error('Smart app route release was not confirmed')
+    },
   }
 }
 

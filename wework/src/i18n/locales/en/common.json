@@ -2910,6 +2910,7 @@
     "smart_app_preview_ready": "DSH development preview · Reload after file changes",
     "smart_app_preview_refresh": "Refresh page",
     "smart_app_preview_reload": "Reload DSH",
+    "smart_app_preview_shared": "Other tabs are using this workbench. Save your work and close those tabs before reloading DSH or adding a plugin.",
     "smart_app_preview_add_plugins": "Add plugins",
     "smart_app_preview_verify": "Verify",
     "smart_app_preview_verification_unverified": "Not verified",

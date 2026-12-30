@@ -6,11 +6,12 @@ import {
 } from './capability-router.js'
 
 describe('HostCapabilityRouter', () => {
-  test('accepts route handles only at launch and takes decision and proxy routes separately', () => {
+  test('keeps route ownership in the host from launch through stop', () => {
     expect(HOST_CAPABILITIES).toContain('smartApps.start')
     expect(HOST_CAPABILITIES.filter(name => name.startsWith('smartApps.store'))).toEqual([])
-    expect(HOST_CAPABILITIES).toContain('smartApps.takeProxyToken')
-    expect(HOST_CAPABILITIES).toContain('smartApps.takeDecisionToken')
+    expect(HOST_CAPABILITIES).toContain('smartApps.startResult')
+    expect(HOST_CAPABILITIES).toContain('smartApps.stop')
+    expect(HOST_CAPABILITIES.filter(name => name.startsWith('smartApps.take'))).toEqual([])
   })
 
   test('dispatches only explicitly granted capabilities', async () => {

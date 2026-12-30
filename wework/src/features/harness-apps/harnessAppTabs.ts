@@ -1,8 +1,6 @@
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { workspaceTabForRoute } from '@/features/workspace-tabs/workspaceDisplayTabs'
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-
 import { getHarnessAppTabState, updateHarnessAppTabState } from './harnessAppLaunchState'
 
 export function harnessAppKey(installationId: string): string {
@@ -43,28 +41,6 @@ export function openHarnessAppTab(
   if (existing) workspaceTabs.selectTab(existing.id)
   else
     workspaceTabs.openTab('auxiliary', { title: installation.manifest.displayName, contentRoute })
-}
-
-export function takeHarnessAppProxyToken(installationId: string): Promise<string | null> {
-  return invokeDesktopHost<string | null>('smartApps.takeProxyToken', { installationId })
-}
-
-export async function takeHarnessAppAdditionalProxyTokens(
-  installationId: string
-): Promise<string[]> {
-  const tokens = await invokeDesktopHost<string[] | null | undefined>(
-    'smartApps.takeAdditionalProxyTokens',
-    { installationId }
-  )
-  return Array.isArray(tokens) ? tokens : []
-}
-
-export function takeHarnessAppContextToken(installationId: string): Promise<string | null> {
-  return invokeDesktopHost<string | null>('smartApps.takeContextToken', { installationId })
-}
-
-export function takeHarnessAppDecisionToken(installationId: string): Promise<string | null> {
-  return invokeDesktopHost<string | null>('smartApps.takeDecisionToken', { installationId })
 }
 
 /**

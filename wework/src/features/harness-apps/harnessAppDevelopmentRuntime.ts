@@ -5,11 +5,7 @@ import {
 } from '@/api/local/harnessApps'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import {
-  harnessAppDecisionScope,
-  registerHarnessAppTab,
-  unregisterHarnessAppTab,
-} from './harnessAppTabs'
+import { harnessAppDecisionScope } from './harnessAppTabs'
 import { registerAdditionalHarnessAppModels } from './harnessAppModelRoutes'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
@@ -23,30 +19,35 @@ interface StartHarnessAppDevelopmentRuntimeInput {
   isCurrent(): boolean
   reload: boolean
   notFoundMessage: string
+  sharedMessage: string
   modelOptions: LocalHarnessModelOption[]
   localHarnessModelApi?: LocalHarnessModelApi
   localDecisionRouterApi?: LocalDecisionRouterApi
   missingWebUrlMessage: string
 }
 
-async function stopPreviewRuntime(
-  installationId: string,
-  localHarnessModelApi?: LocalHarnessModelApi,
-  localDecisionRouterApi?: LocalDecisionRouterApi
-): Promise<void> {
-  await harnessAppsApi.stop(installationId)
-  unregisterHarnessAppTab(installationId)
-  await releaseHarnessAppRoutes(installationId, localHarnessModelApi, localDecisionRouterApi)
+async function retainPreview(installationId: string, viewId: string) {
+  const update = window.weworkElectronLifecycle?.smartAppWindow
+  if (!update) throw new Error('Smart app window tracking is unavailable')
+  return update('retain-preview', installationId, viewId)
 }
 
-export function stopHarnessAppDevelopmentRuntime(
-  installationId: string,
-  localHarnessModelApi?: LocalHarnessModelApi,
-  localDecisionRouterApi?: LocalDecisionRouterApi
+export async function addHarnessAppPreviewPlugin(
+  { installationId, viewId }: { installationId: string; viewId: string },
+  pluginSpec: string,
+  sharedMessage: string,
+  isCurrent: () => boolean,
+  beforeStop: () => Promise<void>
 ) {
-  return runHarnessAppRuntimeOperation(installationId, () =>
-    stopPreviewRuntime(installationId, localHarnessModelApi, localDecisionRouterApi)
-  )
+  return runHarnessAppRuntimeOperation(installationId, async () => {
+    if (!isCurrent()) return
+    if (!(await retainPreview(installationId, viewId))) throw new Error(sharedMessage)
+    if (!isCurrent()) return
+    await beforeStop()
+    if (!isCurrent()) return
+    await harnessAppsApi.stop(installationId)
+    await harnessAppsApi.addPlugin(installationId, pluginSpec)
+  })
 }
 
 export async function startHarnessAppDevelopmentRuntime({
@@ -55,6 +56,7 @@ export async function startHarnessAppDevelopmentRuntime({
   isCurrent,
   reload,
   notFoundMessage,
+  sharedMessage,
   modelOptions,
   localHarnessModelApi,
   localDecisionRouterApi,
@@ -65,18 +67,13 @@ export async function startHarnessAppDevelopmentRuntime({
     // A different window can start or stop the installation while we wait.
     const [installation] = await harnessAppsApi.list(installationId)
     if (!installation) throw new Error(notFoundMessage)
-    const update = window.weworkElectronLifecycle?.smartAppWindow
-    if (!update) throw new Error('Smart app window tracking is unavailable')
     if (!isCurrent()) return null
-    const exclusive = await update('retain-preview', installationId, viewId)
+    const exclusive = await retainPreview(installationId, viewId)
     if (!isCurrent()) return null
     if (installation.state === 'running' && installation.webUrl) {
-      // Reload the page, not the shared process, while another view uses it.
-      if (!reload || !exclusive) {
-        registerHarnessAppTab(installation)
-        return installation
-      }
-      await stopPreviewRuntime(installationId, localHarnessModelApi, localDecisionRouterApi)
+      if (!reload) return installation
+      if (!exclusive) throw new Error(sharedMessage)
+      await harnessAppsApi.stop(installationId)
       if (!isCurrent()) return null
     }
 
@@ -124,20 +121,18 @@ export async function startHarnessAppDevelopmentRuntime({
       })
       started = true
       if (!running.webUrl) throw new Error(missingWebUrlMessage)
-      registerHarnessAppTab(running)
       return running
     } catch (error) {
       if (error instanceof UnconfirmedSmartAppStart) throw error
       if (started) {
         await harnessAppsApi.stop(installation.id)
-        unregisterHarnessAppTab(installation.id)
-      }
-      await releaseHarnessAppRoutes(installation.id, localHarnessModelApi, localDecisionRouterApi, {
-        proxyToken: launch?.proxyToken,
-        additionalProxyTokens,
-        contextToken: launch?.context?.token,
-        decisionToken: decisionLaunch?.token,
-      })
+      } else
+        await releaseHarnessAppRoutes(localHarnessModelApi, localDecisionRouterApi, {
+          proxyToken: launch?.proxyToken,
+          additionalProxyTokens,
+          contextToken: launch?.context?.token,
+          decisionToken: decisionLaunch?.token,
+        })
       throw error
     }
   })
