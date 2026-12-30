@@ -5,6 +5,7 @@ import { createWorkbenchModelSource } from '../workbenchModelSource'
 import { restoreSessionPermissions } from '../runtimeModelSelection'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { initialWorkbenchState, workbenchReducer } from '../workbenchReducer'
+import { findRuntimeTaskForPinRequest } from '../workbenchRuntimeHelpers'
 import { mergeRuntimeWorkLists } from '../runtimeWorkMerge'
 import { reconcileCurrentRuntimeTaskAddress } from '../workbenchInventoryState'
 import { resolveConversationActiveModelState } from '@/components/layout/workspace-panels/conversationModelControls'
@@ -70,6 +71,13 @@ describe('persistent metadata and native lifecycle ownership', () => {
       state = workbenchReducer(state, { type: 'runtime_work_refreshed', runtimeWork: work(task) })
       return state.runtimeWork!.chats[0].tasks[0]
     }
+    const pinTarget = (threadId: string) =>
+      findRuntimeTaskForPinRequest(state.runtimeWork, {
+        deviceId: address.deviceId,
+        threadId,
+        pinned: true,
+      })
+    expect(pinTarget(bound.threadId)?.taskId).toBe(bound.taskId)
     for (const handoffCount of [1, 2]) {
       const segment = { handoffCount, activeSegmentId: 'segment-' + handoffCount }
       const revision = 100 + handoffCount * 10
@@ -108,6 +116,8 @@ describe('persistent metadata and native lifecycle ownership', () => {
         expect(task.pinnedOrder).toBeUndefined()
         expect(task.sidebarOrder).toBeUndefined()
       }
+      expect(pinTarget(address.taskId)).toBeNull()
+      expect(pinTarget(candidate.threadId)).toBeNull()
       const retry = {
         ...candidate,
         threadId: 'retry-' + handoffCount,
@@ -115,6 +125,8 @@ describe('persistent metadata and native lifecycle ownership', () => {
       }
       expect(refresh(retry)).toMatchObject(retry)
       expect(refresh(detached)).toMatchObject(retry)
+      expect(pinTarget(retry.threadId)?.taskId).toBe(bound.taskId)
+      expect(pinTarget(address.taskId)).toBeNull()
     }
   })
 

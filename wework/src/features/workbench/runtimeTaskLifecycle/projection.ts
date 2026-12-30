@@ -230,7 +230,7 @@ function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): strin
 
 // The executor omits the top-level id after an interrupted handoff but emits
 // an explicit null in the handle. An ordinary initial binding has no segment.
-function hasDetachedThread(task: Partial<RuntimeTaskSummary>): boolean {
+export function hasDetachedThread(task: Partial<RuntimeTaskSummary>): boolean {
   return Boolean(
     task.activeSegmentId &&
     (task.handoffCount ?? 0) > 0 &&

@@ -37,6 +37,7 @@ import type {
 } from '@/types/api'
 import type { RuntimeTaskRoute } from '@/lib/navigation'
 import {
+  hasDetachedThread,
   mergeRuntimeTaskPointSnapshot,
   normalizeRuntimeTaskSummary,
 } from './runtimeTaskLifecycle/projection'
@@ -272,6 +273,7 @@ export function updateRuntimeWorkTask(
 }
 
 export function getRuntimeTaskThreadId(task: RuntimeTaskSummary): string | null {
+  if (hasDetachedThread(task)) return null
   const explicitThreadId = task.threadId?.trim()
   if (explicitThreadId) return explicitThreadId
 
