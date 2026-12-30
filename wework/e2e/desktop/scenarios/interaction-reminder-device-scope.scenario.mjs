@@ -485,7 +485,7 @@ export function createDesktopScenario({
       await control.command('activateSystemNotification', 'body', { value: remoteAlert.url })
       await control.command(
         'waitFor',
-        `${PENDING_PAGE} section:has([data-testid="interaction-question-heading"]) p`,
+        `${PENDING_PAGE} [data-testid="interaction-question-heading"]`,
         {
           text: REMOTE_SYSTEM_QUESTION,
         }

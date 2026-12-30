@@ -21,6 +21,7 @@ use wegent_python_compat::json_compat;
 
 pub mod bot_config;
 pub mod codex_catalog;
+pub mod codex_upstream;
 pub mod ghost;
 pub mod kind_reload;
 pub mod mcp_servers;

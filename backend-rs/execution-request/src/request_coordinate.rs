@@ -347,8 +347,9 @@ async fn member_config(
             })
             .ok_or_else(|| flat_model_config_error(Some(&key.2), &input.bot.name))?;
         let config = if codex_leader {
-            fixed_codex_member(model)
-                .map_err(|_| flat_model_config_error(Some(&key.2), &input.bot.name))?
+            fixed_codex_member(model, || {
+                flat_model_config_error(Some(&key.2), &input.bot.name)
+            })?
         } else {
             build_agent_config(raw, Some(&model))
         };
@@ -360,11 +361,13 @@ async fn member_config(
 
 // Flatten the authorized CRD before expanding this member's credentials and headers.
 // Keep transport options from the Model, never the Bot's stale inline env.
-fn fixed_codex_member(mut model: Value) -> Result<Value, crate::model_config::ModelConfigError> {
-    use crate::model_config::ModelConfigError;
+fn fixed_codex_member(
+    mut model: Value,
+    invalid_model: impl Fn() -> FastApiError,
+) -> Result<Value, FastApiError> {
     let source = model["modelConfig"]["env"]
         .as_object_mut()
-        .ok_or(ModelConfigError::NoEnv)?;
+        .ok_or_else(&invalid_model)?;
     // Keep the proxy's accepted spellings. A missing route must never pick the
     // generic OpenAI endpoint or send this member's credentials to another model.
     for (key, alias) in [
@@ -388,17 +391,26 @@ fn fixed_codex_member(mut model: Value) -> Result<Value, crate::model_config::Mo
             .and_then(Value::as_str)
             .is_none_or(|value| value.trim().is_empty())
     }) {
-        return Err(ModelConfigError::NoEnv);
+        return Err(invalid_model());
     }
     let model_format_is_explicit = [&model, &model["modelConfig"]]
         .iter()
         .any(|v| v["apiFormat"].is_string() || v["protocol"].is_string());
-    let normalized = extract_model_config(&model)?;
+    let normalized = extract_model_config(&model).map_err(|_| invalid_model())?;
+    let options =
+        wegent_execution_preparation::codex_upstream::upstream_options(&model, &normalized)?;
     let config = &mut model["modelConfig"];
     let mut env = config["env"].take();
-    let values = env.as_object_mut().ok_or(ModelConfigError::NoEnv)?;
-    for (key, value) in normalized {
+    let values = env.as_object_mut().ok_or_else(invalid_model)?;
+    for (key, value) in normalized.into_iter().chain(options) {
+        // The executor already accepts these explicit wire aliases.
+        let keep_alias = key == "upstream_api_format"
+            && matches!(
+                values.get(&key).and_then(Value::as_str),
+                Some("responses" | "messages" | "chat/completions")
+            );
         if !value.is_null()
+            && !keep_alias
             && (key != "api_format"
                 || !values.contains_key("api_format")
                 || model_format_is_explicit)
@@ -406,23 +418,13 @@ fn fixed_codex_member(mut model: Value) -> Result<Value, crate::model_config::Mo
             values.insert(key, value);
         }
     }
-    // Existing transport overrides retain the proxy's routing precedence.
-    for (key, aliases) in [
-        ("proxy_url", &["proxy_url"][..]),
-        (
-            "responses_url",
-            &["responses_url", "responsesUrl", "request_url", "requestUrl"][..],
-        ),
-    ] {
-        if !aliases.iter().any(|name| {
-            values
-                .get(*name)
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-        }) && !config[key].is_null()
-        {
-            values.insert(key.into(), config[key].take());
-        }
+    if values
+        .get("proxy_url")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
+        && !config["proxy_url"].is_null()
+    {
+        values.insert("proxy_url".into(), config["proxy_url"].take());
     }
     Ok(Value::Object(Map::from_iter([("env".into(), env)])))
 }
@@ -498,7 +500,7 @@ fn fixed_codex_member_normalizes_protocol_and_transport_before_expansion() {
         "default_headers":{"X-Tenant":"qa"}, "context_window":32000, "max_output_tokens":2048,
         "proxy_url":"http://proxy.example","responses_url":"https://api.example/custom"
     }});
-    let config = fixed_codex_member(model.clone()).unwrap();
+    let config = fixed_codex_member(model.clone(), FastApiError::internal).unwrap();
     let env = &config["env"];
     assert_eq!(env["api_format"], "chat/completions");
     assert_eq!(env["default_headers"]["X-Tenant"], "qa");
@@ -512,11 +514,11 @@ fn fixed_codex_member_normalizes_protocol_and_transport_before_expansion() {
     }
     model["apiFormat"] = Value::from("responses");
     model["modelConfig"]["DEFAULT_HEADERS"] = serde_json::json!({"X-Tenant":"uppercase"});
-    let config = fixed_codex_member(model.clone()).unwrap();
+    let config = fixed_codex_member(model.clone(), FastApiError::internal).unwrap();
     assert_eq!(config["env"]["api_format"], "responses");
     assert_eq!(config["env"]["default_headers"]["X-Tenant"], "uppercase");
     model["modelConfig"]["env"] = serde_json::json!({"modelId":"member","baseUrl":"https://private.example/v1","request_url":"https://private.example/custom","upstream_api_format":"responses"});
-    let config = fixed_codex_member(model.clone()).unwrap();
+    let config = fixed_codex_member(model.clone(), FastApiError::internal).unwrap();
     assert_eq!(config["env"]["base_url"], "https://private.example/v1");
     assert!(config["env"].get("responses_url").is_none());
     assert_eq!(
@@ -525,5 +527,29 @@ fn fixed_codex_member_normalizes_protocol_and_transport_before_expansion() {
     );
     assert_eq!(config["env"]["upstream_api_format"], "responses");
     model["modelConfig"]["env"]["baseUrl"] = Value::Null;
-    assert!(fixed_codex_member(model).is_err());
+    assert!(fixed_codex_member(model, FastApiError::internal).is_err());
+}
+
+#[test]
+fn fixed_codex_member_obeys_provider_protocol_and_request_mode() {
+    let mut model = serde_json::json!({"modelConfig":{
+        "env":{"model":"claude","model_id":"worker","base_url":"https://example.test/v1"},
+        "nativeToolSearch":true, "nativeNamespaceTools":true
+    }});
+    let config = fixed_codex_member(model.clone(), FastApiError::internal).unwrap();
+    assert_eq!(config["env"]["upstream_api_format"], "anthropic-messages");
+    assert_eq!(
+        config["env"]["responses_url"],
+        "https://example.test/v1/messages"
+    );
+    assert_eq!(config["env"]["native_tool_search"], true);
+    assert_eq!(config["env"]["native_namespace_tools"], true);
+    model["modelConfig"]["codex_request_mode"] = Value::from("passthrough");
+    assert!(fixed_codex_member(model.clone(), FastApiError::internal).is_err());
+    model["apiFormat"] = Value::from("responses");
+    model["modelConfig"]["nativeToolSearch"] = Value::Bool(false);
+    let config = fixed_codex_member(model, FastApiError::internal).unwrap();
+    assert_eq!(config["env"]["codex_request_mode"], "passthrough");
+    assert_eq!(config["env"]["native_tool_search"], true);
+    assert_eq!(config["env"]["native_namespace_tools"], true);
 }

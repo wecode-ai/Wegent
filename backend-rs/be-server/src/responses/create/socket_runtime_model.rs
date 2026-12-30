@@ -10,9 +10,9 @@ use brz_http_server::StatusCode;
 use super::model_config::{ModelConfigError, extract_model_config};
 use super::request::{BuildExecutionRequestInput, model_resolution_error};
 use super::resolution;
-use super::wework::models as wework_models;
 use crate::http_compat::FastApiError;
 use wegent_execution_preparation::codex_catalog::catalog_for_upstream;
+use wegent_execution_preparation::codex_upstream::{text, upstream_options};
 
 pub(super) async fn resolve(
     lookup: ResourceLookup<'_>,
@@ -113,15 +113,6 @@ pub(super) async fn runtime_config(
     Ok(config)
 }
 
-fn text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|key| {
-        value[*key]
-            .as_str()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    })
-}
-
 fn apply_crd(
     config: &mut Map<String, Value>,
     spec: &Value,
@@ -137,6 +128,7 @@ fn apply_crd(
             ));
         }
     };
+    let options = upstream_options(spec, &full)?;
     let full = Value::Object(full);
     config.insert(
         "model_id".into(),
@@ -163,51 +155,7 @@ fn apply_crd(
     if let Some(id) = explicit_catalog_id(env) {
         config.insert("codex_catalog_model_id".into(), json!(id));
     }
-    let upstream = match text(env, &["upstream_api_format", "upstreamApiFormat"]).or_else(|| {
-        text(
-            &full,
-            &[
-                "upstream_api_format",
-                "upstreamApiFormat",
-                "api_format",
-                "apiFormat",
-            ],
-        )
-    }) {
-        Some("anthropic" | "claude" | "messages" | "anthropic-messages") => "anthropic-messages",
-        Some("openai" | "chat/completions" | "chat_completions" | "openai-chat-completions") => {
-            "openai-chat-completions"
-        }
-        Some("responses" | "openai-responses") => "openai-responses",
-        Some(format) => format,
-        None if matches!(full["model"].as_str(), Some("claude" | "anthropic"))
-            || matches!(
-                full["protocol"].as_str(),
-                Some("claude" | "anthropic-messages")
-            ) =>
-        {
-            "anthropic-messages"
-        }
-        None if full["model"] == "openai"
-            || matches!(
-                full["protocol"].as_str(),
-                Some("openai" | "chat/completions")
-            ) =>
-        {
-            "openai-chat-completions"
-        }
-        None => "openai-responses",
-    };
-    config.insert("upstream_api_format".into(), json!(upstream));
-    if upstream == "anthropic-messages"
-        && let Some(url) = text(&full, &["base_url"])
-    {
-        config.insert(
-            "responses_url".into(),
-            json!(format!("{}/v1/messages", url.trim_end_matches('/'))),
-        );
-    }
-    config.extend(wework_models::wework_model_config_options(spec, upstream)?);
+    config.extend(options);
     Ok(())
 }
 

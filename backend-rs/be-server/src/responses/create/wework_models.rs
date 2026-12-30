@@ -13,6 +13,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 pub(super) use wegent_execution_preparation::codex_catalog::catalog_model_id_from_spec;
+pub(super) use wegent_execution_preparation::codex_upstream::wework_model_config_options;
 
 use crate::background_jobs::project::runtime_rpc;
 use crate::http_compat::FastApiError;
@@ -322,99 +323,6 @@ pub(super) fn wework_model_token_limits(spec: &Value) -> Map<String, Value> {
         }
     }
     limits
-}
-
-/// Python truthiness for `env.get("thinking_config") or env.get("thinkingConfig")`.
-pub(super) fn json_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
-}
-
-/// `wework_model_config_options`: reasoning and request-policy fields derived
-/// from the Model CRD's `modelConfig`.
-pub(in crate::responses::create) fn wework_model_config_options(
-    spec: &Value,
-    upstream_api_format: &str,
-) -> Result<Map<String, Value>, FastApiError> {
-    let model_config = spec.get("modelConfig").unwrap_or(&Value::Null);
-    let env = model_config.get("env").unwrap_or(&Value::Null);
-    // The deployed gateway config carries these two defaults; the CRD or a
-    // standard/passthrough request mode may override them below.
-    let mut options = Map::new();
-    options.insert("native_tool_search".to_string(), Value::Bool(false));
-    options.insert("native_namespace_tools".to_string(), Value::Bool(false));
-    let thinking = env
-        .get("thinking_config")
-        .filter(|value| json_truthy(value))
-        .or_else(|| env.get("thinkingConfig"));
-    if let Some(reasoning) = thinking
-        .and_then(|thinking| thinking.get("reasoning"))
-        .filter(|value| value.is_object())
-        .and_then(Value::as_object)
-    {
-        let mut safe = Map::new();
-        for (key, allowed) in [
-            (
-                "effort",
-                &[
-                    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-                ][..],
-            ),
-            ("summary", &["auto", "concise", "detailed"][..]),
-        ] {
-            if let Some(value) = reasoning.get(key).and_then(Value::as_str) {
-                let normalized = value.trim().to_lowercase();
-                if allowed.contains(&normalized.as_str()) {
-                    safe.insert(key.to_string(), Value::String(normalized));
-                }
-            }
-        }
-        if !safe.is_empty() {
-            options.insert("reasoning".to_string(), Value::Object(safe));
-        }
-    }
-    let mode = model_config
-        .get("codex_request_mode")
-        .and_then(Value::as_str);
-    if let Some(mode) = mode {
-        if !["auto", "standard", "passthrough"].contains(&mode) {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "codex_request_mode must be auto, standard or passthrough",
-            ));
-        }
-        if mode == "passthrough" && upstream_api_format != "openai-responses" {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "Codex passthrough requires an OpenAI Responses model",
-            ));
-        }
-        options.insert(
-            "codex_request_mode".to_string(),
-            Value::String(mode.to_string()),
-        );
-    }
-    for (key, alias) in [
-        ("native_tool_search", "nativeToolSearch"),
-        ("native_namespace_tools", "nativeNamespaceTools"),
-    ] {
-        for source in [model_config, env] {
-            if let Some(Value::Bool(value)) = source.get(key).or_else(|| source.get(alias)) {
-                options.insert(key.to_string(), Value::Bool(*value));
-                break;
-            }
-        }
-        if let Some(mode) = mode.filter(|mode| matches!(*mode, "standard" | "passthrough")) {
-            options.insert(key.to_string(), Value::Bool(mode == "passthrough"));
-        }
-    }
-    Ok(options)
 }
 
 /// `_build_cloud_gateway_model_config`: the backend LLM gateway config the
