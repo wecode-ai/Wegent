@@ -41,6 +41,7 @@ import {
 } from './assistantMarkdownLinks'
 import {
   hasMarkdownReferenceDefinitions,
+  isOversizedAtomicMarkdownChunk,
   splitStaticMarkdownChunks,
 } from './assistantMarkdownWindowing'
 import { splitCodexInlineVisualizations } from './codex-directives'
@@ -244,17 +245,21 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     const parts = showVisualizations
       ? splitCodexInlineVisualizations(displayContent)
       : [{ kind: 'markdown' as const, content: displayContent }]
-    return parts.flatMap<AssistantMarkdownPart>(part => {
-      if (part.kind === 'visualization') return [part]
+    const result: AssistantMarkdownPart[] = []
+    for (const part of parts) {
+      if (part.kind === 'visualization') {
+        result.push(part)
+        continue
+      }
       const wholeSource = hasMarkdownReferenceDefinitions(part.content)
-      const chunks =
-        windowMarkdown && !wholeSource ? splitStaticMarkdownChunks(part.content) : [part.content]
-      return chunks.map(content => ({
-        kind: 'markdown',
-        content,
-        wholeSource,
-      }))
-    })
+      if (windowMarkdown && !wholeSource && isOversizedAtomicMarkdownChunk(part.content)) {
+        for (const content of splitStaticMarkdownChunks(part.content))
+          result.push({ kind: 'markdown', content, wholeSource })
+      } else {
+        result.push({ kind: 'markdown', content: part.content, wholeSource })
+      }
+    }
+    return result
   }, [displayContent, windowMarkdown, showVisualizations])
   // A single streamed chunk has no sibling to window. Keep its mounted layout
   // through completion and let the conversation row own offscreen virtualization.
