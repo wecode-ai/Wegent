@@ -66,8 +66,10 @@ pub async fn owned_device_aliases_on<T: MysqlTransaction>(
 const LIVE: &str = "(loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 pub(super) const LINKED: &str = "(loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 
-// Restrict the selection itself, so a revoked project cannot hide a usable
-// older link or become the default after another Issue is removed.
+// Execution rows previously used non-negative ranks. Keep those readable,
+// but exclude retained links from all implicit task-context lookups.
+pub(super) const SELECTED: &str = "loop_items.sort_order >= 0";
+
 pub(super) fn project_access(user: i32) -> String {
     let readable = crate::cloud_projects::collaboration_access::readable_project_ids(user);
     format!(
@@ -130,7 +132,7 @@ fn selection_owner(ids: &str) -> String {
     )
 }
 
-/// Recheck only the visible selection on the primary after interrupted restoration.
+/// Recheck an uncertain DELETE on the primary without repeating it.
 pub async fn selection_after_unlink(
     mysql: &brz_mysql::MysqlService,
     user: i32,
@@ -144,8 +146,8 @@ pub async fn selection_after_unlink(
             let owner = selection_owner(&binding_device_literals(aliases));
             let next = selection_on(tx, user, task, &owner, false).await?;
             // A different current selection does not prove that the old link was removed.
-            if let (Some(expected), Some(row)) = (expected, &next)
-                && row["id"] != expected
+            if let Some(expected) = expected
+                && next.as_ref().is_none_or(|row| row["id"] != expected)
             {
                 let access = project_access(user);
                 let retained: Option<String> = tx
@@ -173,7 +175,7 @@ async fn selection_on(
     let access = project_access(user);
     let lock = if lock { " FOR UPDATE" } else { "" };
     let row: Option<MysqlRow> = tx.fetch_optional(format!(
-            "SELECT id, cloud_project_id, loop_item_id FROM loop_items WHERE {owner} AND {access} {NEWEST}{lock}"
+            "SELECT id, cloud_project_id, loop_item_id FROM loop_items WHERE {owner} AND {SELECTED} AND {access} {NEWEST}{lock}"
         ), (user,task)).await?;
     row.map(|row| -> MysqlResult<Value> {
         Ok(serde_json::json!({
@@ -190,7 +192,7 @@ pub struct UnlinkReceipt {
     pub next: Option<Value>,
 }
 
-/// Removing the composer context without an Issue ID ends only its newest link.
+/// Removing the selected Issue clears context. Other links stay attached.
 pub async fn unlink_on(
     tx: &mut impl MysqlTransaction,
     user: i32,
@@ -205,28 +207,39 @@ pub async fn unlink_on(
         return Ok(binding.is_none().then_some(UnlinkReceipt { next: None }));
     }
     let ids = binding_device_literals(aliases);
-    let mut scope = item
-        .map(|id| format!(" AND loop_item_id={}", q(id)))
-        .unwrap_or_default();
-    if let Some(id) = binding {
-        scope.push_str(&format!(" AND id={}", q(id)));
-    }
     let owner = selection_owner(&ids);
-    if item.is_none() {
-        let access = project_access(user);
-        let selected: Option<String> = tx
-            .fetch_optional(
-                format!("SELECT id FROM loop_items WHERE {owner} AND {access} {NEWEST} FOR UPDATE"),
-                (user, task),
-            )
-            .await?;
-        let Some(id) = selected else {
-            return Ok(binding.is_none().then_some(UnlinkReceipt { next: None }));
-        };
+    let current = selection_on(tx, user, task, &owner, true).await?;
+    let selected_id = current.as_ref().and_then(|row| row["id"].as_str());
+    let removing_current = item.is_none_or(|item| {
+        current
+            .as_ref()
+            .is_some_and(|row| row["loop_item_id"] == item)
+    });
+    if let Some(id) = selected_id.filter(|_| removing_current) {
         if binding.is_some_and(|expected| id != expected) {
             return Ok(None);
         }
-        scope = format!(" AND id={}", q(&id));
+        // Older clients left several ranked links. Clear their selection in
+        // the same write, without unlinking any of the other Issues.
+        tx.execute(
+            format!(
+            "UPDATE loop_items SET sort_order=-1, unlinked_at=IF(id=?,UTC_TIMESTAMP(6),unlinked_at),
+             updated_at=NOW() WHERE {owner} AND {SELECTED}"
+        ),
+            (id, user, task),
+        )
+        .await?;
+        return Ok(Some(UnlinkReceipt { next: None }));
+    }
+    let Some(item) = item else {
+        return Ok(binding.is_none().then_some(UnlinkReceipt { next: None }));
+    };
+    let mut scope = format!(" AND loop_item_id={}", q(item));
+    if let Some(id) = binding {
+        scope.push_str(&format!(" AND id={}", q(id)));
+    }
+    if let Some(id) = selected_id {
+        scope.push_str(&format!(" AND id!={}", q(id)));
     }
     let updated = tx.execute(format!(
         "UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE {owner}{scope} {NEWEST}"
@@ -234,11 +247,7 @@ pub async fn unlink_on(
     if binding.is_some() && updated.rows_affected != 1 {
         return Ok(None);
     }
-    let next = if return_selection {
-        selection_on(tx, user, task, &owner, true).await?
-    } else {
-        None
-    };
+    let next = if return_selection { current } else { None };
     Ok(Some(UnlinkReceipt { next }))
 }
 
@@ -348,11 +357,11 @@ pub async fn bind_context_on(
     );
     let select = |extra: &str, filter: &str| {
         format!(
-            "SELECT {CLOUD_CONTEXT_COLUMNS}{extra} FROM loop_items WHERE {scope}{filter} ORDER BY loop_items.sort_order DESC, loop_items.linked_at DESC, loop_items.id DESC LIMIT 1 FOR UPDATE"
+            "SELECT {CLOUD_CONTEXT_COLUMNS}{extra} FROM loop_items WHERE {scope}{filter} {NEWEST} FOR UPDATE"
         )
     };
-    // Rank above every live link, even if its project grant has been revoked.
-    // Only the expected-ID check and selection are scoped to readable projects.
+    // Read the newest link, including retained rows, so a first bind needs
+    // no additional probes. Legacy rows use non-negative selection ranks.
     let access =
         (expected_binding_id.is_some() && !project.is_empty()).then(|| project_access(user));
     let query = match &access {
@@ -360,13 +369,16 @@ pub async fn bind_context_on(
         None => select("", ""),
     };
     let newest: Option<MysqlRow> = tx.fetch_optional(query, ()).await?;
-    let link_order = match &newest {
-        Some(row) => i64::from(row.get_required::<i32>("loop_items_sort_order")?) + 1,
-        None => 0,
-    };
+    let has_links = newest.is_some();
+    let has_selection = newest
+        .as_ref()
+        .map(|row| row.get_required::<i32>("loop_items_sort_order"))
+        .transpose()?
+        .is_some_and(|rank| rank >= 0);
     let active = match (&newest, access) {
+        _ if !has_selection => None,
         (Some(row), Some(predicate)) if row.get_required::<i64>("readable")? == 0 => {
-            tx.fetch_optional(select("", &format!(" AND {predicate}")), ())
+            tx.fetch_optional(select("", &format!(" AND {SELECTED} AND {predicate}")), ())
                 .await?
         }
         _ => newest,
@@ -414,7 +426,16 @@ pub async fn bind_context_on(
         {
             tx.execute(format!("UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE resource_type='execution' AND id={}",q(id)),()).await?;
         }
-        if additive && current_id.is_some() {
+        // The owned task has at most one selected link, even when a
+        // previously selected project is no longer readable.
+        if has_selection {
+            tx.execute(
+                format!("UPDATE loop_items SET sort_order=-1 WHERE {scope} AND {SELECTED}"),
+                (),
+            )
+            .await?;
+        }
+        if additive && has_links {
             tx.fetch_optional(
                 select(
                     "",
@@ -436,7 +457,7 @@ pub async fn bind_context_on(
         let id: String = row.get_required("loop_items_id")?;
         tx.execute(
             format!(
-                "UPDATE loop_items SET sort_order={link_order},linked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE id={}",
+                "UPDATE loop_items SET sort_order=0,linked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE id={}",
                 q(&id)
             ),
             (),
@@ -484,7 +505,6 @@ pub async fn bind_context_on(
             ("task_user_id", user.to_string()),
             ("linked_by_user_id", user.to_string()),
             ("task_id", q(input.task_id)),
-            ("sort_order", link_order.to_string()),
             ("device_id", q(input.device_id)),
             (
                 "linked_at",

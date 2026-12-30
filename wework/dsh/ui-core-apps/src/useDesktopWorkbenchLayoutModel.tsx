@@ -169,6 +169,7 @@ export function useDesktopWorkbenchLayoutModel({
     [layoutState, ownershipKey, tabsSession, workspaceTabId]
   )
   const layoutObservation = layoutSession.observe({
+    archiveFailureNotice: () => t('workbench.archived_cleanup_notice'),
     routeActive,
     surfaceKind,
     ownedRoute:
@@ -192,7 +193,6 @@ export function useDesktopWorkbenchLayoutModel({
     layoutState.getSnapshot
   )
   const {
-    archivedCleanupError,
     currentPath,
     taskView,
     localHarnessSessions,
@@ -212,7 +212,6 @@ export function useDesktopWorkbenchLayoutModel({
     projectCreateRequest,
   } = layoutSnapshot
   const {
-    setArchivedCleanupError,
     setCurrentPath,
     setTaskView,
     setLocalHarnessSessions,
@@ -579,8 +578,6 @@ export function useDesktopWorkbenchLayoutModel({
   return {
     routeActive,
     t,
-    archivedCleanupError,
-    setArchivedCleanupError,
     onLogout,
     runtimeTaskLifecycle,
     state,

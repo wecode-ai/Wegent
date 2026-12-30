@@ -22,5 +22,6 @@ test('the native Issue handoff scenario is discoverable and runs in core CI', ()
     'transfer-has-an-exact-handoff-time-and-audit-trail',
     'queued-answer-does-not-complete-the-handoff',
     'accepted-answer-resumes-the-original-thread-exactly-once',
+    'confirm-reviews-in-pending-and-return-to-the-previous-tab',
   ])
 })

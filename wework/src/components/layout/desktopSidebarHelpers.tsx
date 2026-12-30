@@ -15,7 +15,7 @@ import {
 } from '@/lib/device-capabilities'
 
 import { getProjectDeviceId } from '@/lib/workbench-device'
-import { getSidebarDeviceIndex } from './sidebarDeviceGroups'
+import { getSidebarDeviceIndex, isRuntimeWorkspaceOffline } from './sidebarDeviceGroups'
 import { standaloneRuntimeProjectKey } from '@/lib/runtime-project'
 
 import type {
@@ -26,7 +26,6 @@ import type {
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
-  User as UserProfile,
 } from '@/types/api'
 
 import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
@@ -171,10 +170,6 @@ export function getSidebarDeviceColor(colorKey: string): string {
   return SIDEBAR_DEVICE_COLORS[hash % SIDEBAR_DEVICE_COLORS.length]
 }
 
-export function getDesktopSidebarStorageScope(user: UserProfile | null): string {
-  return user?.id ? String(user.id) : 'anonymous'
-}
-
 export function pruneProjectIdSet(values: Set<number>, projects: ProjectWithTasks[]): Set<number> {
   if (projects.length === 0) return values
   const projectIds = new Set(projects.map(project => project.id))
@@ -240,15 +235,6 @@ export function getRuntimeProjectDeviceState(
       resolvedDevice?.status ??
       'unavailable') as SidebarDeviceStatus,
   }
-}
-
-export function isRuntimeWorkspaceOffline(
-  workspace: RuntimeDeviceWorkspace,
-  devices: DeviceInfo[]
-): boolean {
-  const resolvedDevice = getSidebarDeviceState(workspace.deviceId, devices)
-  const status = resolvedDevice?.device ? resolvedDevice.status : workspace.deviceStatus
-  return status === 'offline'
 }
 
 export function filterOfflineRuntimeProjectWorkspaces(

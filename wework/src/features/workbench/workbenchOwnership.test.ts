@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest'
-import { resolveWorkbenchOwnership, workbenchOwnershipKey } from './workbenchOwnership'
+import {
+  reconnectOwnershipKey,
+  resolveWorkbenchOwnership,
+  workbenchOwnershipKey,
+} from './workbenchOwnership'
 
 const localUser = { id: 1, user_name: 'local', email: '' }
 const cloudUser = { id: 7, user_name: 'cloud', email: 'cloud@example.com' }
@@ -24,6 +28,9 @@ describe('workbench ownership boundary', () => {
   test('returns to the local owner when credentials expire despite retained reconnect metadata', () => {
     const expired = { ...connected, isConnected: false, serviceKey: 'expired' }
     const disconnected = { ...expired, apiBaseUrl: undefined, user: null }
+    expect(reconnectOwnershipKey(expired)).toBe(resolveWorkbenchOwnership(connected, localUser).key)
+    expect(reconnectOwnershipKey(disconnected)).toBeUndefined()
+    expect(reconnectOwnershipKey(connected)).toBeUndefined()
     expect(resolveWorkbenchOwnership(expired, localUser)).toEqual({
       user: localUser,
       key: JSON.stringify(['', localUser.id]),

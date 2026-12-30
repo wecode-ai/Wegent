@@ -1,4 +1,5 @@
 use super::*;
+use binding_rows::{LINK_MATCH, LINK_TARGETS};
 
 mod related;
 
@@ -160,7 +161,7 @@ impl LocalTaskStore {
                     target,
                 )? {
                     related::refresh(&transaction, &id, &input, &metadata)?;
-                    related::activate(&transaction, &id, true)?;
+                    related::activate(&transaction, &id)?;
                     transaction.commit()?;
                     drop(connection);
                     return self.get_binding(&id);
@@ -422,7 +423,7 @@ impl LocalTaskStore {
                  SELECT binding.id, observation.observed_at, observation.target,
                         task.status, observation.task_id
                  FROM observations observation
-                 CROSS JOIN loop_items binding INDEXED BY ix_current_task_link
+                 CROSS JOIN loop_items binding
                    ON binding.task_id = observation.task_id
                    AND binding.resource_type = 'execution' AND binding.device_id = ?
                    AND binding.unlinked_at IS NULL AND binding.is_default IS NOT 0 AND binding.loop_item_id IS NOT NULL
@@ -550,7 +551,7 @@ impl LocalTaskStore {
         let candidate_tasks = {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO binding_runtime_observations(binding_id, observed_at_ms)
-                 SELECT binding.id, ?1 FROM loop_items binding INDEXED BY ix_current_task_link
+                 SELECT binding.id, ?1 FROM loop_items binding
                  LEFT JOIN binding_runtime_observations seen ON seen.binding_id=binding.id
                  WHERE binding.resource_type = 'execution'
                    AND binding.device_id = ?2 AND binding.task_id = ?3
@@ -612,9 +613,9 @@ impl LocalTaskStore {
         };
         let mut changed_tasks = Vec::new();
         for item_id in candidate_tasks {
-            let (previous_status, project_id, project_metadata, completed_at) = transaction
+            let (previous_status, project_id, project_metadata) = transaction
                 .prepare_cached(
-                    "SELECT task.status, project.id, project.metadata, task.completed_at
+                    "SELECT task.status, project.id, project.metadata
                      FROM loop_items task
                      LEFT JOIN loop_items project ON project.id = task.cloud_project_id
                        AND project.resource_type = 'project' AND project.deleted_at IS NULL
@@ -626,7 +627,6 @@ impl LocalTaskStore {
                         row.get::<_, Option<String>>(0)?,
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
                     ))
                 })
                 .optional()?
@@ -666,15 +666,6 @@ impl LocalTaskStore {
                     preserve_reviewed,
                     DEFAULT_WORK_ITEM_PROJECT_ID
                 ])?;
-            if status == Some("in_progress")
-                && project_id.as_deref() != Some(DEFAULT_WORK_ITEM_PROJECT_ID)
-            {
-                transaction.execute(
-                    "INSERT INTO local_issue_progress(item_id, previous_status, completed_at)
-                     VALUES (?1,?2,?3)",
-                    params![item_id, previous_status, completed_at],
-                )?;
-            }
             changed_tasks.push((item_id, previous_status));
         }
         for (item_id, previous) in &changed_tasks {
@@ -692,12 +683,13 @@ impl LocalTaskStore {
         item_ids: &[String],
     ) -> Result<Vec<TaskBinding>, TaskRuntimeError> {
         let connection = self.connection()?;
-        Self::list_task_bindings_from(&connection, item_ids)
+        Self::list_task_bindings_from(&connection, item_ids, true)
     }
 
     pub(super) fn list_task_bindings_from(
         connection: &Connection,
         item_ids: &[String],
+        include_external: bool,
     ) -> Result<Vec<TaskBinding>, TaskRuntimeError> {
         let item_ids = item_ids
             .iter()
@@ -707,14 +699,25 @@ impl LocalTaskStore {
         if item_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let placeholders = std::iter::repeat_n("?", item_ids.len())
+        // Drive the lookup from the requested IDs. With IN, an unanalyzed
+        // database can scan every execution instead of seeking each Issue.
+        let placeholders = std::iter::repeat_n("(?)", item_ids.len())
             .collect::<Vec<_>>()
             .join(", ");
+        let (targets, predicate) = if include_external {
+            (LINK_TARGETS, LINK_MATCH)
+        } else {
+            (
+                "targets(item_key) AS (SELECT item FROM requested)",
+                "loop_item_id = targets.item_key AND device_id!=''",
+            )
+        };
         let mut statement = connection.prepare(&format!(
-            "SELECT {TASK_BINDING_COLUMNS}
-             FROM loop_items INDEXED BY ix_issue_link_target
+            "WITH requested(item) AS (VALUES {placeholders}), {targets}
+             SELECT {TASK_BINDING_COLUMNS}
+             FROM targets CROSS JOIN loop_items
              WHERE resource_type = 'execution' AND unlinked_at IS NULL
-               AND COALESCE(loop_item_id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.external_item_id') END) IN ({placeholders})
+               AND {predicate}
              ORDER BY linked_at DESC"
         ))?;
         let parameters = item_ids.iter().copied();
@@ -770,16 +773,10 @@ impl LocalTaskStore {
         let Some(id) = related::target(&tx, device_id, task_id, project, item)? else {
             return Ok(false);
         };
-        if let Some(active) =
-            get_binding_by_kind(&tx, device_id, task_id, false)?.filter(|b| b.id == id)
-        {
-            related::remove_current(&tx, &active)?;
-        } else {
-            tx.execute(
-                "UPDATE loop_items SET unlinked_at=?1,updated_at=?1 WHERE id=?2 AND is_default=0 AND unlinked_at IS NULL",
-                params![now(),id],
-            )?;
-        }
+        tx.execute(
+            "UPDATE loop_items SET unlinked_at=?1,updated_at=?1 WHERE id=?2 AND unlinked_at IS NULL",
+            params![now(), id],
+        )?;
         tx.commit()?;
         Ok(true)
     }
@@ -797,14 +794,20 @@ impl LocalTaskStore {
             .as_ref()
             .filter(|row| item_id.is_none() || row.loop_item_id.as_deref() == item_id)
         {
-            related::remove_current(&tx, row)?
+            related::release(&tx, row, false)?;
+            None
         } else {
             if let Some(item) = item_id {
                 tx.execute(
-                    "UPDATE loop_items INDEXED BY ix_issue_link_target SET unlinked_at=?1,updated_at=?1
-                         WHERE resource_type='execution' AND device_id=?2 AND task_id=?3
-                         AND is_default=0 AND unlinked_at IS NULL AND
-                         COALESCE(loop_item_id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.external_item_id') END)=?4",
+                    &format!(
+                        "WITH requested(item) AS (VALUES (?4)), {LINK_TARGETS}
+                         UPDATE loop_items SET unlinked_at=?1,updated_at=?1 WHERE id IN (
+                             SELECT id FROM targets CROSS JOIN loop_items
+                             WHERE resource_type='execution' AND device_id=?2 AND task_id=?3
+                               AND is_default=0 AND unlinked_at IS NULL
+                               AND {LINK_MATCH}
+                         )"
+                    ),
                     params![now(), device_id, task_id, item],
                 )?;
             }
