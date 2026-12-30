@@ -1,4 +1,6 @@
 use super::*;
+use crate::protocol::{StandInCommandApproval, StandInPermissionMode, StandInTaskPermissions};
+use crate::runtime_work::automations::ConversationMode;
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn control_schedule(
@@ -87,7 +89,44 @@ impl RuntimeWorkRpcHandler {
             .control_execution_payload(&link, &automation.prompt, &uuid::Uuid::new_v4().to_string())
             .await?;
         payload["title"] = json!(automation.name);
+        if matches!(automation.conversation_mode, ConversationMode::Independent) {
+            self.limit_standalone_schedule(&link, &mut payload).await?;
+        }
         Ok(payload)
+    }
+
+    /// A standalone run leaves the assistant's identity behind, and saved assistant
+    /// permissions only apply to tasks that keep it. Write the limit into the new
+    /// task's own launch settings instead.
+    async fn limit_standalone_schedule(
+        &self,
+        source: &RuntimeTaskLink,
+        payload: &mut Value,
+    ) -> Result<(), AppIpcError> {
+        let origin = &source.runtime_handle["origin"];
+        if !crate::runtime_work::is_stand_in_origin(origin) {
+            return Ok(());
+        }
+        if !is_codex_runtime(&source.runtime) {
+            // Only Codex applies these launch settings to an ordinary task.
+            return Err(AppIpcError::new(
+                "unsupported_runtime",
+                "Standalone assistant schedules are only supported by the Codex runtime",
+            ));
+        }
+        let connection = match origin["userId"].as_i64().filter(|user| *user > 0) {
+            Some(user) => {
+                let connection = self.require_runtime_connection()?;
+                Some(self.verify_role_grant_connection(&connection, user).await?)
+            }
+            None => None,
+        };
+        let grant = self
+            .inherited_task_permissions(source, connection.as_ref())
+            .await?
+            .permissions;
+        apply_standalone_limit(payload, grant);
+        Ok(())
     }
 }
 
@@ -112,4 +151,151 @@ fn public_automation_result(mut value: Value) -> Value {
     }
     sanitize(&mut value);
     value
+}
+
+/// Keep the narrower of the assistant's saved permission and its current selection.
+fn apply_standalone_limit(payload: &mut Value, grant: StandInTaskPermissions) {
+    use StandInCommandApproval::{AutomaticConfirmed, Manual};
+    use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+
+    let request = &payload["executionRequest"];
+    let selected = request
+        .get("runtime_permission_profile")
+        .or_else(|| request.get("runtimePermissionProfile"))
+        .and_then(Value::as_str);
+    let (mode, profile) = match (grant.permission_mode, selected) {
+        (ReadOnly, _) | (_, Some(CODEX_READ_ONLY_PERMISSION_PROFILE)) => {
+            ("read-only", CODEX_READ_ONLY_PERMISSION_PROFILE)
+        }
+        (WorkspaceWrite, _) | (_, Some(CODEX_WORKSPACE_PERMISSION_PROFILE)) => {
+            ("workspace-write", CODEX_WORKSPACE_PERMISSION_PROFILE)
+        }
+        (FullAccess, _) => ("full-access", CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE),
+    };
+    let approval = match (
+        grant.command_approval,
+        request["runtime_command_approval"].as_str(),
+    ) {
+        (Some(Manual), _) | (_, Some("manual")) => "manual",
+        (Some(AutomaticConfirmed), Some("automatic")) if mode == "full-access" => "automatic",
+        _ => "ai",
+    };
+    if let Some(request) = payload["executionRequest"].as_object_mut() {
+        request.remove("runtimePermissionProfile");
+        request.insert("runtime_permission_profile".into(), json!(profile));
+        request.insert("runtime_command_approval".into(), json!(approval));
+    }
+    // Task creation reads the selection again, so both must agree.
+    if payload["modelSelection"].is_object() {
+        let options = &mut payload["modelSelection"]["options"];
+        if let Some(options) = options.as_object_mut() {
+            options.remove("permission_mode");
+        }
+        options["permissionMode"] = json!(mode);
+        options["commandApproval"] = json!(approval);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_limit_keeps_the_narrower_permission_and_approval() {
+        use StandInCommandApproval::{Ai, AutomaticConfirmed, Manual};
+        use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+        for (grant, approval, selected, chosen, mode, profile, expected) in [
+            (
+                ReadOnly,
+                None,
+                "full-access",
+                "automatic",
+                "read-only",
+                ":read-only",
+                "ai",
+            ),
+            (
+                WorkspaceWrite,
+                Some(Ai),
+                "full-access",
+                "ai",
+                "workspace-write",
+                ":workspace",
+                "ai",
+            ),
+            (
+                FullAccess,
+                Some(Ai),
+                "read-only",
+                "ai",
+                "read-only",
+                ":read-only",
+                "ai",
+            ),
+            (
+                FullAccess,
+                Some(AutomaticConfirmed),
+                "workspace-write",
+                "automatic",
+                "workspace-write",
+                ":workspace",
+                "ai",
+            ),
+            (
+                FullAccess,
+                Some(AutomaticConfirmed),
+                "full-access",
+                "automatic",
+                "full-access",
+                ":danger-full-access",
+                "automatic",
+            ),
+            (
+                FullAccess,
+                Some(AutomaticConfirmed),
+                "full-access",
+                "manual",
+                "full-access",
+                ":danger-full-access",
+                "manual",
+            ),
+            (
+                FullAccess,
+                Some(Manual),
+                "full-access",
+                "automatic",
+                "full-access",
+                ":danger-full-access",
+                "manual",
+            ),
+        ] {
+            let selected_profile = match selected {
+                "read-only" => ":read-only",
+                "workspace-write" => ":workspace",
+                _ => ":danger-full-access",
+            };
+            let mut payload = json!({
+                "executionRequest":{"runtime_permission_profile":selected_profile,
+                    "runtime_command_approval":chosen},
+                "modelSelection":{"modelName":"m","options":{
+                    "permissionMode":selected,"commandApproval":chosen,"reasoning":"low"}},
+            });
+            apply_standalone_limit(
+                &mut payload,
+                StandInTaskPermissions {
+                    permission_mode: grant,
+                    command_approval: approval,
+                },
+            );
+            assert_eq!(
+                payload,
+                json!({
+                    "executionRequest":{"runtime_permission_profile":profile,
+                        "runtime_command_approval":expected},
+                    "modelSelection":{"modelName":"m","options":{
+                        "permissionMode":mode,"commandApproval":expected,"reasoning":"low"}},
+                })
+            );
+        }
+    }
 }
