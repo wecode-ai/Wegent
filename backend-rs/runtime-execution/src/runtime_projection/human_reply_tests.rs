@@ -3,7 +3,7 @@
 
 //! Reuse the existing isolated migration database and real SQL implementation.
 
-use brz_mysql::{Json, Mysql};
+use brz_mysql::{Json, Mysql, MysqlTransaction};
 use serde_json::json;
 
 use super::super::{RuntimeIdentity, project_in_transaction};
@@ -113,6 +113,28 @@ async fn verify_app_projection(
             .await?;
         assert_eq!(content, "Start update");
     }
+    // Count on the projection connection. An empty stream can only reuse
+    // the ordinary execution miss when both reads share a snapshot.
+    let unbound = RuntimeIdentity {
+        runtime_task_id: "projection-app-unbound".into(),
+        ..identity
+    };
+    mysql
+        .with_transaction(async |tx| {
+            let isolation: String = tx
+                .fetch_one("SELECT @@session.transaction_isolation", ())
+                .await?;
+            let counter = "SHOW SESSION STATUS LIKE 'Com_select'";
+            let (_, before): (String, String) = tx.fetch_one(counter, ()).await?;
+            let (projected, effects) =
+                project_in_transaction(tx, activities, 7, &route, &unbound).await?;
+            let (_, after): (String, String) = tx.fetch_one(counter, ()).await?;
+            assert!(projected.is_none() && effects.matched.is_none());
+            let queries = after.parse::<u64>().unwrap() - before.parse::<u64>().unwrap();
+            assert_eq!(queries, if isolation == "REPEATABLE-READ" { 4 } else { 5 });
+            Ok(())
+        })
+        .await?;
     let completion = json!({"subtaskId":"missing-turn","eventSeq":2,"data":{"value":"Done"}});
     let identity = RuntimeIdentity {
         event_name: "response.completed",
