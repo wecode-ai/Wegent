@@ -62,7 +62,7 @@ import {
   type CloudConnectionContextValue,
 } from '@/features/cloud-connection/CloudConnectionContext'
 import { importDshUiModule } from '@/features/dsh-runtime/dshUiModules'
-import { consumeSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
+import { openPendingSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import { writePluginInventory } from '@/features/plugins/pluginInventory'
 import {
   clearPluginMarketplaceCache,
@@ -98,7 +98,7 @@ import {
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
 import {
-  consumeNewChatComposerRequest,
+  WORKBENCH_NEW_CHAT_FOCUS_EVENT,
   requestWorkbenchNewChat,
 } from '@/lib/workbenchComposerFocus'
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
@@ -14744,24 +14744,42 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
   })
 
-  test('keeps rapid builder launches with their own new drafts even when panes activate out of order', async () => {
+  test('keeps rapid builder launches with their committed panes before advancing the queue', async () => {
     const services = createWorkbenchServices()
     let active = false
-    const { result, rerender } = renderHook(useWorkbench, {
-      wrapper: ({ children }) => (
-        <WorkbenchProvider
-          taskRouteActive={active}
-          consumePluginTrials={active}
-          workspaceTabId="builder-tab"
-          user={{ id: 1, user_name: 'alice', email: 'alice@example.test' }}
-          services={services}
-        >
-          {children}
-        </WorkbenchProvider>
-      ),
-    })
+    const opened: string[] = []
+    const reset = vi.fn()
+    let gate = Promise.withResolvers<void>()
+    const { result, rerender } = renderHook(
+      () => {
+        const {
+          state,
+          projectChat: { draftStore, scopeKey },
+        } = useWorkbench()
+        useLayoutEffect(() => {
+          openPendingSmartAppDevelopmentPreview(draftStore, scopeKey, async preview => {
+            opened.push(`${scopeKey}:${preview.installationId}`)
+            if (preview.installationId === 'first') await gate.promise
+          })
+        }, [draftStore, scopeKey])
+        return { state, draftStore }
+      },
+      {
+        wrapper: ({ children }) => (
+          <WorkbenchProvider
+            taskRouteActive={active}
+            consumePluginTrials={active}
+            workspaceTabId="builder-tab"
+            user={{ id: 1, user_name: 'alice', email: 'alice@example.test' }}
+            services={services}
+          >
+            {children}
+          </WorkbenchProvider>
+        ),
+      }
+    )
     await waitFor(() => expect(result.current.state.isBootstrapping).toBe(false))
-    const { draftStore, scopeKey } = result.current.projectChat
+    const { draftStore } = result.current
     const previews = ['first', 'second'].map(installationId => ({
       installationId,
       displayName: `Canvas ${installationId}`,
@@ -14778,24 +14796,33 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
       }
     }
-    for (const offset of [0, 2]) {
-      act(launch)
-      if (!active) {
-        expect(draftStore.read('blank:1').value).toBe('')
-        active = true
-        rerender()
+    window.addEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, reset)
+    try {
+      for (const offset of [0, 2]) {
+        if (offset) gate = Promise.withResolvers<void>()
+        act(launch)
+        if (!active) {
+          expect(draftStore.read('blank:1').value).toBe('')
+          active = true
+          rerender()
+        }
+        await waitFor(() => expect(opened.slice(offset)).toEqual([`blank:${offset + 1}:first`]))
+        expect(draftStore.read(`blank:${offset + 1}`).value).toContain('Canvas first')
+        expect(draftStore.read(`blank:${offset + 2}`).value).toBe('')
+        await act(async () => gate.resolve())
+        await waitFor(() =>
+          expect(opened.slice(offset)).toEqual([
+            `blank:${offset + 1}:first`,
+            `blank:${offset + 2}:second`,
+          ])
+        )
+        expect(draftStore.read(`blank:${offset + 2}`).value).toContain('Canvas second')
       }
-      await waitFor(() => expect(result.current.projectChat.scopeKey).toBe(`blank:${offset + 2}`))
-      expect(consumeSmartAppDevelopmentPreview(draftStore, scopeKey)).toBeNull()
-      expect(consumeSmartAppDevelopmentPreview(createScopedDraftStore(), 'blank:2')).toBeNull()
-      for (const index of [1, 0]) {
-        const key = `blank:${offset + index + 1}`
-        expect(draftStore.read(key).value).toContain(previews[index].displayName)
-        expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toEqual(previews[index])
-        expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toBeNull()
-      }
-      expect(consumeNewChatComposerRequest('other-tab')).toBe(false)
-      expect(consumeNewChatComposerRequest('builder-tab')).toBe(true)
+      await new Promise(resolve => window.requestAnimationFrame(resolve))
+      expect(reset).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      window.removeEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, reset)
     }
   })
 

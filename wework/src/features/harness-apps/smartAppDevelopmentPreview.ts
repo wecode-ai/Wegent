@@ -18,28 +18,47 @@ export function isPendingSmartAppDevelopmentPreview(
   )
 }
 
-// Blank pane keys repeat across tabs. Each account and tab owns its own draft store.
-const pending = new WeakMap<ScopedDraftStore, Map<string, PendingSmartAppDevelopmentPreview>>()
+// Each tab has one current blank composer. Leave later requests queued until its
+// pane has accepted the preview, even when React batches several navigation events.
+interface PreviewLaunch {
+  paneKey: string
+  preview: PendingSmartAppDevelopmentPreview
+  opened: boolean
+  resume: () => void
+}
+
+const pending = new WeakMap<ScopedDraftStore, PreviewLaunch>()
+
+export function hasPendingSmartAppDevelopmentPreview(store: ScopedDraftStore, paneKey: string) {
+  return pending.get(store)?.paneKey === paneKey
+}
 
 export function queueSmartAppDevelopmentPreview(
   store: ScopedDraftStore,
   paneKey: string,
-  preview: PendingSmartAppDevelopmentPreview
+  preview: PendingSmartAppDevelopmentPreview,
+  resume: () => void
 ): void {
-  let previews = pending.get(store)
-  if (!previews) {
-    previews = new Map()
-    pending.set(store, previews)
-  }
-  previews.set(paneKey, preview)
+  pending.set(store, { paneKey, preview, opened: false, resume })
 }
 
-export function consumeSmartAppDevelopmentPreview(store: ScopedDraftStore, paneKey: string) {
-  const previews = pending.get(store)
-  if (!previews) return null
-  const preview = previews.get(paneKey)
-  if (!preview) return null
-  previews.delete(paneKey)
-  if (!previews.size) pending.delete(store)
-  return preview
+export function openPendingSmartAppDevelopmentPreview(
+  store: ScopedDraftStore,
+  paneKey: string,
+  open: (preview: PendingSmartAppDevelopmentPreview) => Promise<void>
+) {
+  const launch = pending.get(store)
+  if (!launch || launch.paneKey !== paneKey || launch.opened) return
+  launch.opened = true
+  async function start(request: PreviewLaunch) {
+    try {
+      await open(request.preview)
+    } finally {
+      if (pending.get(store) === request) {
+        pending.delete(store)
+        request.resume()
+      }
+    }
+  }
+  void start(launch).catch(error => console.error('Failed to open development preview:', error))
 }

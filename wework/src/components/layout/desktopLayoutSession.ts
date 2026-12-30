@@ -10,6 +10,8 @@ import { stripAppBasePath } from '@/config/runtime'
 import { isSettingsRoute, navigateTo } from '@/lib/navigation'
 import { writeSettingsReturnPath } from '@/features/workspace-tabs/settingsReturnPath'
 import { consumeNewChatComposerRequest } from '@/lib/workbenchComposerFocus'
+import { hasPendingSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
+import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { listLocalHarnessSessions } from '@/lib/local-terminal'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
@@ -22,6 +24,7 @@ export interface DesktopLayoutInput extends DesktopLayoutConversationInput {
   showHarnessSessions: boolean
   sidebarCollapsed: boolean
   blankPaneKey: string
+  draftStore: ScopedDraftStore
   activatePane(paneKey: string): void
   services: WorkbenchServices
 }
@@ -178,7 +181,15 @@ export function createDesktopLayoutSession(
     previousServices = input.services
     previousShowHarnessSessions = input.showHarnessSessions
     conversations.reconcile()
-    if (attached || previousBlankKey !== input.blankPaneKey) consumeComposer()
+    if (attached || previousBlankKey !== input.blankPaneKey) {
+      // Restored layouts can keep a runtime pane selected. Activate only the
+      // intended builder pane, without broadcasting a new-chat reset to all tabs.
+      if (
+        consumeNewChatComposerRequest(tabId) ||
+        hasPendingSmartAppDevelopmentPreview(input.draftStore, input.blankPaneKey)
+      )
+        activateBlankComposer()
+    }
     previousBlankKey = input.blankPaneKey
     if (
       !input.sidebarCollapsed &&

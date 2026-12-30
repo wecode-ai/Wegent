@@ -170,18 +170,28 @@ test('same-name previews in different task tabs own separate browsers', async ()
     const draftStore = createScopedDraftStore()
     const { resources } = createDesktopPaneWorkspaceSession(state, paneKey, 1)
     const service = createDesktopPaneBrowserService(state, resources)
-    queueSmartAppDevelopmentPreview(draftStore, paneKey, {
-      installationId: 'canvas',
-      displayName: 'Canvas',
-    })
+    queueSmartAppDevelopmentPreview(
+      draftStore,
+      paneKey,
+      {
+        installationId: 'canvas',
+        displayName: 'Canvas',
+      },
+      vi.fn()
+    )
     const input = {
       active: true,
       workspaceTabId,
       paneKey,
       draftStore,
       openBrowserTab: actions.openBrowserTab,
-      loadSmartPreview: vi.fn(),
+      loadSmartPreview: vi.fn(async () => {}),
     } as unknown as DesktopPaneBrowserInput
+    service.reconcile({ ...input, paneKey: 'blank:0' })
+    service.reconcile({ ...input, active: false })
+    service.reconcile({ ...input, draftStore: createScopedDraftStore() })
+    expect(state.getSnapshot().browserStates['browser:2']).toBeUndefined()
+    service.reconcile({ ...input, active: false })
     service.reconcile(input)
     service.reconcile(input)
     return { service, read: () => state.getSnapshot().browserStates['browser:2'] }

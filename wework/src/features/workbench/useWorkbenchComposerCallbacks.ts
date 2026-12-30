@@ -9,7 +9,6 @@ import {
   shouldShowPluginTrialGuide,
 } from '@/features/plugins/pluginTrial'
 import { navigateTo } from '@/lib/navigation'
-import { requestNewChatComposerFocus } from '@/lib/workbenchComposerFocus'
 import type { LocalDeviceApp, PluginPathComponent, User } from '@/types/api'
 import type { WorkbenchState } from '@/types/workbench'
 import { createPluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
@@ -264,7 +263,7 @@ export function useApplyQueuedPluginTrial({
 export function useApplyQueuedPluginTrialToFreshChat({
   getSnapshot,
   draftStore,
-  workspaceTabId,
+  resumeTrials,
   ownershipKey,
   dispatch,
   user,
@@ -272,7 +271,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
 }: {
   getSnapshot: () => { state: WorkbenchState }
   draftStore: ScopedDraftStore
-  workspaceTabId?: string
+  resumeTrials: () => void
   ownershipKey: string
   dispatch: ActionDispatch<[action: WorkbenchAction]>
   user: User
@@ -301,7 +300,9 @@ export function useApplyQueuedPluginTrialToFreshChat({
               : null))
 
       if (trial.developmentPreview) {
-        queueSmartAppDevelopmentPreview(draftStore, nextScopeKey, trial.developmentPreview)
+        queueSmartAppDevelopmentPreview(draftStore, nextScopeKey, trial.developmentPreview, () => {
+          if (getProjectChatScopeKey(getSnapshot().state) === nextScopeKey) resumeTrials()
+        })
       }
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
@@ -327,15 +328,13 @@ export function useApplyQueuedPluginTrialToFreshChat({
 
       applyQueuedPluginTrial(nextScopeKey, trial)
       navigateTo('/')
-      // A restored split layout otherwise keeps the previous runtime pane active.
-      if (trial.developmentPreview) requestNewChatComposerFocus(workspaceTabId)
       window.dispatchEvent(
         new CustomEvent(FOCUS_PLUGIN_TRIAL_COMPOSER_EVENT, {
           detail: { expectedValue: trial.input },
         })
       )
     },
-    [getSnapshot, draftStore, workspaceTabId, applyQueuedPluginTrial, ownershipKey, dispatch, user]
+    [getSnapshot, draftStore, resumeTrials, applyQueuedPluginTrial, ownershipKey, dispatch, user]
   )
 }
 

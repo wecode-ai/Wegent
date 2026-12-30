@@ -12,7 +12,7 @@ import {
   findBrowserTabByPopupParent,
   isDuplicateBrowserPopupRequest,
 } from '@/features/browser-tabs/browserPopupRouting'
-import { consumeSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
+import { openPendingSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import {
   releaseHarnessAppPreview,
@@ -317,8 +317,7 @@ export function createDesktopPaneBrowserService(
         next.onBrowserOpenRequestHandled(next.paneKey, pending.id)
       }
       if (next.active && !previousActive) {
-        const preview = consumeSmartAppDevelopmentPreview(next.draftStore, next.paneKey)
-        if (preview) {
+        openPendingSmartAppDevelopmentPreview(next.draftStore, next.paneKey, preview => {
           const viewId = crypto.randomUUID()
           const tab = next.openBrowserTab(null, undefined, {
             label: `smart-app-preview:${viewId}`,
@@ -332,8 +331,8 @@ export function createDesktopPaneBrowserService(
             },
           })
           trackHarnessAppPreview(viewId, tab, closeStoppedPreviews)
-          void next.loadSmartPreview(tab, preview.installationId, false, preview.displayName)
-        }
+          return next.loadSmartPreview(tab, preview.installationId, false, preview.displayName)
+        })
       }
       previousActive = next.active
     },
