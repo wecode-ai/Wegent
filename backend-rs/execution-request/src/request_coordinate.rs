@@ -165,7 +165,7 @@ async fn build_member(
     })?;
     let agent_config =
         member_model(state, input, spec, fixed_specs, runtime_model, codex_leader).await?;
-    Ok(build_bot_config(&BotConfigInput {
+    let mut bot = build_bot_config(&BotConfigInput {
         id: input.bot.id,
         name: &input.bot.name,
         shell_type: &shell_type,
@@ -184,7 +184,18 @@ async fn build_member(
         capability_mode,
         role: input.bot_role,
         base_image: base_image.as_deref(),
-    }))
+    });
+    // Only an independently authorized cloud binding may install a member route.
+    if codex_leader
+        && runtime_model.is_none()
+        && input.task_json["metadata"]["labels"]["modelId"]
+            .as_str()
+            .is_none_or(str::is_empty)
+        && fixed_cloud_binding(spec).is_some()
+    {
+        bot["fixed_cloud_model"] = Value::Bool(true);
+    }
+    Ok(bot)
 }
 
 type ResourceKey = (i64, String, String);

@@ -296,6 +296,7 @@ pub(super) fn bound_thread_token(
 #[cfg(any(test, feature = "test-support"))]
 pub fn thread_has_bound_route(thread_id: &str) -> bool {
     bound_thread_token(Some(&RequestThreadIdentity {
+        member_model: None,
         thread_id: thread_id.to_owned(),
         turn_id: None,
         parent_thread_id: None,
@@ -368,13 +369,14 @@ pub(super) fn token_route_token(
 
 pub(super) struct AuthorizedRequest {
     pub upstream: LocalModelProxyUpstream,
-    gateway_credentials: Option<GatewayCredentials>,
+    pub(super) member: bool,
+    pub(super) gateway_credentials: Option<GatewayCredentials>,
     pub history: std::sync::Arc<history::CodexToolHistory>,
     pub model_routing: ModelRequestRouting,
-    vision_sidecar: Option<VisionSidecarUpstream>,
-    foreign_history_keys: HashSet<String>,
-    text_only: bool,
-    require_text_only: bool,
+    pub(super) vision_sidecar: Option<VisionSidecarUpstream>,
+    pub(super) foreign_history_keys: HashSet<String>,
+    pub(super) text_only: bool,
+    pub(super) require_text_only: bool,
 }
 
 pub(super) fn authorize_request(
@@ -400,9 +402,14 @@ pub(super) fn authorize_request(
             detail: "inactive model gateway route".to_owned(),
         });
     }
+    let member = route.member_request(identity)?;
     authorize_task_thread(route, identity)?;
     route.last_used = Instant::now();
+    if let Some(request) = member {
+        return Ok(request);
+    }
     Ok(AuthorizedRequest {
+        member: false,
         upstream: route.upstream.clone(),
         gateway_credentials: route.gateway_credentials.clone(),
         vision_sidecar: route.vision_sidecar.clone(),
@@ -470,6 +477,7 @@ pub(super) async fn handle_for_token(
         .prepare(&body, &headers, forked_from_thread_id.is_some())
         .await?;
     let AuthorizedRequest {
+        member,
         upstream,
         gateway_credentials,
         history,
@@ -583,7 +591,7 @@ pub(super) async fn handle_for_token(
     .await?;
     let status = upstream_response.status();
     let upstream_headers = upstream_response.headers().clone();
-    if status.is_success() {
+    if status.is_success() && !member {
         commit_model_request(&token, &model_routing, &foreign_history_keys);
     }
     log_executor_event(
