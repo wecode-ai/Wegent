@@ -2,6 +2,8 @@ import { memo, useCallback, useContext, useMemo, useState, useSyncExternalStore 
 import { ArrowRight, ChevronDown, ChevronRight, RotateCw } from 'lucide-react'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { Button } from '@wegent/collaboration/markdown/Button'
+import { TextField } from '@wegent/collaboration/controls/TextField'
+import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import {
   selectedModelExecutionFields,
@@ -340,8 +342,9 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                 />
                 {showCustomInterval && (
                   <label className="inline-flex items-center gap-1.5 text-xs text-text-secondary">
-                    <input
+                    <TextField
                       type="number"
+                      density="compact"
                       min={MIN_INTERVAL_HOURS}
                       max={MAX_INTERVAL_HOURS}
                       step={1}
@@ -358,7 +361,7 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                           commitCustomInterval()
                         }
                       }}
-                      className="h-8 w-16 rounded-md border border-border bg-background px-2 text-center text-xs tabular-nums text-text-primary focus:border-focus focus:outline-none"
+                      className="h-8 w-16 px-2 text-center text-xs tabular-nums"
                     />
                     <span>{t('workbench.reply_prediction_learning_interval_unit')}</span>
                   </label>
@@ -387,7 +390,7 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                   </Button>
                 )}
               </div>
-              <textarea
+              <Textarea
                 id="reply-prediction-learning-custom-input"
                 data-testid="reply-prediction-learning-custom"
                 rows={2}
@@ -396,7 +399,7 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                 value={customValue}
                 onChange={event => setCustomDraft(event.target.value)}
                 placeholder={t('workbench.reply_prediction_learning_custom_placeholder')}
-                className="w-full resize-none rounded-md border border-border/70 bg-background/70 px-2.5 py-2 text-sm text-text-primary placeholder:text-text-secondary/60 focus:border-focus focus:bg-background focus:outline-none"
+                className="min-h-0 resize-none rounded-md border-border/70 bg-background/70 px-2.5 py-2 text-sm placeholder:text-text-secondary/60 focus-visible:bg-background md:min-h-0"
               />
             </div>
           </>
@@ -404,9 +407,10 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
 
         {(enabled || hasHistoryOrProfile) && report && (
           <div className="px-3.5 py-2.5">
-            <button
+            <Button
               type="button"
-              className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-xs text-text-primary hover:text-text-primary/80"
+              variant="ghost"
+              className="flex h-auto min-h-0 w-full items-center justify-between gap-2 px-0 py-0.5 text-left text-xs font-normal text-text-primary hover:bg-transparent hover:text-text-primary/80 md:min-h-0"
               data-testid="reply-prediction-learning-report-toggle"
               aria-expanded={reportOpen}
               onClick={() => setReportOpen(open => !open)}
@@ -425,7 +429,7 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                   iterations: report.iterations,
                 })}
               </span>
-            </button>
+            </Button>
 
             {reportOpen && (
               <div
@@ -539,7 +543,7 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                       )}
                     </div>
                   </div>
-                  <textarea
+                  <Textarea
                     id="reply-prediction-learning-profile-input"
                     data-testid="reply-prediction-learning-profile"
                     rows={3}
@@ -548,7 +552,7 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                     value={profileValue}
                     onChange={event => setProfileDraft(event.target.value)}
                     placeholder={t('workbench.reply_prediction_learning_profile_empty')}
-                    className="w-full resize-y rounded-md border border-border/70 bg-background/70 px-2.5 py-2 text-sm text-text-primary placeholder:text-text-secondary/60 focus:border-focus focus:bg-background focus:outline-none"
+                    className="min-h-0 resize-y rounded-md border-border/70 bg-background/70 px-2.5 py-2 text-sm placeholder:text-text-secondary/60 focus-visible:bg-background md:min-h-0"
                   />
                 </div>
 
