@@ -3990,9 +3990,9 @@ export function createLocalAppServices(
     }
   }
   const deviceApi: WorkbenchServices['deviceApi'] = {
-    async listDevices() {
+    async listDevices(options) {
       const device = await getLocalRuntimeDevice()
-      if (device.status === 'online') {
+      if (device.status === 'online' && options?.includeWorktreeCapabilities !== false) {
         try {
           const capabilities = await request<RuntimeWorktreeCapabilitiesResponse>(
             'runtime.worktrees.capabilities',

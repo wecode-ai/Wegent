@@ -31,7 +31,7 @@ The project row’s **…** menu offers **Pin / Unpin, Rename, Archive all proje
 
 | Area                | Location                               | Purpose                                                                                                       |
 | ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Left sidebar | Left edge of the main window | Switch between Task, Assistants, Collaboration and Pending, search, or open existing work. The account menu opens settings. |
+| Left sidebar | Left edge of the main window | Switch between Task, Assistants, Collaboration and Pending using the four tabs. Narrow sidebars show icons and counts. Search or open existing work. The account menu opens settings. |
 | Custom workbenches | Workbenches beside WeWork at the upper left of the main window, or beside the sidebar toggle when collapsed | [Open or manage local workbenches](./plugins-and-skills.md#smart-apps) |
 | Top tabs | + (Open new tab) and page tabs above the content pane | [Open tools, switch pages and close extra tabs](./workbench.md#workspace-top-tabs) |
 | Conversation        | Center of a task page                  | Read replies, inspect tool activity and answer confirmation requests                                          |
