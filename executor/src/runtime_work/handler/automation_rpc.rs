@@ -348,6 +348,9 @@ impl RuntimeWorkRpcHandler {
                         &[("code", error.code)],
                     );
                 }
+                handler
+                    .maybe_run_scheduled_reply_prediction_learning()
+                    .await;
                 let due = match handler.automation_store.due(Utc::now()) {
                     Ok(due) => due,
                     Err(error) => {
@@ -439,14 +442,15 @@ impl RuntimeWorkRpcHandler {
                 ConversationMode::Independent
             ));
             if matches!(automation.conversation_mode, ConversationMode::Independent) {
-                if let Some(extra) = payload["executionRequest"]["extra"].as_object_mut() {
+                // Extra request fields are flattened when an ExecutionRequest is serialized.
+                if let Some(request) = payload["executionRequest"].as_object_mut() {
                     for key in [
                         "origin",
                         "cloudProjectId",
                         "cloud_project_id",
                         "automation_info",
                     ] {
-                        extra.remove(key);
+                        request.remove(key);
                     }
                 }
             }

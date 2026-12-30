@@ -90,6 +90,7 @@ For clone authentication failures, execution-environment device errors or Git au
 | Collaboration board / project spaces / Issues | Left sidebar → Collaboration → Projects → select project | Choose a collaboration project space here. Status and priority appear below the title. Expand **All properties** to view Creator, Parent issue, and Board position. The description card header offers edit, attachment, and **Create child Issue** actions. Discussion supports **Mark as read** and a floating unread jump pill. In narrow windows, close details to restore project navigation. See [Edit Issue properties](./projects.md#issue-properties). |
 | Link an Issue from another project as a sub-issue | Collaboration → Projects → open the parent Issue → description header → Link existing sub-issue | Available between native cloud projects or between native local projects on this device. You need to be able to view the parent and edit the child. See [Link, change, or remove a parent issue](./projects.md#link-sub-issues). |
 | Return to all projects | Collaboration → Open a project → Projects next to the project name | Return to the list of local and cloud projects. See [Project entry points](./projects.md#workspace-resource-controls). |
+| Organize sidebar groups | Collaboration → + beside Collaboration groups, or … on a workspace → Move to group | Groups appear alongside Collaboration groups for this account on this device. See [Project entry points](./projects.md#workspace-resource-controls). |
 | Pin or unpin a collaboration project | Collaboration → … on the project row → Pin project / Unpin project | Pinned projects appear near the top of the sidebar. See [Project entry points](./projects.md#workspace-resource-controls). |
 | Assign to members | Collaboration → Projects → cloud project → Board header → Assign to members | Developers and above using the built-in issue service. See [Assign to members](./projects.md#member-dispatch). |
 | Switch the base board and custom views | Collaboration → select project → view menu on the right of the board | The base board follows status order; the default custom view has a Default badge. See [Save and switch board views](./projects.md#board-views) |
@@ -229,7 +230,7 @@ In the main desktop window, open **Left sidebar → Pending** and select an entr
 
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 
-At the bottom of a business question card, **Skip** hides asynchronous questions without sending a message. Blocking questions receive empty answers to end their wait. **Collapse** keeps text and attachment drafts available for later. See [Answer AI questions](./tasks.md#question-answers) for input and attachment controls.
+At the bottom of a business question card, **Skip** hides asynchronous questions without sending a message. Blocking questions receive empty answers to end their wait. After you skip an asynchronous question in an assistant conversation, you can send your next message directly. The skipped question stays in **Needs your input**, where you can answer or dismiss it. If an open question or confirmation blocks sending, select **Go to request** in the message to open it. **Collapse** keeps text and attachment drafts available for later. See [Answer AI questions](./tasks.md#question-answers) for input and attachment controls.
 
 Select the cross beside an entry (**Dismiss item**) to dismiss it. To dismiss all items in the main window, open the **Pending** list and select **More tools → Dismiss all** beside the sidebar magnifying glass. In narrow windows, choose **Back to list** first if you are viewing an item. In other windows, select **Dismiss all** above the list. These actions archive locally without answering questions or changing Issue state. See [Questions and project work](./workbench.md#ai-questions).
 
@@ -325,6 +326,7 @@ Model selection during template import: [Collaboration templates and configurati
 | History search, multi-delete, date groups and retry                               | [Browsing history](./browser.md#browser-history-controls)                            |
 | Bell, mark all read, notification channels and IM target                          | [Notification center](./workbench.md#notification-controls)                          |
 | Process resource usage, filtering, launch details and pinning                     | [Process Explorer](./troubleshooting.md#process-explorer-controls)                   |
+| Predict next reply, learn my reply style, cadence and style report                | [Reply suggestions](./user-guide/reply-suggestions.md)                               |
 
 ## Settings quick reference
 
@@ -334,7 +336,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 
 | Group → page                    | What to find / visibility                                                                                    | Internal route                          |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
-| Personal → General              | Language, feature mode, experimental features, startup, task execution, diagnostic detail sharing, storage cleanup                      | `/settings`                             |
+| Personal → General              | Language, feature mode, experimental features, startup, task execution, AI assistance (predict next reply and [Learn my reply style](./user-guide/reply-suggestions.md)), diagnostic detail sharing, storage cleanup | `/settings`                             |
 | Personal → Cloud connection     | Wegent sign-in, connections, devices, [device identity recovery](./devices.md#cloud-device-identity) and [Personal default environment](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | Personal → Appearance           | Theme, subagent avatars, desktop Theme packs menu (import, export, templates), background                                                                       | `/settings/appearance`                  |
 | Personal → Context              | Personality and task context preferences                                                                     | `/settings/personal/context`            |

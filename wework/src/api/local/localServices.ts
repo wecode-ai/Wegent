@@ -829,7 +829,7 @@ function workspaceLabel(workspacePath: string, label: unknown): string {
   return workspacePath.split('/').filter(Boolean).at(-1) || workspacePath
 }
 
-function localRuntimeProjectWorkspacePath(runtimeProjectKey?: string | null): string | null {
+function archiveWorkspacePathFromKey(runtimeProjectKey?: string | null): string | null {
   const key = runtimeProjectKey?.trim()
   if (!key) return null
   if (key.startsWith('local:')) return key.slice('local:'.length).trim() || null
@@ -840,7 +840,7 @@ function localRuntimeProjectWorkspacePath(runtimeProjectKey?: string | null): st
 function normalizeLocalArchiveProjectRequest(
   data: RuntimeArchiveProjectConversationsRequest
 ): RuntimeArchiveProjectConversationsRequest & { workspacePath?: string } {
-  const workspacePath = localRuntimeProjectWorkspacePath(data.runtimeProjectKey)
+  const workspacePath = archiveWorkspacePathFromKey(data.runtimeProjectKey)
   return workspacePath ? { ...data, workspacePath } : data
 }
 
@@ -985,11 +985,12 @@ function runtimeTaskTitle(data: RuntimeTaskCreateRequest): string {
 function runtimeWorkspacePath(data: RuntimeTaskCreateRequest): string | null {
   const explicitPath = stringValue(data.workspacePath)
   if (explicitPath) return explicitPath
-  const projectPath = localRuntimeProjectWorkspacePath(data.runtimeProjectKey)
-  if (projectPath) return projectPath
   const execution = recordValue(data.execution)
   const workspace = recordValue(execution.workspace)
-  return stringValue(workspace.path)
+  const executionPath = stringValue(workspace.path)
+  if (executionPath || data.workspaceSourceTask) return executionPath
+  // A device project can retain its original path as its key after a root change.
+  return data.runtimeProjectKey ? stringValue(data.runtimeWorkspaceRoots?.[0]) : null
 }
 
 type LocalRuntimeWorkspaceSource = 'local_path' | 'git_worktree'
@@ -1455,6 +1456,30 @@ function normalizeRuntimeProjectKeyForDevice(
     : { ...data, runtimeProjectKey: executorProjectKey }
 }
 
+async function readRuntimeTask(
+  requestWithLocalDevice: RequestWithLocalDevice,
+  address: RuntimeTaskAddress,
+  options?: DshExecutorRequestOptions
+): Promise<RuntimeTaskSummary | null> {
+  // Bound project conversations must keep their project-authorized read path.
+  if (address.projectSession) return null
+  const response = await requestWithLocalDevice<
+    {
+      success: boolean
+      task?: unknown
+      code?: string
+      error?: string
+    },
+    RuntimeTaskAddress
+  >('runtime.tasks.get', address, options)
+  if (!response.success && ['task_not_found', 'task_archived'].includes(response.code ?? ''))
+    return null
+  if (!response.success) throw new Error(response.error || 'Runtime task lookup failed')
+  const task = normalizeRuntimeTaskSummary(response.task, address.workspacePath ?? '')
+  if (!task) throw new Error('Runtime task lookup returned an invalid task')
+  return task
+}
+
 async function resolveLocalRuntimeTaskWorkspace(
   data: RuntimeTaskCreateRequest,
   localDeviceId: string,
@@ -1466,42 +1491,29 @@ async function resolveLocalRuntimeTaskWorkspace(
   if (usesBackendTeamWorkspace(resolvedData) || runtimeWorkspacePath(resolvedData))
     return resolvedData
 
-  const needsRuntimeWork =
-    resolvedData.projectId != null ||
-    resolvedData.deviceWorkspaceId != null ||
-    Boolean(resolvedData.runtimeProjectKey) ||
-    Boolean(resolvedData.workspaceSourceTask)
+  const source = resolvedData.workspaceSourceTask
+  if (source) {
+    if (source.deviceId !== localDeviceId) {
+      throw new Error('Inherited workflow workspace belongs to another device')
+    }
+    const task = await readRuntimeTask(requestWithLocalDevice, source, { priority: 'foreground' })
+    if (!task?.workspacePath || task.taskId !== source.taskId) {
+      throw new Error('Inherited workflow workspace is unavailable')
+    }
+    return { ...resolvedData, workspacePath: task.workspacePath }
+  }
+
+  const hasWorkspaceIds = resolvedData.projectId != null || resolvedData.deviceWorkspaceId != null
+  // The owner resolves a key-only project before Git worktree planning.
+  if (!hasWorkspaceIds && resolvedData.runtimeProjectKey) return resolvedData
   let runtimeWork: RuntimeWorkListResponse | null = null
-  if (needsRuntimeWork) {
-    // Workspace resolution is on the critical path of a user-initiated execution.
+  if (hasWorkspaceIds) {
     const response = await requestWithLocalDevice<unknown, Record<string, never>>(
       'runtime.tasks.list',
       {},
       { priority: 'foreground' }
     )
     runtimeWork = adaptListResponse(response, localDeviceId)
-  }
-
-  if (resolvedData.workspaceSourceTask) {
-    if (resolvedData.workspaceSourceTask.deviceId !== localDeviceId) {
-      throw new Error('Inherited workflow workspace belongs to another device')
-    }
-    const workspaces = [
-      ...(runtimeWork?.projects.flatMap(project => project.deviceWorkspaces) ?? []),
-      ...(runtimeWork?.chats ?? []),
-    ]
-    for (const workspace of workspaces) {
-      const sourceTask = workspace.tasks.find(
-        candidate => candidate.taskId === resolvedData.workspaceSourceTask?.taskId
-      )
-      if (sourceTask) {
-        return {
-          ...resolvedData,
-          workspacePath: sourceTask.workspacePath || workspace.workspacePath,
-        }
-      }
-    }
-    throw new Error('Inherited workflow workspace is unavailable')
   }
 
   const projects = runtimeWork?.projects ?? []
@@ -1750,7 +1762,8 @@ async function createLocalRuntimeTaskPayload(
         projectPlugins: normalizedData.projectPlugins,
         cloudProjectId: normalizedData.cloudProjectId,
         origin: normalizedData.origin,
-        workspaceSource: runtimeWorkspace?.workspaceSource ?? 'local_path',
+        workspaceSource:
+          runtimeWorkspace?.workspaceSource ?? runtimeWorkspaceSource(normalizedData),
         branch: runtimeWorkspace?.branch,
         newSession: true,
         clientUserMessageId: normalizedData.clientUserMessageId,
@@ -2649,27 +2662,8 @@ export function createRuntimeWorkApiFromIpc(
 
   return {
     prepareRuntimeModel,
-    async getRuntimeTask(
-      address: RuntimeTaskAddress,
-      options?: { signal?: AbortSignal }
-    ): Promise<RuntimeTaskSummary | null> {
-      // Bound project conversations must keep their project-authorized read path.
-      if (address.projectSession) return null
-      const response = await requestWithLocalDevice<
-        {
-          success: boolean
-          task?: unknown
-          code?: string
-          error?: string
-        },
-        RuntimeTaskAddress
-      >('runtime.tasks.get', address, options)
-      if (!response.success && ['task_not_found', 'task_archived'].includes(response.code ?? ''))
-        return null
-      if (!response.success) throw new Error(response.error || 'Runtime task lookup failed')
-      const task = normalizeRuntimeTaskSummary(response.task, address.workspacePath ?? '')
-      if (!task) throw new Error('Runtime task lookup returned an invalid task')
-      return task
+    getRuntimeTask(address: RuntimeTaskAddress, options?: { signal?: AbortSignal }) {
+      return readRuntimeTask(requestWithLocalDevice, address, options)
     },
     async listRuntimeWork(
       requestOptions?: RuntimeWorkListRequestOptions

@@ -573,6 +573,84 @@ fn multi_repo_planning_1_8_16_and_shared_project_index_reuse() {
 }
 
 #[test]
+fn key_only_worktree_uses_moved_project_root_for_local_alias() {
+    let _guard = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("executor");
+    let codex_home = temp.path().join("codex");
+    let _executor = ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.to_str().unwrap());
+    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let key = temp.path().join("old").display().to_string();
+    let repo = temp.path().join("current");
+    init_repo(&repo, "main", &[("marker", "current")]);
+    let path = repo.canonicalize().unwrap().display().to_string();
+    crate::runtime_work::codex_global_state::upsert_codex_global_local_project(
+        &key,
+        "Moved",
+        std::slice::from_ref(&path),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let runtime = crate::test_env::runtime();
+    let root = runtime.block_on(async {
+        let (handler, root) = isolated_runtime_work_handler("key-only-worktree");
+        handler
+            .worktrees
+            .update_settings(WorktreeSettingsPatch {
+                worktree_root: Some(temp.path().join("worktrees").display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        let alias = format!("local:{key}");
+        let created = handler
+            .create_task(json!({
+                "schemaVersion": 2,
+                "deviceId": handler.device_id,
+                "taskId": "key-only-worktree",
+                "message": "hello",
+                "runtimeProjectKey": alias,
+                "runtime": "codex",
+                "execution": {"workspace": {"source": "git_worktree", "branch": "main"}},
+                "executionRequest": {
+                    "prompt": "hello",
+                    "runtime_project_key": alias,
+                    "workspace_source": "git_worktree"
+                }
+            }))
+            .await
+            .unwrap();
+        let link = handler
+            .local_task_link(created["taskId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(link.runtime_project_key.as_deref(), Some(alias.as_str()));
+        assert_eq!(link.managed_worktree_paths.len(), 1);
+        let worktree = Path::new(&link.workspace_path);
+        assert!(same_path(
+            &link.workspace_path,
+            &link.managed_worktree_paths[0]
+        ));
+        let common_dir = run_git(
+            worktree,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        assert_eq!(
+            fs::canonicalize(common_dir).unwrap(),
+            repo.join(".git").canonicalize().unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.join("marker")).unwrap(),
+            "current"
+        );
+        root
+    });
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn create_task_strips_injected_deferred_worktree_metadata() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
