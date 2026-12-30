@@ -773,6 +773,9 @@ function DesktopWorkbenchConversationSurface({
                 contentFooterClassName={DESKTOP_MESSAGE_LIST_WIDTH_CLASS}
                 stickyFooterClassName={cn(
                   DESKTOP_STICKY_COMPOSER_FOOTER_CLASS,
+                  // Reuse the sticky composer and its gradients while the transcript
+                  // repaints below it. Release the layer hint when the pane is idle.
+                  paneIsBusy && paneVisible && workbenchVisible && 'will-change-[opacity]',
                   hasMainBackground
                     ? 'from-transparent via-transparent'
                     : 'from-background via-background',
