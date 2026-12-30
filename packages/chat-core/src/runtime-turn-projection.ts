@@ -825,13 +825,15 @@ export function projectRuntimeAssistantDisplay<
   Block extends { id: string; type: string; anchorBlockId?: string },
 >(
   message: RuntimeAssistantContent,
-  blocks: Block[],
+  processing: Block[] | ((content: string) => Block[]),
   includeSearchSources = false,
   order?: RuntimeDisplayOrder<Block>
 ) {
   const prose =
     !includeSearchSources && order?.prose?.raw === message.content ? order.prose : undefined
   const presentation = getAssistantContentPresentation(message, prose)
+  // Some hosts hide processing blocks that duplicate the normalized final prose.
+  const blocks = typeof processing === 'function' ? processing(presentation.content) : processing
   const hasContent = Boolean(presentation.content)
   const items = message.runtimeDisplayItems
   const firstTextIndex = order
@@ -854,8 +856,8 @@ export function projectRuntimeAssistantDisplay<
           includeSearchSources ? undefined : order
         )
       : []
-  const contentSegments = prose ? [] : ordered.filter(segment => segment.kind === 'content')
-  const firstProseIndex = prose ? -1 : ordered.findIndex(segment => segment.kind === 'content')
+  const contentSegments = !prose && ordered.length ? ordered.filter(segment => segment.kind === 'content') : undefined
+  const firstProseIndex = contentSegments?.length ? ordered.indexOf(contentSegments[0]) : -1
   // Per-item trimming only removes whitespace from the joined presentation.
   // An equal length means no separator or whitespace was lost between items.
   const interleaved =
@@ -863,7 +865,8 @@ export function projectRuntimeAssistantDisplay<
     (prose
       ? !!order?.timelines.get(blocks)?.processingAfterText &&
         prose.ordered.length === presentation.content.length
-      : contentSegments.map(segment => segment.content).join('\n\n') === presentation.content &&
+      : !!contentSegments?.length &&
+        contentSegments.map(segment => segment.content).join('\n\n') === presentation.content &&
         ordered.some((segment, index) => index > firstProseIndex && segment.kind === 'processing'))
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
@@ -874,7 +877,7 @@ export function projectRuntimeAssistantDisplay<
     finalRegion.sources = projectPluginWorkspaceResultText(
       message.content,
     ).sources.map((source) => ({ ...source, itemId: message.id }));
-  } else if (includeSearchSources) {
+  } else if (includeSearchSources && contentSegments) {
     let cursor = 0;
     for (const segment of contentSegments) {
       const offset = presentation.content.indexOf(segment.content, cursor);
@@ -889,16 +892,11 @@ export function projectRuntimeAssistantDisplay<
       cursor = offset + segment.content.length;
     }
   }
-  const segments: RuntimeDisplaySegment<Block>[] = interleaved
-    ? ordered
-    : [
-        ...(blocks.length
-          ? [{ id: blocks[0].id, kind: "processing" as const, blocks }]
-          : []),
-        ...(presentation.content
-          ? [{ kind: "content" as const, ...finalRegion }]
-          : []),
-      ];
+  const segments: RuntimeDisplaySegment<Block>[] = interleaved ? ordered : []
+  if (!interleaved) {
+    if (blocks.length) segments.push({ id: blocks[0].id, kind: 'processing', blocks })
+    if (presentation.content) segments.push({ kind: 'content', ...finalRegion })
+  }
   return {
     ...presentation,
     blocks,

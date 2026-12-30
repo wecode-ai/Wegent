@@ -122,16 +122,21 @@ export function getProcessingSummaryStartMs(
 }
 
 function visibleProcessingBlocks(
-  blocks: ProcessingBlock[] = [],
-  finalContent = "",
-): ProcessingBlock[] {
-  const finalText = finalContent.trim();
-  return blocks.filter((block) => {
-    if (block.type === "thinking") return false;
-    if (block.type !== "text") return true;
-    const text = block.content.trim();
-    return Boolean(text) && text !== finalText;
-  });
+  blocks: ProcessingBlock[] | undefined,
+  finalContent = '',
+) {
+  let stableSource: ProcessingBlock[] | null | undefined = blocks
+  let finalText: string | undefined
+  const processingInput = blocks?.filter(block => {
+    if (block.type === 'thinking') return false
+    if (block.type !== 'text') return true
+    // Only text blocks can become duplicates of the final prose on an append.
+    stableSource = null
+    finalText ??= finalContent.trim()
+    const text = block.content.trim()
+    return Boolean(text) && text !== finalText
+  }) ?? []
+  return { processingInput, stableSource }
 }
 
 function projectProcessingBlocks(blocks: ProcessingBlock[], cancelled: boolean) {
@@ -151,7 +156,7 @@ export function getDisplayProcessingBlocks(
   finalContent = "",
 ): ProcessingBlock[] {
   return projectProcessingBlocks(
-    visibleProcessingBlocks(blocks, finalContent),
+    visibleProcessingBlocks(blocks, finalContent).processingInput,
     settleForCancelledTurn,
   );
 }
@@ -250,28 +255,30 @@ export function getAssistantRenderProjection(
   message: WorkbenchMessage,
   includeSearchSources = false,
   previous?: {
+    stableSource: ProcessingBlock[] | undefined | null
     processingInput: ProcessingBlock[];
     cancelled: boolean;
     blocks: ProcessingBlock[];
   },
 ) {
-  const presentation = runtimeContent(message);
-  const processingInput = visibleProcessingBlocks(
-    message.blocks,
-    presentation.content,
-  );
-  const cancelled = isCancelledAssistantMessage(message);
-  // Streaming prose can change without invalidating the immutable tool history.
-  const blocks =
-    previous &&
-    previous.cancelled === cancelled &&
-    previous.processingInput.length === processingInput.length &&
-    processingInput.every(
-      (block, index) => block === previous.processingInput[index],
-    )
-      ? previous.blocks
-      : projectProcessingBlocks(processingInput, cancelled);
-  const display = projectRuntimeAssistantDisplay(message, blocks, includeSearchSources)
+  const cancelled = isCancelledAssistantMessage(message)
+  let stableSource = previous?.stableSource
+  let processingInput = previous?.processingInput ?? []
+  const display = projectRuntimeAssistantDisplay<ProcessingBlock>(message, content => {
+    if (previous && previous.cancelled === cancelled && stableSource === message.blocks)
+      return previous.blocks
+    const input = visibleProcessingBlocks(message.blocks, content)
+    processingInput = input.processingInput
+    stableSource = input.stableSource
+    // Streaming prose can change without invalidating the immutable tool history.
+    if (
+      previous &&
+      previous.cancelled === cancelled &&
+      previous.processingInput.length === processingInput.length &&
+      processingInput.every((block, index) => block === previous.processingInput[index])
+    ) return previous.blocks
+    return projectProcessingBlocks(processingInput, cancelled)
+  }, includeSearchSources)
   const auth = connectorAuthText(message, display.content)
   return {
     ...display,
@@ -280,6 +287,7 @@ export function getAssistantRenderProjection(
       ? projectAuthSegments(display.segments, auth, includeSearchSources)
       : display.segments,
     auth,
+    stableSource,
     processingInput,
     cancelled,
   };

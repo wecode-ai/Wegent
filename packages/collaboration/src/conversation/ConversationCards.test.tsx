@@ -71,6 +71,21 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it('hides and restores a text step as the streamed reply passes its exact content', () => {
+    const message = {
+      id: 'reply', role: 'assistant' as const, status: 'streaming' as const, createdAt: '',
+      content: 'Checking',
+      blocks: [{
+        type: 'text' as const, id: 'step', subtaskId: 'turn', status: 'done' as const,
+        content: 'Checking access', createdAt: 0,
+      }],
+    }
+    const first = getAssistantRenderProjection(message)
+    const duplicate = getAssistantRenderProjection({ ...message, content: 'Checking access' }, false, first)
+    const final = getAssistantRenderProjection({ ...message, content: 'Checking access now' }, false, duplicate)
+    expect([first, duplicate, final].map(view => view.blocks.length)).toEqual([1, 0, 1])
+  })
+
   it('removes one authorization record split across a processing step', () => {
     const before = 'Saved.\n\nconnector_auth_required'
     const after = 'connectorSlug=docs\nSign in to continue.'

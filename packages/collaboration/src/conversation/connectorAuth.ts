@@ -8,7 +8,11 @@ export function isConnectorAuthContinuation(message: { role: string; id: string 
   return message.role === 'user' && message.id.startsWith(CONNECTOR_AUTH_CONTINUATION_PREFIX)
 }
 
-const marker = /^[ \t]*(?:[-*+] +)?`?(?:connector_auth_required|need_login)`?(?=[ \t\r\n]|$)/gim
+const authCode = /connector_auth_required|need_login/i
+const marker = new RegExp(
+  String.raw`^[ \t]*(?:[-*+] +)?\x60?(?:${authCode.source})\x60?(?=[ \t\r\n]|$)`,
+  'gim'
+)
 const field =
   /^[ \t]*(?:[-*+] +)?`?(pluginKey|connectorSlug|instance)`?[ \t]*[:=][ \t]*`?([^\s`,"<>]+)`?(?=[ \t\r\n]|$)/i
 
@@ -145,7 +149,8 @@ export function connectorAuthText(source: { status?: string }, text: string): Au
   if (text.length > CONNECTOR_AUTH_TEXT_LIMIT) return null
   const cached = projections.get(source)
   if (cached?.text === text && cached.streaming === streaming) return cached.result
-  if (text.search(marker) < 0) return null
+  // Literal search skips the multiline Markdown grammar for ordinary prose.
+  if (!authCode.test(text) || text.search(marker) < 0) return null
   const records = parseRecords(text, streaming)
   let result: AuthText | null = null
   if (records.length) {
