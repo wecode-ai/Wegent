@@ -260,7 +260,8 @@ export function createWorkbenchDataRefreshSource(
   const confirmedRemovedCloudHostIds = new Set<string>()
   // Creation receipts can precede the first local listing of a remote host.
   // Keep device removals separate from the native project cleanup index.
-  let removedReceiptHosts: ReadonlySet<string> = EMPTY_HOST_SET
+  // Repeated empty reads do not reinstate a host while a create is in flight.
+  const removedReceiptHosts = new Set<string>()
   let confirmedRemovedCloudHostIdsRevision = 0
   const checkedUnscopedBootstrapHostIds = new Set<string>()
   let localWorkLoadedAtLeastOnce = false
@@ -380,10 +381,13 @@ export function createWorkbenchDataRefreshSource(
       ? getRuntimeWorkRemoteHostIndex(currentLocalInventory).allRemoteHostIds
       : null
     let removedChanged = false
-    const removed = new Set<string>()
+    let newlyRemoved = false
     const checkCandidate = (id: string) => {
       if (nextKnownIds.has(id) || newerLiveCloudHosts.has(id)) return
-      removed.add(id)
+      if (!removedReceiptHosts.has(id)) {
+        removedReceiptHosts.add(id)
+        newlyRemoved = true
+      }
       if (
         (!presentLocalRemoteHosts || presentLocalRemoteHosts.has(id)) &&
         !confirmedRemovedCloudHostIds.has(id)
@@ -408,9 +412,11 @@ export function createWorkbenchDataRefreshSource(
       pendingBootstrapDeviceIndex = null
     }
     for (const id of nextKnownIds) {
+      removedReceiptHosts.delete(id)
       if (confirmedRemovedCloudHostIds.delete(id)) removedChanged = true
     }
     for (const id of newerLiveCloudHosts) {
+      removedReceiptHosts.delete(id)
       if (confirmedRemovedCloudHostIds.delete(id)) removedChanged = true
     }
     // Replace rather than accumulate so known host aliases remain bounded to current devices.
@@ -428,11 +434,10 @@ export function createWorkbenchDataRefreshSource(
         baseline.checkedDeletedCandidateIds
       )
     }
-    for (const id of confirmedRemovedCloudHostIds) removed.add(id)
-    removedReceiptHosts = removed
-    if (removed.size) {
+    if (newlyRemoved) {
       for (const [key, { workspace }] of pendingCreations) {
-        if (removed.has(workspace.remoteHostId || workspace.deviceId)) pendingCreations.delete(key)
+        if (removedReceiptHosts.has(workspace.remoteHostId || workspace.deviceId))
+          pendingCreations.delete(key)
       }
     }
     return { nextDeviceIndex, removedChanged }
@@ -462,6 +467,7 @@ export function createWorkbenchDataRefreshSource(
           !confirmedRemovedCloudHostIds.has(id)
         ) {
           confirmedRemovedCloudHostIds.add(id)
+          removedReceiptHosts.add(id)
           removedChanged = true
         }
       }
@@ -1786,6 +1792,7 @@ export function createWorkbenchDataRefreshSource(
       if (!started) return
       started = false
       creations.stop()
+      removedReceiptHosts.clear()
       workInvalidated = false
       invalidateRequests()
     },

@@ -12448,7 +12448,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         )
         expect(work()?.totalTasks).toBe(0)
       })
-      source.commands.publishCreatedTask({
+      const receipt = {
         project: null,
         workspace: {
           deviceId: host.device_id,
@@ -12458,7 +12458,8 @@ describe('WorkbenchProvider runtime tasks', () => {
           tasks: [],
         },
         task: { taskId: 'pending', title: 'New task', workspacePath: '/chat', running: true },
-      })
+      }
+      source.commands.publishCreatedTask(receipt)
       expect(work()?.totalTasks).toBe(1)
       listDevices.mockRejectedValueOnce(new Error('device discovery failed'))
       await source.commands.refreshDevices({ cloudOnly: true })
@@ -12466,6 +12467,17 @@ describe('WorkbenchProvider runtime tasks', () => {
       listDevices.mockResolvedValue([])
       await source.commands.refreshDevices({ cloudOnly: true })
       expect(work()?.totalTasks).toBe(0)
+      // A late receipt must not reintroduce a removed host on a subsequent empty read.
+      await source.commands.refreshDevices({ cloudOnly: true })
+      source.commands.publishCreatedTask(receipt)
+      expect(work()?.totalTasks).toBe(0)
+      listDevices.mockResolvedValue([host])
+      await source.commands.refreshDevices({ cloudOnly: true })
+      source.commands.publishCreatedTask({
+        ...receipt,
+        task: { ...receipt.task, taskId: 'returned' },
+      })
+      expect(work()?.totalTasks).toBe(1)
     } finally {
       source.stop()
     }
