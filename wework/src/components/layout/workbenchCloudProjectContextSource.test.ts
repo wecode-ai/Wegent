@@ -82,6 +82,25 @@ test('returns the selected work item to a blank pane that mounted before the inp
   expect(visible.prepareSubmission('Summarize').origin).toMatchObject({ loopItemId: item.id })
 })
 
+test('keeps a newer work item chosen before the earlier input returned', () => {
+  const { project, item, task, registry, observation } = selectedItem()
+  const submitting = createWorkbenchCloudProjectContextSource(observation, registry)
+  const leave = submitting.subscribe(observation, vi.fn())
+  const submission = submitting.prepareSubmission('Summarize')
+  submission.onRuntimeTaskCreated(task)
+  leave()
+
+  const newer = { ...item, id: 'item-2', title: 'Budget' }
+  const visible = createWorkbenchCloudProjectContextSource(observation, registry)
+  visible.subscribe(observation, vi.fn())
+  visible.handleTodoBound(project, newer)
+  submission.onRuntimeTaskCreationAbandoned?.(task)
+  submission.onRuntimeTaskSubmissionRestored?.()
+
+  expect(visible.getSnapshot().pendingTodoItem).toBe(newer)
+  expect(visible.prepareSubmission('Summarize').origin).toMatchObject({ loopItemId: newer.id })
+})
+
 test('links the task to its work item again when a failed launch is repeated', () => {
   const { item, task, registry, observation } = selectedItem()
   const source = createWorkbenchCloudProjectContextSource(observation, registry)

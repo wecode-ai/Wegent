@@ -144,8 +144,12 @@ function createPendingBindings() {
       } else panes.set(binding.paneKey, binding)
       return binding
     },
-    /** Gives a selection back to its blank pane, which can already be mounted again. */
+    /**
+     * Gives a selection back to its blank pane, which can already be mounted again.
+     * A selection made there since the submission wins.
+     */
     restore(binding: PendingTodoBinding) {
+      if (panes.has(binding.paneKey)) return
       const restored = { ...binding, target: null, description: '' }
       panes.set(restored.paneKey, restored)
       restoreListeners.forEach(listener => listener(restored))
