@@ -88,6 +88,20 @@
     --dsw-focus-ring-color: transparent;
     --tw-ring-color: rgb(var(--color-focus));
   }
+
+  /* A borderless input and its leading icon share the wrapper's focus ring. */
+  :where(html:not([data-input-modality='pointer']))
+    .keyboard\:focus-within\:ring-2:has(
+      > input[class~='border-0'].keyboard\:focus-visible\:ring-2:focus-visible
+    ) {
+    --tw-ring-color: rgb(var(--color-focus));
+  }
+
+  :where(html:not([data-input-modality='pointer']))
+    .keyboard\:focus-within\:ring-2
+    > input[class~='border-0'].keyboard\:focus-visible\:ring-2:focus-visible {
+    --tw-ring-color: transparent;
+  }
 }
 
 .electron-titlebar-drag-region {
