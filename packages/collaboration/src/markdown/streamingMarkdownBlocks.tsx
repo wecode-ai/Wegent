@@ -18,7 +18,12 @@ import type { AssistantMarkdownProps } from './AssistantMarkdown'
 
 export const MarkdownSourceLinesContext = createContext(false)
 type ListTarget = { index: number; block: string }
-type ListExtension = { completed: string[]; loose: boolean; count: number }
+type ListExtension = {
+  completed: string[]
+  tail: number
+  loose: boolean
+  count: number
+}
 type ListTail = {
   source: string
   target: ListTarget
@@ -43,13 +48,20 @@ function extendList(
   if (isOversizedAtomicMarkdownChunk(next)) return
   const loose = previous?.loose ?? block.includes('\n\n')
   if (!loose && lines.includes('')) return
-  const completed = previous?.completed.slice() ?? []
+  // Only direct appends share this array. Capture the visible prefix separately
+  // so an older render never observes rows added after its own last item.
+  const completed = previous?.completed ?? []
   for (let index = 0; index < lines.length - 1; index++) {
     const line = lines[index]
     // Detach each finished row so a substring cannot retain an old response.
     if (line) completed.push(Array.from(line.slice(2).trimEnd()).join(''))
   }
-  return { completed, loose, count: previous?.count ?? block.split('- ').length - 1 }
+  return {
+    completed,
+    tail: completed.length - 1,
+    loose,
+    count: previous?.count ?? block.split('- ').length - 1,
+  }
 }
 
 // Keep Streamdown's block boundaries while an already parsed plain list grows.
@@ -242,23 +254,37 @@ export function createProseComponents(
     },
     sourceLineAnchors ? undefined : sameListText
   )
+  let rowsByList: WeakMap<string[], ReactNode[]> | undefined
   function MarkdownList({ children, node }: ListItemProps) {
     const extension = use(PlainListExtension)
     let items = children
     if (extension) {
-      const { completed, loose, count } = extension
-      const rows = Array.isArray(children) ? children.slice() : [children]
-      // Match hast-util-to-jsx-runtime keys and whitespace so normal parsing can
-      // take over the same elements when formatting arrives or the reply settles.
-      for (let index = 0; index < completed.length; index++) {
-        rows.push(
-          <ListItem key={`li-${count + index}`} appended={loose ? 'loose' : 'tight'}>
+      const { completed, loose, count, tail } = extension
+      const appended = loose ? 'loose' : 'tight'
+      // Rewrites and new prose components start fresh. The first completed item
+      // belongs to the parsed block, so only the following items need elements.
+      rowsByList ??= new WeakMap()
+      let finished = rowsByList.get(completed)
+      if (!finished) {
+        finished = []
+        rowsByList.set(completed, finished)
+      }
+      for (let index = finished.length / 2; index < tail; index++) {
+        finished.push(
+          <ListItem key={`li-${count + index}`} appended={appended}>
             {completed[index + 1]}
           </ListItem>,
           '\n'
         )
       }
-      items = rows
+      // An older concurrent render may need a shorter prefix. Keep the live row
+      // separate and match the keys and whitespace of hast-util-to-jsx-runtime.
+      const base = Array.isArray(children) ? children : [children]
+      items = base.concat(
+        finished.length > 2 * tail ? finished.slice(0, 2 * tail) : finished,
+        <ListItem key={`li-${count + tail}`} appended={appended} />,
+        '\n'
+      )
     }
     return (
       <ul
