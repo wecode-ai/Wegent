@@ -64,6 +64,7 @@ export interface ProjectComposerBodyProps {
   onDismissInputLeadingContext?(): void
   hasToolbarLeadingContext?: boolean
   planModeActive?: boolean
+  swarmModeActive?: boolean
   goalDraftActive?: boolean
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
@@ -118,6 +119,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       onDismissInputLeadingContext,
       hasToolbarLeadingContext,
       planModeActive,
+      swarmModeActive,
       goalDraftActive,
       collapseWhenIdle,
       alwaysShowComposerToolbar = false,
@@ -182,6 +184,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       (!contextHeader || allowContextHeaderCollapse) &&
       !hasToolbarLeadingContext &&
       !planModeActive &&
+      !swarmModeActive &&
       !goalDraftActive
     const submitValue = (current: string, options?: ComposerSubmitOptions) => {
       const hasContent =
