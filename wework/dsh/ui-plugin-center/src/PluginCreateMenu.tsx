@@ -11,6 +11,7 @@ export function PluginCreateMenu({
   onImportPlugin,
   onAddMarket,
   onRecordSkill,
+  showLocalScope = false,
   buttonTestId = 'plugins-create-button',
   compact = false,
 }: {
@@ -20,6 +21,7 @@ export function PluginCreateMenu({
   onImportPlugin?(): void
   onAddMarket?(): void
   onRecordSkill?(): void
+  showLocalScope?: boolean
   buttonTestId?: string
   compact?: boolean
 }) {
@@ -68,18 +70,33 @@ export function PluginCreateMenu({
       ariaLabel={t('workbench.plugins_create', '创建')}
       triggerLabel={compact ? undefined : t('workbench.plugins_create', '创建')}
       icon={Plus}
-      items={options.flatMap(([action, icon, testId, label]) =>
-        action
+      items={[
+        ...options.flatMap(([action, icon, testId, label]) =>
+          action
+            ? [
+                {
+                  icon,
+                  testId,
+                  label,
+                  onSelect: action,
+                },
+              ]
+            : []
+        ),
+        ...(showLocalScope
           ? [
               {
-                icon,
-                testId,
-                label,
-                onSelect: action,
+                id: 'local-scope',
+                label: '',
+                custom: (
+                  <p className="mx-2 mt-1 max-w-56 border-t border-border px-1 py-2 text-xs text-text-secondary">
+                    {t('workbench.plugin_view_scope')}
+                  </p>
+                ),
               },
             ]
-          : []
-      )}
+          : []),
+      ]}
     />
   )
 }

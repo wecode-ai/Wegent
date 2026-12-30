@@ -33,7 +33,7 @@ pub(super) fn normalize(plan: &Value) -> Result<Value, Error> {
             ("assignment_id", "assignmentId", 1, 128),
             ("title", "title", 1, 500),
             ("instructions", "instructions", 1, 100_000),
-            ("assignee_type", "assigneeType", 1, 5),
+            ("assignee_type", "assigneeType", 1, 12),
             ("assignee_id", "assigneeId", 1, 128),
             ("model_id", "modelId", 0, 255),
             ("workflow_stage_id", "workflowStageId", 0, 128),
@@ -48,6 +48,10 @@ pub(super) fn normalize(plan: &Value) -> Result<Value, Error> {
             }
             command[key] = value.clone();
         }
+        if command["assignee_type"] == "investigator" {
+            command["assignee_type"] = json!("agent");
+            command["read_only"] = json!(true);
+        }
         if !matches!(command["assignee_type"].as_str(), Some("human" | "agent")) {
             return Err(invalid("Invalid assignee type"));
         }
@@ -56,7 +60,13 @@ pub(super) fn normalize(plan: &Value) -> Result<Value, Error> {
         }
         commands.push(command);
     }
-    Ok(json!({"round_id":round,"items":commands}))
+    let investigation = commands.iter().any(|item| item["read_only"] == true);
+    if investigation && commands.iter().any(|item| item["read_only"] != true) {
+        return Err(invalid(
+            "A read-only investigation requires investigator assignments only",
+        ));
+    }
+    Ok(json!({"round_id":round,"items":commands,"investigation":investigation}))
 }
 
 struct Round<'a> {
@@ -194,6 +204,10 @@ impl Round<'_> {
             "coordination_round_id":self.round,"assignment_id":assignment,"run_id":run,"assignment_index":index,
             "workflow_stage_id":command["workflow_stage_id"],"workflow_task_title":command["title"],"model":command["model_id"]
         });
+        if command["read_only"] == true {
+            context["read_only_investigation"] = json!(true);
+            activity["read_only"] = json!(true);
+        }
         if self.manager.human() {
             context["manager_agent_id"] = Value::Null;
             context["collaboration_dispatch_execution_id"] = Value::Null;
@@ -226,6 +240,18 @@ impl Round<'_> {
             }
             Err(_) => return Err(invalid("Member runtime unavailable")),
         };
+        if command["read_only"] == true
+            && (plan.environment == "wegent"
+                || plan.context["runtime"]
+                    .as_str()
+                    .or_else(|| plan.config["runtime"].as_str())
+                    .unwrap_or("codex")
+                    != "codex")
+        {
+            return Err(invalid(
+                "Read-only investigation requires a Codex device member",
+            ));
+        }
         // Revalidate permissions on the same connection as the queue insert.
         queue::prepare_on(&mut &mut *tx, self.issue, &mut plan)
             .await
@@ -441,7 +467,9 @@ pub(super) async fn submit(
             }
         }
     }
-    if let Some(owner) = humans.first().or_else(|| activity.first()) {
+    if plan["investigation"] != true
+        && let Some(owner) = humans.first().or_else(|| activity.first())
+    {
         batch.owner(tx, owner).await?;
     }
     let mut response =
@@ -455,6 +483,28 @@ pub(super) async fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn investigation_cannot_mix_writable_assignments_or_trust_client_flags() {
+        let mut item = json!({"assignment_id":"a","title":"title","instructions":"details","assignee_type":"investigator","assignee_id":"1"});
+        let plan = normalize(&json!({"round_id":"r","items":[item]}))
+            .ok()
+            .unwrap();
+        assert_eq!(plan["investigation"], true);
+        assert_eq!(plan["items"][0]["read_only"], true);
+        let mut other = item.clone();
+        other["assignment_id"] = json!("b");
+        other["assignee_type"] = json!("agent");
+        other["read_only"] = json!(true);
+        assert!(normalize(&json!({"round_id":"r","items":[item,other]})).is_err());
+        item["assignee_type"] = json!("human");
+        assert_eq!(
+            normalize(&json!({"round_id":"r","items":[item,other]}))
+                .ok()
+                .unwrap()["investigation"],
+            false
+        );
+    }
+
     #[test]
     fn receipt_uses_normalized_commands_and_rejects_duplicate_ids() {
         let item = json!({"assignmentId":"a","title":"title","instructions":"details","assigneeType":"human","assigneeId":"1","untrusted":true});

@@ -7,7 +7,7 @@ pub(crate) use author::{manager_session, next_manager};
 use brz_redis::RedisService;
 mod authority;
 mod manager_reply;
-pub(crate) use manager_reply::{manager_resume_id, manager_round_turn};
+pub(crate) use manager_reply::{investigation_matches, manager_resume_id, manager_round_turn};
 mod member_reply;
 mod reply;
 pub(crate) use reply::{MANAGER_TURN_LIMIT, ReplyRoute};
