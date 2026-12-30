@@ -357,6 +357,21 @@ it('rechecks cloud membership on directory reentry without reloading the local c
     expect(list).toHaveBeenCalledOnce()
 })
 
+it('reloads stale navigation after a failed cloud directory refresh', async () => {
+  const cloud = apiFor(cloudWorkspace, [project])
+  const home = { ...location, projectId: null, workspaceId: null }
+  await render([cloud], home)
+  vi.mocked(cloud.projects.list).mockRejectedValueOnce(new Error('offline'))
+  await render([cloud], { ...home, rootView: 'projects' })
+  expect(currentState().navigationIncomplete).toBe(true)
+  expect(currentState().navigationProjects).toEqual([project])
+
+  vi.mocked(cloud.projects.list).mockResolvedValueOnce([])
+  await render([cloud], home)
+  expect(currentState().navigationProjects).toEqual([])
+  expect(currentState().navigationIncomplete).toBe(false)
+})
+
 it('reuses the cache when the navigation source identities are unchanged', async () => {
   const cloudApi = apiFor(cloudWorkspace, [project])
   await render([cloudApi])

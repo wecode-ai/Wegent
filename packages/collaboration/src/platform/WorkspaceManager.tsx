@@ -174,7 +174,7 @@ function Manager({ groups }: { groups: WorkspaceGroups }) {
         />
       }
     >
-      <h2>{t.manageLayout}</h2>
+      <h2 className="heading-dialog">{t.manageLayout}</h2>
       <p>{t.orderHint}</p>
       <div className="collaboration-manager-list">
         {groups.sections.map((section, i) => (

@@ -444,12 +444,14 @@ export function createCollaborationPlatformSource(
               if (!isCurrent()) return
               projectLists[location] = 'error'
               projectRetries.set(location, loadProjects)
+              if (refreshCloudProjects) navigation.status = 'partial'
               setState(current => ({ ...current, ...listState() }))
               return
             }
             if (!isCurrent()) return
             projectLists[location] = 'ready'
             if (refreshCloudProjects) {
+              navigation.status = projectRetries.size ? 'partial' : 'complete'
               const updated = projectIndex.replaceCloud(state.navigationProjects, projects)
               if (updated === state.navigationProjects && state.projectLists.cloud === 'ready')
                 return
