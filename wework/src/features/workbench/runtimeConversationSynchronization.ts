@@ -198,12 +198,7 @@ export function synchronizeRuntimeConversation(
           transcript.handoffSegments
         )
         if (operation.isCurrent() && !controller.signal.aborted)
-          recordRuntimeTranscriptAuthority(
-            address,
-            transcript.turns,
-            authorityScope,
-            authorityThread
-          )
+          recordRuntimeTranscriptAuthority(address, transcript, authorityScope, authorityThread)
       } else if (token) {
         abortRuntimeConversationHydration(address, token)
       }

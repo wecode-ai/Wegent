@@ -8,6 +8,7 @@ import { useAvailableDshRoute } from './useAvailableDshRoutes'
 export type {
   AutomationNavigationHandle,
   ScheduleOwner,
+  ScheduleOwnerAddress,
 } from '../../../dsh/ui-automations/src/contract'
 
 function AutomationModule({ module, ...props }: AutomationPageProps & { module: string }) {

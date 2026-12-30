@@ -5,7 +5,6 @@ import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspa
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
 import {
-  newStandInRole,
   standInConversationTaskId,
   standInRoleName,
   type StandInShareEntry,
@@ -53,7 +52,6 @@ import { StandInFeedbackAttention } from './StandInFeedbackAttention'
 import type { activeStandInBranchRows } from './standInDelegatedBranches'
 import {
   assistantDefinitionName,
-  type PersonalAssistantAccount,
   type PersonalAssistantDefinition,
 } from '@/api/personalAssistantAccount'
 import { StandInGhostRevisionPanel } from './StandInGhostRevisionPanel'
@@ -83,9 +81,9 @@ import { usePersonalStandIn } from './usePersonalStandIn'
 import { useStandInInbox } from './useStandInInbox'
 import { useStandInProcessingStatus } from './useStandInProcessingStatus'
 import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettings'
-import type { StandInRoleLocation } from './useStandInRoleDirectory'
+import { useStandInRoleCatalog, type StandInRoleSource } from './useStandInRoleCatalog'
 
-type SettingsProps = ComponentProps<typeof StandInSettingsPage>
+type OverviewProps = Omit<ComponentProps<typeof StandInSettingsPage>, 'ref'> & StandInRoleSource
 let transferredDraftSequence = 0
 const conversationEditor =
   '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
@@ -158,7 +156,7 @@ export function StandInOverviewPage({
   onBindDevice,
   onSelectAssistantDevice,
   ...props
-}: Omit<SettingsProps, 'ref'> & {
+}: OverviewProps & {
   projectDirectory?: Omit<ExternalProjectDirectory, 'projects'>
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   initialPrimaryProfile?: boolean
@@ -187,10 +185,7 @@ export function StandInOverviewPage({
   localDeviceId?: string
   entryRequestKey?: number
   entryRoute?: string
-  primaryDeviceId?: string
   linkedRole?: string
-  roleLocations?: StandInRoleLocation[]
-  account?: PersonalAssistantAccount
   onBindDevice?(roleId: string, device: string): Promise<void>
   onSelectAssistantDevice?(deviceId: string): Promise<void>
 }) {
@@ -568,33 +563,11 @@ export function StandInOverviewPage({
       !guideOpen,
     overviewRef
   )
-  const retiredRoles = useMemo(() => new Set(account?.retiredRoleIds), [account?.retiredRoleIds])
-  const roles = useMemo(() => {
-    const rolesById = new Map(state.draft?.roles.map(role => [role.id, role]))
-    if (primaryDeviceId) {
-      for (const definition of account?.definitions ?? []) {
-        const { roleId } = definition
-        if (roleId === '@primary' || rolesById.has(roleId)) continue
-        const role = newStandInRole(
-          definition.bot.spec?.execution_policy?.environment_id ?? primaryDeviceId,
-          roleId
-        )
-        rolesById.set(roleId, {
-          ...role,
-          name: assistantDefinitionName(definition) ?? role.name,
-          prompt: definition.ghost.spec.systemPrompt,
-        })
-      }
-    }
-    return [
-      ...(roleLocations?.map(entry => {
-        const role = rolesById.get(entry.role.id)
-        rolesById.delete(entry.role.id)
-        return role ? { ...entry.role, name: role.name, prompt: role.prompt } : entry.role
-      }) ?? []),
-      ...rolesById.values(),
-    ]
-  }, [state.draft?.roles, primaryDeviceId, account?.definitions, roleLocations])
+  const directory = useStandInRoleCatalog(
+    { account, primaryDeviceId: primaryConversationDevice, roleLocations },
+    state.draft?.roles
+  )
+  const { roles, retired: retiredRoles } = directory
   const role =
     roleLocations?.find(entry => entry.role.id === roleId && entry.deviceId === deviceId)?.role ??
     state.draft?.roles.find(value => value.id === roleId)
@@ -1225,13 +1198,8 @@ export function StandInOverviewPage({
           <StandInSchedulePane
             active={active}
             key={schedules?.mode}
-            directory={{
-              userId: props.userId,
-              primaryDeviceId: primaryConversationDevice,
-              roles,
-              retired: retiredRoles,
-            }}
-            onBack={() => setReport(false)}
+            userId={props.userId}
+            directory={directory}
             owner={roleId || !resumeSetup ? scheduleOwner : undefined}
           />
         )}

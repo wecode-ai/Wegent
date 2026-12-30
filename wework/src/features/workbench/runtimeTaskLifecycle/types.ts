@@ -1,10 +1,11 @@
 import type { RuntimeTaskSnapshotIndex } from './RuntimeTaskSnapshotIndex'
+import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
 import type {
-  RuntimeGoalStatus,
-  RuntimeTaskAddress,
   RuntimeTaskInteractionStatus,
   RuntimeTaskSummary,
-} from '@/types/api'
+  RuntimeDeviceWorkspace,
+} from '@wegent/chat-core/runtime-task-api-types'
+import type { RuntimeGoalStatus } from '@wegent/chat-core/runtime-stream-types'
 
 export type RuntimeTaskExecutionPhase =
   | 'unknown'
@@ -114,4 +115,13 @@ export interface RuntimeTaskLifecycleStoreSnapshot {
   runningTaskKeys: ReadonlySet<string>
   queuedTaskKeys: ReadonlySet<string>
   unreadTaskKeys: ReadonlySet<string>
+}
+
+export interface RuntimeTaskReminderItem {
+  key: string
+  address: RuntimeTaskAddress
+  task: RuntimeTaskSummary
+  workspace: RuntimeDeviceWorkspace
+  projectName: string
+  lifecycle?: RuntimeTaskLifecycleSnapshot
 }

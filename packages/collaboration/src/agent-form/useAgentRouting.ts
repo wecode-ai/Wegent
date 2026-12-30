@@ -22,6 +22,12 @@ import type { UnifiedModel } from '@wegent/chat-core/models'
 const EMPTY_ENVIRONMENTS: RunnerEnvironment[] = []
 const EMPTY_MODELS: UnifiedModel[] = []
 
+// React Native's AbortSignal implements aborted but not throwIfAborted.
+function checkCancellation(signal: AbortSignal) {
+  if (signal.aborted)
+    throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })
+}
+
 type NativeCatalog = Pick<RunnerEnvironment, 'models' | 'catalog_error' | 'runtimes'>
 
 export interface RunnerCatalogApi {
@@ -68,7 +74,7 @@ export function useAgentRouting(
         'agent/runner-inventory',
         async signal => {
           await Promise.resolve()
-          signal.throwIfAborted()
+          checkCancellation(signal)
           return api.listEnvironments(projectId)
         },
         {
@@ -153,7 +159,7 @@ export function useAgentRouting(
         'agent/cloud-models',
         async signal => {
           await Promise.resolve()
-          signal.throwIfAborted()
+          checkCancellation(signal)
           return api.listModels()
         },
         { refreshOnSubscribe: true }
@@ -173,7 +179,7 @@ export function useAgentRouting(
         'agent/native-models',
         async signal => {
           await Promise.resolve()
-          signal.throwIfAborted()
+          checkCancellation(signal)
           if (!selectedEnvironment)
             throw new Error('An environment must be selected to load native models')
           return api.listNativeModels(selectedEnvironment, projectId)

@@ -292,7 +292,7 @@ While browsing **Plugins** or **Applications** in the desktop app, select [**Ass
 
 Use **Task → More tools → Applications → Sites → Site row … → Access permissions** to manage the audience. The fourth option shows a search field for members or departments. See [Site access permissions](./plugins-and-skills.md#site-access-permissions).
 
-Click **Scheduled** just before **+** in the **Personal assistants** heading to manage independent tasks and events for all visible personal assistants on the same page. Select a personal assistant and click **Schedule** in the right pane header to manage that assistant’s events. Click **Schedule** beside the composer to add an event. Your draft stays in the chat. Team chats do not have these two actions. See [Personal assistants](./personal-stand-in.md).
+Click **Scheduled** just before **+** in the **Personal assistants** heading to see schedules grouped by assistant alongside independent schedules. Use **All schedules** and the status filter to narrow the list. Select a personal assistant and click **Schedule** in the right pane header to manage that assistant’s events. Click **Schedule** beside the composer to add an event. Your draft stays in the chat. Team chats do not have these two actions. See [Personal assistants](./personal-stand-in.md).
 
 Internal routes below support version maintenance and automated checks; they are not website URLs. Use the click paths for navigation.
 
