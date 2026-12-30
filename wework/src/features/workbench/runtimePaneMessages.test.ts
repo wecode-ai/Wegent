@@ -15,6 +15,20 @@ import type { RuntimePaneMessageAction } from './runtimePaneMessages'
 import type { RuntimeTaskAddress } from '@/types/api'
 
 describe('createRuntimeConversationStreamHandlers', () => {
+  test('keeps delimiter-containing device and task identities separate', () => {
+    const started: RuntimeTaskAddress[] = []
+    const stream = createRuntimeConversationStreamHandlers({
+      onMessageAction: vi.fn(),
+      onAssistantStart: address => started.push(address),
+    })
+    const first = { deviceId: 'host:a', taskId: 'b' }
+    const second = { deviceId: 'host', taskId: 'a:b' }
+    for (const address of [first, second, first]) {
+      stream.onChatStart?.({ ...address, subtaskId: 'turn' })
+    }
+    expect(started).toEqual([first, second])
+  })
+
   test('bounds task-specific stream state across long-running navigation', () => {
     const onAssistantStart = vi.fn()
     const handlers = createRuntimeConversationStreamHandlers({
@@ -48,6 +62,34 @@ describe('createRuntimeConversationStreamHandlers', () => {
     })
 
     expect(onAssistantStart).toHaveBeenCalledTimes(MAX_RUNTIME_TASK_STREAM_HANDLERS + 2)
+  })
+
+  test('keeps a starting turn when its prompt synchronously dispatches another task', () => {
+    const onAssistantStart = vi.fn()
+    const base = { deviceId: 'host', subtaskId: 'turn' }
+    const stream = createRuntimeConversationStreamHandlers({
+      onAssistantStart,
+      onMessageAction: (_, action) => {
+        if (action.type === 'user_added') {
+          stream.onChatChunk?.({ ...base, taskId: '0', content: 'next' })
+        }
+      },
+    })
+    for (let index = 0; index < MAX_RUNTIME_TASK_STREAM_HANDLERS; index++) {
+      stream.onChatStart?.({ ...base, taskId: String(index) })
+    }
+    const start = { ...base, taskId: 'new' }
+    stream.onChatStart?.({
+      ...start,
+      runtimeGeneratedUserMessage: {
+        id: 'prompt',
+        message: 'Continue',
+        createdAt: 1000,
+        source: { source: 'supervisor' },
+      },
+    })
+    stream.onChatStart?.(start)
+    expect(onAssistantStart).toHaveBeenCalledTimes(MAX_RUNTIME_TASK_STREAM_HANDLERS + 1)
   })
 
   test('does not evict stream state for an active task', () => {

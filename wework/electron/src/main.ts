@@ -338,12 +338,11 @@ function workbenchWebPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     sandbox: true,
     webviewTag: true,
-    // Allow startup headroom above the workbench's ~60 MiB live heap.
-    // A preconfigured estimate, unlike initial-old-space-size, leaves V8
-    // free to lower the allocation limit after the first major collection.
+    // The loaded workbench already uses about 60 MiB. Start near that size
+    // and let V8 adapt as conversations grow, with one marking worker.
     // One proactive pass still reclaims discarded conversations.
     additionalArguments: [
-      '--js-flags=--preconfigured-old-space-size=96 --memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
+      '--js-flags=--initial-old-space-size=64 --memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
     ],
   }
 }
