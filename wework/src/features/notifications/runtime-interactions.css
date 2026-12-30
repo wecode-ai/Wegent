@@ -3,7 +3,8 @@
 }
 
 /* Keep independently scrolling content and actions on the same reading column. */
-.interaction-issue-layout :is(.task-detail-left, .interaction-issue-actions) {
+.interaction-issue-layout :is(.task-detail-left, .interaction-issue-actions),
+.notification-issue-preview :is(.task-detail-left, .issue-detail-prompt-body) {
   scrollbar-gutter: stable;
 }
 

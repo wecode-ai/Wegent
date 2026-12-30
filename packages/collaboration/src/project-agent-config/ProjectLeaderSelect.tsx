@@ -31,7 +31,7 @@ export function ProjectLeaderSelect({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const lock = useRef(false)
-  const label = translate('todo.project_leader_agent', '项目 Leader')
+  const label = translate('todo.project_leader_agent', '项目负责人')
   const group = translate('todo.project_agents', '智能体')
   const empty = translate('todo.project_leader_empty', '未指定')
   const unavailable = translate('todo.unavailable_target', '处理对象不可用')
@@ -78,19 +78,19 @@ export function ProjectLeaderSelect({
   }
   return (
     <div
-      className="mt-4 flex flex-wrap items-center gap-3 text-sm"
+      className="flex min-w-0 flex-wrap items-center gap-2 text-sm"
       data-testid="project-agent-leader-field"
     >
-      <span className="font-medium">{label}</span>
+      <span className="text-text-secondary">{label}</span>
       {canManage ? (
         <SearchableSelect
           testId="project-agent-leader"
           accessibleLabel={label}
-          className="w-64 max-w-full"
+          className="w-auto max-w-full border-transparent bg-transparent"
           density="compact"
           value={leaderId ?? ''}
           options={options}
-          contentClassName="w-[var(--anchor-width)]"
+          contentClassName="w-64 max-w-[90vw]"
           disabled={saving}
           onChange={save}
           groupLimit={30}

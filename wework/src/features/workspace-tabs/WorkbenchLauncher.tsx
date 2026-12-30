@@ -1,4 +1,4 @@
-import { memo, useId } from 'react'
+import { memo, useCallback, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Boxes, Check, ChevronDown, LayoutGrid, RotateCw, Settings } from 'lucide-react'
 import {
@@ -32,6 +32,22 @@ export const WorkbenchLauncher = memo(function WorkbenchLauncher({
   const label = t('workbench.workspace_tab_workbenches')
   // Keep one menu and trigger identity while the sidebar mounts or changes ownership.
   const triggerId = useId()
+  // React installs delegated events on each portal container. Move the container
+  // between slots so a sidebar replacement doesn't remount the trigger.
+  const [container] = useState(() => {
+    const element = document.createElement('span')
+    element.className = 'contents'
+    return element
+  })
+  const placeTrigger = useCallback(
+    (titlebar: HTMLSpanElement | null) => {
+      if (!titlebar) return
+      const slot = triggerTarget ?? titlebar
+      slot.appendChild(container)
+      return () => container.remove()
+    },
+    [container, triggerTarget]
+  )
   const trigger = (
     <MenuTrigger
       id={triggerId}
@@ -64,14 +80,16 @@ export const WorkbenchLauncher = memo(function WorkbenchLauncher({
   )
   return (
     <Menu itemShortcuts={false}>
-      {triggerTarget ? (
-        createPortal(trigger, triggerTarget)
-      ) : compact ? (
-        <Tooltip label={label} testId="workbench-launcher-tooltip">
-          {trigger}
-        </Tooltip>
-      ) : (
-        trigger
+      <span className="contents" ref={placeTrigger} />
+      {createPortal(
+        compact && !triggerTarget ? (
+          <Tooltip label={label} testId="workbench-launcher-tooltip">
+            {trigger}
+          </Tooltip>
+        ) : (
+          trigger
+        ),
+        container
       )}
       <MenuContent
         data-testid="workbench-launcher-menu"

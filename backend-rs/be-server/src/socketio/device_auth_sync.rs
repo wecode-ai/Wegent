@@ -152,9 +152,15 @@ async fn sync_after_heartbeat(
     if !status.use_user_config || !status.configured {
         return;
     }
-    if let Some(config) = config.as_ref()
-        && let Ok(Some(content)) = auth_file_for_sync(config)
-        && super::runtime_request::sync_runtime_auth_file(
+    let Some(content) = config
+        .as_ref()
+        .and_then(|config| auth_file_for_sync(config).ok().flatten())
+    else {
+        tracing::warn!(user_id, device = %device_id, "runtime auth heartbeat sync content unavailable");
+        return;
+    };
+    if let wegent_runtime_work::RuntimeAuthSync::Failed(reason) =
+        super::runtime_request::sync_runtime_auth_file(
             mysql,
             redis,
             auth_config,
@@ -167,9 +173,8 @@ async fn sync_after_heartbeat(
         )
         .await
     {
-        return;
+        tracing::warn!(user_id, device = %device_id, reason, "runtime auth heartbeat sync did not complete");
     }
-    tracing::warn!(user_id, device = %device_id, "runtime auth heartbeat sync did not complete");
 }
 
 /// The source session's three reads, in order: the `users` row, then
