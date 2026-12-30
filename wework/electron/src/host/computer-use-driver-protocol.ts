@@ -9,6 +9,8 @@ import type { PreviewFrame } from './computer-use-preview.js'
 import { exactWindow, objectArgs, type DesktopWindow } from './computer-use-delivery.js'
 import type { ApprovalRisk } from './computer-use-targets.js'
 
+export const APP_ACCESS_DECLINED = 'App access declined by user'
+
 export type DriverRequest =
   | { id: number; method: 'start' }
   | { id: number; method: 'listTools' }

@@ -77,8 +77,6 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 function spawnHelper(platform: NodeJS.Platform) {
   const options = {
     windowsHide: true,
-    timeout: 95_000,
-    killSignal: 'SIGKILL' as const,
     stdio: ['pipe', 'pipe', 'ignore'] as ['pipe', 'pipe', 'ignore'],
   }
   if (platform === 'darwin')
@@ -161,7 +159,7 @@ export async function identifyExecutable(
   return grant({ id, name, executable })
 }
 
-/** One lazy helper per action. Each step and post-prompt check reads fresh OS identities. */
+/** One lazy helper per active driver. Each step and post-prompt check reads fresh OS identities. */
 export class ComputerUseAppResolver {
   private child?: ReturnType<typeof spawnHelper>
   private sequence = 0
@@ -302,6 +300,34 @@ export class ComputerUseAppAccess {
     })
   }
 
+  async approved(apps: AppGrant[]): Promise<Set<string>> {
+    const expected = new Map<string, AppGrant>()
+    for (const app of apps) {
+      validateId(app.id)
+      const prior = expected.get(app.id)
+      if (prior && (prior.name !== app.name || prior.executable !== app.executable))
+        throw new Error('Application approval changed')
+      expected.set(app.id, app)
+    }
+    const ids = [...expected.keys()]
+    const approved = new Set<string>()
+    if (!ids.length) return approved
+    return this.access('read', approved, db => {
+      const placeholders = ids.map(() => '?').join(',')
+      const rows = db
+        .prepare(`SELECT id,name,executable FROM approvals WHERE id IN (${placeholders})`)
+        .all(...ids)
+      for (const row of rows) {
+        const app = grant(row)
+        const target = expected.get(app.id)
+        if (!target || target.name !== app.name || target.executable !== app.executable)
+          throw new Error('Application approval changed')
+        approved.add(app.id)
+      }
+      return approved
+    })
+  }
+
   async allow(app: AppGrant): Promise<void> {
     const { id, name, executable } = grant(app)
     this.access('allow', undefined, db => {
@@ -325,7 +351,7 @@ export class ComputerUseAppAccess {
   }
 
   // No await or lock wait between checking the file and the single indexed
-  // statement. All instances serialize on the main thread. Reopen to observe
+  // query. All instances serialize on the main thread. Reopen to observe
   // replacement or revocation rather than retaining a stale positive cache.
   private access<T>(
     mode: 'read' | 'allow' | 'revoke',

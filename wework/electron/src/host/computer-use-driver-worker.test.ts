@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -431,7 +434,48 @@ test.each(['darwin', 'win32'])(
       await vi.waitFor(() => expect(send.mock.lastCall![0]).toMatchObject({ id, ok: true }))
       expect(send.mock.calls[1][0]).toEqual({ id, event: 'target', target })
     }
-    receive({ id: 9, method: 'shutdown' })
+    const home = await mkdtemp(join(tmpdir(), 'worker-script-'))
+    try {
+      vi.stubEnv('HOME', home)
+      vi.stubEnv('CUA_DRIVER_DISABLE_RUN_SCRIPT', undefined)
+      vi.stubEnv('CUA_DRIVER_EXPERIMENTAL_SCRIPT', undefined)
+      send.mockClear()
+      mocks.callTool.mockClear()
+      const script =
+        'const app = await cua.getApp({pid:22, windowId:44}); await app.getState(); await app.getState()'
+      receive({
+        id: 9,
+        method: 'callTool',
+        name: 'run_script',
+        argumentsJson: JSON.stringify({ script }),
+      })
+      await vi.waitFor(() =>
+        expect(send.mock.calls[0]?.[0]).toMatchObject({ event: 'authorize', pids: [22] })
+      )
+      receive({
+        id: 9,
+        method: 'decision',
+        sequence: send.mock.calls[0][0].sequence,
+        allowed: false,
+        error: 'App access declined by user',
+      })
+      await vi.waitFor(() =>
+        expect(send.mock.lastCall![0]).toMatchObject({ id: 9, ok: true, result: { isError: true } })
+      )
+      const reply = send.mock.lastCall![0].result
+      expect(JSON.parse(reply.structuredJson)).toMatchObject({
+        ok: false,
+        detail: 'App access declined by user',
+        note: expect.stringContaining('Do not retry'),
+      })
+      expect(reply.text).toBe('')
+      expect(reply.rawJson).toBe('')
+      expect(mocks.callTool).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(home, { recursive: true, force: true })
+    }
+    receive({ id: 10, method: 'shutdown' })
     await vi.waitFor(() => expect(mocks.shutdown).toHaveBeenCalledOnce())
   }
 )

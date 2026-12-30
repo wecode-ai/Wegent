@@ -177,9 +177,15 @@ test('serializes grants and revocations across callers, isolates homes and only 
   await access.allow(resolved)
   expect(await new ComputerUseAppAccess(home).list()).toEqual(expect.arrayContaining([second, app]))
   expect(await other.has(app.id)).toBe(true)
+  expect(await other.approved([...Array(64).fill(app), second])).toEqual(
+    new Set([app.id, second.id])
+  )
+  await expect(other.approved([app, { ...app, name: 'Changed' }])).rejects.toThrow('changed')
+  await expect(other.approved([{ ...app, name: 'Changed' }])).rejects.toThrow('changed')
   await other.revoke(app.id)
   expect(await access.has(app.id)).toBe(false)
   expect(await access.has(second.id)).toBe(true)
+  expect(await access.approved([app, second])).toEqual(new Set([second.id]))
 })
 
 test('fails closed on malformed input, a damaged row and a replaced database', async () => {

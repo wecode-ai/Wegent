@@ -35,7 +35,7 @@ ipcRenderer.once('computer-use:labels', (_event, labels: Record<string, string>)
       pressed = version
     }
     control.onclick = event => {
-      if (!event.isTrusted || (event.detail && pressed !== version)) return
+      if (!event.isTrusted || (control === toggle && event.detail && pressed !== version)) return
       ipcRenderer.send('computer-use:control', version, control.id)
     }
   }

@@ -1,3 +1,4 @@
+import { APP_ACCESS_DECLINED } from './computer-use-driver-protocol.js'
 import { randomUUID } from 'node:crypto'
 import { ComputerUseAppAccess, ComputerUseAppResolver } from './computer-use-app-access.js'
 import type { AppLaunch } from './computer-use-launch.js'
@@ -19,6 +20,8 @@ type Decision = 'once' | 'always' | 'deny'
 export class ComputerUseConsent {
   private readonly storage: ComputerUseAppAccess
   private active?: { prompt: AppPrompt; respond: (decision: Decision) => void }
+  private identity?: { helper: ComputerUseAppResolver; owner: AbortController }
+  private idle?: NodeJS.Timeout
   revision = 0
 
   constructor(
@@ -27,6 +30,39 @@ export class ComputerUseConsent {
     private readonly changed: () => void
   ) {
     this.storage = new ComputerUseAppAccess(home)
+  }
+
+  closeResolver() {
+    clearTimeout(this.idle)
+    this.identity?.owner.abort()
+    this.identity = undefined
+  }
+
+  // Reuse only the helper process. Each lookup reads fresh identities, even after prompts.
+  private async resolveApps(pids: number[], signal: AbortSignal) {
+    signal.throwIfAborted()
+    clearTimeout(this.idle)
+    if (!this.identity) {
+      const owner = new AbortController()
+      this.identity = { owner, helper: new ComputerUseAppResolver(this.platform, owner.signal) }
+    }
+    const identity = this.identity
+    const cancel = () => {
+      if (this.identity === identity) this.closeResolver()
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const apps = await identity.helper.resolve(pids)
+      signal.throwIfAborted()
+      identity.owner.signal.throwIfAborted()
+      this.idle = setTimeout(cancel, 15_000).unref()
+      return apps
+    } catch (error) {
+      cancel()
+      throw error
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
   }
 
   get pending() {
@@ -70,7 +106,7 @@ export class ComputerUseConsent {
         this.changed()
       })
       signal.throwIfAborted()
-      if (decision === 'deny') throw new Error('App access declined by user')
+      if (decision === 'deny') throw new Error(APP_ACCESS_DECLINED)
       return decision
     } finally {
       signal.removeEventListener('abort', cancel!)
@@ -109,7 +145,6 @@ export class ComputerUseConsent {
   /** One approval is scoped to this invocation, never to subsequent calls or another process. */
   forAction(signal: AbortSignal, pausePreview: () => void, launch?: AppLaunch) {
     const admitted = new Set<string>()
-    const resolver = new ComputerUseAppResolver(this.platform, signal)
     return async (tool: string, pids: number[], risk?: ApprovalRisk) => {
       signal.throwIfAborted()
       if (launch) {
@@ -123,14 +158,17 @@ export class ComputerUseConsent {
         await this.ask({ name: tool, tool, canRemember: false }, signal)
         return
       }
-      const apps = await resolver.resolve(pids)
+      const apps = await this.resolveApps(pids, signal)
+      const keys = apps.map(app => JSON.stringify([app.id, app.instance]))
+      const unchecked = apps.filter((_, index) => !admitted.has(keys[index]))
+      const trusted = await this.storage.approved(unchecked)
       const remember = new Set<string>()
       let prompted = false
-      for (const app of apps) {
+      for (const [index, app] of apps.entries()) {
         signal.throwIfAborted()
-        const key = JSON.stringify([app.id, app.instance])
+        const key = keys[index]
         if (admitted.has(key)) continue
-        if (!remember.has(app.id) && !(await this.storage.has(app.id, app))) {
+        if (!remember.has(app.id) && !trusted.has(app.id)) {
           prompted = true
           pausePreview()
           const decision = await this.ask(
@@ -173,9 +211,13 @@ export class ComputerUseConsent {
       }
       // Recheck every target after the last user decision before saving any new grant.
       if (prompted) {
-        const live = await resolver.resolve(pids)
+        const live = await this.resolveApps(pids, signal)
         if (apps.some((app, i) => app.id !== live[i]?.id || app.instance !== live[i].instance))
           throw new Error('Target application changed during approval')
+        if (trusted.size) {
+          const current = await this.storage.approved(unchecked.filter(app => trusted.has(app.id)))
+          if (current.size !== trusted.size) throw new Error('Application approval revoked')
+        }
         for (const app of apps) {
           if (!remember.delete(app.id)) continue
           signal.throwIfAborted()

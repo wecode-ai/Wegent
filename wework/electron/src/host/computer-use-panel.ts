@@ -177,13 +177,9 @@ export class ComputerUsePanel {
   private bindControls(panel: BrowserWindow): void {
     const contents = panel.webContents
     contents.ipc.on('computer-use:control', (event, version, action) => {
-      if (
-        this.window !== panel ||
-        event.senderFrame !== contents.mainFrame ||
-        version !== this.version
-      )
-        return
-      if (action === 'toggle') this.state?.onToggle()
+      if (this.window !== panel || event.senderFrame !== contents.mainFrame) return
+      // Takeover stops the live panel even when a new action started during the click.
+      if (action === 'toggle' && version === this.version) this.state?.onToggle()
       if (action === 'take-over') this.state?.onTakeOver()
     })
     contents.ipc.on('computer-use:rendered', (event, version) => {

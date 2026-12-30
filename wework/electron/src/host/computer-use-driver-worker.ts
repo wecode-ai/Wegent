@@ -7,9 +7,10 @@ import {
 } from './computer-use-targets.js'
 import { windowsBackgroundTools } from './computer-use-windows.js'
 import { captureArguments, previewFrame } from './computer-use-preview.js'
-import { runDesktopScript, scriptTool } from './computer-use-script.js'
+import { DesktopApprovalError, runDesktopScript, scriptTool } from './computer-use-script.js'
 import { verifyWindow, windowCheckTool } from './computer-use-window-check.js'
 import {
+  APP_ACCESS_DECLINED,
   isDriverRequest,
   type DriverRequest,
   type DriverResponse,
@@ -166,7 +167,12 @@ async function askHost(
         sequence: current,
         decide: (allowed, error) => {
           if (allowed) resolve()
-          else reject(new Error(error || 'App access denied'))
+          else
+            reject(
+              new DesktopApprovalError(
+                error === APP_ACCESS_DECLINED ? APP_ACCESS_DECLINED : 'App access denied'
+              )
+            )
         },
       })
       respond({ id, event: 'authorize', sequence: current, tool, pids, risk })
@@ -229,6 +235,16 @@ async function runTool(
     const result = await native.callTool(name, JSON.stringify(inputArgs), options)
     return targets?.observe(name, effective, result) ?? result
   }
-  if (request.name === 'run_script') return runDesktopScript(args, call, requestSignal)
+  if (request.name === 'run_script') {
+    const result = await runDesktopScript(args, call, requestSignal)
+    // The bridge consumes structuredJson. Avoid copying identical multi-MiB strings over IPC.
+    if (
+      result.structuredJson &&
+      result.text === result.structuredJson &&
+      result.rawJson === result.text
+    )
+      return { ...result, text: '', rawJson: '' }
+    return result
+  }
   return call(request.name, args, requestSignal)
 }

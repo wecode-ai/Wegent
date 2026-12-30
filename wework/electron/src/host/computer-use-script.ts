@@ -5,6 +5,8 @@ import { isAbsolute, join } from 'node:path'
 import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { exactWindow, objectArgs } from './computer-use-delivery.js'
 
+export class DesktopApprovalError extends Error {}
+
 const SCRIPT_BYTES = 64 * 1024
 const MESSAGE_BYTES = 2 * 1024 * 1024
 const CPU_MS = 2_000
@@ -369,6 +371,8 @@ export async function runDesktopScript(
     return await run(script, call, active, deadline, integer(max_calls, 1, MAX_CALLS))
   } catch (error) {
     signal.throwIfAborted()
+    if (error instanceof DesktopApprovalError)
+      return report({ ok: false, detail: error.message, note: 'Stop. Do not retry this action.' })
     // Never echo script source, window data, or arbitrary host exceptions.
     const detail = timeout.signal.aborted
       ? TIME_LIMIT

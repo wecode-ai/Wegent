@@ -458,6 +458,7 @@ export class ComputerUseService {
       controller.abort(new Error('Computer use service stopped'))
     }
     this.currentActionController = null
+    this.consent?.closeResolver()
     await Promise.allSettled([
       runtimePath ? rm(runtimePath, { force: true }) : Promise.resolve(),
       server ? closeServer(server) : Promise.resolve(),
