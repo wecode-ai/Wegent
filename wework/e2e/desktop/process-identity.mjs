@@ -183,6 +183,86 @@ function windowsTargetError(record, native, reason, capturedAt) {
   )
 }
 
+function missingWindowsHelpers({ applicationPid, capturedAt }, rows, missing) {
+  const retired = new Set()
+  for (const record of missing) {
+    const { pid, startedAt } = record
+    if (
+      record.source !== 'electron' ||
+      record.owner?.key !== 'helpers' ||
+      record.kind === 'application' ||
+      record.kind === 'window' ||
+      pid === applicationPid ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      retired.has(pid) ||
+      !Number.isFinite(startedAt) ||
+      startedAt <= 0 ||
+      startedAt > capturedAt ||
+      record.exited
+    ) {
+      throw windowsTargetError(record, null, 'absent from native snapshot', capturedAt)
+    }
+    retired.add(pid)
+  }
+  for (const row of rows.values()) {
+    if (retired.has(row.parentPid)) {
+      throw new Error(`Windows process ${row.pid} has missing parent ${row.parentPid}`)
+    }
+  }
+  return retired
+}
+
+function assertWindowsRegistrationUnchanged({ applicationPid, capturedAt, processes }, current) {
+  const byPid = new Map(current.processes.map(record => [record.pid, record]))
+  if (
+    current.applicationPid !== applicationPid ||
+    current.capturedAt < capturedAt ||
+    byPid.size !== current.processes.length ||
+    byPid.size !== processes.length ||
+    processes.some(record => {
+      const next = byPid.get(record.pid)
+      return (
+        !next ||
+        next.exited ||
+        next.id !== record.id ||
+        next.source !== record.source ||
+        next.startedAt !== record.startedAt ||
+        next.kind !== record.kind ||
+        next.owner?.id !== record.owner?.id ||
+        next.owner?.key !== record.owner?.key
+      )
+    })
+  )
+    throw new Error('Windows crash registration changed beyond the missing helpers')
+}
+
+// Electron samples helpers before native enumeration. A missing row alone
+// cannot distinguish a short-lived helper from an incomplete native table.
+export async function verifyWindowsCrashRegistration(
+  registration,
+  rows,
+  readRegistration,
+  isAlive
+) {
+  const { processes, capturedAt } = registration
+  const missing = processes.filter(record => !rows.has(record.pid))
+  if (!missing.length) return registeredWindowsProcessTree(registration, rows)
+
+  const retired = missingWindowsHelpers(registration, rows, missing)
+  const live = { ...registration, processes: processes.filter(record => !retired.has(record.pid)) }
+  // Validate all native descendants and surviving registrations against the
+  // original table. Require both Electron deregistration and OS-confirmed exit.
+  const tree = registeredWindowsProcessTree(live, rows)
+  assertWindowsRegistrationUnchanged(live, await readRegistration())
+  for (const record of missing) {
+    if (isAlive(record.pid) !== false) {
+      throw windowsTargetError(record, null, 'exit not confirmed', capturedAt)
+    }
+  }
+  return { ...tree, retiredHelperPids: [...retired] }
+}
+
 // The native tree includes unregistered descendants. Conversely, a detached
 // service is visible only in the registration list and must block the crash.
 export function registeredWindowsProcessTree(registration, rows) {

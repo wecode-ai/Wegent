@@ -5,6 +5,7 @@ import {
   captureOwnedProcessSnapshot,
   readNativeProcessIdentity,
   registeredWindowsProcessTree,
+  verifyWindowsCrashRegistration,
 } from './process-identity.mjs'
 
 test('Windows crash ownership includes native descendants and rejects detached or reused registrations', () => {
@@ -44,6 +45,56 @@ test('Windows crash ownership includes native descendants and rejects detached o
   )
   registration.processes.push(registration.processes[2])
   assert.throws(() => capture(root, window, service), /crash target 3 repeated/)
+})
+
+test('a missing Windows helper must be unregistered, gone from the OS and leave no descendants', async () => {
+  const app = { pid: 1, source: 'electron', kind: 'application', startedAt: 100.25 }
+  const helper = {
+    pid: 2,
+    source: 'electron',
+    kind: 'utility',
+    owner: { key: 'helpers' },
+    startedAt: 200,
+  }
+  const host = { pid: 3, source: 'host', id: '3:a', owner: { id: 'workbench:a' }, startedAt: null }
+  const rows = new Map([
+    [1, { pid: 1, parentPid: 9, startedAt: 100 }],
+    [3, { pid: 3, parentPid: 1, startedAt: 300 }],
+  ])
+  const capture = ({ initial = [app, helper, host], current = [app, host], alive = false } = {}) =>
+    verifyWindowsCrashRegistration(
+      { applicationPid: 1, capturedAt: 500, processes: initial },
+      rows,
+      async () => ({ applicationPid: 1, capturedAt: 600, processes: current }),
+      pid => {
+        assert.equal(pid, helper.pid)
+        return alive
+      }
+    )
+  const tree = await capture()
+  assert.deepEqual(tree.processes, [...rows.values()])
+  assert.deepEqual(tree.retiredHelperPids, [helper.pid])
+  await assert.rejects(capture({ alive: true }), /exit not confirmed/)
+  await assert.rejects(capture({ alive: null }), /exit not confirmed/)
+  await assert.rejects(capture({ current: [app, helper, host] }), /registration changed/)
+  for (const change of [
+    { pid: 4 },
+    { startedAt: 300 },
+    { id: '3:b' },
+    { owner: { id: 'workbench:b' } },
+  ]) {
+    await assert.rejects(
+      capture({ current: [app, { ...host, ...change }] }),
+      /registration changed/
+    )
+  }
+  await assert.rejects(capture({ initial: [app, helper, helper, host] }), /absent from native/)
+  await assert.rejects(
+    capture({ initial: [app, { ...helper, source: 'host' }, host] }),
+    /absent from native/
+  )
+  rows.set(4, { pid: 4, parentPid: helper.pid, startedAt: 400 })
+  await assert.rejects(capture(), /missing parent 2/)
 })
 
 test('reads the exact Linux process instance and second-resolution start without a ps subprocess', () => {

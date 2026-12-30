@@ -6,7 +6,7 @@ import {
   ownedProcessTree,
   ownedProcessIdentityMatches,
   readNativeProcessIdentity,
-  registeredWindowsProcessTree,
+  verifyWindowsCrashRegistration,
 } from './process-identity.mjs'
 
 const PROCESS_STOP_TIMEOUT_MS = 10_000
@@ -697,16 +697,25 @@ export async function captureWindowsCrashSnapshot(child, control) {
     if (budget <= 0) throw new Error('Windows crash ownership capture timed out')
     return budget
   }
-  const registration = JSON.parse(
-    await control.command('getOwnedProcessSnapshot', 'body', {
-      value: JSON.stringify({ fresh: true, waitForSystemProcesses: false }),
-      timeoutMs: remaining(),
-      deadlineAt,
-    })
-  )
-  validateSnapshotHeader(child, registration)
+  const readRegistration = async () => {
+    const registration = JSON.parse(
+      await control.command('getOwnedProcessSnapshot', 'body', {
+        value: JSON.stringify({ fresh: true, waitForSystemProcesses: false }),
+        timeoutMs: remaining(),
+        deadlineAt,
+      })
+    )
+    validateSnapshotHeader(child, registration)
+    return registration
+  }
+  const registration = await readRegistration()
   const rows = await windowsProcessRows(undefined, remaining())
-  const tree = registeredWindowsProcessTree(registration, rows)
+  const tree = await verifyWindowsCrashRegistration(
+    registration,
+    rows,
+    readRegistration,
+    processIsAlive
+  )
   const connectedPid = await readConnectedApplicationPid(control, {
     timeoutMs: remaining(),
     deadlineAt,
