@@ -125,8 +125,7 @@ impl RuntimeWorkRpcHandler {
             .inherited_task_permissions(source, connection.as_ref())
             .await?
             .permissions;
-        apply_standalone_limit(payload, grant);
-        Ok(())
+        apply_standalone_limit(payload, grant)
     }
 }
 
@@ -153,47 +152,80 @@ fn public_automation_result(mut value: Value) -> Value {
     value
 }
 
-/// Keep the narrower of the assistant's saved permission and its current selection.
-fn apply_standalone_limit(payload: &mut Value, grant: StandInTaskPermissions) {
+/// Keep the narrowest of the assistant's saved permission and its current selection.
+/// A send stores the selection and the request separately, so read both.
+fn apply_standalone_limit(
+    payload: &mut Value,
+    grant: StandInTaskPermissions,
+) -> Result<(), AppIpcError> {
     use StandInCommandApproval::{AutomaticConfirmed, Manual};
-    use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+    use StandInPermissionMode::{ReadOnly, WorkspaceWrite};
 
-    let request = &payload["executionRequest"];
-    let selected = request
-        .get("runtime_permission_profile")
-        .or_else(|| request.get("runtimePermissionProfile"))
-        .and_then(Value::as_str);
-    let (mode, profile) = match (grant.permission_mode, selected) {
-        (ReadOnly, _) | (_, Some(CODEX_READ_ONLY_PERMISSION_PROFILE)) => {
-            ("read-only", CODEX_READ_ONLY_PERMISSION_PROFILE)
-        }
-        (WorkspaceWrite, _) | (_, Some(CODEX_WORKSPACE_PERMISSION_PROFILE)) => {
-            ("workspace-write", CODEX_WORKSPACE_PERMISSION_PROFILE)
-        }
-        (FullAccess, _) => ("full-access", CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE),
+    let invalid = || {
+        AppIpcError::new(
+            "invalid_configuration",
+            "The assistant's saved model selection is invalid",
+        )
     };
-    let approval = match (
-        grant.command_approval,
-        request["runtime_command_approval"].as_str(),
-    ) {
-        (Some(Manual), _) | (_, Some("manual")) => "manual",
-        (Some(AutomaticConfirmed), Some("automatic")) if mode == "full-access" => "automatic",
-        _ => "ai",
+    let options = match payload.get("modelSelection") {
+        None | Some(Value::Null) => None,
+        Some(selection) => match &selection.as_object().ok_or_else(invalid)?.get("options") {
+            None | Some(Value::Null) => Some(Map::new()),
+            Some(options) => Some(options.as_object().ok_or_else(invalid)?.clone()),
+        },
     };
-    if let Some(request) = payload["executionRequest"].as_object_mut() {
-        request.remove("runtimePermissionProfile");
-        request.insert("runtime_permission_profile".into(), json!(profile));
-        request.insert("runtime_command_approval".into(), json!(approval));
-    }
+    let request = payload["executionRequest"]
+        .as_object_mut()
+        .ok_or_else(invalid)?;
+    let option = |name: &str| options.as_ref()?.get(name)?.as_str();
+    let selected = [
+        request
+            .get("runtime_permission_profile")
+            .or_else(|| request.get("runtimePermissionProfile"))
+            .and_then(Value::as_str),
+        option("permissionMode").or_else(|| option("permission_mode")),
+    ];
+    let has = |names: [&str; 2]| selected.iter().flatten().any(|mode| names.contains(mode));
+    let (mode, profile) = if grant.permission_mode == ReadOnly
+        || has(["read-only", CODEX_READ_ONLY_PERMISSION_PROFILE])
+    {
+        ("read-only", CODEX_READ_ONLY_PERMISSION_PROFILE)
+    } else if grant.permission_mode == WorkspaceWrite
+        || has(["workspace-write", CODEX_WORKSPACE_PERMISSION_PROFILE])
+    {
+        ("workspace-write", CODEX_WORKSPACE_PERMISSION_PROFILE)
+    } else {
+        ("full-access", CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE)
+    };
+    let approvals = [
+        request
+            .get("runtime_command_approval")
+            .and_then(Value::as_str),
+        option("commandApproval"),
+    ];
+    let approval = if grant.command_approval == Some(Manual) || approvals.contains(&Some("manual"))
+    {
+        "manual"
+    } else if mode == "full-access"
+        && grant.command_approval == Some(AutomaticConfirmed)
+        && approvals.contains(&Some("automatic"))
+        && approvals.iter().flatten().all(|mode| *mode == "automatic")
+    {
+        "automatic"
+    } else {
+        "ai"
+    };
+    request.remove("runtimePermissionProfile");
+    request.insert("runtime_permission_profile".into(), json!(profile));
+    request.insert("runtime_command_approval".into(), json!(approval));
     // Task creation reads the selection again, so both must agree.
-    if payload["modelSelection"].is_object() {
-        let options = &mut payload["modelSelection"]["options"];
-        if let Some(options) = options.as_object_mut() {
-            options.remove("permission_mode");
-        }
-        options["permissionMode"] = json!(mode);
-        options["commandApproval"] = json!(approval);
+    if let Some(mut options) = options {
+        options.remove("permission_mode");
+        options.insert("permissionMode".into(), json!(mode));
+        options.insert("commandApproval".into(), json!(approval));
+        payload["modelSelection"]["options"] = Value::Object(options);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -286,7 +318,8 @@ mod tests {
                     permission_mode: grant,
                     command_approval: approval,
                 },
-            );
+            )
+            .unwrap();
             assert_eq!(
                 payload,
                 json!({
@@ -295,6 +328,54 @@ mod tests {
                     "modelSelection":{"modelName":"m","options":{
                         "permissionMode":mode,"commandApproval":expected,"reasoning":"low"}},
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_limit_uses_the_narrower_half_of_an_interrupted_send_and_rejects_bad_options() {
+        let grant = StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: Some(StandInCommandApproval::AutomaticConfirmed),
+        };
+        for (profile, approval, options) in [
+            (
+                ":danger-full-access",
+                "automatic",
+                json!({"permissionMode":"read-only","commandApproval":"manual"}),
+            ),
+            (
+                ":read-only",
+                "manual",
+                json!({"permissionMode":"full-access","commandApproval":"automatic"}),
+            ),
+        ] {
+            let mut payload = json!({
+                "executionRequest":{"runtime_permission_profile":profile,
+                    "runtime_command_approval":approval},
+                "modelSelection":{"modelName":"m","options":options},
+            });
+            apply_standalone_limit(&mut payload, grant).unwrap();
+            assert_eq!(
+                payload["executionRequest"],
+                json!({"runtime_permission_profile":":read-only","runtime_command_approval":"manual"})
+            );
+            assert_eq!(
+                payload["modelSelection"]["options"],
+                json!({"permissionMode":"read-only","commandApproval":"manual"})
+            );
+        }
+        for selection in [
+            json!("model"),
+            json!({"options":"fast"}),
+            json!({"options":[]}),
+        ] {
+            let mut payload = json!({"executionRequest":{},"modelSelection":selection});
+            assert_eq!(
+                apply_standalone_limit(&mut payload, grant)
+                    .unwrap_err()
+                    .code,
+                "invalid_configuration"
             );
         }
     }
