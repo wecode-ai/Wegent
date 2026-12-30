@@ -4,10 +4,11 @@ import { HoverCard } from '@/components/ui/hover-card'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ArrowRight, Bot, Folder, MessagesSquare } from 'lucide-react'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import { canReplyToInteraction, interactionSource } from './runtimeInteractions'
+import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
 import { useOpenPendingQueue, usePendingSummary } from './usePendingQueue'
 import { projectItemId } from './usePendingProjectIssues'
 import { usePreviewTextScroll } from './usePreviewTextScroll'
+import { InteractionActions, InteractionPrompt, InteractionQuestion } from './InteractionContent'
 
 const sourceIcons = { task: MessagesSquare, project: Folder, stand_in: Bot }
 
@@ -20,6 +21,7 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
   const pinned = pinnedId ? queue?.pendingById.get(pinnedId) : undefined
   if (pinnedId && !pinned) setPinnedId(undefined)
   const request = pinned ?? queue?.request
+  const target = request && interactionReplyTarget(request)
   const project = queue?.project
   const id = request?.id ?? (project && projectItemId(project))
   const handleOpen = () => open(id)
@@ -44,24 +46,24 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
         estimatedWidth={360}
         content={
           <div className="flex min-w-0 flex-col gap-3">
-            <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">
-              {label} · {title}
+            <p className="text-sm font-normal text-text-secondary [overflow-wrap:anywhere]">
+              {label}
+              {title && title !== question && ' · ' + title}
             </p>
-            {question !== title && (
-              <p className="whitespace-pre-wrap font-medium [overflow-wrap:anywhere]">{question}</p>
-            )}
-            {request && !request.cached && canReplyToInteraction(request) && (
-              <RuntimeInteractionReply item={request} detail />
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="pending-preview-open"
-              onClick={handleOpen}
-              className="self-start text-text-secondary"
-            >
-              {t('interactions.view_context')} <ArrowRight aria-hidden="true" />
-            </Button>
+            {request && target && <InteractionPrompt item={request} target={target} />}
+            <InteractionQuestion testId="pending-preview-question">{question}</InteractionQuestion>
+            {request && target && <RuntimeInteractionReply item={request} detail />}
+            <InteractionActions>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="pending-preview-open"
+                onClick={handleOpen}
+                className="gap-1.5 px-2 font-normal text-text-secondary"
+              >
+                {t('interactions.view_context')} <ArrowRight aria-hidden="true" />
+              </Button>
+            </InteractionActions>
           </div>
         }
       >
@@ -72,7 +74,7 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
           data-testid="pending-preview"
           data-interaction-id={id}
           aria-label={`${t('interactions.pending')} · ${label} · ${question}`}
-          className="flex h-8 w-full min-w-0 touch-pan-y select-none items-center gap-1.5 rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
+          className="flex h-8 w-full min-w-0 touch-pan-y select-none items-center gap-1.5 rounded-lg bg-sidebar-hover px-2 text-left text-sm text-sidebar-text-secondary hover:bg-[rgb(var(--color-sidebar-active))] hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
           {...handlers}
         >
           <Icon

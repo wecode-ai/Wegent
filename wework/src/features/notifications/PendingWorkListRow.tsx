@@ -65,12 +65,16 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
 }) {
   const { t } = useTranslation('common')
   const history = historyLabel !== null
-  const questionFirst = projectAction || history || source === 'stand_in'
-  const heading = questionFirst ? question || title : title || question
-  const summary = questionFirst ? title : question
-  const showSummary = summary && summary !== heading
+  const heading = question || title
+  const showSummary = title && title !== heading
   return (
-    <div className="group relative">
+    <div
+      data-testid="interaction-list-row"
+      className={cn(
+        'group relative rounded-[10px]',
+        selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
+      )}
+    >
       <ControlButton
         ref={ref}
         variant="unstyled"
@@ -84,8 +88,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
         aria-pressed={selected}
         className={cn(
           'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
-          !history && 'pr-12 md:pr-9',
-          selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
+          !history && 'pr-12 md:pr-9'
         )}
         onClick={() => onSelect(id)}
       >
@@ -94,12 +97,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
             <Tooltip label={heading} onlyWhenTruncated="not-full">
               <span
                 data-testid="interaction-list-title"
-                className={cn(
-                  'min-w-0 text-base leading-5',
-                  source === 'stand_in' && !history
-                    ? 'line-clamp-2 [overflow-wrap:anywhere]'
-                    : 'truncate'
-                )}
+                className="min-w-0 truncate text-base leading-5"
               >
                 {heading}
               </span>
@@ -124,9 +122,9 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
               )}
               {history && showSummary && <span aria-hidden="true">·</span>}
               {showSummary && (
-                <Tooltip label={summary} onlyWhenTruncated="not-full">
+                <Tooltip label={title} onlyWhenTruncated="not-full">
                   <span data-testid="interaction-list-summary" className="min-w-0 truncate">
-                    {summary}
+                    {title}
                   </span>
                 </Tooltip>
               )}
@@ -149,7 +147,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           data-testid="interaction-dismiss"
           aria-label={dismissLabel}
           disabled={dismissDisabled}
-          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/10 hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           onClick={() => onDismiss(id)}
         >
           <X className="h-4 w-4" aria-hidden="true" />
