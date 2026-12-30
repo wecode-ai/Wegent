@@ -6848,6 +6848,7 @@
       "leader_title": "{{group}} · {{leader}}"
     },
     "model_label": "Model",
+    "model_unsaved": "No model has been set. This is the current default.",
     "device_label": "Device",
     "local_project": "Local project",
     "workspace_label": "Workspace",
