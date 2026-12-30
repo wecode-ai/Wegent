@@ -5339,13 +5339,6 @@ button.collaboration-sidebar-action:hover,
   cursor: pointer;
 }
 
-.collaboration-manager-row input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-  cursor: pointer;
-  accent-color: rgb(var(--color-text-primary));
-}
-
 .collaboration-manager-footer {
   justify-content: space-between;
   padding-top: 12px;

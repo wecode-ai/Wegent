@@ -11,6 +11,7 @@ import {
   Plus,
   X,
 } from 'lucide-react'
+import { Checkbox } from '../controls/Checkbox'
 import { DialogSurface } from '../controls/DialogSurface'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
 import { Button } from '../markdown/Button'
@@ -144,13 +145,12 @@ function Manager({ groups }: { groups: WorkspaceGroups }) {
             <Pin />
           </Button>
           <label title={groups.hidden.has(key) ? t.visibility : t.hideGroup}>
-            <input
-              type="checkbox"
+            <Checkbox
               disabled={key === defaultSection}
               aria-label={t.visibility + ' · ' + name}
               checked={!groups.hidden.has(key)}
               data-testid={'layout-visible-' + key}
-              onChange={() => groups.hide(key)}
+              onCheckedChange={() => groups.hide(key)}
             />
           </label>
         </div>
