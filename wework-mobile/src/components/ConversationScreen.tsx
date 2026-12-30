@@ -469,11 +469,12 @@ export function ConversationScreen(props: ConversationScreenProps) {
         { backgroundColor: theme.colors.background, paddingBottom: insets.bottom },
       ]}
     >
+      {/* On iOS the list dismisses interactively. Binding the input here creates an
+          accessory whose height can be subtracted from the keyboard as text wraps. */}
       <KeyboardGestureArea
         interpolator="ios"
-        offset={bottomControlHeight}
+        offset={Platform.OS === 'android' ? bottomControlHeight : undefined}
         style={styles.screen}
-        textInputNativeID="chat-input"
       >
         <MessageList
           followUp={props.followUp}

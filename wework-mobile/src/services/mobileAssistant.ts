@@ -1,6 +1,7 @@
 import {
   assistantDefinitions,
   newMobileAssistantRole,
+  assistantRoleKey,
   assistantConversationItem,
   assistantConversationRole,
   assistantDeviceWritable,
@@ -20,6 +21,7 @@ import type { ConversationItem, DeviceInfo } from '@/types/runtime'
 export interface AssistantDirectory {
   account: PersonalAssistantAccount | null
   assistants: MobileAssistant[]
+  latest: Map<string, ConversationItem>
   conversations: Array<{ roleId: string; item: ConversationItem }>
   failures: unknown[]
 }
@@ -34,6 +36,7 @@ export async function loadAssistants(
     account: null,
     assistants: [],
     conversations: [],
+    latest: new Map(),
     failures: [],
   }
   const phone = devices.find(device => isPhoneLocalDeviceId(device.device_id))
@@ -167,7 +170,14 @@ export async function loadAssistants(
   )
   for (const read of conversations) {
     if (read.status === 'rejected') directory.failures.push(read.reason)
-    else directory.conversations.push(...read.value)
+    else
+      for (const entry of read.value) {
+        directory.conversations.push(entry)
+        const { item, roleId } = entry
+        const key = assistantRoleKey(item.address.deviceId, roleId)
+        const previous = directory.latest.get(key)
+        if (!previous || item.updatedAt > previous.updatedAt) directory.latest.set(key, item)
+      }
   }
   directory.conversations.sort((a, b) => b.item.updatedAt - a.item.updatedAt)
   return directory

@@ -41,6 +41,7 @@ export interface CollaborationPlatformState {
   agentScope?: ResourceScope
   marketPending?: boolean
   loading: boolean
+  refreshing?: boolean
   error: string | null
 }
 export const emptyResources: CollaborationPlatformResources = {

@@ -220,7 +220,7 @@ When update preparation or local startup data fails, Wework shows the failed sta
 
 When work is waiting, a strip in the upper left shows a source icon and summary. Long summaries scroll automatically. Hover to pause or click to open that item in **Pending**. With multiple tabs open, the preview stays visible to the right of **Workbenches** when you collapse the sidebar. See [Questions and project work](./workbench.md#ai-questions).
 
-On desktop, open **Pending → Stand-in** and select an issue question that supports private replies. Choose an option to reply immediately or use **Add a note** above the options when available. Press **Esc** to close the popover. To comment publicly, select **View issue → Join discussion** from the bottom of the popover. Select **Back to question** to resume your private draft. See [Handle AI questions](./workbench.md#ai-questions).
+In the main desktop window, open **Left sidebar → Pending** and select an entry under **Tasks**, **Projects** or **Stand-in**, or switch to **Handled** to review a record. In wide windows, details open in a popover beside the list and your workspace stays visible on the right. Press **Esc** to close the popover. In narrow windows, select **Back to list**. See [Handle AI questions and project work](./workbench.md#ai-questions).
 
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 
@@ -291,7 +291,7 @@ While browsing **Plugins** or **Applications** in the desktop app, select [**Ass
 
 Use **Task → More tools → Applications → Sites → Site row … → Access permissions** to manage the audience. The fourth option shows a search field for members or departments. See [Site access permissions](./plugins-and-skills.md#site-access-permissions).
 
-Click **Scheduled** just before **+** in the **Personal assistants** heading to manage independent tasks and events for all visible personal assistants on the same page. Select a personal assistant and click **Schedule** in the right pane header to manage that assistant’s events. Click **Schedule** beside the composer to add an event. Your draft stays in the chat. Team chats do not have these two actions. See [Personal assistants](./personal-stand-in.md).
+Click **Scheduled** just before **+** in the **Personal assistants** heading to see schedules grouped by assistant alongside independent schedules. Use **All schedules** and the status filter to narrow the list. Select a personal assistant and click **Schedule** in the right pane header to manage that assistant’s events. Click **Schedule** beside the composer to add an event. Your draft stays in the chat. Team chats do not have these two actions. See [Personal assistants](./personal-stand-in.md).
 
 Internal routes below support version maintenance and automated checks; they are not website URLs. Use the click paths for navigation.
 

@@ -390,6 +390,7 @@ function AppShellContent() {
             <div
               data-testid="app-shell"
               className={cn(
+                'workspace-shell',
                 isDesktop ? 'fixed inset-0' : 'h-dvh',
                 isPopoutWindow
                   ? 'overflow-visible bg-transparent'

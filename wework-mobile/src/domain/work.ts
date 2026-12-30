@@ -54,21 +54,25 @@ export interface IndexedConversation {
 // Published inventories are immutable and can be revisited when switching devices.
 const conversationIndexes = new WeakMap<
   RuntimeWorkListResponse,
-  { tasks: ReadonlyMap<string, IndexedConversation>; items: ConversationItem[] }
+  {
+    tasks: ReadonlyMap<string, IndexedConversation>
+    issueTasks: ReadonlyMap<string, RuntimeTaskSummary>
+    items: ConversationItem[]
+  }
 >()
 
 export function indexConversations(work: RuntimeWorkListResponse) {
   const existing = conversationIndexes.get(work)
   if (existing) return existing
   const tasks = new Map<string, IndexedConversation>()
-  const index = { tasks, items: collectConversations(work, tasks) }
+  const issueTasks = new Map<string, RuntimeTaskSummary>()
+  const index = { tasks, issueTasks, items: collectConversations(work, tasks, issueTasks) }
   conversationIndexes.set(work, index)
   return index
 }
 
 export type WorkspaceSelection =
-  | IndexedConversation['selection']
-  | { conversation: ConversationItem }
+  IndexedConversation['selection'] | { conversation: ConversationItem }
 
 function matchesInboxOwner(address: RuntimeTaskAddress, ownerId: number, roleId: string) {
   const origin = address.runtimeHandle?.origin as Record<string, unknown> | undefined
@@ -86,12 +90,36 @@ export function withInboxWorkspace(
   ownerId: number,
   roleId: string
 ): ConversationItem | null {
-  if (!matchesInboxOwner(item.address, ownerId, roleId)) return null
   const listed = tasks?.get(runtimeTaskKey(item.address))?.item
-  if (!listed) return { ...item, unlistedInboxTask: { ownerId, roleId } }
-  if (!matchesInboxOwner(listed.address, ownerId, roleId)) return null
+  const binding = inboxWorkspace(item.address, listed, ownerId, roleId)
+  return binding && { ...item, ...binding }
+}
+
+export type WorkspaceBinding = Pick<
+  ConversationItem,
+  'sourceWorkspacePath' | 'projectKey' | 'projectStateDeviceId' | 'unlistedInboxTask'
+>
+export type ListedWorkspace = WorkspaceBinding & { address: RuntimeTaskAddress }
+
+export function inboxWorkspace(
+  address: RuntimeTaskAddress,
+  listed: ListedWorkspace | undefined,
+  ownerId: number,
+  roleId: string
+): WorkspaceBinding | null {
+  if (!matchesInboxOwner(address, ownerId, roleId)) return null
+  if (!listed)
+    return {
+      sourceWorkspacePath: address.workspacePath ?? '',
+      unlistedInboxTask: { ownerId, roleId },
+    }
+  if (
+    listed.address.deviceId !== address.deviceId ||
+    listed.address.taskId !== address.taskId ||
+    !matchesInboxOwner(listed.address, ownerId, roleId)
+  )
+    return null
   return {
-    ...item,
     projectKey: listed.projectKey,
     projectStateDeviceId: listed.projectStateDeviceId,
     sourceWorkspacePath: listed.sourceWorkspacePath,
@@ -166,16 +194,17 @@ export function projectConversationStatus(
 
 function collectConversations(
   work: RuntimeWorkListResponse,
-  taskIndex?: Map<string, IndexedConversation>
+  taskIndex?: Map<string, IndexedConversation>,
+  issueTasks?: Map<string, RuntimeTaskSummary>
 ): ConversationItem[] {
   const items: ConversationItem[] = []
   for (const project of work.projects) {
     for (const workspace of project.deviceWorkspaces) {
-      items.push(...workspaceConversations(workspace, project.project, taskIndex))
+      items.push(...workspaceConversations(workspace, project.project, taskIndex, issueTasks))
     }
   }
   for (const workspace of work.chats) {
-    items.push(...workspaceConversations(workspace, null, taskIndex))
+    items.push(...workspaceConversations(workspace, null, taskIndex, issueTasks))
   }
   return items.sort((left, right) => right.updatedAt - left.updatedAt)
 }
@@ -277,7 +306,10 @@ export function runtimeWorkContainsTask(
 }
 
 export function taskAddress(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<
+    RuntimeDeviceWorkspace,
+    'deviceId' | 'workspacePath' | 'workspaceKind' | 'worktreeId'
+  >,
   task: RuntimeTaskSummary
 ): RuntimeTaskAddress {
   return {
@@ -299,26 +331,37 @@ export function taskAddress(
   }
 }
 
-function workspaceConversations(
+export function conversationWorkspace(
+  workspace: RuntimeDeviceWorkspace,
+  project: RuntimeProjectRef | null
+) {
+  return {
+    sourceWorkspacePath: workspace.workspacePath,
+    ...(project
+      ? {
+          projectKey: project.sidebarStateKey || project.key,
+          projectStateDeviceId: project.stateDeviceId || workspace.deviceId,
+        }
+      : {}),
+  }
+}
+
+export function workspaceConversations(
   workspace: RuntimeDeviceWorkspace,
   project: RuntimeProjectRef | null,
-  taskIndex?: Map<string, IndexedConversation>
+  taskIndex?: Map<string, IndexedConversation>,
+  issueTasks?: Map<string, RuntimeTaskSummary>
 ): ConversationItem[] {
   const selection = { workspace, project: project ?? undefined }
+  const binding = conversationWorkspace(workspace, project)
   return workspace.tasks.map(task => {
     const address = taskAddress(workspace, task)
     const item: ConversationItem = {
       address,
-      sourceWorkspacePath: workspace.workspacePath,
+      ...binding,
       title: task.title || '新会话',
       deviceName: workspace.deviceName,
       projectName: project?.name ?? null,
-      ...(project
-        ? {
-            projectKey: project.sidebarStateKey || project.key,
-            projectStateDeviceId: project.stateDeviceId || workspace.deviceId,
-          }
-        : {}),
       updatedAt: timestamp(task.updatedAt ?? task.createdAt),
       running: Boolean(task.running),
       queued: isRuntimeTaskQueued(task),
@@ -328,7 +371,12 @@ function workspaceConversations(
     }
     if (taskIndex) {
       const key = runtimeTaskKey(address)
-      if (!taskIndex.has(key)) taskIndex.set(key, { task, item, selection })
+      if (!taskIndex.has(key)) {
+        taskIndex.set(key, { task, item, selection })
+        const origin = task.runtimeHandle?.origin
+        if (origin && typeof origin === 'object' && 'loopItemId' in origin)
+          issueTasks?.set(key, task)
+      }
     }
     return item
   })

@@ -1,3 +1,4 @@
+import { createPendingSignals } from '@/domain/pendingSignals'
 import { useMobileFollowUp } from './mobileFollowUp'
 import { useProjectActions } from './useProjectActions'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
@@ -116,7 +117,7 @@ export function useMobileRuntime(
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
-  const { tasks, items } = indexConversations(work)
+  const { tasks, items, issueTasks } = indexConversations(work)
   const [workspaceSource, setWorkspaceSelection] = useState<WorkspaceSelection | null>(null)
   const workspaceSelection = useMemo(
     () => resolveWorkspaceSelection(workspaceSource, tasks),
@@ -160,6 +161,7 @@ export function useMobileRuntime(
     [backendIdentity, target.permissionDeviceId, target.isPhoneLocal]
   )
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
+  const pendingSignals = useMemo(() => createPendingSignals(lifecycle), [cache, lifecycle])
   const conversations = useMemo(
     () => projectConversationStatus(items, taskRunningByKey),
     [items, taskRunningByKey]
@@ -352,6 +354,7 @@ export function useMobileRuntime(
   )
 
   const userInput = useMobileUserInput({
+    pendingSignals,
     api,
     messages,
     currentAddress: currentAddressRef,
@@ -658,6 +661,7 @@ export function useMobileRuntime(
   )
 
   useRuntimeLifecycleEvents({
+    pendingSignals,
     onIdle,
     readEventScope,
     stream,
@@ -1189,6 +1193,9 @@ export function useMobileRuntime(
   return {
     ...conversationActions,
     api,
+    pendingSignals,
+    issueTasks,
+    captureReceipt,
     subscribeRevocations: cache.subscribeRevocations,
     fileTarget,
     work,

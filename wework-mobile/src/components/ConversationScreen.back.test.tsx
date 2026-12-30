@@ -716,6 +716,21 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(environment.backHandlers.size).toBe(0)
   })
 
+  async function measureComposer(height: number) {
+    const dock = renderer.root.findByProps({ testID: 'conversation-composer-dock' })
+    const list = renderer.root.findByType('MessageList' as never)
+    const gesture = renderer.root.findByType('KeyboardGestureArea' as never)
+    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height } } }))
+    expect(list.props.contentInsetEndAdjustment.value).toBe(height)
+    expect(dock.props.offset.opened).toBe(list.props.keyboardOffset)
+    if (environment.platform === 'ios') {
+      expect(gesture.props.textInputNativeID).toBeUndefined()
+      expect(gesture.props.offset).toBeUndefined()
+    } else {
+      expect(gesture.props.offset).toBe(height)
+    }
+  }
+
   it.each(['ios', 'android'])('reserves the measured composer once on %s', async platform => {
     environment.platform = platform
     await act(() => {
@@ -732,14 +747,14 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(list.props.keyboardOffset).toBe(16)
     expect(dock.props.offset).toEqual({ opened: 16 })
     expect(list.props.contentInsetEndAdjustment).toBe(environment.composerInset)
-    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 124 } } }))
-    expect(list.props.contentInsetEndAdjustment.value).toBe(124)
+    await measureComposer(124)
     const mask = () => dock.findByType('EdgeMask' as never).props
     const initialFadeHeight = mask().height
     expect(mask().edge).toBe('bottom')
-    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 188 } } }))
-    expect(list.props.contentInsetEndAdjustment.value).toBe(188)
+    await measureComposer(188)
     expect(mask().height - initialFadeHeight).toBe(64)
+    await measureComposer(124)
+    expect(mask().height).toBe(initialFadeHeight)
     expect(list.props.bottomInset).toBeUndefined()
   })
 
@@ -803,7 +818,8 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(composer().props.draft).toBe('Keep this draft')
   })
 
-  it('provides every new conversation configuration row as one measured list item', async () => {
+  it.each(['ios', 'android'])('keeps new chat settings in one list item on %s', async platform => {
+    environment.platform = platform
     const screenProps = props()
     screenProps.devices = [
       {
@@ -842,10 +858,10 @@ describe('conversation keyboard layout and model navigation', () => {
     ]) {
       expect(configuration.findByProps({ testID })).toBeDefined()
     }
-    const dock = renderer.root.findByProps({ testID: 'conversation-composer-dock' })
-    await act(() => dock.props.onLayout({ nativeEvent: { layout: { height: 240 } } }))
-    expect(list.props.contentInsetEndAdjustment.value).toBe(240)
-    expect(list.findByProps({ testID: 'new-chat-configuration' })).toBe(configuration)
+    for (const height of [108, 122, 240, 108]) {
+      await measureComposer(height)
+      expect(list.findByProps({ testID: 'new-chat-configuration' })).toBe(configuration)
+    }
   })
   it('mounts the native menu in the header and scopes its dialogs to the current conversation', async () => {
     const screenProps = props()

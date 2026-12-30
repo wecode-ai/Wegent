@@ -27,6 +27,7 @@ test('reused Issue counts once per period and keeps its old outcome during anoth
     },
   }
   expect(buildReport([item], 'today', now + 9000, undefined, true)).toMatchObject({
+    live: false,
     total: 22000,
     wait: 7000,
   })
@@ -36,8 +37,14 @@ test('reused Issue counts once per period and keeps its old outcome during anoth
     counts: { all: 0 },
   })
   const yesterday = buildReport([item], 'yesterday', now, history)
-  expect(yesterday).toMatchObject({ total: 5000, wait: 300, counts: { completed: 1, all: 1 } })
+  expect(yesterday).toMatchObject({
+    live: false,
+    total: 5000,
+    wait: 300,
+    counts: { completed: 1, all: 1 },
+  })
   expect(buildReport([item], 'today', now)).toMatchObject({
+    live: true,
     total: 22000,
     wait: 7000,
     counts: { running: 1, all: 1 },

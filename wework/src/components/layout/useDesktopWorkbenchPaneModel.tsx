@@ -495,7 +495,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.appPreferences?.preferences.localHarnesses ?? defaultLocalHarnessPreferences
   const hasArmedHandoffChoice = Boolean(scopedToolChoiceId && paneContext.currentRuntimeTask)
   const { enabledLocalHarnesses, localHarnesses } = useLocalHarnessCatalog(
-    props.pane.surface !== 'assistant',
+    paneContext.ownsConversation,
     localHarnessPreferences,
     ((toolMenuOpen || hasArmedHandoffChoice) && Boolean(usesLocalDevice)) ||
       harnessSessionPickerTarget !== null ||
@@ -566,7 +566,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const conversationToolCatalog = useConversationToolCatalog(
     deviceIdForTools,
     paneContext.services.standInApi?.catalog,
-    !paneModelDeviceId &&
+    paneContext.ownsConversation &&
+      !paneModelDeviceId &&
       !paneModelProviderInstances &&
       (toolMenuOpen ||
         keepInventory ||

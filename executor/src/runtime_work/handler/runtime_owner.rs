@@ -17,11 +17,19 @@ enum OwnerLookup {
 
 type OwnerKey = [u8; 32];
 type OwnerCheck = BoxFuture<'static, Result<(), AppIpcError>>;
+type DeviceOwnerCheck = tokio::sync::OnceCell<Result<OwnerResponse, AppIpcError>>;
+
+#[derive(Clone)]
+enum OwnerResponse {
+    Identity(Value),
+    Denied(reqwest::StatusCode, AppIpcError),
+}
 
 #[derive(Default)]
 pub(super) struct OwnerVerification {
     gateway: crate::server::local_model_proxy::GatewayOwnerCache,
     pending: Mutex<Option<(OwnerKey, WeakShared<OwnerCheck>)>>,
+    device: Mutex<Option<(OwnerKey, Arc<DeviceOwnerCheck>)>>,
 }
 
 fn connection_changed() -> AppIpcError {
@@ -412,29 +420,7 @@ impl RuntimeWorkRpcHandler {
                 (_, Some("Insufficient permission")) => "insufficient_permission",
                 _ => "unknown",
             };
-            log_executor_event(
-                "runtime cloud request failed",
-                &[
-                    ("method", method.to_string()),
-                    (
-                        "path",
-                        path.split('?').next().unwrap_or_default().to_owned(),
-                    ),
-                    ("status", status.as_u16().to_string()),
-                    ("reason", reason.to_owned()),
-                ],
-            );
-            return Err(AppIpcError::new(
-                if version_conflict {
-                    "version_conflict"
-                } else {
-                    "cloud_request_failed"
-                },
-                format!(
-                    "Cloud request {method} {} returned {status} ({reason})",
-                    path.split('?').next().unwrap_or_default()
-                ),
-            ));
+            return Err(Self::runtime_request_failure(method, path, status, reason));
         }
         if response.status() == reqwest::StatusCode::NO_CONTENT {
             return Ok(Value::Null);
@@ -443,6 +429,37 @@ impl RuntimeWorkRpcHandler {
             .json()
             .await
             .map_err(|error| AppIpcError::new("cloud_response_invalid", error.to_string()))
+    }
+
+    fn runtime_request_failure(
+        method: reqwest::Method,
+        path: &str,
+        status: reqwest::StatusCode,
+        reason: &str,
+    ) -> AppIpcError {
+        log_executor_event(
+            "runtime cloud request failed",
+            &[
+                ("method", method.to_string()),
+                (
+                    "path",
+                    path.split('?').next().unwrap_or_default().to_owned(),
+                ),
+                ("status", status.as_u16().to_string()),
+                ("reason", reason.to_owned()),
+            ],
+        );
+        AppIpcError::new(
+            if reason == "version_conflict" {
+                "version_conflict"
+            } else {
+                "cloud_request_failed"
+            },
+            format!(
+                "Cloud request {method} {} returned {status} ({reason})",
+                path.split('?').next().unwrap_or_default()
+            ),
+        )
     }
 
     pub(super) fn local_connection_user(connection: &ConnectionConfig) -> Result<i64, AppIpcError> {
@@ -462,6 +479,86 @@ impl RuntimeWorkRpcHandler {
         connection: &ConnectionConfig,
         denial_as_missing: bool,
     ) -> Result<Option<Value>, AppIpcError> {
+        let response = if connection.auth_token.trim().starts_with("wg-") {
+            self.device_owner_response(connection).await?
+        } else {
+            self.fetch_owner_response(connection, connection_owner_key(connection))
+                .await?
+        };
+        match response {
+            OwnerResponse::Identity(identity) => Ok(Some(identity)),
+            OwnerResponse::Denied(_, _) if denial_as_missing => Ok(None),
+            OwnerResponse::Denied(_, error) => Err(error),
+        }
+    }
+
+    pub(super) fn invalidate_stale_owner(&self) {
+        let Ok(snapshot) = self.backend_connection.lock() else {
+            return;
+        };
+        let key = snapshot.as_ref().map(connection_owner_key);
+        if let Ok(mut device) = self.connection_owner_verification.device.lock() {
+            if device
+                .as_ref()
+                .is_some_and(|(current, _)| Some(*current) != key)
+            {
+                *device = None;
+            }
+        }
+        if let Ok(mut cache) = self.verified_connection_owner.lock() {
+            if cache.is_some_and(|(current, _)| Some(current) != key) {
+                *cache = None;
+            }
+        }
+    }
+
+    async fn device_owner_response(
+        &self,
+        connection: &ConnectionConfig,
+    ) -> Result<OwnerResponse, AppIpcError> {
+        let slot = &self.connection_owner_verification.device;
+        let (key, check) = {
+            let snapshot = self
+                .backend_connection
+                .lock()
+                .map_err(|_| connection_changed())?;
+            let current = snapshot
+                .as_ref()
+                .filter(|current| same_credential(connection, current))
+                .ok_or_else(connection_changed)?;
+            let key = connection_owner_key(current);
+            let mut active = slot.lock().map_err(|_| connection_changed())?;
+            if active.as_ref().is_some_and(|(current, _)| *current != key) {
+                *active = None;
+            }
+            active.get_or_insert_with(|| (key, Arc::default())).clone()
+        };
+        // Share in-flight work across pollers, service startup and grants. Only
+        // a rejected bearer survives this lookup. Success must detect revocation
+        // on the next check, and transport errors must remain retryable.
+        let result = check
+            .get_or_init(|| self.fetch_owner_response(connection, key))
+            .await;
+        if !matches!(
+            result,
+            Ok(OwnerResponse::Denied(reqwest::StatusCode::UNAUTHORIZED, _))
+        ) {
+            let mut active = slot.lock().map_err(|_| connection_changed())?;
+            if active
+                .as_ref()
+                .is_some_and(|(_, current)| Arc::ptr_eq(current, &check))
+            {
+                *active = None;
+            }
+        }
+        result.clone()
+    }
+
+    async fn fetch_owner_response(
+        &self,
+        connection: &ConnectionConfig,
+        key: OwnerKey,
+    ) -> Result<OwnerResponse, AppIpcError> {
         let method = reqwest::Method::GET;
         let path = backend_identity_path(&connection.auth_token);
         let response = Self::runtime_request_on(connection, method.clone(), path, None).await?;
@@ -469,7 +566,6 @@ impl RuntimeWorkRpcHandler {
             response.status(),
             reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
         ) {
-            let key = connection_owner_key(connection);
             let updated = self.backend_connection.lock().ok().and_then(|snapshot| {
                 snapshot
                     .as_ref()
@@ -484,13 +580,15 @@ impl RuntimeWorkRpcHandler {
             if updated.is_some() {
                 self.backend_connection_changed();
             }
-            if denial_as_missing {
-                return Ok(None);
-            }
+            let status = response.status();
+            return Ok(OwnerResponse::Denied(
+                status,
+                Self::runtime_request_failure(method, path, status, "unknown"),
+            ));
         }
         Self::read_runtime_response(method, path, response)
             .await
-            .map(Some)
+            .map(OwnerResponse::Identity)
     }
 
     pub(super) async fn connected_runtime_user(

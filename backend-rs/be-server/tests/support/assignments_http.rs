@@ -15,7 +15,7 @@ use wegent_backend_rs::{
     task_store::DefaultTaskStore,
 };
 
-const SIGNING_KEY: &str = "assignment-e2e-signing-key";
+pub(super) const SIGNING_KEY: &str = "assignment-e2e-signing-key";
 
 pub struct Server {
     pub base: String,

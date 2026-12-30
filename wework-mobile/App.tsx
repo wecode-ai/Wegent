@@ -8,8 +8,20 @@ import { indexProjectWorkspaces, projectWorkspaceKey, taskAddress } from '@/doma
 import { StatusBar } from 'expo-status-bar'
 import { NavigationContainer, type NavigatorScreenParams } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
-import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Keyboard, StyleSheet, useColorScheme } from 'react-native'
+import {
+  type ComponentProps,
+  lazy,
+  Suspense,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { ActivityIndicator, Keyboard, StyleSheet, useColorScheme } from 'react-native'
+import type { ConversationItem } from '@/types/runtime'
+import type { ReportIssueTarget } from '@/services/assistantReport'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { Dialog, PaperProvider, Portal, Snackbar, Text, useTheme } from 'react-native-paper'
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -18,6 +30,8 @@ import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import { ConversationListScreen } from '@/components/ConversationListScreen'
 import { WorkbenchWorkspace } from '@/components/WorkbenchWorkspace'
+import { CollaborationServiceContext } from '@/components/workspaceContext'
+import type { Collaboration, createCollaboration } from '@/services/collaboration'
 import { MobileWorkbenchTabs } from '@/components/MobileWorkbenchTabs'
 import { WorkbenchAppsScreen } from '@/components/WorkbenchTabPages'
 import { MobileAssistantWorkspace } from '@/components/MobileAssistantWorkspace'
@@ -76,11 +90,15 @@ type RuntimeStackParamList = {
   archives: undefined
   conversation: undefined
   assistantConversation: { entry: string }
+  assistantIssue: ReportIssueTarget
   modelPicker: undefined
   settings: NavigatorScreenParams<SettingsStackParamList> | undefined
 }
 
 const RuntimeStack = createNativeStackNavigator<RuntimeStackParamList>()
+const CollaborationWorkspace = lazy(
+  () => import('@/components/collaboration/CollaborationWorkspace')
+)
 const SettingsStack = createNativeStackNavigator<SettingsStackParamList>()
 
 function activeRouteName(
@@ -154,6 +172,20 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     local.runtime ? { runtime: local.runtime, models: phoneLocalModels } : undefined,
     auth.user?.preferences?.follow_up_behavior
   )
+  const accountScope = JSON.stringify([config?.apiBaseUrl, userId, local.runtime?.accountScope])
+  const { api } = runtime
+  const phone = local.runtime
+  const collaboration = useMemo(() => {
+    let service: Collaboration | undefined
+    return (create: typeof createCollaboration) =>
+      (service ??= create(
+        userId ? api.collaborationTransport() : null,
+        phone,
+        userId,
+        userLabel,
+        api
+      ))
+  }, [accountScope, api, phone, userId, userLabel])
   useMobileTaskTelemetry({
     work: runtime.work,
     taskRunningByKey: runtime.taskRunningByKey,
@@ -220,6 +252,12 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     () => indexProjectWorkspaces(runtime.work.projects),
     [runtime.work.projects]
   )
+  const openTask =
+    (navigation: { navigate(name: 'conversation'): void }) => (item: ConversationItem) => {
+      enterConversation()
+      void runtime.openConversation(item)
+      navigation.navigate('conversation')
+    }
   const isNewConversation = !runtime.currentAddress && runtime.messages.length === 0
   const pinTarget = runtime.currentPinTarget
   const selectedProjectWork = useMemo(
@@ -266,7 +304,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                       state.routes[state.index - 1]?.name === 'assistantConversation')
                   }
                 >
-                  {children}
+                  <CollaborationServiceContext.Provider value={collaboration}>
+                    {children}
+                  </CollaborationServiceContext.Provider>
                 </AssistantSessionProvider>
               )
             }}
@@ -279,11 +319,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
             <RuntimeStack.Screen name="conversationList" options={{ animation: 'none' }}>
               {({ navigation }) => (
                 <WorkbenchWorkspace
-                  accountScope={JSON.stringify([
-                    config?.apiBaseUrl,
-                    userId,
-                    local.runtime?.accountScope,
-                  ])}
+                  accountScope={accountScope}
                   userId={userId}
                   devicePinScope={devicePinScope}
                   userLabel={userLabel}
@@ -294,11 +330,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     Keyboard.dismiss()
                     navigation.navigate('settings', { screen: 'backendLogin' })
                   }}
-                  openTask={item => {
-                    enterConversation()
-                    void runtime.openConversation(item)
-                    navigation.navigate('conversation')
-                  }}
+                  openTask={openTask(navigation)}
                 >
                   <MobileWorkbenchTabs
                     renderAssistant={bottomDockOffset => (
@@ -308,11 +340,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         userId={userId}
                         runtime={runtime}
                         bottomDockOffset={bottomDockOffset}
-                        onOpenTask={item => {
-                          enterConversation()
-                          void runtime.openConversation(item)
-                          navigation.navigate('conversation')
-                        }}
+                        onOpenTask={openTask(navigation)}
                       />
                     )}
                     renderApps={bottomDockOffset => (
@@ -411,9 +439,29 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     navigation={navigation}
                     runtime={runtime}
                     userId={userId}
+                    onOpenTask={openTask(navigation)}
+                    onOpenIssue={target => navigation.navigate('assistantIssue', target)}
                   />
                 </SafeAreaView>
               )}
+            </RuntimeStack.Screen>
+            <RuntimeStack.Screen name="assistantIssue" navigationKey={accountScope}>
+              {({ route, navigation }) =>
+                route.params ? (
+                  <Suspense fallback={<ActivityIndicator style={{ flex: 1 }} />}>
+                    <CollaborationWorkspace
+                      initialIssue={route.params}
+                      onCloseIssue={navigation.goBack}
+                      runtime={runtime}
+                      userId={userId}
+                      userLabel={userLabel}
+                      phone={local.runtime}
+                      onLogin={() => navigation.navigate('settings', { screen: 'backendLogin' })}
+                      openTask={openTask(navigation)}
+                    />
+                  </Suspense>
+                ) : null
+              }
             </RuntimeStack.Screen>
             <RuntimeStack.Screen
               name="conversation"

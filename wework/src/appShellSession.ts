@@ -82,7 +82,10 @@ export function createAppShellSession() {
     listeners.forEach(listener => listener())
   }
   const synchronizeIdleMaintenance = () => {
-    if (input?.idleMaintenanceEligible && listeners.size) {
+    // Child readiness can arrive between React's unsubscribe and resubscribe.
+    // Only the deferred session teardown owns disposal during this gap.
+    if (!listeners.size) return
+    if (input?.idleMaintenanceEligible) {
       idleMaintenance ??= createWorkbenchIdleMaintenance()
       idleMaintenance.setReady(
         snapshot.ownershipKey === input.ownershipKey && snapshot.workbenchStartupReady
@@ -210,11 +213,10 @@ export function createAppShellSession() {
         idleMaintenance?.dispose()
         idleMaintenance = undefined
         generation += 1
-        publish({
-          ownershipKey: next.ownershipKey,
-          workbenchStartupReady: readiness.get(next.ownershipKey) ?? false,
-        })
       }
+      const workbenchStartupReady = readiness.get(next.ownershipKey) ?? false
+      if (ownershipChanged || snapshot.workbenchStartupReady !== workbenchStartupReady)
+        publish({ ownershipKey: next.ownershipKey, workbenchStartupReady })
       if (!started) {
         started = true
         document.title = getWeworkDocumentTitle()
