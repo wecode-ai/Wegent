@@ -308,6 +308,100 @@ fn schedules_use_non_secret_intent_and_require_the_current_version() {
 }
 
 #[test]
+fn assistant_schedules_start_standalone_tasks_without_widening_the_assistant_permission() {
+    let _guard = crate::test_env::lock();
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let source =
+            stand_in_conversations::scoped_conversation_task_id(0, None, &Value::Null).unwrap();
+        let mut link = seed(&handler, &source);
+        let origin = json!({"type":"stand_in_identity","initiatedBy":"stand_in_identity",
+            "userId":0,"standInId":null,"deviceId":"control-test-device","runtimeTaskId":source});
+        link.runtime_handle["origin"] = origin.clone();
+        // The composer default is broader than the assistant's own saved permission.
+        link.runtime_handle["executionRequest"] = json!({"user_id":0,"origin":origin,
+            "runtime_permission_profile":CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE});
+        handler.store.upsert_task(link);
+        let schedule = |mode: &str| {
+            json!({"name":"Morning summary","prompt":"Summarize my work","enabled":false,
+                "schedule":{"type":"interval","value":5,"unit":"minutes"},
+                "timezone":"Asia/Shanghai","conversation_mode":mode})
+        };
+        let ctx = context(&source);
+        let created = handler
+            .control_operation(&ctx, "create_automation", schedule("independent"))
+            .await
+            .unwrap();
+        let run = handler
+            .control_operation(
+                &ctx,
+                "run_automation",
+                json!({"automation_id":created["automation"]["id"]}),
+            )
+            .await
+            .unwrap();
+        assert_ne!(
+            run["run"]["error"],
+            "The original owner request is no longer current"
+        );
+        let task = run["run"]["taskId"].as_str().unwrap();
+        assert_ne!(task, source);
+        let started = handler
+            .store
+            .get_task(task)
+            .expect("the schedule must start its own task");
+        assert!(started.runtime_handle["origin"].is_null());
+        assert!(started.runtime_handle["executionRequest"]["origin"].is_null());
+        // Check what Codex is launched with, not only what was saved on the task.
+        let launched = runtime_event_request_from_link(&started);
+        assert_eq!(
+            launched.extra["runtime_permission_profile"],
+            CODEX_READ_ONLY_PERMISSION_PROFILE
+        );
+        assert!(!crate::agents::codex_has_full_access(&launched));
+
+        // The identity check itself still rejects an assistant identity on another task.
+        let mut borrowed =
+            runtime_event_request_from_link(&handler.store.get_task(&source).unwrap());
+        assert_eq!(
+            handler
+                .stamp_stand_in_owner_request(task, &mut borrowed, false, false)
+                .unwrap_err()
+                .code,
+            "owner_request_changed"
+        );
+
+        // A signed-in assistant's permission lives in the account. Without it, do not start.
+        handler.store.update_task(&source, |link| {
+            for user in [
+                "/origin/userId",
+                "/executionRequest/user_id",
+                "/executionRequest/origin/userId",
+            ] {
+                *link.runtime_handle.pointer_mut(user).unwrap() = json!(7);
+            }
+        });
+        let refused = handler
+            .control_operation(&ctx, "create_automation", schedule("independent"))
+            .await
+            .unwrap();
+        let tasks = handler.store.list_task_summaries(true).len();
+        let run = handler
+            .control_operation(
+                &ctx,
+                "run_automation",
+                json!({"automation_id":refused["automation"]["id"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(run["run"]["status"], "failed");
+        assert_eq!(handler.store.list_task_summaries(true).len(), tasks);
+    });
+}
+
+#[test]
 fn pending_delivery_is_not_replayed_and_request_key_conflicts_are_rejected() {
     let _guard = crate::test_env::lock();
     crate::test_env::runtime()

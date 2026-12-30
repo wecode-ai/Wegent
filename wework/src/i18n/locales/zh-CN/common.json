@@ -6929,6 +6929,7 @@
       "empty_conversation": "牵头助理可以把工作分派给团队成员。"
     },
     "native_input_pending": "请先通过当前问题或权限确认卡片完成确认，再发送新消息。",
+    "native_input_pending_action": "去处理",
     "desktop_notifications": {
       "title": "开启桌面助理通知",
       "description": "助理有新消息或需要你处理时接收通知；请在系统和 Wework 通知设置中允许。",
