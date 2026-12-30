@@ -85,7 +85,7 @@ index 03d865a4d37c6aa3fdfbf6e6214edce53071bf07..ab2e16b42e807528a44a5f041f9f2a45
      });
    }
 -  return { forwardWheel, bindThumb, pressTrack, endPress };
-+  return { forwardWheel, bindThumb, pressTrack, endPress, syncDrag: () => syncDrag?.() };
++  return { forwardWheel, bindThumb, pressTrack, endPress, isPressed: () => holder !== void 0, syncDrag: () => syncDrag?.() };
  }
  function suspendSnap(el) {
    const saved = el.style.scrollSnapType;
@@ -148,6 +148,21 @@ index 1b9e92c7bebd05cde1daa05e37c96ed4813b7b06..99fbcc3f7e22473f900164db4d2607c8
    }
    function release() {
      stopEasing();
+@@ -334,8 +349,12 @@ function createScrollView(store) {
+         update({ resized: true });
+         store.set({ counted: true });
+       }
+-      measure();
+-      follow();
++      // The scheduled update measures both axes. Only synchronous following
++      // and scrollbar presses need fresh metrics before the next frame.
++      if (store.get().stickToEnd || input.isPressed()) {
++        measure();
++        follow();
++      }
+       schedule();
+     });
+     const observeChildren = () => {
 diff --git a/dist/foundation/platform/layers.js b/dist/foundation/platform/layers.js
 index a615ec6776ed11da0c1a3426e1ad5d347aa80beb..d6322a7a7bcbefe438954c59d080c0baa71c74d5 100644
 --- a/dist/foundation/platform/layers.js

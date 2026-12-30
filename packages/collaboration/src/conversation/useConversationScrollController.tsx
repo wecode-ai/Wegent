@@ -58,7 +58,10 @@ export function useConversationScrollController(options: Options) {
   const contentNode = useRef<HTMLDivElement>(null)
   const stickyFooterRef = useRef<HTMLDivElement>(null)
   const contentFooterRef = useRef<HTMLDivElement>(null)
-  const scrollTailHeight = useConversationFooterHeight(contentFooterRef, stickyFooterRef)
+  const { scrollTailHeight, composerOverlayHeight } = useConversationFooterHeight(
+    contentFooterRef,
+    stickyFooterRef
+  )
   const virtualizerRef = useRef<ConversationVirtualizer | null>(null)
   const currentScrollKey = scrollPositionKey(conversationKey)
   const ports = useMemo(
@@ -179,6 +182,7 @@ export function useConversationScrollController(options: Options) {
     stickyFooterRef,
     contentFooterRef,
     scrollTailHeight,
+    composerOverlayHeight,
     virtualizerRef,
     currentScrollKey,
     showScrollButton: snapshot.showScrollButton,

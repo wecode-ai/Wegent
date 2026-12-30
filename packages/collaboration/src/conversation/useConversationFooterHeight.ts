@@ -5,8 +5,8 @@ import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizi
 export function useConversationFooterHeight(
   contentRef: RefObject<HTMLDivElement | null>,
   stickyRef: RefObject<HTMLDivElement | null>,
-): number {
-  const [height, setHeight] = useState(0)
+) {
+  const [heights, setHeights] = useState({ scrollTailHeight: 0, composerOverlayHeight: 0 })
   const observed = useRef<{
     content: HTMLDivElement | null
     sticky: HTMLDivElement | null
@@ -24,8 +24,17 @@ export function useConversationFooterHeight(
       return
     observed.current?.cancelSettle?.()
     observed.current?.observer?.disconnect()
-    const measure = () =>
-      setHeight((content?.offsetHeight ?? 0) + (sticky?.offsetHeight ?? 0))
+    const measure = () => {
+      // Navigation avoids only the overlay. The scroll range includes both footers.
+      const composerOverlayHeight = sticky?.offsetHeight ?? 0
+      const scrollTailHeight = (content?.offsetHeight ?? 0) + composerOverlayHeight
+      setHeights(previous =>
+        previous.scrollTailHeight === scrollTailHeight &&
+        previous.composerOverlayHeight === composerOverlayHeight
+          ? previous
+          : { scrollTailHeight, composerOverlayHeight }
+      )
+    }
     measure()
     const entry: {
       content: HTMLDivElement | null
@@ -66,5 +75,5 @@ export function useConversationFooterHeight(
     },
     [],
   )
-  return height
+  return heights
 }
