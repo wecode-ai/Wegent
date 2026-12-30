@@ -135,7 +135,6 @@ describe('workbenchRuntimeHelpers', () => {
     expect(findRuntimeProjectWorkByUiId(inventory, 21)).toBeNull()
     expect(otherProjectId).not.toHaveBeenCalled()
     otherTaskId.mockClear()
-
     expect(resolveRuntimeTaskWorkspacePath(inventory, address)).toBeNull()
     expect(resolveRuntimeTaskWorkspacePath(inventory, { ...address, deviceId: 'other' })).toBe(
       '/workspace/other'
@@ -143,6 +142,7 @@ describe('workbenchRuntimeHelpers', () => {
     expect(
       resolveRuntimeTaskWorkspacePath(inventory, { ...address, workspacePath: '/explicit' })
     ).toBe('/explicit')
+
     const updated = updateRuntimeWorkTask(inventory, address, { title: 'Accepted' })
     expect(findRuntimeTask(updated, address)?.title).toBe('Accepted')
     expect(findRuntimeTaskProjectWork(updated, address)?.deviceWorkspaces[0].tasks[0].title).toBe(

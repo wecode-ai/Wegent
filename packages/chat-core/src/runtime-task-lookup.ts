@@ -14,9 +14,9 @@ interface WorkspaceTasks {
 }
 
 interface TaskLocations {
+  firstExact?: WorkspaceTasks
   workspaces: WorkspaceTasks[]
   projectIndex: number | null
-  firstExact?: WorkspaceTasks
   firstDeviceWorkspace?: WorkspaceTasks
   otherDeviceWorkspaces?: Map<string, WorkspaceTasks>
 }
@@ -25,9 +25,9 @@ type DeviceTasks = Map<string, TaskLocations>
 
 // Published inventory membership and order are immutable. Summary updates share the index.
 interface Inventory {
+  uniqueWorkspace: Map<string, WorkspaceTasks | null>
   tasks: Map<string, DeviceTasks>
   projects: Map<number, number>
-  uniqueWorkspace: Map<string, WorkspaceTasks | null>
 }
 
 const inventories = new WeakMap<RuntimeWorkListResponse, Inventory>()
@@ -143,7 +143,7 @@ export function findRuntimeTaskWorkspace(
   return location ? workspaceAt(runtimeWork, location) : null
 }
 
-/** A pane without a path needs the exact device or one unambiguous workspace across all devices. */
+/** Keep explicit paths, otherwise prefer an exact device match over a unique workspace. */
 export function resolveRuntimeTaskWorkspacePath(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   address: RuntimeTaskAddress | null | undefined
