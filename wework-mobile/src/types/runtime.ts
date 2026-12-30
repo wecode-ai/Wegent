@@ -352,7 +352,7 @@ export interface ConversationItem {
   pinThreadId?: string | null
   address: RuntimeTaskAddress
   /** Rows observed together can share a later device read without retaining the list. */
-  inventorySnapshot?: symbol
+  inventorySnapshot?: number
   /** A live task lookup confirmed the execution path but supplied no project metadata. */
   workspaceFromTask?: true
   /** The inbox supplied a task address without a matching workspace list entry. */

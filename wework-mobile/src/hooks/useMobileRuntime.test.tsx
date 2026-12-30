@@ -1788,6 +1788,25 @@ describe('creating a conversation on the only computer', () => {
     await act(async () => pending.resolve(emptyWork))
     expect(state.selectedProject).toEqual(project)
     expect(state.selectedWorkspace?.tasks).toEqual(updated)
+    const moved = { ...project, roots: [{ kind: 'local', path: '/changed' }] }
+    const changed = {
+      ...latest,
+      projects: [{ ...latest.projects[0]!, project: moved }],
+    }
+    state.api.pendingRuntimeWork = vi.fn().mockResolvedValue(changed)
+    const stable = await readPendingRuntime(state.api, deviceId, signal, { previous: refreshed })
+    const reads = vi.mocked(state.api.getPendingTranscript).mock.calls.length
+    const relocated = { ...moved, roots: [{ kind: 'local', path: '/relocated' }] }
+    const latestRoots = { ...changed, projects: [{ ...changed.projects[0]!, project: relocated }] }
+    mocks.listWork.mockResolvedValue(changed)
+    await act(() => state.openConversation(stable[0]!.conversation!))
+    state.api.pendingRuntimeWork = vi.fn().mockResolvedValue(latestRoots)
+    const rows = await readPendingRuntime(state.api, deviceId, signal, { previous: stable })
+    expect(state.api.getPendingTranscript).toHaveBeenCalledTimes(reads)
+    mocks.listWork.mockClear().mockResolvedValue(latestRoots)
+    for (const row of rows) await act(() => state.openConversation(row.conversation!))
+    expect(state.selectedProject).toEqual(relocated)
+    expect(mocks.listWork).toHaveBeenCalledOnce()
   })
 
   it.each([
@@ -1890,23 +1909,153 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.listWork).toHaveBeenCalledTimes(1)
   })
 
+  function overviewProject(deviceId: string, key = 'source', extraRoot = '/extra') {
+    const workspace = workFor(deviceId).chats[0]!
+    workspace.tasks[0]!.runtimeHandle = { origin: { initiatedBy: 'stand_in', userId: 7 } }
+    const project = {
+      key,
+      name: 'Source',
+      source: 'local_project' as const,
+      stateDeviceId: deviceId,
+      roots: [workspace.workspacePath, extraRoot].map(path => ({ kind: 'local' as const, path })),
+    }
+    const work = {
+      projects: [{ project, deviceWorkspaces: [workspace] }],
+      chats: [],
+      totalTasks: 1,
+    }
+    const item = projectAssistantWork(
+      [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
+      { work },
+      workspace.deviceName
+    )[0]!.item
+    return { item, work, project, workspace }
+  }
+
+  it.each(['key', 'roots'])(
+    'updates a cached overview task after a project %s change',
+    async field => {
+      const deviceId = 'app-record-11'
+      const before = overviewProject(deviceId)
+      mocks.listWork.mockResolvedValue(before.work)
+      await mount()
+      await act(() => state.openConversation(before.item))
+      expect(state.selectedProject).toEqual(before.project)
+      const next =
+        field === 'key'
+          ? overviewProject(deviceId, 'moved')
+          : overviewProject(deviceId, 'source', '/updated')
+      const pending = deferred<RuntimeWorkListResponse>()
+      mocks.listWork.mockClear().mockReturnValueOnce(pending.promise)
+      await act(() => state.openConversation(next.item))
+      expect(state.selectedProject).toBeNull()
+      expect(state.selectedWorkspace).toBeNull()
+      await act(async () => pending.resolve(next.work))
+      expect(state.selectedProject).toEqual(next.project)
+      expect(state.selectedWorkspace).toEqual(next.workspace)
+      await act(() => state.openConversation(next.item))
+      expect(state.selectedProject).toEqual(next.project)
+      expect(mocks.listWork.mock.calls.map(([id]) => id)).toEqual([deviceId])
+    }
+  )
+
+  function setCloudConnected(connected: boolean) {
+    return act(() => {
+      mocks.cloudConnection = { connected, error: null }
+      mocks.cloudListeners.forEach(listener => listener())
+    })
+  }
+
+  it('shares a newer device read across alternating overview snapshots', async () => {
+    const first = overviewProject('app-record-11')
+    const next = overviewProject('app-record-11', 'source', '/updated')
+    await mount()
+    mocks.listWork.mockClear().mockResolvedValue(first.work)
+    await act(() => state.openConversation(first.item))
+    const pending = deferred<RuntimeWorkListResponse>()
+    mocks.listWork.mockReturnValue(pending.promise)
+    await act(() => state.openConversation(next.item))
+    await act(() => state.openConversation(first.item))
+    await act(async () => pending.resolve(next.work))
+    expect(state.selectedProject).toEqual(next.project)
+    for (const row of [next, first, next, first]) {
+      await act(() => state.openConversation(row.item))
+      expect(state.selectedProject).toEqual(next.project)
+    }
+    expect(mocks.listWork).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['discovery', 'connection', 'left', 'all', 'offline', 'other-device'])(
+    'loads only the still-open overview task once when its device becomes ready (%s)',
+    async scenario => {
+      const cloud = ['discovery', 'all', 'offline', 'other-device'].includes(scenario)
+      const deviceId = cloud ? socketDevice.device_id : 'app-record-11'
+      const { item, work, project } = overviewProject(deviceId)
+      if (scenario === 'offline' || scenario === 'other-device')
+        mocks.devices.mockResolvedValue({
+          items: [
+            computer,
+            { ...socketDevice, status: scenario === 'offline' ? 'offline' : 'online' },
+          ],
+        })
+      await mount()
+      if (scenario === 'all') await act(() => state.selectAllDevices())
+      mocks.listWork.mockClear().mockResolvedValue(work)
+      if (!cloud || scenario === 'other-device') await setCloudConnected(false)
+      await act(() => state.openConversation(item))
+      expect(state.currentAddress).toEqual(item.address)
+      expect(mocks.listWork).not.toHaveBeenCalled()
+      if (scenario === 'left') await act(() => state.startNewConversation())
+      if (cloud && scenario !== 'other-device') {
+        mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+        await act(async () => {
+          await state.refreshDevices()
+        })
+      } else await setCloudConnected(true)
+      const reads = scenario === 'left' ? [] : [deviceId]
+      for (let cycle = 0; cycle <= 2; cycle++) {
+        if (cycle) {
+          await setCloudConnected(false)
+          await setCloudConnected(true)
+        }
+        expect(mocks.listWork.mock.calls.map(([id]) => id)).toEqual(reads)
+        expect(state.selectedProject).toEqual(scenario === 'left' ? null : project)
+      }
+    }
+  )
+
+  it('uses the initial device read for an overview opened before discovery finishes', async () => {
+    const discovery = deferred<{ items: DeviceInfo[] }>()
+    mocks.devices.mockReturnValueOnce(discovery.promise)
+    const { item, work, project } = overviewProject('app-record-11')
+    await act(async () => {
+      renderer = create(<Harness />)
+    })
+    mocks.listWork.mockResolvedValue(work)
+    await act(() => state.openConversation(item))
+    expect(mocks.listWork).not.toHaveBeenCalled()
+    await act(async () => discovery.resolve({ items: [computer] }))
+    expect(state.selectedProject).toEqual(project)
+    expect(mocks.listWork).toHaveBeenCalledOnce()
+  })
+
+  it('accepts a manual refresh after an overview read failed with cached roots', async () => {
+    const before = overviewProject('app-record-11')
+    const next = overviewProject('app-record-11', 'source', '/updated')
+    mocks.listWork.mockResolvedValue(before.work)
+    await mount()
+    mocks.listWork.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(next.work)
+    await act(() => state.openConversation(next.item))
+    expect(state.selectedProject).toBeNull()
+    await act(() => state.refresh())
+    expect(state.selectedProject).toEqual(next.project)
+  })
+
   it.each(['rejected', 'missing the task'])(
     'recovers the overview workspace on reopen when the first read is %s',
     async result => {
       const deviceId = socketDevice.device_id
-      const workspace = workFor(deviceId).chats[0]!
-      workspace.tasks[0]!.runtimeHandle = { origin: { initiatedBy: 'stand_in', userId: 7 } }
-      const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
-      const work = {
-        projects: [{ project, deviceWorkspaces: [workspace] }],
-        chats: [],
-        totalTasks: 1,
-      }
-      const item = projectAssistantWork(
-        [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
-        { work },
-        'Cloud'
-      )[0]!.item
+      const { item, work, project, workspace } = overviewProject(deviceId)
       mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
       await mount()
       const pending = deferred<RuntimeWorkListResponse>()
@@ -1923,6 +2072,9 @@ describe('creating a conversation on the only computer', () => {
       expect(state.selectedProject).toBeNull()
       expect(mocks.listWork).toHaveBeenCalledTimes(1)
 
+      await setCloudConnected(false)
+      await setCloudConnected(true)
+      expect(mocks.listWork).toHaveBeenCalledTimes(1)
       await act(() => state.openConversation(item))
       expect(mocks.listWork.mock.calls.map(([id]) => id)).toEqual([deviceId, deviceId])
       expect(state.selectedProject).toEqual(project)

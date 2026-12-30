@@ -22,6 +22,8 @@ interface RuntimeWorkListOptions {
   devicesRef: RefObject<DeviceInfo[]>
   cloudConnectedRef: RefObject<boolean>
   workRequestRevisionRef: RefObject<Map<string, number>>
+  observeRead: (deviceId: string) => number | undefined
+  confirmRead: (deviceId: string, snapshot: number) => void
   lifecycle: RuntimeTaskLifecycleProjection
   setWork: (work: RuntimeWorkListResponse) => void
   setLoading: (loading: boolean) => void
@@ -43,6 +45,8 @@ export function useRuntimeWorkLists({
   devicesRef,
   cloudConnectedRef,
   workRequestRevisionRef,
+  observeRead,
+  confirmRead,
   lifecycle,
   setWork,
   setLoading,
@@ -53,7 +57,7 @@ export function useRuntimeWorkLists({
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
   const pendingReads = useRef(
-    new Map<string, { observation?: string | symbol; revision: number }>()
+    new Map<string, { observation?: string | number; revision: number }>()
   )
   const nextWorkRevision = useCallback((deviceId: string) => {
     const next = (workRequestRevisionRef.current.get(deviceId) ?? 0) + 1
@@ -88,12 +92,13 @@ export function useRuntimeWorkLists({
   const reloadWork = useCallback(
     async function loadWork(
       requestedDeviceId?: string | null,
-      observation?: string | symbol
+      observation?: string | number
     ): Promise<RuntimeWorkListResponse> {
       const deviceId = requestedDeviceId ?? selectedDeviceIdRef.current
       if (!deviceId) return EMPTY_WORK
       const revision = nextWorkRevision(deviceId)
-      pendingReads.current.set(deviceId, { observation, revision })
+      const observed = observation ?? observeRead(deviceId)
+      pendingReads.current.set(deviceId, { observation: observed, revision })
       const diagnostic = beginMobileDiagnostic(
         'work-publish',
         local?.ownsDevice(deviceId) ? 'phone' : 'cloud'
@@ -110,6 +115,7 @@ export function useRuntimeWorkLists({
           return nextWork
         }
         diagnostic.step('commit-work-snapshot')
+        if (typeof observed === 'number') confirmRead(deviceId, observed)
         await commitDeviceWork(deviceId, nextWork)
         clearFailure(`work:${deviceId}`)
         diagnostic.complete({ totalTasks: nextWork.totalTasks })
@@ -140,7 +146,16 @@ export function useRuntimeWorkLists({
           setLoading(false)
       }
     },
-    [commitDeviceWork, nextWorkRevision, stream, local, reportFailure, clearFailure]
+    [
+      commitDeviceWork,
+      nextWorkRevision,
+      stream,
+      local,
+      reportFailure,
+      clearFailure,
+      observeRead,
+      confirmRead,
+    ]
   )
 
   const reloadAllWork = useCallback(
@@ -175,7 +190,11 @@ export function useRuntimeWorkLists({
       const pending = pendingReads.current.get(deviceId)
       if (
         pending &&
-        (!confirmed || pending.observation === observation) &&
+        (!confirmed ||
+          pending.observation === observation ||
+          (typeof pending.observation === 'number' &&
+            typeof observation === 'number' &&
+            pending.observation >= observation)) &&
         pending.revision === workRequestRevisionRef.current.get(deviceId)
       )
         return

@@ -11,7 +11,11 @@ import {
 } from '../../../packages/chat-core/src/runtime-user-input'
 import type { PendingEntry } from '@/domain/pendingWork'
 import { interactionId, pendingRuntimeTask, runtimeEntries } from '@/domain/pendingRuntime'
-import { workspaceConversations, type IndexedConversation } from '@/domain/work'
+import {
+  nextInventorySnapshot,
+  workspaceConversations,
+  type IndexedConversation,
+} from '@/domain/work'
 import type {
   ConversationItem,
   RequestUserInputResponse,
@@ -98,8 +102,24 @@ const freshReads = new WeakMap<
     at: number
     count: number
     task: IndexedConversation['task']
+    roots: RuntimeProjectRef['roots']
   }
 >()
+
+function sameRoots(previous: RuntimeProjectRef['roots'], current: RuntimeProjectRef['roots']) {
+  return (
+    previous === current ||
+    (previous &&
+      current &&
+      previous.length === current.length &&
+      previous.every(
+        (root, i) =>
+          root.kind === current[i]?.kind &&
+          root.path === current[i]?.path &&
+          root.label === current[i]?.label
+      ))
+  )
+}
 
 function reusable(api: RuntimeApi, current: IndexedConversation, previous: PendingEntry[]) {
   const read = previous.length ? freshReads.get(previous[0]!) : undefined
@@ -168,7 +188,7 @@ export async function readPendingRuntime(
   )
   throwIfAborted(signal)
   const tasks = pendingTasks(work, deviceId)
-  const inventorySnapshot = Symbol()
+  const inventorySnapshot = nextInventorySnapshot()
   const byTask = new Map<string, PendingEntry[]>()
   for (const row of options.previous ?? []) {
     const address = row.conversation?.address
@@ -180,6 +200,8 @@ export async function readPendingRuntime(
   let index = 0
   const results: PendingEntry[][] = []
   const reused: number[] = []
+  const checkedProjects = new Set<RuntimeProjectRef>()
+  let rootsChanged = false
   async function worker() {
     while (index < tasks.length) {
       throwIfAborted(signal)
@@ -189,13 +211,24 @@ export async function readPendingRuntime(
       item.inventorySnapshot = inventorySnapshot
       const previous = byTask.get(task.taskId) ?? []
       if (!options.force && reusable(api, current, previous)) {
+        const project = current.selection.project
+        if (project && !rootsChanged && !checkedProjects.has(project)) {
+          checkedProjects.add(project)
+          rootsChanged = !sameRoots(freshReads.get(previous[0]!)!.roots, project.roots)
+        }
         results[slot] = previous
         reused.push(slot)
         continue
       }
       try {
         const rows = await readPendingConversation(api, item, signal, task.createdAt)
-        const read = { api, at: Date.now(), count: rows.length, task }
+        const read = {
+          api,
+          at: Date.now(),
+          count: rows.length,
+          task,
+          roots: current.selection.project?.roots,
+        }
         rows.forEach(row => freshReads.set(row, read))
         results[slot] = rows
       } catch (error) {
@@ -210,12 +243,16 @@ export async function readPendingRuntime(
   throwIfAborted(signal)
   // Keep an unchanged batch intact. On partial refresh, share one observation
   // with the new rows without mutating previously published reminders.
-  if (reused.length !== tasks.length) {
+  if (rootsChanged || reused.length !== tasks.length) {
     for (const slot of reused) {
+      const read = {
+        ...freshReads.get(results[slot]![0]!)!,
+        roots: tasks[slot]!.selection.project?.roots,
+      }
       results[slot] = results[slot]!.map(row => {
         if (!row.conversation) return row
         const next = { ...row, conversation: { ...row.conversation, inventorySnapshot } }
-        freshReads.set(next, freshReads.get(row)!)
+        freshReads.set(next, read)
         return next
       })
     }

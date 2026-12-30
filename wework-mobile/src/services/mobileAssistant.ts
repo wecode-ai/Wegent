@@ -13,7 +13,7 @@ import {
   type PersonalAssistantAccount,
   type PersonalStandInSettings,
 } from '@/domain/mobileAssistant'
-import { indexConversations, withInboxWorkspace } from '@/domain/work'
+import { nextInventorySnapshot, indexConversations, withInboxWorkspace } from '@/domain/work'
 import type { RuntimeApi } from './runtimeApi'
 import { isPhoneLocalDeviceId } from './localRuntime'
 import type { ConversationItem, DeviceInfo } from '@/types/runtime'
@@ -119,7 +119,7 @@ export async function loadAssistants(
       const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
       const items = new Map<string, { roleId: string; item: ConversationItem }>()
       const inventory = indexConversations(work)
-      const inventorySnapshot = Symbol()
+      const inventorySnapshot = nextInventorySnapshot()
       for (const item of inventory.items) {
         if (item.address.deviceId !== deviceId) continue
         const roleId = assistantConversationRole(item.address, ownerId)

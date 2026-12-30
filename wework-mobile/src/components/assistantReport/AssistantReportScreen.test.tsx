@@ -193,7 +193,7 @@ it('opens the same source project from report detail and activity for a task in 
       resolveWorkspaceSelection({ conversation }, indexConversations(inventory).tasks)?.project
     ).toBe(project)
     expect(conversation.address.workspacePath).toBe('/')
-    expect(conversation.inventorySnapshot).toEqual(expect.any(Symbol))
+    expect(conversation.inventorySnapshot).toBeGreaterThan(0)
   }
   await act(async () => renderer.unmount())
 })

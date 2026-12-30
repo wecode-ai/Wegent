@@ -5,6 +5,7 @@ import {
   type MobileAssistant,
 } from '@/domain/mobileAssistant'
 import {
+  nextInventorySnapshot,
   conversationWorkspace,
   inboxWorkspace,
   taskAddress,
@@ -38,7 +39,7 @@ export type ReportIssueTarget = { id: string; projectId?: string; local?: boolea
 
 // Desktop report rows retain the original item. Keep mobile selection data off the RPC address.
 type ReportItem = RuntimeTaskReminderItem & {
-  binding?: WorkspaceBinding & { inventorySnapshot: symbol }
+  binding?: WorkspaceBinding & { inventorySnapshot: number }
 }
 
 export function reportConversation(item: ReportItem, deviceName: string): ConversationItem {
@@ -81,7 +82,7 @@ export function projectReport(assistant: MobileAssistant, source: Source) {
   const { deviceId, work, inbox } = source
   const visible = new Map<string, ReportItem>()
   const hidden = new Set<string>()
-  const inventorySnapshot = Symbol()
+  const inventorySnapshot = nextInventorySnapshot()
   // Only retain candidate inbox bindings during the existing scan of this device.
   const inboxTasks = new Map<string, ListedWorkspace | undefined>()
   if (deviceId === assistant.deviceId)

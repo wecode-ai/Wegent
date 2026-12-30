@@ -12,6 +12,12 @@ import type {
 import { runtimeTaskThreadId } from './conversationActions'
 import { runtimeTaskKey } from './runtimeTaskLifecycle'
 
+// Process-local ordering lets a device read cover earlier observations from any list.
+let inventorySequence = 0
+export function nextInventorySnapshot() {
+  return ++inventorySequence
+}
+
 const EMPTY_RUNNING_PROJECTION = new Map<string, boolean>()
 
 export function withRuntimeTaskModelSelection(

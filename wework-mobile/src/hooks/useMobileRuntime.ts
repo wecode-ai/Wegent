@@ -119,9 +119,21 @@ export function useMobileRuntime(
   const [currentTitle, setCurrentTitle] = useState('新会话')
   const { tasks, items, issueTasks } = indexConversations(work)
   const [workspaceSource, setWorkspaceSelection] = useState<WorkspaceSelection | null>(null)
+  const verifiedSnapshots = useRef(new Map<string, number>())
+  const [waitingFor, setWaitingFor] = useState<number>()
+  const openRead = useRef<{ source: { conversation: ConversationItem }; checked: boolean } | null>(
+    null
+  )
+  const opened =
+    workspaceSource && 'conversation' in workspaceSource ? workspaceSource.conversation : null
+  // A matching task and project key alone cannot validate the project's current roots.
+  const needsSnapshot =
+    !!opened?.inventorySnapshot &&
+    !opened.unlistedInboxTask &&
+    waitingFor === opened.inventorySnapshot
   const workspaceSelection = useMemo(
-    () => resolveWorkspaceSelection(workspaceSource, tasks),
-    [workspaceSource, tasks]
+    () => (needsSnapshot ? null : resolveWorkspaceSelection(workspaceSource, tasks)),
+    [workspaceSource, tasks, needsSnapshot]
   )
   const workspaceChoice = workspaceSelection?.workspace ?? null
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
@@ -412,24 +424,53 @@ export function useMobileRuntime(
     [persistCache]
   )
 
-  const publishAllDevices = useCallback(() => {
-    preferredDeviceIdRef.current = null
-    allDevicesSelectedRef.current = true
-    setAllDevicesSelected(true)
-    selectedDeviceIdRef.current = null
-    setSelectedDeviceId(null)
-    const nextWork = mergeRuntimeWorkForDevices(
-      workByDeviceRef.current,
-      devicesRef.current.map(device => device.device_id)
+  const publishAllDevices = useCallback(
+    (retainConversation = false) => {
+      preferredDeviceIdRef.current = null
+      allDevicesSelectedRef.current = true
+      setAllDevicesSelected(true)
+      selectedDeviceIdRef.current = null
+      setSelectedDeviceId(null)
+      const nextWork = mergeRuntimeWorkForDevices(
+        workByDeviceRef.current,
+        devicesRef.current.map(device => device.device_id)
+      )
+      workRef.current = nextWork
+      setWork(nextWork)
+      setWorkspaceSelection(current =>
+        retainConversation && current && 'conversation' in current ? current : null
+      )
+      void persistCache().catch(cause =>
+        recordMobileDiagnosticFailure('Failed to cache all-device scope', cause)
+      )
+      return nextWork
+    },
+    [persistCache]
+  )
+
+  // Discovery or manual refresh can already be reading the requested inventory before
+  // the selection effect runs. Only reads started after the open can satisfy it.
+  const observeRead = useCallback((deviceId: string) => {
+    const pending = openRead.current
+    if (!pending) return
+    const item = pending.source.conversation
+    if (
+      item.address.deviceId !== deviceId ||
+      !sameRuntimeAddress(currentAddressRef.current, item.address)
     )
-    workRef.current = nextWork
-    setWork(nextWork)
-    setWorkspaceSelection(null)
-    void persistCache().catch(cause =>
-      recordMobileDiagnosticFailure('Failed to cache all-device scope', cause)
+      return
+    pending.checked = true
+    return item.inventorySnapshot
+  }, [])
+
+  const confirmRead = useCallback((deviceId: string, snapshot: number) => {
+    verifiedSnapshots.current.set(
+      deviceId,
+      Math.max(snapshot, verifiedSnapshots.current.get(deviceId) ?? 0)
     )
-    return nextWork
-  }, [persistCache])
+    if (openRead.current?.source.conversation.address.deviceId === deviceId)
+      setWaitingFor(current => (current && current <= snapshot ? undefined : current))
+  }, [])
 
   const { commitDeviceWork, reloadWork, reloadAllWork, loadMissingWork } = useRuntimeWorkLists({
     local,
@@ -441,6 +482,8 @@ export function useMobileRuntime(
     devicesRef,
     cloudConnectedRef,
     workRequestRevisionRef,
+    observeRead,
+    confirmRead,
     lifecycle,
     setWork,
     setLoading,
@@ -544,7 +587,7 @@ export function useMobileRuntime(
         resetTranscript()
       }
       if (allDevicesSelectedRef.current) {
-        publishAllDevices()
+        publishAllDevices(true)
         return null
       }
       const deviceId = selectedOnlineDeviceId(
@@ -576,6 +619,8 @@ export function useMobileRuntime(
   useLayoutEffect(() => {
     if (previousBackendIdentity.current === backendIdentity) return
     previousBackendIdentity.current = backendIdentity
+    if (!local?.ownsDevice(openRead.current?.source.conversation.address.deviceId))
+      openRead.current = null
     if (!local?.ownsDevice(preferredDeviceIdRef.current ?? undefined))
       preferredDeviceIdRef.current = null
     setWorkspaceSelection(current =>
@@ -583,7 +628,10 @@ export function useMobileRuntime(
     )
     clearRemoteFailures()
     for (const [deviceId, revision] of workRequestRevisionRef.current) {
-      if (!local?.ownsDevice(deviceId)) workRequestRevisionRef.current.set(deviceId, revision + 1)
+      if (!local?.ownsDevice(deviceId)) {
+        verifiedSnapshots.current.delete(deviceId)
+        workRequestRevisionRef.current.set(deviceId, revision + 1)
+      }
     }
     applyModels([])
     // Revoke the old account's remote view before paint, retaining phone-owned work.
@@ -754,15 +802,23 @@ export function useMobileRuntime(
       currentAddressRef.current = item.address
       setCurrentAddress(item.address)
       setCurrentTitle(activateTranscript(item.address, { resubscribing }) || item.title)
+      const { deviceId } = item.address
       if (
         !allDevicesSelectedRef.current &&
-        (item.address.deviceId !== selectedDeviceIdRef.current ||
-          item.address.deviceId !== preferredDeviceIdRef.current) &&
-        (cloudConnectedRef.current || local?.ownsDevice(item.address.deviceId))
-      )
-        publishSelectedDevice(item.address.deviceId)
+        (deviceId !== selectedDeviceIdRef.current || deviceId !== preferredDeviceIdRef.current)
+      ) {
+        if (cloudConnectedRef.current || local?.ownsDevice(deviceId))
+          publishSelectedDevice(deviceId)
+        else preferredDeviceIdRef.current = deviceId
+      }
       // Resolve the row against the target inventory on render, after a device switch.
-      setWorkspaceSelection({ conversation: item })
+      const source = { conversation: item }
+      openRead.current = { source, checked: false }
+      const snapshot = item.inventorySnapshot
+      setWaitingFor(
+        snapshot && snapshot > (verifiedSnapshots.current.get(deviceId) ?? 0) ? snapshot : undefined
+      )
+      setWorkspaceSelection(source)
       await subscribeAndRead(item.address)
     },
     [activateTranscript, local, publishSelectedDevice, subscribeAndRead]
@@ -771,22 +827,21 @@ export function useMobileRuntime(
   // A report, pending item or linked task can be visible before the device list. Check once per open,
   // after the target device's index is visible, without delaying the subscription.
   useEffect(() => {
-    if (!workspaceSource || !('conversation' in workspaceSource)) return
-    const { projectKey, inventorySnapshot, workspaceFromTask, address } =
-      workspaceSource.conversation
+    const pending = openRead.current
+    if (!opened || !pending || pending.source !== workspaceSource || pending.checked) return
+    const { projectKey, inventorySnapshot, workspaceFromTask, address } = opened
     if (
       (!projectKey && !inventorySnapshot && !workspaceFromTask) ||
-      tasksRef.current.has(runtimeTaskKey(address))
+      !sameRuntimeAddress(currentAddressRef.current, address) ||
+      !visibleDevices.some(
+        device => device.device_id === address.deviceId && device.status !== 'offline'
+      )
     )
       return
-    const { deviceId } = address
-    if (
-      sameRuntimeAddress(currentAddressRef.current, address) &&
-      (cloudConnectedRef.current || local?.ownsDevice(deviceId)) &&
-      devicesRef.current.some(device => device.device_id === deviceId)
-    )
-      void loadMissingWork(workspaceSource.conversation)?.catch(readFailureRecorded)
-  }, [workspaceSource, loadMissingWork, local])
+    pending.checked = true
+    if (!needsSnapshot && tasksRef.current.has(runtimeTaskKey(address))) return
+    void loadMissingWork(opened)?.catch(readFailureRecorded)
+  }, [workspaceSource, opened, needsSnapshot, visibleDevices, loadMissingWork])
 
   const startNewConversation = useCallback(
     (workspace?: RuntimeDeviceWorkspace, project?: RuntimeProjectRef) => {

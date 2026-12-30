@@ -5,7 +5,12 @@ import {
   type MobileAssistant,
 } from '@/domain/mobileAssistant'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
-import { allWorkspaces, indexConversations, withInboxWorkspace } from '@/domain/work'
+import {
+  nextInventorySnapshot,
+  allWorkspaces,
+  indexConversations,
+  withInboxWorkspace,
+} from '@/domain/work'
 import type { ConversationItem, DeviceInfo, RuntimeTaskSummary } from '@/types/runtime'
 import type { RuntimeApi } from './runtimeApi'
 
@@ -58,7 +63,7 @@ export function projectAssistantWork(
   const inbox = new Map(source.inbox?.items.map(row => [row.taskId, row]))
   const visible = new Map<string, AssistantWorkRow>()
   const tasks = source.work ? indexConversations(source.work).tasks : undefined
-  const inventorySnapshot = Symbol()
+  const inventorySnapshot = nextInventorySnapshot()
 
   for (const workspace of source.work ? allWorkspaces(source.work) : []) {
     if (workspace.deviceId !== deviceId) continue
