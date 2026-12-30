@@ -15,7 +15,7 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-paper', () => ({ Text: 'Text', useTheme: () => ({ colors: {} }) }))
 vi.mock('./errors/ErrorNotice', () => ({ ErrorNotice: 'ErrorNotice' }))
 
-it('isolates cloud failures and drops stale Codex usage after a local account switch', async () => {
+it('retries each quota independently and drops stale Codex usage after an account switch', async () => {
   const get = vi
     .fn()
     .mockRejectedValueOnce(new Error('offline'))
@@ -29,6 +29,8 @@ it('isolates cloud failures and drops stale Codex usage after a local account sw
   })
   const request = vi
     .fn()
+    .mockResolvedValueOnce({ accountUsageReady: true })
+    .mockRejectedValueOnce(new Error('rate limits unavailable'))
     .mockResolvedValueOnce({ accountUsageReady: true })
     .mockResolvedValueOnce({
       rateLimits: {
@@ -57,6 +59,11 @@ it('isolates cloud failures and drops stale Codex usage after a local account sw
   await act(async () => {
     view = create(<SidebarQuota api={api} phone={phone} />)
   })
+  expect(get).toHaveBeenCalledTimes(1)
+  await act(async () =>
+    view.root.findByProps({ testID: 'sidebar-codex-quota-error' }).props.onRetry()
+  )
+  expect(get).toHaveBeenCalledTimes(1)
   const codex = view.root.findByProps({ testID: 'sidebar-codex-quota' })
   expect(
     codex.findAll(node => typeof node.props.children === 'string').map(node => node.props.children)
@@ -65,6 +72,7 @@ it('isolates cloud failures and drops stale Codex usage after a local account sw
     view.root.findByProps({ testID: 'sidebar-cloud-quota-error' }).props.onRetry()
   )
   expect(view.root.findByProps({ children: '¥0' })).toBeTruthy()
+  expect(request).toHaveBeenCalledTimes(4)
   await act(async () => {
     accounts = { activeAccountId: 'two' }
     notify()
@@ -83,6 +91,6 @@ it('isolates cloud failures and drops stale Codex usage after a local account sw
     finish({ rateLimits: { primary: { windowDurationMins: 300, usedPercent: 1 } } })
   })
   expect(view.root.findAllByProps({ testID: 'sidebar-codex-quota' })).toHaveLength(0)
-  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenCalledTimes(6)
   await act(async () => view.unmount())
 })
