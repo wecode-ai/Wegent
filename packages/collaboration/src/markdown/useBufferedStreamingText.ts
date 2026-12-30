@@ -1,5 +1,4 @@
-import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import { createBufferedStreamingTextStore } from './bufferedStreamingTextStore'
 
 export interface StreamingProseSource {
@@ -17,22 +16,24 @@ export function useBufferedStreamingText(
 ): string {
   const [store] = useState(() => createBufferedStreamingTextStore(content))
   const subscribe = useCallback(
-    (listener: () => void) => store.subscribe(listener, content, isStreaming, flushIntervalMs),
-    [store, content, isStreaming, flushIntervalMs]
+    (notify: () => void) => {
+      if (!prose) return store.subscribe(notify, content, isStreaming, flushIntervalMs)
+
+      // Published text needs no local timer. Keep the baseline current even
+      // when React coalesces notifications or switches back to local buffering.
+      const sync = () => store.commit(prose.getSnapshot() ?? content)
+      sync()
+      return prose.subscribe(() => {
+        sync()
+        notify()
+      })
+    },
+    [store, prose, content, isStreaming, flushIntervalMs]
   )
-  // A published batch already has a deadline. Follow its source directly and
-  // keep the last displayed value as the baseline when local buffering resumes.
   const read = prose?.getSnapshot ?? (isStreaming ? store.getSnapshot : idleSnapshot)
-  const snapshot = useSyncExternalStore(
-    prose?.subscribe ?? (isStreaming ? subscribe : subscribeIdleResource),
-    read,
-    read
-  )
-  const direct = prose ? (snapshot ?? content) : !isStreaming ? content : undefined
-  useEffect(() => {
-    if (direct !== undefined) store.commit(direct)
-  }, [direct, store])
-  if (direct !== undefined) return direct
+  const snapshot = useSyncExternalStore(subscribe, read, read)
+  if (prose) return snapshot ?? content
+  if (!isStreaming) return content
   if (snapshot === undefined || (snapshot === '' && flushIntervalMs > 0)) return content
   return content.startsWith(snapshot) ? snapshot : content
 }

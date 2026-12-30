@@ -455,7 +455,16 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     windowMarkdown: true,
     streamingTextFlushIntervalMs: 125,
   }
-  const render = (content: string, isStreaming = true, batched = false) =>
+  const changes = new EventTarget()
+  let live = 'Live answer'
+  const prose = {
+    getSnapshot: () => live,
+    subscribe(notify: () => void) {
+      changes.addEventListener('change', notify)
+      return () => changes.removeEventListener('change', notify)
+    },
+  }
+  const render = (content: string, isStreaming = true, batched = false, source?: typeof prose) =>
     act(async () =>
       root.render(
         <MarkdownServicesProvider value={services}>
@@ -463,6 +472,7 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
             content={content}
             isStreaming={isStreaming}
             textBatched={batched}
+            prose={source}
             renderVisualization={() => null}
           />
         </MarkdownServicesProvider>
@@ -508,6 +518,20 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     expect(container.textContent).toBe(published)
     expect(container.querySelector('p')).toBe(paragraph)
   }
+
+  // Local buffering must resume from the last published batch, even when
+  // the parent still holds the first text of the reply.
+  await render(live, true, true, prose)
+  await act(async () => {
+    live += ' updated'
+    changes.dispatchEvent(new Event('change'))
+  })
+  expect(container.textContent).toBe(live)
+  await render(live + ' pending')
+  expect(container.textContent).toBe(live)
+  await advance(250)
+  expect(container.textContent).toBe(live + ' pending')
+  expect(container.querySelector('p')).toBe(paragraph)
 })
 
 it('renders tables and following paragraphs in completed desktop Markdown', async () => {
