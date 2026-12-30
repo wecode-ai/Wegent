@@ -1,3 +1,5 @@
+import { formatTerminalStartError } from '@/lib/terminal-start-error'
+
 type Operation = 'terminal' | 'ide'
 type StartState = { terminal?: boolean; ide?: boolean; error?: string }
 const idle: StartState = {}
@@ -31,11 +33,15 @@ export function createDeviceSessionStarts() {
         await start()
         publish(id, { ...read(id), [op]: false })
       } catch (error) {
-        console.error('Failed to start device session', op, error)
         publish(id, {
           ...read(id),
           [op]: false,
-          error: error instanceof Error ? error.message : failure,
+          error:
+            op === 'terminal'
+              ? formatTerminalStartError(error)
+              : error instanceof Error
+                ? error.message
+                : failure,
         })
       }
     },

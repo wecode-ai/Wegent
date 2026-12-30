@@ -168,7 +168,7 @@ export function WorkspacePanelCards({
       deviceSurfaceMenuItem,
       deviceOnline: projectDevice?.status === 'online',
       unavailableMessage: t('workbench.project_terminal_unavailable_tooltip'),
-      startErrorMessage: t('workbench.project_tool_start_failed', '启动失败'),
+      localUnavailableMessage: t('workbench.terminal_local_unavailable'),
       onTerminalTitleChange,
       onMenuActionsChange,
       onRequestClose,
@@ -333,7 +333,7 @@ export function WorkspacePanelCards({
         <p
           data-testid={testId('workspace-tool-error')}
           role="alert"
-          className="pointer-events-none absolute left-1/2 top-2 z-20 -translate-x-1/2 rounded-md bg-destructive/10 px-3 py-1.5 text-sm leading-[18px] text-destructive shadow-sm wework:bg-red-50 wework:text-red-600 wework:dark:bg-red-950/80 wework:dark:text-red-300"
+          className="pointer-events-none absolute left-1/2 top-2 z-20 [overflow-wrap:anywhere] -translate-x-1/2 rounded-md bg-destructive/10 px-3 py-1.5 text-sm leading-[18px] text-destructive shadow-sm wework:bg-red-50 wework:text-red-600 wework:dark:bg-red-950/80 wework:dark:text-red-300"
         >
           {error}
         </p>
@@ -350,7 +350,8 @@ export function WorkspacePanelCards({
           )}
           {error && (
             <p
-              className="text-center text-sm leading-[18px] text-destructive wework:text-red-500"
+              data-testid={activeTerminalSession ? undefined : testId('workspace-tool-error')}
+              className="text-center text-sm leading-[18px] text-destructive [overflow-wrap:anywhere] wework:text-red-500"
               role="alert"
             >
               {error}
