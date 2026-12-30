@@ -1,3 +1,4 @@
+import { dequal } from 'dequal'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { reduceRuntimeTaskLifecycle } from './reducer'
 import type {
@@ -10,6 +11,7 @@ export class RuntimeTaskMachine {
   private state: RuntimeTaskLifecycleState
   private snapshot: RuntimeTaskLifecycleSnapshot | undefined
   private revision = 0
+  private snapshotConfirmed = false
   private readonly observedTurnIds = new Set<string>()
   private readonly settledTurnIds = new Set<string>()
   private readonly retiredExecutorEpochs = new Set<string>()
@@ -44,6 +46,14 @@ export class RuntimeTaskMachine {
     if (event.type === 'executor_snapshot_received') {
       const epoch = event.task.executionState?.epoch
       if (epoch && this.retiredExecutorEpochs.has(epoch)) return false
+      // Only reuse a proven no-op for this state. Even the same inventory
+      // can settle a local transition after the machine advances.
+      if (
+        this.snapshotConfirmed &&
+        event.task === this.state.task &&
+        dequal(event.address, this.state.address)
+      )
+        return false
     }
     if (
       event.type === 'turn_settled' &&
@@ -61,9 +71,12 @@ export class RuntimeTaskMachine {
       this.settledTurnIds.add(this.state.latestTurnId)
     }
     if (changed) {
+      this.snapshotConfirmed = false
       this.revision += 1
       this.snapshot = undefined
       this.onChange?.()
+    } else if (event.type === 'executor_snapshot_received' && event.task === previous.task) {
+      this.snapshotConfirmed = dequal(event.address, previous.address)
     }
     return changed
   }
