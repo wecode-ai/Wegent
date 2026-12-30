@@ -1,14 +1,20 @@
 param(
     [int]$AppProcessId,
-    [ValidateSet('list', 'save', 'cancel', 'context-menu', 'move-pointer', 'click-pointer')][string]$Action,
+    [Parameter(Mandatory)][string]$AssemblyPath,
+    [ValidateSet('compile', 'list', 'save', 'cancel', 'context-menu', 'move-pointer', 'click-pointer')][string]$Action,
     [int]$TimeoutMs = 10000,
     [int]$X,
     [int]$Y
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-if ($Action -eq 'list') { [Console]::Error.WriteLine('dialog-stage:compile') }
-Add-Type -TypeDefinition @'
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+function Write-DialogStage([string]$Stage) {
+    if ($Action -eq 'list') { [Console]::Error.WriteLine("dialog-stage:${Stage}@$($clock.ElapsedMilliseconds)ms") }
+}
+
+if ($Action -eq 'compile') {
+    Add-Type -OutputAssembly $AssemblyPath -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -150,6 +156,11 @@ public static class DownloadDialogInput {
   }
 }
 '@
+    exit 0
+}
+
+Write-DialogStage 'load'
+Add-Type -LiteralPath $AssemblyPath
 [void][DownloadDialogInput]::SetThreadDpiAwarenessContext([IntPtr](-4))
 
 if ($Action -eq 'move-pointer') {
@@ -175,10 +186,11 @@ function Find-OwnedWindows {
 function Find-SaveDialogs {
     # Save As is an owned top-level dialog. Avoid walking Electron's accessibility
     # tree, especially when verifying that a direct download opened no dialog.
-    if ($Action -eq 'list') { [Console]::Error.WriteLine('dialog-stage:enumerate') }
+    Write-DialogStage 'enumerate'
     $handles = [DownloadDialogInput]::VisibleDialogs($AppProcessId)
+    Write-DialogStage 'enumerated'
     if ($handles.Count -eq 0) { return }
-    if ($Action -eq 'list') { [Console]::Error.WriteLine('dialog-stage:automation') }
+    Write-DialogStage 'automation'
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
     foreach ($handle in $handles) {
@@ -220,6 +232,7 @@ if ($Action -eq 'list') {
     ConvertTo-Json -Compress -InputObject @(Find-SaveDialogs | ForEach-Object {
         @{ windowId = [string]$_.Current.NativeWindowHandle; title = $_.Current.Name }
     })
+    Write-DialogStage 'complete'
     exit 0
 }
 

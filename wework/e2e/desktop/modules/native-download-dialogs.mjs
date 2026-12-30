@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -15,7 +17,38 @@ const POPUP_MENU_WINDOW_TYPES = new Set([
 
 let diagnosticSequence = 0
 
+const windowsHelper = fileURLToPath(new URL('./windows-download-dialog.ps1', import.meta.url))
+let nativeAssembly
+
+// Compile the Win32 bindings once per test process, outside the observation window.
+// Each invocation still checks the live owner PID, including after a browser restart.
+async function compileWindowsInput() {
+  const directory = mkdtempSync(join(tmpdir(), 'wework-dialog-'))
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }))
+  const assembly = join(directory, 'DownloadDialogInput.dll')
+  await execute(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-File',
+      windowsHelper,
+      '-Action',
+      'compile',
+      '-AssemblyPath',
+      assembly,
+    ],
+    { timeout: 6_000 }
+  ).catch(error => {
+    if (!error.killed) throw error
+    throw new Error('Windows native input compilation timed out after 6000ms', { cause: error })
+  })
+  return assembly
+}
+
 async function windowsDownloadDialog(control, action, { timeoutMs, signal, args = [], env = {} }) {
+  nativeAssembly ??= compileWindowsInput()
+  const assembly = await nativeAssembly
   const processTimeout = timeoutMs + 4_000
   const { stdout } = await execute(
     'powershell.exe',
@@ -23,7 +56,9 @@ async function windowsDownloadDialog(control, action, { timeoutMs, signal, args 
       '-NoProfile',
       '-NonInteractive',
       '-File',
-      fileURLToPath(new URL('./windows-download-dialog.ps1', import.meta.url)),
+      windowsHelper,
+      '-AssemblyPath',
+      assembly,
       '-AppProcessId',
       String(control.applicationProcessId),
       '-Action',
@@ -44,7 +79,8 @@ async function windowsDownloadDialog(control, action, { timeoutMs, signal, args 
     }
   ).catch(error => {
     if (!error.killed || signal?.aborted) throw error
-    const stage = error.stderr?.match(/dialog-stage:[a-z]+/g)?.at(-1) ?? 'no stage reported'
+    const stage =
+      error.stderr?.match(/dialog-stage:[a-z]+@\d+ms/g)?.join(', ') || 'no stage reported'
     throw new Error(
       `Windows native download dialog ${action} timed out after ${processTimeout}ms (${stage})`,
       {
@@ -613,7 +649,8 @@ export async function withNativeSaveDialog(
           timeoutMs,
         })
   try {
-    const [, dialog] = await Promise.all([triggerDownload(), dialogPromise])
+    // The baseline read prepared the bindings. Start the observer before dispatching input.
+    const [dialog] = await Promise.all([dialogPromise, Promise.resolve().then(triggerDownload)])
     assert.ok(dialog, `Native OS save dialog did not complete (${stepName})`)
     return dialog
   } catch (error) {
