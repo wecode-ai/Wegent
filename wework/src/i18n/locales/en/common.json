@@ -55,7 +55,7 @@
     "worktree_prepare": "The worktree could not be prepared. Check the repository state or use the local workspace, then try again.",
     "stop_cleanup_pending": "Stop requested. Commands may still be running. Check Background processes in the environment panel and choose “Stop all background terminals” if needed.",
     "stop_reply": "The reply could not be stopped. Check whether it is still running before trying again.",
-    "compact_context": "The conversation could not be compacted. Wait for the current reply to finish, then try again."
+    "compact_context": "Context compaction did not complete. Please try again later."
   },
   "app_iframe": {
     "loading": "Loading {{name}}…",

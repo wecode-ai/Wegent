@@ -370,6 +370,50 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
   return appendHistory(historyPrefix(previous, index), rows)
 }
 
+// An open processing block can precede thousands of finished items. Copy only
+// its path, splitting a dense transcript page lazily on its first edit.
+function replaceChunkItem<T>(chunk: Chunk<T>, index: number, item: T): Chunk<T> {
+  const { size, level } = chunk
+  if ('rows' in chunk) {
+    if (size <= MAX_DENSE_ROWS) {
+      const rows = chunk.rows.slice(chunk.start, chunk.start + size)
+      rows[index] = item
+      return { rows, start: 0, size, level }
+    }
+    const middle = Math.floor(size / 2)
+    chunk = {
+      size,
+      level,
+      left: { ...chunk, size: middle },
+      right: { ...chunk, start: chunk.start + middle, size: size - middle },
+    }
+  }
+  return index < chunk.left.size
+    ? { ...chunk, left: replaceChunkItem(chunk.left, index, item) }
+    : { ...chunk, right: replaceChunkItem(chunk.right, index - chunk.left.size, item) }
+}
+
+export function replaceProcessingItem<T>(items: T[], index: number, item: T): T[] {
+  if (index === items.length - 1) return replaceHistoryRow(items, index, item)
+  const pages = snapshots.get(items) as Pages<T> | undefined
+  let front = pages?.front ?? items
+  const suffix = pages?.suffix.slice() ?? []
+  if (index < front.length) {
+    suffix.push({ rows: front, start: 0, size: front.length, level: 0 })
+    front = []
+  }
+  let offset = index - front.length
+  for (let i = suffix.length - 1; i >= 0; i--) {
+    const chunk = suffix[i]
+    if (offset < chunk.size) {
+      suffix[i] = replaceChunkItem(chunk, offset, item)
+      return historyView({ front, suffix }, items.length)
+    }
+    offset -= chunk.size
+  }
+  throw new RangeError('Processing item index out of bounds')
+}
+
 function historyView<T>(pages: Pages<T>, length: number): T[] {
   const view: T[] = new Proxy<T[]>([], {
     get(target, key, receiver) {
