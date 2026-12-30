@@ -117,6 +117,15 @@ struct PolicyRow {
     is_active: Option<bool>,
 }
 
+impl PolicyRow {
+    fn revision(&self) -> MysqlResult<PluginWriteRevision> {
+        Ok(PluginWriteRevision {
+            id: self.id,
+            revision: business_revision(&self.json)?,
+        })
+    }
+}
+
 /// The account policy revision only fences authentication decisions made
 /// against the global automatic-authentication preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,22 +458,33 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
             .await
     }
 
-    /// Reuse an active transaction instead of waiting for a second pool slot.
+    /// Capture the fence from the readiness read. A concurrent policy change
+    /// still fails the final validation in the READ COMMITTED transaction.
     pub(crate) async fn ensure_policy_on<T: MysqlTransaction>(
         &mut self,
         transaction: &mut T,
-    ) -> MysqlResult<()> {
-        if load_policy(transaction, self.user_id)
+    ) -> MysqlResult<PluginWriteRevision> {
+        if let Some(row) = load_policy(transaction, self.user_id)
             .await?
-            .is_none_or(|row| row.is_active != Some(true))
+            .filter(|row| row.is_active == Some(true))
         {
-            if self.name != "@account-policy" {
-                let bootstrap = Self::acquire(Some(self.redis), self.user_id).await?;
-                self.include(bootstrap.for_installations(Vec::new()));
-            }
             self.verify_owned().await?;
-            ensure_policy_in(transaction, self.user_id).await?;
+            return row.revision();
         }
+        self.bootstrap_policy_on(transaction).await?;
+        self.read_revision(transaction).await
+    }
+
+    async fn bootstrap_policy_on<T: MysqlTransaction>(
+        &mut self,
+        transaction: &mut T,
+    ) -> MysqlResult<()> {
+        if self.name != "@account-policy" {
+            let bootstrap = Self::acquire(Some(self.redis), self.user_id).await?;
+            self.include(bootstrap.for_installations(Vec::new()));
+        }
+        self.verify_owned().await?;
+        ensure_policy_in(transaction, self.user_id).await?;
         self.verify_owned().await
     }
 
@@ -480,10 +500,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         if row.is_active != Some(true) {
             return Err(coordination_error("plugin_write_conflict"));
         }
-        Ok(PluginWriteRevision {
-            id: row.id,
-            revision: business_revision(&row.json)?,
-        })
+        row.revision()
     }
 
     pub(crate) async fn validate_policy_revision<T: MysqlTransaction>(

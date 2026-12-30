@@ -1,4 +1,4 @@
-import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { openInteractionInbox, reopenClearedInbox } from './pending-interactions-tab.mjs'
 import { waitForElementWidth } from './layout-metrics.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
@@ -104,7 +104,7 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       const submit = `${ORIGINAL} [data-testid="request-user-input-submit-button"]:not(:disabled)`
       await control.command('waitFor', submit)
       await control.command('click', submit)
-      await openInteractionInbox(control)
+      await reopenClearedInbox(control)
     } else {
       const readUserMessages = async () => {
         const transcript = await requestExecutor(
@@ -124,7 +124,7 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       const beforeDismiss = await readUserMessages()
       await control.command('hover', `${PAGE} [data-testid="interaction-list-item"]`)
       await control.command('click', `${PAGE} [data-testid="interaction-dismiss"]`)
-      // Dismissal acquires cross-window locks before committing the archive.
+      await reopenClearedInbox(control)
       await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
         text: '0',
       })

@@ -26,7 +26,7 @@ In a personal conversation, use `link_current_task` with the target's `space` an
 
 In a personal conversation, `create_board_item` links the current task by default and keeps all earlier Issue links. Do not ask whether to link. When the user asks to skip linking, pass `link_current_task: false` at the top level. Batch creation does not select an Issue. Read `current_task_link` and acknowledge successful linking with the Issue number in the same reply. If it failed, report that the Issue exists and retry only the link when appropriate. Never repeat creation to repair a link.
 
-To remove a link, call `unlink_current_task` with the requested Issue's exact `space` and `item_id`. Resolve “this Issue” from `get_current_context`. Leave all other links intact. Verify the resulting current Issue with `get_current_context`.
+To remove a link, call `unlink_current_task` with the requested Issue's exact `space` and `item_id`. Resolve “this Issue” from `get_current_context`. Leave all other links intact and verify the selection with `get_current_context`. Removing the current Issue clears the selection. Only select an earlier Issue if the user asks. Leave Issue statuses unchanged when switching or unlinking.
 
 ## Issue participants
 

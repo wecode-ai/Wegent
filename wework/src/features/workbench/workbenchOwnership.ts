@@ -6,6 +6,17 @@ type WorkbenchConnection = Pick<
   'isConnected' | 'serviceKey' | 'apiBaseUrl' | 'user'
 >
 
+export function reconnectOwnershipKey(connection: WorkbenchConnection): string | undefined {
+  if (
+    connection.isConnected ||
+    !connection.apiBaseUrl ||
+    !connection.user ||
+    connection.serviceKey.startsWith('fallback:')
+  )
+    return
+  return JSON.stringify([connection.apiBaseUrl, connection.user.id])
+}
+
 export function workbenchOwnershipKey(
   connection: WorkbenchConnection,
   user: Pick<User, 'id'> | null | undefined

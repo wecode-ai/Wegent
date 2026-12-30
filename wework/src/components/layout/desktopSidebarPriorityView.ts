@@ -117,19 +117,15 @@ export function reconcileDesktopSidebarPrioritySession<Item>(
   showPinned: boolean
 ): DesktopSidebarPrioritySession {
   const sourceByKey = new Map(sources.map(source => [source.key, source]))
-  const existingPriorityKeys = session.priorityKeys.filter(key => sourceByKey.has(key))
+  const existingPriorityKeys = new Set(session.priorityKeys.filter(key => sourceByKey.has(key)))
   const recentRecencyByKey = new Map(
     [...session.recentRecencyByKey].filter(
-      ([key, recencyAt]) => sourceByKey.has(key) && isRecent(recencyAt, session.activatedAt)
+      ([key, recencyAt]) =>
+        sourceByKey.get(key)?.priorityRank === null && isRecent(recencyAt, session.activatedAt)
     )
   )
   const newPriorityKeys = sortPrioritySources(
-    sources.filter(
-      source =>
-        source.priorityRank !== null &&
-        !existingPriorityKeys.includes(source.key) &&
-        !recentRecencyByKey.has(source.key)
-    )
+    sources.filter(source => source.priorityRank !== null && !existingPriorityKeys.has(source.key))
   ).map(source => source.key)
   const priorityKeys = uniqueKeys([...existingPriorityKeys, ...newPriorityKeys])
   const priorityKeySet = new Set(priorityKeys)
@@ -138,7 +134,6 @@ export function reconcileDesktopSidebarPrioritySession<Item>(
     if (
       priorityKeySet.has(source.key) ||
       (showPinned && source.pinned) ||
-      (source.priorityRank !== null && !recentRecencyByKey.has(source.key)) ||
       !isRecent(source.recencyAt, session.activatedAt)
     )
       continue
@@ -147,9 +142,9 @@ export function reconcileDesktopSidebarPrioritySession<Item>(
     }
   }
 
-  const existingPinnedKeys = session.pinnedKeys.filter(key => sourceByKey.get(key)?.pinned)
+  const existingPinnedKeys = new Set(session.pinnedKeys.filter(key => sourceByKey.get(key)?.pinned))
   const newPinnedKeys = sortPinnedSources(
-    sources.filter(source => source.pinned && !existingPinnedKeys.includes(source.key))
+    sources.filter(source => source.pinned && !existingPinnedKeys.has(source.key))
   ).map(source => source.key)
 
   const pinnedKeys = uniqueKeys([...existingPinnedKeys, ...newPinnedKeys])

@@ -6,7 +6,7 @@ import { deliveryUpdateForm } from '@wegent/collaboration'
 import { getClientRequestCache, withRequestDeadline } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
-import { unlinkCloudTask } from './cloudTaskUnlink'
+import { unlinkCloudTask, verifyCloudSelection } from './cloudTaskUnlink'
 import type { ProjectChatAgent } from './projectChatAgents'
 import type { ProjectChatWorkspaceBindingInput } from './projectChatAgents'
 import type { CollaborationIssue } from '@wegent/collaboration'
@@ -1315,6 +1315,9 @@ export function createDeliveryApi(client: HttpClient) {
         pendingTrackedItems.delete(trackingKey)
         return { item }
       })
+    },
+    verifyCloudSelection(task: RuntimeTaskAddress) {
+      return verifyCloudSelection(client, task)
     },
     async unbindCloudContext(
       task: RuntimeTaskAddress,

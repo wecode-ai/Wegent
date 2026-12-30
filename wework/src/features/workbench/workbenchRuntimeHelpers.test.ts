@@ -1,5 +1,8 @@
 import type { RuntimeWorkListResponse } from '@/types/api'
-import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
+import {
+  findRuntimeProjectWorkByUiId,
+  resolveRuntimeTaskWorkspacePath,
+} from '@wegent/chat-core/runtime-task-lookup'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   buildRuntimeTaskTitle,
@@ -130,6 +133,10 @@ describe('workbenchRuntimeHelpers', () => {
     expect(findRuntimeProjectWorkByUiId(inventory, 21)).toBeNull()
     expect(otherProjectId).not.toHaveBeenCalled()
     otherTaskId.mockClear()
+    expect(resolveRuntimeTaskWorkspacePath(inventory, address)).toBeNull()
+    expect(resolveRuntimeTaskWorkspacePath(inventory, { ...address, deviceId: 'other' })).toBe(
+      '/workspace/other'
+    )
 
     const updated = updateRuntimeWorkTask(inventory, address, { title: 'Accepted' })
     expect(findRuntimeTask(updated, address)?.title).toBe('Accepted')
@@ -145,6 +152,7 @@ describe('workbenchRuntimeHelpers', () => {
 
     const reidentified = updateRuntimeWorkTask(updated, address, { taskId: 'new-id' })
     expect(findRuntimeTask(reidentified, address)).toBeNull()
+    expect(resolveRuntimeTaskWorkspacePath(reidentified, address)).toBe('/workspace/other')
     expect(findRuntimeTask(reidentified, { ...address, taskId: 'new-id' })?.title).toBe('Accepted')
   })
 

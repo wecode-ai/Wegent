@@ -323,13 +323,21 @@ function mergeRuntimeTaskListState(
 ): RuntimeTaskSummary {
   const merged = mergeRuntimeTaskListMetadata(current, next)
   if (!acceptsRuntimeTaskSidebarState(merged, next)) return merged
+  const updatesPinOrder = next.pinned === false || next.pinnedOrder !== undefined
+  const pinnedOrder = next.pinned === false ? undefined : next.pinnedOrder
+  if (
+    (!next.threadId || next.threadId === merged.threadId) &&
+    (next.pinned === undefined || next.pinned === merged.pinned) &&
+    (!updatesPinOrder || pinnedOrder === merged.pinnedOrder) &&
+    (next.sidebarOrder === undefined || next.sidebarOrder === merged.sidebarOrder)
+  ) {
+    return merged
+  }
   return {
     ...merged,
     ...(next.threadId ? { threadId: next.threadId } : {}),
     ...(next.pinned === undefined ? {} : { pinned: next.pinned }),
-    ...(next.pinned === false || next.pinnedOrder !== undefined
-      ? { pinnedOrder: next.pinned === false ? undefined : next.pinnedOrder }
-      : {}),
+    ...(updatesPinOrder ? { pinnedOrder } : {}),
     ...(next.sidebarOrder === undefined ? {} : { sidebarOrder: next.sidebarOrder }),
   }
 }

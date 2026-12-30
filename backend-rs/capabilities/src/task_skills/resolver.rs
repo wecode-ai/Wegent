@@ -14,7 +14,9 @@ use super::kinds::KindCacheStore;
 use super::repository as repo;
 use crate::crd::{CrdDocument, CrdLabels, SkillRefMetaInput, reference_parts};
 use crate::kind_store::KindStore;
-use brz_json::{JsonProjection, OpaqueJson};
+use brz_json::JsonProjection;
+mod bindings;
+use bindings::{Bindings, Defaults};
 use brz_mysql::Mysql;
 
 /// A resolved skill reference (`build_skill_ref_meta`): `content_hash` is
@@ -183,6 +185,7 @@ pub async fn resolve_task_skills<M: Mysql>(
     };
     let requested_refs = parse_requested_skill_refs_from_labels(task.labels.as_ref());
 
+    let mut defaults = Defaults::default();
     let Some(team) = team else {
         // Team-not-found fallback: user-selected labels + user defaults +
         // requested refs + provider skills, no team id.
@@ -204,6 +207,7 @@ pub async fn resolve_task_skills<M: Mysql>(
         }
         merge_user_default_skill_refs(
             kinds_cache,
+            &mut defaults,
             user_id,
             None,
             None,
@@ -303,8 +307,33 @@ pub async fn resolve_task_skills<M: Mysql>(
         .batch_load_kinds_by_refs(team_owner_id, "Ghost", &ghost_refs)
         .await?;
 
-    for ghost in &ghosts {
-        let crd = CrdDocument::project_opaque(&ghost.kinds_json.0);
+    let ghosts: Vec<_> = ghosts
+        .into_iter()
+        .map(|ghost| CrdDocument::project_opaque(&ghost.kinds_json.0))
+        .collect();
+    let names = ghosts
+        .iter()
+        .filter_map(|ghost| ghost.spec.as_ref())
+        .flat_map(|spec| {
+            spec.skills.iter().flatten().flatten().filter(|name| {
+                spec.skill_refs
+                    .as_ref()
+                    .and_then(|refs| refs.get(*name))
+                    .and_then(Option::as_ref)
+                    .and_then(|reference| reference.content_hash.as_ref())
+                    .is_none()
+            })
+        });
+    let ghost_rows = find_skills_by_name(
+        kinds_cache,
+        &mut defaults,
+        names.cloned().collect(),
+        team_owner_id,
+        &team_namespace,
+        true,
+    )
+    .await?;
+    for crd in &ghosts {
         let spec = crd.spec.as_ref();
         let ghost_skills = spec
             .and_then(|spec| spec.skills.as_ref())
@@ -321,17 +350,13 @@ pub async fn resolve_task_skills<M: Mysql>(
             if let Some(ref_meta) = ghost_skill_refs.and_then(|refs| refs.get(skill_name)) {
                 let mut resolved = ref_meta_from_crd(ref_meta.as_ref());
                 if resolved.content_hash.is_none()
-                    && let Some(skill) =
-                        find_skill_by_name(kinds_cache, skill_name, team_owner_id, &team_namespace)
-                            .await?
+                    && let Some(skill) = ghost_rows.get(skill_name)
                 {
-                    resolved.content_hash = SkillRefMeta::from_kind(&skill).content_hash;
+                    resolved.content_hash = SkillRefMeta::from_kind(skill).content_hash;
                 }
                 skill_refs.insert(skill_name.clone(), resolved);
-            } else if let Some(skill) =
-                find_skill_by_name(kinds_cache, skill_name, team_owner_id, &team_namespace).await?
-            {
-                skill_refs.insert(skill_name.clone(), SkillRefMeta::from_kind(&skill));
+            } else if let Some(skill) = ghost_rows.get(skill_name) {
+                skill_refs.insert(skill_name.clone(), SkillRefMeta::from_kind(skill));
             }
         }
         let ghost_preload = spec
@@ -385,6 +410,7 @@ pub async fn resolve_task_skills<M: Mysql>(
     // namespace is the resolved team's namespace when it is not `default`.
     merge_user_default_skill_refs(
         kinds_cache,
+        &mut defaults,
         user_id,
         Some(team_id),
         task.project_id,
@@ -421,10 +447,17 @@ pub async fn resolve_task_skills<M: Mysql>(
             skills.insert(name.clone());
             preload_skills.insert(name.clone());
         }
-        for (name, meta) in
-            resolve_skill_refs_by_names(kinds_cache, &user_selected, team_owner_id, &team_namespace)
-                .await?
+        for (name, row) in find_skills_by_name(
+            kinds_cache,
+            &mut defaults,
+            user_selected.into_iter().collect(),
+            team_owner_id,
+            &team_namespace,
+            false,
+        )
+        .await?
         {
+            let meta = SkillRefMeta::from_kind(&row);
             skill_refs.insert(name.clone(), meta.clone());
             preload_skill_refs.insert(name, meta);
         }
@@ -488,44 +521,60 @@ fn ref_meta_from_crd(value: Option<&SkillRefMetaInput>) -> SkillRefMeta {
     }
 }
 
-/// `skill_resolution.find_skill_by_name`: personal -> group (team ns) ->
-/// group-bound ids -> user-default bindings -> public. The source queries the
-/// `kinds` table directly with `db.query(Kind)` at every step (no
-/// reader), so the target issues the same direct SQL.
+/// Resolve a single name for execution preparation.
 pub async fn find_skill_by_name<M: Mysql, R: brz_redis::Redis>(
     kinds: &KindCacheStore<'_, M, R>,
     skill_name: &str,
     owner_user_id: i64,
     team_namespace: &str,
 ) -> Result<Option<repo::KindRow>, brz_mysql::MysqlError> {
+    let mut rows = find_skills_by_name(
+        kinds,
+        &mut Defaults::default(),
+        HashSet::from([skill_name.to_owned()]),
+        owner_user_id,
+        team_namespace,
+        true,
+    )
+    .await?;
+    Ok(rows.remove(skill_name))
+}
+
+/// Personal > group > group bindings (ghosts only) > default bindings > public.
+/// Resolve each tier once, then apply rows in the original ghost order.
+async fn find_skills_by_name<M: Mysql, R: brz_redis::Redis>(
+    kinds: &KindCacheStore<'_, M, R>,
+    defaults: &mut Defaults,
+    names: HashSet<String>,
+    owner: i64,
+    namespace: &str,
+    include_group_bindings: bool,
+) -> brz_mysql::MysqlResult<HashMap<String, repo::KindRow>> {
+    use repo::{SkillScope, named_skills};
     let mysql = kinds.mysql;
-    if let Some(skill) =
-        repo::kinds_personal(mysql, owner_user_id, "Skill", "default", skill_name).await?
-    {
-        return Ok(Some(skill));
-    }
-    if team_namespace != "default" {
-        if let Some(skill) = repo::kinds_group(mysql, "Skill", team_namespace, skill_name).await? {
-            return Ok(Some(skill));
-        }
-        // `list_group_skill_ids(team_namespace, owner_user_id)`: the group
-        // bindings the owner may use, gated on the Reporter group role.
-        let bound_ids = kinds
-            .list_group_skill_ids(team_namespace, owner_user_id)
-            .await?;
-        if !bound_ids.is_empty()
-            && let Some(skill) = repo::skill_by_bound_ids(mysql, &bound_ids, skill_name).await?
-        {
-            return Ok(Some(skill));
+    let mut remaining: Vec<_> = names.into_iter().collect();
+    let mut found: HashMap<_, _> = named_skills(mysql, &remaining, SkillScope::Personal(owner))
+        .await?
+        .into_iter()
+        .collect();
+    remaining.retain(|name| !found.contains_key(name));
+    if !remaining.is_empty() && namespace != "default" {
+        found.extend(named_skills(mysql, &remaining, SkillScope::Group(namespace)).await?);
+        remaining.retain(|name| !found.contains_key(name));
+        if include_group_bindings && !remaining.is_empty() {
+            let ids = kinds.list_group_skill_ids(namespace, owner).await?;
+            found.extend(named_skills(mysql, &remaining, SkillScope::Bound(&ids)).await?);
+            remaining.retain(|name| !found.contains_key(name));
         }
     }
-    let default_ids = list_user_default_skill_ids(kinds, owner_user_id).await?;
-    if !default_ids.is_empty()
-        && let Some(skill) = repo::skill_by_bound_ids(mysql, &default_ids, skill_name).await?
-    {
-        return Ok(Some(skill));
+    if !remaining.is_empty() {
+        let bound = defaults.get(kinds, owner).await?;
+        let ids: Vec<_> = bound.iter().map(|(_, skill)| skill.kinds_id).collect();
+        found.extend(named_skills(mysql, &remaining, SkillScope::Bound(&ids)).await?);
+        remaining.retain(|name| !found.contains_key(name));
     }
-    repo::kinds_public(mysql, "Skill", "default", skill_name).await
+    found.extend(named_skills(mysql, &remaining, SkillScope::Personal(0)).await?);
+    Ok(found)
 }
 
 /// Resolve a persisted selection under the requesting user's current skill grants.
@@ -592,39 +641,6 @@ async fn find_skill_by_ref<M: Mysql>(
     Ok(None)
 }
 
-/// `skill_binding_service.list_user_default_bindings`: the user's active
-/// `SkillBinding` rows whose bound Skill is active and accessible. Each
-/// binding is checked in database order (`created_at DESC`), which is also
-/// the order the callers iterate.
-async fn list_accessible_bindings<M, R: brz_redis::Redis>(
-    kinds: &KindCacheStore<'_, M, R>,
-    user_id: i64,
-) -> Result<Vec<repo::KindRow>, brz_mysql::MysqlError>
-where
-    M: Mysql,
-{
-    let mysql = kinds.mysql;
-    let bindings = repo::user_default_bindings(mysql, user_id).await?;
-    let target_id = format!("user:{user_id}");
-    let mut accessible = Vec::new();
-    for binding in bindings {
-        if !is_user_default_binding(&binding.kinds_json.0, &target_id) {
-            continue;
-        }
-        let Some(skill_id) = extract_skill_id(&binding.kinds_json.0) else {
-            continue;
-        };
-        let Some(skill) = repo::active_skill_by_id(mysql, skill_id).await? else {
-            continue;
-        };
-        if !can_user_access_skill(kinds, &skill, user_id).await? {
-            continue;
-        }
-        accessible.push(binding);
-    }
-    Ok(accessible)
-}
-
 /// `skill_binding_service.can_user_access_skill`: the bound Skill is
 /// accessible when it is the user's own or public (`user_id = 0`), when its
 /// CRD marks it as a published public capability, or when the requester holds
@@ -639,8 +655,7 @@ async fn can_user_access_skill<M, R: brz_redis::Redis>(
 where
     M: Mysql,
 {
-    let published_public = CrdDocument::project_opaque(&skill.kinds_json.0).is_published_public();
-    if skill.kinds_user_id == user_id || skill.kinds_user_id == 0 || published_public {
+    if bindings::direct_access(skill, user_id) {
         return Ok(true);
     }
     if skill.kinds_namespace == "default" {
@@ -651,35 +666,13 @@ where
         .await
 }
 
-/// `skill_binding_service.list_user_default_skill_ids`: the accessible
-/// user-default bindings' skill ids. The source collects them into a `set`,
-/// so repeated bindings of the same Skill collapse to one id (the rendered
-/// `kinds.id IN (...)` list carries each id once, in binding order).
-async fn list_user_default_skill_ids<M, R: brz_redis::Redis>(
-    kinds: &KindCacheStore<'_, M, R>,
-    user_id: i64,
-) -> Result<Vec<i64>, brz_mysql::MysqlError>
-where
-    M: Mysql,
-{
-    let mut ids = Vec::new();
-    let mut seen: HashSet<i64> = HashSet::new();
-    for binding in list_accessible_bindings(kinds, user_id).await? {
-        if let Some(skill_id) = extract_skill_id(&binding.kinds_json.0)
-            && seen.insert(skill_id)
-        {
-            ids.push(skill_id);
-        }
-    }
-    Ok(ids)
-}
-
 /// `_merge_user_default_skill_refs`: `list_user_default_skill_refs` merges
 /// the user's automatic bindings (plus the group bindings of a group-namespace
 /// context), skipping context-excluded bindings.
 #[allow(clippy::too_many_arguments)]
 async fn merge_user_default_skill_refs<M: Mysql, R: brz_redis::Redis>(
     kinds: &KindCacheStore<'_, M, R>,
+    defaults: &mut Defaults,
     user_id: i64,
     agent_id: Option<i64>,
     project_id: Option<i64>,
@@ -692,42 +685,20 @@ async fn merge_user_default_skill_refs<M: Mysql, R: brz_redis::Redis>(
 ) -> Result<(), brz_mysql::MysqlError> {
     let mysql = kinds.mysql;
     let mode = task_mode(task.labels.as_ref());
-    // `list_user_default_skill_refs` calls `list_user_default_bindings`
-    // first, whose per-binding access check resolves each bound Skill with
-    // `_get_active_skill`; the ref loop then resolves every accessible
-    // binding's Skill a second time. Both runs issue `kinds.id = ? AND kind
-    // = 'Skill' AND is_active = true LIMIT 1` per accessible binding, so the
-    // target issues the same two passes over the same accessible list.
-    let mut bindings = list_accessible_bindings(kinds, user_id).await?;
-    // The group bindings of the context's group namespace follow the user's
-    // default bindings (`list_group_bindings`), gated on the Reporter role.
-    if let Some(group_namespace) = group_namespace {
-        bindings.extend(
-            kinds
-                .list_group_bindings(group_namespace, user_id)
-                .await?
-                .into_iter()
-                .filter(|binding| {
-                    is_group_binding(&binding.kinds_json.0, group_namespace)
-                        && extract_skill_id(&binding.kinds_json.0).is_some()
-                }),
-        );
-    }
-    let mut seen_skill_ids: HashSet<i64> = HashSet::new();
-    for binding in &bindings {
-        let Some(skill_id) = extract_skill_id(&binding.kinds_json.0) else {
-            continue;
-        };
-        if !seen_skill_ids.insert(skill_id) {
+    let personal = defaults.get(kinds, user_id).await?;
+    let group = if let Some(namespace) = group_namespace {
+        let rows = kinds.list_group_bindings(namespace, user_id).await?;
+        Some(Bindings::load(mysql, rows, "group", namespace).await?)
+    } else {
+        None
+    };
+    let mut seen_skill_ids = HashSet::new();
+    for (binding_crd, skill) in personal.iter().chain(group.iter().flat_map(Bindings::iter)) {
+        if !seen_skill_ids.insert(skill.kinds_id)
+            || is_excluded_by_context(binding_crd, &mode, agent_id, project_id)
+        {
             continue;
         }
-        if is_excluded_by_context(&binding.kinds_json.0, &mode, agent_id, project_id) {
-            continue;
-        }
-        let Some(skill) = repo::active_skill_by_id(mysql, skill_id).await? else {
-            continue;
-        };
-        let binding_crd = CrdDocument::project_opaque(&binding.kinds_json.0);
         let force_preload = binding_crd.spec.as_ref().is_some_and(|spec| {
             if spec.force_preload.is_some() {
                 spec.force_preload.unwrap_or(false)
@@ -736,7 +707,7 @@ async fn merge_user_default_skill_refs<M: Mysql, R: brz_redis::Redis>(
             }
         });
         merge_user_default_skill_ref(
-            &skill,
+            skill,
             force_preload,
             skills,
             skill_refs,
@@ -826,79 +797,6 @@ fn provider_skill_name(provider_id: &str) -> Option<&'static str> {
     }
 }
 
-/// `resolve_skill_refs_by_names` (the legacy additional-skills path). Like
-/// the other skill_resolution helpers, the source queries `kinds` directly
-/// at every step.
-async fn resolve_skill_refs_by_names<M, R: brz_redis::Redis>(
-    kinds: &KindCacheStore<'_, M, R>,
-    skill_names: &[String],
-    user_id: i64,
-    namespace: &str,
-) -> Result<Vec<(String, SkillRefMeta)>, brz_mysql::MysqlError>
-where
-    M: Mysql,
-{
-    if skill_names.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mysql = kinds.mysql;
-    let mut resolved: Vec<(String, SkillRefMeta)> = Vec::new();
-    let mut remaining: Vec<String> = Vec::new();
-    for name in skill_names {
-        if !remaining.contains(name) {
-            remaining.push(name.clone());
-        }
-    }
-    // Personal skills (one query per name, matching the ORM loop shape).
-    for name in &remaining {
-        if let Some(skill) = repo::kinds_personal(mysql, user_id, "Skill", "default", name).await? {
-            resolved.push((name.clone(), SkillRefMeta::from_kind(&skill)));
-        }
-    }
-    remaining.retain(|name| {
-        !resolved
-            .iter()
-            .any(|(resolved_name, _)| resolved_name == name)
-    });
-    if remaining.is_empty() {
-        return Ok(resolved);
-    }
-    // Group skills, then bound skills, then public (direct kinds queries).
-    if namespace != "default" {
-        for name in &remaining {
-            if let Some(skill) = repo::kinds_group(mysql, "Skill", namespace, name).await? {
-                resolved.push((name.clone(), SkillRefMeta::from_kind(&skill)));
-            }
-        }
-        remaining.retain(|name| {
-            !resolved
-                .iter()
-                .any(|(resolved_name, _)| resolved_name == name)
-        });
-    }
-    if !remaining.is_empty() {
-        let default_ids = list_user_default_skill_ids(kinds, user_id).await?;
-        if !default_ids.is_empty() {
-            for name in &remaining {
-                if let Some(skill) = repo::skill_by_bound_ids(mysql, &default_ids, name).await? {
-                    resolved.push((name.clone(), SkillRefMeta::from_kind(&skill)));
-                }
-            }
-            remaining.retain(|name| {
-                !resolved
-                    .iter()
-                    .any(|(resolved_name, _)| resolved_name == name)
-            });
-        }
-    }
-    for name in &remaining {
-        if let Some(skill) = repo::kinds_public(mysql, "Skill", "default", name).await? {
-            resolved.push((name.clone(), SkillRefMeta::from_kind(&skill)));
-        }
-    }
-    Ok(resolved)
-}
-
 /// `_get_subscription_skill_refs_for_task`.
 async fn subscription_skill_refs<M: Mysql>(
     mysql: &M,
@@ -945,39 +843,14 @@ async fn subscription_skill_refs<M: Mysql>(
         .unwrap_or_default())
 }
 
-/// `_extract_skill_id`: `spec.skillRef.skillId` (or `skill_id`).
-fn extract_skill_id(binding_json: &OpaqueJson) -> Option<i64> {
-    let crd = CrdDocument::project_opaque(binding_json);
-    let reference = crd.spec?.skill_ref?;
-    let id = if reference.skill_id.is_some() {
-        reference.skill_id
-    } else {
-        reference.legacy_skill_id
-    };
-    id?.integer_or_truncated_float()
-}
-
-/// `_is_user_default_binding`: `spec.targetType == "user"` and
-/// `spec.targetId == "user:{user_id}"`.
-fn is_user_default_binding(binding_json: &OpaqueJson, target_id: &str) -> bool {
-    CrdDocument::project_opaque(binding_json).matches_target("user", target_id)
-}
-
-/// `_is_group_binding`: `spec.targetType == "group"` and
-/// `spec.targetId == group_namespace`.
-fn is_group_binding(binding_json: &OpaqueJson, group_namespace: &str) -> bool {
-    CrdDocument::project_opaque(binding_json).matches_target("group", group_namespace)
-}
-
 /// `_is_excluded_by_context`: any binding exception matching the derived
 /// mode, agent, or project context.
 fn is_excluded_by_context(
-    binding_json: &OpaqueJson,
+    crd: &CrdDocument,
     mode: &str,
     agent_id: Option<i64>,
     project_id: Option<i64>,
 ) -> bool {
-    let crd = CrdDocument::project_opaque(binding_json);
     let Some(exceptions) = crd.spec.as_ref().and_then(|spec| spec.exceptions.as_ref()) else {
         return false;
     };

@@ -3,8 +3,7 @@ import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTask
 
 export interface DesktopSidebarPriorityAttentionIndex {
   hasNativeWaiting: boolean
-  reminderKeys: ReadonlySet<string>
-  lifecycleKeys: ReadonlySet<string>
+  keys: ReadonlySet<string>
 }
 
 export function setsIntersect(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {

@@ -8,7 +8,6 @@ import { listArchivedLocalHarnessSessions } from '@/lib/local-terminal'
 import { itemAddressKey, localHarnessArchivedItem } from './archivedConversationItems'
 import {
   hasArchivedBulkDeletedKey,
-  hasArchivedCleanupFailedKey,
   subscribeArchivedBulkDeleteDeleted,
   subscribeArchivedCleanupError,
 } from '@/components/settings/archivedConversationsSettingsState'
@@ -27,9 +26,9 @@ export function createArchivedConversationsResource(
   api: NonNullable<WorkbenchServices['runtimeWorkApi']>
 ) {
   const listeners = new Set<() => void>()
-  const hidden = new Set<string>()
+  const hidden = new Map<string, ArchivedConversationItem>()
   const additions = new Map<string, { item: ArchivedConversationItem; version: number }>()
-  const known = new Set<string>()
+  const known = new Map<string, ArchivedConversationItem>()
   let version = 0
   let runtimeItems: ArchivedConversationItem[] = [],
     harnessItems: ArchivedConversationItem[] = []
@@ -43,7 +42,7 @@ export function createArchivedConversationsResource(
     const visible = (item: ArchivedConversationItem) => {
       const key = itemAddressKey(item)
       if (known.has(key) || hidden.has(key) || hasArchivedBulkDeletedKey(key)) return false
-      known.add(key)
+      known.set(key, item)
       return true
     }
     const items = next.items.filter(visible)
@@ -56,7 +55,7 @@ export function createArchivedConversationsResource(
       const key = itemAddressKey(item)
       if (known.has(key) || hasArchivedBulkDeletedKey(key)) return false
       hidden.delete(key)
-      known.add(key)
+      known.set(key, item)
       additions.set(key, { item, version: version + 1 })
       return true
     })
@@ -149,15 +148,21 @@ export function createArchivedConversationsResource(
       listeners.add(listener)
       if (listeners.size === 1) {
         runtimeRefresh = createRuntimeWorkRefreshQueue(() => query.reload())
-        stopDeleted = subscribeArchivedBulkDeleteDeleted(() => {
-          for (const key of additions.keys())
-            if (hasArchivedBulkDeletedKey(key)) additions.delete(key)
+        stopDeleted = subscribeArchivedBulkDeleteDeleted(keys => {
+          for (const key of keys) {
+            const item = known.get(key)
+            if (item) hidden.set(key, item)
+            additions.delete(key)
+          }
           publish({})
         })
-        stopCleanup = subscribeArchivedCleanupError(error => {
-          if (!error) return
-          for (const key of hidden) if (hasArchivedCleanupFailedKey(key)) hidden.delete(key)
-          void reload()
+        stopCleanup = subscribeArchivedCleanupError(failedKey => {
+          if (!failedKey) return
+          const item = hidden.get(failedKey)
+          if (item) return appendArchives([item])
+          if (known.has(failedKey)) return
+          if (state.cloudStatus === 'failed') forceCloudRefresh = true
+          void runtimeRefresh?.refresh()
         })
         stopQuery = query.subscribe(publishQuery)
       }
@@ -184,7 +189,7 @@ export function createArchivedConversationsResource(
     removeItem(item: ArchivedConversationItem) {
       if (!listeners.size) return
       version += 1
-      hidden.add(itemAddressKey(item))
+      hidden.set(itemAddressKey(item), item)
       additions.delete(itemAddressKey(item))
       publish({})
     },

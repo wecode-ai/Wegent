@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
+import { HostCapabilityError } from './capability-router.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -24,11 +25,26 @@ const pendingReads: {
   'default-icon': new Map(),
 }
 
-const fileOpenersScript = `
-ObjC.import('AppKit')
+// Ask Launch Services for all bundle IDs in one process, independent of Spotlight indexing.
+const applicationPathsScript = `
+function run(bundleIds) {
+  const workspace = $.NSWorkspace.sharedWorkspace
+  const paths = {}
+  for (const id of bundleIds) {
+    const url = workspace.URLForApplicationWithBundleIdentifier(id)
+    if (!url.isNil()) paths[id] = ObjC.unwrap(url.path)
+  }
+  return JSON.stringify(paths)
+}
+`
 
-function applicationIcon(workspace, path) {
-  const icon = workspace.iconForFile(path)
+const fileOpenersScript = `
+function applicationIcon(url) {
+  // Keep the Launch Services URL. Looking up a path again can block on file type detection.
+  const value = Ref()
+  if (!url.getResourceValueForKeyError(value, $.NSURLEffectiveIconKey, null)) return null
+  const icon = value[0]
+  if (!icon || icon.isNil()) return null
   const rect = $.NSMakeRect(0, 0, 16, 16)
   const canvas = $.NSImage.alloc.initWithSize(rect.size)
   canvas.lockFocus
@@ -48,7 +64,7 @@ function run([path, mode, applicationPath]) {
   const url = $.NSURL.fileURLWithPath(path)
   if (mode === 'default-icon') {
     const defaultURL = workspace.URLForApplicationToOpenURL(url)
-    return JSON.stringify(defaultURL.isNil() ? null : applicationIcon(workspace, ObjC.unwrap(defaultURL.path)))
+    return JSON.stringify(defaultURL.isNil() ? null : applicationIcon(defaultURL))
   }
   const applications = ObjC.unwrap(workspace.URLsForApplicationsToOpenURL(url))
   if (mode === 'match') {
@@ -64,7 +80,7 @@ function run([path, mode, applicationPath]) {
     entries.set(appPath, {
       path: appPath,
       name: name.replace(/\\.app$/i, ''),
-      iconDataUrl: mode === 'icons' ? applicationIcon(workspace, appPath) : null,
+      iconDataUrl: mode === 'icons' ? applicationIcon(application) : null,
     })
   }
   return JSON.stringify({
@@ -106,12 +122,27 @@ async function queryMacFileOpeners<T>(
   if (!isAbsolute(path) || !(await stat(path)).isFile()) {
     throw new Error('The target must be an absolute path to a local file')
   }
-  const { stdout } = await execFileAsync(
-    '/usr/bin/osascript',
-    ['-l', 'JavaScript', '-e', fileOpenersScript, path, mode, ...selection],
-    { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 }
-  )
-  return JSON.parse(stdout) as T
+  return queryMacWorkspace<T>(fileOpenersScript, path, mode, ...selection)
+}
+
+export function macApplicationPaths(bundleIds: string[]): Promise<Record<string, string>> {
+  return queryMacWorkspace(applicationPathsScript, ...bundleIds)
+}
+
+async function queryMacWorkspace<T>(script: string, ...args: string[]): Promise<T> {
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/osascript',
+      ['-l', 'JavaScript', '-e', `ObjC.import('AppKit')\n${script}`, ...args],
+      { timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 }
+    )
+    return JSON.parse(stdout) as T
+  } catch (error) {
+    if (error instanceof Error && 'killed' in error && error.killed) {
+      throw new HostCapabilityError('host_timeout', 'macOS application lookup timed out')
+    }
+    throw error
+  }
 }
 
 export async function openMacFileWithApplication(

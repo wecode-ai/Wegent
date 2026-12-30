@@ -76,6 +76,18 @@ pub fn project_access_point_statement(user_id: i32, project_id: i64) -> String {
     )
 }
 
+/// The sweep needs the active parent already joined by the grant query.
+/// Preserve the exact kind check even under a case-insensitive SQL collation.
+pub(crate) fn sweep_access_statement(user_id: i32, project_id: i64) -> String {
+    grant_statement(
+        user_id,
+        Some(project_id),
+        "kinds.id AS workspace_id, kinds.user_id AS workspace_owner, kinds.kind AS workspace_kind, \
+         anon_3.priority AS priority, loop_items.metadata AS metadata",
+        &format!(" AND loop_items.id = '{project_id}'"),
+    )
+}
+
 /// Provider writes only need the board project, workspace and effective role.
 pub fn provider_access_statement(user_id: i32, project_id: i64) -> String {
     permission_statement(
