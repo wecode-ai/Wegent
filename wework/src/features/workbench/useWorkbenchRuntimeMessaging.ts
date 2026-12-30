@@ -1621,6 +1621,9 @@ export function useWorkbenchRuntimeMessaging({
         runtimeTaskTarget = {
           ...workspaceBinding,
           deviceId: optimisticDeviceId,
+          ...(workspaceBinding.runtimeProjectKey && !options.taskCreateRequest?.workspaceSourceTask
+            ? { workspacePath: selectedProjectWorkspace.workspacePath }
+            : {}),
         }
       } else {
         if (!activeDeviceId) {

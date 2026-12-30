@@ -8161,6 +8161,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         deviceId: 'device-1',
         runtimeProjectKey: 'product',
         runtimeProjectName: 'Product',
+        workspacePath: '/workspace/web',
         runtimeWorkspaceRoots: ['/workspace/web', '/workspace/api'],
       })
     )
