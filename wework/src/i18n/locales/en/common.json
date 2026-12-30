@@ -7986,6 +7986,12 @@
     "delivering": "Answer saved, awaiting AI acceptance"
   },
   "interactions": {
+    "project_review": "Review the result",
+    "project_review_hint": "If changes are needed, describe them in the discussion below.",
+    "project_reply": "Reply to the discussion",
+    "project_reply_hint": "Find the question waiting for you below and select “Reply” on that thread to send your answer.",
+    "project_handle": "Follow up on this issue",
+    "project_handle_hint": "Read the description, then post an update in the discussion or change the status under the title.",
     "close_preview": "Close preview",
     "view_context": "View full context",
     "sources": {

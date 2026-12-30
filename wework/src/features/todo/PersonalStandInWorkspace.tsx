@@ -256,13 +256,13 @@ function AccountStandInWorkspace({
   const target = binding?.target ?? undefined
   const deviceId = target?.deviceId
   const accountScope = JSON.stringify([userId, backendUrl, deviceId])
-  const assistantDeviceKey = JSON.stringify(
-    [
-      ...new Set(
-        [deviceId, localDeviceId, ...devices.flatMap(getWorkbenchDeviceIds)].filter(Boolean)
-      ),
-    ].sort()
-  )
+  // Keep settings services stable across device reordering and status updates.
+  const assistantDeviceKey = useMemo(() => {
+    const ids = new Set(devices.flatMap(getWorkbenchDeviceIds))
+    if (deviceId) ids.add(deviceId)
+    if (localDeviceId) ids.add(localDeviceId)
+    return JSON.stringify([...ids].sort())
+  }, [deviceId, localDeviceId, devices])
   const isKnownAssistantDevice = useMemo(() => {
     const known = new Set<string>(JSON.parse(assistantDeviceKey))
     return (id: string) => known.has(id)
@@ -440,6 +440,7 @@ function AccountStandInWorkspace({
   const [reportOpen, setReportOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
   // The workspace survives account updates that remount the overview on a new Executor.
+  const detailsState = useState<string | null>(null)
   const [openedSettingsRequest, setOpenedSettingsRequest] = useState<string>()
   const starterHome = !embedded && !scheduled && !creating && entry.kind === 'home'
   const api = useMemo(
@@ -669,7 +670,12 @@ function AccountStandInWorkspace({
   const description = showOfflineMessage ? t('standIn.instance.reconnect') : failure
   const roleSource =
     !entryError && !entryLoading && target
-      ? { account, primaryDeviceId: deviceId, roleLocations: directory?.roles }
+      ? {
+          account,
+          primaryDeviceId: deviceId,
+          roleLocations: directory?.roles,
+          isKnownAssistantDevice,
+        }
       : undefined
   const overviewAvailable = roleSource && !needsDevice && api
   const preferredDevice =
@@ -810,6 +816,7 @@ function AccountStandInWorkspace({
       ) : api ? (
         <StandInOverviewPage
           key={JSON.stringify([ownerId, selectedDevice, contentRoute])}
+          detailsState={detailsState}
           ref={overview}
           rightWorkspaceAction={rightWorkspaceAction}
           stoppedContent={recoveryContent}
@@ -818,7 +825,6 @@ function AccountStandInWorkspace({
           primarySettingsActions={definitionBackupAction}
           groupVisibility={groupVisibility}
           roleLifecycleActions={roleLifecycleActions}
-          isKnownAssistantDevice={isKnownAssistantDevice}
           {...roleSource}
           onBindDevice={
             account && publishAccount && services.personalAssistantAccountApi

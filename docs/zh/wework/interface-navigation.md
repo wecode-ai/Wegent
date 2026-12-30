@@ -134,6 +134,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 编辑项目智能体分工 | 智能体 → 全部项目 → 选择具体项目 → 项目智能体 → 添加成员 / 编辑分工 | 有权限时可调整 Leader 下的协作成员和职责。见[智能体分工](./projects.md#agent-capabilities) |
 | 配置项目设备和仓库 | 项目设置 → 运行安排 → 运行设备 / 项目准备 | 设备和模型显示在项目成员列表中。首次运行会自动准备项目目录。见[运行安排](./projects.md#project-run-settings) |
 | 配置自动处理 | 项目设置 → 自动处理，或协作 → 项目 → 项目行的自动处理 | 支持自动处理的项目向所有者和维护者显示行内入口。见[运行安排与自动处理](./projects.md#project-run-settings)和[项目 AI 管理者](./project-ai-manager.md) |
+| 查看助理详情 | 助理 → 个人助理 → 悬停或右键点击助理 → 助理详情 | [助理设置](./personal-stand-in.md#conversational-configuration) |
 | 设置助理主动规划 | 我的助理 → 助理详情 → 管理助理 → 工作方式 | 填写职责，选择主动建议或自主推进并保存。见[助理设置](./personal-stand-in.md#conversational-configuration)。 |
 | 设置项目负责人主动规划 | 项目 → 负责人对话 → 工作方式 | 配置 AI 负责人后可选择是否处理已有 Issue、自动建单。见[负责人对话](./personal-stand-in.md#project-lead-controls)。 |
 | 给助理安装个人连接器 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 连接 → 连接器市场 | 登录后为已保存的助理添加只读工具，按需设置更新提醒。见[个人连接器](./personal-stand-in.md#assistant-connectors)。 |
