@@ -14,6 +14,25 @@ function counters(file) {
   }
 }
 
+// Keep only the first Chromium fatal source location. Launch arguments and
+// free-form diagnostics can contain URLs or credentials. A header may span reads.
+function watchFatal(child) {
+  let tail = "";
+  const observe = (chunk) => {
+    const text = tail + chunk.toString();
+    const match =
+      /^\[[\d:./-]+:FATAL:(?:[\w./-]+\/)?([\w-]{1,96}\.(?:cc|cpp|h))(?::(\d{1,7})|\((\d{1,7})\))\]/m.exec(text);
+    if (!match) {
+      tail = text.slice(-256);
+      return;
+    }
+    child.stderr.off("data", observe);
+    const [, file, line, legacyLine] = match;
+    console.error("[executor-browser]", child.pid, "fatal", `${file}:${line || legacyLine}`);
+  };
+  child.stderr?.on("data", observe);
+}
+
 subscribe("child_process", ({ process: child }) => {
   child.once("spawn", () => {
     if (
@@ -34,6 +53,7 @@ subscribe("child_process", ({ process: child }) => {
         counters("pids.events"),
       );
     };
+    watchFatal(child);
     report("started");
     child.once("exit", (code, signal) =>
       report(`exit=${code} signal=${signal}`),
