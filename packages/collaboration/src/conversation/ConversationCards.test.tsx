@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { browserMarkdownServices } from '../markdown/MarkdownServices'
 import { codeHighlightClient } from '../markdown/codeHighlightClient'
 import { highlightCode } from '../markdown/highlightCode'
+import { SCROLLBAR_DRAG_POSITION_EVENT } from './conversationScrollWrite'
 import { WindowedMarkdownChunk } from "../markdown/WindowedMarkdownChunk";
 import {
   createMarkdownWindowingScope,
@@ -776,8 +777,15 @@ describe("shared conversation cards without Electron", () => {
       secondLayout.mockClear();
       mount(second, "Updated prose");
       expect(secondLayout).toHaveBeenCalledExactlyOnceWith(chunk, false);
-      move(3000);
-      expect(placeholder()?.dataset.markdownPlaceholderRowWidth).toBe("640");
+      for (const type of [SCROLLBAR_DRAG_POSITION_EVENT, 'scroll']) {
+        move(3000)
+        expect(placeholder()?.dataset.markdownPlaceholderRowWidth).toBe('640')
+        top = 0
+        act(() => {
+          view.container.dispatchEvent(new Event(type))
+        })
+        expect(placeholder()).toBeNull()
+      }
     } finally {
       act(() => view.root.render(null));
       vi.restoreAllMocks();

@@ -62,7 +62,6 @@ import { ConversationMeasurements } from './conversationMeasurements'
 import { useMessageRowMeasure, useMessageRowMeasurements } from './useMessageRowMeasurements'
 import {
   createMarkdownWindowingScope,
-  useMarkdownWindowingViewport,
   MarkdownWindowingContext,
   MarkdownWindowingDisabledContext,
 } from '../markdown/MarkdownWindowingScope'
@@ -466,7 +465,6 @@ export const MessageList = memo(function MessageList({
     viewportPort,
     onNativeScrollRange,
   ])
-  useMarkdownWindowingViewport(markdownWindowingState.scope)
 
   const hasSelectionActions = Boolean(
     onShareSelectionAsIssue ||
