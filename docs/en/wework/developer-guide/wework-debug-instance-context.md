@@ -15,6 +15,14 @@ development component resources such as
 `wework/electron/resources/components.json` and explicitly passes that resource
 root to the debug Electron process.
 
+On macOS, `pnpm --filter wework dev:mac` launches the worktree's app bundle
+through LaunchServices. macOS checks Screen Recording and Accessibility for that
+app separately. When switching to this launcher, quit the previous debug
+instance, rerun the command and grant access to the app named in the Computer
+Use permission guide in Settings. The terminal needs no screen recording
+access. Press Ctrl+C in the original terminal to stop the instance and its
+build watcher.
+
 ## Terminal Environment Variables
 
 When Wework creates a local built-in Terminal PTY, it injects:

@@ -1,3 +1,4 @@
+import { isCloudModelType } from '../../../packages/chat-core/src/local-runtime-model'
 import type { ComposerFollowUpBehavior } from '../../../packages/collaboration/src/composer/composerInputTypes'
 import type { RuntimePaneQueuedMessage } from '../../../packages/chat-core/src/conversation-queue'
 import {
@@ -25,6 +26,8 @@ import {
 
 type Mode = 'queue' | 'guide' | 'interrupt'
 
+const accountChanged = '云端账号已变化，请切回原账号后重试'
+
 interface QueuedAttempt {
   content: string
   version: number
@@ -46,6 +49,7 @@ function deliveryError(mode: Mode, reason: string, code?: string | null) {
 
 export class FollowUpRegistry {
   active = true
+  backendIdentity: string | null = null
   // Terminal events carry only the execution ID. Keep each grant's queue private.
   private readonly devices = new Map<string, Map<string, Map<string, FollowUpQueue>>>()
 
@@ -141,8 +145,17 @@ export function pendingMessage(
 // Only non-empty queues are retained after leaving a conversation.
 export class FollowUpQueue {
   private readonly pending = new RuntimeConversationQueue<number>()
+  private readonly cloudOwners = new Map<string, string>()
   private readonly attempts = new Map<string, QueuedAttempt>()
-  readonly subscribe = this.pending.subscribe
+  private readonly listeners = new Set<() => void>()
+  private batching = false
+  private checkedOwner?: string | null
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
   readonly getSnapshot = this.pending.getSnapshot
   private revision = 0
   private editing?: string
@@ -158,7 +171,9 @@ export class FollowUpQueue {
   ) {
     this.key = runtimeTaskKey(address)
     this.pending.subscribe(() => {
+      if (this.batching) return
       this.registry.update(this.address, this, this.pending.size > 0)
+      this.listeners.forEach(listener => listener())
     })
   }
 
@@ -174,6 +189,36 @@ export class FollowUpQueue {
     this.pump()
   }
 
+  private belongsToOtherAccount(id: string) {
+    const owner = this.cloudOwners.get(id)
+    return owner !== undefined && owner !== this.registry.backendIdentity
+  }
+
+  private reconcileOwner() {
+    if (this.checkedOwner === this.registry.backendIdentity) return
+    const rows = this.pending.getSnapshot()
+    if (rows.some(row => row.status === 'sending')) return
+    this.checkedOwner = this.registry.backendIdentity
+    const expired = (row: RuntimePaneQueuedMessage) =>
+      row.status === 'queued' && this.belongsToOtherAccount(row.id)
+    const first = rows.findIndex(expired)
+    if (first < 0) return
+    // Reinsert the affected suffix in order and publish a single snapshot.
+    this.batching = true
+    try {
+      for (let i = first; i < rows.length; i++) {
+        const row = rows[i]!
+        this.pending.take(row.id)
+        this.pending.enqueue(
+          expired(row) ? { ...row, status: 'failed', error: accountChanged } : row
+        )
+      }
+    } finally {
+      this.batching = false
+    }
+    this.listeners.forEach(listener => listener())
+  }
+
   private pump() {
     if (
       !this.registry.active ||
@@ -183,6 +228,7 @@ export class FollowUpQueue {
       this.inFlight
     )
       return
+    if (!this.busy && this.cloudOwners.size) this.reconcileOwner()
     const previous = this.revision
     void this.pending.pump(this.port('queue'), this.busy).then(() => {
       if (this.revision !== previous) this.pump()
@@ -200,11 +246,21 @@ export class FollowUpQueue {
   }
 
   private enqueue(message: RuntimePaneQueuedMessage) {
+    if (isPhoneLocalDeviceId(this.address.deviceId) && isCloudModelType(message.modelType)) {
+      const owner = this.registry.backendIdentity
+      if (!owner) throw new Error('请先登录 Wegent 以使用该模型')
+      if (!this.cloudOwners.size) this.checkedOwner = owner
+      else if (this.checkedOwner !== owner) this.checkedOwner = undefined
+      if (!this.cloudOwners.has(message.id)) this.cloudOwners.set(message.id, owner)
+    }
     this.pending.enqueue(message)
     this.pump()
   }
   cancel(id: string) {
-    if (this.pending.take(id)) this.attempts.delete(id)
+    if (this.pending.take(id)) {
+      this.attempts.delete(id)
+      this.cloudOwners.delete(id)
+    }
     this.pump()
   }
   startEdit(id: string, index: number) {
@@ -216,7 +272,10 @@ export class FollowUpQueue {
   finishEdit(id: string, content?: string) {
     if (this.editing !== id) return
     this.editing = undefined
-    if (content !== undefined) this.pending.revise(id, content)
+    if (content !== undefined) {
+      if (this.belongsToOtherAccount(id)) this.checkedOwner = undefined
+      this.pending.revise(id, content)
+    }
     this.pump()
   }
   async expedite(id: string, mode: Mode) {
@@ -224,6 +283,7 @@ export class FollowUpQueue {
     if (this.inFlight || this.editing) throw new Error('请等待当前操作完成')
     if (mode !== 'queue' && !this.busy) throw new Error('当前回复已结束')
     if (mode === 'queue' && this.busy) {
+      if (this.belongsToOtherAccount(id)) this.checkedOwner = undefined
       this.pending.revise(id)
       return
     }
@@ -247,6 +307,7 @@ export class FollowUpQueue {
     // Keep the draft's place. A retry can recover an earlier delivery, but
     // editing or targeting another active turn creates a distinct request.
     const { id, content } = message
+    if (this.belongsToOtherAccount(id)) throw new Error(accountChanged)
     const prior = this.attempts.get(id)
     const target = mode === 'queue' ? undefined : this.host.lifecycle.activeSubtaskId(this.address)
     const retargeted =
@@ -262,6 +323,7 @@ export class FollowUpQueue {
       await this.send(outgoing, mode, attempt)
     }
     this.attempts.delete(id)
+    this.cloudOwners.delete(id)
   }
 
   async direct(message: RuntimePaneQueuedMessage, mode: Mode) {

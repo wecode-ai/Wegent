@@ -634,6 +634,16 @@ function createIsolatedClipboardRouter(
   return { router, targetWindow, notificationNavigation }
 }
 
+test('rejects a caller-selected path when locating the app for macOS permissions', async () => {
+  const { router } = createIsolatedClipboardRouter()
+  for (const method of ['computerUse.revealPermissionApp', 'computerUse.copyPermissionAppPath'])
+    await expect(
+      router.invoke(WEWORK_APP_PRINCIPAL, method, {
+        path: '/Applications/Other.app',
+      })
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+})
+
 test('limits desktop task input to the core app and exact input methods', async () => {
   const submitTaskInput = vi.fn(async () => ({ accepted: true }))
   const { router } = createIsolatedClipboardRouter(true, undefined, undefined, { submitTaskInput })

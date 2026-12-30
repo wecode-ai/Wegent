@@ -4,7 +4,7 @@ import { SearchField } from './FormControls'
 import { useSearch } from './search'
 import { OrderedItemList } from '../../../../packages/collaboration/src/platform/orderedItemList'
 import { InterfaceIcon } from '../InterfaceIcon'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ActivityIndicator, FlatList, Pressable, View, VirtualizedList } from 'react-native'
 import { Text } from 'react-native-paper'
 import type { Issue, Project } from '@/services/collaboration'
@@ -29,6 +29,7 @@ import {
   createAsyncResource,
   useResource,
   useCollaboration,
+  useCurrentProject,
   type Navigation,
   type Screen,
 } from './context'
@@ -76,6 +77,36 @@ function searchRows(layout: PersonalHomeGroupLayoutSnapshot) {
   }
 }
 
+// Both subscriptions share one incremental group index. Keep only the last
+// bridge node: the index consumes every delta synchronously in this render.
+function createGroupChanges() {
+  type Change =
+    import('../../../../packages/collaboration/src/platform/personalHomeIssuesSource').PersonalHomeIssuesChangeNode
+  let previous: Change[] = []
+  let head: Change = { kind: 'reset' }
+  return (...next: Change[]) => {
+    if (next.every((node, i) => node === previous[i])) return head
+    if (head.kind === 'upsert') head.prev = { kind: 'reset' }
+    for (const [i, node] of next.entries()) {
+      if (node === previous[i]) continue
+      const deltas: Extract<Change, { kind: 'upsert' }>[] = []
+      let cursor = node
+      while (cursor !== previous[i] && cursor.kind === 'upsert') {
+        deltas.push(cursor)
+        cursor = cursor.prev
+      }
+      if (cursor !== previous[i]) {
+        head = { kind: 'reset' }
+        break
+      }
+      for (let j = deltas.length - 1; j >= 0; j--)
+        head = { kind: 'upsert', items: deltas[j].items, prev: head }
+    }
+    previous = next
+    return head
+  }
+}
+
 export function MyWork({
   navigation,
   query,
@@ -91,19 +122,45 @@ export function MyWork({
   catalogPending: boolean
   catalogError: boolean
 }) {
-  const { service, projects, userId, onChange } = useCollaboration()
+  const { service, projects, userId, onChange, localReady, cloudReady } = useCollaboration()
   const { setCount } = useWorkspace()!
   const [scope, setScope] = useState<Scope>('assigned')
   const [overrides, setOverrides] = useState(() => new PersonalHomeGroupOverrides())
   const { sub } = usePalette()
   const viewers = useMemo(() => (userId ? [0, userId] : [0]), [userId])
   const sources = usePersonalIssueSources(
-    service.sources,
+    service.backendSources,
     service.personal ? { api: service.personal, userId, revision: 0, pageSize: 30 } : null
   )
   const assigned = scope === 'assigned',
     done = scope === 'completed'
-  const state = usePersonalHomeIssues(sources, true, assigned, done, viewers)
+  // Resubscribing reads page one and drops appended pages. Keep the current query
+  // subscribed through socket interruptions, but never start a new query offline.
+  const [started, setStarted] = useState<{ service: typeof service; scope: Scope }>()
+  const currentQuery = started?.service === service && started.scope === scope
+  if (!currentQuery && (cloudReady || started))
+    setStarted(cloudReady ? { service, scope } : undefined)
+  const cloud = usePersonalHomeIssues(sources, cloudReady || currentQuery, assigned, done, viewers)
+  const local = usePersonalHomeIssues(service.phoneSources, localReady, assigned, done, viewers)
+  const state = {
+    loading: local.loading || (cloudReady && cloud.loading),
+    loadingMore: local.loadingMore || (cloudReady && cloud.loadingMore),
+    error: (localReady && local.error) || (cloudReady && cloud.error),
+    hasMore: (localReady && local.hasMore) || (cloudReady && cloud.hasMore),
+    canAutoLoadMore: (localReady && local.canAutoLoadMore) || (cloudReady && cloud.canAutoLoadMore),
+    sourceSnapshots: [
+      ...(localReady ? local.sourceSnapshots : []),
+      ...(cloudReady ? cloud.sourceSnapshots : []),
+    ],
+    retry: () => {
+      if (localReady && local.error) void local.retry()
+      if (cloudReady && cloud.error) void cloud.retry()
+    },
+    loadMore: () => {
+      if (localReady && local.canAutoLoadMore) void local.loadMore({ retryFailed: false })
+      if (cloudReady && cloud.canAutoLoadMore) void cloud.loadMore({ retryFailed: false })
+    },
+  }
   const store = useMemo(
     () =>
       new PersonalHomeGroupStore(
@@ -122,9 +179,15 @@ export function MyWork({
       ),
     [projects, userId, viewers, scope, assigned, done]
   )
+  const changes = useMemo(createGroupChanges, [store])
   const { groups, visibleCount } = store.sync(
-    state.pages,
-    state.changeLog,
+    {
+      *[Symbol.iterator]() {
+        yield* cloud.pages
+        yield* local.pages
+      },
+    },
+    changes(cloud.changeLog, local.changeLog),
     undefined,
     false,
     overrides
@@ -138,24 +201,40 @@ export function MyWork({
     error: searchError,
     retry: retrySearch,
   } = useSearch(rows, search, workFields)
-  const { reload, replaceIssue } = state
+  const reload = useCallback(() => {
+    if (localReady) local.reload()
+    if (cloudReady) cloud.reload()
+  }, [localReady, cloudReady, local.reload, cloud.reload])
   useEffect(
     () =>
       onChange((target, updated) => {
-        if (updated) replaceIssue(updated)
-        else reload()
+        const source = target.project?.project_store === 'local' ? local : cloud
+        if (updated) source.replaceIssue(updated)
+        // A confirmed write without a patch needs a fresh subscription once online.
+        else if (source === cloud && !cloudReady) setStarted(undefined)
+        else source.reload()
         if (!assigned) setCount('')
       }),
-    [onChange, reload, replaceIssue, assigned, setCount]
+    [
+      onChange,
+      cloudReady,
+      local.reload,
+      cloud.reload,
+      local.replaceIssue,
+      cloud.replaceIssue,
+      assigned,
+      setCount,
+    ]
   )
-  const pending = state.loading || catalogPending || searchPending
+  const countPending = state.loading || catalogPending
+  const pending = countPending || searchPending
   const failed = state.error || catalogError
   const count = visibleCount
-    ? String(visibleCount) + (state.hasMore || failed || pending ? '+' : '')
+    ? String(visibleCount) + (state.hasMore || failed || countPending ? '+' : '')
     : ''
   useEffect(() => {
-    if (assigned && !pending) setCount(count)
-  }, [assigned, pending, count, setCount])
+    if (assigned) setCount(count)
+  }, [assigned, count, setCount])
   const error = state.sourceSnapshots.find(row => row.error)
   const empty = search
     ? '未找到匹配的事项'
@@ -203,15 +282,12 @@ export function MyWork({
           ) : null
         }
         ListFooterComponent={
-          state.loadingMore ? (
-            <ActivityIndicator />
-          ) : state.canAutoLoadMore ? (
-            <Action
-              id="load-more"
-              label="加载更多"
-              onPress={() => void state.loadMore({ retryFailed: false })}
-            />
-          ) : null
+          <>
+            {state.loadingMore && <ActivityIndicator />}
+            {state.canAutoLoadMore && (
+              <Action id="load-more" label="加载更多" onPress={state.loadMore} />
+            )}
+          </>
         }
         renderItem={({ item: { view, collapsed, item } }) => {
           if (!item)
@@ -276,10 +352,10 @@ export function Projects({
   toolbar: React.ReactNode
   bottomInset: number
 }) {
-  const { projects, service } = useCollaboration()
+  const { projects, service, cloudReady, localReady } = useCollaboration()
   const { colors, sub, accent } = usePalette()
-  const cloud = useResource(service.cloudProjects, !!service.personal)
-  const local = useResource(service.localProjects, service.hasPhone)
+  const cloud = useResource(service.cloudProjects, cloudReady)
+  const local = useResource(service.localProjects, localReady)
   const loading = [cloud, local].some(s => s.status === 'loading')
   const search = useSearch(projects, query, projectFields)
   const data = search.hits ?? projects
@@ -296,8 +372,8 @@ export function Projects({
         keyExtractor={p => p.project_store + p.id}
         refreshing={loading}
         onRefresh={() => {
-          if (service.personal) void service.cloudProjects.reload()
-          if (service.hasPhone) void service.localProjects.reload()
+          if (cloudReady) void service.cloudProjects.reload()
+          if (localReady) void service.localProjects.reload()
         }}
         ListEmptyComponent={
           !loading && !search.pending && !cloud.error && !local.error ? (
@@ -347,7 +423,7 @@ function projectRows(
     at,
     patch(issue: Issue) {
       const index = positions.get(String(issue.id))
-      if (index == null) return undefined
+      if (index == null || issue.version < at(index).version) return undefined
       const next = patches.snapshot()
       next.insert({ index, issue })
       return projectRows(items, positions, next)
@@ -358,34 +434,55 @@ function projectRows(
   }
 }
 export function ProjectPage({ route, navigation }: Screen<'project'>) {
-  const { project } = route.params
+  const { project: original } = route.params
   const { service, onChange } = useCollaboration()
+  const { ready, catalog, projects, project } = useCurrentProject(original)
+  // A reconnect alone preserves the list. A changed grant must discard it.
+  const [lastProject, setLastProject] = useState<Project | null>(original)
+  const verified = projects.status === 'ready' ? project : lastProject
+  if (verified !== lastProject) setLastProject(verified)
+  // CP14 grants project admins access to every issue. For other viewers the
+  // issue list itself must revalidate per-issue visibility after a disconnect.
+  const visibilityScope =
+    original.project_store === 'local' ||
+    verified?.access_role === 'Owner' ||
+    verified?.access_role === 'Maintainer'
+      ? null
+      : catalog
   const resource = useMemo(
     () =>
-      createAsyncResource(project.id, async signal =>
-        projectRows(await service.issues(project, signal))
+      createAsyncResource(original.id, async signal =>
+        projectRows(await service.issues(original, signal))
       ),
-    [service, project]
+    [
+      service,
+      original,
+      verified?.access_role,
+      verified?.current_user_id,
+      verified?.version,
+      visibilityScope,
+    ]
   )
-  const state = useResource(resource)
+  const state = useResource(resource, ready && !!verified && (!visibilityScope || !!project))
   const [query, setQuery] = useState('')
   const { colors } = usePalette()
   useEffect(
     () =>
       onChange((target, updated) => {
         if (
-          target.project?.id !== project.id ||
-          target.project.project_store !== project.project_store
+          target.project?.id !== original.id ||
+          target.project.project_store !== original.project_store
         )
           return
-        if (!updated) {
+        // A detached reload invalidates the snapshot without starting offline I/O.
+        if (!updated || !resource.hasSubscribers()) {
           void resource.reload()
           return
         }
         const next = resource.getSnapshot().data?.patch(updated)
         if (next) resource.update(() => next)
       }),
-    [project, resource, onChange]
+    [original, resource, onChange]
   )
   const search = useSearch(state.data, query, issueFields)
   const inset = useNavigationInset()
@@ -399,7 +496,7 @@ export function ProjectPage({ route, navigation }: Screen<'project'>) {
           placeholder="搜索项目内事项"
         />
       </View>
-      {canDelegateIssueInProject(project) && (
+      {project && canDelegateIssueInProject(project) && (
         <WorkbenchGlassButton
           testID="collab-project-new"
           label="新建事项"
@@ -414,35 +511,53 @@ export function ProjectPage({ route, navigation }: Screen<'project'>) {
   return (
     <View style={styles.page}>
       {header}
-      <VirtualizedList<Issue>
-        {...listScroll(top)}
-        ListHeaderComponent={
-          <>
-            <ResourceState state={state} retry={resource.reload} id="project-issues" />
-            {search.error ? <ErrorNotice error={search.error} onRetry={search.retry} /> : null}
-          </>
-        }
-        data={state.data}
-        extraData={search.hits}
-        getItemCount={() => search.hits?.length ?? state.data?.count ?? 0}
-        getItem={(_, index) => search.hits?.[index] ?? state.data!.at(index)}
-        keyExtractor={item => String(item.id)}
-        refreshing={state.status === 'loading' && state.settled}
-        onRefresh={resource.reload}
-        ListEmptyComponent={
-          state.status === 'ready' && !search.pending ? (
-            <Hint text={query ? '未找到匹配的事项' : '项目内暂无事项'} />
-          ) : null
-        }
-        renderItem={({ item }) => (
-          <IssueRow
-            issue={item}
-            project={project}
-            subtitle={assignee(item)}
-            open={() => navigation.navigate('issue', { project, id: String(item.id) })}
-          />
-        )}
-      />
+      {!project ? (
+        <View style={{ paddingTop: top }}>
+          {!ready ? (
+            <Hint
+              text={
+                original.project_store === 'local'
+                  ? '本机执行环境尚未就绪'
+                  : '云端连接恢复后可查看项目'
+              }
+            />
+          ) : projects.status === 'ready' ? (
+            <Hint text="项目已移除或无权访问" />
+          ) : (
+            <ResourceState state={projects} retry={catalog.reload} id="project-catalog" />
+          )}
+        </View>
+      ) : (
+        <VirtualizedList<Issue>
+          {...listScroll(top)}
+          ListHeaderComponent={
+            <>
+              <ResourceState state={state} retry={resource.reload} id="project-issues" />
+              {search.error ? <ErrorNotice error={search.error} onRetry={search.retry} /> : null}
+            </>
+          }
+          data={state.data}
+          extraData={search.hits}
+          getItemCount={() => search.hits?.length ?? state.data?.count ?? 0}
+          getItem={(_, index) => search.hits?.[index] ?? state.data!.at(index)}
+          keyExtractor={item => String(item.id)}
+          refreshing={state.status === 'loading' && state.settled}
+          onRefresh={ready ? resource.reload : undefined}
+          ListEmptyComponent={
+            state.status === 'ready' && !search.pending ? (
+              <Hint text={query ? '未找到匹配的事项' : '项目内暂无事项'} />
+            ) : null
+          }
+          renderItem={({ item }) => (
+            <IssueRow
+              issue={item}
+              project={project}
+              subtitle={assignee(item)}
+              open={() => navigation.navigate('issue', { project, id: String(item.id) })}
+            />
+          )}
+        />
+      )}
     </View>
   )
 }
