@@ -6,7 +6,7 @@ import type { EnvironmentInfo, EnvironmentReadError } from '@/types/environment'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { resolveWorkspaceTarget } from '@/lib/workspace-target'
 import { environmentReadError } from '@/lib/environment-read-error'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { findWorkbenchDevice, sameEnvironmentDevices } from '@/lib/workbench-device'
 import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-workspace'
 import { isCloudDevice } from '@/lib/device-selection'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
@@ -32,40 +32,30 @@ interface EnvironmentSnapshot {
   environmentInfo: EnvironmentInfo
 }
 
-function environmentReadKey({
-  workspaceProject,
-  workspaceRoots,
-  devices,
-  autoLoad,
-}: EnvironmentSourceInput) {
-  // Project projections contain task lists that change during execution.
-  return JSON.stringify([
-    workspaceProject?.config?.execution?.targetType,
-    workspaceProject?.config?.workspace?.source,
-    workspaceProject ? configuredWorkspacePath(workspaceProject) : null,
-    workspaceProject ? executionDeviceId(workspaceProject) : null,
-    workspaceRoots,
-    autoLoad,
-    devices.map(device => [
-      device.device_id,
-      device.device_type,
-      device.execution_target_id,
-      device.app_device_id,
-      device.runtime_instance_id,
-      device.socket_device_id,
-      device.is_default,
-      device.status,
-      device.runtime_routes,
-      device.runtime_features,
-    ]),
-  ])
+function sameEnvironmentQuery(previous: EnvironmentSourceInput, next: EnvironmentSourceInput) {
+  const a = previous.workspaceProject
+  const b = next.workspaceProject
+  return (
+    previous.autoLoad === next.autoLoad &&
+    previous.apiOwner === next.apiOwner &&
+    previous.loadEnvironmentInfo === next.loadEnvironmentInfo &&
+    previous.getProjectWorkspaceRoot === next.getProjectWorkspaceRoot &&
+    (a === b ||
+      (a?.config?.execution?.targetType === b?.config?.execution?.targetType &&
+        a?.config?.workspace?.source === b?.config?.workspace?.source &&
+        (a && configuredWorkspacePath(a)) === (b && configuredWorkspacePath(b)) &&
+        (a && executionDeviceId(a)) === (b && executionDeviceId(b)))) &&
+    (previous.workspaceRoots === next.workspaceRoots ||
+      (previous.workspaceRoots.length === next.workspaceRoots.length &&
+        previous.workspaceRoots.every((root, index) => root === next.workspaceRoots[index]))) &&
+    sameEnvironmentDevices(previous.devices, next.devices)
+  )
 }
 
 /** A pane workspace owns target resolution, partial environment reads and active-run polling. */
 export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceInput) {
   const reconnect = createWorkbenchDeviceReconnect()
   let input = initial
-  let readKey: string | undefined
   const directTarget = input.currentRuntimeTask
     ? input.runtimeWorkspaceTarget
     : input.projectRuntimeWorkspaceTarget
@@ -311,19 +301,13 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     load,
     retry: () => load({ force: true, showLoading: true, shareInflight: true }),
     subscribe(listener: () => void, next: EnvironmentSourceInput, active: boolean) {
-      const nextReadKey = environmentReadKey(next)
-      const queryChanged =
-        readKey !== nextReadKey ||
-        input.apiOwner !== next.apiOwner ||
-        input.loadEnvironmentInfo !== next.loadEnvironmentInfo ||
-        input.getProjectWorkspaceRoot !== next.getProjectWorkspaceRoot
+      const queryChanged = started && !sameEnvironmentQuery(input, next)
       const wasPolling = input.autoLoad && taskBusy
       const shouldPoll = next.autoLoad && active
       const taskFinished = taskBusy && !active
       if (taskFinished) pendingTaskRefresh = Symbol()
       taskBusy = active
       input = next
-      readKey = nextReadKey
       listeners.add(listener)
       reconnect.update({
         deviceId: snapshot.workspaceTarget?.deviceId,

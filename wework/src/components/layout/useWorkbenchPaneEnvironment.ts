@@ -199,7 +199,7 @@ export function useWorkbenchPaneEnvironment({
     currentRuntimeTask?.deviceId
   const ownerDevice = findWorkbenchDevice(state.devices, ownerDeviceId)
   const deviceSource = ownerDevice ? getLocalRuntimeSourceIdentity(ownerDevice) : undefined
-  const ownerKey = JSON.stringify([
+  const ownerKey = [
     state.user?.id,
     connection?.isConnected,
     connection?.apiBaseUrl ?? getRuntimeConfig().apiBaseUrl,
@@ -219,7 +219,7 @@ export function useWorkbenchPaneEnvironment({
     ownerDevice?.execution_target_id,
     deviceSource?.deviceId,
     deviceSource?.runtimeInstanceId,
-  ])
+  ]
   const sourceInput = useMemo(
     () => ({
       workspaceProject,
@@ -251,7 +251,7 @@ export function useWorkbenchPaneEnvironment({
     key: ownerKey,
     source: createWorkbenchPaneEnvironmentSource(sourceInput),
   }))
-  if (scope.key !== ownerKey) {
+  if (ownerKey.some((field, index) => (field ?? null) !== (scope.key[index] ?? null))) {
     setScope({ key: ownerKey, source: createWorkbenchPaneEnvironmentSource(sourceInput) })
   }
   const source = scope.source
