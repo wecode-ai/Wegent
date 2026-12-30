@@ -1,5 +1,7 @@
+import { DesktopSidebarFrame } from '@/components/layout/DesktopSidebarFrame'
 import { DesktopTopBar } from '@/components/layout/DesktopTopBar'
-import { DesktopSidebarResizeHandle } from '@/components/layout/DesktopSidebarResizeHandle'
+import { DesktopWorkbenchFrame } from '@/components/layout/DesktopWorkbenchFrame'
+import { useDesktopSidebarToggleRequest } from '@/components/layout/useDesktopSidebarCollapsed'
 import { useResizableSidebar } from '@/components/layout/useResizableSidebar'
 import {
   defaultAppearance,
@@ -12,7 +14,7 @@ import { cn } from '@/lib/utils'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, ChevronDown, PanelLeft, X } from 'lucide-react'
-import { useId, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 export function SettingsShell({
   children,
@@ -26,14 +28,18 @@ export function SettingsShell({
   onBack(): void
 }) {
   const { t } = useTranslation('common')
-  const sidebarId = useId()
   const wide = useIsDesktop(768)
   const [navigationOpen, setNavigationOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   if (wide && navigationOpen) setNavigationOpen(false)
+  if (!wide && sidebarCollapsed) setSidebarCollapsed(false)
+  useDesktopSidebarToggleRequest(() => setSidebarCollapsed(collapsed => !collapsed), wide)
   const appearanceContext = useOptionalAppearance()
   const appearance = appearanceContext?.appearance ?? defaultAppearance
   const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
-  const { sidebarWidth, handleResizeStart } = useResizableSidebar()
+  const { sidebarWidth, resizing, handleResizeStart } = useResizableSidebar({
+    onCollapse: () => setSidebarCollapsed(true),
+  })
   const closeNavigation = () => setNavigationOpen(false)
   const back = (
     <Button
@@ -58,30 +64,29 @@ export function SettingsShell({
       )}
     >
       {wide ? (
-        <aside
-          id={sidebarId}
-          className={cn(
-            'relative flex shrink-0 select-none flex-col border-r border-border/70 px-1.5 pb-4 shadow-[inset_-1px_0_0_rgb(var(--color-border))]',
-            background.imagePath && background.inSidebar
-              ? 'bg-background/25'
-              : 'bg-[rgb(var(--color-sidebar))] backdrop-blur-xl backdrop-saturate-150'
-          )}
-          style={{ width: sidebarWidth }}
+        <DesktopSidebarFrame
+          as="aside"
+          containerTestId="settings-sidebar"
+          resizeTestId="settings-sidebar-resize-handle"
+          width={sidebarWidth}
+          collapsed={sidebarCollapsed}
+          resizing={resizing}
+          onResizeStart={handleResizeStart}
         >
-          <DesktopTopBar
-            testId="settings-sidebar-topbar"
-            className="-mx-1.5 mb-1 w-[calc(100%+0.75rem)] shrink-0 bg-transparent pr-2 pl-2"
-            left={back}
-          />
-          {navigation(closeNavigation)}
-          <DesktopSidebarResizeHandle
-            testId="settings-sidebar-resize-handle"
-            sidebarId={sidebarId}
-            width={sidebarWidth}
-            onResizeStart={handleResizeStart}
-            className="right-[-4px] z-20 w-3 after:left-2"
-          />
-        </aside>
+          <div className="h-full overflow-hidden">
+            <div
+              className="relative flex h-full select-none flex-col px-1.5 pb-4"
+              style={{ width: sidebarWidth }}
+            >
+              <DesktopTopBar
+                testId="settings-sidebar-topbar"
+                className="-mx-1.5 mb-1 w-[calc(100%+0.75rem)] shrink-0 bg-transparent pr-2 pl-2"
+                left={!sidebarCollapsed ? back : null}
+              />
+              {navigation(closeNavigation)}
+            </div>
+          </div>
+        </DesktopSidebarFrame>
       ) : (
         <header
           data-testid="settings-mobile-toolbar"
@@ -104,15 +109,22 @@ export function SettingsShell({
           </Button>
         </header>
       )}
-      <main
-        data-testid="settings-page-content"
-        className={cn(
-          'min-h-0 min-w-0 flex-1 overflow-auto px-4 py-6 md:px-8 md:py-8',
-          background.imagePath && background.inMain ? 'bg-background/20' : 'bg-background'
-        )}
+      <DesktopWorkbenchFrame
+        frameless={!wide}
+        transparent={Boolean(background.imagePath && background.inMain)}
+        testId="settings-workbench-frame"
       >
-        {children}
-      </main>
+        <main
+          data-testid="settings-page-content"
+          className={cn(
+            'min-h-0 min-w-0 flex-1 overflow-auto px-4 py-6 md:px-8 md:py-8',
+            background.imagePath && background.inMain ? 'bg-background/20' : 'bg-background'
+          )}
+        >
+          {wide && sidebarCollapsed && <div className="mb-4">{back}</div>}
+          {children}
+        </main>
+      </DesktopWorkbenchFrame>
       {!wide && navigationOpen && (
         <div className="fixed inset-0 z-modal bg-black/20">
           <DialogSurface
@@ -128,7 +140,7 @@ export function SettingsShell({
               <section
                 data-testid="settings-navigation-dialog"
                 aria-label={t('workbench.settings', '设置')}
-                className="absolute inset-y-0 left-0 flex w-[min(20rem,calc(100vw-3rem))] flex-col bg-background px-1.5 pb-4 text-text-primary shadow-xl"
+                className="group/sidebar absolute inset-y-0 left-0 flex w-[min(20rem,calc(100vw-3rem))] flex-col bg-background px-1.5 pb-4 text-text-primary shadow-xl"
               />
             }
           >

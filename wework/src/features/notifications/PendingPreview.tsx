@@ -72,7 +72,7 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
           data-testid="pending-preview"
           data-interaction-id={id}
           aria-label={`${t('interactions.pending')} · ${label} · ${question}`}
-          className="flex h-8 w-full min-w-0 touch-pan-y select-none items-center gap-1.5 rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
+          className="flex h-8 w-full min-w-0 touch-pan-y select-none items-center gap-1.5 overflow-hidden rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
           {...handlers}
         >
           <Icon
