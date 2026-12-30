@@ -137,6 +137,7 @@ function WorkspaceTabButton({
           })
         : label
   const closeLabel = t('workbench.workspace_tab_close', '关闭 {{title}}', { title })
+  const canClose = !tab.fixed && !main
   const unavailable = tab.kind === 'agent' && !agentAvailable
   const tabTitle = unavailable ? t('workbench.app_wegent_requires_cloud', '连接云端后可用') : title
 
@@ -158,11 +159,13 @@ function WorkspaceTabButton({
       onDragEnd={onDragEndTab}
       onDragOver={handleDragOver}
       onAuxClick={event => {
-        if (event.button === 1 && !tab.fixed && !main) closeTab(tab.id)
+        if (event.button === 1 && canClose) closeTab(tab.id)
       }}
       className={cn(
         'group/tab relative flex h-12 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
         unified ? 'w-max rounded-lg' : 'w-36 rounded-md border border-transparent',
+        // Content-sized tabs can extend a fraction past the last scrollable pixel.
+        unified && canClose && 'max-md:pr-px',
         !unified && pendingCount !== null && 'w-40',
         !unified &&
           tab.fixed &&
@@ -257,7 +260,7 @@ function WorkspaceTabButton({
           ) : null}
         </TabsTab>
       </Tooltip>
-      {!tab.fixed && !main ? (
+      {canClose ? (
         <WorkspaceTabCloseButton
           active={active}
           testId={`workspace-tab-close-${tab.id}`}
