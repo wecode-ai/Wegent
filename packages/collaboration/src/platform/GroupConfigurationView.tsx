@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type SyntheticEvent } from 'react'
 import { observeChildLayout } from '../dom-events'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
@@ -30,6 +30,16 @@ function measureActions(actions: HTMLDivElement | null) {
   return () => {
     disconnect?.()
     container?.style.removeProperty('--group-actions-height')
+  }
+}
+
+// Native focus may reveal only the caret. Include the field's sticky-footer margin.
+function revealEditor({ target }: SyntheticEvent) {
+  if (
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLInputElement && target.type === 'text')
+  ) {
+    target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }
 }
 
@@ -283,7 +293,11 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
               </div>
             </aside>
 
-            <div className="collaboration-group-detail-main">
+            <div
+              className="collaboration-group-detail-main"
+              onFocusCapture={revealEditor}
+              onInputCapture={dirty ? undefined : revealEditor}
+            >
               <GroupSettingsSection
                 name="members"
                 label={messages.membersLabel}
