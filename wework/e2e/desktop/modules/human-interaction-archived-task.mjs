@@ -132,9 +132,10 @@ async function archivePendingInteraction(
   await control.command('clickWhenEnabled', `${PAGE} [data-testid="interaction-open-original"]`)
   await control.command('hover', `[data-testid="runtime-local-task-row-${taskId}"]`)
   await control.command('click', `[data-testid="runtime-local-task-archive-${taskId}"]`)
-  await control.command('waitFor', `[data-testid="runtime-local-task-archive-toast-${taskId}"]`, {
-    timeoutMs,
-  })
+  const toast = `[data-testid="runtime-local-task-archive-toast-${taskId}"]`
+  await control.command('waitFor', toast, { visible: true, timeoutMs })
+  // The archive request starts only after the undo window closes.
+  await control.command('waitFor', toast, { visible: false, timeoutMs })
   await reopenClearedInbox(control)
   // Archival changes the inventory signature and can already be refreshing this page.
   await control.command('clickWhenEnabled', `${PAGE} [data-testid="interactions-refresh"]`)

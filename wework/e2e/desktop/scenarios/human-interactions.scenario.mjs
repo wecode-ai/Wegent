@@ -446,6 +446,17 @@ export function createDesktopScenario({
         clipToViewport: true,
         ...(issueFixture ? { occluderSelector: `${page} .task-detail-comment-bar` } : {}),
       }
+      const scrollToIssueDraft = async target => {
+        await waitForElementInsideScroller(
+          control,
+          contextParagraph,
+          readingViewport,
+          'Reopening the Issue must restore the original context before scrolling to the draft',
+          uiTimeoutMs,
+          readingOptions
+        )
+        await control.command('scrollIntoViewAsUser', target)
+      }
       await control.command('waitFor', contextParagraph, { text: CONTEXT, visible: true })
       assert.equal(
         Number(await control.command('getElementCount', contextParagraph)),
@@ -623,17 +634,7 @@ export function createDesktopScenario({
         await verifyInteractionTime(control, page, { visible: 'list', expected: questionTime })
         await control.command('click', `${page} [data-testid="interaction-list-item"]`)
         await openPendingContext()
-        if (issueFixture) {
-          await waitForElementInsideScroller(
-            control,
-            contextParagraph,
-            readingViewport,
-            'Reopening the Issue must restore the original context before scrolling to the draft',
-            uiTimeoutMs,
-            readingOptions
-          )
-          await control.command('scrollIntoViewAsUser', input)
-        }
+        if (issueFixture) await scrollToIssueDraft(input)
         await control.command('waitFor', input, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
       } finally {
@@ -647,7 +648,7 @@ export function createDesktopScenario({
       if (issueFixture) {
         // The restored reading position can leave the Issue's in-flow composer below the viewport.
         await control.command('waitFor', `${submit}:not(:disabled)`)
-        await control.command('scrollIntoView', submit)
+        await scrollToIssueDraft(submit)
       }
       await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
       assert.equal(await control.command('getValue', input), ANSWER)
@@ -702,7 +703,7 @@ export function createDesktopScenario({
         })
         await control.command('click', '[data-testid="wework-notifications-pending"]')
         await control.command('waitFor', `${submit}:not(:disabled)`)
-        await control.command('scrollIntoView', submit)
+        await scrollToIssueDraft(submit)
         await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
         await captureScreenshot(control, '06b-return-to-container-with-draft.png')
