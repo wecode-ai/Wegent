@@ -4014,7 +4014,7 @@
     "appshots_open_settings_failed": "Could not open System Settings",
     "computer_use_title": "Computer use",
     "computer_use_subtitle": "Manage how Wework uses other applications on your computer",
-    "computer_use_description": "WeWork can view your screen and use apps you allow.",
+    "computer_use_description": "Wework can view your screen and use apps you allow.",
     "computer_use_enable": "Enable computer use",
     "computer_use_enable_description": "Allow new or resumed local Codex conversations to control desktop apps. Re-enabling computer use or restarting Wework turns both background-only mode and picture-in-picture preview back on.",
     "computer_use_background_only": "Background only",
