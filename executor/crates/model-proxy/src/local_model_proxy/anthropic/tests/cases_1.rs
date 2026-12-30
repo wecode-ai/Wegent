@@ -73,6 +73,8 @@ fn maps_glm_reasoning_efforts() {
         ("high", "high"),
         ("xhigh", "max"),
         ("max", "max"),
+        ("ultra", "max"),
+        ("persistent", "max"),
     ] {
         let input = json!({
             "model": "glm-5.3",

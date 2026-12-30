@@ -142,7 +142,7 @@ fn supports_glm_adaptive_thinking(model: &str) -> bool {
 fn glm_reasoning_effort(effort: &str) -> &'static str {
     match effort {
         "medium" | "high" => "high",
-        "xhigh" | "max" | "ultra" => "max",
+        "xhigh" | "max" | "ultra" | "persistent" => "max",
         _ => "low",
     }
 }
