@@ -338,10 +338,11 @@ function workbenchWebPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     sandbox: true,
     webviewTag: true,
-    // Share marking with one background worker to limit CPU contention.
+    // The loaded workbench already uses about 60 MiB. Start near that size
+    // and let V8 adapt as conversations grow, with one marking worker.
     // One proactive pass still reclaims discarded conversations.
     additionalArguments: [
-      '--js-flags=--memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
+      '--js-flags=--initial-old-space-size=64 --memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
     ],
   }
 }
