@@ -1,3 +1,6 @@
+import { act, renderHook } from '@testing-library/react'
+import { useRuntimeTaskReminders } from '@/features/workbench/runtimeTaskReminders'
+import { useOfflineDeviceItems } from './desktopSidebarPreferences'
 import { describe, expect, test, vi } from 'vitest'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
@@ -95,6 +98,63 @@ function makeItem(
   }
   return { workspace, task }
 }
+
+test('counts reachable unread addresses once across groups and restores filtered tasks without reading them', () => {
+  const userId = 620017
+  const projectTask = makeItem('shared')
+  const chat = makeItem('chat', { deviceId: 'remote' })
+  const store = new RuntimeTaskLifecycleStore(userId)
+  const address = getRuntimeTaskAddress(projectTask.workspace, projectTask.task)
+  const other = getRuntimeTaskAddress(chat.workspace, chat.task)
+  const project = {
+    project: { key: 'local:/one', name: 'One' },
+    deviceWorkspaces: [projectTask.workspace, projectTask.workspace],
+  }
+  const runtimeWork = {
+    projects: [project],
+    chats: [
+      { ...projectTask.workspace, workspaceKind: 'chat' as const },
+      { ...chat.workspace, workspaceKind: 'chat' as const, deviceStatus: 'offline' as const },
+    ],
+    totalTasks: 2,
+  }
+  for (const { task, workspace } of [projectTask, chat]) {
+    const target = getRuntimeTaskAddress(workspace, task)
+    store.syncRuntimeTask(target, { ...task, running: true, status: 'running', updatedAt: 1000 })
+    store.syncRuntimeTask(target, { ...task, completedAt: 2000, updatedAt: 2000 })
+  }
+  const { result, unmount } = renderHook(() => {
+    const settings = useOfflineDeviceItems(String(userId))
+    const reminders = useRuntimeTaskReminders({
+      userId,
+      runtimeWork,
+      lifecycleStore: store,
+      lifecycleSnapshot: store.getSnapshot(),
+    })
+    return { settings, reminders }
+  })
+  try {
+    expect(result.current.reminders.taskUnreadCount).toBe(2)
+    const status = createRuntimeSidebarProjectStatusSource(
+      [project],
+      store,
+      result.current.reminders.unreadKeySource
+    )
+    expect(status.getStatus(project).unreadCount).toBe(1)
+    act(() => result.current.settings.setShowOfflineDeviceItems(false))
+    expect(result.current.reminders.taskUnreadCount).toBe(1)
+    expect(result.current.reminders.unreadTaskKeys.size).toBe(2)
+    act(() => store.markRead(address))
+    expect(result.current.reminders.taskUnreadCount).toBe(0)
+    act(() => result.current.settings.setShowOfflineDeviceItems(true))
+    expect(result.current.reminders.taskUnreadCount).toBe(1)
+    act(() => store.markRead(other))
+    expect(result.current.reminders.taskUnreadCount).toBe(0)
+  } finally {
+    unmount()
+    localStorage.removeItem(`wework.desktop.sidebar.showOfflineDeviceItems.${userId}`)
+  }
+})
 
 test('keeps one project archive active across row remounts and dirty-worktree confirmation', async () => {
   const archives = createSidebarProjectArchives()

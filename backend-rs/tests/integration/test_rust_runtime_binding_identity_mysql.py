@@ -139,3 +139,13 @@ def test_rust_cloud_context_alias_sql_selects_the_newest_active_binding(
         "id": "2",
         "device_id": "app-record-7",
     }
+
+    # An unlinked selection must not reveal an older retained link from any alias.
+    with engine.begin() as db:
+        db.execute(bindings.update().where(bindings.c.id != "2").values(sort_order=-1))
+        db.execute(
+            bindings.update()
+            .where(bindings.c.id == "2")
+            .values(unlinked_at=datetime(2026, 10, 17))
+        )
+    assert _context(engine, 19, ["electron-app", "app-record-7"]) is None

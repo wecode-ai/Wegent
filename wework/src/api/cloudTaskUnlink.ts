@@ -32,7 +32,6 @@ export async function unlinkCloudTask(
 ) {
   const scope = client.getCacheScope?.()
   const signal = AbortSignal.timeout(45_000)
-  const { deviceId, taskId } = task
   const endpoint = issue
     ? '/v1/loop-items/' + encodeURIComponent(issue.itemId) + '/tasks'
     : '/v1/runtime-tasks/cloud-context'
@@ -40,10 +39,12 @@ export async function unlinkCloudTask(
     ? { ...task, expectedProjectId: issue.projectId }
     : { ...task, returnSelection: true }
   try {
-    return selection(await client.delete<Receipt>(endpoint, body, { signal }))
+    const receipt = await client.delete<Receipt>(endpoint, body, { signal })
+    if (scope !== client.getCacheScope?.()) throw new Error('Account changed')
+    return selection(receipt)
   } catch (error) {
-    if (scope !== client.getCacheScope?.()) throw error
     if (
+      scope === client.getCacheScope?.() &&
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
@@ -51,16 +52,7 @@ export async function unlinkCloudTask(
     )
       throw error
     // A lost receipt never authorizes another DELETE. Verify against the original writer scope.
-    const query = new URLSearchParams({ device_id: deviceId, task_id: taskId })
-    const verify = async () => {
-      if (scope !== client.getCacheScope?.()) throw new Error('Account changed')
-      const receipt = await client.get<Receipt>('/v1/runtime-tasks/cloud-selection?' + query, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(5_000),
-      })
-      if (scope !== client.getCacheScope?.()) throw new Error('Account changed')
-      return selection(receipt)
-    }
+    const verify = () => verifyCloudSelection(client, task, scope)
     const uncertain = new UncertainCloudUnlink(verify, signal.aborted)
     if (!signal.aborted) throw uncertain
     const current = await verify().catch(() => {
@@ -69,4 +61,19 @@ export async function unlinkCloudTask(
     if (current === null) return null
     throw uncertain
   }
+}
+
+export async function verifyCloudSelection(
+  client: HttpClient,
+  task: RuntimeTaskAddress,
+  scope = client.getCacheScope?.()
+) {
+  if (scope !== client.getCacheScope?.()) throw new Error('Account changed')
+  const query = new URLSearchParams({ device_id: task.deviceId, task_id: task.taskId })
+  const receipt = await client.get<Receipt>('/v1/runtime-tasks/cloud-selection?' + query, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(5_000),
+  })
+  if (scope !== client.getCacheScope?.()) throw new Error('Account changed')
+  return selection(receipt)
 }

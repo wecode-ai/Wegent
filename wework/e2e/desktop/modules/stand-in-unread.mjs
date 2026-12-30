@@ -29,6 +29,8 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs) {
   })
   await openStoryPrimary(control)
   await control.command('waitFor', role)
+  const taskBadge = `${ACTIVE_WORKSPACE} [data-testid="workspace-tab-task-unread-count"]`
+  const previousTasks = await control.command('getText', taskBadge, { visible: true })
   const roleBadge = `${role} [data-testid="stand-in-role-unread-count"]`
   let taskId
   for (let count = 1; count <= replyCount; count++) {
@@ -57,6 +59,11 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs) {
     })
     assert.equal(await control.command('getElementCount', badge), '1', view)
     assert.equal(await control.command('getText', badge), String(replyCount), view)
+    assert.equal(
+      await control.command('getText', taskBadge, { visible: true }),
+      previousTasks,
+      `Assistant replies must leave the task count unchanged in ${view}`
+    )
   }
   await checkUnread('task')
   // The Pending switcher uses the auxiliary workspace tab kind.

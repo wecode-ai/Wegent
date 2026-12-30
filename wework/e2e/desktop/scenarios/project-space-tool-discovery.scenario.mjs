@@ -260,6 +260,23 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
               assert.equal(value.item_id, createdId)
             },
           },
+          { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
+          {
+            name: 'get_board_item',
+            args,
+            verify: value => {
+              assert.equal(value.id, issue.id)
+              assert.equal(value.status, 'in_progress')
+            },
+          },
+          {
+            name: 'link_current_task',
+            args: () => ({ space, item_id: issue.id }),
+            verify: value => {
+              assert.equal(value.state, 'linked')
+              assert.equal(value.item_id, issue.id)
+            },
+          },
           {
             name: 'get_current_context',
             args: () => ({}),
@@ -306,7 +323,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const prompt = target.member
         ? `${PROMPT} Invite ${target.member.user_name} to the Issue only, verify and revoke that invitation, then add them to the project and verify their role.`
         : PROMPT +
-          ' Link this conversation to that Issue, create another Issue and unlink only the second.'
+          ' Link this conversation to that Issue, create another Issue and unlink only the second. Check that no Issue is selected and the first is still in progress, then link the first again.'
       await sendAndWait(prompt, COMPLETE)
       if (!cloudFollowup) {
         const before = await linkedIssues.promise
@@ -477,9 +494,16 @@ export function createDesktopScenario(options) {
             assert.equal(linked.loop_item_id, String(second.id))
             assert.notEqual(linked.id, binding.id)
             const receipt = await backend(path, { ...task, expectedBindingId: linked.id }, 'DELETE')
-            assert.equal(receipt.current.id, binding.id)
-            assert.equal(receipt.current.cloud_project_id, projectId)
-            assert.equal(receipt.current.loop_item_id, issue.id)
+            assert.equal(receipt.current, null)
+            // Only an explicit selection can reuse the first link for the follow-up.
+            const selected = await backend('/api/v1/loop-items/' + issue.id + '/tasks', {
+              ...task,
+              expectedBindingId: '',
+              executionContext: { workspacePath: address.workspacePath },
+            })
+            assert.equal(selected.id, binding.id)
+            assert.equal(selected.cloud_project_id, projectId)
+            assert.equal(selected.loop_item_id, issue.id)
             const gates = runtimeTransportGates(control)
             await control.command('clickWhenEnabled', BOARD_TAB)
             await gates.arm({
