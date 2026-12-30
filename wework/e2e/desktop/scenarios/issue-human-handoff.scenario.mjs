@@ -206,6 +206,52 @@ export function createDesktopScenario({
     )
     await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
   }
+  async function verifyQuestionContext(control, surface) {
+    const deadline = Date.now() + uiTimeoutMs
+    const list = scoped('cloud-task-activity-list')
+    const messages = JSON.parse(
+      await control.command('getElementMetrics', `${list} [data-message-id]`, {
+        text: QUESTION,
+        timeoutMs: uiTimeoutMs,
+        value: JSON.stringify({
+          waitForMatch: true,
+          includeText: true,
+          attributeNames: ['data-message-id'],
+        }),
+      })
+    )
+    const matches = messages.filter(box => box.text.includes(QUESTION))
+    assert.equal(matches.length, 1, 'The question must have a unique source in the activity list')
+    const id = matches[0].attributes['data-message-id']
+    const sourceSelector = `${list} [data-message-id=${JSON.stringify(id)}]`
+    const selector = [scoped('cloud-todo-detail-scroll'), surface, sourceSelector].join(', ')
+    await until(
+      async () => {
+        const elements = JSON.parse(
+          await control.command('getElementMetrics', selector, {
+            value: JSON.stringify({ attributeNames: ['data-message-id', 'data-testid'] }),
+          })
+        )
+        const viewport = elements.find(
+          box => box.attributes['data-testid'] === 'cloud-todo-detail-scroll'
+        )
+        const card = elements.find(box =>
+          box.attributes['data-testid']?.startsWith('issue-human-request-')
+        )
+        const source = elements.find(box => box.attributes['data-message-id'] === id)
+        return {
+          height: viewport?.visibleIntersection?.height,
+          span: source && card ? source.bottom - card.top : undefined,
+          cardVisible: fullyVisible(card),
+          sourceVisible: fullyVisible(source),
+        }
+      },
+      ({ height, span, sourceVisible, cardVisible }) =>
+        height > 0 && span > 0 && sourceVisible && (span > height || cardVisible),
+      'Opening the pending question must reveal its source and, when both fit, its entire answer card',
+      deadline - Date.now()
+    )
+  }
   async function recordSurface(control, name, selectors) {
     await captureScreenshot(control, `${name}.png`, 'body')
     const metrics = await Promise.all(
@@ -691,6 +737,7 @@ export function createDesktopScenario({
         )
         await control.command('clickWhenEnabled', pendingQuestion)
         await control.command('waitFor', surface, { text: QUESTION })
+        await verifyQuestionContext(control, surface)
         await recordSurface(control, 'issue-handoff-03-targeted-question', [
           scoped('runtime-interactions-page'),
           pendingQuestion,

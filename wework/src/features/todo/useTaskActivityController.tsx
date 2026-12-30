@@ -636,12 +636,14 @@ export function useTaskActivityController({
       ? notificationFocus.commentId
       : null
     : undefined
+  const questionRef = useRef<HTMLDivElement>(null)
   const flashedCommentId = useFocusedComment(
     listRef,
     threadMessages,
     notificationCommentId !== undefined ? notificationCommentId : focusedCommentId,
     filterScope,
-    !loading && Boolean(activityLoaded) && !activityHistory.loading
+    !loading && Boolean(activityLoaded) && !activityHistory.loading,
+    ownsNotification ? questionRef : undefined
   )
   const effectiveCommentProject =
     selectedCommentProjectId !== ''
@@ -1323,6 +1325,7 @@ export function useTaskActivityController({
     executionBinding,
     executionDetail,
     flashedCommentId,
+    focusedQuestion: ownsNotification ? { id: notificationEntity.id, ref: questionRef } : undefined,
     revealedCommentId: notificationCommentId ?? focusedCommentId,
     unreadReveal,
     humanDispatchForCard,
