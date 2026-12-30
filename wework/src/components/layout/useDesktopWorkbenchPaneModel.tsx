@@ -69,7 +69,8 @@ import {
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { getPopoutComposerPlaceholder } from '@/features/workbench/popoutWorkspaceContext'
 import { RemoteDeviceModelEmptyState } from '@/components/chat/composer/RemoteDeviceModelEmptyState'
-import { lastHistoryIndex } from '@/features/workbench/runtimeConversationTurns'
+import type { WorkbenchMessage } from '@/types/workbench'
+import { createLastHistoryIndex } from '@/features/workbench/runtimeConversationTurns'
 import {
   findNativeLocalWorkbenchDevice,
   findWorkbenchDevice,
@@ -120,6 +121,10 @@ import {
 } from './desktopWorkbenchMainHelpers'
 import { createSubagentCollector } from '@wegent/collaboration/conversation'
 import { getSubagentConversationId } from '@/components/chat/blocks/subagentPresentation'
+
+const lastFileChangeIndex = createLastHistoryIndex<WorkbenchMessage>(
+  message => Boolean(message.fileChanges) && typeof message.subtaskId === 'string'
+)
 
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
@@ -844,10 +849,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneGuidanceMessages = paneContext.paneSession.guidanceMessages
   const paneIsBusy = paneContext.paneSession.status.isBusy
   const latestPreviousTurnSubtaskId = useMemo(() => {
-    const index = lastHistoryIndex(
-      paneMessages,
-      message => Boolean(message.fileChanges) && typeof message.subtaskId === 'string'
-    )
+    const index = lastFileChangeIndex(paneMessages)
     return index < 0 ? null : (paneMessages[index].subtaskId ?? null)
   }, [paneMessages])
 
