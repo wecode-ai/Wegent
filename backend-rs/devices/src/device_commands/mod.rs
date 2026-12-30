@@ -67,10 +67,11 @@ pub const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub const INTERNAL_DEVICE_COMMAND_KEYS: [&str; 2] = ["environment_prepare", "sync_git_credentials"];
 
 /// `command_service.REMOTE_READ_ONLY_COMMAND_KEYS`.
-const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 26] = [
+const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 27] = [
     "task_artifact",
     "pwd",
     "home_dir",
+    "project_home",
     "ls_dirs",
     "workspace_tree",
     "workspace_read_text_file",
@@ -497,6 +498,8 @@ mod tests {
     fn cloud_and_remote_allow_native_clone_without_opening_other_local_commands() {
         for device in ["cloud", "remote"] {
             assert!(remote_command_allowed("git_clone", device));
+            assert!(remote_command_allowed("project_home", device));
+            assert!(!remote_command_allowed("path_exists", device));
             assert!(!remote_command_allowed("git_config", device));
         }
         assert!(!is_internal_command_key("git_clone"));
@@ -537,6 +540,7 @@ mod tests {
         for key in [
             "pwd",
             "home_dir",
+            "project_home",
             "workspace_tree",
             "workspace_read_text_file",
             "ls_a",

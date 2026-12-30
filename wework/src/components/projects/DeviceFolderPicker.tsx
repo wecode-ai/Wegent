@@ -1,5 +1,7 @@
 import { useTranslation } from '@/hooks/useTranslation'
+import { isRemoteDevice } from '@/lib/device-capabilities'
 import { isImeEnterEvent } from '@/lib/ime'
+import { formatOperationError } from '@/lib/operation-error'
 import type { DeviceInfo } from '@/types/api'
 import {
   type AsyncResourceSnapshot,
@@ -19,7 +21,7 @@ import {
   joinPath,
   normalizePath,
 } from './device-folder-path'
-import { dockerProjectsDirectory, usesDockerProjectStorage } from './docker-project-storage'
+import { useProjectHome, type ProjectHome } from './useProjectHome'
 import { DockerProjectStorageWarning } from './DockerProjectStorageWarning'
 
 const EMPTY_DIRECTORIES: string[] = []
@@ -45,7 +47,7 @@ interface DeviceFolderPickerProps {
   variant?: 'default' | 'remote'
   disabled?: boolean
   initialPath?: string
-  deviceHome?: AsyncResourceSnapshot<string>
+  deviceHome?: AsyncResourceSnapshot<ProjectHome>
   confirmLabel?: string
   onGetDeviceHomeDirectory: (deviceId: string) => Promise<string>
   onListDeviceDirectories: (deviceId: string, path: string) => Promise<string[]>
@@ -72,8 +74,8 @@ export function DeviceFolderPicker({
   const remoteLayout = variant === 'remote'
   const pickerDisabled = disabled || !device.device_id
   const deviceId = device.device_id
-  const docker = usesDockerProjectStorage(device)
-  const scope = JSON.stringify([deviceId, docker, mode, initialPath])
+  const remote = isRemoteDevice(device)
+  const scope = JSON.stringify([deviceId, remote, mode, initialPath])
   const [navigation, setNavigation] = useState<{ scope: string; value: FolderNavigation | null }>({
     scope,
     value: null,
@@ -82,21 +84,9 @@ export function DeviceFolderPicker({
   const [folderName, setFolderName] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [actionError, setError] = useState<string | null>(null)
-  const home = useMemo(
-    () =>
-      createAsyncResource(
-        scope,
-        async signal => {
-          await Promise.resolve()
-          signal.throwIfAborted()
-          return normalizePath(await onGetDeviceHomeDirectory(deviceId))
-        },
-        { refreshOnSubscribe: true }
-      ),
-    [scope, deviceId, onGetDeviceHomeDirectory]
-  )
+  const home = useProjectHome(device, onGetDeviceHomeDirectory)
   const ownHome = useSyncExternalStore(
-    pickerDisabled || deviceHome || (initialPath && !docker)
+    pickerDisabled || deviceHome || (initialPath && !remote)
       ? subscribeIdleResource
       : home.subscribe,
     home.getSnapshot,
@@ -107,12 +97,10 @@ export function DeviceFolderPicker({
     setError(null)
   }
   const homeSnapshot = deviceHome ?? ownHome
-  const homePath = homeSnapshot.data
+  const dockerHome = homeSnapshot.data?.dockerHome
   const defaultPath = initialPath
     ? normalizePath(initialPath)
-    : docker && mode === 'create' && homePath
-      ? dockerProjectsDirectory(homePath)
-      : (homePath ?? '')
+    : (homeSnapshot.data?.defaultPath ?? '')
   const defaultNavigation: FolderNavigation = {
     currentPath: defaultPath,
     pathInput: defaultPath,
@@ -147,16 +135,16 @@ export function DeviceFolderPicker({
     listEnabled && (listSnapshot.status === 'idle' || listSnapshot.status === 'loading')
   const homeFailure = !manualNavigation && !initialPath && homeSnapshot.status === 'error'
   const directoryFailure = listSnapshot.status === 'error'
-  const cause = homeFailure ? homeSnapshot.error : directoryFailure ? listSnapshot.error : undefined
   const error =
     actionError ??
-    (homeFailure || directoryFailure
-      ? cause instanceof Error
-        ? cause.message
-        : homeFailure
-          ? t('workbench.project_home_directory_load_failed', '无法读取 home 目录')
-          : t('workbench.project_directory_load_failed', '目录加载失败')
-      : null)
+    (homeFailure
+      ? formatOperationError(homeSnapshot.error, t('workbench.project_home_directory_load_failed'))
+      : directoryFailure
+        ? formatOperationError(
+            listSnapshot.error,
+            t('workbench.project_directory_load_failed', '目录加载失败')
+          )
+        : null)
   const updateNavigation = (patch: Partial<FolderNavigation>) => {
     setNavigation(current => ({
       scope,
@@ -192,7 +180,7 @@ export function DeviceFolderPicker({
 
   const confirmPathInput = () => {
     const normalized = normalizePath(pathInput) || '/'
-    if (normalized === currentPath || (mode === 'create' && docker)) {
+    if (normalized === currentPath || (mode === 'create' && dockerHome)) {
       browsePath(normalized)
       return
     }
@@ -218,7 +206,7 @@ export function DeviceFolderPicker({
   }
 
   const normalizedInput = normalizePath(pathInput)
-  const parentPath = docker && mode === 'create' && currentPath ? normalizedInput : currentPath
+  const parentPath = dockerHome && mode === 'create' && currentPath ? normalizedInput : currentPath
   const selection = normalizedInput !== currentPath ? normalizedInput : selectedPath || currentPath
   const targetPath =
     mode === 'select'
@@ -448,7 +436,7 @@ export function DeviceFolderPicker({
         )}
       </div>
 
-      {docker && <DockerProjectStorageWarning home={homePath} path={targetPath} />}
+      {dockerHome && <DockerProjectStorageWarning home={dockerHome} path={targetPath} />}
 
       <div
         className={

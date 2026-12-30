@@ -1,12 +1,4 @@
-import { isRemoteDevice } from '@/lib/device-capabilities'
-import type { DeviceInfo } from '@/types/api'
 import { joinDevicePath, normalizeDevicePath } from '@/lib/device-workspace-path'
-
-export function usesDockerProjectStorage(device: DeviceInfo | null): boolean {
-  if (!device || !isRemoteDevice(device)) return false
-  const provider = device.remote_config?.provider
-  return !provider || provider === 'docker'
-}
 
 // The device image provisions this directory in the data volume at startup.
 export function dockerProjectsDirectory(home: string): string {

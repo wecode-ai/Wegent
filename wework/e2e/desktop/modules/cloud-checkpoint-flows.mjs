@@ -37,7 +37,7 @@ import { createDesktopScenario as createSseScenario } from '../scenarios/model-s
 import { createDesktopScenario as createInitialGoalImage } from '../scenarios/initial-goal-image.scenario.mjs'
 import { createDesktopScenario as createPasteImageSend } from '../scenarios/paste-image-send.scenario.mjs'
 import { assertMatrixReports } from './model-matrix-audit.mjs'
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, rename } from 'node:fs/promises'
 import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { verifyPluginUpgrade } from './plugin-upgrade-flow.mjs'
 import { verifyCreatorAuthenticationToolkit } from './plugin-flows.mjs'
@@ -108,6 +108,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
+  REMOTE_DOCKER_DEVICE_ID,
   CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES,
   LOCAL_MODEL_CASES,
   COMPOSER_READY_STABILITY_MS,
@@ -329,7 +330,7 @@ async function verifyCloudProjectCreationSources(
   await createSingleRootLocalProject(control, homePath, 'Same Path Local Workspace')
   await cloudEnvironment.createOfflineLocalSidebarAlias()
 
-  const createProjectAndSnapshotRows = async sourceTestId => {
+  const createProjectAndSnapshotRows = async (sourceTestId, deviceId = CLOUD_DEVICE_ID) => {
     const previousRows = new Set(
       JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
         testId.startsWith('project-row-')
@@ -339,7 +340,7 @@ async function verifyCloudProjectCreationSources(
     await control.command('click', '[data-testid="project-create-remote-option"]')
     await control.command('waitFor', '[data-testid="standalone-remote-device-select"]')
     await control.command('select', '[data-testid="standalone-remote-device-select"]', {
-      value: CLOUD_DEVICE_ID,
+      value: deviceId,
     })
     await control.command('clickWhenEnabled', `[data-testid="${sourceTestId}"]`, {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -523,6 +524,75 @@ async function verifyCloudProjectCreationSources(
   })
   await verifyCloudSidebarGitClone(control, workspacePath, homePath, projectId)
   await verifyGitCloneDeviceRecovery(control, workspacePath, cloudEnvironment)
+
+  const dockerRows = await createProjectAndSnapshotRows(
+    'remote-project-source-git',
+    REMOTE_DOCKER_DEVICE_ID
+  )
+  const parent = join(
+    cloudEnvironment.remoteDockerExecutorEnv.HOME,
+    '.wegent',
+    'workspace',
+    'projects'
+  )
+  await waitForControlValue(
+    control,
+    '[data-testid="remote-project-git-parent-input"]',
+    parent,
+    'Docker clone did not default to the mounted projects directory'
+  )
+  await control.command('fill', '[data-testid="remote-project-git-url-input"]', {
+    value: workspacePath,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="remote-project-git-submit"]')
+  const clonePath = join(parent, basename(workspacePath))
+  await waitForGitCloneProject(
+    control,
+    dockerRows,
+    clonePath,
+    'Docker clone did not open under the mounted directory'
+  )
+  await runChecked('git', ['rev-parse', '--verify', 'HEAD'], { cwd: clonePath })
+  await verifyMissingTerminalDirectory(control, clonePath)
+}
+
+async function verifyMissingTerminalDirectory(control, path) {
+  const id = runtimeProjectUiId({
+    stateDeviceId: REMOTE_DOCKER_DEVICE_ID,
+    key: standaloneRuntimeProjectKey(path),
+  })
+  await openCloudProjectConversation(control, '[data-testid="project-row-' + id + '"]')
+  await waitForWorkbenchDebugState(
+    control,
+    ({ workbench }) =>
+      workbench?.currentProject?.config?.workspace?.localPath === path &&
+      workbench.currentProject.config.execution?.deviceId === REMOTE_DOCKER_DEVICE_ID,
+    'The new conversation did not select the cloned Docker project',
+    WORKBENCH_READY_TIMEOUT_MS
+  )
+  const saved = path + '-saved'
+  await rename(path, saved)
+  try {
+    await control.command('click', '[data-testid="toggle-bottom-workspace-panel-button"]')
+    const message = await control.command('waitFor', '[data-testid="workspace-tool-error"]', {
+      text: path,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    assert.match(message, /项目目录不存在|project folder is missing/i)
+  } finally {
+    await rename(saved, path)
+  }
+  await control.command('clickWhenEnabled', '[data-testid="workspace-terminal-card"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid="remote-terminal"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid="workspace-tool-error"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="close-bottom-workspace-tab-button"]')
 }
 
 async function waitForStableCloudProjectRow(control, previousProjectRows, message) {

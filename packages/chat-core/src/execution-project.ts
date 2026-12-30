@@ -60,7 +60,6 @@ export interface DeviceInfo {
   socket_device_id?: string | null
   runtime_instance_id?: string | null
   cloud_config?: { sandboxId?: string }
-  remote_config?: { provider?: string } | null
   runtime_routes?: DeviceRuntimeRoute[]
   runtime_features?: RuntimeFeatureSet | null
 }

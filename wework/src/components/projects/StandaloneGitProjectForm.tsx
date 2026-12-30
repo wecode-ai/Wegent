@@ -6,11 +6,7 @@ import { gitRepositoryDomain } from '@/lib/git-access'
 import { hasEmbeddedHttpGitCredentials } from '@/lib/git-url'
 import type { CloneGitRepositoryInput, DeviceInfo } from '@/types/api'
 import type { AsyncResourceSnapshot } from '@wegent/chat-core/async-resource'
-import {
-  createAsyncResource,
-  getIdleResourceSnapshot,
-  subscribeIdleResource,
-} from '@wegent/chat-core/async-resource'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { createCollaborationTranslator } from '@wegent/collaboration'
 import {
   GitAccountConfigurationButton,
@@ -19,10 +15,10 @@ import {
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { FolderOpen, Loader2 } from 'lucide-react'
-import { useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useId, useState, useSyncExternalStore } from 'react'
 import { joinPath } from './device-folder-path'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
-import { dockerProjectsDirectory, usesDockerProjectStorage } from './docker-project-storage'
+import { useProjectHome, type ProjectHome } from './useProjectHome'
 import { DockerProjectStorageWarning } from './DockerProjectStorageWarning'
 import { useGitCloneProject } from './useGitCloneProject'
 
@@ -57,7 +53,6 @@ export function StandaloneGitProjectForm({
   const [url, setUrl] = useState('')
   const [branch, setBranch] = useState('')
   const deviceId = device?.device_id ?? ''
-  const docker = usesDockerProjectStorage(device)
   const [directory, setDirectory] = useState({ deviceId, path: '' })
   const [picker, setPicker] = useState({ deviceId, open: false })
   if (picker.deviceId !== deviceId) setPicker({ deviceId, open: false })
@@ -69,7 +64,7 @@ export function StandaloneGitProjectForm({
     message: string
   } | null>(null)
   const [dismissedHomeError, setDismissedHomeError] =
-    useState<AsyncResourceSnapshot<string> | null>(null)
+    useState<AsyncResourceSnapshot<ProjectHome> | null>(null)
   const setError = (message: string | null) => {
     setValidationError(message === null ? null : { deviceId, message })
     if (message === null) setDismissedHomeError(homeSnapshot)
@@ -86,27 +81,17 @@ export function StandaloneGitProjectForm({
   const parentPath =
     directory.deviceId === deviceId || deviceRecovery || !device ? directory.path : ''
   const setParentPath = (path: string) => setDirectory({ deviceId, path })
-  const home = useMemo(
-    () =>
-      createAsyncResource(
-        deviceId,
-        async signal => {
-          await Promise.resolve()
-          signal.throwIfAborted()
-          return onGetDeviceHomeDirectory(deviceId)
-        },
-        {
-          success(path) {
-            setDirectory(current =>
-              current.path && (current.deviceId === deviceId || deviceRecovery)
-                ? { deviceId, path: current.path }
-                : { deviceId, path: docker ? dockerProjectsDirectory(path) : path }
-            )
-          },
-        }
-      ),
-    [deviceId, docker, deviceRecovery, onGetDeviceHomeDirectory]
+  const applyDefault = useCallback(
+    ({ defaultPath }: ProjectHome) => {
+      setDirectory(current =>
+        current.path && (current.deviceId === deviceId || deviceRecovery)
+          ? { deviceId, path: current.path }
+          : { deviceId, path: defaultPath }
+      )
+    },
+    [deviceId, deviceRecovery]
   )
+  const home = useProjectHome(device, onGetDeviceHomeDirectory, applyDefault)
   const homeSnapshot = useSyncExternalStore(
     deviceId ? home.subscribe : subscribeIdleResource,
     home.getSnapshot,
@@ -247,7 +232,10 @@ export function StandaloneGitProjectForm({
             type="button"
             data-testid="remote-project-git-parent-browse"
             disabled={submitting || !device}
-            onClick={() => setPickerOpen(true)}
+            onClick={() => {
+              if (homeSnapshot.status === 'error') void home.reload()
+              setPickerOpen(true)
+            }}
             className="inline-flex h-11 shrink-0 items-center gap-2 rounded-[10px] border border-border px-3 text-sm text-text-primary hover:bg-muted disabled:opacity-50 sm:h-10"
           >
             <FolderOpen className="h-4 w-4" />
@@ -255,7 +243,7 @@ export function StandaloneGitProjectForm({
           </ControlButton>
         </span>
       </label>
-      {docker && <DockerProjectStorageWarning home={homeSnapshot.data} path={parentPath} />}
+      <DockerProjectStorageWarning home={homeSnapshot.data?.dockerHome} path={parentPath} />
       {repositoryName && parentPath.trim() && (
         <p
           data-testid="remote-project-git-target-preview"

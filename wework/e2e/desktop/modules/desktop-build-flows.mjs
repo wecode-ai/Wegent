@@ -286,8 +286,8 @@ async function verifyOfflineRemoteProjectRemoval({
   await waitForControlValue(
     control,
     '[data-testid="device-folder-path-input"]',
-    join(resultDir, 'remote-docker-executor-home'),
-    'The offline-removal picker did not load the remote Docker executor home'
+    join(resultDir, 'remote-docker-executor-home', '.wegent', 'workspace', 'projects'),
+    'The offline-removal picker did not open the Docker projects directory'
   )
   await control.command('fill', '[data-testid="device-folder-path-input"]', {
     value: workspacePath,
@@ -918,7 +918,7 @@ export async function verifyRemoteDockerCommandFlow(
     await waitForControlValue(
       control,
       '[data-testid="remote-project-git-parent-input"]',
-      join(generatedDevice.home, '.wegent', 'workspace', 'projects'),
+      generatedDevice.home,
       'The Git form kept the previous device directory after onboarding'
     )
     await control.command('waitFor', '[data-testid="docker-project-storage-warning"]', {
@@ -1457,7 +1457,7 @@ async function verifyCloudProjectFlow(
   await waitForControlValue(
     control,
     '[data-testid="device-folder-path-input"]',
-    join(resultDir, 'remote-docker-executor-home'),
+    join(resultDir, 'remote-docker-executor-home', '.wegent', 'workspace', 'projects'),
     'The remote Docker device was not selectable from the real desktop device picker'
   )
   await captureVerificationScreenshot(control, 'cloud-01-remote-docker-device-selected.png')
