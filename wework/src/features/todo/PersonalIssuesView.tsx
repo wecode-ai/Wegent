@@ -1,3 +1,4 @@
+import { useWorkbenchHeaderVisible } from '@/components/topnav/workspaceTabPortalOwnership'
 import { PersonalIssuesView as SharedPersonalIssuesView } from '@wegent/collaboration/platform'
 import type { ComponentProps } from 'react'
 import { ActiveIssuePage } from './DesktopCollaborationShell'
@@ -24,7 +25,8 @@ export function PersonalIssuesView(
   const { t, i18n } = useTranslation('common')
   const independent = useIndependentIssues()
   const isDesktop = useIsDesktop(1024)
-  const workbenchHeaderSlot = useMyWorkHeaderSlot(props.active && isDesktop)
+  const headerVisible = useWorkbenchHeaderVisible('board', props.active)
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(headerVisible && isDesktop)
   const { renderIssueDetail } = props
   return (
     <SharedPersonalIssuesView

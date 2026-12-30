@@ -1,6 +1,7 @@
 import {
   DEFAULT_AVAILABLE_KINDS,
   isMainWorkspaceTab,
+  previousWorkspaceTabId,
   workspaceTabForId,
   primaryWorkspaceTab,
 } from './workspaceDisplayTabs'
@@ -37,6 +38,7 @@ interface PersistedWorkspaceTabs {
 interface WorkspaceTabsState extends PersistedWorkspaceTabs {
   closedTabs: WorkspaceTab[]
   lastMainTabId?: string
+  previousTabId?: string
   previousTaskView?: WorkspaceTab
 }
 
@@ -212,11 +214,14 @@ function workspaceTabsReducer(
       next = { ...next, previousTaskView: from }
     }
   }
+  const previousTabId = previousWorkspaceTabId(state, next.tabs, next.activeTabId)
+  const previous = state.previousTabId ?? state.activeTabId
   const lastMainTabId =
-    state.activeTabId !== next.activeTabId && isMainWorkspaceTab(state.tabs, state.activeTabId)
-      ? state.activeTabId
+    previous !== next.activeTabId && isMainWorkspaceTab(state.tabs, previous)
+      ? previous
       : state.lastMainTabId
-  if (next.lastMainTabId !== lastMainTabId) next = { ...next, lastMainTabId }
+  if (next.lastMainTabId !== lastMainTabId || next.previousTabId !== previousTabId)
+    next = { ...next, lastMainTabId, previousTabId }
   if (!next.focused) return next
   // Expanding is one-way for this window, even if navigation later returns to one tab.
   const [tab] = next.tabs
