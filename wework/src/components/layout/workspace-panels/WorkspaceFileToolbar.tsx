@@ -20,7 +20,7 @@ import {
 import { normalizeWorkspaceSeparators } from '@/lib/workspace-file-contract'
 import {
   workspaceOpenerErrorMessage,
-  workspaceOpenerShortcutErrorMessage,
+  workspaceOpenersLoadErrorMessage,
 } from '@/lib/workspace-opener-errors'
 import {
   resolveWorkspaceOpener,
@@ -202,7 +202,10 @@ export function WorkspaceFileToolbar({
     systemIconsResource.getSnapshot,
     systemIconsResource.getSnapshot
   ).data
-  const openerSnapshot = useLocalWorkspaceOpeners(local && (!openSystemFile || contextIsDirectory))
+  const openerSnapshot = useLocalWorkspaceOpeners(
+    local && (!openSystemFile || contextIsDirectory),
+    t
+  )
   const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
   const openers = openerSnapshot.data
     ? visibleWorkspaceOpeners(
@@ -212,28 +215,22 @@ export function WorkspaceFileToolbar({
     : openerSnapshot.settled
       ? []
       : null
-  const shortcutError = local
-    ? workspaceOpenerShortcutErrorMessage(
-        openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError,
-        t
-      )
-    : undefined
+  const shortcutError = openerSnapshot.shortcutMessage
   const visibleShortcutError =
     dismissedShortcutError &&
     dismissedShortcutError.data === openerSnapshot.data &&
     dismissedShortcutError.error === shortcutError
       ? undefined
       : shortcutError
-  const openerRetryItem: ActionMenuItem | null =
-    openerSnapshot.failure || shortcutError
-      ? {
-          testId: 'workspace-file-opener-retry',
-          icon: RefreshCw,
-          label: t('workbench.workspace_openers_refresh'),
-          description: shortcutError ?? t('workbench.workspace_openers_load_failed'),
-          onSelect: () => openerSnapshot.refresh(),
-        }
-      : null
+  const openerRetryItem: ActionMenuItem | null = openerSnapshot.errorMessage
+    ? {
+        testId: 'workspace-file-opener-retry',
+        icon: RefreshCw,
+        label: t('workbench.workspace_openers_refresh'),
+        description: openerSnapshot.errorMessage,
+        onSelect: () => openerSnapshot.refresh(),
+      }
+    : null
   const hostedResource = useMemo(
     () =>
       createAsyncResource(
@@ -262,7 +259,11 @@ export function WorkspaceFileToolbar({
         : undefined))
     : undefined
   const readFailureMessage =
-    readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null
+    readFailure && readFailure !== dismissedReadFailure
+      ? readFailure === openerSnapshot.failure
+        ? openerSnapshot.errorMessage
+        : formatOperationError(readFailure.error, t('operation_errors.workspace_file_action'))
+      : null
   const actionError = operationError ?? readFailureMessage ?? visibleShortcutError ?? null
   const displayedShortcutError =
     operationError || readFailureMessage ? undefined : visibleShortcutError
@@ -366,7 +367,7 @@ export function WorkspaceFileToolbar({
         testId: 'workspace-file-opener-retry',
         icon: RefreshCw,
         label: t('workbench.workspace_openers_refresh'),
-        description: t('workbench.workspace_openers_load_failed'),
+        description: workspaceOpenersLoadErrorMessage(systemOpeners.error, t),
         onSelect: () => systemOpenersResource.reload(),
       })
     } else if (systemOpeners.status !== 'ready' || items.length === 0) {
