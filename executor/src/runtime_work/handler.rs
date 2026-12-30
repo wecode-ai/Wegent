@@ -273,6 +273,8 @@ pub(super) use supervisor::supervisor_deadline;
 mod assistant_history_pagination;
 mod generated_issue_title;
 mod keybindings;
+mod reply_prediction_learning;
+mod reply_prediction_learning_distill;
 mod system;
 mod tasks;
 mod text_generation;
@@ -685,6 +687,10 @@ pub struct RuntimeWorkRpcHandler {
     active_text_generations: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
     active_task_predictions: Arc<Mutex<HashMap<String, HashSet<String>>>>,
     antigravity_prediction_permits: Arc<tokio::sync::Semaphore>,
+    pending_reply_predictions: Arc<Mutex<reply_prediction_learning::PendingReplyPredictions>>,
+    pending_reply_prediction_count: Arc<AtomicUsize>,
+    reply_prediction_learning_cache:
+        Arc<Mutex<reply_prediction_learning::ReplyPredictionLearningCache>>,
     training_preflights: Arc<Mutex<HashMap<String, stand_in_training_progress::TrainingPreflight>>>,
     active_codex_transcript_items: Arc<Mutex<HashMap<String, ActiveCodexTranscriptItems>>>,
     codex_transcript_navigation_cache: Arc<Mutex<HashMap<String, CachedCodexTranscriptNavigation>>>,
@@ -1438,6 +1444,13 @@ impl RuntimeWorkRpcHandler {
             active_text_generations: Arc::new(Mutex::new(HashMap::new())),
             active_task_predictions: Arc::new(Mutex::new(HashMap::new())),
             antigravity_prediction_permits: Arc::new(tokio::sync::Semaphore::new(2)),
+            pending_reply_predictions: Arc::new(Mutex::new(
+                reply_prediction_learning::PendingReplyPredictions::default(),
+            )),
+            pending_reply_prediction_count: Arc::new(AtomicUsize::new(0)),
+            reply_prediction_learning_cache: Arc::new(Mutex::new(
+                reply_prediction_learning::ReplyPredictionLearningCache::default(),
+            )),
             training_preflights: Default::default(),
             active_codex_transcript_items: Arc::new(Mutex::new(HashMap::new())),
             codex_transcript_navigation_cache: Arc::new(Mutex::new(HashMap::new())),

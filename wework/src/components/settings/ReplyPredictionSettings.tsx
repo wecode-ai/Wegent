@@ -2,6 +2,7 @@ import { updateAppPreferences, type AppPreferencesPatch } from '@/desktop/appPre
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useState } from 'react'
+import { ReplyPredictionLearningSettings } from './ReplyPredictionLearningSettings'
 import { SettingsRow, SettingsSwitch } from './settings-ui'
 
 export function ReplyPredictionSettings() {
@@ -9,6 +10,7 @@ export function ReplyPredictionSettings() {
   const state = useAppPreferencesState()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(false)
+  const enabled = state?.preferences.replyPredictionsEnabled ?? false
   async function save(patch: AppPreferencesPatch) {
     setSaving(true)
     setError(false)
@@ -29,9 +31,9 @@ export function ReplyPredictionSettings() {
         description={t('workbench.reply_prediction_description')}
         children={
           <SettingsSwitch
-            checked={state?.preferences.replyPredictionsEnabled ?? false}
+            checked={enabled}
             disabled={!state?.loaded || saving}
-            onCheckedChange={enabled => void save({ replyPredictionsEnabled: enabled })}
+            onCheckedChange={next => void save({ replyPredictionsEnabled: next })}
             aria-label={t('workbench.reply_prediction_enable')}
             data-testid="reply-prediction-enabled"
           />
@@ -42,6 +44,7 @@ export function ReplyPredictionSettings() {
           {t('workbench.reply_prediction_save_failed')}
         </p>
       )}
+      {enabled && <ReplyPredictionLearningSettings disabled={!state?.loaded || saving} />}
     </div>
   )
 }

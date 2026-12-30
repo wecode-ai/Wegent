@@ -152,36 +152,40 @@ export function createCollaboration(
   const issueListeners = new Set<IssueListener>()
   const workspace = client ? createSharedWorkspaceHttpApi(client) : null
   const mentionIndexes = createRequestCache()
-  const sources = [
-    ...(client ? [backendSource(client)] : []),
-    ...(phone ? [phoneSource(phone)] : []),
-  ]
-  const cloudProjects = createAsyncResource<Project[]>('cloud-projects', async signal => {
-    const page = await requireService(client).get<Page<Project>>('/v1/cloud-projects', { signal })
-    return page.items.map(project => ({
-      ...project,
-      id: String(project.id),
-      project_store: 'backend' as const,
-    }))
-  })
-  const localProjects = createAsyncResource<Project[]>('local-projects', async signal => {
-    const records = await requireService(phone).request<LocalLoopItemRecord[]>(
-      'projects.list',
-      {},
-      undefined,
-      signal
-    )
-    return records
-      .filter(record => record.metadata.project_store !== 'backend')
-      .map(localCollaborationProject)
-  })
+  const backendSources = client ? [backendSource(client)] : []
+  const phoneSources = phone ? [phoneSource(phone)] : []
+  const createCloudProjects = () =>
+    createAsyncResource<Project[]>('cloud-projects', async signal => {
+      const page = await requireService(client).get<Page<Project>>('/v1/cloud-projects', { signal })
+      return page.items.map(project => ({
+        ...project,
+        id: String(project.id),
+        project_store: 'backend' as const,
+      }))
+    })
+  const createLocalProjects = () =>
+    createAsyncResource<Project[]>('local-projects', async signal => {
+      const records = await requireService(phone).request<LocalLoopItemRecord[]>(
+        'projects.list',
+        {},
+        undefined,
+        signal
+      )
+      return records
+        .filter(record => record.metadata.project_store !== 'backend')
+        .map(localCollaborationProject)
+    })
+  let cloudProjects = createCloudProjects()
+  let localProjects = createLocalProjects()
   const agents = createAsyncResource(
     'agents',
     async () =>
-      (await requireService(workspace).resources.list({ market: true, discovery: true })).agents
+      (await requireService(workspace).resources.list({ market: true, discovery: true })).agents,
+    { refreshOnSubscribe: true }
   )
   return {
-    sources,
+    backendSources,
+    phoneSources,
     changed: (target: IssueTarget, updated?: Issue) =>
       issueListeners.forEach(listener => listener(target, updated)),
     onChange(listener: IssueListener) {
@@ -200,8 +204,16 @@ export function createCollaboration(
       return requireService(source.myWork?.page ?? null)
     },
     personal,
-    cloudProjects,
-    localProjects,
+    get cloudProjects() {
+      return cloudProjects
+    },
+    get localProjects() {
+      return localProjects
+    },
+    invalidateProjects(store: 'local' | 'backend') {
+      if (store === 'local') localProjects = createLocalProjects()
+      else cloudProjects = createCloudProjects()
+    },
     agents,
     userId,
     hasPhone: !!phone,

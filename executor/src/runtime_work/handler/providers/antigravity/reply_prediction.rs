@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use wegent_acp_harness::{AcpError, AcpSession, ApprovalMode, Control, Event, SessionStart};
 
 use super::{antigravity_profile_root, catalog, ANTIGRAVITY_ID};
-use crate::agents::{parse_prediction_text, REPLY_PREDICTION_PROMPT};
+use crate::agents::{build_prediction_prompt, parse_prediction_text};
 use crate::runtime_work::handler::{
     acp_providers::app_key,
     acp_sessions::AcpSessionLease,
@@ -262,6 +262,7 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn predict_antigravity_reply(
         &self,
         source: AntigravityPredictionSource,
+        style_guidance: Option<&str>,
         mut cancellation: oneshot::Receiver<()>,
     ) -> Result<Value, AppIpcError> {
         let started = Instant::now();
@@ -354,6 +355,7 @@ impl RuntimeWorkRpcHandler {
                 &source,
                 &launch,
                 billing.as_ref(),
+                style_guidance,
                 &owner_lease,
                 active_lease.as_ref(),
                 &mut cancellation,
@@ -411,6 +413,7 @@ impl RuntimeWorkRpcHandler {
         source: &AntigravityPredictionSource,
         launch: &wegent_acp_harness::Launch,
         billing: Option<&app_key::turn::Billing>,
+        style_guidance: Option<&str>,
         owner_lease: &AcpSessionLease<ParkedSession>,
         active_lease: Option<&AcpSessionLease<ParkedSession>>,
         cancellation: &mut oneshot::Receiver<()>,
@@ -577,8 +580,9 @@ impl RuntimeWorkRpcHandler {
             Aborted,
         }
         let poll_result = {
+            let prompt_text = build_prediction_prompt(style_guidance);
             let prompt = session.prompt(
-                vec![json!({"type": "text", "text": REPLY_PREDICTION_PROMPT})],
+                vec![json!({"type": "text", "text": prompt_text})],
                 actions,
                 |event| match event {
                     Event::Permission { request_id, .. } => {

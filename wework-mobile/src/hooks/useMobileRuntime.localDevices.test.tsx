@@ -1,3 +1,4 @@
+import type { PhoneLocalModelStore } from '@/services/phoneLocalModels'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +17,7 @@ import { useMobileRuntime, type MobileRuntimeState } from './useMobileRuntime'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const mocks = vi.hoisted(() => ({
+  transcriptRunning: false,
   cloudConnection: { connected: true, error: null as Error | null },
   disconnected: { connected: false, error: null as Error | null },
   cloudListeners: new Set<() => void>(),
@@ -82,7 +84,7 @@ vi.mock('@/services/runtimeStream', () => ({
       return false
     }
     async getTranscript(address: { taskId: string }) {
-      return { taskId: address.taskId, running: false, messages: [] }
+      return { taskId: address.taskId, running: mocks.transcriptRunning, messages: [] }
     }
     async subscribe() {
       return mocks.unsubscribe
@@ -201,6 +203,7 @@ function nativeFixture() {
 // api/devices.test.ts (device routing), useRuntimeTaskRouteRestoration.test.tsx (task ownership).
 describe('native phone device inventory publication', () => {
   let fixture: ReturnType<typeof nativeFixture>
+  let models: PhoneLocalModelStore | undefined
   let state: MobileRuntimeState
   let renderer: ReactTestRenderer | undefined
   function Harness({
@@ -210,7 +213,7 @@ describe('native phone device inventory publication', () => {
     session?: RuntimeSessionConfig | null
     backendUserId?: number
   }) {
-    state = useMobileRuntime(session, backendUserId, { runtime: fixture.runtime })
+    state = useMobileRuntime(session, backendUserId, { runtime: fixture.runtime, models })
     return null
   }
   const phone = () => state.devices.find(device => device.device_id === phoneId)
@@ -226,6 +229,8 @@ describe('native phone device inventory publication', () => {
   }
 
   beforeEach(async () => {
+    models = undefined
+    mocks.transcriptRunning = false
     mocks.preferences.clear()
     mocks.cloudConnection = { connected: true, error: null }
     mocks.cloudListeners.clear()
@@ -742,6 +747,167 @@ describe('native phone device inventory publication', () => {
     expect(sent.modelOptions.permissionMode).toBe('workspace-write')
     expect(sent.modelOptions).not.toHaveProperty('commandApproval')
     expect(sent.modelSelection.options).toEqual(sent.modelOptions)
+  })
+
+  it('retries pending phone capabilities once when a transcript confirms a missed terminal event', async () => {
+    const sync = vi.fn().mockResolvedValue(undefined)
+    models = { sync, hasPendingCatalog: () => true } as unknown as PhoneLocalModelStore
+    const phoneWork = { ...cloudWork, chats: [{ ...cloudWork.chats[0]!, deviceId: phoneId }] }
+    mocks.listWork.mockImplementation(async (id: string) =>
+      id === phoneId ? phoneWork : emptyWork
+    )
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(phoneId))
+    const before = sync.mock.calls.length
+    expect(before).toBeGreaterThan(0)
+    mocks.transcriptRunning = false
+    await act(() => state.openConversation(state.conversations[0]!))
+    expect(sync).toHaveBeenCalledTimes(before)
+    mocks.transcriptRunning = true
+    await act(() => state.refreshConversation())
+    mocks.transcriptRunning = false
+    await act(() => state.refreshConversation())
+    expect(sync).toHaveBeenCalledTimes(before + 1)
+    await act(() => state.refreshConversation())
+    expect(sync).toHaveBeenCalledTimes(before + 1)
+  })
+
+  it.each(['getHomeDirectory', 'createDirectory'] as const)(
+    'stops a phone cloud-model send when the account changes during %s',
+    async operation => {
+      await mount()
+      await publish('running')
+      await act(() => state.selectDevice(phoneId))
+      await act(() => state.selectModel(state.models.find(model => model.name === 'public-model')!))
+      const gate = Promise.withResolvers<void>()
+      const home = vi.spyOn(state.api, 'getHomeDirectory').mockImplementation(async () => {
+        if (operation === 'getHomeDirectory') await gate.promise
+        return '/home/phone'
+      })
+      const mkdir = vi.spyOn(state.api, 'createDirectory').mockImplementation(async () => {
+        if (operation === 'createDirectory') await gate.promise
+      })
+      const createTask = vi.spyOn(state.api, 'createConversation')
+      let send!: Promise<boolean>
+      await act(async () => {
+        send = state.send('draft')
+      })
+      expect(home).toHaveBeenCalledOnce()
+      if (operation === 'createDirectory') expect(mkdir).toHaveBeenCalledOnce()
+      await act(async () => {
+        renderer!.update(<Harness backendUserId={8} />)
+      })
+      await act(async () => {
+        gate.resolve()
+        expect(await send).toBe(false)
+      })
+      if (operation === 'getHomeDirectory') expect(mkdir).not.toHaveBeenCalled()
+      expect(createTask).not.toHaveBeenCalled()
+      expect(state.currentAddress).toBeNull()
+      expect(state.sending).toBe(false)
+      expect(state.error).toContain('账号已变化')
+    }
+  )
+
+  it('explains an unavailable cloud selection before the first phone message', async () => {
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(phoneId))
+    const chosen = state.models.find(model => model.name === 'public-model')!
+    expect(chosen).toBeDefined()
+    await act(() => state.selectModel(chosen))
+    await act(() => {
+      mocks.cloudConnection = { connected: false, error: null }
+      mocks.cloudListeners.forEach(listener => listener())
+    })
+    expect(state.modelConnectionIssue?.error).toContain('云端模型暂不可用')
+    mocks.reconnectCloud.mockClear()
+    await act(async () => state.modelConnectionIssue?.retry?.())
+    expect(mocks.reconnectCloud).toHaveBeenCalledOnce()
+    await act(async () => {
+      expect(await state.send('hold')).toBe(false)
+    })
+    expect(mocks.send).not.toHaveBeenCalled()
+    await act(() => {
+      mocks.cloudConnection = { connected: true, error: null }
+      mocks.cloudListeners.forEach(listener => listener())
+    })
+    expect(state.selectedModel?.name).toBe('public-model')
+    expect(state.modelConnectionIssue).toBeUndefined()
+    expect(state.modelsError).toBeNull()
+  })
+
+  it('does not send a queued phone message with a different cloud account', async () => {
+    const phoneWork = { ...cloudWork, chats: [{ ...cloudWork.chats[0]!, deviceId: phoneId }] }
+    mocks.listWork.mockImplementation(async (id: string) =>
+      id === phoneId ? phoneWork : emptyWork
+    )
+    mocks.transcriptRunning = true
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(phoneId))
+    await act(() => state.openConversation(state.conversations[0]!))
+    await act(() => state.selectModel(state.models.find(model => model.name === 'public-model')!))
+    const actions = state.followUp!
+    await act(async () => {
+      await actions.submit('queue', 'first account', [])
+    })
+    expect(actions.queue!.getSnapshot()).toMatchObject([{ status: 'queued' }])
+    await act(async () => {
+      renderer!.update(<Harness backendUserId={8} />)
+    })
+    mocks.transcriptRunning = false
+    await act(() => state.refreshConversation())
+    const failed = actions.queue!.getSnapshot()[0]!
+    expect(failed).toMatchObject({
+      status: 'failed',
+      content: 'first account',
+      error: expect.stringContaining('原账号'),
+    })
+    await act(async () => actions.queue!.expedite(failed.id, 'queue'))
+    expect(
+      fixture.native.requestAsync.mock.calls.some(
+        ([input]) => input.method === 'runtime.tasks.send'
+      )
+    ).toBe(false)
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('keeps the cloud selection on a phone conversation without sending while disconnected', async () => {
+    const phoneWork = { ...cloudWork, chats: [{ ...cloudWork.chats[0]!, deviceId: phoneId }] }
+    mocks.listWork.mockImplementation(async (id: string) =>
+      id === phoneId ? phoneWork : emptyWork
+    )
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(phoneId))
+    await act(() => state.openConversation(state.conversations[0]!))
+    const chosen = state.models.find(model => model.name === 'public-model')!
+    expect(chosen).toBeDefined()
+    await act(() => state.selectModel(chosen))
+    const connect = (connected: boolean) =>
+      act(() => {
+        mocks.cloudConnection = { connected, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+    await connect(false)
+    expect(state.modelConnectionIssue?.error).toContain('云端模型暂不可用')
+    const before = state.messages
+    await act(async () => {
+      expect(await state.send('hold')).toBe(false)
+    })
+    expect(state.messages).toBe(before)
+    await connect(true)
+    expect(state.modelConnectionIssue).toBeUndefined()
+    expect(state.modelsError).toBeNull()
+    expect(
+      fixture.native.requestAsync.mock.calls.some(
+        ([input]) => input.method === 'runtime.tasks.send'
+      )
+    ).toBe(false)
+    expect(state.selectedModel?.name).toBe('public-model')
+    expect(mocks.send).not.toHaveBeenCalled()
   })
 
   it('shows loading only while the first selected phone query is actually pending', async () => {

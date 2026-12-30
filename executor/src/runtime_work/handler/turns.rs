@@ -1553,7 +1553,7 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    fn turn_runs_active_goal(&self, turn: &SpawnTurnRequest) -> bool {
+    pub(super) fn turn_runs_active_goal(&self, turn: &SpawnTurnRequest) -> bool {
         if turn
             .request
             .extra
@@ -1567,7 +1567,7 @@ impl RuntimeWorkRpcHandler {
             return string_field(goal, "status").as_deref().unwrap_or("active") == "active";
         }
         // A queued follow-up must not replace the native /goal recovery request.
-        if is_claude_runtime(&turn.runtime)
+        if (is_claude_runtime(&turn.runtime) || turn.runtime == "acp")
             && !super::claude_turns::is_claude_goal_invocation(&turn.request)
         {
             return false;

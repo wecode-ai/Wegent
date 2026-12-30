@@ -315,7 +315,7 @@ fn describe_tools(mut catalog: Value) -> Value {
     if let Some(tools) = catalog.as_array_mut() {
         for tool in tools {
             let description = match tool.get("name").and_then(Value::as_str) {
-                Some("run_steps") => "Run known desktop actions and checks in order for a named app or window. Steps can locate fresh controls by role/name and use wait_for or expect. Stops at the first failure. Set observe:{} to return one accessibility diff after the batch. Add include_screenshot:true to observe when visual detail is required. Use run_script for branching. See get_guide(topic: batching) for details.",
+                Some("run_steps") => "Use list_windows to choose pid and window_id. Batch known actions with fresh element_token values or window coordinates. Use delivery_mode:background. Stops at the first failure. Set observe:{} for one final accessibility diff, or observe:{include_screenshot:true} for an image. Use run_script to look up controls or branch between actions.",
                 Some("run_script") => {
                     if let Some(properties) = tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) {
                         properties.insert("state_mode".into(), json!({
@@ -324,7 +324,9 @@ fn describe_tools(mut catalog: Value) -> Value {
                             "description": "Opt in to a mutable JSON object named state (4 KiB). Reuse the previous successful call's values in this conversation, or reset before running. Omit for a one-off script."
                         }));
                     }
-                    "Run bounded JavaScript with only the cua desktop API. Bind an app with await cua.getApp(nameOrBundleId), observe with app.getState or query, and branch or loop over actions. For multiple calls set state_mode:reuse and store reusable JSON values or app references in state. Rebind apps from their saved names or IDs. See get_guide(topic: batching)."
+                    let description = tool["description"].as_str().unwrap_or_default();
+                    tool["description"] = json!(format!("{description} Set state_mode:reuse to share up to 4 KiB of JSON via state across calls. Rebind apps using saved names or IDs. Check current state before acting."));
+                    continue;
                 },
                 Some("get_window_state") => "Read a window's accessibility tree and screenshot. For text-first reads set include_screenshot:false. Use query to narrow the tree and since:latest for subsequent reads of the same target and query. Prefer current element_token values to coordinates. Tokens expire when a new tree snapshot replaces them. A screenshot-only read preserves current accessibility tokens. Use only pixels from the current screenshot for coordinate actions.",
                 _ => continue,

@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
+  readStoredConversation,
   submitAcpMessageSequence,
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
@@ -609,10 +610,167 @@ export function createDesktopScenario({
       await selectRiskyCommandApproval(control, 'manual')
 
       const nonce = randomBytes(5).toString('hex')
+      const swarmReply = `ANTIGRAVITY_SWARM_${nonce}`
+      const swarmOption = testId('slash-command-option-swarm')
+      const swarmPill = testId('swarm-mode-pill')
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/swarm' })
+      await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      await capture('antigravity-01b-swarm-menu.png')
+      // Re-focus if screenshot capture dismissed the popover before clicking.
+      if (Number(await control.command('getElementCount', swarmOption)) === 0) {
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/swarm' })
+        await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      }
+      await control.command('clickWhenEnabled', swarmOption)
+      await control.command('waitFor', swarmPill, { visible: true, timeoutMs: uiTimeoutMs })
+      await capture('antigravity-01c-swarm-pill.png')
+      await control.command('clickWhenEnabled', testId('cancel-swarm-mode-button'))
+      await control.command('waitFor', swarmPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/蜂群' })
+      await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', swarmOption)
+      await control.command('waitFor', swarmPill, { visible: true, timeoutMs: uiTimeoutMs })
+
       const leaf = `antigravity-stop-${nonce}.txt`
       const artifact = join(workspacePath, leaf)
       const sendTask = prompt =>
         send(control, ACTIVE_COMPOSER_SELECTOR, testId('send-message-button'), prompt)
+      await sendTask(replyPrompt(swarmReply))
+      await control.command('waitFor', swarmPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', ASSISTANT, {
+        text: swarmReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(modelFixture.receivedModel(swarmReply, model.model_id))
+      assert.ok(modelFixture.receivedSwarmPrompt(swarmReply))
+      const swarmTask = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.ok(swarmTask?.taskId)
+      await until(
+        () => readStoredConversation(executorHome, swarmTask.taskId),
+        messages =>
+          messages.some(
+            message =>
+              message.role === 'user' &&
+              typeof message.content === 'string' &&
+              message.content.startsWith('/swarm ') &&
+              message.content.includes(swarmReply)
+          ),
+        'The persisted Antigravity conversation did not record the /swarm prefix',
+        uiTimeoutMs
+      )
+      const nativeCommands = await until(
+        async () => {
+          const catalog = await rpc('runtime.composer.catalog.read', {
+            taskId: swarmTask.taskId,
+          })
+          return catalog?.nativeCommands ?? []
+        },
+        commands =>
+          Array.isArray(commands) &&
+          commands.some(
+            command =>
+              typeof command?.name === 'string' &&
+              !['swarm', 'goal', 'plan'].includes(command.name)
+          ),
+        'Existing Antigravity session did not publish native slash commands before dedup checks',
+        uiTimeoutMs
+      )
+      const visibleNativeCommand = nativeCommands.find(
+        command =>
+          typeof command?.name === 'string' && !['swarm', 'goal', 'plan'].includes(command.name)
+      )
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+        value: `/${visibleNativeCommand.name}`,
+      })
+      await control.command(
+        'waitFor',
+        testId(`slash-command-option-runtime-command-${visibleNativeCommand.name}`),
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/swarm' })
+      await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('slash-command-option-runtime-command-swarm')
+          )
+        ),
+        0,
+        'Existing Antigravity sessions must not duplicate native /swarm alongside Swarm mode'
+      )
+
+      const goalReply = `ANTIGRAVITY_GOAL_${nonce}`
+      const goalOption = testId('slash-command-option-goal')
+      const goalPill = testId('goal-draft-pill')
+      const goalStatusBar = testId('goal-status-bar')
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/goal' })
+      await control.command('waitFor', goalOption, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('slash-command-option-runtime-command-goal')
+          )
+        ),
+        0,
+        'Existing Antigravity sessions must not duplicate native /goal alongside Goal mode'
+      )
+      await control.command('clickWhenEnabled', goalOption)
+      await control.command('waitFor', goalPill, { visible: true, timeoutMs: uiTimeoutMs })
+      await sendTask(replyPrompt(goalReply))
+      await control.command('waitFor', goalPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', ASSISTANT, {
+        text: goalReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(modelFixture.receivedModel(goalReply, model.model_id))
+      assert.ok(modelFixture.receivedGoalPrompt(goalReply))
+      await control.command('waitFor', goalStatusBar, { visible: false, timeoutMs: uiTimeoutMs })
+      const completedGoal = await rpc('runtime.tasks.goal.get', { taskId: swarmTask.taskId })
+      assert.equal(completedGoal.goal?.status, 'complete')
+      assert.ok(completedGoal.goal?.objective?.includes(goalReply))
+      const clearedGoal = await rpc('runtime.tasks.goal.clear', { taskId: swarmTask.taskId })
+      assert.equal(clearedGoal.cleared, true)
+      const afterClearGoal = await rpc('runtime.tasks.goal.get', { taskId: swarmTask.taskId })
+      assert.equal(afterClearGoal.goal, null)
+
+      const planReply = `ANTIGRAVITY_PLAN_${nonce}`
+      const planOption = testId('slash-command-option-plan')
+      const planPill = testId('plan-mode-pill')
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/plan' })
+      await control.command('waitFor', planOption, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('slash-command-option-runtime-command-plan')
+          )
+        ),
+        0,
+        'Existing Antigravity sessions must not duplicate native /plan alongside Plan mode'
+      )
+      await control.command('clickWhenEnabled', planOption)
+      await control.command('waitFor', planPill, { visible: true, timeoutMs: uiTimeoutMs })
+      await sendTask(replyPrompt(planReply))
+      await control.command('waitFor', ASSISTANT, {
+        text: planReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(modelFixture.receivedModel(planReply, model.model_id))
+      assert.ok(modelFixture.receivedPlanPrompt(planReply))
+      await control.command('clickWhenEnabled', testId('cancel-plan-mode-button'))
+      await control.command('waitFor', planPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+
       await sendTask(
         `Use one terminal command to create ${leaf} in the current project. Run precisely: printf '%s' 'ACP-STOP' > '${leaf}'. Do not use another tool.`
       )

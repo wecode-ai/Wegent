@@ -195,7 +195,8 @@ async fn cancelled_prediction_does_not_wait_for_marketplace_or_start_the_process
     let _editing = client.state.begin_marketplace_edit().await.unwrap();
     let (cancel, cancelled) = oneshot::channel();
     let request = ExecutionRequest::default();
-    let mut prediction = Box::pin(client.predict_reply("source", None, &request, None, cancelled));
+    let mut prediction =
+        Box::pin(client.predict_reply("source", None, &request, None, None, cancelled));
     assert!(futures_util::poll!(&mut prediction).is_pending());
     cancel.send(()).unwrap();
     assert_eq!(

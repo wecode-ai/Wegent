@@ -29,3 +29,11 @@ Predictions use fresh authentication for the conversation's selected model witho
 When a suggestion appears, click “Accept suggestion · Tab” or press Tab, Right Arrow, or Enter to insert it as a draft, then edit and send.
 
 In Wework, `/model` and the model button open the same selector. Suggestions stay hidden while this menu is open and return when it closes, preventing acceptance keys from conflicting with menu navigation.
+
+## Learn my reply style
+
+In **Settings → General → AI assistance**, enabling **Predict next reply** reveals the **Learn my reply style** switch. It is off by default and remains off after upgrading from earlier versions.
+
+When enabled, the local executor captures redacted pairs of predicted suggestions vs. your actual follow-up replies (rolling cap of 300 samples) and periodically distills recurring style habits on the configured cadence (6 / 24 / 72 hours, or custom 1–720 hours; default 6h). Candidate style profiles are evaluated offline on held-out samples with swapped-order blind judging and applied only when verified without regressions. The learned style is appended to the ephemeral prediction turn prompt so the parent conversation's prompt cache prefix stays intact.
+
+You can customize the **Learning model** (defaults to the available default model), **Cadence**, and **Pinned preferences** (never overwritten by distillation), or expand **Style report** to inspect sample breakdown, edit the learned style directly, trigger **Run now**, **Undo**, or **Clear data**. Turning the switch off stops capture, periodic runs, and prompt injection while letting you inspect or clear saved data.

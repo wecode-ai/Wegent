@@ -198,32 +198,21 @@ export class RendererStorageStore {
   }
 
   update(update: RendererStorageUpdate): Promise<void> {
+    return this.write(() => this.applyUpdate(update))
+  }
+
+  /** One tracked write, so that closing the store waits for the whole cleanup. */
+  removeByPrefix(prefix: string): Promise<void> {
     return this.write(async () => {
       const state = await this.readFile()
       if (this.readFailure) throw this.readFailure
-      const seed = state ? null : this.pendingSeed
-      const previous = state?.entries ?? this.pendingSeed ?? {}
-      const entries = Object.create(null) as Record<string, string>
-      if (!update.clear) {
-        for (const [key, value] of Object.entries(previous)) {
-          entries[key] = value
-        }
-      }
-      for (const [key, value] of Object.entries(update.changes)) {
-        if (value === null) {
-          delete entries[key]
-        } else {
-          entries[key] = value
-        }
-      }
-      await this.beforeUpdate?.(previous, entries)
-      await this.writeFile({ version: 1, entries })
-      if (seed) this.retirements = undefined
-      else if (update.clear) this.retirements?.clear()
-      for (const [key, value] of Object.entries(update.changes)) this.indexRetirement(key, value)
-      this.notifyUpdate({
-        clear: update.clear,
-        changes: { ...(!update.clear ? seed : null), ...update.changes },
+      const keys = Object.keys(state?.entries ?? this.pendingSeed ?? {}).filter(key =>
+        key.startsWith(prefix)
+      )
+      if (keys.length === 0) return
+      await this.applyUpdate({
+        clear: false,
+        changes: Object.fromEntries(keys.map(key => [key, null])),
       })
     })
   }
@@ -237,6 +226,35 @@ export class RendererStorageStore {
       await this.writeFile({ version: 1, entries: {} })
       this.retirements?.clear()
       await this.writeOriginFile({ version: 1, origins: [] })
+    })
+  }
+
+  private async applyUpdate(update: RendererStorageUpdate): Promise<void> {
+    const state = await this.readFile()
+    if (this.readFailure) throw this.readFailure
+    const seed = state ? null : this.pendingSeed
+    const previous = state?.entries ?? this.pendingSeed ?? {}
+    const entries = Object.create(null) as Record<string, string>
+    if (!update.clear) {
+      for (const [key, value] of Object.entries(previous)) {
+        entries[key] = value
+      }
+    }
+    for (const [key, value] of Object.entries(update.changes)) {
+      if (value === null) {
+        delete entries[key]
+      } else {
+        entries[key] = value
+      }
+    }
+    await this.beforeUpdate?.(previous, entries)
+    await this.writeFile({ version: 1, entries })
+    if (seed) this.retirements = undefined
+    else if (update.clear) this.retirements?.clear()
+    for (const [key, value] of Object.entries(update.changes)) this.indexRetirement(key, value)
+    this.notifyUpdate({
+      clear: update.clear,
+      changes: { ...(!update.clear ? seed : null), ...update.changes },
     })
   }
 
