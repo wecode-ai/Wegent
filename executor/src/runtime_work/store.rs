@@ -2948,6 +2948,20 @@ impl RuntimeWorkStore {
             .unwrap_or_else(|| task_id.to_owned())
     }
 
+    pub(super) fn resolve_sidebar_task_identity(
+        &self,
+        task_id: &str,
+    ) -> Option<(String, Option<String>)> {
+        self.refresh_index_from_disk_if_changed();
+        self.index.lock().ok().and_then(|index| {
+            index
+                .tasks
+                .get(task_id)
+                .or_else(|| index.task_by_native_id(task_id))
+                .map(|task| (task.local_task_id.clone(), task.thread_id.clone()))
+        })
+    }
+
     pub(super) fn is_loaded_task_archived_or_deleted(&self, local_task_id: &str) -> bool {
         self.index.lock().ok().is_some_and(|index| {
             index

@@ -1044,6 +1044,7 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         let mut accepted = true;
+        let mut previous_sidebar_key: Option<String> = None;
         let home = request.filter(|_| durable_switch).map(|request| {
             crate::agents::instance_home::request_home(request)
                 .unwrap_or_else(crate::agents::wework_codex_home)
@@ -1069,6 +1070,7 @@ impl RuntimeWorkRpcHandler {
                 accepted = false;
                 return;
             }
+            previous_sidebar_key = super::sidebar::sidebar_task_id(link).map(str::to_owned);
             let measured_bytes = previous_size
                 .as_ref()
                 .filter(|(prev, _)| link.thread_id.as_deref() == Some(prev.as_str()))
@@ -1143,6 +1145,12 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
+        if accepted && previous_sidebar_key.as_deref() != Some(thread_id) {
+            super::sidebar::schedule_sidebar_task_key_migration(
+                &[previous_sidebar_key.as_deref(), Some(local_task_id)],
+                thread_id,
+            );
+        }
         accepted
     }
 
@@ -1214,11 +1222,19 @@ impl RuntimeWorkRpcHandler {
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
         drop(routing);
 
-        self.store.update_task_thread(&local_task_id, |link| {
+        let mut previous_sidebar_key: Option<String> = None;
+        let updated = self.store.update_task_thread(&local_task_id, |link| {
+            previous_sidebar_key = super::sidebar::sidebar_task_id(link).map(str::to_owned);
             link.thread_id = Some(thread_id.to_owned());
             clear_runtime_handle_messages(link);
             link.updated_at = now_ms();
         });
+        if updated.is_some() && previous_sidebar_key.as_deref() != Some(thread_id) {
+            super::sidebar::schedule_sidebar_task_key_migration(
+                &[previous_sidebar_key.as_deref(), Some(&local_task_id)],
+                thread_id,
+            );
+        }
         self.replay_codex_notifications(pending_replay);
         true
     }

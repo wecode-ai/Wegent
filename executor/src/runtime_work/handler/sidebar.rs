@@ -7,36 +7,106 @@ use serde_json::Value;
 use crate::local::app_ipc::AppIpcError;
 
 use super::{
-    activate_codex_global_project, bool_field, is_codex_runtime,
-    reorder_codex_global_project_thread, reorder_codex_global_projects,
-    set_codex_global_project_appearance, set_codex_global_project_pinned,
-    set_codex_global_thread_pinned, sidebar_mutation_response, string_field,
-    sync_codex_global_remote_projects, workspace_path, CodexGlobalRemoteProject,
-    RemoteProjectsSyncOptions, RuntimeTaskLink, RuntimeWorkRpcHandler,
+    activate_codex_global_project, bool_field, log_executor_event,
+    migrate_codex_global_thread_keys, reorder_codex_global_project_thread,
+    reorder_codex_global_projects, set_codex_global_project_appearance,
+    set_codex_global_project_pinned, set_codex_global_thread_pinned_with_cleanup,
+    sidebar_mutation_response, string_field, sync_codex_global_remote_projects, workspace_path,
+    CodexGlobalRemoteProject, RemoteProjectsSyncOptions, RuntimeTaskLink, RuntimeWorkRpcHandler,
 };
 
 pub(in crate::runtime_work::handler) fn sidebar_task_id(link: &RuntimeTaskLink) -> Option<&str> {
-    if let Some(thread_id) = link
-        .thread_id
+    link.thread_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
-    {
-        return Some(thread_id);
+        .or_else(|| {
+            let local_task_id = link.local_task_id.trim();
+            (!local_task_id.is_empty()).then_some(local_task_id)
+        })
+}
+
+pub(in crate::runtime_work::handler) fn migrate_sidebar_task_keys_sync(
+    from_keys: &[Option<&str>],
+    to_key: &str,
+) {
+    let to_key = to_key.trim();
+    if to_key.is_empty() {
+        return;
     }
-    if is_codex_runtime(&link.runtime) {
-        return None;
+    let candidates: Vec<&str> = from_keys
+        .iter()
+        .flatten()
+        .map(|key| key.trim())
+        .filter(|key| !key.is_empty() && *key != to_key)
+        .collect();
+    if candidates.is_empty() {
+        return;
     }
-    let local_task_id = link.local_task_id.trim();
-    (!local_task_id.is_empty()).then_some(local_task_id)
+    if let Err(error) = migrate_codex_global_thread_keys(&candidates, to_key) {
+        log_executor_event(
+            "sidebar task key migration failed",
+            &[
+                ("from_keys", candidates.join(",")),
+                ("to_key", to_key.to_owned()),
+                ("error", error),
+            ],
+        );
+    }
+}
+
+pub(in crate::runtime_work::handler) fn schedule_sidebar_task_key_migration(
+    from_keys: &[Option<&str>],
+    to_key: &str,
+) {
+    let to_key = to_key.trim();
+    if to_key.is_empty() {
+        return;
+    }
+    let owned_from: Vec<String> = from_keys
+        .iter()
+        .flatten()
+        .map(|key| key.trim())
+        .filter(|key| !key.is_empty() && *key != to_key)
+        .map(str::to_owned)
+        .collect();
+    if owned_from.is_empty() {
+        return;
+    }
+    let owned_to = to_key.to_owned();
+    let run = move || {
+        let refs: Vec<&str> = owned_from.iter().map(String::as_str).collect();
+        if let Err(error) = migrate_codex_global_thread_keys(&refs, &owned_to) {
+            log_executor_event(
+                "sidebar task key migration failed",
+                &[
+                    ("from_keys", refs.join(",")),
+                    ("to_key", owned_to),
+                    ("error", error),
+                ],
+            );
+        }
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            handle.spawn_blocking(run);
+            return;
+        }
+    }
+    run();
 }
 
 pub(super) fn apply_sidebar_task_pin(
     link: &mut RuntimeTaskLink,
-    pinned_thread_order: impl FnOnce(&str) -> Option<usize>,
+    mut pinned_thread_order: impl FnMut(&str) -> Option<usize>,
 ) {
     if let Some(task_id) = sidebar_task_id(link) {
-        link.pinned_order = pinned_thread_order(task_id);
+        link.pinned_order = pinned_thread_order(task_id).or_else(|| {
+            let local_id = link.local_task_id.trim();
+            (!local_id.is_empty() && local_id != task_id)
+                .then(|| pinned_thread_order(local_id))
+                .flatten()
+        });
         link.pinned = link.pinned_order.is_some();
     }
 }
@@ -262,26 +332,43 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn pin_sidebar_task(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let thread_id = self.resolve_sidebar_thread_id(
-            string_field(&payload, "threadId")
-                .or_else(|| string_field(&payload, "thread_id"))
-                .ok_or_else(|| AppIpcError::new("bad_request", "threadId is required"))?,
-        );
+        let raw_thread_id = string_field(&payload, "threadId")
+            .or_else(|| string_field(&payload, "thread_id"))
+            .ok_or_else(|| AppIpcError::new("bad_request", "threadId is required"))?;
+        let (thread_id, legacy_local_id) = self.resolve_sidebar_pin_targets(raw_thread_id);
         let pinned = bool_field(&payload, "pinned")
             .ok_or_else(|| AppIpcError::new("bad_request", "pinned is required"))?;
         let before_thread_id = string_field(&payload, "beforeThreadId")
             .or_else(|| string_field(&payload, "before_thread_id"))
             .map(|thread_id| self.resolve_sidebar_thread_id(thread_id));
-        set_codex_global_thread_pinned(&thread_id, pinned, before_thread_id.as_deref())
-            .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
+        let also_unpin = (!pinned).then_some(legacy_local_id).flatten();
+        tokio::task::spawn_blocking(move || {
+            set_codex_global_thread_pinned_with_cleanup(
+                &thread_id,
+                pinned,
+                before_thread_id.as_deref(),
+                also_unpin.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| AppIpcError::new("codex_global_state_error", error.to_string()))?
+        .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
         Ok(sidebar_mutation_response(&self.device_id))
     }
 
+    fn resolve_sidebar_pin_targets(&self, raw_thread_id: String) -> (String, Option<String>) {
+        match self.store.resolve_sidebar_task_identity(&raw_thread_id) {
+            Some((local_id, Some(provider_thread_id))) if !provider_thread_id.trim().is_empty() => {
+                let resolved = provider_thread_id.trim().to_owned();
+                let legacy = (local_id != resolved).then_some(local_id);
+                (resolved, legacy)
+            }
+            Some((local_id, _)) if !local_id.trim().is_empty() => (local_id, None),
+            _ => (raw_thread_id, None),
+        }
+    }
+
     pub(super) fn resolve_sidebar_thread_id(&self, thread_id: String) -> String {
-        self.store
-            .get_task(&thread_id)
-            .and_then(|task| task.thread_id)
-            .filter(|provider_thread_id| !provider_thread_id.trim().is_empty())
-            .unwrap_or(thread_id)
+        self.resolve_sidebar_pin_targets(thread_id).0
     }
 }

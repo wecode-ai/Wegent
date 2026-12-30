@@ -5126,16 +5126,22 @@ impl RuntimeWorkRpcHandler {
         payload: &Value,
     ) {
         let presentation = user_message_presentation(payload);
+        let mut previous_sidebar_key: Option<String> = None;
+        let mut next_sidebar_key: Option<String> = None;
         let updated = if guidance_correction(payload).is_none() {
             self.store
                 .record_task_send(local_task_id, presentation.clone(), |link| {
+                    previous_sidebar_key = super::sidebar::sidebar_task_id(link).map(str::to_owned);
                     apply_send_metadata(link, thread_id, workspace_path, request, payload);
+                    next_sidebar_key = super::sidebar::sidebar_task_id(link).map(str::to_owned);
                     !link.has_platform_history()
                 })
         } else {
             self.store
                 .update_task_without_snapshot_with_transcript(local_task_id, |link| {
+                    previous_sidebar_key = super::sidebar::sidebar_task_id(link).map(str::to_owned);
                     apply_send_metadata(link, thread_id, workspace_path, request, payload);
+                    next_sidebar_key = super::sidebar::sidebar_task_id(link).map(str::to_owned);
                     clear_runtime_handle_messages(link);
                     if let Some(presentation) = presentation.clone() {
                         append_runtime_handle_user_message_presentation(
@@ -5147,6 +5153,14 @@ impl RuntimeWorkRpcHandler {
                 })
         };
         if updated.is_some() {
+            if previous_sidebar_key != next_sidebar_key {
+                if let Some(next_key) = next_sidebar_key.as_deref() {
+                    super::sidebar::schedule_sidebar_task_key_migration(
+                        &[previous_sidebar_key.as_deref(), Some(local_task_id)],
+                        next_key,
+                    );
+                }
+            }
             return;
         }
 

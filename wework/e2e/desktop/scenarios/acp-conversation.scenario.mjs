@@ -57,6 +57,8 @@ const SOURCE = 'Start a conversation with the custom ACP instance.'
 const SOURCE_REPLY = 'Custom ACP recorded the source turn.'
 const INITIAL = 'Check that this conversation runs through the OpenCode ACP instance.'
 const INITIAL_REPLY = 'OpenCode delivered the first ACP reply.'
+const SECOND_TASK = 'Start a second OpenCode ACP task for sidebar pinning and drag ordering.'
+const SECOND_TASK_REPLY = 'OpenCode delivered the second ACP task reply.'
 const RESUME = 'Verify that OpenCode resumed the same ACP session.'
 const RESUME_REPLY = 'The original OpenCode ACP session was restored.'
 const ALLOW = 'Write the allowed ACP artifact.'
@@ -625,17 +627,19 @@ export async function createDesktopScenario({
       }
       const reply = prompt.includes(RESUME)
         ? RESUME_REPLY
-        : prompt.includes(ALLOW)
-          ? ALLOW_REPLY
-          : prompt.includes(DENY)
-            ? 'The denied ACP operation finished.'
-            : prompt.includes(RECOVER)
-              ? RECOVERY_REPLY
-              : prompt.includes(ACP_ISSUE_PROMPT)
-                ? ACP_ISSUE_RESULT
-                : prompt.includes(ASSISTANT_PROMPT)
-                  ? ASSISTANT_REPLY
-                  : INITIAL_REPLY
+        : prompt.includes(SECOND_TASK)
+          ? SECOND_TASK_REPLY
+          : prompt.includes(ALLOW)
+            ? ALLOW_REPLY
+            : prompt.includes(DENY)
+              ? 'The denied ACP operation finished.'
+              : prompt.includes(RECOVER)
+                ? RECOVERY_REPLY
+                : prompt.includes(ACP_ISSUE_PROMPT)
+                  ? ACP_ISSUE_RESULT
+                  : prompt.includes(ASSISTANT_PROMPT)
+                    ? ASSISTANT_REPLY
+                    : INITIAL_REPLY
       chunk(response, { content: reply })
       finishModelStream(response, 'stop')
       return true
@@ -829,9 +833,131 @@ export async function createDesktopScenario({
         firstTurn.find(message => message.content === INITIAL)?.turnId,
         active.firstTurnId
       )
+
+      // Create a second persisted ACP task in the same project to verify real sidebar
+      // drag-reordering, pinning, restart persistence, and unpinning.
+      await control.command('hover', projectRow)
+      await control.command(
+        'clickWhenEnabled',
+        `${projectRow} ${testId('project-new-conversation-button')}`
+      )
+      await control.command('waitFor', testId('model-selector-button'), { visible: true })
+      await control.command('waitFor', toolPicker, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', toolPicker)
+      await control.command('clickWhenEnabled', openCodeTool)
+      await selectOpenCodeModel(control, providerId, uiTimeoutMs)
+      await send(control, SECOND_TASK)
+      await control.command('waitFor', ASSISTANT, {
+        text: SECOND_TASK_REPLY,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', testId('pause-response-button'), { visible: false })
+      const secondTask = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.ok(
+        secondTask?.taskId,
+        'Second ACP conversation did not create a standard runtime task'
+      )
+      assert.notEqual(
+        secondTask.taskId,
+        task.taskId,
+        'Second ACP conversation must have a distinct task ID'
+      )
+
+      const projectTaskSortable = testId(`project-runtime-task-sortable-${projectId}`)
+      const firstRowTestId = `runtime-local-task-row-${task.taskId}`
+      const secondRowTestId = `runtime-local-task-row-${secondTask.taskId}`
+      const secondRow = testId(secondRowTestId)
+      const projectFirstRow = `${projectTaskSortable} ${row}`
+      const projectSecondRow = `${projectTaskSortable} ${secondRow}`
+      await control.command('waitFor', projectFirstRow, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', projectSecondRow, { visible: true, timeoutMs: uiTimeoutMs })
+
+      const readProjectPairOrder = async () =>
+        JSON.parse(await control.command('getTestIdOrder', projectTaskSortable)).filter(
+          id => id === firstRowTestId || id === secondRowTestId
+        )
+      const readProjectTasks = async () => {
+        const listed = await requestExecutor(control, 'runtime.tasks.list', {}, uiTimeoutMs)
+        return {
+          first: findRuntimeWorkTask(listed, task.taskId),
+          second: findRuntimeWorkTask(listed, secondTask.taskId),
+        }
+      }
+
+      await until(
+        readProjectPairOrder,
+        order => order.length === 2 && order[0] === secondRowTestId && order[1] === firstRowTestId,
+        'Newer ACP task must initially appear before the older ACP task',
+        uiTimeoutMs
+      )
+      await control.command('drag', projectFirstRow, {
+        target: projectSecondRow,
+        timeoutMs: uiTimeoutMs,
+      })
+      await until(
+        readProjectPairOrder,
+        order => order.length === 2 && order[0] === firstRowTestId && order[1] === secondRowTestId,
+        'Dragging the older ACP task above the newer one did not reorder the project list',
+        uiTimeoutMs
+      )
+      await until(
+        readProjectTasks,
+        ({ first, second }) =>
+          typeof first?.sidebarOrder === 'number' &&
+          typeof second?.sidebarOrder === 'number' &&
+          first.sidebarOrder < second.sidebarOrder,
+        'ACP manual drag order did not persist in runtime.tasks.list',
+        uiTimeoutMs
+      )
+
+      const pinnedSection = testId('sidebar-pinned-section')
+      const pinnedRow = `${pinnedSection} ${row}`
+      const pinButton = testId(`runtime-local-task-mark-${task.taskId}`)
+      await control.command('hover', projectFirstRow)
+      await control.command('clickWhenEnabled', `${projectTaskSortable} ${pinButton}`)
+      await control.command('waitFor', pinnedRow, { visible: true, timeoutMs: uiTimeoutMs })
+      await until(
+        getTask,
+        summary => summary?.pinned === true,
+        'Pinning the ACP task did not persist in runtime.tasks.list',
+        uiTimeoutMs
+      )
+
       await restartDesktopApp()
       await control.command('clickWhenEnabled', testId('new-chat-button'))
       await projectMigration?.verifyRestart(control, migratedProjectId, capture)
+
+      await control.command('waitFor', pinnedRow, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        (await getTask())?.pinned,
+        true,
+        'Restart must preserve the pinned state of the ACP task'
+      )
+      await control.command('hover', pinnedRow)
+      await control.command('clickWhenEnabled', `${pinnedSection} ${pinButton}`)
+      await control.command('waitFor', pinnedRow, { visible: false, timeoutMs: uiTimeoutMs })
+      await until(
+        getTask,
+        summary => summary?.pinned === false,
+        'Unpinning the ACP task did not persist in runtime.tasks.list',
+        uiTimeoutMs
+      )
+      await until(
+        readProjectPairOrder,
+        order => order.length === 2 && order[0] === firstRowTestId && order[1] === secondRowTestId,
+        'Restart and unpin must preserve the manually dragged order of ACP tasks',
+        uiTimeoutMs
+      )
+      const persistedOrder = await readProjectTasks()
+      assert.ok(
+        typeof persistedOrder.first?.sidebarOrder === 'number' &&
+          typeof persistedOrder.second?.sidebarOrder === 'number' &&
+          persistedOrder.first.sidebarOrder < persistedOrder.second.sidebarOrder,
+        'Restart must preserve ACP sidebarOrder values in runtime.tasks.list'
+      )
+
       await reopenRuntimeConversation(control, { taskId: task.taskId, row, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', ASSISTANT, { text: SOURCE_REPLY })
       await control.command('waitFor', divider, { text: MODEL_LABEL })
@@ -979,9 +1105,15 @@ export async function createDesktopScenario({
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId(`runtime-local-task-archive-${task.taskId}`))
       await control.command('waitFor', row, { visible: false })
+      await control.command('hover', secondRow)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`runtime-local-task-archive-${secondTask.taskId}`)
+      )
+      await control.command('waitFor', secondRow, { visible: false })
       await waitForArchivedRuntimeTasks(
         () => requestExecutor(control, 'runtime.archived_conversations.list', {}, uiTimeoutMs),
-        [task.taskId],
+        [task.taskId, secondTask.taskId],
         uiTimeoutMs
       )
 

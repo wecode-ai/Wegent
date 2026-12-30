@@ -89,6 +89,7 @@ pub(crate) struct CodexGlobalProjectIndex {
     thread_project_assignments: HashMap<String, String>,
     pinned_thread_ids: IndexedOrder,
     project_thread_orders: HashMap<String, IndexedOrder>,
+    manual_ordered_thread_ids: HashSet<String>,
     project_state_loaded: bool,
     canonical_active_local_roots: OnceLock<HashSet<PathBuf>>,
 }
@@ -365,6 +366,14 @@ impl CodexGlobalProjectIndex {
             .map(String::as_str)
     }
 
+    pub fn has_sidebar_state_for_thread(&self, thread_id: &str) -> bool {
+        self.pinned_thread_ids.position(thread_id).is_some()
+            || self.manual_ordered_thread_ids.contains(thread_id)
+            || self.thread_project_assignments.contains_key(thread_id)
+            || self.projectless_thread_ids.contains(thread_id)
+            || self.thread_workspace_root_hints.contains_key(thread_id)
+    }
+
     pub fn project_for_key(&self, value: &str) -> Option<&CodexGlobalProject> {
         self.project_by_key_or_path(value)
     }
@@ -590,6 +599,67 @@ pub(crate) fn set_codex_global_thread_pinned(
         pinned: Some(pinned),
         updated_at: now_ms(),
         ..Default::default()
+    })
+}
+
+pub(crate) fn set_codex_global_thread_pinned_with_cleanup(
+    thread_id: &str,
+    pinned: bool,
+    before_thread_id: Option<&str>,
+    also_unpin: Option<&str>,
+) -> Result<(), String> {
+    let Some(target) = clean_text(thread_id) else {
+        return Err("threadId is required".to_owned());
+    };
+    let extra = if pinned {
+        None
+    } else {
+        also_unpin
+            .and_then(clean_text)
+            .filter(|extra| extra != &target)
+    };
+    let Some(extra) = extra else {
+        return set_codex_global_thread_pinned(&target, pinned, before_thread_id);
+    };
+    project_state_store::update(|payload| {
+        let before = payload.get(PINNED_THREAD_IDS_KEY).cloned();
+        remove_text_list_item(payload, PINNED_THREAD_IDS_KEY, &target);
+        remove_text_list_item(payload, PINNED_THREAD_IDS_KEY, &extra);
+        let changed = payload.get(PINNED_THREAD_IDS_KEY) != before.as_ref();
+        Ok(((), changed))
+    })
+}
+
+pub(crate) fn migrate_codex_global_thread_keys(
+    from_thread_ids: &[&str],
+    to_thread_id: &str,
+) -> Result<bool, String> {
+    let Some(to) = clean_text(to_thread_id) else {
+        return Ok(false);
+    };
+    let mut unique_from = Vec::with_capacity(from_thread_ids.len());
+    for candidate in from_thread_ids {
+        let Some(from) = clean_text(candidate) else {
+            continue;
+        };
+        if from != to && !unique_from.iter().any(|existing| existing == &from) {
+            unique_from.push(from);
+        }
+    }
+    if unique_from.is_empty() {
+        return Ok(false);
+    }
+    let index = CodexGlobalProjectIndex::load();
+    unique_from.retain(|from| index.has_sidebar_state_for_thread(from));
+    if unique_from.is_empty() {
+        return Ok(false);
+    }
+    project_state_store::update(|payload| {
+        let mut changed = false;
+        for from in &unique_from {
+            changed |= migrate_thread_key_payload(payload, from, &to);
+        }
+        Ok((changed, changed))
     })
 }
 
@@ -1322,7 +1392,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
             Some((thread_id.to_owned(), project_id))
         })
         .collect();
-    let project_thread_orders = payload
+    let project_thread_orders: HashMap<String, IndexedOrder> = payload
         .get(SIDEBAR_PROJECT_THREAD_ORDERS_KEY)
         .and_then(Value::as_object)
         .into_iter()
@@ -1336,6 +1406,11 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
                 IndexedOrder::from_payload(order.get("threadIds")),
             )
         })
+        .collect();
+
+    let manual_ordered_thread_ids = project_thread_orders
+        .values()
+        .flat_map(|order| order.positions.keys().cloned())
         .collect();
 
     CodexGlobalProjectIndex {
@@ -1353,6 +1428,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         thread_project_assignments,
         pinned_thread_ids: IndexedOrder::from_payload(payload.get(PINNED_THREAD_IDS_KEY)),
         project_thread_orders,
+        manual_ordered_thread_ids,
         project_state_loaded: project_state_loaded_from_payload(payload),
         canonical_active_local_roots: OnceLock::new(),
     }
@@ -1859,6 +1935,68 @@ fn set_workspace_root_label(
     if let Some(labels) = labels.as_object_mut() {
         labels.insert(workspace_path.to_owned(), Value::String(label.to_owned()));
     }
+}
+
+fn rename_text_list_item(
+    payload: &mut Map<String, Value>,
+    key: &str,
+    from: &str,
+    to: &str,
+) -> bool {
+    let Some(existing) = payload.get(key).and_then(Value::as_array) else {
+        return false;
+    };
+    if !existing
+        .iter()
+        .any(|item| item.as_str().map(str::trim) == Some(from))
+    {
+        return false;
+    }
+    let to_exists = existing
+        .iter()
+        .any(|item| item.as_str().map(str::trim) == Some(to));
+    let mut updated = Vec::with_capacity(existing.len());
+    let mut replaced = false;
+    for item in existing.iter().filter_map(clean_string) {
+        if item == from {
+            if !to_exists && !replaced {
+                updated.push(Value::String(to.to_owned()));
+                replaced = true;
+            }
+        } else {
+            updated.push(Value::String(item));
+        }
+    }
+    payload.insert(key.to_owned(), Value::Array(updated));
+    true
+}
+
+fn migrate_thread_key_payload(payload: &mut Map<String, Value>, from: &str, to: &str) -> bool {
+    let mut changed = false;
+    changed |= rename_text_list_item(payload, PINNED_THREAD_IDS_KEY, from, to);
+    changed |= rename_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, from, to);
+    if let Some(orders) = payload
+        .get_mut(SIDEBAR_PROJECT_THREAD_ORDERS_KEY)
+        .and_then(Value::as_object_mut)
+    {
+        for order in orders.values_mut() {
+            if let Some(order_map) = order.as_object_mut() {
+                changed |= rename_text_list_item(order_map, "threadIds", from, to);
+            }
+        }
+    }
+    for map_key in [
+        THREAD_PROJECT_ASSIGNMENTS_KEY,
+        THREAD_WORKSPACE_ROOT_HINTS_KEY,
+    ] {
+        if let Some(entries) = payload.get_mut(map_key).and_then(Value::as_object_mut) {
+            if let Some(entry) = entries.remove(from) {
+                entries.entry(to.to_owned()).or_insert(entry);
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 fn remove_text_list_item(payload: &mut Map<String, Value>, key: &str, value: &str) {
