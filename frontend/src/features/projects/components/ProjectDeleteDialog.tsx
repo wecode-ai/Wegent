@@ -341,7 +341,10 @@ function ProjectDeleteConfirmation({
                           ? 'delete.requestRejectedUnconfirmed'
                           : 'delete.requestRejected'
                       )}
-                    {exhausted && t('delete.retryExhausted', { count: MAX_DELETION_PASSES })}
+                    {exhausted &&
+                      (progress.remaining === progress.retainedChat
+                        ? t('delete.retainedChatComplete')
+                        : t('delete.retryExhausted', { count: MAX_DELETION_PASSES }))}
                     {status === 'finalizing' && t('delete.finalizing')}
                     {status === 'running' &&
                       (progress.batchSize
@@ -351,6 +354,9 @@ function ProjectDeleteConfirmation({
                   {status === 'running' && <p>{t('delete.refreshInterval')}</p>}
                   {status === 'running' && progress.retrying > 0 && (
                     <p>{t('delete.retryPending', { count: progress.retrying })}</p>
+                  )}
+                  {progress.retainedChat > 0 && (
+                    <p>{t('delete.retainedChat', { count: progress.retainedChat })}</p>
                   )}
                   {unconfirmedCount > 0 && (
                     <p>{t('delete.unconfirmed', { count: unconfirmedCount })}</p>

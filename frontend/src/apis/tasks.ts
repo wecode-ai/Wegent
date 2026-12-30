@@ -20,6 +20,7 @@ interface ProjectTaskBulkDeleteResult {
   failed_task_ids: string[]
   busy_task_ids?: string[]
   queued_task_ids?: string[]
+  retained_chat_task_ids?: string[]
 }
 
 // Task Request/Response Types
@@ -384,6 +385,7 @@ export const taskApis = {
         result.failed_task_ids,
         result.busy_task_ids,
         result.queued_task_ids,
+        result.retained_chat_task_ids,
       ]) {
         if (ids === undefined) continue
         if (!isDeletionTaskIdList(ids, taskIds.length) || ids.some(id => !requested.delete(id))) {
