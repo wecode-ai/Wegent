@@ -35,42 +35,60 @@ function sameListPresentation(previous: Snapshot, current: Snapshot) {
   )
 }
 
-// Mark the exact revisions that waited, including an append picked up by find
-// before the deadline. Keep no history alive once a revision leaves the pane.
+// The list and the active row share one subscription and one publication deadline.
+// Keep the list snapshot stable while only the row's visible content changes.
 function bufferTranscript(source: LiveTranscript, interval: number) {
-  const batched = new WeakMap<Snapshot['messages'], Snapshot>()
-  let snapshot = source.getSnapshot()
+  let batched = false
+  let list = source.getSnapshot()
+  let current = list
+  let pending: Snapshot | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  return {
-    batched,
-    getSnapshot: () => (timer === undefined ? source.getSnapshot() : snapshot),
+  const listeners = new Set<() => void>()
+  const row = {
+    getSnapshot: () => current,
     subscribe(listener: () => void) {
-      snapshot = source.getSnapshot()
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+  const read = () => {
+    const latest = source.getSnapshot()
+    return timer !== undefined || latest === current ? list : latest
+  }
+  return {
+    row,
+    getSnapshot: read,
+    isBatched: (value: Snapshot) => value === pending || (value === list && batched),
+    isPublished: (value: Snapshot) => value === list,
+    subscribe(listener: () => void) {
       const flush = (atDeadline = false) => {
-        const current = source.getSnapshot()
-        const tail = current.messages.at(-1)
-        // The source may already contain a newer append whose notification is queued.
-        if (
+        const latest = source.getSnapshot()
+        const tail = latest.messages.at(-1)
+        const wasBatched = batched
+        batched =
           timer !== undefined &&
           tail?.status === 'streaming' &&
-          tail.id === snapshot.messages.at(-1)?.id
-        ) {
-          const previous = atDeadline && batched.get(snapshot.messages)
-          batched.set(
-            current.messages,
-            previous && sameListPresentation(previous, current) ? previous : current
-          )
-        }
+          tail.id === current.messages.at(-1)?.id
         clearTimeout(timer)
         timer = undefined
-        snapshot = current
-        listener()
+        pending = undefined
+        current = latest
+        if (atDeadline && wasBatched && batched && sameListPresentation(list, latest)) {
+          listeners.forEach(notify => notify())
+        } else {
+          list = latest
+          listener()
+        }
       }
+      if (source.getSnapshot() !== current) flush()
       const unsubscribe = source.subscribe(textOnly => {
-        const before = snapshot.messages.at(-1)
-        const current = source.getSnapshot()
-        const { messages } = current
-        const after = messages.at(-1)
+        const before = current.messages.at(-1)
+        const next = source.getSnapshot()
+        // The deadline can consume an append before its queued notification arrives.
+        if (next === current) return
+        const after = next.messages.at(-1)
         if (
           textOnly &&
           before?.role === 'assistant' &&
@@ -78,7 +96,7 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
           after?.id === before.id &&
           after.content.length > before.content.length
         ) {
-          batched.set(messages, current)
+          pending = next
           timer ??= setTimeout(flush, interval, true)
         } else {
           flush()
@@ -104,11 +122,13 @@ export function usePresentedTranscript(
   )
   const live = useConversationSnapshot(selected ? undefined : (buffer ?? transcript))
   const snapshot = selected ?? live
-  const list = snapshot && buffer?.batched.get(snapshot.messages)
-  const message = list && snapshot?.messages.at(-1)
-  const batch = useMemo(
-    () => (message ? { message, turn: snapshot?.turns.at(-1) } : null),
-    [message, snapshot]
-  )
-  return { snapshot: selected ?? list ?? snapshot, batch }
+  // Search can expose an append before the publication deadline. Until the
+  // buffer catches up, keep the same revision visible across search transitions.
+  const batch = useMemo(() => {
+    if (!snapshot || !buffer?.isBatched(snapshot)) return null
+    return !selected && buffer.isPublished(snapshot)
+      ? buffer.row
+      : { getSnapshot: () => snapshot, subscribe: subscribeIdleResource }
+  }, [buffer, selected, snapshot])
+  return { snapshot, batch }
 }
