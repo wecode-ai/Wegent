@@ -162,7 +162,7 @@ export function createRuntimeSidebarProjectStatusSource(
     else index.delete(key)
     entry.activeCount += Number(indexed.running && !indexed.waiting) * nonWaitingDelta
     entry.waitingCount += countDelta - nonWaitingDelta + Number(indexed.waiting) * nonWaitingDelta
-    entry.unreadCount += Number(indexed.unread) * countDelta
+    if (indexed.unread) entry.unreadCount += Number(count > 0) - Number(Boolean(before?.count))
     if (indexed.running && Boolean(before?.count) !== Boolean(count))
       entry.running = entry.running.withMembership(key, count ? order : undefined)
     if (indexed.waiting && Boolean(before?.count) !== Boolean(count))
@@ -254,11 +254,11 @@ export function createRuntimeSidebarProjectStatusSource(
       const activeDelta = Number(running && !waiting) - Number(indexed.running && !indexed.waiting)
       if (!runningDelta && !waitingDelta && !unreadDelta && !archiveHostDelta) continue
       index.set(key, { ...indexed, running, waiting, unread: visibleUnread, archiveHost })
-      for (const [projectKey, { count, nonWaitingCount, order }] of indexed.memberships) {
+      for (const [projectKey, { nonWaitingCount, order }] of indexed.memberships) {
         const entry = affected.get(projectKey) ?? { ...entries.get(projectKey)! }
         entry.activeCount += activeDelta * nonWaitingCount
         entry.waitingCount += waitingDelta * nonWaitingCount
-        entry.unreadCount += unreadDelta * count
+        entry.unreadCount += unreadDelta
         if (runningDelta)
           entry.running = entry.running.withMembership(key, running ? order : undefined)
         if (waitingDelta)
@@ -332,8 +332,8 @@ export function createRuntimeSidebarProjectStatusSource(
     countUnreadKeys(keys) {
       const counts = new Map<string, number>()
       for (const key of keys) {
-        for (const [projectKey, { count }] of index.get(key)?.memberships ?? []) {
-          counts.set(projectKey, (counts.get(projectKey) ?? 0) + count)
+        for (const projectKey of index.get(key)?.memberships.keys() ?? []) {
+          counts.set(projectKey, (counts.get(projectKey) ?? 0) + 1)
         }
       }
       return project => counts.get(projectStatusKey(project)) ?? 0

@@ -41,6 +41,17 @@ pub(super) fn prepare(
         }
     }
     let mut fields = crate::logging::task_fields(&request.task_id, &request.subtask_id);
+    if plan.mixed_capability_mode_members > 0 {
+        fields.push((
+            "mixed_capability_mode_members",
+            plan.mixed_capability_mode_members.to_string(),
+        ));
+        crate::logging::log_executor_event(
+            "ClaudeCode Coordinate uses different Bot capability modes",
+            &fields,
+        );
+        fields.pop();
+    }
     if request.platform_device_execution {
         fields.extend([
             ("member_count", plan.native.len().to_string()),

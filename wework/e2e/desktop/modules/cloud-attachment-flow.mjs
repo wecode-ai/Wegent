@@ -43,6 +43,8 @@ export function createCloudAttachmentVerification({
   workspacePath,
 }) {
   let projectSourceKey = null
+  let previousTasks
+  const selection = { projectUiId, deviceId: CLOUD_DEVICE_ID, workspacePath }
   return {
     prepareConversation: async () => {
       const { projectWork, workspace } = findOwnedRuntimeProject(
@@ -58,6 +60,7 @@ export function createCloudAttachmentVerification({
       if (projectSourceKey) {
         assert.equal(projectWork.project.key, projectSourceKey, 'The cloud project source changed')
       }
+      previousTasks = new Set(workspace.tasks.map(task => task.taskId))
       projectSourceKey = projectWork.project.key
       await prepareCloudAttachmentConversation(control, composerSelector, projectRowSelector, {
         projectUiId,
@@ -109,6 +112,27 @@ export function createCloudAttachmentVerification({
       await verifyFilePreview({ sourceAddress: source, sideTaskId, ...selectors })
       await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
     },
+    verifyRejectedAttachmentRecovery: async () => {
+      await verifyRejectedAttachmentRecovery({ composerSelector, control })
+      const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      assertCloudAttachmentProjectSelection(snapshot.workbench, selection)
+      const { workspace } = findOwnedRuntimeProject(
+        await readBeforeDeadline(
+          () => cloudEnvironment.runtimeWork(),
+          Date.now() + DEFAULT_STEP_TIMEOUT_MS,
+          'Could not verify the project after rejection'
+        ),
+        CLOUD_DEVICE_ID,
+        workspacePath
+      )
+      assert.deepEqual(
+        new Set(workspace.tasks.map(task => task.taskId)),
+        previousTasks,
+        'A rejected attachment changed the cloud project task list'
+      )
+    },
+    verifyRetriedTask: () =>
+      readCloudProjectTask(control, cloudEnvironment, workspacePath, previousTasks),
     verifySubmittedTask: () => readCloudProjectTask(control, cloudEnvironment, workspacePath),
     verifyTaskAttachments: async tasks => {
       const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
@@ -137,6 +161,51 @@ export function createCloudAttachmentVerification({
       )
     },
   }
+}
+
+async function verifyRejectedAttachmentRecovery({ composerSelector, control }) {
+  const prompt = 'WEWORK_DESKTOP_E2E_REJECTED_ATTACHMENT'
+  await control.command('fill', composerSelector, { value: prompt })
+  await control.command('dropFile', composerSelector, {
+    filename: 'legacy-report.xls',
+    mimeType: 'application/vnd.ms-excel',
+    value: Buffer.from('legacy workbook').toString('base64'),
+  })
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes('attachment-badge') &&
+      !snapshot.testIds.includes('uploading-attachment-badge'),
+    'The rejected attachment fixture did not finish staging'
+  )
+  await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
+    stableMs: COMPOSER_READY_STABILITY_MS,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes('dismiss-chat-input-error') &&
+      snapshot.testIds.includes('attachment-badge'),
+    'The rejected attachment did not return to the composer with an error'
+  )
+  assert.equal(
+    await control.command('getValue', composerSelector),
+    prompt,
+    'The rejected attachment lost the submitted text'
+  )
+  const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  assert.equal(
+    snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask ?? null,
+    null,
+    'The rejected attachment left a task that the device never created'
+  )
+  await control.command('click', '[data-testid="remove-attachment-button"]')
+  await waitForSnapshot(
+    control,
+    current => !current.testIds.includes('attachment-badge'),
+    'The rejected attachment could not be removed'
+  )
 }
 
 async function prepareCloudAttachmentConversation(
@@ -178,7 +247,12 @@ async function prepareCloudAttachmentConversation(
   })
 }
 
-export async function readCloudProjectTask(control, cloudEnvironment, workspacePath) {
+export async function readCloudProjectTask(
+  control,
+  cloudEnvironment,
+  workspacePath,
+  previousTasks
+) {
   const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
   const message = `The owning cloud runtime did not expose its project task within ${DEFAULT_STEP_TIMEOUT_MS}ms`
   let taskId
@@ -204,6 +278,14 @@ export async function readCloudProjectTask(control, cloudEnvironment, workspaceP
       assert.ok(evidence.task.workspacePath, 'The owning cloud task did not expose its workspace')
     }
     if (evidence && address.workspacePath) {
+      if (previousTasks) {
+        const created = evidence.workspace.tasks.filter(task => !previousTasks.has(task.taskId))
+        assert.deepEqual(
+          created.map(task => task.taskId),
+          [address.taskId],
+          'Retry must create exactly one new task in the original workspace'
+        )
+      }
       assert.equal(
         evidence.task.workspacePath,
         address.workspacePath,

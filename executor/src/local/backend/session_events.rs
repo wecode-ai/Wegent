@@ -69,7 +69,7 @@ pub(super) fn session_start_request(
             .ok_or_else(|| "session_id is required".to_owned())?,
         project_id: value_u64(payload.get("project_id"))
             .ok_or_else(|| "project_id is required".to_owned())?,
-        path: session_path(payload.get("path"))?,
+        path: session_path(payload.get("path"), session_type)?,
         access_token: value_string(payload.get("access_token"))
             .ok_or_else(|| "access_token is required".to_owned())?,
         rows: value_u16(payload.get("rows")),
@@ -87,10 +87,18 @@ pub(super) fn session_start_request(
     })
 }
 
-fn session_path(value: Option<&Value>) -> Result<String, String> {
+fn session_path(value: Option<&Value>, session_type: SessionType) -> Result<String, String> {
     match value {
         None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(value)) => Ok(value.trim().to_owned()),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            // The bookmark identifies an exact directory, including trailing spaces.
+            if session_type == SessionType::CodeServer && !trimmed.is_empty() {
+                Ok(value.clone())
+            } else {
+                Ok(trimmed.to_owned())
+            }
+        }
         Some(_) => Err("path must be a string".to_owned()),
     }
 }
@@ -157,4 +165,30 @@ fn env_bool(name: &str, default: bool) -> bool {
             )
         })
         .unwrap_or(default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_rpc_preserves_ide_folder_without_changing_terminal_or_blank_paths() {
+        let decode = |session_type, path: &str| {
+            session_start_request(
+                json!({
+                    "session_id": "test",
+                    "project_id": 0,
+                    "access_token": "test",
+                    "path": path,
+                }),
+                session_type,
+            )
+            .unwrap()
+            .path
+        };
+        let folder = "/workspace/repo ";
+        assert_eq!(decode(SessionType::CodeServer, folder), folder);
+        assert_eq!(decode(SessionType::CodeServer, "  "), "");
+        assert_eq!(decode(SessionType::Terminal, folder), "/workspace/repo");
+    }
 }

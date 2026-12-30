@@ -813,14 +813,14 @@ test('strips revoked blob preview URLs when restoring attachments after a failed
     local_path: '/tmp/draft.png',
     local_preview_url: 'blob:http://localhost/revoked-preview',
   }
-  const addExistingAttachmentForScope = vi.fn()
+  const mergeAttachmentsForScope = vi.fn()
   const resetAttachments = vi.fn()
   const context = {
     frame: {
       attachmentState: {
         captureAttachments: () => [imageAttachment],
       },
-      addExistingAttachmentForScope,
+      projectChat: { mergeAttachmentsForScope },
       codeCommentContexts: [],
       currentRuntimeTask: null,
       goalDraftActive: false,
@@ -851,10 +851,9 @@ test('strips revoked blob preview URLs when restoring attachments after a failed
 
   await expect(createPaneSubmissionCommands(context).send()).resolves.toBe(false)
   expect(resetAttachments).toHaveBeenCalledOnce()
-  expect(addExistingAttachmentForScope).toHaveBeenCalledWith('draft-scope', {
-    ...imageAttachment,
-    local_preview_url: '/tmp/draft.png',
-  })
+  expect(mergeAttachmentsForScope).toHaveBeenCalledWith('draft-scope', [
+    { ...imageAttachment, local_preview_url: '/tmp/draft.png' },
+  ])
 })
 
 test('strips revoked blob preview URLs when restoring side-chat attachments after a failed send', async () => {

@@ -81,6 +81,50 @@ pub struct WorkspaceKindRow {
     pub is_active: bool,
 }
 
+/// A sweep checks each execution in the same transaction as its project grant.
+/// Other callers must resolve the parent at the point of use.
+#[derive(Clone, Copy)]
+pub(crate) enum WorkspaceRef {
+    Lookup(Option<i64>),
+    Joined {
+        id: i64,
+        owner: i32,
+        valid_kind: bool,
+    },
+}
+
+impl From<Option<i64>> for WorkspaceRef {
+    fn from(id: Option<i64>) -> Self {
+        Self::Lookup(id)
+    }
+}
+
+impl WorkspaceRef {
+    pub(crate) fn id(self) -> Option<i64> {
+        match self {
+            Self::Lookup(id) => id,
+            Self::Joined { id, .. } => Some(id),
+        }
+    }
+
+    pub(crate) async fn active(
+        self,
+        query: &mut impl brz_mysql::MysqlExecutor,
+    ) -> MysqlResult<Option<(i64, i32)>> {
+        match self {
+            Self::Joined {
+                id,
+                owner,
+                valid_kind,
+            } => Ok(valid_kind.then_some((id, owner))),
+            Self::Lookup(id) => Ok(workspace_kind_on(query, id)
+                .await?
+                .filter(|row| row.kind == "CollaborationWorkspace" && row.is_active)
+                .map(|row| (row.id, row.user_id))),
+        }
+    }
+}
+
 pub(crate) const MEMBERSHIP_COLUMNS: &str = "resource_members.status AS resource_members_status, \
     resource_members.`role` AS resource_members_role";
 

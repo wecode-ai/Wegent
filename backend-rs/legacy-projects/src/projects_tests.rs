@@ -135,7 +135,7 @@ fn list_projects_declares_the_json_response_model() {
     where
         F: for<'a> std::ops::AsyncFn(
                 &'a Arc<ProjectsState>,
-                crate::auth::SessionUser,
+                crate::flexible_auth::SessionOrApiKeyUser,
                 Option<String>,
                 Option<String>,
                 Option<String>,
@@ -416,7 +416,7 @@ fn remove_task_declares_the_json_response_model() {
     where
         F: for<'a> std::ops::AsyncFn(
                 &'a Arc<ProjectsState>,
-                crate::auth::SessionUser,
+                crate::flexible_auth::SessionOrApiKeyUser,
                 i64,
                 i64,
                 Option<String>,
@@ -493,7 +493,7 @@ fn add_task_declares_the_json_response_model() {
     where
         F: for<'a> std::ops::AsyncFn(
                 &'a Arc<ProjectsState>,
-                crate::auth::SessionUser,
+                crate::flexible_auth::SessionOrApiKeyUser,
                 i64,
                 Option<String>,
                 serde_json::Value,
@@ -513,7 +513,7 @@ fn delete_project_declares_the_empty_response() {
     where
         F: for<'a> std::ops::AsyncFn(
                 &'a Arc<ProjectsState>,
-                crate::auth::SessionUser,
+                crate::flexible_auth::SessionOrApiKeyUser,
                 i64,
                 Option<String>,
                 Option<String>,
@@ -683,7 +683,7 @@ fn list_project_tasks_declares_the_json_response_model() {
     where
         F: for<'a> std::ops::AsyncFn(
                 &'a Arc<ProjectsState>,
-                crate::auth::SessionUser,
+                crate::flexible_auth::SessionOrApiKeyUser,
                 i64,
                 Option<String>,
                 Option<String>,
@@ -703,7 +703,8 @@ fn list_project_tasks_declares_the_json_response_model() {
 
 #[tokio::test]
 async fn task_page_database_failure_uses_the_application_exception_response() {
-    use crate::auth::{SessionUser, UserRow};
+    use crate::auth::UserRow;
+    use crate::flexible_auth::SessionOrApiKeyUser;
     use crate::sql_test_support::mysql_pool_server::capture_queries_until;
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
     use crate::task_store::DefaultTaskStore;
@@ -735,7 +736,7 @@ async fn task_page_database_failure_uses_the_application_exception_response() {
             MysqlService::connect_lazy(&url).unwrap(),
         )),
     });
-    let user = SessionUser(UserRow {
+    let user = SessionOrApiKeyUser(UserRow {
         id: 4,
         user_name: "reader".into(),
         users_password_hash: String::new(),
