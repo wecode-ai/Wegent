@@ -7,12 +7,14 @@ type SidebarCountBadgeProps = Pick<
   'exposure' | 'title' | 'aria-label'
 > & {
   'data-testid': string
-  count: number | null
+  count: number | `${number}+` | null
   inverted?: boolean
 }
 
 export function SidebarCountBadge({ count, inverted, ...props }: SidebarCountBadgeProps) {
-  if (count == null || (typeof count === 'number' && count <= 0)) return null
+  if (count == null) return null
+  const value = typeof count === 'number' ? count : Number(count.slice(0, -1))
+  if (value <= 0) return null
   return (
     <WorkspaceTabText
       {...props}
@@ -23,7 +25,7 @@ export function SidebarCountBadge({ count, inverted, ...props }: SidebarCountBad
           : 'bg-sidebar-text-primary/[0.07] text-sidebar-text-secondary'
       )}
     >
-      {count > 99 ? '99+' : count}
+      {value > 99 ? '99+' : count}
     </WorkspaceTabText>
   )
 }
