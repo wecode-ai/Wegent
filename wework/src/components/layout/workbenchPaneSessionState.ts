@@ -1,3 +1,4 @@
+import { RuntimeTaskKeySet } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskKeySet'
 import { type SetStateAction } from 'react'
 
 import type { RuntimeTaskAddress, RuntimeTurnNavigationItem } from '@/types/api'
@@ -30,7 +31,7 @@ export interface PaneSessionState extends PaneTranscriptState {
   codeCommentContexts: CodeCommentContext[]
   browserAnnotationCommand: BrowserAnnotationCommand | null
   localError: string | null
-  answeredRequestUserInputIds: ReadonlySet<string>
+  answeredRequestUserInputIds: RuntimeTaskKeySet
   transcriptReloadVersion: number
   pendingGoalState: PendingRuntimeGoalState | null
   retainedRuntimeTaskLoadTarget: RuntimeTaskLoadTarget | null
@@ -57,7 +58,7 @@ export function createPaneSessionState(
     codeCommentContexts: [],
     browserAnnotationCommand: null,
     localError: null,
-    answeredRequestUserInputIds: (() => new Set())(),
+    answeredRequestUserInputIds: new RuntimeTaskKeySet(),
     transcriptLoadingKey: (() =>
       currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null)(),
     transcriptError: null,

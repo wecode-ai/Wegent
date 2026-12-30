@@ -19,7 +19,9 @@ export function createQuestionReceipts(prefix: string) {
     if (accepted.has(id)) return
     accepted.add(id)
     if (accepted.size > INTERACTION_HISTORY_LIMIT) accepted.delete(accepted.values().next().value!)
-    listeners.get(id)?.forEach(notify => notify())
+    const callbacks = listeners.get(id)
+    listeners.delete(id)
+    callbacks?.forEach(notify => notify())
   }
   function observe(
     address: RuntimeTaskAddress,
@@ -44,7 +46,7 @@ export function createQuestionReceipts(prefix: string) {
       callbacks.add(notify)
       stops.push(() => {
         callbacks.delete(notify)
-        if (!callbacks.size) listeners.delete(id)
+        if (!callbacks.size && listeners.get(id) === callbacks) listeners.delete(id)
       })
     }
     if (matched.length) skip(matched)

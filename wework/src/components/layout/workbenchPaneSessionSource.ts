@@ -1,3 +1,4 @@
+import { RuntimeTaskKeySet } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskKeySet'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { isCreatingRuntimeTask } from '@/features/workbench/runtimePaneStatus'
 import { createWorkbenchDeviceReconnect } from '@/features/workbench/workbenchDeviceReconnect'
@@ -820,7 +821,7 @@ export function createWorkbenchPaneSessionSource(
           state.answeredRequestUserInputIds.size &&
           previousTarget !== current.runtimeTaskLoadTarget?.key
         )
-          state = { ...state, answeredRequestUserInputIds: new Set() }
+          state = { ...state, answeredRequestUserInputIds: new RuntimeTaskKeySet() }
       }
       const { draftStore } = external.workbench.projectChat
       const nextCodeCommentScope = [draftStore, currentInputScope()]

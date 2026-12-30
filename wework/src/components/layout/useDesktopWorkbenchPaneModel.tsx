@@ -271,21 +271,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const deviceId = paneContext.currentRuntimeTask?.deviceId
   const taskId = paneContext.currentRuntimeTask?.taskId
   const skipRequest = paneContext.paneSession.skipRequestUserInput
+  const watchAsync = pendingRequestUserInput?.delivery === 'async'
   const observeQuestion = useMemo(() => {
-    if (pendingRequestUserInput?.delivery !== 'async' || !deviceId || !taskId || !observeReceipts)
-      return undefined
+    if (!watchAsync || !deviceId || !taskId || !observeReceipts) return undefined
     const address = { deviceId, taskId }
     if (questionScope !== getRuntimeTaskChatScopeKey(address)) return undefined
     return () => observeReceipts(address, requests, skipRequest)
-  }, [
-    observeReceipts,
-    deviceId,
-    taskId,
-    pendingRequestUserInput,
-    requests,
-    skipRequest,
-    questionScope,
-  ])
+  }, [observeReceipts, deviceId, taskId, watchAsync, requests, skipRequest, questionScope])
   const panelObservation = panelSession.observe({
     get isRightPanelTabAvailable() {
       return paneLayout.isRightPanelTabAvailable

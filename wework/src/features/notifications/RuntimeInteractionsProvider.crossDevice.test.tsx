@@ -108,6 +108,7 @@ describe('cross-device human input', () => {
     receipts.observe(remoteTask.address, grouped.requests, skip)()
     expect(hidden.size).toBe(0)
     receipts.observe(interactionTask.address, grouped.requests, skip)()
+    expect(select(messages, hidden).requests).toBe(grouped.requests)
     expect(select(messages, hidden).form).toEqual(second)
     localStorage.removeItem('test:1:accepted:' + firstId)
     hidden.clear()

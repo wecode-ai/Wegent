@@ -636,17 +636,13 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     const requestUserInputKeys = (Array.isArray(payload) ? payload : [payload])
       .map(requestUserInputPayloadKey)
       .filter((key): key is string => Boolean(key))
-    setAnsweredRequestUserInputIds(current => new Set([...current, ...requestUserInputKeys]))
+    setAnsweredRequestUserInputIds(current => current.withKeys(requestUserInputKeys))
 
     if (!currentRuntimeTask) return
 
     const cancelled = await cancelRuntimePaneTask(currentRuntimeTask)
     if (!cancelled) {
-      setAnsweredRequestUserInputIds(current => {
-        const next = new Set(current)
-        for (const key of requestUserInputKeys) next.delete(key)
-        return next
-      })
+      setAnsweredRequestUserInputIds(current => current.withKeys(requestUserInputKeys, false))
       return
     }
 
@@ -666,7 +662,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       .filter(isAsyncRequestUserInputPayload)
       .map(requestUserInputPayloadKey)
       .filter((key): key is string => Boolean(key))
-    setAnsweredRequestUserInputIds(current => new Set([...current, ...keys]))
+    setAnsweredRequestUserInputIds(current => current.withKeys(keys))
   }
 
   const sendQueuedMessage = async (message: RuntimePaneQueuedMessage) => {
@@ -906,7 +902,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         .map(requestUserInputResponseKey)
         .filter((key): key is string => Boolean(key))
       if (answeredKeys.length > 0) {
-        setAnsweredRequestUserInputIds(current => new Set([...current, ...answeredKeys]))
+        setAnsweredRequestUserInputIds(current => current.withKeys(answeredKeys))
       }
       applyLocalRequestUserInputResponses(responses)
       return true

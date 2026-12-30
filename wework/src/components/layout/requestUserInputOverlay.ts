@@ -37,10 +37,12 @@ export function createPendingQuestionSelector() {
   let previous:
     | { requests: RequestUserInputPayload[]; form: RequestUserInputPayload | null }
     | undefined
+  let visible: RequestUserInputPayload[] | undefined
   return (messages: WorkbenchMessage[], hidden?: ReadonlySet<string>) => {
-    const requests = pendingRequestUserInputPayloads(messages, hidden, previous?.requests)
-    if (previous && requests === previous.requests) return previous
-    previous = { requests, form: groupRequests(requests) }
+    const { requests, pending } = collectRequests(messages, hidden, previous?.requests, visible)
+    if (previous && requests === previous.requests && pending === visible) return previous
+    visible = pending
+    previous = { requests, form: groupRequests(pending) }
     return previous
   }
 }
@@ -137,9 +139,18 @@ export function pendingRequestUserInputResponses(
 /** The original requests behind the form, also used to dismiss the whole group. */
 export function pendingRequestUserInputPayloads(
   messages: WorkbenchMessage[],
-  hiddenRequestUserInputIds?: ReadonlySet<string>,
-  previous?: RequestUserInputPayload[]
+  hiddenRequestUserInputIds?: ReadonlySet<string>
 ): RequestUserInputPayload[] {
+  return collectRequests(messages, hiddenRequestUserInputIds).pending
+}
+
+// Keep the transcript's subscriptions stable while individual receipts narrow the visible form.
+function collectRequests(
+  messages: WorkbenchMessage[],
+  hiddenRequestUserInputIds?: ReadonlySet<string>,
+  priorRequests?: RequestUserInputPayload[],
+  priorPending?: RequestUserInputPayload[]
+) {
   const asyncPayloads: RequestUserInputPayload[] = []
   let planPayload: RequestUserInputPayload | null = null
   let humanReplySeen = false
@@ -158,9 +169,11 @@ export function pendingRequestUserInputPayloads(
     if (blocks) {
       for (let blockIndex = blocks.length - 1; blockIndex >= 0; blockIndex--) {
         const block = blocks[blockIndex]
-        if (!isPendingRequestUserInputBlock(block, hiddenRequestUserInputIds)) continue
+        if (!isPendingRequestUserInputBlock(block)) continue
         const payload = block.renderPayload
         if (!isAsyncRequestUserInputPayload(payload)) {
+          const key = requestUserInputPayloadKey(payload)
+          if (key && hiddenRequestUserInputIds?.has(key)) continue
           blocking.push(payload)
           return true
         }
@@ -173,19 +186,45 @@ export function pendingRequestUserInputPayloads(
     }
     return false
   })
-  if (blocking.length) return blocking
-  if (asyncPayloads.length === 0) return planPayload ? [planPayload] : []
+  if (blocking.length) return { requests: blocking, pending: blocking }
+  if (!asyncPayloads.length)
+    return { requests: asyncPayloads, pending: planPayload ? [planPayload] : asyncPayloads }
+  const group = indexQuestions(
+    asyncPayloads,
+    hiddenRequestUserInputIds,
+    priorRequests,
+    priorPending
+  )
+  if (!group.pending.length && planPayload)
+    return { requests: group.requests, pending: [planPayload] }
+  return group
+}
+
+function indexQuestions(
+  asyncPayloads: RequestUserInputPayload[],
+  hiddenRequestUserInputIds?: ReadonlySet<string>,
+  priorRequests?: RequestUserInputPayload[],
+  priorPending?: RequestUserInputPayload[]
+) {
   const seen = new Set<string>()
-  const unique: RequestUserInputPayload[] = []
-  let unchanged = true
+  const requests: RequestUserInputPayload[] = []
+  const pending: RequestUserInputPayload[] = []
+  let sameRequests = true
+  let samePending = true
   for (const payload of asyncPayloads.reverse()) {
     const key = requestUserInputPayloadKey(payload)
     if (key && seen.has(key)) continue
     if (key) seen.add(key)
-    if (previous?.[unique.length] !== payload) unchanged = false
-    unique.push(payload)
+    if (priorRequests?.[requests.length] !== payload) sameRequests = false
+    requests.push(payload)
+    if (key && hiddenRequestUserInputIds?.has(key)) continue
+    if (priorPending?.[pending.length] !== payload) samePending = false
+    pending.push(payload)
   }
-  return unchanged && previous?.length === unique.length ? previous : unique
+  return {
+    requests: sameRequests && priorRequests?.length === requests.length ? priorRequests : requests,
+    pending: samePending && priorPending?.length === pending.length ? priorPending : pending,
+  }
 }
 
 function pendingImplementationPlanPayload(
