@@ -1,71 +1,123 @@
-import type { IssueHumanRequest } from '@wegent/collaboration'
+import {
+  isAsyncRequestUserInputPayload,
+  isImplementationPlanRequestUserInput,
+} from '@wegent/chat-core/runtime-user-input'
+import type { IssueHumanRequestList, IssueHumanRequestsApi } from '@/api/issueHumanRequests'
+import { isTerminalIssueStatus } from '@wegent/collaboration'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import { issueHumanInteraction, issueQuestionIdentity } from './issueHumanInteractions'
-import { canQuickReply, type RuntimeInteraction } from './runtimeInteractions'
+import {
+  issueHumanInteraction,
+  issueQuestionIdentities,
+  issueQuestionIdentity,
+} from './issueHumanInteractions'
+import { canQuickReply, isBusinessQuestion, type RuntimeInteraction } from './runtimeInteractions'
 import { logInteractionLoadFailure } from './interactionDiagnostics'
 
-/** One poll shares Issue lookups; optional enrichment never invalidates a loaded transcript. */
+function canRetire(item: RuntimeInteraction) {
+  return (
+    item.source === 'stand_in' &&
+    isAsyncRequestUserInputPayload(item.payload) &&
+    isBusinessQuestion(item.payload) &&
+    !isImplementationPlanRequestUserInput(item.payload)
+  )
+}
+
+/** Only a verified transition after this question can retire it. */
+function issueClosure(
+  item: RuntimeInteraction,
+  issue: IssueHumanRequestList['issue']
+): RuntimeInteraction['issueClosure'] {
+  if (!issue?.status_changed_at || item.createdAtInferred || !isTerminalIssueStatus(issue.status))
+    return
+  const at = Date.parse(issue.status_changed_at)
+  if (item.createdAt > 0 && item.createdAt < at) return { status: issue.status, at }
+}
+
+async function readQuestions(api: IssueHumanRequestsApi, item: RuntimeInteraction) {
+  const project = item.project!
+  try {
+    const { items, issue } = await api.list(project.projectId, project.issueId)
+    if (issue && (issue.project_id !== project.projectId || issue.issue_id !== project.issueId))
+      throw new Error('Issue question scope mismatch')
+    const byRequest = new Map<string, IssueHumanRequestList['items'][number]>()
+    for (const request of items) {
+      const key = JSON.stringify([request.runtime_task_id, request.item_id])
+      if (!byRequest.has(key)) byRequest.set(key, request)
+    }
+    return { issue, byRequest }
+  } catch (error) {
+    logInteractionLoadFailure('transcript', error, item.task.address)
+    return null
+  }
+}
+
+/** One poll shares the same authority read and request index per Issue. */
 export function createIssueQuestionEnricher(
   services: WorkbenchServices | undefined,
   userId: number | undefined,
   inbox: () => readonly RuntimeInteraction[]
 ) {
-  const reads = new Map<string, Promise<IssueHumanRequest[] | null>>()
-  return async (questions: RuntimeInteraction[]): Promise<RuntimeInteraction[]> => {
-    const enriched = await Promise.all(
-      questions.map(async question => {
-        const project = question.project
-        if (!project || question.answered || !canQuickReply(question.payload)) return question
-        const api =
-          project.store === 'local'
-            ? services?.localIssueHumanRequestsApi
-            : services?.issueHumanRequestsApi
-        if (!api) return question
-        const key = JSON.stringify([project.store, project.projectId, project.issueId])
-        if (!reads.has(key))
-          reads.set(
-            key,
-            api
-              .list(project.projectId, project.issueId)
-              .then(result => result.items)
-              .catch(error => {
-                logInteractionLoadFailure('transcript', error, question.task.address)
-                return null
-              })
-          )
-        const listed = await reads.get(key)!
-        if (!listed) {
-          const identity = issueQuestionIdentity(question)
-          if (identity && inbox().some(item => issueQuestionIdentity(item) === identity))
-            return null
-          // A failed authority lookup cannot grant a native question shared-reply privileges.
-          return { ...question, replyUnavailable: true }
-        }
-        const shared = listed.find(
-          request =>
-            request.item_id === (question.payload.itemId ?? question.payload.item_id) &&
-            request.runtime_task_id === question.task.address.taskId
-        )
-        if (!shared) return question
-        const viewers =
-          project.store === 'local'
-            ? (services?.localParticipationIdentity?.viewerUserIds ?? [0])
-            : [userId]
-        const addressed = viewers.some(
-          user =>
-            user != null &&
-            (shared.recipient_user_id === user ||
-              (shared.recipient_user_id === null && shared.responsible_user_id === user))
-        )
-        if (!addressed || !['pending', 'answering'].includes(shared.status)) return null
-        return {
-          ...question,
-          id: issueHumanInteraction(shared, project.store).id,
-          sharedRequest: shared,
-          answered: false,
-        }
-      })
-    )
-    return enriched.filter((question): question is RuntimeInteraction => question !== null)
+  const reads = new Map<string, ReturnType<typeof readQuestions>>()
+  const read = (question: RuntimeInteraction) => {
+    const project = question.project!
+    const api =
+      project.store === 'local'
+        ? services?.localIssueHumanRequestsApi
+        : services?.issueHumanRequestsApi
+    if (!api) return
+    const key = JSON.stringify([project.store, project.projectId, project.issueId])
+    if (!reads.has(key)) reads.set(key, readQuestions(api, question))
+    return reads.get(key)
+  }
+  const enrich = async (question: RuntimeInteraction): Promise<RuntimeInteraction | null> => {
+    const project = question.project
+    if (!project || question.answered || question.cached) return question
+    const assistantQuestion = canRetire(question)
+    const quick = canQuickReply(question.payload)
+    if (!assistantQuestion && !quick) return question
+    const lookup = read(question)
+    if (!lookup) return question
+    const listed = await lookup
+    if (!listed) {
+      const identity = issueQuestionIdentity(question)
+      if (identity && issueQuestionIdentities(inbox()).has(identity)) return null
+      return { ...question, replyUnavailable: true }
+    }
+    const itemId = question.payload.itemId ?? question.payload.item_id
+    const shared = listed.byRequest.get(JSON.stringify([question.task.address.taskId, itemId]))
+    if (shared) {
+      const viewers =
+        project.store === 'local'
+          ? (services?.localParticipationIdentity?.viewerUserIds ?? [0])
+          : [userId]
+      const addressed = viewers.some(
+        user =>
+          user != null &&
+          (shared.recipient_user_id === user ||
+            (shared.recipient_user_id === null && shared.responsible_user_id === user))
+      )
+      if (!addressed || !['pending', 'answering'].includes(shared.status)) return null
+    }
+    const closure =
+      assistantQuestion && shared?.status !== 'answering' && issueClosure(question, listed.issue)
+    if (closure) return { ...question, answered: true, issueClosure: closure }
+    if (!shared) return question
+    // Terminal Issues leave the shared inbox even when an addressed question is
+    // still pending. Preserve the native reminder without granting a private reply.
+    if (!quick || (assistantQuestion && isTerminalIssueStatus(listed.issue?.status)))
+      return { ...question, replyUnavailable: true }
+    return {
+      ...question,
+      id: issueHumanInteraction(shared, project.store).id,
+      sharedRequest: shared,
+    }
+  }
+  return {
+    preload: read,
+    enrich,
+    async enrichAll(questions: RuntimeInteraction[]) {
+      const enriched = await Promise.all(questions.map(enrich))
+      return enriched.filter((question): question is RuntimeInteraction => question !== null)
+    },
   }
 }

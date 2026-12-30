@@ -1,5 +1,7 @@
 import { initializeProviderModelConfiguration } from '@/features/model-settings/providerModelConfiguration'
 import './i18n'
+// Observe cross-window edits even before this window opens its first project.
+import '@wegent/collaboration/templates/persistence'
 import { Profiler, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import 'prosemirror-view/style/prosemirror.css'

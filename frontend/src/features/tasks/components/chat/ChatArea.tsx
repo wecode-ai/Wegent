@@ -423,7 +423,7 @@ function ChatAreaContent({
     taskType === 'chat' && teamUsesModeSpecCategory(chatState.selectedTeam, 'video')
   const hideVideoDuration = teamHidesVideoParam(chatState.selectedTeam, 'duration')
   const usesVideoModel = taskType === 'video' || isModeSpecVideo
-  const taskVideoModelId = useMemo(() => {
+  const messageVideoModelId = useMemo(() => {
     const messages = taskState?.messages
     if (!messages) return null
     const userMessages = Array.from(messages.values()).filter(message => message.type === 'user')
@@ -435,6 +435,7 @@ function ChatAreaContent({
     }
     return null
   }, [taskState?.messages])
+  const taskVideoModelId = messageVideoModelId ?? selectedTaskDetail?.model_id ?? null
 
   // A Chat Team with video mode selects the Bot's video model while the
   // backend runs planning on the Bot's secondary LLM.
@@ -443,6 +444,7 @@ function ChatAreaContent({
     teamId: chatState.selectedTeam?.id ?? null,
     taskId: effectiveTaskId ?? null,
     taskModelId: taskVideoModelId,
+    taskModelType: selectedTaskDetail?.force_override_bot_model_type ?? null,
     selectedTeam: chatState.selectedTeam,
     disabled: !usesVideoModel,
     enabled: usesVideoModel,

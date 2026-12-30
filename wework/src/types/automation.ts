@@ -32,6 +32,8 @@ export interface Automation {
   id: string
   version: number
   source: AutomationSource
+  /** Runtime that returned this record. Independent of the saved task's execution target. */
+  sourceDeviceId: string
   name: string
   description: string
   prompt: string
@@ -48,6 +50,8 @@ export interface Automation {
   createdAt: string
   updatedAt: string
 }
+
+export type AutomationAddress = Pick<Automation, 'id' | 'sourceDeviceId'>
 
 export interface AutomationRun {
   id: string
@@ -83,6 +87,8 @@ export interface AutomationMutation {
 
 export interface AutomationListResponse {
   items: Automation[]
+  pending?: boolean
+  failed?: boolean
 }
 
 export interface AutomationRunListResponse {

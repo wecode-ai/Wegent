@@ -23,6 +23,7 @@
     "wework/e2e/desktop/scenarios/browser-chrome-focus.mjs",
     "wework/e2e/desktop/scenarios/browser-document-exports.mjs",
     "wework/e2e/desktop/scenarios/browser-history-resume-regression.mjs",
+    "wework/e2e/desktop/scenarios/browser-passwords.mjs",
     "wework/e2e/desktop/scenarios/browser-profile-boundaries.mjs",
     "wework/e2e/desktop/scenarios/browser-video-settings-regression.mjs"
   ],

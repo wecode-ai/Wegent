@@ -149,7 +149,7 @@ impl RuntimeWorkRpcHandler {
             .map(|_| ())
     }
 
-    // Only a live batch bound to the same custom provider may use the role grant.
+    // Only a live batch bound to the same provider may use the role grant.
     pub(super) fn refresh_source_policy(
         &self,
         local_task_id: &str,
@@ -160,10 +160,15 @@ impl RuntimeWorkRpcHandler {
         let Some(origin) = request.extra.get("origin") else {
             return Ok(false);
         };
-        if origin["initiatedBy"] != "stand_in" {
-            return Ok(false);
+        // Private and calendar bindings are validated at launch by their own
+        // admission checks. There is no source batch that could revoke the grant.
+        if matches!(
+            origin["type"].as_str(),
+            Some("stand_in_identity" | "stand_in_schedule")
+        ) {
+            return Ok(true);
         }
-        if origin["type"] == "stand_in_schedule" {
+        if origin["initiatedBy"] != "stand_in" {
             return Ok(false);
         }
         let Some(user) = origin["userId"].as_i64() else {
@@ -312,8 +317,7 @@ impl RuntimeWorkRpcHandler {
         let manual = manual_source_processing(request);
         let custom = crate::runtime_work::custom_connection_work(origin);
         let codex = is_codex_runtime(runtime);
-        let mut inherit = custom
-            && codex
+        let mut inherit = codex
             && role["enabled"] == true
             && settings["lifecycle"]["status"].is_null()
             && !request.extra.contains_key("resource_event_keys");
@@ -352,36 +356,14 @@ impl RuntimeWorkRpcHandler {
                 return Err(unavailable());
             }
             inherit &= origin["sourceProvider"]
-                == crate::task_runtime::personal_stand_in::source_provider(source);
+                == crate::task_runtime::personal_stand_in::source_provider(source)
+                || (origin["type"] == "dingtalk_work"
+                    && crate::task_runtime::personal_stand_in::source_provider(source)
+                        == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER);
             confirm |= message_requires_send_confirmation(source, message);
         }
         Ok((confirm, profile.map(str::to_owned), inherit))
     }
-    // A cheap preflight for the optional cloud lookup only. The launch-time
-    // refresh verifies every bound message and rechecks the live policies.
-    pub(super) fn custom_connection_role(&self, turn: &SpawnTurnRequest) -> Option<(i64, String)> {
-        let origin = turn.request.extra.get("origin")?;
-        if !custom_codex_connection(&turn.runtime, origin)
-            || origin["initiatedBy"] != "stand_in"
-            || origin["deviceId"] != self.device_id
-        {
-            return None;
-        }
-        let user = origin["userId"].as_i64()?;
-        if turn.request.extra.get("user_id").and_then(Value::as_i64) != Some(user) {
-            return None;
-        }
-        let bindings = turn
-            .request
-            .extra
-            .get("standInSourceBindings")?
-            .as_array()?;
-        if bindings.is_empty() || turn.request.extra.contains_key("resource_event_keys") {
-            return None;
-        }
-        Some((user, origin["standInId"].as_str()?.to_owned()))
-    }
-
     fn stand_in_report_runs(
         &self,
         user: i64,

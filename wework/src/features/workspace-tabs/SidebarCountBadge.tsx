@@ -1,0 +1,29 @@
+import type { ComponentProps } from 'react'
+import { cn } from '@/lib/utils'
+import { WorkspaceTabText } from './CollaborationTabExposure'
+
+type SidebarCountBadgeProps = Pick<
+  ComponentProps<typeof WorkspaceTabText>,
+  'exposure' | 'title' | 'aria-label'
+> & {
+  'data-testid': string
+  count: number | `${number}+` | null
+  inverted?: boolean
+}
+
+export function SidebarCountBadge({ count, inverted, ...props }: SidebarCountBadgeProps) {
+  if (count == null || (typeof count === 'number' && count <= 0)) return null
+  return (
+    <WorkspaceTabText
+      {...props}
+      className={cn(
+        'inline-flex min-w-6 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-1 text-xs font-normal tabular-nums [@container(width<260px)]:px-0.5',
+        inverted
+          ? 'bg-background text-text-primary'
+          : 'bg-sidebar-text-primary/[0.07] text-sidebar-text-secondary'
+      )}
+    >
+      {count}
+    </WorkspaceTabText>
+  )
+}

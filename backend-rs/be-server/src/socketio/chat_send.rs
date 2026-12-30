@@ -227,7 +227,11 @@ impl ChatSendPayload {
         if self.echoes_user_message(echo_task) {
             return Some(json!({"source":{"source":"wework_control"}}));
         }
-        self.image_result(generation)
+        match self.effective_task_type() {
+            "image" => self.image_result(generation),
+            "video" => self.video_result(generation),
+            _ => None,
+        }
     }
 
     /// Match the user subtask's image_config written by Python chat.
@@ -242,6 +246,22 @@ impl ChatSendPayload {
             .as_deref()
             .or_else(|| generation.get("model").and_then(Value::as_str));
         Some(json!({ "image_config": { "model": model, "size": size } }))
+    }
+
+    /// Persist the selected video model and settings so a reopened task can
+    /// restore the model from the user message result.
+    fn video_result(&self, generation: Option<&Value>) -> Option<Value> {
+        if self.effective_task_type() != "video" {
+            return None;
+        }
+        let mut generation = generation?.as_object()?.clone();
+        if let Some(model) = self.force_override_bot_model.as_deref() {
+            generation.insert("model".to_string(), json!(model));
+        }
+        if generation.is_empty() {
+            return None;
+        }
+        Some(json!({ "video_config": generation }))
     }
 
     /// `payload.interactive_form_answer` as the Source's mapping.

@@ -1,17 +1,45 @@
+import { haveDevicesChangedForRuntimeWork } from './workbenchCloudStatus'
+import { WorkspaceTabPortalOwnerContext } from '@/components/topnav/workspaceTabPortalOwnership'
+import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { createStandInChatDirectory } from './standInChatDirectory'
 import { createStandInDirectChats } from './standInDirectChats'
 import type { DeviceInfo } from '@/types/api'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  createContext,
+  useContext,
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { dequal } from 'dequal'
 import type { RuntimeTaskReminderItem } from './runtimeTaskReminders'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import type { WorkbenchServices } from './workbenchServices'
 import type { WeworkNotificationPreferences } from '@/api/notifications'
+import type { PendingIdentityKeys } from '@/features/notifications/unlistedStandInTasksSource'
 import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
 import {
   createStandInMessageReminderSource,
   type StandInMessageReminderIdentity,
 } from './standInMessageReminderSource'
+
+export const StandInDirectoryContext = createContext<ReturnType<
+  typeof createStandInChatDirectory
+> | null>(null)
+
+export function useWindowStandInDirectory(
+  receipts: RuntimeTaskLifecycleStore['messageReceipts'],
+  userId: number | undefined,
+  { standInApi, personalAssistantAccountApi }: Partial<WorkbenchServices>
+) {
+  const directory = useMemo(
+    () => createStandInChatDirectory(userId, standInApi, personalAssistantAccountApi, receipts),
+    [userId, standInApi, personalAssistantAccountApi, receipts]
+  )
+  // Keep the window's subscriptions alive across panel changes without rerendering the shell.
+  return useSyncExternalStore(directory.subscribe, () => directory)
+}
 
 export function isStandInIdentity(item: RuntimeTaskReminderItem): boolean {
   return isStandInIdentityTask(item.task)
@@ -37,7 +65,10 @@ export function useStandInMessageReminders(
   userId: number | undefined,
   services?: Partial<
     Pick<WorkbenchServices, 'runtimeWorkApi' | 'standInApi' | 'personalAssistantAccountApi'>
-  >
+  >,
+  inventoryReady = true,
+  pendingIdentityKeys?: PendingIdentityKeys,
+  cloudInventoryReady = true
 ) {
   const {
     runtimeWorkApi: runtimeApi,
@@ -87,20 +118,51 @@ export function useStandInMessageReminders(
     source.getSnapshot,
     source.getSnapshot
   )
+  const shared = useContext(StandInDirectoryContext)
+  const owner = useContext(WorkspaceTabPortalOwnerContext)
+  const tabs = useContext(WorkspaceTabsSessionContext)
   const directory = useMemo(
-    () => createStandInChatDirectory(userId, standInApi, accountApi),
-    [userId, standInApi, accountApi]
+    () =>
+      shared?.receipts === receipts && shared.userId === userId
+        ? shared
+        : createStandInChatDirectory(userId, standInApi, accountApi, receipts),
+    [shared, userId, standInApi, accountApi, receipts]
   )
+  const [routeDevices, setRouteDevices] = useState(devices)
+  if (
+    devices !== routeDevices &&
+    (!devices || !routeDevices || haveDevicesChangedForRuntimeWork(routeDevices, devices))
+  ) {
+    setRouteDevices(devices)
+  }
   const direct = useMemo(() => {
-    if (!routes.length || userId == null || !devices) return
-    const chats = createStandInDirectChats<StandInMessageReminderIdentity>(devices, userId)
+    if (!inventoryReady || userId == null || !routeDevices) return
+    const chats = createStandInDirectChats<StandInMessageReminderIdentity>(routeDevices, userId)
     const byKey = new Map<string, StandInMessageReminderIdentity>()
     for (const item of routes) if (chats.add(item)) byKey.set(item.key, item)
-    return { ...chats, byKey }
-  }, [routes, devices, userId])
+    return { ...chats, byKey, pendingIdentityKeys, cloudInventoryReady }
+  }, [routes, routeDevices, userId, inventoryReady, pendingIdentityKeys, cloudInventoryReady])
   const observeDirectory = useCallback(
-    (listener: () => void) => directory.subscribe(listener, direct, receipts),
-    [directory, direct, receipts]
+    (listener: () => void) => {
+      const stop = directory.subscribe(listener)
+      if (!direct) return stop
+      if (!owner || !tabs || tabs.getSnapshot().activeTabId === owner) {
+        directory.publishRoutes(direct)
+        return stop
+      }
+      // A retained, inactive panel can receive a complete inventory before activation.
+      // Publish that input once, then let the shared receipt subscription maintain it.
+      const stopWaiting = tabs.subscribeSession(() => {
+        if (tabs.getSnapshot().activeTabId !== owner) return
+        stopWaiting()
+        directory.publishRoutes(direct)
+      })
+      return () => {
+        stopWaiting()
+        stop()
+      }
+    },
+    [directory, direct, owner, tabs]
   )
   const standInUnreadCount = useSyncExternalStore(observeDirectory, directory.getSnapshot)
   return { unreadMessageCounts, standInUnreadCount }

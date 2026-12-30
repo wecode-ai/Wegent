@@ -19,7 +19,7 @@ export function MobileWorkbenchTabs({
   renderAssistant,
   renderApps,
 }: MobileWorkbenchTabsProps) {
-  const hidden = useWorkspace()?.collaboration
+  const hidden = (useWorkspace()?.active ?? 'home') !== 'home'
   const [tab, setTab] = useState<WorkbenchTab>('home')
   const [assistantDetail, setAssistantDetail] = useState(false)
   const { bottom, left, right } = useSafeAreaInsets()

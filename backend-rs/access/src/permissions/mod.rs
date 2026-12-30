@@ -41,6 +41,16 @@ pub trait EntityResolver<R: Redis>: Send + Sync {
         true
     }
 
+    /// Complete set of external IDs that match this user for resource
+    /// access. Providers that can only test supplied bindings return None.
+    async fn user_entity_ids(
+        &self,
+        _redis: Option<&R>,
+        _user_id: i64,
+    ) -> MysqlResult<Option<Vec<String>>> {
+        Ok(None)
+    }
+
     /// Only confirmed decisions may authorize destructive cleanup. Missing entries
     /// are unknown, including for resolvers that only support ordinary reads.
     async fn revocation_membership(
@@ -192,6 +202,34 @@ impl<R: Redis> EntityResolvers<R> {
             .map(String::as_str)
             .filter(|name| *name != "namespace")
     }
+    /// Seed reverse membership lookups only when all providers can
+    /// enumerate their grants. Namespace edges are resolved in the database.
+    pub async fn external_memberships(
+        &self,
+        redis: Option<&R>,
+        user_id: i64,
+    ) -> MysqlResult<Option<Vec<(&str, String)>>> {
+        let mut members = Vec::new();
+        for kind in self.external_types() {
+            let resolver = &self.resolvers[kind];
+            if kind.is_empty()
+                || kind == "user"
+                || (self.execution_scope && !resolver.allows_execution())
+            {
+                continue;
+            }
+            let Some(ids) = resolver.user_entity_ids(redis, user_id).await? else {
+                return Ok(None);
+            };
+            members.extend(
+                ids.into_iter()
+                    .filter(|id| !id.is_empty())
+                    .map(|id| (kind, id)),
+            );
+        }
+        Ok(Some(members))
+    }
+
     pub async fn revocation_membership(
         &self,
         redis: Option<&R>,

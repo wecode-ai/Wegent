@@ -1,6 +1,6 @@
 import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
 import { DEFAULT_AVAILABLE_KINDS } from './workspaceDisplayTabs'
-import { WorkspaceLauncher, WorkspaceConnectionDialog } from './WorkspaceLauncher'
+import { NewTabMenu, WorkspaceConnectionDialog } from './NewTabMenu'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
@@ -34,9 +34,6 @@ import {
   useWorkspaceTabsSession,
 } from './workspaceTabsContextValue'
 
-export { IssueAssignmentBadge } from './WorkspaceAssignmentProvider'
-export { WorkspaceLauncher } from './WorkspaceLauncher'
-
 interface WorkspaceTabStripProps {
   unified?: boolean
   availableKinds?: readonly WorkspaceTabKind[]
@@ -65,6 +62,7 @@ function tabKindIcon(tab: WorkspaceTab, unavailable = false) {
 }
 
 interface WorkspaceTabButtonProps {
+  unified: boolean
   main: boolean
   tab: WorkspaceTab
   active: boolean
@@ -83,6 +81,7 @@ function PendingWorkspaceTabButton(props: WorkspaceTabButtonProps) {
 }
 
 function WorkspaceTabButton({
+  unified,
   main,
   tab,
   active,
@@ -111,13 +110,15 @@ function WorkspaceTabButton({
     (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
       ? interactions.pending.length + (interactions.pendingProjectCount ?? 0)
       : null
-  const label = pendingTab
-    ? t('interactions.title', '待你处理')
-    : path === '/stand-in'
-      ? t('workbench.assistant_view')
-      : tab.kind === 'agent'
-        ? t('workbench.workspace_tab_agent', 'Wegent')
-        : tab.title
+  const label = main
+    ? t('workbench.workspace_tab_main')
+    : pendingTab
+      ? t('interactions.title', '待你处理')
+      : path === '/stand-in' && tab.title === t('workbench.workspace_tab_task')
+        ? t('workbench.assistant_view')
+        : tab.kind === 'agent'
+          ? t('workbench.workspace_tab_agent', 'Wegent')
+          : tab.title
   const title =
     pendingCount !== null
       ? t('interactions.tab_title_with_count', '待你处理（{{count}}）', {
@@ -146,22 +147,26 @@ function WorkspaceTabButton({
   return (
     <div
       data-testid={`workspace-tab-${tab.id}`}
-      draggable={!tab.fixed}
+      draggable={!tab.fixed && !main}
       onDragStart={handleDragStart}
       onDragEnd={onDragEndTab}
       onDragOver={handleDragOver}
       onAuxClick={event => {
-        if (event.button === 1 && !tab.fixed) closeTab(tab.id)
+        if (event.button === 1 && !tab.fixed && !main) closeTab(tab.id)
       }}
       className={cn(
-        'group relative flex h-12 w-36 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center rounded-md text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
-        pendingCount !== null && 'w-40',
-        tab.fixed &&
+        'group relative flex h-12 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
+        unified ? 'w-max rounded-lg' : 'w-36 rounded-md border border-transparent',
+        !unified && pendingCount !== null && 'w-40',
+        !unified &&
+          tab.fixed &&
           'max-md:w-[clamp(7rem,calc((var(--workspace-tab-viewport-width,18rem)-0.125rem)/2),9rem)]',
         tab.contentRoute.startsWith('/app/harness-') && 'smart-app-workspace-tab-enter',
-        active
-          ? 'border border-border/70 bg-surface text-text-primary shadow-sm wework:bg-white wework:dark:bg-white/[0.09]'
-          : 'border border-transparent text-text-secondary hover:bg-muted hover:text-text-primary wework:hover:bg-black/[0.045] wework:dark:hover:bg-white/[0.06]',
+        active && unified
+          ? 'bg-text-primary/[0.07] text-text-primary'
+          : active
+            ? 'border-border/70 bg-surface text-text-primary shadow-sm wework:bg-white wework:dark:bg-white/[0.09]'
+            : 'text-text-secondary hover:bg-muted hover:text-text-primary wework:hover:bg-black/[0.045] wework:dark:hover:bg-white/[0.06]',
         draggedTabId === tab.id && 'opacity-55'
       )}
     >
@@ -198,7 +203,11 @@ function WorkspaceTabButton({
           }
           data-tab-kind={tab.kind}
           data-unavailable={unavailable || undefined}
-          className="flex h-full min-w-11 flex-1 items-center gap-1.5 px-2.5 text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0"
+          className={cn(
+            'flex h-full min-w-11 flex-1 items-center text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0',
+            unified ? 'gap-2 px-2 font-medium' : 'gap-1.5 px-2.5',
+            !unified && active && 'font-medium'
+          )}
           onClick={() => {
             if (!active) return
             if (unavailable) onUnavailableAgent()
@@ -206,7 +215,7 @@ function WorkspaceTabButton({
           }}
         >
           {tabKindIcon(tab, unavailable)}
-          <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
+          <span className="flex min-w-0 items-center">
             <WorkspaceTabText
               className="truncate"
               exposure={collaboration ? 'entry_visible' : undefined}
@@ -234,7 +243,7 @@ function WorkspaceTabButton({
               </WorkspaceTabText>
             )}
           </span>
-          {tab.fixed ? (
+          {tab.fixed && !main ? (
             <Pin
               aria-label={t('workbench.workspace_tab_fixed', '固定标签页')}
               className="ml-auto h-3 w-3 shrink-0 opacity-55"
@@ -242,7 +251,7 @@ function WorkspaceTabButton({
           ) : null}
         </TabsTab>
       </Tooltip>
-      {!tab.fixed ? (
+      {!tab.fixed && !main ? (
         <ControlButton
           variant="unstyled"
           type="button"
@@ -254,7 +263,7 @@ function WorkspaceTabButton({
           }}
           className={cn(
             'flex h-11 w-11 shrink-0 items-center justify-center rounded outline-none transition-[background-color,color,opacity] hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:mr-1.5 md:h-6 md:w-6 wework:hover:bg-black/[0.06] wework:dark:hover:bg-white/[0.08]',
-            active
+            active || unified
               ? 'text-text-secondary'
               : 'text-text-secondary md:opacity-0 group-hover:opacity-100 group-hover:text-text-secondary group-focus-within:opacity-100'
           )}
@@ -275,6 +284,7 @@ export function WorkspaceTabStrip({
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
   const [cloudConnectionOpen, setCloudConnectionOpen] = useState(false)
+  const openCloudConnection = useCallback(() => setCloudConnectionOpen(true), [])
   const agentAvailable = Boolean(cloud.isConnected && cloud.webUrl)
   const assignmentCount = useContext(AssignmentCountContext)
   const issueAssignmentCount = unified ? null : assignmentCount
@@ -369,7 +379,7 @@ export function WorkspaceTabStrip({
     }
     if (!tab) return
     event.preventDefault()
-    if (tab.kind === 'agent' && !agentAvailable) setCloudConnectionOpen(true)
+    if (tab.kind === 'agent' && !agentAvailable) openCloudConnection()
     else selectTab(tab.id)
   })
 
@@ -390,7 +400,7 @@ export function WorkspaceTabStrip({
                 const tab = visibleTabs[positions.get(next) ?? -1]
                 if (tab?.kind === 'agent' && !agentAvailable) {
                   details.cancel()
-                  setCloudConnectionOpen(true)
+                  openCloudConnection()
                   return
                 }
                 selectTab(next)
@@ -405,8 +415,6 @@ export function WorkspaceTabStrip({
                 aria-label={t('workbench.workspace_tabs', '工作区标签页')}
                 className={cn(
                   'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
-                  unified &&
-                    'max-w-full md:max-w-full [&>div]:min-w-24 [&>div>div]:w-full [&>div>div]:min-w-0',
                   visibleTabs.length > 1 && 'max-md:w-full'
                 )}
                 onFocusCapture={event => {
@@ -432,8 +440,9 @@ export function WorkspaceTabStrip({
                       key={tab.id}
                       className={cn(
                         'flex h-full items-center',
-                        unified && 'w-36 shrink',
-                        index > 0 &&
+                        unified && 'shrink-0',
+                        !unified &&
+                          index > 0 &&
                           !tab.fixed &&
                           visibleTabs[index - 1]?.fixed &&
                           'ml-1 border-l border-border/70 pl-1'
@@ -441,9 +450,12 @@ export function WorkspaceTabStrip({
                     >
                       <TabButton
                         tab={tab}
+                        unified={unified}
                         main={unified && tab.id === display?.mainTabId}
                         issueAssignmentCount={
-                          tab.kind === 'board' && tab.fixed ? issueAssignmentCount : null
+                          !unified && tab.kind === 'board' && tab.fixed
+                            ? issueAssignmentCount
+                            : null
                         }
                         active={tab.id === visibleActiveTabId}
                         draggedTabId={draggedTabId}
@@ -453,7 +465,7 @@ export function WorkspaceTabStrip({
                           if (draggedTabId) moveTab(draggedTabId, targetId)
                         }}
                         agentAvailable={agentAvailable}
-                        onUnavailableAgent={() => setCloudConnectionOpen(true)}
+                        onUnavailableAgent={openCloudConnection}
                       />
                     </div>
                   )
@@ -462,7 +474,12 @@ export function WorkspaceTabStrip({
             </TabsRoot>
           )}
         </div>
-        {!unified && <WorkspaceLauncher availableKinds={availableKinds} compact />}
+        <NewTabMenu
+          availableKinds={availableKinds}
+          unified={unified}
+          agentAvailable={agentAvailable}
+          onUnavailableAgent={openCloudConnection}
+        />
         <div className="electron-titlebar-drag-region min-w-0 flex-1 self-stretch" />
       </div>
       {cloudConnectionOpen && (

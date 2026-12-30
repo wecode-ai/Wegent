@@ -296,6 +296,14 @@ function makeListing(
   }
 }
 
+const allSkillActions = {
+  can_edit: true,
+  can_edit_share_scope: true,
+  can_update_from_git: true,
+  can_download: true,
+  can_enable_default: true,
+}
+
 function makeInstall(
   resourceType: 'agent' | 'skill',
   overrides: Partial<ResourceLibraryInstall> = {}
@@ -623,13 +631,7 @@ describe('InstalledResources', () => {
       makeInstall('skill', {
         id: 31,
         installed_reference: { skill_id: 92, namespace: 'engineering' },
-        skill_actions: {
-          can_edit: true,
-          can_edit_share_scope: true,
-          can_update_from_git: true,
-          can_download: true,
-          can_enable_default: true,
-        },
+        skill_actions: { ...allSkillActions },
       }),
       makeInstall('skill', {
         id: 32,
@@ -771,13 +773,7 @@ describe('InstalledResources', () => {
       items: [
         makeInstall('skill', {
           installed_reference: { skill_id: 92 },
-          skill_actions: {
-            can_edit: true,
-            can_edit_share_scope: false,
-            can_update_from_git: true,
-            can_download: true,
-            can_enable_default: true,
-          },
+          skill_actions: { ...allSkillActions, can_edit_share_scope: false },
         }),
       ],
       total: 1,
@@ -842,10 +838,10 @@ describe('InstalledResources', () => {
   it('shows downloads but no personal default switch for a binding-only skill', async () => {
     const install = makeInstall('skill', {
       skill_actions: {
+        ...allSkillActions,
         can_edit: false,
         can_edit_share_scope: false,
         can_update_from_git: false,
-        can_download: true,
         can_enable_default: false,
       },
     })
@@ -866,13 +862,7 @@ describe('InstalledResources', () => {
     async action => {
       const install = makeInstall('skill', {
         installed_reference: { skill_id: 92, namespace: 'engineering' },
-        skill_actions: {
-          can_edit: true,
-          can_edit_share_scope: true,
-          can_update_from_git: true,
-          can_download: true,
-          can_enable_default: true,
-        },
+        skill_actions: { ...allSkillActions },
       })
       mockedListGroupInstallsBatch.mockResolvedValue({
         items: [install],
@@ -937,13 +927,7 @@ describe('InstalledResources', () => {
           makeInstall('skill', {
             id: 31 + index,
             installed_reference: { skill_id: 92, namespace },
-            skill_actions: {
-              can_edit: true,
-              can_edit_share_scope: true,
-              can_update_from_git: true,
-              can_download: true,
-              can_enable_default: true,
-            },
+            skill_actions: { ...allSkillActions },
           })
         ),
         total: namespaces.length,
@@ -994,13 +978,7 @@ describe('InstalledResources', () => {
       items: [
         makeInstall('skill', {
           installed_reference: { skill_id: namespace === 'engineering' ? 92 : 93, namespace },
-          skill_actions: {
-            can_edit: true,
-            can_edit_share_scope: true,
-            can_update_from_git: true,
-            can_download: true,
-            can_enable_default: true,
-          },
+          skill_actions: { ...allSkillActions },
         }),
       ],
       total: 1,
@@ -1039,13 +1017,7 @@ describe('InstalledResources', () => {
         : [
             makeInstall('skill', {
               installed_reference: { skill_id: 92, namespace },
-              skill_actions: {
-                can_edit: true,
-                can_edit_share_scope: true,
-                can_update_from_git: true,
-                can_download: true,
-                can_enable_default: true,
-              },
+              skill_actions: { ...allSkillActions },
             }),
           ],
       total: deleted ? 0 : 1,
@@ -1073,13 +1045,7 @@ describe('InstalledResources', () => {
 
   it('keeps individual reference removals visible in the shared-skill dialog', async () => {
     const install = makeInstall('skill', {
-      skill_actions: {
-        can_edit: true,
-        can_edit_share_scope: true,
-        can_update_from_git: false,
-        can_download: true,
-        can_enable_default: true,
-      },
+      skill_actions: { ...allSkillActions, can_update_from_git: false },
     })
     mockedListGroupInstallsBatch.mockResolvedValue({
       items: [install],
@@ -1115,13 +1081,7 @@ describe('InstalledResources', () => {
       mockedListGroupInstallsBatch.mockResolvedValue({
         items: [
           makeInstall('skill', {
-            skill_actions: {
-              can_edit: true,
-              can_edit_share_scope: true,
-              can_update_from_git: false,
-              can_download: true,
-              can_enable_default: true,
-            },
+            skill_actions: { ...allSkillActions, can_update_from_git: false },
           }),
         ],
         total: 1,
@@ -1204,13 +1164,7 @@ describe('InstalledResources', () => {
           listing_id: 93,
           installed_reference: { skill_id: 93, namespace: 'engineering' },
           listing: makeListing('skill', { id: 93, display_name: 'Other skill' }),
-          skill_actions: {
-            can_edit: true,
-            can_edit_share_scope: true,
-            can_update_from_git: true,
-            can_download: true,
-            can_enable_default: true,
-          },
+          skill_actions: { ...allSkillActions },
         }),
       ],
       total: 2,
@@ -1288,13 +1242,7 @@ describe('InstalledResources', () => {
         listing_id: id,
         listing: makeListing('skill', { id, name, display_name: name }),
         installed_reference: { skill_id: id, name, namespace },
-        skill_actions: {
-          can_edit: true,
-          can_edit_share_scope: true,
-          can_update_from_git: true,
-          can_download: true,
-          can_enable_default: true,
-        },
+        skill_actions: { ...allSkillActions },
       })
       mockedListGroupInstallsBatch.mockResolvedValue({
         items: [install],
@@ -1366,13 +1314,7 @@ describe('InstalledResources', () => {
             id: listingId,
             listing_id: listingId,
             installed_reference: { skill_id: listingId, namespace: 'engineering' },
-            skill_actions: {
-              can_edit: true,
-              can_edit_share_scope: true,
-              can_update_from_git: true,
-              can_download: true,
-              can_enable_default: true,
-            },
+            skill_actions: { ...allSkillActions },
             listing: makeListing('skill', {
               id: listingId,
               display_name: page === 1 ? 'Group Page One' : 'Group Page Two',

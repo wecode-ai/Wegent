@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
+use crate::runtime_rpc::REMOTE_CONTROL_DISABLED_MESSAGE;
 use crate::runtime_work_transcript::{ensure_owned_device, touch_workspace_mapping};
 use crate::{CallFailure, NormalizedAddress, RuntimeRequestServices, RuntimeWorkState};
 
@@ -246,10 +247,28 @@ async fn call_task_control(
         false,
         None,
     )
-    .await
-    .map_err(|error| match error {
-        CallFailure::Rpc(error) => {
-            if method.starts_with("runtime.tasks.sequence.") {
+    .await;
+    task_control_result(method, request_id, result)
+}
+
+fn task_control_result(
+    method: &str,
+    request_id: Option<&str>,
+    result: Result<Value, CallFailure>,
+) -> Result<Value, FastApiError> {
+    let sequence = method.starts_with("runtime.tasks.sequence.");
+    match result {
+        // The executor may observe revocation before the gateway sees the device update.
+        Ok(reply)
+            if sequence
+                && reply["success"] == false
+                && reply["code"] == "remote_control_disabled" =>
+        {
+            Err(FastApiError::forbidden(REMOTE_CONTROL_DISABLED_MESSAGE))
+        }
+        Ok(reply) => Ok(reply),
+        Err(CallFailure::Rpc(error)) => {
+            if sequence {
                 tracing::warn!(
                     method,
                     request_id,
@@ -257,12 +276,14 @@ async fn call_task_control(
                     retryable = error.retryable,
                     "runtime message sequence RPC failed"
                 );
+                if error.code == "remote_control_disabled" {
+                    return Err(FastApiError::forbidden(REMOTE_CONTROL_DISABLED_MESSAGE));
+                }
             }
-            gateway_error(error.message)
+            Err(gateway_error(error.message))
         }
-        CallFailure::Internal => FastApiError::unhandled(),
-    })?;
-    Ok(result)
+        Err(CallFailure::Internal) => Err(FastApiError::unhandled()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -546,6 +567,59 @@ mod tests {
         assert_eq!(payload["taskId"], "task-1");
         assert_eq!(payload["revision"], 3);
         assert!(!payload.contains_key("method"));
+    }
+
+    #[test]
+    fn sequence_maps_only_explicit_remote_control_denials_to_forbidden() {
+        let address = NormalizedAddress::new("device-1".into(), None, "task-1", None);
+        let rpc_failure = |code: &str| {
+            CallFailure::Rpc(crate::RuntimeRpcError {
+                code: code.into(),
+                message: "RPC failed".into(),
+                retryable: Some(false),
+                details: None,
+            })
+        };
+        for operation in [
+            SequenceOperation::Get,
+            SequenceOperation::Append { batch: Map::new() },
+            SequenceOperation::Change {
+                revision: 1,
+                change: Map::new(),
+            },
+        ] {
+            let (method, _) = operation.into_rpc(&address);
+            let control = |result| task_control_result(method, None, result);
+            for denial in [
+                Err(rpc_failure("remote_control_disabled")),
+                Ok(json!({"success":false, "code":"remote_control_disabled"})),
+            ] {
+                let error = control(denial).unwrap_err();
+                assert_eq!(error.status(), StatusCode::FORBIDDEN, "{method}");
+                assert_eq!(
+                    error.detail_message(),
+                    Some(REMOTE_CONTROL_DISABLED_MESSAGE)
+                );
+            }
+            let error = control(Err(rpc_failure("runtime_rpc_timeout"))).unwrap_err();
+            assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                error.body_json(),
+                json!({"error_code":502, "detail":"RPC failed"})
+            );
+            for reply in [
+                json!({"accepted":true, "revision":2}),
+                json!({"accepted":false, "code":"message_sequence_stale", "revision":3}),
+            ] {
+                assert_eq!(control(Ok(reply.clone())).unwrap(), reply);
+            }
+        }
+        for method in ["runtime.tasks.goal.get", "runtime.tasks.cancel"] {
+            let error =
+                task_control_result(method, None, Err(rpc_failure("remote_control_disabled")))
+                    .unwrap_err();
+            assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+        }
     }
 
     #[test]

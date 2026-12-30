@@ -5,14 +5,40 @@ export interface AutomationNavigationHandle {
   returnToList?(): void
 }
 
+export interface ScheduleOwnerAddress {
+  userId: number
+  roleId: string
+  deviceId: string
+}
+
+export interface ScheduleOwner extends ScheduleOwnerAddress {
+  name: string
+}
+
+export function scheduleOwnerKey(owner: Pick<ScheduleOwnerAddress, 'roleId' | 'deviceId'>) {
+  return JSON.stringify([owner.roleId, owner.deviceId])
+}
+
+export interface ScheduleDirectory {
+  userId: number
+  members: ReadonlyMap<string, ScheduleOwner>
+  /** Includes previous executors for reads. Only current members can own new schedules. */
+  deviceIds: readonly string[]
+}
+
 export interface AutomationPageProps {
   embedded?: boolean
+  active?: boolean
+  scheduleDirectory?: ScheduleDirectory
+  /** Only used when creating a draft without an explicit executor. */
+  preferredScheduleOwner?: ScheduleOwnerAddress
+  /** The host is displaying a pending or failed assistant lookup. */
+  directoryIncomplete?: boolean
   ref?: Ref<AutomationNavigationHandle>
   onEditorChange?(open: boolean, dirty: boolean): void
   onNavigate?(action: () => void): void
   standInDeviceId?: string
-  initialAutomationId?: string
-  detailOnly?: boolean
-  onClose?(): void
+  initialSchedule?: { prompt: string }
+  scheduleOwnerName?: string
   standInOwner?: { userId: number; roleId: string }
 }

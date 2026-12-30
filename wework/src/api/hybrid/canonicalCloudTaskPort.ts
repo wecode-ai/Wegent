@@ -57,8 +57,8 @@ export function canonicalCloudTaskPort(
     async unbindTask(issueId, task) {
       return port.unbindTask(issueId, await existingAddress(task))
     },
-    async unbindCloudContext(task) {
-      return port.unbindCloudContext(await existingAddress(task))
+    async unbindCloudContext(task, issue) {
+      return port.unbindCloudContext(await existingAddress(task), issue)
     },
     async trackProjectTask(projectId, task, title, description) {
       return port.trackProjectTask(projectId, await address(task), title, description)

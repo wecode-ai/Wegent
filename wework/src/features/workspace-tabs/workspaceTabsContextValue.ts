@@ -6,6 +6,7 @@ import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export interface WorkspaceTabsContextValue {
   display?: WorkspaceDisplayTabs
+  previousTaskView?: WorkspaceTab
   tabs: WorkspaceTab[]
   activeTabId: string
   activeTab: WorkspaceTab
@@ -35,6 +36,15 @@ export function useWorkspaceTabsSession() {
   const session = useContext(WorkspaceTabsSessionContext)
   if (!session) throw new Error('useWorkspaceTabsSession must be used inside WorkspaceTabsProvider')
   return session
+}
+
+// Event handlers read the last committed window state without subscribing every pane.
+export const WorkspaceTabsReaderContext = createContext<(() => WorkspaceTabsContextValue) | null>(
+  null
+)
+
+export function useWorkspaceTabsReader() {
+  return useContext(WorkspaceTabsReaderContext)
 }
 
 export const WorkspaceTabsContext = createContext<WorkspaceTabsContextValue | null>(null)

@@ -26,11 +26,7 @@ jest.mock('@/apis/attachments', () => ({
   formatFileSize: (bytes: number) => `${bytes} B`,
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const document: KnowledgeDocument = {
   id: 1,

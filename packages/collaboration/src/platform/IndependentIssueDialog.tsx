@@ -20,7 +20,7 @@ import { createIndependentIssueDialogState } from './independentIssueDialogState
 import { createPortal } from 'react-dom'
 import { ChevronLeft, X } from 'lucide-react'
 import { usePersonalIssueTranslation } from './personalIssueMessages'
-import { DialogSurface } from '../controls/DialogSurface'
+import { DialogSurface, useDialogOpener } from '../controls/DialogSurface'
 import { ConfirmDialog } from './ConfirmDialog'
 import type {
   IndependentIssue,
@@ -238,16 +238,12 @@ function IndependentIssueDialogContent({
       if (activityList.current === list) scrollActivityToLatest(list)
     })
   }
-  const opener = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const getOpener = useDialogOpener()
   const discardClosesEditor = useRef(false)
   const attachmentRequestId = useRef<string | undefined>(undefined)
   const restoreCreateFocus = !issueId && !shareDraft
   const getCreateOpener = () =>
-    opener.current instanceof HTMLElement &&
-    opener.current !== document.body &&
-    opener.current.isConnected
-      ? opener.current
-      : document.querySelector<HTMLElement>(newIssueFocus.fallbackSelector)
+    getOpener() ?? document.querySelector<HTMLElement>(newIssueFocus.fallbackSelector)
   const overlayDrawer =
     presentation === 'dialog' && Boolean(issueId || (issue && !associationPending))
   const modal = presentation === 'dialog' && !overlayDrawer
@@ -513,6 +509,7 @@ function IndependentIssueDialogContent({
                 api={api}
                 ShareFiles={ShareFiles}
                 delegation={delegating}
+                embedded={inlineCreation}
                 initialAssignee={initialAssignee}
                 initialProjectId={initialProjectId}
                 locale={locale}

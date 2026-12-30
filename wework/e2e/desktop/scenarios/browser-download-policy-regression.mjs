@@ -722,6 +722,11 @@ async function verifyClearBrowserData(
   await control.command('click', '[data-testid="settings-nav-browser"]')
   await control.command('clickWhenEnabled', '[data-testid="browser-clear-data-button"]', visible)
 
+  await control.command(
+    'waitFor',
+    '[data-testid="browser-clear-kind-passwords"][aria-checked="false"]',
+    visible
+  )
   let failedMessage
   db.exec('BEGIN EXCLUSIVE')
   try {
@@ -747,6 +752,21 @@ async function verifyClearBrowserData(
   assert.deepEqual(await history(), [])
   assert.equal(downloadCount(), 0)
   assert.equal(await readFile(join(downloadsPath, CLEAR_HISTORY_FILE), 'utf8'), 'KEEP_THIS_FILE')
+  await control.command('clickWhenEnabled', '[data-testid="browser-password-settings"]', visible)
+  await control.command('waitFor', '[data-testid="browser-password-save-toggle"]', visible)
+  await control.command('clickWhenEnabled', '[data-testid="browser-password-add"]', visible)
+  await control.command(
+    'waitFor',
+    '[data-testid="browser-password-value"][type="password"]',
+    visible
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="browser-password-editor-close"]',
+    visible
+  )
+  await control.command('clickWhenEnabled', '[data-testid="browser-password-back"]', visible)
+  await control.command('waitFor', '[data-testid="browser-settings-page"]', visible)
   await verifyPersistedBookmarksAndExtensions({
     control,
     extensionKey,

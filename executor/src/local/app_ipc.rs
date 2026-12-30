@@ -1674,7 +1674,9 @@ impl AppIpcServer {
                                 }
                                 continue;
                             }
-                            Some("runtime.tasks.send_personal_scoped") => {
+                            // Initial supervision may send the first follow-up before any
+                            // manual continuation. Bind both Owner frames in receive order.
+                            Some("runtime.tasks.create_personal_scoped" | "runtime.tasks.send_personal_scoped") => {
                                 if let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(&request_line) {
                                     if let Some(params) = message.get_mut("params").filter(|value| value.is_object()) {
                                         let generation = self.runtime_work_handler.as_ref()
@@ -3134,7 +3136,10 @@ async fn handle_task_runtime_request(
             let project = required_task_string(&params, "project_id")?;
             let issue = required_task_string(&params, "task_id")?;
             serialize_task_value(
-                json!({"items":runtime.stand_in_store().list_issue_human_requests(project,issue).map_err(task_runtime_error)?}),
+                runtime
+                    .stand_in_store()
+                    .issue_human_request_snapshot(project, issue)
+                    .map_err(task_runtime_error)?,
             )
         }
         "todos.humanRequests.assign" => {
@@ -3321,14 +3326,23 @@ async fn handle_task_runtime_request(
                     .map_err(task_runtime_error)?,
             )
         }
+        "runtime_tasks.resume_local_issue" => {
+            let device = required_task_string(&params, "device_id")?;
+            let task = required_task_string(&params, "task_id")?;
+            let active = runtime
+                .stand_in_store()
+                .resume_local_issue(device, task)
+                .map_err(task_runtime_error)?;
+            Ok(json!({"projectId":active.map(|row| row.cloud_project_id)}))
+        }
         "runtime_tasks.unbind" => {
             let device_id = required_task_string(&params, "device_id")?;
             let runtime_task_id = required_task_string(&params, "task_id")?;
             let item_id = params.get("item_id").and_then(Value::as_str);
-            runtime
+            let selected = runtime
                 .unbind_task(device_id, runtime_task_id, item_id)
                 .map_err(task_runtime_error)?;
-            Ok(json!({"unbound": true}))
+            Ok(json!({"unbound": true, "projectId": selected}))
         }
         "chat_agents.list" => {
             let project_id = required_task_string(&params, "project_id")?;

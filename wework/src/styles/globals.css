@@ -114,6 +114,7 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 }
 
 /* Match task and collaboration navigation text in every appearance. */
+.workspace-view-navigation,
 .collaboration-platform-sidebar,
 .interaction-queue {
   --color-text-primary: var(--color-sidebar-text-primary);
@@ -130,8 +131,9 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
   background: transparent;
 }
 
-.wework-collaboration-desktop .collaboration-platform-sidebar {
+.wework-collaboration-desktop .collaboration-platform-sidebar.collaboration-platform-sidebar-full {
   height: 100%;
+  overflow-y: hidden;
   padding-inline: 0;
   padding-bottom: 0;
   background: transparent;
@@ -140,7 +142,7 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 
 .wework-collaboration-desktop
   .collaboration-navigation-content
-  > :not(.collaboration-platform-sidebar-footer) {
+  > :is(.collaboration-platform-brand, .collaboration-management) {
   margin-inline: 8px;
 }
 
@@ -285,6 +287,96 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   color: color-mix(in srgb, rgb(var(--color-focus)) 80%, rgb(var(--color-text-primary)) 20%);
 }
 
+.workspace-view-navigation [role='tab'][data-tab-kind] {
+  position: relative;
+  border-bottom-color: transparent;
+}
+
+.workspace-view-underline {
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 2px;
+}
+
+.workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
+  background: currentColor;
+}
+
+/* Crossfade only the route. The live destination stays opaque under the outgoing
+   snapshot, and a single underline travels between the two measured tab bounds. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:active-view-transition-type(workspace-view) {
+    view-transition-name: none;
+  }
+
+  .workspace-route-host[data-workspace-outgoing] {
+    view-transition-name: workspace-body;
+  }
+
+  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
+    container-type: inline-size;
+    background: none;
+  }
+
+  /* Keep both snapshots the same size so the browser interpolates the transform
+     without laying out a different underline width on each animation frame. */
+  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline::before {
+    content: '';
+    display: block;
+    width: 1px;
+    height: 100%;
+    background: currentColor;
+    transform-origin: left;
+    transform: scaleX(calc(100cqw / 1px));
+    view-transition-name: workspace-underline;
+  }
+
+  /* A retained backdrop also has a selected tab. Only the active rail owns the snapshot. */
+  [inert] .workspace-view-navigation .workspace-view-underline::before {
+    view-transition-name: none;
+  }
+
+  :root:active-view-transition-type(workspace-view)::view-transition {
+    pointer-events: none;
+  }
+
+  /* The outgoing route only fades. Its bounds stay fixed. */
+  ::view-transition-group(workspace-body) {
+    animation: none;
+  }
+
+  /* Move one underline instead of blending two identical snapshots. */
+  ::view-transition-old(workspace-underline) {
+    display: none;
+  }
+
+  ::view-transition-new(workspace-underline) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+
+  ::view-transition-image-pair(workspace-underline) {
+    animation: none;
+    isolation: auto;
+  }
+
+  ::view-transition-group(workspace-underline) {
+    animation-duration: 150ms;
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  ::view-transition-old(workspace-body) {
+    mix-blend-mode: normal;
+    animation: workspace-view-leave 150ms ease-out both;
+  }
+}
+
+@keyframes workspace-view-leave {
+  to {
+    opacity: 0;
+  }
+}
+
 .workspace-tab-strip-scrollbar {
   scrollbar-width: none;
 }
@@ -297,7 +389,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   0% {
     opacity: 0;
     transform: translateY(5px) scale(0.82);
-    width: 28px;
+    clip-path: inset(0 calc(100% - 28px) 0 0 round 8px);
   }
   62% {
     opacity: 1;
@@ -306,7 +398,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   100% {
     opacity: 1;
     transform: translateY(0) scale(1);
-    width: 144px;
+    clip-path: inset(0 round 8px);
   }
 }
 
@@ -634,6 +726,19 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
     @apply h-8;
   }
 
+  .sidebar-action-row {
+    @apply flex min-h-8 min-w-0 items-center justify-end gap-1 pr-1.5 text-sidebar-text-primary md:mt-0.5;
+  }
+
+  /* Icon rows and headings own the same inset here as in the directory. */
+  .sidebar-action-row .sidebar-row {
+    @apply font-semibold;
+  }
+
+  .sidebar-action-row > .sidebar-section-heading {
+    @apply mb-0 w-full pr-0;
+  }
+
   /* With the 4px rail gutter, center a 28px action 20px from the edge. */
   .sidebar-actions {
     @apply flex shrink-0 items-center gap-1 pr-0.5;
@@ -655,7 +760,62 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   }
 
   .sidebar-section-heading {
-    @apply mb-2 flex h-6 shrink-0 items-center px-2;
+    @apply mb-2 flex h-6 shrink-0 items-center px-2 text-xs font-medium leading-4 text-sidebar-text-secondary;
+  }
+}
+
+/* The shared collaboration tree uses the host's grid inside the desktop rail. */
+@media (min-width: 768px) and (hover: hover) {
+  .collaboration-platform-sidebar.collaboration-platform-sidebar-full .sidebar-directory {
+    .collaboration-primary-navigation,
+    .collaboration-workspace-tree,
+    .collaboration-ungrouped-projects,
+    .collaboration-workspace-group,
+    .collaboration-workspace-project-list {
+      @apply gap-0 px-0;
+    }
+
+    .collaboration-primary-navigation {
+      @apply pb-6;
+    }
+
+    .collaboration-pinned-projects {
+      @apply mb-6;
+    }
+
+    .collaboration-workspace-section-heading {
+      @apply sidebar-section-heading mx-0 min-h-6;
+    }
+
+    .collaboration-workspace-section-actions,
+    .collaboration-workspace-toggle {
+      @apply right-0.5;
+    }
+
+    .collaboration-primary-navigation button,
+    .collaboration-workspace-row,
+    .collaboration-workspace-identity,
+    .collaboration-workspace-project-list .collaboration-workspace-project {
+      @apply sidebar-row min-h-8 gap-2 rounded-[10px] leading-5;
+      font-weight: var(--font-weight-ui);
+    }
+
+    .collaboration-primary-navigation button,
+    .collaboration-workspace-identity {
+      @apply pl-2;
+    }
+
+    .collaboration-primary-navigation:lang(zh) button > .truncate {
+      translate: none;
+    }
+
+    .collaboration-workspace-project-list .collaboration-workspace-project {
+      @apply pl-8;
+    }
+
+    .collaboration-workspace-project > :is(svg, .collaboration-project-sidebar-badge) {
+      @apply left-2;
+    }
   }
 }
 
@@ -2408,6 +2568,40 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-[data-unified-header] [data-testid='titlebar-actions'] {
-  background-color: rgb(var(--color-titlebar));
+/* Paint both divider segments from the content pane into the rail. */
+.workspace-split-header > .workspace-rail-expanded + *,
+.workspace-split-header
+  ~ [data-testid='app-route-host']
+  :is(.desktop-workbench-frame, .web-workbench-main) {
+  border-radius: 0;
+  box-shadow: -1px 0 rgb(var(--color-text-primary) / 12%);
+}
+
+/* The text travels within its native scroll range so manual input can take over anywhere. */
+@media (prefers-reduced-motion: no-preference) {
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) {
+    --pan-ms: max(3000, calc(var(--horizontal-scroll-distance) * 34 + 1400));
+    --hold: calc(70000% / var(--pan-ms));
+    mask-image: none;
+  }
+
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) > span {
+    animation: pending-preview-pan calc(var(--pan-ms) * 1ms)
+      linear(0, 0 var(--hold), 1 calc(100% - var(--hold)), 1) infinite alternate;
+  }
+
+  button:is(:hover, :focus-within, :active)
+    .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
+    > span {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes pending-preview-pan {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-1px * var(--horizontal-scroll-distance)));
+  }
 }

@@ -64,6 +64,7 @@ fn arrangement_run_is_active(run: &AutomationRun) -> bool {
 }
 
 struct AuthorizedStandInSchedule {
+    local_grant: Option<crate::protocol::StandInTaskPermissions>,
     automation: Automation,
     run: Option<AutomationRun>,
     user: i64,
@@ -72,16 +73,22 @@ struct AuthorizedStandInSchedule {
 impl RuntimeWorkRpcHandler {
     fn bound_scheduled_run(&self, schedule: &Value, task_id: &str) -> Option<AutomationRun> {
         let run = self.automation_store.get_run(schedule["runId"].as_str()?)?;
-        let binding = run.coordination.as_ref()?;
-        if run.automation_id != schedule["id"].as_str()?
-            || binding.user_id != schedule["userId"].as_i64()?
-            || binding.role_id != schedule["roleId"].as_str()?
-            || binding.automation_version != schedule["version"].as_u64()?
-            || binding.task_id != task_id
-        {
-            return None;
-        }
-        Some(run)
+        Self::matches_schedule_binding(&run, schedule, task_id).then_some(run)
+    }
+
+    pub(super) fn matches_schedule_binding(
+        run: &AutomationRun,
+        schedule: &Value,
+        task_id: &str,
+    ) -> bool {
+        run.coordination.as_ref().is_some_and(|binding| {
+            schedule["runId"] == run.id
+                && schedule["id"] == run.automation_id
+                && schedule["userId"].as_i64() == Some(binding.user_id)
+                && schedule["roleId"] == binding.role_id
+                && schedule["version"].as_u64() == Some(binding.automation_version)
+                && binding.task_id == task_id
+        })
     }
 
     pub(super) fn scheduled_read_automation(
@@ -126,7 +133,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &ExecutionRequest,
         task_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::protocol::StandInTaskPermissions>, String> {
         let schedule = request.extra.get("standInSchedule");
         if let Some(info) = request
             .extra
@@ -158,12 +165,13 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let Some(schedule) = schedule else {
-            return Ok(());
+            return Ok(None);
         };
         let AuthorizedStandInSchedule {
             automation,
             run,
             user,
+            local_grant,
         } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
         if let Some(run) = run {
             if !self
@@ -195,7 +203,7 @@ impl RuntimeWorkRpcHandler {
                 return Err("The followed work is waiting for your answer or approval".into());
             }
         }
-        Ok(())
+        Ok(local_grant)
     }
 
     // Resolve current authorization without settling the run. Dispatch owns calendar skips.
@@ -242,8 +250,8 @@ impl RuntimeWorkRpcHandler {
             .ok_or("Missing arrangement owner")?;
         let store =
             LocalTaskStore::open(self.task_store_path.as_ref()).map_err(|e| e.to_string())?;
-        let settings = store
-            .read_personal_stand_in(user, &self.device_id)
+        let (settings, persisted) = store
+            .configured_personal_stand_in_snapshot(user, &self.device_id)
             .map_err(|e| e.to_string())?;
         if schedule["settingsVersion"] != settings["version"] {
             return Err("The identity settings changed before starting".into());
@@ -295,7 +303,20 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        let local_grant = if user == 0 {
+            let device = role["executionDeviceId"]
+                .as_str()
+                .or_else(|| settings["executionDeviceId"].as_str());
+            super::stand_in_role_grant::local_role_grant(
+                role,
+                persisted,
+                device.is_none_or(|id| self.stand_in_device_runs_here(id)),
+            )
+        } else {
+            None
+        };
         Ok(AuthorizedStandInSchedule {
+            local_grant,
             automation: current,
             run,
             user,
@@ -339,6 +360,7 @@ impl RuntimeWorkRpcHandler {
             automation,
             run,
             user,
+            ..
         } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
         let run = run.ok_or("Protected execution requires the original arrangement command")?;
         if !protected_schedule_origin(origin)

@@ -6,14 +6,15 @@ import {
 import { mergeIssueReadConfirmation } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpRight } from 'lucide-react'
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
+import { InteractionCloseContext } from '@/features/notifications/NotificationEntityContext'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import { projectStoreLocation, type ProjectSpaceApi } from './projectSpaceSelection'
-import { TodoEditor } from './TodoEditor'
+import { TodoEditor } from './IssueEditorViews'
 
 interface WorkItemContextPanelProps {
   api: ProjectSpaceApi
@@ -56,6 +57,7 @@ export function WorkItemContextPanel({
   headerActions,
 }: WorkItemContextPanelProps) {
   const { t } = useTranslation('common')
+  const onEscape = useContext(InteractionCloseContext)
   const store = project?.project_store
   const detailServices = store && services.projectSpaceDetailServices?.[projectStoreLocation(store)]
   const [currentItem, setCurrentItem] = useState(item)
@@ -149,6 +151,7 @@ export function WorkItemContextPanel({
           project={project}
           allItems={allItems}
           onClose={() => undefined}
+          onEscape={onEscape}
           onRead={updated => {
             setCurrentItem(current => mergeIssueReadConfirmation(current, updated))
           }}

@@ -13,6 +13,7 @@ export interface InteractionHistory {
   originalUrl?: string
   sourceMessageIds?: string[]
   answeredAt: number
+  issueClosure?: RuntimeInteraction['issueClosure']
   dismissed?: true
   dismissedHandoff?: string
   dismissedQuestionIdentity?: string

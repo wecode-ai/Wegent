@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
         ctx.wework.contributions.register(ctx, 'wework.settings.page', {
           id: 'browser',
           path: '/settings/browser',
-          aliases: ['/settings/browser/history'],
+          aliases: ['/settings/browser/history', '/settings/browser/passwords'],
           icon: 'app-window',
           labelKey: 'settings_nav_browser',
           label: '浏览器',

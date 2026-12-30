@@ -22,7 +22,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { setEmbeddedBrowserActiveTab } from '@/lib/embedded-browser'
 import type { BrowserOpenTarget } from '../../../electron/src/shared/browser-open-target'
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { reportRendererReady } from '@/desktop/rendererStartup'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import {
@@ -411,15 +411,7 @@ export function createDesktopPaneWorkspaceSession(
       isElectronRuntime() &&
       getDesktopWindowLabel() === 'main'
     ) {
-      console.info('[startup][renderer]', { step: 'workbench-surface-ready', status: 'completed' })
-      void invokeDesktopHost<void>('renderer.startupReady', { source: input.startupSurfaceSource })
-        .then(() =>
-          console.info('[startup][renderer]', {
-            step: 'startup-ready-notification',
-            status: 'completed',
-          })
-        )
-        .catch(error => console.error('[Wework] Failed to reveal the ready workbench', error))
+      reportRendererReady(input.startupSurfaceSource)
     }
     previousReady = input.startupSurfaceReady
     previousReadySource = input.startupSurfaceSource
@@ -591,6 +583,9 @@ export function createDesktopPaneWorkspaceSession(
         if (base !== snapshot) {
           base = snapshot
           projected = projectDesktopPanePanels(snapshot, committedPanels, next)
+          // A pane can switch tasks before its subscription reconciles.
+          if (!subagents.matchesScope(next) && Object.keys(snapshot.subagentTranscripts).length)
+            projected = { ...projected, subagentTranscripts: {}, subagentBranches: undefined }
         }
         return projected
       }

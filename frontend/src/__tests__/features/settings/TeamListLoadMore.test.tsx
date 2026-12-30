@@ -2,7 +2,7 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { TeamListLoadMore } from '@/features/settings/components/teams/TeamListLoadMore'
 
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/hooks/useTranslation')
 
 it('loads only when the bottom becomes visible and requires a click to retry a failed page', async () => {
   let notify!: IntersectionObserverCallback

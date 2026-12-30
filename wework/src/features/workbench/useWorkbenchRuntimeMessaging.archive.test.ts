@@ -123,6 +123,43 @@ function inputFixture() {
 }
 
 describe('runtime message archival', () => {
+  test.each(['cancelled', 'queued', 'sequence', 'ordinary', 'wrong-provider', 'running'] as const)(
+    'commits the submitted tool only on a real handoff receipt (%s)',
+    async status => {
+      const { messaging, store, send } = fixture()
+      const target = { runtime: 'acp', providerInstanceId: 'new-tool', modelSelection: null }
+      const onAccepted = vi.fn()
+      const receipt = {
+        accepted: true,
+        taskId: address.taskId,
+        runtime: 'acp',
+        status:
+          status === 'queued' || status === 'sequence' ? ('queued' as const) : ('running' as const),
+        sequenceQueued: status === 'sequence',
+        providerInstanceId: status === 'wrong-provider' ? 'old-tool' : 'new-tool',
+        ...(status !== 'ordinary' && { handoffSegmentId: 'new-segment' }),
+      }
+      send.mockResolvedValue(
+        status === 'cancelled'
+          ? { accepted: false, taskId: address.taskId, code: 'cancelled' }
+          : receipt
+      )
+      const outcome = await sendRuntimeQueuedMessage(
+        address,
+        queuedMessage,
+        { lifecycleStore: store, sendRuntimePaneMessage: messaging.sendRuntimePaneMessage },
+        { handoff: { target, onAccepted } }
+      )
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ handoffTarget: target }))
+      // Cancellation and queueing both settle the UI submission successfully.
+      expect(outcome.accepted).toBe(true)
+      expect(outcome.queued).toBe(status === 'queued' || status === 'sequence')
+      if (status === 'running' || status === 'queued')
+        expect(onAccepted).toHaveBeenCalledExactlyOnceWith(address)
+      else expect(onAccepted).not.toHaveBeenCalled()
+    }
+  )
+
   test.each(['turnId', 'turn_id'] as const)(
     'projects an accepted async answer using %s before native guidance arrives',
     async turnField => {

@@ -1,3 +1,5 @@
+import { withSidebarTools } from './sidebar-tools.mjs'
+import { assertTaskViewSplit, assertWorkbenchLauncher } from './workbench-navigation.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
@@ -126,17 +128,28 @@ async function assertSidebarGrid(control, deviceId, projectId) {
   const root = '[data-testid="desktop-sidebar"]:not([inert], [inert] *, [aria-hidden="true"] *)'
   const project = `[data-testid="project-row-${projectId}"]`
   const rail = '[data-testid="workspace-rail-header"]'
-  const toolbar = rail + ' [data-testid="desktop-sidebar-header-actions"]'
   const controls = [
     rail,
     rail + ' [data-testid="collapse-sidebar-button"]',
-    rail + ' [data-testid="workspace-tab-add"]',
-    `${toolbar} [data-testid="runtime-search-button"]`,
-    `${toolbar} [data-testid="runtime-priority-filter-button"] svg`,
-    `${toolbar} [data-testid="runtime-task-view-menu-button"] svg`,
+    '[data-testid="workspace-tab-strip-container"] [data-testid="workspace-tab-add"]',
+    '[data-testid="titlebar-notifications"] [data-testid="wework-notifications-button"]',
   ]
+  const navigation = '[data-testid="desktop-view-navigation"]'
+  const tools = navigation + ' [data-testid="desktop-sidebar-header-actions"]'
+  const brandSelector = navigation + ' [data-testid="workspace-rail-brand"]'
+  const taskView = '[data-testid="runtime-task-view-control"]'
+  const split = `${navigation} ${taskView}`
+  const menu = split + ' [data-testid="runtime-task-view-menu-button"]'
   const children = [
-    '[data-testid="new-chat-button"]',
+    brandSelector,
+    navigation + ' [data-testid="workbench-launcher"]',
+    tools + ' [data-testid="runtime-search-button"]',
+    tools + ' [data-testid="sidebar-more-tools"]',
+    navigation + ' [data-testid="desktop-views"]',
+    navigation + ' [data-testid="new-chat-button"]',
+    split + ' [data-testid="runtime-priority-filter-button"]',
+    menu,
+    menu + ' svg',
     '[data-testid="projects-section-toggle"]',
     '[data-testid="projects-create-button"]',
     `[data-testid="project-device-heading-${deviceId}"]`,
@@ -154,12 +167,18 @@ async function assertSidebarGrid(control, deviceId, projectId) {
   const [
     header,
     toggle,
+    addTab,
+    bell,
+    sidebar,
+    brand,
     launcher,
     search,
-    view,
-    chevron,
-    sidebar,
+    more,
+    views,
     nav,
+    primary,
+    trigger,
+    chevron,
     heading,
     add,
     device,
@@ -168,28 +187,65 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     title,
   ] = metrics
   const center = item => item.left + item.width / 2
-  const labelSize = await control.command(
-    'getComputedStyleValue',
-    rail + ' .workspace-launcher-label',
-    { value: 'font-size' }
-  )
-  assert.equal(labelSize, '13px', 'Use the compact workbench label size')
+  for (const button of [toggle, addTab, search, more]) {
+    assert.equal(button.width, 28, 'Toolbar controls must be 28px wide')
+    assert.equal(button.height, 28, 'Toolbar controls must be 28px tall')
+    assert.ok(button.hitTestVisible, 'Toolbar controls must be unobstructed')
+  }
   assert.equal(header.right, sidebar.right, 'Align the rail with the sidebar')
   assert.equal(
     toggle.top + toggle.height / 2,
     header.top + header.height / 2,
     'Center the toggle in the titlebar'
   )
-  assert.equal(search.top, toggle.top, 'Align toolbar buttons vertically')
-  assert.ok(toggle.right + 4 <= launcher.left, 'Keep the workspace launcher after the toggle')
-  assert.equal(search.left - launcher.right, 4, 'Keep 4px between the launcher and search')
-  assert.equal(toggle.width, 28, 'The collapse button must match the toolbar density')
-  assert.equal(search.width, 28, 'Search must match the toolbar density')
-  assert.equal(center(view) - center(search), 32, 'The main view icon must align with its peers')
-  assert.equal(chevron.width, 12, 'The view menu chevron must use the smaller icon box')
-  assert.equal(center(chevron) - center(view), 20, 'Keep the two split-button icons together')
-  assert.equal(sidebar.right - center(chevron), 20, 'Anchor the menu on the trailing axis')
-  assert.equal(center(add), center(chevron), 'The section action must share the trailing axis')
+  assert.equal(addTab.top, toggle.top, 'Align New tab with the sidebar toggle')
+  assert.ok(
+    header.right <= addTab.left && addTab.right + 4 <= bell.left,
+    'Keep New tab in the content header'
+  )
+  assertWorkbenchLauncher(launcher, brand, search)
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        '[data-testid="titlebar-notifications"] :is([data-testid="workbench-launcher"], [data-testid="workspace-tab-add"])'
+      )
+    ),
+    0,
+    'The notification area must not contain a second launcher'
+  )
+  assert.equal(
+    await control.command('getText', `${root} ${brandSelector}`, { visible: true }),
+    'WeWork',
+    'Display the product name above the view tabs'
+  )
+  assert.ok(
+    sidebar.left <= brand.left && brand.right <= search.left && brand.width > 0,
+    'Keep the title inside the sidebar and clear of search'
+  )
+  assert.equal(
+    brand.top + brand.height / 2,
+    search.top + search.height / 2,
+    'Align title and search'
+  )
+  assert.equal(more.top, search.top, 'Align More tools with search')
+  assert.equal(more.left - search.right, 4, 'Keep More tools immediately after search')
+  assert.equal(sidebar.right - more.right, 10, 'Keep the sidebar toolbar inset')
+  assert.ok(
+    header.bottom <= Math.min(brand.top, search.top) &&
+      Math.max(brand.bottom, search.bottom) <= views.top &&
+      views.bottom <= nav.top,
+    'Place the title and tools below the titlebar, then the view tabs and new task'
+  )
+  assert.ok(nav.hitTestVisible, 'New task must be unobstructed')
+  assert.ok(
+    nav.left <= brand.left && trigger.right === more.right && trigger.right <= sidebar.right,
+    'New task and the task view controls must occupy the full action row'
+  )
+  assertTaskViewSplit(nav, primary, trigger)
+  assert.equal(chevron.width, 12)
+  assert.equal(center(trigger) - center(chevron), 2, 'Inset the chevron toward the shared edge')
+  assert.equal(sidebar.right - center(add), 20, 'Keep the section action on its trailing axis')
   assert.equal(nav.height, 32, 'Primary navigation must occupy one sidebar row')
   assert.equal(heading.height, 24, 'Section headings must be 24px high')
   assert.equal(device.height, 32, 'Device headings must occupy one sidebar row')
@@ -198,6 +254,25 @@ async function assertSidebarGrid(control, deviceId, projectId) {
   assert.equal(row.top, device.bottom, 'Do not add a gap between a device and its first project')
   assert.equal(icon.left - sidebar.left, 12, 'Project icons must start at the sidebar inset')
   assert.equal(title.left - icon.right, 8, 'Leave 8px between the project icon and its title')
+  await withSidebarTools(
+    control,
+    async () => {
+      const schedules = '[data-testid="sidebar-more-automation-button"]'
+      await control.command('waitFor', '[data-testid="workspace-tab-open-page"]', { visible: true })
+      assert.equal(
+        Number(await control.command('getElementCount', schedules)),
+        0,
+        'Scheduled must not appear in the task menu'
+      )
+      const outsideNavigation = `${taskView}:not(${navigation} *)`
+      assert.equal(
+        Number(await control.command('getElementCount', outsideNavigation, { visible: true })),
+        0,
+        'More tools must not duplicate the task view controls'
+      )
+    },
+    true
+  )
 }
 
 export async function verifySamePathCloudProjectTask(

@@ -2,15 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! MySQL readers for `GET /api/attachments/task/{task_id}/all` mirroring the
-//! source dependency sequence (`get_all_task_attachments` ->
-//! `task_store.get_by_id`, the inline `resource_members` membership query,
-//! `subtask_store.list_by_task_unfiltered`, and
-//! `context_service.get_attachments_by_task`).
-//!
-//! Task/subtask rows come from the injected `TaskStore`, which owns the table
-//! choice: the public store reads the base `tasks`/`subtasks` tables, while a
-//! deployment that resolves task storage differently supplies its own store.
+//! Task attachment metadata reads. The task store resolves the physical
+//! subtask table, including any migrated task, before the context query.
 use brz_json::OpaqueJson;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
@@ -71,92 +64,76 @@ where
     Ok(member.is_some())
 }
 
-/// One `subtasks` row; only `id` is consumed by `get_attachments_by_task`.
-#[derive(Debug, FromMysqlRow)]
-pub struct SubtaskRow {
-    pub id: i64,
-}
-
-/// `ShardedSubtaskStore.list_by_task_unfiltered`: the task's subtasks, with no
-/// ordering (`query.all()`).
-pub async fn list_subtask_ids_by_task(
-    task_store: &dyn crate::task_store::TaskStore,
-    task_id: i64,
-) -> MysqlResult<Vec<SubtaskRow>> {
-    let rows = task_store.list_subtasks_by_task(task_id).await?;
-    rows.into_iter().map(SubtaskRow::from_mysql_row).collect()
-}
-
-/// One `subtask_contexts` row (`SubtaskContext`), decoded from the
-/// SQLAlchemy-labeled aliases the source statement selects.
+/// Only the metadata used by the task attachment list.
 #[derive(Debug, FromMysqlRow)]
 pub struct ContextRow {
-    #[mysql(rename = "subtask_contexts_id")]
     pub id: i64,
-    #[mysql(rename = "subtask_contexts_subtask_id")]
     pub subtask_id: i64,
-    #[mysql(rename = "subtask_contexts_context_type")]
-    #[allow(dead_code)]
-    pub context_type: String,
-    #[mysql(rename = "subtask_contexts_name")]
     pub name: String,
-    #[mysql(rename = "subtask_contexts_status")]
-    #[allow(dead_code)]
     pub status: String,
-    #[mysql(rename = "subtask_contexts_error_message")]
     pub error_message: String,
-    #[mysql(rename = "subtask_contexts_text_length")]
     pub text_length: i32,
-    #[mysql(rename = "subtask_contexts_type_data")]
     pub type_data: Option<Json<OpaqueJson>>,
-    #[mysql(rename = "subtask_contexts_created_at")]
     pub created_at: Option<NaiveDateTime>,
 }
 
-/// `context_service.get_attachments_by_task`: the `subtask_contexts`
-/// selection for the task's subtasks, attachment/ready-filtered and ordered
-/// by `created_at`. Empty subtask lists short-circuit like the source.
-pub async fn get_attachments_by_task<M>(
+pub async fn get_attachments_by_task<M: Mysql>(
     mysql: &M,
-    subtask_ids: &[i64],
-) -> MysqlResult<Vec<ContextRow>>
-where
-    M: Mysql,
-{
-    if subtask_ids.is_empty() {
-        return Ok(Vec::new());
+    task_store: &dyn crate::task_store::TaskStore,
+    task_id: i64,
+) -> MysqlResult<Vec<ContextRow>> {
+    let table = task_store.message_edit_tables(task_id).await?.subtasks;
+    // Start with this task's subtask IDs. A context-first plan can sort ready
+    // attachments across all tasks before checking which ones belong here.
+    let statement = format!(
+        "SELECT c.id, c.subtask_id, c.name, c.status, c.error_message, c.text_length, \
+         c.type_data, c.created_at FROM {table} AS s \
+         STRAIGHT_JOIN subtask_contexts AS c ON c.subtask_id = s.id \
+         WHERE s.task_id = ? AND c.context_type = 'attachment' AND c.status = 'ready' \
+         ORDER BY c.created_at"
+    );
+    mysql.fetch_all(statement, (task_id,)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+    use crate::task_store::{DefaultTaskStore, TableTemplates};
+
+    #[tokio::test]
+    async fn empty_attachment_list_uses_one_metadata_read_on_the_resolved_table() {
+        let db = MysqlRows::start_results(|_| (vec![("id", Value::I64(0))], Vec::new())).await;
+        let store = DefaultTaskStore::new(db.mysql.clone()).with_migrated_tables(TableTemplates {
+            tasks: "migrated_tasks",
+            subtasks: "migrated_subtasks",
+        });
+        let rows = get_attachments_by_task(&db.mysql, &store, 42)
+            .await
+            .unwrap();
+
+        assert!(rows.is_empty());
+        let reads = db.queries();
+        assert_eq!(reads.len(), 1);
+        let request = db
+            .requests()
+            .into_iter()
+            .find(|request| request.sql == reads[0])
+            .unwrap();
+        assert_eq!(request.first_integer, Some(42));
+        assert_eq!(request.args, 1);
+        assert!(request.sql.contains(
+            "FROM migrated_subtasks AS s STRAIGHT_JOIN subtask_contexts AS c ON c.subtask_id = s.id"
+        ));
+        assert!(request.sql.contains("WHERE s.task_id = ?"));
+        for payload in [
+            "binary_data",
+            "image_base64",
+            "extracted_text",
+            "prompt",
+            "result",
+        ] {
+            assert!(!request.sql.contains(payload), "unexpected {payload} read");
+        }
     }
-    // Scalar filters inlined as literals, the subtask ids inlined as a
-    // comma-separated list (the recorded source statement shape).
-    let ids = subtask_ids
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    mysql
-        .fetch_all(
-            &format!(
-                "SELECT subtask_contexts.id AS subtask_contexts_id, \
-                 subtask_contexts.subtask_id AS subtask_contexts_subtask_id, \
-                 subtask_contexts.user_id AS subtask_contexts_user_id, \
-                 subtask_contexts.context_type AS subtask_contexts_context_type, \
-                 subtask_contexts.name AS subtask_contexts_name, \
-                 subtask_contexts.status AS subtask_contexts_status, \
-                 subtask_contexts.error_message AS subtask_contexts_error_message, \
-                 subtask_contexts.binary_data AS subtask_contexts_binary_data, \
-                 subtask_contexts.image_base64 AS subtask_contexts_image_base64, \
-                 subtask_contexts.extracted_text AS subtask_contexts_extracted_text, \
-                 subtask_contexts.text_length AS subtask_contexts_text_length, \
-                 subtask_contexts.type_data AS subtask_contexts_type_data, \
-                 subtask_contexts.created_at AS subtask_contexts_created_at, \
-                 subtask_contexts.updated_at AS subtask_contexts_updated_at \
-                 FROM subtask_contexts \
-                 WHERE subtask_contexts.subtask_id IN ({ids}) \
-                 AND subtask_contexts.context_type = 'attachment' \
-                 AND subtask_contexts.status = 'ready' \
-                 ORDER BY subtask_contexts.created_at"
-            ),
-            (),
-        )
-        .await
 }

@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use wegent_python_compat::py_json::python_dumps;
 use wegent_task_store::projection::task_column;
+use wegent_task_store::task_store_subscription_reads::session_start_message_id;
 
 pub(super) struct ContextData {
     pub subscription: Subscription,
@@ -34,6 +35,7 @@ pub(super) struct ContextData {
     pub preserve_history: bool,
     pub bound_task: i64,
     pub device: Option<String>,
+    pub cold_dialogue: Option<Vec<Value>>,
 }
 #[derive(FromMysqlRow)]
 struct User {
@@ -325,6 +327,7 @@ pub(super) async fn load(
         Some(
             spec["executionTarget"]["device_id"]
                 .as_str()
+                .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .ok_or(Permanent("missing execution target device_id"))?
                 .into(),
@@ -349,6 +352,7 @@ pub(super) async fn load(
         preserve_history,
         bound_task,
         device,
+        cold_dialogue: None,
     }))
 }
 pub(super) fn title(name: &str, prompt: &str) -> String {
@@ -367,6 +371,34 @@ pub(super) fn title(name: &str, prompt: &str) -> String {
 }
 #[path = "subscription_context/resume.rs"]
 mod resume;
+pub(super) use resume::reload_history;
+pub(super) use resume::target_changed;
+
+pub(super) fn execution_owns_placement(task: &Value, execution: i64) -> bool {
+    session_start_message_id(task).is_none()
+        || task["metadata"]["labels"]["backgroundExecutionId"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            == Some(execution)
+}
+
+pub(super) async fn verify_execution_target(
+    tx: &mut MysqlTransactionService,
+    data: &ContextData,
+) -> Result<()> {
+    let current: Option<(Option<Json<Value>>,)> = tx
+        .fetch_optional(
+            "SELECT JSON_EXTRACT(json, '$.spec.executionTarget') FROM kinds \
+             WHERE id=? AND user_id=? AND kind='Subscription' AND is_active=true FOR SHARE",
+            (data.subscription.id, data.subscription.user_id),
+        )
+        .await?;
+    let (target,) = current.context("subscription disappeared before switching devices")?;
+    if target.map_or(Value::Null, |target| target.0) != data.spec["executionTarget"] {
+        bail!("subscription target changed before switching devices");
+    }
+    Ok(())
+}
 
 pub(super) async fn create(
     lookup: ResourceLookup<'_>,
@@ -478,7 +510,7 @@ async fn finish_creation(
     setup: &mut session::ChatSessionSetup,
     tables: &wegent_task_store::task_store::MessageEditTables,
     already_subscription: bool,
-) -> Result<()> {
+) -> Result<Option<Vec<Value>>> {
     let rows = SessionRows {
         subtask: crate::task_store_statements::subtask_by_id_labeled_refresh_statement(
             &tables.subtasks,
@@ -511,8 +543,8 @@ async fn finish_creation(
             refreshed.insert(id, row);
         }
     }
-    if data.preserve_history && !setup.existing_subtasks.is_empty() {
-        super::history::initialize(
+    let cold_dialogue = if data.preserve_history && !setup.existing_subtasks.is_empty() {
+        let dialogue = super::history::initialize(
             redis,
             tx,
             &rows,
@@ -521,9 +553,21 @@ async fn finish_creation(
             refreshed,
         )
         .await?;
-    }
+        if session_start_message_id(&setup.task_json) == Some(setup.user_message_id) {
+            dialogue.and_then(super::history::retain_replay_messages)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     link_contexts(tx, data, setup).await?;
     let mut payload = task_document(&task, data.subscription.user_id)?;
+    if session_start_message_id(&setup.task_json) != session_start_message_id(&payload)
+        || !execution_owns_placement(&payload, data.execution.id)
+    {
+        bail!("subscription execution placement changed before linking");
+    }
     labels(&mut payload, data.subscription.id, data.execution.id);
     let active = if already_subscription {
         ""
@@ -547,6 +591,9 @@ async fn finish_creation(
 
     // Acquire the execution lock only after the history and attachment work.
     // A lost claim rolls back all task writes, including the new message pair.
+    if data.bound_task > 0 {
+        verify_execution_target(tx, data).await?;
+    }
     link_execution(
         tx,
         data.subscription.id,
@@ -567,7 +614,7 @@ async fn finish_creation(
         )
         .await?;
     }
-    Ok(())
+    Ok(cold_dialogue)
 }
 
 pub(super) async fn link_execution(

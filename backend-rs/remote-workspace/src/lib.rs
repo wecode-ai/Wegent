@@ -45,24 +45,7 @@ pub fn routes(
     )
 }
 
-/// Derive registered route metadata for the active gateway ownership contract.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    let status = brz_http_server::__private::inventory::iter::<
-        __http_registry_remote_workspace_status::Entry,
-    >
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        });
-    let tree =
-        brz_http_server::__private::inventory::iter::<__http_registry_remote_workspace_tree::Entry>
-            .into_iter()
-            .flat_map(|entry| {
-                (entry.0.routes)()
-                    .iter()
-                    .map(|route| (route.path, route.methods))
-            });
-    status.chain(tree).collect()
-}
+wegent_http_compat::define_registered_routes!(
+    __http_registry_remote_workspace_status,
+    __http_registry_remote_workspace_tree
+);

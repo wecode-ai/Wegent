@@ -36,6 +36,7 @@ for (const language of ['en', 'zh-CN']) {
   const copy = Object.fromEntries(
     Object.entries(workbench).filter(
       ([key]) =>
+        key === 'browser_password_auth_reason' ||
         key.startsWith('browser_ext_') ||
         key.startsWith('browser_perm_') ||
         key.startsWith('browser_device_request_') ||
@@ -43,6 +44,7 @@ for (const language of ['en', 'zh-CN']) {
           (!/^assistant_schedule_native_(profile|locale)_/.test(key) || reviewLabels.has(key))) ||
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
+        key.startsWith('cloud_identity_') ||
         key.startsWith('component_cache_') ||
         key === 'close_dialog' ||
         key === 'feedback_submit' ||

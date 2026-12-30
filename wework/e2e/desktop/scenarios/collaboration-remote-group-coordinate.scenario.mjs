@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
+import { commentDelegationStory } from '../modules/collaboration-comment-delegation.mjs'
 import { managerEventStory } from '../modules/collaboration-manager-event.mjs'
 import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'
 import { lastUserMessageBody } from '../modules/runtime-input-answer-model.mjs'
@@ -1303,10 +1304,11 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-05-manager-reply.png', 'body')
 
+      // Later turns reuse the task title. Locate the turn that received the first result.
       const memberTitle = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-task-title-',
+        `cloud-task-activity-task-title-${memberFinal.reply_to_comment_id}`,
         FIRST_TASK,
         uiTimeoutMs
       )
@@ -1436,7 +1438,37 @@ export async function createDesktopScenario({
       )
       managerEvent = managerEventStory(project.id, eventIssue.id, reviewerAgentId)
       await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
-      await managerEvent.verify(control, scoped, request, modelResponseTimeoutMs)
+      await managerEvent.verify(
+        control, scoped, request, modelResponseTimeoutMs,
+        { backendUrl, authToken, projectId: String(project.id) }, group.leaderId
+      )
+      managerEvent = undefined
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const retryIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '普通回复后继续派发验收'
+      )
+      managerEvent = commentDelegationStory(
+        project.id,
+        retryIssue.id,
+        collectorAgentId,
+        reviewerAgentId
+      )
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await managerEvent.verify(
+        request,
+        async (card, text) => {
+          await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+            timeoutMs: uiTimeoutMs,
+          })
+          await replyToActivity(control, card, text)
+        },
+        modelResponseTimeoutMs
+      )
       managerEvent = undefined
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
       await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)

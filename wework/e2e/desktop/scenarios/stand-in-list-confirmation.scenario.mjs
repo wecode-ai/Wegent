@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  issueQuestionEvents,
+  prepareStandInIssueProject,
+  verifyStandInIssueQuestions,
+} from '../modules/stand-in-issue-questions.mjs'
 import { access, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -17,10 +22,10 @@ import {
   shellCommandRequestDiagnostic,
 } from '../modules/shell-command-response.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { fetchJson } from '../modules/shared.mjs'
-import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import {
   finishStandInOnboarding,
   assertStandInAccountDevice,
@@ -39,6 +44,7 @@ export function createDesktopScenario(options) {
   let failedShellRequest = null
   let cloud
   let userId
+  let projectId
   const roleId = options.cloudRole?.id ?? ROLE
   async function createWork(control, taskId) {
     const rpc =
@@ -134,7 +140,20 @@ export function createDesktopScenario(options) {
       },
       uiTimeoutMs
     )
-    await reloadMainWindow(control)
+    // Importing the project also reloads the window to pick up the approval role.
+    await selectDesktopView(control, 'board', uiTimeoutMs)
+    projectId = await prepareStandInIssueProject(control, userId, uiTimeoutMs)
+    // The control bridge returns before the reloaded renderer replaces the runtime connection.
+    // Let registration finish before task creation checks the assistant's account and device.
+    await until(
+      async () =>
+        JSON.parse(
+          await control.command('getPluginSyncDiagnostics', 'body', { value: local.deviceId })
+        ),
+      state => state.rendererConnected && state.backend.configured && state.backend.connected,
+      'The local assistant did not reconnect to the backend after reload',
+      uiTimeoutMs
+    )
   }
   async function openList(control, roleId, taskId) {
     await selectDesktopView(control, 'board', uiTimeoutMs)
@@ -169,10 +188,13 @@ export function createDesktopScenario(options) {
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
       const input = JSON.stringify(body.input ?? [])
-      if (!input.includes(PROMPT)) return false
+      const questions = issueQuestionEvents(body)
+      if (!questions && !input.includes(PROMPT)) return false
       const id = `list-approval-${Date.now()}`
       let events
-      if (requestContainsToolOutput(body, 'stand-in-file-write')) {
+      if (questions) {
+        events = questions
+      } else if (requestContainsToolOutput(body, 'stand-in-file-write')) {
         events = [
           assistantMessage(
             input.includes('DECLINE_EXPECTED')
@@ -216,6 +238,16 @@ export function createDesktopScenario(options) {
       await control.command('click', '[data-testid="stand-in-work-open-pending"]')
       await control.command('waitFor', '[data-testid="runtime-interactions-page"]')
       await control.command('waitFor', '[data-testid="interaction-open-original"]')
+      const decision = '[data-testid="interaction-action-summary"]'
+      await control.command('waitFor', decision, {
+        text: 'stand-in-approved.txt',
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', `${decision} [data-testid="interaction-move-to-handled"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.equal(
         Number(await control.command('getElementCount', '[data-testid="interaction-answer-0"]')),
         0
@@ -274,6 +306,16 @@ export function createDesktopScenario(options) {
       })
       await assert.rejects(access(file), { code: 'ENOENT' })
       await captureScreenshot(control, '05-declined-without-chat-answer.png')
+      if (!options.cloudRole) {
+        await selectDesktopView(control, 'board', uiTimeoutMs)
+        await verifyStandInIssueQuestions(control, {
+          userId,
+          projectId,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          captureScreenshot,
+        })
+      }
     },
   }
 }

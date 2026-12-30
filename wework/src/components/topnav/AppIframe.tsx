@@ -10,6 +10,7 @@ import { createAppIframeResource } from './appIframeResource'
 
 interface AppIframeProps {
   active?: boolean
+  backdrop?: boolean
   appKey: string
   edgeToEdge?: boolean
   embeddedBrowserLabel?: string
@@ -50,6 +51,7 @@ function AppIframeLoading({ name }: { name: string }) {
 
 export function AppIframe({
   active = true,
+  backdrop = false,
   appKey,
   edgeToEdge = false,
   embeddedBrowserLabel,
@@ -113,9 +115,9 @@ export function AppIframe({
     >
       {electron && (
         <ElectronEmbeddedBrowserView
-          active={active}
+          active={active || (backdrop && Boolean(bounds) && !loading && !error)}
           contentHidden={waitForContent && (loading || error)}
-          interactionBlocked={false}
+          inputMode={backdrop ? 'inert' : 'interactive'}
           label={label}
           visualRect={null}
         />

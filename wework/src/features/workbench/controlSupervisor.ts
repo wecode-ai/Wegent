@@ -2,8 +2,8 @@ import { InvalidServiceInput, type ServiceRequest } from '@/desktop/workbenchSer
 import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
 import { getDefaultModelOptions } from '@/lib/model-ui'
 import {
-  modelSelectionKey,
   isSelectableSupervisorModel,
+  supervisorControlKeys,
   supervisorModelSelection,
 } from '@/lib/supervisor-model-selection'
 import { supportsRuntimeCapability } from '@/providers'
@@ -90,7 +90,7 @@ async function resolveSupervisorModel(api: ModelApi, deviceId: string, key: stri
   if (key.startsWith('["runtime",') || key.startsWith('runtime:')) {
     const local = await api.listModels({ deviceId, waitForCatalogs: 'local' })
     const match = supervisorModel(local.data, key)
-    if (match?.type === 'runtime' && modelSelectionKey(match) === key) return match
+    if (match?.type === 'runtime' && supervisorControlKeys(match).has(key)) return match
   }
   const { data } = await api.listModels({ deviceId, waitForCatalogs: 'all' })
   return supervisorModel(data, key)
@@ -104,7 +104,7 @@ function supervisorModel(models: UnifiedModel[], key: string) {
     index = new Map()
     for (const item of models) {
       if (!isSelectableSupervisorModel(item)) continue
-      for (const name of new Set([item.name, modelSelectionKey(item)])) {
+      for (const name of supervisorControlKeys(item).add(item.name)) {
         index.set(name, index.has(name) ? null : item)
       }
     }

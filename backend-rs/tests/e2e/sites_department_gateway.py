@@ -488,12 +488,16 @@ def verify_access_validation(
     for grants in (
         {"subjects": [f"{siteid}-missing"]},
         {
-            "department_targets": [{**department("7"), "entity_type": "org_department"}],
+            "department_targets": [
+                {**department("7"), "entity_type": "org_department"}
+            ],
             "expected_revision_number": 2,
         },
     ):
         rejected = access_request(
-            client, siteid, owner,
+            client,
+            siteid,
+            owner,
             request_id=f"invalid-grant-{uuid4().hex[:8]}",
             key=f"site-access-{uuid4().hex[:12]}",
             payload={"audience": "custom", **grants},

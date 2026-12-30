@@ -18,6 +18,65 @@ fn update_body(value: Value) -> TaskUpdateBody {
 }
 
 #[test]
+fn delete_all_is_registered_once_as_a_literal_delete_route() {
+    const DELETE: u16 = 1;
+    assert_eq!(
+        crate::registered_routes()
+            .into_iter()
+            .filter(|&(path, methods)| path == "/api/tasks/all" && methods & DELETE != 0)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn personal_delete_distinguishes_failure_from_completion_and_revisits_partial_batches() {
+    use delete_task::personal_delete_result;
+
+    assert_eq!(personal_delete_result(&[], 0, 0).unwrap().count, 0);
+    let rows: Vec<_> = (1..=50).map(|id| (id,)).collect();
+    let failed = personal_delete_result(&rows, 0, 0).unwrap_err();
+    assert_eq!(
+        failed.status(),
+        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let partial = personal_delete_result(&rows, 0, 49).unwrap();
+    assert_eq!(partial.count, 49);
+    assert_eq!(partial.next_after_id, None);
+    assert_eq!(
+        personal_delete_result(&rows, 0, 50)
+            .unwrap()
+            .next_after_id
+            .as_deref(),
+        Some("50")
+    );
+}
+
+#[test]
+fn personal_delete_cursor_resumes_in_the_last_nonempty_source() {
+    use delete_task::{personal_cursor, personal_delete_result};
+
+    let batch = personal_delete_result(&[(99,), (7,)], 1, 2).unwrap();
+    let cursor = batch.next_after_id.as_deref();
+    assert_eq!(personal_cursor(cursor, 2).unwrap(), (1, 7));
+    assert_eq!(personal_cursor(Some("99"), 2).unwrap(), (0, 99));
+    for invalid in [
+        "",
+        "0",
+        "2:7",
+        "1:-1",
+        "a:7",
+        "1:7:9",
+        "9223372036854775808",
+    ] {
+        assert_eq!(
+            personal_cursor(Some(invalid), 2).unwrap_err().status(),
+            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}
+
+#[test]
 fn bulk_request_rejects_empty_and_oversized_lists() {
     let empty = TaskBulkDeleteRequest {
         project_id: None,

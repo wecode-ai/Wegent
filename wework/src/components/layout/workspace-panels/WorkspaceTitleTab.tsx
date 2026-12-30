@@ -6,6 +6,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Pin, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { observeWorkspaceTab } from './revealWorkspaceTab'
+import styles from './WorkspaceTitleTab.module.css'
 
 /** Shared title-tab treatment for task and collaboration workspace panels. */
 export function WorkspaceTitleTab({
@@ -42,7 +43,7 @@ export function WorkspaceTitleTab({
   closeLabel?: string
 }) {
   const { t } = useTranslation('common')
-  const showClose = Boolean(onClose && !pinned)
+  const close = pinned ? undefined : onClose
   return (
     <TabsTab
       value={value ?? id ?? testId ?? label}
@@ -72,7 +73,8 @@ export function WorkspaceTitleTab({
       data-pinned={pinned ? 'true' : undefined}
       aria-controls={controls}
       className={cn(
-        'border-b-0 px-0 md:min-h-7 group/tab relative flex h-11 min-w-0 max-w-[200px] only:shrink cursor-pointer items-stretch rounded-lg text-left text-xs font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus pointer-events-auto md:h-7 [@media(pointer:coarse)]:h-11',
+        'border-b-0 px-0 md:min-h-7 relative flex h-11 max-w-[200px] only:shrink cursor-pointer items-stretch rounded-lg text-left text-xs font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus pointer-events-auto md:h-7 [@media(pointer:coarse)]:h-11',
+        close ? styles.closable : 'min-w-0',
         active
           ? 'bg-muted text-text-primary'
           : 'text-text-secondary hover:bg-muted hover:text-text-primary'
@@ -94,11 +96,18 @@ export function WorkspaceTitleTab({
             onSelect()
           }}
           className={cn(
-            'flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pl-2 text-left',
-            showClose ? 'pr-12 md:pr-8 [@media(pointer:coarse)]:pr-12' : 'pr-2'
+            styles.select,
+            'flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1 text-left'
           )}
         >
-          {icon}
+          <span
+            className={cn(
+              styles.icon,
+              'flex size-4 shrink-0 items-center justify-center transition-opacity motion-reduce:transition-none'
+            )}
+          >
+            {icon}
+          </span>
           <span className="min-w-0 flex-1 truncate">{label}</span>
           {pinned ? (
             <Pin
@@ -110,8 +119,13 @@ export function WorkspaceTitleTab({
           {indicator}
         </ControlButton>
       </Tooltip>
-      {showClose && onClose && (
-        <span className="pointer-events-auto absolute right-1 top-1/2 z-critical flex -translate-y-1/2 items-center opacity-100 transition-opacity md:pointer-events-none md:opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-100 motion-reduce:transition-none [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100">
+      {close && (
+        <span
+          className={cn(
+            styles.close,
+            'absolute top-1/2 z-critical flex -translate-y-1/2 items-center transition-opacity motion-reduce:transition-none'
+          )}
+        >
           <ControlButton
             variant="ghost"
             size="icon"
@@ -120,7 +134,7 @@ export function WorkspaceTitleTab({
             tabIndex={active ? 0 : -1}
             onClick={event => {
               event.stopPropagation()
-              onClose()
+              close()
             }}
             className="flex h-11 w-11 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-text-primary/10 hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-6 md:w-6 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
             aria-label={closeLabel ?? t('workbench.close_right_workspace_panel')}

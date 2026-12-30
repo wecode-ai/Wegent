@@ -17,9 +17,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { PageOutline } from '@/features/knowledge/code-wiki/PageOutline'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 beforeAll(() => {
   // jsdom has no IntersectionObserver, and the outline uses one to follow scrolling.

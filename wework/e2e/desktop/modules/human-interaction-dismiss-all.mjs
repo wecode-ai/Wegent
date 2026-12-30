@@ -1,4 +1,5 @@
 import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { openSidebarTools } from './sidebar-tools.mjs'
 import assert from 'node:assert/strict'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import {
@@ -79,7 +80,11 @@ export async function verifyDismissAll(control, timeoutMs, taskId) {
     return transcript.messages.filter(message => message.role === 'user').map(message => message.id)
   }
   const before = await readUserMessages()
-  await control.command('click', `${PAGE} [data-testid="interactions-dismiss-all"]`)
+  const dismiss = '[data-testid="interactions-dismiss-all"]'
+  await control.command('waitFor', dismiss, { visible: false })
+  await openSidebarTools(control)
+  await control.command('clickWhenEnabled', dismiss, { visible: true })
+  await control.command('waitFor', dismiss, { visible: false })
   await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
     text: '0',
   })

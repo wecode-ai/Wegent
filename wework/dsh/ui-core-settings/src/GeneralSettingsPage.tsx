@@ -1,4 +1,3 @@
-import { harnessAppsApi } from '@/api/local/harnessApps'
 import { getWegentUsageDisplay } from '@/api/wegentUsage'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
@@ -21,10 +20,7 @@ import {
   supportsLocalTextGeneration,
 } from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
-import {
-  fixedWorkspaceTabsPatch,
-  saveFixedWorkspaceTabs as persistFixedWorkspaceTabs,
-} from '@/features/workspace-tabs/fixedWorkspaceTabs'
+import { fixedWorkspaceTabsPatch } from '@/features/workspace-tabs/fixedWorkspaceTabs'
 import { useTranslation } from '@/hooks/useTranslation'
 import { applyLanguagePreference, languagePreferenceOptions } from '@/i18n/languagePreference'
 import { keybindingFromKeyboardEvent, normalizeKeybinding } from '@/lib/keybindings'
@@ -139,21 +135,6 @@ export function GeneralSettingsPage() {
     workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
   const followUpBehavior = pendingFollowUpBehavior ?? persistedFollowUpBehavior
 
-  const [smartAppsResource] = useState(() =>
-    createAsyncResource('settings/fixed-smart-apps', () => harnessAppsApi.list(), {
-      refreshOnSubscribe: true,
-      failure(error) {
-        console.warn('[Wework] Failed to load installed Smart apps for fixed tabs', error)
-      },
-    })
-  )
-  const smartAppsSnapshot = useSyncExternalStore(
-    preferences.experimentalFeaturesEnabled ? smartAppsResource.subscribe : subscribeIdleResource,
-    smartAppsResource.getSnapshot
-  )
-  const installedSmartApps = preferences.experimentalFeaturesEnabled
-    ? (smartAppsSnapshot.data ?? [])
-    : []
   const { isConnected, apiBaseUrl, token, serviceKey } = cloudConnection
   const userId = cloudConnection.user?.id
   const quotaConnection = useMemo(
@@ -419,7 +400,7 @@ export function GeneralSettingsPage() {
     setSaving(true)
     setError(null)
     try {
-      setPreferences(await persistFixedWorkspaceTabs(fixedWorkspaceTabs, startupWorkspaceTabId))
+      setPreferences(await updateAppPreferences(patch))
     } catch (saveError) {
       console.error('[Wework] Failed to update fixed workspace tabs', saveError)
       setPreferences(previousPreferences)
@@ -589,28 +570,9 @@ export function GeneralSettingsPage() {
           <GeneralFixedWorkspaceTabs
             fixedWorkspaceTabs={fixedWorkspaceTabs}
             startupWorkspaceTabId={startupWorkspaceTabId}
-            experimentalFeaturesEnabled={preferences.experimentalFeaturesEnabled}
-            installedSmartApps={installedSmartApps}
             disabled={loading || saving}
             onSave={saveFixedWorkspaceTabs}
           />
-          {preferences.experimentalFeaturesEnabled && smartAppsSnapshot.status === 'error' && (
-            <div
-              data-testid="general-smart-apps-error"
-              className="px-4 py-3 text-sm text-destructive"
-            >
-              <span>{t('workbench.smart_apps_load_failed')}</span>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="general-smart-apps-retry"
-                onClick={() => void smartAppsResource.reload()}
-                className="ml-2 min-h-11 rounded-md border border-border px-3 text-sm md:min-h-8"
-              >
-                {t('common.retry')}
-              </ControlButton>
-            </div>
-          )}
           {renderSwitchRow({
             preferenceKey: 'showMainWindowOnLaunch',
             testId: 'general-show-main-window-on-launch-toggle',

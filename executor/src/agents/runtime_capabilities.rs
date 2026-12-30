@@ -2677,10 +2677,7 @@ mod tests {
             fs::write(&claude, "#!/bin/sh\nprintf '2.1.310 (Claude Code)\\n'\n").unwrap();
             fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
 
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime = crate::test_env::runtime();
             runtime.block_on(async {
                 let (api, server) = serve_skill_archive_responses(BTreeMap::from([
                     (44, skill_zip_bytes("leader-skill")),
@@ -3448,10 +3445,7 @@ mod tests {
     #[test]
     fn device_attachment_preparation_keeps_existing_legacy_paths() {
         let _lock = crate::test_env::lock();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = crate::test_env::runtime();
         let temp = tempfile::tempdir().unwrap();
         let legacy = temp
             .path()
@@ -3507,10 +3501,7 @@ mod tests {
     #[test]
     fn null_interactive_form_answer_keeps_claude_attachment_processing() {
         let _lock = crate::test_env::lock();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = crate::test_env::runtime();
         runtime.block_on(async {
             let temp = env::temp_dir().join(format!(
                 "claude-null-interactive-attachment-{}",
@@ -3804,10 +3795,7 @@ mod tests {
         let _lock = crate::test_env::lock();
         let temp = tempfile::tempdir().unwrap();
         let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", temp.path().to_str().unwrap());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = crate::test_env::runtime();
         runtime.block_on(async {
             let skills_dir = temp.path().join("skills");
             let archive_a = skill_zip_bytes("agent-skill-a");

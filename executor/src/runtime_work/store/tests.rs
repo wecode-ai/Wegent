@@ -54,6 +54,101 @@ fn history_owner_batches_follow_id_and_recency_cursors_across_updates_and_reload
 }
 
 #[test]
+fn pending_archive_deletions_survive_alias_eviction_restart_and_restore_races() {
+    for sqlite in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let open = || {
+            let index = directory.path().join("index.json");
+            if sqlite {
+                RuntimeWorkStore::open_device(index, &directory.path().join("tasks.sqlite"), true)
+            } else {
+                RuntimeWorkStore::new(index)
+            }
+        };
+        let owner = open();
+        let task = owner
+            .try_upsert_task(RuntimeTaskLink {
+                local_task_id: "pending".into(),
+                thread_id: Some("active-thread".into()),
+                status: "archived".into(),
+                runtime: "codex".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let peer = open();
+        let mut restore = peer.unarchive_source(&task).unwrap().unwrap();
+        restore.status = "active".into();
+        for round in 0..2 {
+            owner.mark_deleted_archived_link(&task).unwrap();
+            owner
+                .mark_deleted_archived_task_ids(
+                    (0..=DELETED_ARCHIVED_TASK_ID_MAX_COUNT)
+                        .map(|id| format!("historical-{round}-{id}")),
+                )
+                .unwrap();
+            let reopened = open();
+            for store in [&peer, &reopened] {
+                assert!(store.is_deleted_archived_task_id("pending"));
+                assert!(store.is_deleted_archived_task_id("active-thread"));
+                assert!(store.unarchive_source(&task).is_err());
+                assert!(store.commit_unarchive(restore.clone()).is_err());
+                let index = store.index.lock().unwrap();
+                assert_eq!(
+                    index.deleted_archived_task_ids.len(),
+                    DELETED_ARCHIVED_TASK_ID_MAX_COUNT
+                );
+                let marked_at = index.tasks["pending"].pending_archive_deletion_at.unwrap();
+                let after_expiry = marked_at + DELETED_ARCHIVED_TASK_ID_TTL_MS + 1;
+                for id in ["pending", "active-thread"] {
+                    assert!(index.has_current_tombstone(id, after_expiry), "{id}");
+                }
+                assert!(!index.deleted_archived_task_ids.contains_key("pending"));
+            }
+            if round == 0 {
+                reopened.unmark_deleted_archived_link(&task).unwrap();
+                assert!(peer.unarchive_source(&task).unwrap().is_some());
+                assert!(!open().is_deleted_archived_task_id("pending"));
+            } else {
+                assert!(!reopened.finish_archived_task_deletion(&task, &[]).unwrap());
+                let marked = reopened.get_task_summary("pending").unwrap();
+                assert!(reopened
+                    .finish_archived_task_deletion(&marked, &[])
+                    .unwrap());
+                assert!(peer.unmark_deleted_archived_link(&marked).is_err());
+                assert!(peer.get_task("pending").is_none());
+                assert!(peer.is_deleted_archived_task_id("pending"));
+                assert!(peer.is_deleted_archived_task_id("active-thread"));
+                assert!(peer.commit_unarchive(restore.clone()).is_err());
+                let after_expiry = current_time_ms() + DELETED_ARCHIVED_TASK_ID_TTL_MS + 1;
+                let index = peer.index.lock().unwrap();
+                for id in ["pending", "active-thread"] {
+                    assert!(!index.has_current_tombstone(id, after_expiry), "{id}");
+                }
+            }
+        }
+        // The completed deletion must return to the normal history budget.
+        // These IDs also sort first if the clock returned matching timestamps.
+        owner
+            .mark_deleted_archived_task_ids(
+                (0..DELETED_ARCHIVED_TASK_ID_MAX_COUNT).map(|id| format!("a-{id}")),
+            )
+            .unwrap();
+        let compacted = open();
+        assert!(!compacted.is_deleted_archived_task_id("pending"));
+        assert!(!compacted.is_deleted_archived_task_id("active-thread"));
+        assert_eq!(
+            compacted
+                .index
+                .lock()
+                .unwrap()
+                .deleted_archived_task_ids
+                .len(),
+            DELETED_ARCHIVED_TASK_ID_MAX_COUNT
+        );
+    }
+}
+
+#[test]
 fn archived_cleanup_counts_blockers_across_task_updates_and_reload() {
     let directory = tempfile::tempdir().unwrap();
     let index_path = directory.path().join("index.json");
@@ -1103,6 +1198,53 @@ fn task_list_does_not_wait_for_telemetry_database_writes() {
 }
 
 #[test]
+fn pending_sqlite_turn_write_leaves_other_conversations_readable() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::open_device(
+        root.path().join("index.json"),
+        &root.path().join("tasks.sqlite"),
+        true,
+    );
+    for id in ["writing", "reading"] {
+        store
+            .try_upsert_task(RuntimeTaskLink::new_pending(
+                id.into(),
+                String::new(),
+                id.into(),
+            ))
+            .unwrap();
+    }
+    let bulk = store.sqlite_writer().unwrap().unwrap();
+    let (start, started) = mpsc::channel();
+    let writer = store.clone();
+    let pending = std::thread::spawn(move || {
+        start.send(()).unwrap();
+        writer.update_task_metadata("writing", |task| task.title = "updated".into())
+    });
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (send, read) = mpsc::channel();
+    let reader = store.clone();
+    let reading = std::thread::spawn(move || {
+        send.send(reader.task_overview("reading").unwrap().title)
+            .unwrap();
+    });
+    let title = read.recv_timeout(Duration::from_secs(2));
+    let waiting = !pending.is_finished();
+    drop(bulk);
+    reading.join().unwrap();
+    pending.join().unwrap().unwrap();
+    assert_eq!(
+        title.expect("reader waited for a different task's writer"),
+        "reading"
+    );
+    assert!(waiting);
+    assert_eq!(store.task_overview("writing").unwrap().title, "updated");
+}
+
+#[test]
 fn unchanged_task_list_does_not_wait_for_the_persistence_lock() {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -1211,6 +1353,43 @@ fn supervision_candidates_follow_enable_archive_and_recovery() {
 }
 
 #[test]
+fn manual_review_stays_out_of_the_pre_trigger_scheduler() {
+    let root = tempfile::tempdir().unwrap();
+    let index = root.path().join("index.json");
+    let database = root.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+    let mut task = RuntimeTaskLink::new_pending(
+        "task".into(),
+        root.path().display().to_string(),
+        "Draft".into(),
+    );
+    task.thread_id = Some("thread".into());
+    task.supervisor = Some(crate::runtime_work::response::RuntimeSupervisorState {
+        trigger_mode: crate::runtime_work::supervisor_review::TRIGGER_MODE_MANUAL.into(),
+        ..Default::default()
+    });
+    store.try_upsert_task(task).unwrap();
+
+    // Older schedulers pick up every enabled supervisor without checking its trigger.
+    let db = rusqlite::Connection::open(&database).unwrap();
+    let bytes: Vec<u8> = db
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id='task'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let legacy: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(legacy["thread_id"], "thread");
+    assert!(legacy["supervisor"].is_null() || legacy["supervisor"]["status"] == "disabled");
+    let reopened = RuntimeWorkStore::open_device(index, &database, false);
+    assert!(reopened.due_supervised_task_ids(i64::MAX).is_empty());
+    let restored = reopened.get_task("task").unwrap().supervisor.unwrap();
+    assert_eq!(restored.trigger_mode, "manual");
+    assert_eq!(restored.status, "active");
+}
+
+#[test]
 fn claude_atomic_outcome_commits_session_and_reply_together() {
     use serde_json::json;
 
@@ -1244,6 +1423,7 @@ fn claude_atomic_outcome_commits_session_and_reply_together() {
             reply.clone(),
             101,
             Some(PortableTurnStatus::Completed),
+            None,
             |_| true,
             |task| {
                 assert!(task.runtime_handle.get("messages").is_none());
@@ -1332,8 +1512,7 @@ fn migrated_device_writes_task_rows_and_reads_legacy_export_after_restart() {
          BEGIN SELECT RAISE(ABORT, 'append must not replace existing transcript rows'); END;",
     )
     .unwrap();
-    let presentation =
-        serde_json::json!({"clientUserMessageId":"command-2","content":"Presentation"});
+    let presentation = serde_json::json!({"clientUserMessageId":"command-2","turnId":"turn-2","content":"Presentation"});
     owner
         .record_shell_message(
             "task",
@@ -1356,6 +1535,11 @@ fn migrated_device_writes_task_rows_and_reads_legacy_export_after_restart() {
         })
         .unwrap();
     assert_eq!(peer.get_task("task").unwrap().title, "Committed turn");
+    assert_eq!(
+        peer.read_indexed_task("task", |task, index| index
+            .has_bound_client(&task.runtime_handle, "command-2")),
+        Some(true)
+    );
     assert_eq!(
         peer.get_task("task").unwrap().runtime_handle["userMessagePresentations"][0],
         presentation
@@ -1520,6 +1704,19 @@ fn binding_an_opening_prompt_writes_only_that_presentation() {
                     .is_none()
             );
         }
+        assert_eq!(
+            store.read_indexed_task("task", |task, index| {
+                index.has_bound_client(&task.runtime_handle, &client_id)
+                    && index
+                        .matching(Some("thread"), &["turn"].into(), &Default::default())
+                        .into_iter()
+                        .eq([last])
+                    && index
+                        .matching(Some("thread"), &["rejected"].into(), &Default::default())
+                        .is_empty()
+            }),
+            Some(true)
+        );
         writes.push(
             db.query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
                 Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
@@ -2436,10 +2633,13 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
             "id":id, "role":role, "turnId":turn, "content":content,
         })
     };
-    let old_user = message("user-original", "user", "source", "original question");
+    let mut old_user = message("user-original", "user", "source", "original question");
+    old_user["clientUserMessageId"] = json!("user-original");
     let old_reply = message("reply-original", "assistant", "source", "original reply");
     assert!(store
-        .record_shell_message("task", "source", Some(old_user.clone()), None, |_| {})
+        .record_shell_message("task", "source", Some(old_user.clone()), Some(json!({
+            "clientUserMessageId":"user-original", "content":"original question", "ensureVisible":true
+        })), |_| {})
         .is_some());
     assert!(store
         .record_shell_outcome(
@@ -2543,7 +2743,11 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
             json!([old_user, old_reply, new_user, new_reply])
         );
         assert_eq!(
-            handle["userMessagePresentations"][0]["turnId"],
+            handle["userMessagePresentations"][0]["ensureVisible"],
+            false
+        );
+        assert_eq!(
+            handle["userMessagePresentations"][1]["turnId"],
             "replacement"
         );
         assert_eq!(
