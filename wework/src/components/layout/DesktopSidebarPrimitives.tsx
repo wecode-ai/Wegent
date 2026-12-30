@@ -1,3 +1,5 @@
+import { ActionMenu, type MenuPosition } from '@wegent/collaboration/controls/ActionMenu'
+import { useState } from 'react'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import type { LucideProps } from 'lucide-react'
@@ -79,6 +81,55 @@ export function DesktopSidebarNavItem({
       </span>
       {badge}
     </ControlButton>
+  )
+}
+
+export function DesktopSidebarActionItem({
+  action,
+  ...item
+}: DesktopSidebarNavItemProps & {
+  testId: string
+  action: {
+    label: string
+    icon: ComponentType<{ className?: string }>
+    testId: string
+    onSelect(): void
+  }
+}) {
+  const Icon = action.icon
+  const [menu, setMenu] = useState<MenuPosition | null>(null)
+  return (
+    <div
+      className="group/nav-item relative flex items-center rounded-[10px] hover:bg-[rgb(var(--color-sidebar-hover))] max-md:[&_.sidebar-row]:pr-12 md:hover:[&_.sidebar-row]:pr-9 md:focus-within:[&_.sidebar-row]:pr-9"
+      onContextMenu={event => {
+        event.preventDefault()
+        setMenu({ left: event.clientX, top: event.clientY })
+      }}
+    >
+      <DesktopSidebarNavItem {...item} />
+      <ControlButton
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={action.label}
+        tooltip={action.label}
+        data-testid={action.testId}
+        className="absolute right-1 size-7 max-md:size-11 md:pointer-events-none md:opacity-0 md:group-hover/nav-item:pointer-events-auto md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:pointer-events-auto md:group-focus-within/nav-item:opacity-100"
+        onClick={action.onSelect}
+      >
+        <Icon aria-hidden="true" className="size-4" />
+      </ControlButton>
+      {menu && (
+        <ActionMenu
+          hideTrigger
+          ariaLabel={item.label}
+          menuTestId={item.testId + '-menu'}
+          contextMenuPosition={menu}
+          onContextMenuClose={() => setMenu(null)}
+          items={[{ ...action, testId: action.testId + '-menu' }]}
+        />
+      )}
+    </div>
   )
 }
 

@@ -2,6 +2,7 @@ import { memo, type Ref } from 'react'
 import { CircleCheck, CircleMinus, X } from 'lucide-react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Tooltip } from '@/components/ui/tooltip'
+import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
 import { IssueWaitingTime } from './IssueWaitingTime'
@@ -29,7 +30,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   title,
   question,
   waitingSince,
-  projectItem,
+  projectAction,
   dismissed,
   historyLabel,
   draftLabel,
@@ -48,7 +49,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   | 'title'
   | 'question'
   | 'waitingSince'
-  | 'projectItem'
+  | 'projectAction'
   | 'dismissed'
 > & {
   ref?: Ref<HTMLButtonElement>
@@ -62,8 +63,9 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   onSelect: (id: string) => void
   onDismiss: (id: string) => void
 }) {
+  const { t } = useTranslation('common')
   const history = historyLabel !== null
-  const questionFirst = projectItem || history || source === 'stand_in'
+  const questionFirst = projectAction || history || source === 'stand_in'
   const heading = questionFirst ? question || title : title || question
   const summary = questionFirst ? title : question
   const showSummary = summary && summary !== heading
@@ -77,7 +79,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
         id={anchorId}
         aria-haspopup={anchorId ? 'dialog' : undefined}
         aria-expanded={expanded}
-        data-project-issue={projectItem ? 'true' : undefined}
+        data-project-issue={projectAction ? 'true' : undefined}
         data-interaction-id={id}
         aria-pressed={selected}
         className={cn(
@@ -130,8 +132,13 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
               )}
             </span>
           )}
-          {!history && source === 'project' && waitingSince && (
-            <IssueWaitingTime since={waitingSince} />
+          {!history && source === 'project' && (projectAction || waitingSince) && (
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
+              {projectAction && (
+                <span className="font-medium">{t(`interactions.project_${projectAction}`)}</span>
+              )}
+              {waitingSince && <IssueWaitingTime since={waitingSince} />}
+            </span>
           )}
         </span>
       </ControlButton>

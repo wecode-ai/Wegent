@@ -134,6 +134,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 编辑项目智能体分工 | 智能体 → 全部项目 → 选择具体项目 → 项目智能体 → 添加成员 / 编辑分工 | 有权限时可调整 Leader 下的协作成员和职责。见[智能体分工](./projects.md#agent-capabilities) |
 | 配置项目设备和仓库 | 项目设置 → 运行安排 → 运行设备 / 项目准备 | 设备和模型显示在项目成员列表中。首次运行会自动准备项目目录。见[运行安排](./projects.md#project-run-settings) |
 | 配置自动处理 | 项目设置 → 自动处理，或协作 → 项目 → 项目行的自动处理 | 支持自动处理的项目向所有者和维护者显示行内入口。见[运行安排与自动处理](./projects.md#project-run-settings)和[项目 AI 管理者](./project-ai-manager.md) |
+| 查看助理详情 | 助理 → 个人助理 → 悬停或右键点击助理 → 助理详情 | [助理设置](./personal-stand-in.md#conversational-configuration) |
 | 设置助理主动规划 | 我的助理 → 助理详情 → 管理助理 → 工作方式 | 填写职责，选择主动建议或自主推进并保存。见[助理设置](./personal-stand-in.md#conversational-configuration)。 |
 | 设置项目负责人主动规划 | 项目 → 负责人对话 → 工作方式 | 配置 AI 负责人后可选择是否处理已有 Issue、自动建单。见[负责人对话](./personal-stand-in.md#project-lead-controls)。 |
 | 给助理安装个人连接器 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 连接 → 连接器市场 | 登录后为已保存的助理添加只读工具，按需设置更新提醒。见[个人连接器](./personal-stand-in.md#assistant-connectors)。 |
@@ -269,7 +270,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 已安装的个人插件缺少账号关联时，打开 **更多工具 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 重新同步到当前账号**。仅云端版本的所有者可用，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
 
-在 **更多工具 → 插件 → 插件市场** 顶部选择设备，查看这台设备的安装状态。也可从 **云端工作 → 选择设备 → 插件与认证** 进入。见[设备同步、应用认证和 Skills](./plugins-and-skills.md#device-management)。
+打开 **更多工具 → 插件**，点击 **插件市场** 标题旁的设备名，可[切换设备或选择已装插件、账号同步、应用认证](./plugins-and-skills.md#device-management)。也可从 **云端工作 → 选择设备 → 插件与认证** 进入。
 
 插件安装、单个 Skill、应用授权在[插件与 Skills](./plugins-and-skills.md)。**插件 → 管理插件 → Codex 插件 → 插件名称** 与插件市场打开同一详情页。设备管理在[设备与云端工作](./devices.md)；助理角色与来源在[我的助理](./personal-stand-in.md)。详细流程由专题维护，本页不复制多份。
 

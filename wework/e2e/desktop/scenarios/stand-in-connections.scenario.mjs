@@ -399,6 +399,7 @@ export function createDesktopScenario(options) {
         await verifyProjectFieldFocus(control, 'stand-in-primary-open', {
           previousButtonId: 'stand-in-create-role',
           nextButtonPattern: [
+            /^stand-in-primary-open-details$/,
             /^stand-in-teams-open$/,
             /^stand-in-sidebar-create-team$/,
             /^settings-button$/,

@@ -99,6 +99,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   StyleSheet: { create: (styles: unknown) => styles },
+  Text: 'NativeText',
   TextInput: 'TextInput',
   View: 'View',
 }))
@@ -219,6 +220,48 @@ describe('ChatComposer', () => {
   }
 
   const address = { deviceId: 'phone', taskId: 'chat', workspaceKind: 'chat' }
+  it('fits a wrapped prediction tapped before focus and shrinks after editing', async () => {
+    const suggestion = '再整体 review 几轮，看看还有没有遗漏或引入新问题，仅限手机版'
+    const request = vi.fn().mockResolvedValue({ suggestion })
+    const target = createReplyPredictions({ request }, null, () => '')
+    const platform = Platform.OS
+    Object.assign(Platform, { OS: 'ios' })
+    try {
+      const props = await render({ replyPrediction: target(address, 'turn') })
+      const input = () => element('chat-input').props
+      const style = () => Object.assign({}, ...input().style)
+      const measure = (height: number) => {
+        const probe = element('composer-draft-measure').props
+        expect(probe.children).toBe(input().value)
+        return act(() => probe.onLayout({ nativeEvent: { layout: { height } } }))
+      }
+      await act(() => element('composer-accept-prediction').props.onPress())
+      expect(focus).toHaveBeenCalledOnce()
+      expect(input().value).toBe(suggestion)
+      await act(() => input().onFocus())
+      await measure(58)
+      expect(style().minHeight).toBe(58)
+      await act(() => input().onBlur())
+      expect(style().height).toBe(48)
+      await act(() => input().onFocus())
+      expect(input().value).toBe(suggestion)
+      await measure(58)
+      expect(style().minHeight).toBe(58)
+      await act(() => input().onChangeText(suggestion.slice(0, -1)))
+      expect(style().minHeight).toBe(58)
+      await act(() => input().onChangeText(suggestion.repeat(4)))
+      await measure(180)
+      expect(style().minHeight).toBe(132)
+      expect(input().scrollEnabled).toBe(true)
+      await act(() => input().onChangeText('短'))
+      await measure(35)
+      expect(style().minHeight).toBe(44)
+      expect(props.onSend).not.toHaveBeenCalled()
+    } finally {
+      Object.assign(Platform, { OS: platform })
+    }
+  })
+
   it.each(['space', 'tap'])('accepts once with %s and waits for explicit send', async method => {
     const request = vi.fn().mockResolvedValue({ suggestion: '  请继续  ' })
     const target = createReplyPredictions({ request }, null, () => '')

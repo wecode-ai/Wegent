@@ -136,6 +136,7 @@ For clone authentication failures, execution-environment device errors or Git au
 | Edit project agent roles | Agents → All projects → Choose a project → Project agents → Add collaborator / Edit roles | If you have permission, change collaborators and responsibilities under the lead agent. See [Agent roles](./projects.md#agent-capabilities). |
 | Configure devices and repositories | Project settings → Run settings → Project devices / Project setup | Project members lists devices and models. The first run prepares the directory automatically. See [Run settings](./projects.md#project-run-settings) |
 | Configure automatic processing | Project settings → Automatic processing, or Collaboration → Projects → Automatic processing on the project row | The row shortcut appears for Owners and Maintainers on supported projects. See [Run settings and automatic processing](./projects.md#project-run-settings) and [Project AI manager](./project-ai-manager.md). |
+| View assistant details | Assistants → Personal assistants → Hover over or right-click an assistant → Assistant details | [Assistant settings](./personal-stand-in.md#conversational-configuration) |
 | Schedule assistant planning | My assistants → Assistant details → Manage assistant → Work mode | Set responsibilities, choose Suggest or Act, and save. See [Assistant settings](./personal-stand-in.md#conversational-configuration). |
 | Configure project lead planning | Project → Project lead conversation → Work mode | With an AI lead, choose whether to include existing Issues or create new ones. See [Project lead controls](./personal-stand-in.md#project-lead-controls). |
 | Install a personal connector | My assistants → select an assistant → Assistant details → Manage assistant → Connections → Connector marketplace | Sign in to add read-only tools and optional watches to a saved assistant. See [Personal connectors](./personal-stand-in.md#assistant-connectors). |
@@ -270,7 +271,7 @@ If the Issue summary above the composer cannot read its task count, use its retr
 
 If an installed personal plugin is missing its account association, open **More tools → Plugins → Personal creations → your plugin → More actions → Resync to current account**. Only the owner of the cloud listing can use this action. See [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
-Select a device at the top of **More tools → Plugins → Plugin marketplace** to check its installed plugins. You can also open **Cloud work → select a device → Plugins & sign-in**. See [device sync, app sign-in and Skills](./plugins-and-skills.md#device-management).
+Open **More tools → Plugins** and click the device name next to **Plugin marketplace** to [switch devices or choose Installed plugins, Account sync or App sign-in](./plugins-and-skills.md#device-management). You can also open **Cloud work → select a device → Plugins & sign-in**.
 
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
 
