@@ -149,12 +149,13 @@ export function connectorAuthText(source: { status?: string }, text: string): Au
   if (text.length > CONNECTOR_AUTH_TEXT_LIMIT) return null
   const cached = projections.get(source)
   if (cached?.text === text && cached.streaming === streaming) return cached.result
-  // Literal search skips the multiline Markdown grammar for ordinary prose.
-  if (!authCode.test(text) || text.search(marker) < 0) return null
-  const records = parseRecords(text, streaming)
+  // Recovery and rendering also share misses on ordinary replies.
   let result: AuthText | null = null
-  if (records.length) {
-    result = { hint: records[0].hint, content: omitAuthRecords(text, records), records }
+  if (text.includes('_') && authCode.test(text) && text.search(marker) >= 0) {
+    const records = parseRecords(text, streaming)
+    if (records.length) {
+      result = { hint: records[0].hint, content: omitAuthRecords(text, records), records }
+    }
   }
   projections.set(source, { text, streaming, result })
   return result

@@ -53,8 +53,14 @@ export function createProjectPythonNoticeRegression({ captureScreenshot }) {
       })
       try {
         await waitForProjectCreateViewport(control)
+        // The Python failure checkpoint opens execution environment settings.
+        await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]')
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command(
+          'clickWhenEnabled',
+          `${ACTIVE} [data-testid="workspace-tab-select-fixed-board"]`,
+          { visible: true }
+        )
         await selectCollaborationDomain(control, ACTIVE, 'cloud')
         const home = `${ACTIVE} [data-testid="collaboration-workspace-home-${workspace.id}"]`
         await revealCollaborationSidebarElement(control, home)
