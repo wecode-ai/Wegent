@@ -799,7 +799,8 @@ export function useElementWidth<T extends HTMLElement>(
   {
     initialMeasure = true,
     resetKey,
-  }: { initialMeasure?: boolean; resetKey?: unknown } = {},
+    ignoreZero = false,
+  }: { initialMeasure?: boolean; resetKey?: unknown; ignoreZero?: boolean } = {},
 ) {
   const [measurement, setMeasurement] = useState<{
     key: unknown;
@@ -809,6 +810,7 @@ export function useElementWidth<T extends HTMLElement>(
     (element: T | null) => {
       if (!enabled || !element) return;
       const update = (raw: number) => {
+        if (ignoreZero && raw === 0) return;
         const next = quantizeSize(raw);
         setMeasurement((current) =>
           current.key === resetKey && current.width === next
@@ -828,7 +830,7 @@ export function useElementWidth<T extends HTMLElement>(
       observer.observe(element, { box: "border-box" });
       return () => observer.disconnect();
     },
-    [enabled, initialMeasure, resetKey],
+    [enabled, initialMeasure, resetKey, ignoreZero],
   );
   const width = enabled && measurement.key === resetKey ? measurement.width : 0;
   return [width, attach] as const;
