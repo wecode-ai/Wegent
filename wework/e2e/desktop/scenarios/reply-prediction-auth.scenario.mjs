@@ -12,7 +12,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
-  ensureModelOptionVisible,
+  revealGroupedModelOption,
   selectE2EModel,
 } from '../modules/shared.mjs'
 import {
@@ -391,8 +391,28 @@ export function createDesktopScenario({ workspacePath, modelResponseTimeoutMs })
 
       // Pin the local fixture model so distillation resolves live host credentials from local_runner_models.
       const learningModelTrigger = '[data-testid="reply-prediction-learning-model-select"]'
-      const learningModelOption = `[data-testid="model-option-local-model:${modelId}"]`
-      await ensureModelOptionVisible(control, `local-model:${modelId}`, learningModelTrigger)
+      const learningModelOptionId = `reply-prediction-learning-model-select-option-runtime:local-model:${modelId}`
+      const learningModelOption = `[data-testid="${learningModelOptionId}"]`
+      await control.command('clickWhenEnabled', learningModelTrigger)
+      await control.command('waitFor', '[data-testid="model-selector-menu"]')
+      if (
+        Number(
+          await control.command('getElementCount', '[data-testid="model-advanced-toggle"]', {
+            visible: true,
+          })
+        ) > 0
+      ) {
+        await control.command('clickWhenEnabled', '[data-testid="model-advanced-toggle"]')
+      }
+      if (
+        Number(await control.command('getElementCount', learningModelOption, { visible: true })) ===
+        0
+      ) {
+        await revealGroupedModelOption(control, [learningModelOptionId])
+      }
+      await control.command('waitFor', learningModelOption, {
+        timeoutMs: modelResponseTimeoutMs,
+      })
       await control.command('clickWhenEnabled', learningModelOption)
       if (
         Number(
