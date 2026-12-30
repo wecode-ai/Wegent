@@ -26,6 +26,9 @@ import type {
 } from '@/types/runtime'
 
 export interface MobileRuntimeState {
+  pendingSignals: import('@/domain/pendingSignals').PendingSignals
+  captureReceipt: import('@/domain/followUpQueue').CaptureReceipt
+  issueTasks: ReadonlyMap<string, import('@/types/runtime').RuntimeTaskSummary>
   subscribeRevocations: import('@/services/runtimeSessionCache').RuntimeSessionCache['subscribeRevocations']
   api: RuntimeApi
   replyPrediction?: ReplyPredictionTarget | null

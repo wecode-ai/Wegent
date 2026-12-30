@@ -236,6 +236,34 @@ impl LocalTaskStore {
         rows(&*self.connection()?, EVENT, user)
     }
 
+    pub fn cancel_pending_calendar_events(
+        &self,
+        user: i64,
+        ids: &[&str],
+    ) -> Result<(), TaskRuntimeError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for batch in ids.chunks(128) {
+            let events = super::stand_in_processing_queries::query_values(
+                &tx,
+                "SELECT e.metadata FROM json_each(?1) ids CROSS JOIN loop_items e ON e.id=ids.value
+                 WHERE e.resource_type=?2 AND json_extract(e.metadata,'$.userId')=?3
+                 AND json_extract(e.metadata,'$.kind')='calendar'
+                 AND json_extract(e.metadata,'$.status')='pending'",
+                params![json!(batch).to_string(), EVENT, user],
+            )?;
+            for mut event in events {
+                event["status"] = json!("cancelled");
+                write(&tx, EVENT, &event)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn save_stand_in_event(&self, user: i64, event: &Value) -> Result<(), TaskRuntimeError> {
         let mut connection = self.connection()?;
         let id = event["id"].as_str().unwrap_or_default();

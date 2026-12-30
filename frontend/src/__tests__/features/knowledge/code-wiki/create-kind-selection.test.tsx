@@ -16,9 +16,7 @@ import { getKnowledgeBaseRetrievalProfile } from '@/apis/knowledge'
 import { retrieverApis } from '@/apis/retrievers'
 import { modelApis } from '@/apis/models'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/apis/code-wiki', () => ({
   codeWikiApi: {

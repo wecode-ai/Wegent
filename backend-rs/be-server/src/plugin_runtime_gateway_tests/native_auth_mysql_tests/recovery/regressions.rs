@@ -548,7 +548,17 @@ async fn verify_native_exclusive_authorization(
         serde_json::from_str::<Value>(current["credential"].as_str().unwrap())?["access_token"],
         "fresh-access"
     );
-    let background = intent(api, token, id, slug).await;
+    for (prepare, key) in [(true, "packages"), (false, "migrations")] {
+        let request = json!({"installed_plugin_ids":[id],"prepare_only":prepare});
+        let result = api.call(token, "plugin.auth.automatic", request, 200).await;
+        assert_eq!(result[key], json!([]), "handoff completed");
+    }
+    // An older server may already have issued an automatic intent before the upgrade.
+    let background = format!("{:x}", Sha256::digest(&proven));
+    mysql.execute(
+        "UPDATE kinds SET name=?,is_active=1,json=JSON_REMOVE(json,'$.spec.loginGeneration','$.spec.authorization_attempt_id') WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?",
+        (background.as_str(), OWNER, proven.as_str()),
+    ).await?;
     let unchanged = api
         .call(
             token,

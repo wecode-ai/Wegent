@@ -818,7 +818,7 @@ export function createDesktopScenario({
         'The parent must finish reporting the automatic assignment before cross-batch delegation'
       )
 
-      // Leave the role mounted in the background before its next report arrives.
+      // Establish a read baseline for the role before its next report arrives.
       const roleButton = `[data-testid="stand-in-overview-role-${ROLE}"]`
       const roleBadge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
       const assistantReply =
@@ -832,6 +832,10 @@ export function createDesktopScenario({
       })
       await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      // Returning restores the last assistant. Keep the new report unread until its badge is checked.
+      const primary = '[data-testid="stand-in-primary-open"]'
+      await control.command('clickWhenEnabled', primary)
+      await control.command('waitFor', `${primary}[aria-current="page"]`, { visible: true })
       await startTaskFromStandIn(control)
       await control.command('waitFor', '[data-testid="stand-in-overview"]', {
         visible: false,

@@ -82,6 +82,24 @@ function createBot(id: number): Bot {
   }
 }
 
+function renderTargetSelector() {
+  render(
+    <McpTargetSelectorDialog
+      open
+      onOpenChange={mockOpenChange}
+      server={{
+        id: '@community/search',
+        name: 'Content Search',
+        description: 'Search community content',
+        type: 'streamable-http',
+        base_url: 'https://example.test/mcp',
+        is_active: true,
+        provider: 'Community MCP',
+      }}
+    />
+  )
+}
+
 describe('McpTargetSelectorDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -228,21 +246,7 @@ describe('McpTargetSelectorDialog', () => {
 
   it('closes without saving when the user clicks outside', async () => {
     const user = userEvent.setup()
-    render(
-      <McpTargetSelectorDialog
-        open
-        onOpenChange={mockOpenChange}
-        server={{
-          id: '@community/search',
-          name: 'Content Search',
-          description: 'Search community content',
-          type: 'streamable-http',
-          base_url: 'https://example.test/mcp',
-          is_active: true,
-          provider: 'Community MCP',
-        }}
-      />
-    )
+    renderTargetSelector()
 
     await user.click(await screen.findByTestId('mcp-target-team-10-bot-20'))
     await user.click(screen.getByTestId('dialog-outside'))
@@ -262,21 +266,7 @@ describe('McpTargetSelectorDialog', () => {
         mockedBotApis.getBots.mockResolvedValueOnce({ total: 101, items: [createBot(20)] })
       }
       const user = userEvent.setup()
-      render(
-        <McpTargetSelectorDialog
-          open
-          onOpenChange={mockOpenChange}
-          server={{
-            id: '@community/search',
-            name: 'Content Search',
-            description: 'Search community content',
-            type: 'streamable-http',
-            base_url: 'https://example.test/mcp',
-            is_active: true,
-            provider: 'Community MCP',
-          }}
-        />
-      )
+      renderTargetSelector()
 
       if (fails) {
         expect(await screen.findByText('mcp_market.targets_load_failed')).toBeInTheDocument()
@@ -321,21 +311,7 @@ describe('McpTargetSelectorDialog', () => {
       .mockRejectedValueOnce(new Error('failed'))
 
     const user = userEvent.setup()
-    render(
-      <McpTargetSelectorDialog
-        open
-        onOpenChange={mockOpenChange}
-        server={{
-          id: '@community/search',
-          name: 'Content Search',
-          description: 'Search community content',
-          type: 'streamable-http',
-          base_url: 'https://example.test/mcp',
-          is_active: true,
-          provider: 'Community MCP',
-        }}
-      />
-    )
+    renderTargetSelector()
 
     await user.click(await screen.findByTestId('mcp-target-team-10-bot-20'))
     await user.click(screen.getByTestId('mcp-target-team-11-bot-21'))
@@ -393,21 +369,7 @@ describe('McpTargetSelectorDialog', () => {
       ],
     })
 
-    render(
-      <McpTargetSelectorDialog
-        open
-        onOpenChange={mockOpenChange}
-        server={{
-          id: '@community/search',
-          name: 'Content Search',
-          description: 'Search community content',
-          type: 'streamable-http',
-          base_url: 'https://example.test/mcp',
-          is_active: true,
-          provider: 'Community MCP',
-        }}
-      />
-    )
+    renderTargetSelector()
 
     expect(await screen.findByText('mcp_market.no_targets')).toBeInTheDocument()
     expect(screen.queryByText('Dify 智能体')).not.toBeInTheDocument()

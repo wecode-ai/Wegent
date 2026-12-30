@@ -10,11 +10,7 @@ import type { KnowledgeBase } from '@/types/knowledge'
 const mockDocumentList = jest.fn()
 const mockWorkspaceSidePanel = jest.fn()
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/theme/ThemeProvider', () => ({
   useTheme: () => ({ theme: 'light' }),

@@ -14,7 +14,8 @@ export function CollaborationViewport({
   children: ReactNode
 }) {
   const focused = useIsFocused()
-  const active = useWorkspace()?.collaboration
+  const area = useWorkspace()?.active
+  const active = area === 'collaboration' || area === 'pending'
   const drawer = useDrawer()
   const { bottom } = useSafeAreaInsets()
   // Keep the measured frame stable while the keyboard moves. Its margin

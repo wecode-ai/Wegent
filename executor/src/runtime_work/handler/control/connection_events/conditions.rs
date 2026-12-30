@@ -197,6 +197,9 @@ fn merge_filter_for_intent(filter: &Value, intent: &Value) -> Value {
     for predicate in [&mut current, &mut candidate] {
         if let Some(branches) = predicate.get_mut("$any").and_then(Value::as_array_mut) {
             branches.retain(|branch| branch["/external/payload/ciSuccessTransition"] != true);
+            if github {
+                merge_failure::normalize(branches);
+            }
             for branch in branches {
                 if branch["/external/eventType"] == "tracked.status"
                     && (branch["/external/payload/statusCheckRollup/state"] == "SUCCESS"

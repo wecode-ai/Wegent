@@ -5,9 +5,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { WikiNavigation } from '@/features/knowledge/code-wiki/WikiNavigation'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const pages = [
   {

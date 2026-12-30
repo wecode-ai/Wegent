@@ -1,10 +1,10 @@
 import { useTranslation } from '@/hooks/useTranslation'
+import { environmentErrorMessage } from '@/lib/environment-read-error'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
 import { cn } from '@/lib/utils'
 import {
   findWorkbenchDevice,
-  getExecutorOfflineDeviceId,
   getWorkbenchDeviceDisplayName,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
@@ -35,9 +35,11 @@ function normalizeWorkspacePathForComparison(workspacePath: string): string {
 export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOverview({
   devices,
   info,
+  onRetry,
 }: {
   devices: DeviceInfo[]
   info: EnvironmentInfo
+  onRetry?: () => Promise<void>
 }) {
   const { t } = useTranslation('common')
   const [copyReceipt, setCopyReceipt] = useState<{
@@ -71,15 +73,7 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
   const ExecutorIcon =
     info.executionTarget === 'cloud' ? Cloud : info.executionTarget === 'remote' ? Server : Laptop
   const deviceTitle = [deviceLabel, deviceDisplayName].filter(Boolean).join(' · ')
-  const offlineDeviceId = getExecutorOfflineDeviceId(info.error)
-  const offlineDevice = offlineDeviceId ? findWorkbenchDevice(devices, offlineDeviceId) : null
-  const displayError = offlineDeviceId
-    ? t('workbench.conversation_device_offline_notice', {
-        device:
-          getWorkbenchDeviceUnavailableDisplayName(offlineDevice) ||
-          t('workbench.current_device', '当前设备'),
-      })
-    : info.error
+  const { error } = info
   const normalizedWorkspacePath = info.workspacePath
     ? normalizeWorkspacePathForComparison(info.workspacePath)
     : ''
@@ -214,13 +208,28 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
           </div>
         </Tooltip>
       </section>
-      {displayError && (
-        <p
+      {error && (
+        <div
           data-testid="environment-read-error"
-          className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive wework:bg-red-50 wework:text-red-600"
+          className="mt-2 flex items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs"
         >
-          {displayError}
-        </p>
+          <p role="alert" className="min-w-0 flex-1 break-words text-destructive">
+            {environmentErrorMessage(error, devices, t)}
+          </p>
+          {onRetry && error.operation !== 'workspace' && (
+            <ControlButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 shrink-0 md:min-h-0"
+              data-testid="environment-read-retry"
+              disabled={info.loading}
+              onClick={() => void onRetry()}
+            >
+              {t(info.loading ? 'common.loading' : 'workbench.retry')}
+            </ControlButton>
+          )}
+        </div>
       )}
     </>
   )

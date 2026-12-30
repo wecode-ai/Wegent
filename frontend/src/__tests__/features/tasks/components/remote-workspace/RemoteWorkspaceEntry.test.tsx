@@ -4,7 +4,8 @@
 
 import '@testing-library/jest-dom'
 import { act, render, screen, waitFor } from '@testing-library/react'
-import { remoteWorkspaceApis } from '@/apis/remoteWorkspace'
+import { deferred } from '@/test/deferred'
+import { remoteWorkspaceApis, type RemoteWorkspaceStatusResponse } from '@/apis/remoteWorkspace'
 import { RemoteWorkspaceEntry } from '@/features/tasks/components/remote-workspace/RemoteWorkspaceEntry'
 
 jest.mock('@/apis/remoteWorkspace', () => ({
@@ -39,6 +40,15 @@ jest.mock('@/hooks/useTranslation', () => ({
     },
   }),
 }))
+
+function mockAvailableWorkspace() {
+  ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
+    connected: true,
+    available: true,
+    root_path: '/workspace',
+    reason: null,
+  })
+}
 
 describe('RemoteWorkspaceEntry', () => {
   beforeEach(() => {
@@ -75,12 +85,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('shows disabled button when forceDisabled is true', async () => {
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
 
     render(<RemoteWorkspaceEntry taskId={1} taskStatus="RUNNING" forceDisabled={true} />)
 
@@ -93,12 +98,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('uses compact header button size classes', async () => {
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
 
     render(<RemoteWorkspaceEntry taskId={1} taskStatus="RUNNING" />)
 
@@ -113,12 +113,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('shows file hint when root tree has any entry', async () => {
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
     ;(remoteWorkspaceApis.getTree as jest.Mock).mockResolvedValue({
       path: '/workspace',
       entries: [
@@ -143,12 +138,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('shows visible file hint inside icon button when root tree has entries', async () => {
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
     ;(remoteWorkspaceApis.getTree as jest.Mock).mockResolvedValue({
       path: '/workspace',
       entries: [
@@ -176,12 +166,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('hides file hint when root tree is empty', async () => {
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
     ;(remoteWorkspaceApis.getTree as jest.Mock).mockResolvedValue({
       path: '/workspace',
       entries: [],
@@ -197,12 +182,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('refreshes file hint after task status changes', async () => {
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
     ;(remoteWorkspaceApis.getTree as jest.Mock)
       .mockResolvedValueOnce({
         path: '/workspace',
@@ -238,12 +218,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('refreshes file hint when refresh key changes without task status change', async () => {
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
     ;(remoteWorkspaceApis.getTree as jest.Mock)
       .mockResolvedValueOnce({
         path: '/workspace',
@@ -355,12 +330,7 @@ describe('RemoteWorkspaceEntry', () => {
 
   test('does not poll status on interval', async () => {
     jest.useFakeTimers()
-    ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({
-      connected: true,
-      available: true,
-      root_path: '/workspace',
-      reason: null,
-    })
+    mockAvailableWorkspace()
 
     render(<RemoteWorkspaceEntry taskId={1} taskStatus="RUNNING" />)
 
@@ -376,31 +346,8 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('fetches new task status when task switches during in-flight request', async () => {
-    type Deferred<T> = {
-      promise: Promise<T>
-      resolve: (value: T) => void
-    }
-
-    const createDeferred = <T,>(): Deferred<T> => {
-      let resolve!: (value: T) => void
-      const promise = new Promise<T>(res => {
-        resolve = res
-      })
-      return { promise, resolve }
-    }
-
-    const task1Deferred = createDeferred<{
-      connected: boolean
-      available: boolean
-      root_path: string
-      reason: string | null
-    }>()
-    const task2Deferred = createDeferred<{
-      connected: boolean
-      available: boolean
-      root_path: string
-      reason: string | null
-    }>()
+    const task1Deferred = deferred<RemoteWorkspaceStatusResponse>()
+    const task2Deferred = deferred<RemoteWorkspaceStatusResponse>()
 
     ;(remoteWorkspaceApis.getStatus as jest.Mock).mockImplementation((taskId: number) => {
       if (taskId === 1) {
@@ -451,25 +398,7 @@ describe('RemoteWorkspaceEntry', () => {
   })
 
   test('clears stale status immediately when switching to another task', async () => {
-    type Deferred<T> = {
-      promise: Promise<T>
-      resolve: (value: T) => void
-    }
-
-    const createDeferred = <T,>(): Deferred<T> => {
-      let resolve!: (value: T) => void
-      const promise = new Promise<T>(res => {
-        resolve = res
-      })
-      return { promise, resolve }
-    }
-
-    const task2Deferred = createDeferred<{
-      connected: boolean
-      available: boolean
-      root_path: string
-      reason: string | null
-    }>()
+    const task2Deferred = deferred<RemoteWorkspaceStatusResponse>()
 
     ;(remoteWorkspaceApis.getStatus as jest.Mock)
       .mockResolvedValueOnce({

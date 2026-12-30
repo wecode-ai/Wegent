@@ -606,10 +606,7 @@ mod session_tests {
     #[test]
     fn cold_interaction_resume_restores_managed_control_from_the_owning_task() {
         let _lock = crate::test_env::lock();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 let root = tempfile::tempdir().unwrap();
                 let _env: Vec<_> = [
@@ -676,10 +673,7 @@ done
     #[test]
     fn ordinary_mcp_discovery_does_not_require_an_app_or_grant_app_authority() {
         let _lock = crate::test_env::lock();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 let root = tempfile::tempdir().unwrap();
                 let _env: Vec<_> = ["HOME", "CODEX_HOME", "WEGENT_CODEX_HOME",

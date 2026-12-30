@@ -1,7 +1,11 @@
-import { ScrollAreaScrollbar, ScrollAreaThumb } from '@wegent/collaboration/controls/ScrollArea'
+import {
+  ScrollArea,
+  ScrollAreaScrollbar,
+  ScrollAreaThumb,
+} from '@wegent/collaboration/controls/ScrollArea'
 
 import { cn } from '@/lib/utils'
-import { forwardRef, type RefObject } from 'react'
+import { forwardRef, type ReactNode, type RefObject } from 'react'
 
 interface WorkbenchScrollbarProps {
   orientation: 'horizontal' | 'vertical'
@@ -52,7 +56,7 @@ export const WorkbenchScrollbar = forwardRef<HTMLDivElement, WorkbenchScrollbarP
                 const position = positions[event.key]
                 if (position === undefined) return
                 event.preventDefault()
-                viewport.scrollTop = Math.max(0, Math.min(range, position))
+                viewport.scrollTo({ top: Math.max(0, Math.min(range, position)) })
               }
             : undefined
         }
@@ -72,3 +76,30 @@ export const WorkbenchScrollbar = forwardRef<HTMLDivElement, WorkbenchScrollbarP
     )
   }
 )
+
+export function SidebarScrollArea({
+  children,
+  testIdPrefix,
+  className,
+}: {
+  children: ReactNode
+  testIdPrefix: string
+  className?: string
+}) {
+  return (
+    <ScrollArea
+      type="auto"
+      data-testid={`${testIdPrefix}-scroll-area`}
+      className={cn('relative min-h-0 flex-1', className)}
+    >
+      {children}
+      <WorkbenchScrollbar
+        orientation="vertical"
+        testId={`${testIdPrefix}-scrollbar`}
+        thumbTestId={`${testIdPrefix}-scrollbar-thumb`}
+        className="sidebar-worklists-scrollbar w-[8px] -translate-x-[3px] px-px opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 group-has-[:focus-visible]/sidebar:opacity-100 data-[hovering]:opacity-100 data-[dragging]:opacity-100 active:opacity-100 motion-reduce:transition-none"
+        thumbClassName="sidebar-worklists-scrollbar-thumb"
+      />
+    </ScrollArea>
+  )
+}

@@ -10,7 +10,7 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
 }))
 jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: { id: 1 } }) }))
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/apis/client', () => ({
   __esModule: true,
   default: { getCacheScope: () => 'account-1' },

@@ -17,6 +17,7 @@ import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { DEFAULT_MODEL_ID } from '../modules/shared.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
@@ -194,9 +195,9 @@ export function createDesktopScenario({
       await ensureExperimentalFeaturesEnabled(control)
       const initial = await seedStandInRoleFixture(rpc, 9001)
       await configureStandInManualReview(rpc, 9001, initial)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
+      await selectDesktopView(control, 'task', uiTimeoutMs)
+      await selectDesktopView(control, 'assistant', uiTimeoutMs)
       await control.command('waitFor', ROOT)
       const settings = await rpc('runtime.stand_in.personal.get', { userId: 9001 })
       const catalog = await rpc('runtime.runner.catalog', {})

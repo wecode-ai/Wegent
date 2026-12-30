@@ -91,6 +91,20 @@ jest.mock('@/features/knowledge/artifact/components/ArtifactViewer', () => ({
     ) : null,
 }))
 
+function renderArtifactPanel(
+  props: Partial<React.ComponentProps<typeof ArtifactPanel>> &
+    Pick<React.ComponentProps<typeof ArtifactPanel>, 'onCreatePptDraft'>
+) {
+  return render(
+    <ArtifactPanel
+      knowledgeBaseId={12}
+      selectedDocumentIds={[]}
+      onAdjustSources={jest.fn()}
+      {...props}
+    />
+  )
+}
+
 describe('ArtifactPanel AI Workshop', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -112,14 +126,7 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('shows compact capability cards and creates from the whole knowledge base by default', async () => {
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
     expect(screen.getByText('artifact.action.briefing')).toBeInTheDocument()
     expect(screen.getByText('artifact.action.mind_map')).toBeInTheDocument()
@@ -169,15 +176,7 @@ describe('ArtifactPanel AI Workshop', () => {
       refresh: jest.fn(),
     })
 
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        layout="rail"
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ layout: 'rail', onCreatePptDraft: createPptDraftMock })
 
     expect(useKnowledgeArtifacts).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('artifact-rail')).toBeInTheDocument()
@@ -195,14 +194,7 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('shows capability descriptions on keyboard focus instead of inside the cards', async () => {
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
     expect(screen.queryByText('artifact.type.presentationHint')).not.toBeInTheDocument()
 
@@ -212,15 +204,10 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('refreshes data when the refresh token changes without remounting', async () => {
-    const { rerender } = render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-        refreshToken={0}
-      />
-    )
+    const { rerender } = renderArtifactPanel({
+      onCreatePptDraft: createPptDraftMock,
+      refreshToken: 0,
+    })
 
     expect(refreshMock).not.toHaveBeenCalled()
 
@@ -238,14 +225,7 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('passes explicitly selected sources to a specialized capability', async () => {
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[11, 12]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ selectedDocumentIds: [11, 12], onCreatePptDraft: createPptDraftMock })
 
     fireEvent.click(screen.getByTestId('artifact-type-mind-map'))
     fireEvent.click(screen.getByTestId('mock-create-submit'))
@@ -273,14 +253,7 @@ describe('ArtifactPanel AI Workshop', () => {
       refresh: jest.fn(),
     })
 
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
     expect(screen.queryByTestId('artifact-type-briefing')).not.toBeInTheDocument()
     expect(screen.queryByTestId('artifact-type-mind-map')).not.toBeInTheDocument()
@@ -317,15 +290,7 @@ describe('ArtifactPanel AI Workshop', () => {
       refresh: jest.fn(),
     })
 
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-        onAskNode={onAskNode}
-      />
-    )
+    renderArtifactPanel({ onCreatePptDraft: createPptDraftMock, onAskNode })
 
     fireEvent.click(screen.getByTestId('artifact-card-artifact-1'))
     fireEvent.click(screen.getByTestId('mock-artifact-viewer'))
@@ -356,14 +321,7 @@ describe('ArtifactPanel AI Workshop', () => {
       refresh: jest.fn(),
     })
 
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
     expect(screen.getByText('artifact.documentsProcessingHint')).toBeInTheDocument()
     expect(screen.getByTestId('artifact-type-briefing')).toBeDisabled()
@@ -385,14 +343,7 @@ describe('ArtifactPanel AI Workshop', () => {
       refresh: jest.fn(),
     })
 
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
     fireEvent.click(screen.getByTestId('artifact-type-presentation'))
     expect(createPptDraftMock).not.toHaveBeenCalled()
@@ -425,14 +376,7 @@ describe('ArtifactPanel AI Workshop', () => {
       refresh: jest.fn(),
     })
 
-    render(
-      <ArtifactPanel
-        knowledgeBaseId={12}
-        selectedDocumentIds={[]}
-        onAdjustSources={jest.fn()}
-        onCreatePptDraft={createPptDraftMock}
-      />
-    )
+    renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
     fireEvent.click(screen.getByTestId('artifact-card-artifact-1'))
     fireEvent.click(screen.getByTestId('mock-viewer-delete'))

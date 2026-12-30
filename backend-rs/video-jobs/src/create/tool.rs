@@ -121,6 +121,8 @@ pub async fn start_tool(
         intent_result: None,
         poll_count: 0,
         last_progress: 5,
+        provider_failures: 0,
+        result_pending: false,
         card_context: None,
         request_id: None,
         scheduled_token: None,

@@ -1,4 +1,4 @@
-import { taskAddressRuntimeField } from '@/providers'
+import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -73,6 +73,9 @@ const EMPTY_STORE_SNAPSHOT = {
   unreadTaskKeys: new RuntimeTaskKeySet(),
 } satisfies RuntimeTaskLifecycleStoreSnapshot
 
+// The native tray outlives account-scoped stores. Give even an empty replacement a fresh revision.
+let nextRunningRevision = 1
+
 export const RUNTIME_SETTLEMENT_TRANSCRIPT_PAGE_SIZE = 5
 
 function hasPendingContinuation(snapshot: RuntimeTaskLifecycleSnapshot): boolean {
@@ -135,6 +138,7 @@ export class RuntimeTaskLifecycleStore {
   private pendingInteractions = new RuntimeTaskSnapshotIndex<RuntimeTaskLifecycleSnapshot>()
   private sidebarSnapshot = {
     runningTaskKeys: EMPTY_STORE_SNAPSHOT.runningTaskKeys,
+    runningRevision: nextRunningRevision++,
     waitingTaskKeys: new RuntimeTaskKeySet(),
     busyTaskKeys: new RuntimeTaskKeySet(),
   }
@@ -264,10 +268,12 @@ export class RuntimeTaskLifecycleStore {
   }
 
   syncRuntimeWork(runtimeWork: RuntimeWorkListResponse | null | undefined): void {
-    if (!runtimeWork) return
+    if (runtimeWork) this.syncRuntimeWorkspaces(collectRuntimeWorkspaces(runtimeWork))
+  }
 
-    let changed = this.registerRuntimeWorkAliases(runtimeWork)
-    for (const workspace of collectRuntimeWorkspaces(runtimeWork)) {
+  syncRuntimeWorkspaces(workspaces: readonly RuntimeDeviceWorkspace[]): void {
+    let changed = this.registerRuntimeWorkAliases(workspaces)
+    for (const workspace of workspaces) {
       for (const task of workspace.tasks) {
         const address = getRuntimeTaskAddress(workspace, task)
         changed =
@@ -872,9 +878,9 @@ export class RuntimeTaskLifecycleStore {
     return current
   }
 
-  private registerRuntimeWorkAliases(runtimeWork: RuntimeWorkListResponse): boolean {
+  private registerRuntimeWorkAliases(workspaces: readonly RuntimeDeviceWorkspace[]): boolean {
     let changed = false
-    for (const workspace of collectRuntimeWorkspaces(runtimeWork)) {
+    for (const workspace of workspaces) {
       const alias = workspace.remoteHostId?.trim()
       const canonicalDeviceId = workspace.deviceId.trim()
       if (!alias || !canonicalDeviceId || alias === canonicalDeviceId) continue
@@ -935,7 +941,12 @@ export class RuntimeTaskLifecycleStore {
       nextMachine.dispatch({
         type: 'executor_snapshot_received',
         address: nextAddress,
-        task: previousTask ?? emptyRuntimeTaskSummary(nextAddress),
+        task:
+          previousTask ??
+          emptyRuntimeTaskSummary(
+            nextAddress,
+            nextAddress.runtime ?? getDefaultRuntimeProvider().id
+          ),
       })
     }
     if (preferPreviousTask || !previousTask) {
@@ -1124,7 +1135,12 @@ export class RuntimeTaskLifecycleStore {
       sidebar.waitingTaskKeys !== waitingTaskKeys ||
       sidebar.busyTaskKeys !== busyTaskKeys
     ) {
-      this.sidebarSnapshot = { runningTaskKeys, waitingTaskKeys, busyTaskKeys }
+      // Share one membership revision across tabs, including swaps at the same task count.
+      const runningRevision =
+        sidebar.runningTaskKeys === runningTaskKeys
+          ? sidebar.runningRevision
+          : nextRunningRevision++
+      this.sidebarSnapshot = { runningTaskKeys, runningRevision, waitingTaskKeys, busyTaskKeys }
     }
     const projectedAt = measure ? performance.now() : 0
     this.persistUnreadKeys(changedKeys)

@@ -6,11 +6,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 
 import { PromptDraftVersionList } from '@/features/prompt-draft/components/PromptDraftVersionList'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('PromptDraftVersionList', () => {
   test('renders version cards and current badge', () => {

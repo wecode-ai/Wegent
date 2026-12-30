@@ -199,7 +199,7 @@ fn matches_query(app: &PublishedSmartAppRow, normalized_query: &str) -> bool {
 
 /// `_item`: the latest release, owner display name, presigned assets, and the
 /// rendered catalog entry.
-pub(crate) async fn item<M>(
+async fn item<M>(
     mysql: &M,
     app: &PublishedSmartAppRow,
     role: &str,
@@ -217,6 +217,45 @@ where
     } else {
         owner_display_name(mysql, app.owner_user_id).await?
     };
+    item_for_release(app, release.into(), role, owner_display_name).await
+}
+
+/// Only the release fields displayed in the marketplace. Publication already has
+/// these values and need not fetch the manifest and scan report back from MySQL.
+pub(crate) struct ItemRelease {
+    pub id: i64,
+    pub version: String,
+    pub release_notes: String,
+    pub size_bytes: i64,
+    pub requirements: Value,
+    pub extensions: Value,
+    pub published_at: NaiveDateTime,
+}
+
+impl From<SmartAppReleaseRow> for ItemRelease {
+    fn from(row: SmartAppReleaseRow) -> Self {
+        let mut manifest = row.manifest_json.0.to_value();
+        Self {
+            id: row.id,
+            version: row.version,
+            release_notes: row.release_notes,
+            size_bytes: row.size_bytes,
+            requirements: manifest
+                .get_mut("requirements")
+                .map(Value::take)
+                .unwrap_or_default(),
+            extensions: object_or_empty(&row.extensions_json),
+            published_at: row.published_at,
+        }
+    }
+}
+
+pub(crate) async fn item_for_release(
+    app: &PublishedSmartAppRow,
+    release: ItemRelease,
+    role: &str,
+    owner_display_name: String,
+) -> Result<SmartAppMarketplaceItem, ListError> {
     let icon_url = if app.icon_storage_key.is_empty() {
         String::new()
     } else {
@@ -234,7 +273,7 @@ where
     }
     Ok(render_item(
         app,
-        &release,
+        release,
         role,
         owner_display_name,
         icon_url,
@@ -260,18 +299,17 @@ where
 /// The pure `SmartAppMarketplaceItem` construction of `_item`.
 fn render_item(
     app: &PublishedSmartAppRow,
-    release: &SmartAppReleaseRow,
+    release: ItemRelease,
     role: &str,
     owner_display_name: String,
     icon_url: String,
     screenshot_urls: Vec<String>,
 ) -> SmartAppMarketplaceItem {
-    let manifest = release.manifest_json.0.to_value();
-    let requirements: Value = manifest
-        .get("requirements")
-        .filter(|value| json_truthy(value))
-        .cloned()
-        .unwrap_or_else(empty_object);
+    let requirements = if json_truthy(&release.requirements) {
+        release.requirements
+    } else {
+        empty_object()
+    };
     let published_at = if is_epoch(app.published_at) {
         release.published_at
     } else {
@@ -293,12 +331,12 @@ fn render_item(
         screenshot_urls,
         featured: app.featured_rank != 0,
         latest_release_id: release.id,
-        version: release.version.clone(),
-        release_notes: release.release_notes.clone(),
+        version: release.version,
+        release_notes: release.release_notes,
         size_bytes: release.size_bytes,
         requirements,
         extensions: object_or_empty(&app.extensions_json),
-        release_extensions: object_or_empty(&release.extensions_json),
+        release_extensions: release.extensions,
         scan_status: "passed".to_owned(),
         updated_at: pydantic_datetime(app.updated_at),
         published_at: pydantic_datetime(published_at),
@@ -375,7 +413,7 @@ mod tests {
     fn renders_the_recorded_item_without_assets() {
         let item = render_item(
             &app("public", "user", true),
-            &release(datetime(10, 10)),
+            release(datetime(10, 10)).into(),
             "public",
             "jiangyang7".to_owned(),
             String::new(),
@@ -405,7 +443,7 @@ mod tests {
             .expect("valid time");
         let item = render_item(
             &row,
-            &release(datetime(12, 11)),
+            release(datetime(12, 11)).into(),
             "public",
             "jiangyang7".to_owned(),
             String::new(),

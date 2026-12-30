@@ -284,9 +284,17 @@ pub(super) fn read_personal(
     user: i64,
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
-    let (mut settings, _) = read_personal_state(connection, user, device)?;
+    configured_snapshot(connection, user, device).map(|(settings, _)| settings)
+}
+
+fn configured_snapshot(
+    connection: &Connection,
+    user: i64,
+    device: &str,
+) -> Result<(Value, bool), TaskRuntimeError> {
+    let (mut settings, original) = read_personal_state(connection, user, device)?;
     execution_team::bind(&mut settings, user)?;
-    Ok(settings)
+    Ok((settings, original.is_some()))
 }
 
 pub(super) fn personal_snapshot(
@@ -1020,8 +1028,19 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
     ) -> Result<Value, TaskRuntimeError> {
+        self.configured_personal_stand_in_snapshot(user, device)
+            .map(|(settings, _)| settings)
+    }
+
+    /// Only a persisted account record can supply a role grant. A view derived
+    /// from legacy project settings can supply context but cannot grant access.
+    pub fn configured_personal_stand_in_snapshot(
+        &self,
+        user: i64,
+        device: &str,
+    ) -> Result<(Value, bool), TaskRuntimeError> {
         let connection = self.connection()?;
-        read_personal(&connection, user, device)
+        configured_snapshot(&connection, user, device)
     }
 
     /// Reconcile execution-owned identity and permission migrations only when needed.

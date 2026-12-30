@@ -1,4 +1,8 @@
-import { compareNativePositions } from "./runtime-conversation";
+import {
+  compareNativePositions,
+  nativePositionSession,
+  nativePositionValue,
+} from './runtime-conversation'
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 import {
   processingBlocks,
@@ -23,6 +27,22 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 
+// Claude and ACP persist the user row as done before queue admission.
+// Its delivery status alone cannot settle the assistant's turn.
+export function isRuntimeReplySettled(turn: RuntimeConversationTurn): boolean {
+  if (turn.orderOnly || !isTerminalTurnStatus(turn.status)) return false;
+  return (
+    turn.status !== "done" ||
+    turn.completedAt != null ||
+    turn.items.some((item) => item.type !== "user_message")
+  );
+}
+
+export function isUserDeliveryOnly(turn: RuntimeConversationTurn): boolean {
+  // A turn-level acknowledgement may carry just the client ID, without rows.
+  return turn.status === "done" && turn.items.length > 0 && !isRuntimeReplySettled(turn);
+}
+
 export function mergeRuntimeConversationTurn(
   local: RuntimeConversationTurn,
   snapshot: RuntimeConversationTurn,
@@ -32,15 +52,20 @@ export function mergeRuntimeConversationTurn(
 
   // A user-only read can finish after turn/start. It cannot retract the native
   // identity or lifecycle already observed by the live stream.
-  if (snapshot.id === null && local.id !== null) {
+  const deliveryOnly = isUserDeliveryOnly(snapshot);
+  if (
+    local.id !== null &&
+    (snapshot.id === null ||
+      (deliveryOnly && snapshot.id === local.id && local.status === "streaming"))
+  ) {
     return {
       ...local,
       items: mergeRuntimeConversationItems(snapshot.items, local.items),
     };
   }
+  const localIsTerminal = isTerminalTurnStatus(local.status) && !isUserDeliveryOnly(local);
   const preserveLocalTerminal =
-    isTerminalTurnStatus(local.status) &&
-    isUnsettledTurnStatus(snapshot.status);
+    localIsTerminal && (isUnsettledTurnStatus(snapshot.status) || deliveryOnly);
   let items =
     snapshot.itemMerge === "prepend"
       ? prependRuntimeConversationItems(
@@ -64,8 +89,7 @@ export function mergeRuntimeConversationTurn(
   const preserveStreamingThinking =
     snapshot.status === "streaming" &&
     assistantTextContent(local.items) === assistantTextContent(snapshot.items);
-  const snapshotIsTerminal = isTerminalTurnStatus(snapshot.status);
-  const localIsTerminal = isTerminalTurnStatus(local.status);
+  const snapshotIsTerminal = isTerminalTurnStatus(snapshot.status) && !deliveryOnly;
   const hasLongerRecordedDuration =
     snapshotIsTerminal && (snapshot.durationMs ?? 0) > (local.durationMs ?? 0);
   const preserveLocalTiming = localIsTerminal && !hasLongerRecordedDuration;
@@ -312,23 +336,32 @@ export function orderRuntimeConversationTurns(
     return true
   })
   if (ordered) return turns.slice()
-  const pendingOptimisticTurns = turns.filter((turn) => turn.id === null);
-  const indexedTurns = turns
-    .filter((turn) => turn.id !== null)
-    .map((turn, index) => ({
-      turn,
-      index,
-      timestamp: runtimeConversationTurnTimestamp(turn),
-    }));
+  const pendingOptimisticTurns: RuntimeConversationTurn[] = []
+  const bound: RuntimeConversationTurn[] = []
+  let unindexedSession: number | undefined
+  for (const turn of turns) {
+    if (turn.id === null) {
+      pendingOptimisticTurns.push(turn)
+      continue
+    }
+    bound.push(turn)
+    if (turn.position === undefined) continue
+    // In a cached-only timeline provisional rows share the indexed rows'
+    // gaps. Native positions introduce a second, independent set of gaps.
+    if (turn.runtimeMessageIndex === undefined) unindexedSession = 0
+    else unindexedSession ??= -1
+  }
+  if (unindexedSession !== undefined) {
+    const anchors = observedNativePositionAnchors(turns, sources, unindexedSession)
+    return [...orderNativePositionEntries(bound, anchors, unindexedSession), ...pendingOptimisticTurns]
+  }
+  const indexedTurns = bound.map((turn, index) => ({
+    turn,
+    index,
+    timestamp: runtimeConversationTurnTimestamp(turn),
+  }))
   let orderedTurns: RuntimeConversationTurn[];
-  if (indexedTurns.some(({ turn }) => turn.position !== undefined)) {
-    orderedTurns = orderNativePositionEntries(
-      indexedTurns.map(({ turn }) => turn),
-      observedNativePositionAnchors(turns, sources),
-    );
-  } else if (
-    indexedTurns.every(({ turn }) => turn.runtimeMessageIndex !== undefined)
-  ) {
+  if (indexedTurns.every(({ turn }) => turn.runtimeMessageIndex !== undefined)) {
     orderedTurns = indexedTurns
       .sort(
         (left, right) =>
@@ -424,16 +457,21 @@ export function mergeRuntimeConversationItems(
   ]);
 }
 
-type PositionedEntry = { id: string | null; position?: number; sessionOffset?: number }
+type PositionedEntry = Pick<
+  RuntimeConversationTurn,
+  'id' | 'position' | 'sessionOffset' | 'runtimeMessageIndex'
+>
 
-function observedNativePositionAnchors<T extends PositionedEntry>(entries: T[], sources: T[][]): Map<string, number> {
-  const positions = new Map(
-    entries.flatMap((entry) =>
-      entry.id === null || entry.position === undefined
-        ? []
-        : [[entry.id, entry.position] as const],
-    ),
-  );
+function observedNativePositionAnchors<T extends PositionedEntry>(
+  entries: T[],
+  sources: T[][],
+  unindexedSession = 0,
+): Map<string, number> {
+  const positions = new Map<string, number>()
+  for (const entry of entries) {
+    const position = nativePositionValue(entry)
+    if (entry.id !== null && position !== undefined) positions.set(entry.id, position)
+  }
   const anchors = new Map<string, number>();
   // Only original source sequences witness adjacency, never the merged union.
   for (const source of sources) {
@@ -441,11 +479,12 @@ function observedNativePositionAnchors<T extends PositionedEntry>(entries: T[], 
     const nextBySession = new Map<number, number>()
     for (const entry of source) {
       if (entry.id !== null && positions.has(entry.id))
-        nextBySession.set(entry.sessionOffset ?? 0, Infinity)
+        nextBySession.set(nativePositionSession(entry, unindexedSession), Infinity)
     }
     for (let index = source.length - 1; index >= 0; index--) {
-      const { id, sessionOffset = 0 } = source[index];
+      const { id } = source[index];
       if (id === null) continue;
+      const sessionOffset = nativePositionSession(source[index], unindexedSession)
       const position = positions.get(id);
       if (position !== undefined) nextBySession.set(sessionOffset, position);
       // A later source can explicitly observe output after its last native
@@ -482,19 +521,24 @@ function orderRuntimeConversationItems(
   return orderNativePositionEntries(items, anchors);
 }
 
-function orderNativePositionEntries<T extends PositionedEntry>(entries: T[], anchors: ReadonlyMap<string, number>): T[] {
+function orderNativePositionEntries<T extends PositionedEntry>(
+  entries: T[],
+  anchors: ReadonlyMap<string, number>,
+  unindexedSession = 0,
+): T[] {
   return entries
     .map((entry, index) => ({
       entry,
       index,
-      sessionOffset: entry.sessionOffset,
-      position: entry.position ?? (entry.id === null ? undefined : anchors.get(entry.id)) ?? Infinity,
+      sessionOffset: nativePositionSession(entry, unindexedSession),
+      position: nativePositionValue(entry) ??
+        (entry.id === null ? undefined : anchors.get(entry.id)) ?? Infinity,
     }))
     .sort(
       (left, right) =>
         compareNativePositions(left, right) ||
-        Number(left.entry.position !== undefined) -
-          Number(right.entry.position !== undefined) ||
+        Number(nativePositionValue(left.entry) !== undefined) -
+          Number(nativePositionValue(right.entry) !== undefined) ||
         left.index - right.index,
     )
     .map(({ entry }) => entry);

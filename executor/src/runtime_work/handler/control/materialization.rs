@@ -237,10 +237,7 @@ mod tests {
     #[test]
     fn materialization_preserves_model_ownership_and_rejects_identity_changes() {
         let _guard = crate::test_env::lock();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 let root = tempfile::tempdir().unwrap();
                 let _env = EnvGuard::home(root.path().to_str().unwrap());

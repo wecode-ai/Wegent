@@ -57,16 +57,17 @@ const FOLLOW_REGISTERED = '这条事项已加入持续跟进。'
 const FOLLOW_RECEIVED = '已收到事项的新反馈，并在原会话继续。'
 const FOLLOW_CALL = 'local-issue-follow'
 const USER_MCP_CALL = 'local-issue-user-mcp'
+const AUTOMATIC_MCP_CALL = 'local-issue-automatic-mcp'
 // The ordinary desktop fixture authenticates /api/users/me as this account.
 const USER_ID = 9001
 
-function userMcpInvocation(body) {
+function userMcpInvocation(body, callId = USER_MCP_CALL) {
   return mcpToolRequestEvents(body, {
     toolName: 'js',
     directToolName: 'mcp__node_repl__js',
     argumentsValue: { code: '40 + 44' },
-    searchCallId: `${USER_MCP_CALL}-search`,
-    toolCallId: USER_MCP_CALL,
+    searchCallId: `${callId}-search`,
+    toolCallId: callId,
   }).events
 }
 
@@ -208,6 +209,9 @@ export async function createDesktopScenario({
         }
         if (latestUser.includes(FOLLOW_FEEDBACK)) {
           assert.ok(followReceipt, 'The original Issue follow must exist before new feedback')
+          const result = toolOutputText(body, AUTOMATIC_MCP_CALL)
+          if (!result) return respond(userMcpInvocation(body, AUTOMATIC_MCP_CALL))
+          assert.match(result, /status: 'executed', result: 84/)
           followCalls += 1
           return respond([assistantMessage(FOLLOW_RECEIVED)])
         }
@@ -1064,6 +1068,18 @@ export async function createDesktopScenario({
       assert.deepEqual(direct.metadata.mentions, [])
       assert.equal(directCalls, 1)
       assert.equal(followReceipt.taskId, feedbackTask.taskId)
+      const reviewsBeforeChange = userMcpReviewCount
+      const taskPermissions = {
+        permissionMode: 'full-access',
+        commandApproval: 'automatic-confirmed',
+      }
+      const savedPermissions = await requestExecutor(
+        control,
+        'runtime.tasks.permissions.set',
+        { taskId: feedbackTask.taskId, userId: USER_ID, taskPermissions },
+        uiTimeoutMs
+      )
+      assert.deepEqual(savedPermissions.taskPermissions, taskPermissions)
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
       })
@@ -1085,6 +1101,13 @@ export async function createDesktopScenario({
         'docs',
       ])
       assert.equal(continued.taskId, feedbackTask.taskId)
+      assert.deepEqual(continued.runtimeHandle.taskPermissions, taskPermissions)
+      assert.equal(userMcpReviewCount, reviewsBeforeChange, 'Automatic MCP must skip AI review')
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="request-user-input-card"]'),
+        '0',
+        'Automatic MCP must finish without a human approval card'
+      )
       assert.equal(
         continued.threadId,
         feedbackTask.threadId,

@@ -2,9 +2,19 @@ import type { IssueHumanRequest } from '@wegent/collaboration'
 import type { HttpClient } from './http'
 import type { LocalParticipationIdentity } from '@/features/workbench/workbenchServices'
 
+export interface IssueHumanRequestList {
+  items: IssueHumanRequest[]
+  issue?: {
+    project_id: string
+    issue_id: string
+    status: string
+    status_changed_at: string | null
+  }
+}
+
 export interface IssueHumanRequestsApi {
   inbox(viewerUserIds?: readonly number[]): Promise<{ items: IssueHumanRequest[] }>
-  list(projectId: string, issueId: string): Promise<{ items: IssueHumanRequest[] }>
+  list(projectId: string, issueId: string): Promise<IssueHumanRequestList>
   assign(
     projectId: string,
     issueId: string,
@@ -49,7 +59,7 @@ export function createLocalIssueHumanRequestsApi(
       return { ...result, items: result.items.map(capabilities) }
     },
     async list(project, issue) {
-      const result = await request<{ items: IssueHumanRequest[] }>('todos.humanRequests.list', {
+      const result = await request<IssueHumanRequestList>('todos.humanRequests.list', {
         project_id: project,
         task_id: issue,
       })

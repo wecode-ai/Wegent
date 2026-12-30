@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import { adminApis } from '@/apis/admin'
 import { apiClient } from '@/apis/client'
 import {
@@ -22,14 +23,6 @@ jest.mock('@/apis/client', () => ({
 
 const mockedAdminApis = jest.mocked(adminApis)
 const mockedScope = jest.mocked(apiClient.getCacheScope)
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(complete => {
-    resolve = complete
-  })
-  return { promise, resolve }
-}
 
 describe('authorizeConnectorApp lifecycle', () => {
   const session = () => ({

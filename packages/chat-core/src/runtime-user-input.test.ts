@@ -702,6 +702,7 @@ describe('async reply client identity', () => {
     'connection_event',
     'stand_in_activity',
     'wework_control',
+    'supervisor',
   ] as const)(
     'does not treat automated %s messages as human replies to async questions',
     source => {

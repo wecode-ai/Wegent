@@ -23,6 +23,7 @@ export interface PendingWorkRow {
   projectItem?: boolean
   dismissalId?: string
   dismissed?: boolean
+  issueClosure?: RuntimeInteraction['issueClosure']
   request?: RuntimeInteraction
 }
 
@@ -54,6 +55,40 @@ export function groupWorkRows(rows: PendingWorkRow[], issues: PendingWorkRow[] =
 }
 
 export type PendingWorkQueue = ReturnType<typeof groupWorkRows>
+
+/** A draft outlives the bounded history. Use its saved question only if the original aged out. */
+export function useHandledWork(
+  interactions: RuntimeInteractionsValue | null,
+  pending: PendingWorkQueue['byId']
+) {
+  const history = interactions?.history
+  const drafts = interactions?.replyDrafts
+  const busy = interactions?.busy
+  const archived = useMemo(() => new Set(history?.map(item => item.id)), [history])
+  // Typing and queue refreshes preserve the retained draft index.
+  const orderedDrafts = useMemo(
+    () => [...(drafts ?? [])].sort((a, b) => b.interaction.answeredAt - a.interaction.answeredAt),
+    [drafts]
+  )
+  return useMemo(() => {
+    const unsent = new Map<string, string>()
+    const recent = history ?? []
+    const entries = []
+    let index = 0
+    for (const { interaction, text } of orderedDrafts) {
+      const { id } = interaction
+      if (!text || busy?.has(id) || pending.has(id)) continue
+      unsent.set(id, text)
+      if (archived.has(id)) continue
+      while (index < recent.length && recent[index].answeredAt >= interaction.answeredAt) {
+        entries.push(recent[index++])
+      }
+      entries.push(interaction)
+    }
+    entries.push(...recent.slice(index))
+    return { archived, unsent, entries }
+  }, [archived, history, orderedDrafts, busy, pending])
+}
 
 /** Merge requests and ordinary Issues before deriving the display and advance order. */
 export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null) {

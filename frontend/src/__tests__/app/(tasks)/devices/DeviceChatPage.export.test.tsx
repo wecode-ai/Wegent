@@ -109,9 +109,7 @@ jest.mock('@/features/projects/contexts/projectContext', () => ({
   useProjectContext: () => ({ projects: [] }),
 }))
 jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: null }) }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/features/tasks/session/TaskSession', () => ({
   useTaskSession: () => ({
     selectTask: jest.fn(),

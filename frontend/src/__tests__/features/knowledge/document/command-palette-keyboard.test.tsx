@@ -6,9 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { CommandPalette } from '@/features/knowledge/document/components/CommandPalette'
 import type { KnowledgeBase } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 it('keeps the keyboard-selected result visible and activates that result', async () => {
   const scroll = jest.spyOn(Element.prototype, 'scrollIntoView')

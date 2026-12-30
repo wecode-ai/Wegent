@@ -14,10 +14,7 @@ fn local_cloud_conversation_uses_materialization_and_device_dispatch() {
 fn run_native_control(cloud_bound: bool) {
     use std::os::unix::fs::PermissionsExt;
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -53,6 +50,7 @@ fn run_native_control(cloud_bound: bool) {
             *'"method":"thread/resume"'*) active_thread=thread-target; printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-target"}}}}}}' ;;
             *'"method":"thread/start"'*) active_thread=thread-automation; printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-automation"}}}}}}' ;;
             *'"method":"thread/read"'*) printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-target","cwd":"/tmp","status":"idle","turns":[]}}}}}}' ;;
+            *'"method":"thread/turns/list"'*) printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[],"nextCursor":null}}}}' ;;
             *'"method":"test/release"'*)
               printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
               [ -n "$pending" ] || continue

@@ -8,7 +8,7 @@ function paragraph(value: string): Paragraph {
   return { type: 'paragraph', children: [{ type: 'text', value }] }
 }
 
-function plainProseLines(source: string): string[] | undefined {
+export function plainProseLines(source: string): string[] | undefined {
   const text = source.trimEnd()
   if (/[^ \n]/.test(source.slice(text.length))) return
   if (plainLine.test(text)) return [text]
@@ -21,6 +21,10 @@ function plainProseLines(source: string): string[] | undefined {
 
 export function isPlainMarkdownProse(source: string): boolean {
   return plainProseLines(source) !== undefined
+}
+
+export function isPlainLine(value: string) {
+  return plainLine.test(value)
 }
 
 function parsePlainProse(source: string): Root | undefined {
@@ -42,6 +46,11 @@ function parsePlainProse(source: string): Root | undefined {
       children: [paragraph(line.slice(2).trimEnd())],
     })
   }
+  // Tight lists render their text in the item itself, loose lists in a paragraph.
+  const last = items.at(-1)!
+  const marker = { hProperties: { dataPlainListTail: true } }
+  last.data = marker
+  if (spread) last.children[0].data = marker
   const list: List = { type: 'list', ordered: false, start: null, spread, children: items }
   return { type: 'root', children: [list] }
 }

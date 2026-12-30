@@ -29,7 +29,15 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         USER_ID
       )
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      // The settings page can return before the workbench tabs have mounted.
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workspace-tab-select-fixed-board"]',
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
       await selectCollaborationProjectView(control, CONTENT, 'board')

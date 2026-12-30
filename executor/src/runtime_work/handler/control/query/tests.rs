@@ -82,50 +82,42 @@ fn malformed_device_pages_do_not_discard_other_sources() {
 fn list_devices_keeps_discovery_out_of_model_content() {
     use super::super::tests::{context_for_device, seed, EnvGuard};
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let app = axum::Router::new().route(
-                "/api/devices",
-                axum::routing::get(|| async {
-                    axum::Json(json!({"items":[{
-                        "device_id":"discovery-test-device","name":"MacBook Pro","status":"online",
-                        "device_type":"local","capabilities":["codex"]
-                    }]}))
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut ctx = context_for_device("discovery-test-device", "caller");
-            ctx.request.backend_url =
-                Some(format!("http://{}/api", listener.local_addr().unwrap()));
-            ctx.request.auth_token = Some("synthetic-token".into());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let handler = RuntimeWorkRpcHandler::new("discovery-test-device", "/bin/false");
-            seed(&handler, "caller");
-            let result = crate::workbench_control::call(&ctx, "list_devices", json!({})).await;
-            assert_eq!(result["_meta"]["capabilitySuggestion"], "multi_device");
-            assert_eq!(result["isError"], false);
-            assert_eq!(result["structuredContent"]["total"], 1);
-            assert!(result["structuredContent"].get("_meta").is_none());
-            assert!(!result["content"]
-                .to_string()
-                .contains("capabilitySuggestion"));
-            server.abort();
-        });
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let app = axum::Router::new().route(
+            "/api/devices",
+            axum::routing::get(|| async {
+                axum::Json(json!({"items":[{
+                    "device_id":"discovery-test-device","name":"MacBook Pro","status":"online",
+                    "device_type":"local","capabilities":["codex"]
+                }]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut ctx = context_for_device("discovery-test-device", "caller");
+        ctx.request.backend_url = Some(format!("http://{}/api", listener.local_addr().unwrap()));
+        ctx.request.auth_token = Some("synthetic-token".into());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handler = RuntimeWorkRpcHandler::new("discovery-test-device", "/bin/false");
+        seed(&handler, "caller");
+        let result = crate::workbench_control::call(&ctx, "list_devices", json!({})).await;
+        assert_eq!(result["_meta"]["capabilitySuggestion"], "multi_device");
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"]["total"], 1);
+        assert!(result["structuredContent"].get("_meta").is_none());
+        assert!(!result["content"]
+            .to_string()
+            .contains("capabilitySuggestion"));
+        server.abort();
+    });
 }
 
 #[test]
 fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
     use super::super::tests::{context, seed, EnvGuard};
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -295,51 +287,47 @@ fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
 fn control_reader_requires_the_current_desktop_connection() {
     use super::super::tests::{context, EnvGuard};
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
-            let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-            let (connection, servers) =
-                crate::runtime_work::reader::tests::start_server_with_separate_socket().await;
-            let mut ctx = context("caller");
-            ctx.request.backend_url = Some(connection.backend_url.clone());
-            ctx.request.auth_token = Some("synthetic-token".into());
-            let missing = handler
-                .control_runtime_reader(&ctx, ReadBudget::default())
+    crate::test_env::runtime().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
+        let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let (connection, servers) =
+            crate::runtime_work::reader::tests::start_server_with_separate_socket().await;
+        let mut ctx = context("caller");
+        ctx.request.backend_url = Some(connection.backend_url.clone());
+        ctx.request.auth_token = Some("synthetic-token".into());
+        let missing = handler
+            .control_runtime_reader(&ctx, ReadBudget::default())
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(missing.code, "backend_connection_unavailable");
+        *handler.backend_connection.lock().unwrap() = Some(connection);
+        let reader = handler
+            .control_runtime_reader(&ctx, ReadBudget::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            reader
+                .request("other-device", "runtime.tasks.list", json!({}))
                 .await
-                .map(|_| ())
-                .unwrap_err();
-            assert_eq!(missing.code, "backend_connection_unavailable");
-            *handler.backend_connection.lock().unwrap() = Some(connection);
-            let reader = handler
-                .control_runtime_reader(&ctx, ReadBudget::default())
-                .await
-                .unwrap();
-            assert_eq!(
-                reader
-                    .request("other-device", "runtime.tasks.list", json!({}))
-                    .await
-                    .unwrap()["success"],
-                true
-            );
-            reader.close().await;
-            *handler.backend_connection.lock().unwrap() = None;
-            let disconnected = handler
-                .control_runtime_reader(&ctx, ReadBudget::default())
-                .await
-                .map(|_| ())
-                .unwrap_err();
-            assert_eq!(disconnected.code, "backend_connection_unavailable");
-            for server in servers {
-                server.abort();
-            }
-        });
+                .unwrap()["success"],
+            true
+        );
+        reader.close().await;
+        *handler.backend_connection.lock().unwrap() = None;
+        let disconnected = handler
+            .control_runtime_reader(&ctx, ReadBudget::default())
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(disconnected.code, "backend_connection_unavailable");
+        for server in servers {
+            server.abort();
+        }
+    });
 }
 
 #[test]
@@ -348,10 +336,7 @@ fn control_query_deadline_preserves_fast_sources_and_device_selection_avoids_slo
     use std::time::Duration;
 
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());

@@ -5,7 +5,7 @@ use crate::runtime_work::handler::{
     stand_in_proposal_continuations::{owner_revision_is_after_last_stop, OWNER},
 };
 
-fn digest(value: Value) -> String {
+pub(super) fn digest(value: Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
@@ -17,6 +17,30 @@ fn binding(field: &str, id: &Value) -> String {
     format!("a2a-{}", digest(json!([field, id])))
 }
 
+// Direct recipients must reply in request order. Peers can reply in any
+// order and may be optional. Neither case needs a stored address or grant.
+#[derive(serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Receipt {
+    pub targets: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub peers: BTreeSet<String>,
+    pub require_all_peers: bool,
+    pub context_id: Option<String>,
+}
+
+pub(super) fn require_receipt(
+    store: &LocalTaskStore,
+    scope: &str,
+    id: &Value,
+) -> Result<Receipt, AppIpcError> {
+    let stored = require_binding(store, scope, "id", id)?;
+    serde_json::from_value::<Receipt>(stored)
+        .ok()
+        .filter(|r| r.context_id.as_deref().is_some_and(receipts::valid_key))
+        .ok_or_else(|| denied("This A2A receipt is unavailable"))
+}
+
 pub(super) fn require_binding(
     store: &LocalTaskStore,
     scope: &str,
@@ -26,7 +50,11 @@ pub(super) fn require_binding(
     store
         .claimed_board_operation(&binding(field, id), scope)
         .map_err(settings_error)?
-        .filter(|stored| stored == true || (field == "id" && stored["requireAllPeers"] == true))
+        .filter(|stored| match field {
+            "contextId" => *stored == true,
+            "id" => stored.is_object(),
+            _ => false,
+        })
         .ok_or_else(|| denied("This A2A reference does not belong to this conversation"))
 }
 
@@ -63,37 +91,14 @@ pub(super) fn pending_id(
         .ok_or_else(|| denied("Unknown pending A2A request in this conversation"))
 }
 
-// Store just the identities needed by valid_result. In particular the
-// external approval is not reusable and must not be copied to a receipt.
-fn receipt_identity(target: &Value) -> Value {
-    match target["kind"].as_str() {
-        Some("assistant") => json!({"kind":"assistant","groupId":target["groupId"],
-            "userId":target["userId"],"address":target["address"]}),
-        Some("external") => json!({"kind":"external","projectId":target["projectId"],
-            "agentId":target["agentId"]}),
-        _ => json!({"kind":"agent","teamId":target["teamId"],"instanceId":target["instanceId"]}),
-    }
-}
-
 pub(super) fn remember(
     store: &LocalTaskStore,
     scope: &str,
     task: &Value,
-    args: &Value,
+    receipt: &Receipt,
 ) -> Result<(), AppIpcError> {
-    let mut receipt = Value::Bool(true);
-    if args["requireAllPeers"] == true {
-        let identities = |field: &str| {
-            args[field]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(receipt_identity)
-                .collect::<Vec<_>>()
-        };
-        receipt = json!({"targets":identities("targets"), "peers":identities("peers"),
-            "requireAllPeers":true, "contextId":task["contextId"]});
-    }
+    let mut receipt = json!(receipt);
+    receipt["contextId"] = task["contextId"].clone();
     for (field, value) in [("id", receipt), ("contextId", Value::Bool(true))] {
         let id = &task[field];
         if !store

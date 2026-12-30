@@ -21,9 +21,7 @@ jest.mock('sonner', () => ({
   toast: { success: jest.fn(), warning: jest.fn() },
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/apis/knowledge', () => ({
   migrateKnowledgeBaseToGroup: jest.fn(),

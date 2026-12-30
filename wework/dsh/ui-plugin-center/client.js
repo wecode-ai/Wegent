@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const routes = [
       {
         id: 'plugin-center.catalog',
-        icon: 'plug',
+        icon: 'puzzle',
         module: 'plugins/wework-ui-plugin-center-catalog.js',
         path: '/plugins',
         restorePolicy: 'session',
@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'plugin-center.create',
-        icon: 'plug',
+        icon: 'puzzle',
         module: 'plugins/wework-ui-plugin-center-create.js',
         path: '/plugins/create',
         restorePolicy: 'session',
@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
       },
       {
         id: 'plugin-center.management',
-        icon: 'plug',
+        icon: 'puzzle',
         module: 'plugins/wework-ui-plugin-center-management.js',
         path: '/plugins/manage',
         restorePolicy: 'session',
@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
       id: 'plugin-center.navigation',
       activeItem: 'plugins',
       placement: 'account',
-      icon: 'plug',
+      icon: 'puzzle',
       labelKey: 'workbench.plugins',
       label: '插件',
       module: 'plugins/wework-ui-plugin-center-catalog.js',

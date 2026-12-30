@@ -10,7 +10,8 @@ import type {
   RuntimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 
-export const STAND_IN_DINGTALK_PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
+import { STAND_IN_DINGTALK_PROVIDER } from '@/api/standInProviders'
+export { STAND_IN_DINGTALK_PROVIDER }
 
 export interface StandInProjectRef {
   id: string

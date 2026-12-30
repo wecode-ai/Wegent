@@ -11,7 +11,23 @@ use crate::runtime_work::handler::tests::{install_native_history, isolated_runti
 const CLEAN: &str = "thread/backgroundTerminals/clean";
 
 /// A running local Codex turn whose worker acknowledges the stop.
-fn running_turn(label: &str, command_status: &str) -> (RuntimeWorkRpcHandler, PathBuf) {
+async fn running_turn(label: &str, command_status: &str) -> (RuntimeWorkRpcHandler, PathBuf) {
+    let (handler, root) = prepare_turn(label, command_status);
+    start_terminal_fixture(&handler).await;
+    (handler, root)
+}
+
+// A running turn has already completed the app-server handshake. In particular,
+// starting the Windows PowerShell fixture must not consume the stop deadline.
+async fn start_terminal_fixture(handler: &RuntimeWorkRpcHandler) {
+    handler
+        .codex_app_server
+        .ensure_started()
+        .await
+        .expect("terminal fixture should initialize before cancellation");
+}
+
+fn prepare_turn(label: &str, command_status: &str) -> (RuntimeWorkRpcHandler, PathBuf) {
     let (mut handler, root) = isolated_runtime_work_handler(label);
     let mut link =
         RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Task".into());
@@ -90,7 +106,7 @@ fn only_an_in_progress_command_counts_as_running() {
 
 #[tokio::test]
 async fn stopping_a_turn_with_a_running_command_cleans_its_background_terminals() {
-    let (handler, root) = running_turn("cancel-terminal-clean", "inProgress");
+    let (handler, root) = running_turn("cancel-terminal-clean", "inProgress").await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
 
     let response = cancel(&handler).await;
@@ -104,7 +120,7 @@ async fn stopping_a_turn_with_a_running_command_cleans_its_background_terminals(
 
 #[tokio::test]
 async fn stopping_a_turn_without_a_running_command_keeps_other_terminals() {
-    let (handler, root) = running_turn("cancel-terminal-none", "completed");
+    let (handler, root) = running_turn("cancel-terminal-none", "completed").await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
 
     let response = cancel(&handler).await;
@@ -116,7 +132,7 @@ async fn stopping_a_turn_without_a_running_command_keeps_other_terminals() {
 #[tokio::test]
 async fn failed_terminal_cleanup_reports_the_stop_as_pending() {
     // No fixture: the fake app-server rejects the cleanup request.
-    let (handler, root) = running_turn("cancel-terminal-clean-fails", "inProgress");
+    let (handler, root) = running_turn("cancel-terminal-clean-fails", "inProgress").await;
 
     let response = cancel(&handler).await;
 
@@ -130,7 +146,7 @@ async fn failed_terminal_cleanup_reports_the_stop_as_pending() {
 
 #[tokio::test]
 async fn failed_terminal_cleanup_is_retried_by_the_next_stop() {
-    let (mut handler, root) = running_turn("cancel-terminal-clean-retry", "inProgress");
+    let (mut handler, root) = running_turn("cancel-terminal-clean-retry", "inProgress").await;
 
     // The first cleanup fails: the obligation must outlive the settled turn.
     let first = cancel(&handler).await;
@@ -162,8 +178,152 @@ async fn failed_terminal_cleanup_is_retried_by_the_next_stop() {
 }
 
 #[tokio::test]
+async fn handoff_retries_a_failed_stop_before_retiring_the_codex_thread() {
+    for conflict in [None, Some(Conflict::Segment), Some(Conflict::Rename)] {
+        retry_failed_stop(conflict).await;
+    }
+}
+
+enum Conflict {
+    Segment,
+    Rename,
+}
+
+async fn retry_failed_stop(conflict: Option<Conflict>) {
+    let (mut handler, root) = isolated_runtime_work_handler("cancel-terminal-handoff");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    handler.store =
+        RuntimeWorkStore::open_device(root.join("index.json"), &root.join("tasks.sqlite"), true);
+    handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(0);
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".into(),
+        workspace.display().to_string(),
+        "Task".into(),
+    );
+    link.thread_id = Some("thread-1".into());
+    handler.upsert_local_task(link);
+    install_native_history(
+        &mut handler,
+        &root,
+        vec![json!({"id":"turn-1","status":"interrupted","items":[
+            {"id":"input","type":"userMessage","content":[{"type":"text","text":"Start"}]}
+        ]})],
+        None,
+    );
+    start_terminal_fixture(&handler).await;
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (stopped_tx, stopped_rx) = oneshot::channel();
+    let execution = handler.start_local_task_execution("task-1".into(), cancel_tx, stopped_rx);
+    let worker = handler.clone();
+    let ended = tokio::spawn(async move {
+        cancel_rx.await.unwrap();
+        worker.persist_and_clear_active_codex_transcript("task-1", "cancelled", Some("turn-1"));
+        assert!(worker.settle_cancelled_local_task_execution("task-1", execution));
+        let _ = stopped_tx.send(());
+    });
+    handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+    handler.record_active_codex_transcript_item("task-1", "turn-1", &late_command("inProgress"));
+
+    let rpc = |method: &str, payload: Value| {
+        handler.handle_app_runtime_rpc(
+            json!({"method":method,"payload":payload}),
+            LocalEndpointRole::Owner,
+        )
+    };
+    let stopped = rpc("runtime.tasks.cancel", json!({"taskId":"task-1"}))
+        .await
+        .unwrap();
+    ended.await.unwrap();
+    assert_eq!(stopped["cleanupPending"], true);
+    assert!(!handler.is_busy_local_task("task-1"));
+    assert!(!handler.active_turn_has_running_command("task-1"));
+    assert_eq!(
+        handler
+            .retained_terminal_cleanup_thread("task-1")
+            .as_deref(),
+        Some("thread-1")
+    );
+    let send = json!({
+        "address":{"deviceId":"device-1","runtime":"codex","threadId":"thread-1"},
+        "handoffTaskId":"task-1","handoffTarget":{"runtime":"claude_code"},
+        "clientUserMessageId":"next","message":"Continue",
+        "executionRequest":{"task_id":"task-1","subtask_id":"next","prompt":"Continue","new_session":true}
+    });
+    let rejected = rpc("runtime.tasks.send", send.clone()).await.unwrap_err();
+    assert_eq!(rejected.code, "background_terminals_clean_failed");
+    let source = handler.local_task_link("task-1").unwrap();
+    assert_eq!(source.thread_id.as_deref(), Some("thread-1"));
+    assert_eq!(source.handoff_count, 0);
+
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+    if let Some(conflict) = conflict {
+        // A rejected switch must not carry an already fulfilled stop into a later turn.
+        let mut stale = send.clone();
+        let mut hold = None;
+        match conflict {
+            Conflict::Segment => stale["handoffTarget"]["expectedSegmentId"] = json!("old-segment"),
+            Conflict::Rename => {
+                hold = Some(
+                    tempfile::Builder::new()
+                        .prefix("thread_backgroundTerminals_clean.hold")
+                        .rand_bytes(0)
+                        .tempfile_in(&root)
+                        .unwrap()
+                        .into_temp_path(),
+                );
+            }
+        }
+        let rename = async {
+            if let Some(hold) = hold {
+                native_history_test_support::wait_for_nth_native_request(&root, CLEAN, 3).await;
+                let renamed = handler
+                    .commit_runtime_task_title(source.clone(), "Renamed".into(), None)
+                    .unwrap();
+                drop(hold);
+                assert_ne!(renamed.snapshot_revision, source.snapshot_revision);
+            }
+        };
+        let (result, ()) = tokio::join!(rpc("runtime.tasks.send", stale), rename);
+        assert_eq!(result.unwrap_err().code, "segment_conflict");
+        assert!(handler.retained_terminal_cleanup_thread("task-1").is_none());
+        handler.persist_completed_codex_turn_from_notification("task-1", &json!({
+        "method":"turn/completed", "params":{"threadId":"thread-1", "turn":{
+            "id":"turn-2","status":"completed","items":[{"id":"service","type":"commandExecution","command":"pnpm dev","status":"inProgress","processId":"43"}]
+        }}
+    }));
+        assert!(handler.background_terminal_count() > 0);
+    }
+
+    let receipt = rpc("runtime.tasks.send", send.clone()).await.unwrap();
+    assert_eq!(receipt["runtime"], "claude_code");
+    assert_eq!(receipt["status"], "queued");
+    let replay = rpc("runtime.tasks.send", send).await.unwrap();
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["segment"]["segmentId"], receipt["handoffSegmentId"]);
+    let target = handler.local_task_link("task-1").unwrap();
+    assert_eq!(target.handoff_count, 1);
+    assert!(target.runtime_handle["pendingTerminalCleanupThreadId"].is_null());
+    assert_eq!(
+        handler
+            .store
+            .read_binding_task("task-1", |stored| {
+                stored.runtime == "claude_code"
+                    && stored.runtime_handle["pendingTerminalCleanupThreadId"].is_null()
+            })
+            .unwrap(),
+        Some(true)
+    );
+    let requests = clean_requests(&handler, root).await;
+    assert_eq!(requests.len(), 3);
+    assert!(requests
+        .iter()
+        .all(|request| request["params"]["threadId"] == "thread-1"));
+}
+
+#[tokio::test]
 async fn cancelling_a_queued_message_keeps_the_running_turns_commands() {
-    let (handler, root) = running_turn("cancel-terminal-queued-message", "inProgress");
+    let (handler, root) = running_turn("cancel-terminal-queued-message", "inProgress").await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
 
     // The message is not the running turn's: the running turn must go on.
@@ -182,7 +342,7 @@ async fn cancelling_a_queued_message_keeps_the_running_turns_commands() {
 
 #[tokio::test]
 async fn cancelling_the_running_message_cleans_its_background_terminals() {
-    let (handler, root) = running_turn("cancel-terminal-running-message", "inProgress");
+    let (handler, root) = running_turn("cancel-terminal-running-message", "inProgress").await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
     let mut request = ExecutionRequest::default();
     request
@@ -228,10 +388,7 @@ async fn turn_with_late_command(
     label: &str,
     statuses: &'static [&'static str],
 ) -> (RuntimeWorkRpcHandler, PathBuf) {
-    let (handler, root) = running_turn(label, "completed");
-    // A turn that emits command events already has an initialized app-server.
-    // Keep fixture startup outside the stop deadline.
-    handler.codex_app_server.ensure_started().await.unwrap();
+    let (handler, root) = running_turn(label, "completed").await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
@@ -338,6 +495,7 @@ async fn a_late_command_of_a_turn_without_a_local_execution_is_cleaned() {
     link.thread_id = Some("thread-1".into());
     handler.upsert_local_task(link);
     install_native_history(&mut handler, &root, vec![], None);
+    start_terminal_fixture(&handler).await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
     handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
 
@@ -366,6 +524,7 @@ async fn retrying_a_retained_cleanup_does_not_hold_the_queue_of_other_tasks() {
     link.runtime_handle = json!({"pendingTerminalCleanupThreadId": "thread-1"});
     handler.upsert_local_task(link);
     install_native_history(&mut handler, &root, vec![], None);
+    start_terminal_fixture(&handler).await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
     // Keep the cleanup waiting, as a slow Codex would.
     let gate = handler.terminal_cleanup_gate("thread-1");
@@ -408,7 +567,9 @@ async fn retrying_a_retained_cleanup_does_not_hold_the_queue_of_other_tasks() {
 
 #[tokio::test]
 async fn waiting_behind_another_cleanup_counts_against_the_stop_timeout() {
-    let (handler, root) = running_turn("cancel-terminal-gate-timeout", "inProgress");
+    // No RPC should pass the held gate. Start the fixture only after resuming time:
+    // its blocking stdout read on Windows prevents Tokio's paused clock from advancing.
+    let (handler, root) = prepare_turn("cancel-terminal-gate-timeout", "inProgress");
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
     // Another cleanup of the same thread is still waiting for Codex.
     let gate = handler.terminal_cleanup_gate("thread-1");
@@ -426,7 +587,9 @@ async fn waiting_behind_another_cleanup_counts_against_the_stop_timeout() {
         .expect("cancel should return a successful IPC response");
 
     // The worker acknowledges on the next poll. Cleanup only gets the remaining budget.
-    assert!(budget_start.elapsed() <= Duration::from_millis(501));
+    assert!(
+        (Duration::from_millis(500)..=Duration::from_millis(501)).contains(&budget_start.elapsed())
+    );
     tokio::time::resume();
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(response["cleanupPending"], true);
@@ -447,6 +610,7 @@ async fn cancelling_an_unmatched_message_retries_a_retained_cleanup_only_when_id
     link.runtime_handle = json!({"pendingTerminalCleanupThreadId": "thread-1"});
     handler.upsert_local_task(link);
     install_native_history(&mut handler, &root, vec![], None);
+    start_terminal_fixture(&handler).await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
 
     let response = handler
@@ -476,6 +640,7 @@ async fn explicit_terminal_cleanup_settles_a_failed_stop_cleanup() {
     handler.upsert_local_task(link);
     let mut handler = handler;
     install_native_history(&mut handler, &root, vec![], None);
+    start_terminal_fixture(&handler).await;
     fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
 
     handler
@@ -588,8 +753,9 @@ mod powershell_loop {
         stop_after: usize,
         command_status: &str,
     ) -> (BTreeMap<String, String>, BTreeMap<String, String>, Value) {
-        let (handler, root) = running_turn(label, command_status);
+        let (handler, root) = prepare_turn(label, command_status);
         install_kill_on_clean(&root);
+        start_terminal_fixture(&handler).await;
         fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
         let shell = Loop::start(&root);
         shell.wait_for(stop_after, Duration::from_secs(30)).await;

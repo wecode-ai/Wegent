@@ -45,6 +45,7 @@ import type { CollaborationDomain, CollaborationWorkspaceView } from './types'
 import { navigateWithin } from './workspaceNavigation'
 import { CollaborationPlatformNavigation } from './CollaborationPlatformNavigation'
 import { currentRootView, ProjectWorkbench, rootLocation } from './CollaborationPrimaryNavigation'
+import { MyWorkRouteContext } from './MyWorkControls'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
 import { isCurrentDeviceCollaborationAgent } from './useGroupConfiguration'
 import { workspaceIssueOperationState } from './workspaceOperations'
@@ -109,7 +110,7 @@ function CollaborationPlatformAppContent({
     delegationOpen,
     refreshKey,
   })
-  const { domainProjects, rootIssueProject, onSelectProject, hasDraft, onDraftProjectChange } =
+  const { domainProjects, rootIssueProject, onSelectProject, hasDraft, onDraftDirtyChange } =
     useIssueHomeProjects(state, host, rootPage === 'home')
   const showComposer = Boolean(domainProjects.length || hasDraft)
   const ownsPageRequests =
@@ -379,7 +380,8 @@ function CollaborationPlatformAppContent({
     }
   }
   let content: React.ReactNode
-  if (state.loading && !keepContent) {
+  const refreshingHome = state.refreshing && rootPage === 'home' && host.renderPersonalHome
+  if (state.loading && !refreshingHome && !keepContent) {
     content = (
       <ProjectLoadingSkeleton
         label={translate('common.loading', '正在加载…')}
@@ -731,7 +733,7 @@ function CollaborationPlatformAppContent({
                 if (project) issueCreation.recordCreatedTask(project, issue, task, confirmed)
               }}
               draft={host.issueHomeDraft}
-              onDraftProjectChange={onDraftProjectChange}
+              onDraftDirtyChange={onDraftDirtyChange}
               renderTaskComposer={host.renderIssueComposer}
               currentUserId={
                 host.renderPersonalHome
@@ -786,6 +788,15 @@ function CollaborationPlatformAppContent({
     })
   }
 
+  if (isPersonalIssuesPage) {
+    content = (
+      <MyWorkRouteContext.Provider
+        value={scope => host.navigate(rootLocation(collaborationDomain, `issues-${scope}`))}
+      >
+        {content}
+      </MyWorkRouteContext.Provider>
+    )
+  }
   content = <IssueStatusProjects projects={state.navigationProjects}>{content}</IssueStatusProjects>
   const sidebar = (
     <CollaborationPlatformNavigation

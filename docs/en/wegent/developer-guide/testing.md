@@ -6,7 +6,7 @@ sidebar_position: 4
 
 This document describes the unit testing framework setup for the Wegent project.
 
-Pre-push checks run the complete frontend unit suite with two Jest workers by default to prevent concurrent JSDOM instances from causing resource-contention timeouts. Set `FRONTEND_PRE_PUSH_TEST_WORKERS` to adjust concurrency; this does not change test scope or timeout limits.
+Local pre-push checks retain frontend and Wework static checks and Executor cargo fmt. Unit tests are limited to changed Wework renderer tests and tests next to changed source files with the same base name. CI runs frontend, chat-core, Electron, DSH, Wework script and Executor tests and Executor Clippy according to the affected modules.
 
 ## Overview
 

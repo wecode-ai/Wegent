@@ -11,6 +11,7 @@ pub mod auth_login;
 mod delegated_oauth;
 mod internal_api_keys;
 mod oauth_clients;
+mod oauth_provider;
 pub mod wework_auth;
 pub mod wework_auth_refresh;
 #[cfg(test)]
@@ -37,14 +38,4 @@ pub fn routes(
     brz_http_server::handlers!(mysql, redis, auth_config, frontend_url)
 }
 
-/// Derive route ownership metadata from this library's actual HTTP registry.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

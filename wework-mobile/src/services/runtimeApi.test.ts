@@ -140,6 +140,53 @@ describe('RuntimeApi', () => {
     vi.restoreAllMocks()
   })
 
+  it('scopes report reads and validates the resumed task on both phone and remote devices', async () => {
+    const request = vi.fn().mockResolvedValue({ report: {} })
+    const requestUserWork = vi.fn().mockResolvedValue({ accepted: true, taskId: 'task' })
+    const phone = 'mobile-local:installation:current'
+    const local = {
+      runtime: { ownsDevice: (id: string) => id === phone, requestUserWork },
+    } as unknown as LocalRuntimeApi
+    const api = new RuntimeApi(
+      config,
+      undefined,
+      undefined,
+      { request, executeCommand: vi.fn() },
+      local
+    )
+    await api.reportRuns(7, 'pc', 'editor', ['task'])
+    expect(request).toHaveBeenCalledWith(
+      'runtime.stand_in.work.list',
+      { userId: 7, roleId: 'editor', reportTaskIds: ['task'] },
+      'pc'
+    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('{"accepted":true,"taskId":"task"}'))
+      .mockResolvedValueOnce(new Response('{"accepted":true,"taskId":"other"}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const address = { deviceId: 'pc', taskId: 'task' }
+    const instruction = {
+      message: '复查',
+      expectedStandInRun: 12345,
+      clientUserMessageId: 'message-id',
+    }
+    const send = (deviceId: string) =>
+      api.continueAssistantWork({ ...address, deviceId }, '复查', 12345, 'message-id')
+    await send(phone)
+    expect(requestUserWork.mock.calls[0][3]).toMatchObject({
+      ...instruction,
+      taskId: 'task',
+      address: { deviceId: phone, taskId: 'task' },
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    await send('pc')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ ...instruction, address })
+    await expect(send('pc')).rejects.toThrow('核对')
+    await expect(send('mobile-local:previous')).rejects.toThrow('本机执行环境尚未就绪')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('sends blocking answers through the PC structured-response endpoint with scoped identity', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('{"accepted":true,"taskId":"task"}'))
     vi.stubGlobal('fetch', fetchMock)

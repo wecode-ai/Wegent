@@ -545,17 +545,7 @@ pub(in crate::plugins_installed) async fn installation_scope<T: MysqlTransaction
                 .await?,
             );
         }
-        if rows.is_empty() && ids.is_empty() {
-            // SQLAlchemy renders an empty `IN` expansion as this always-false
-            // predicate instead of omitting the statement.
-            tx.fetch_all::<_, _, InstallationId>(
-                format!("{ids_query} AND kinds.id IN (NULL) AND (1 != 1)"),
-                (),
-            )
-            .await?
-        } else {
-            rows
-        }
+        rows
     } else {
         tx.fetch_all(ids_query, ()).await?
     };

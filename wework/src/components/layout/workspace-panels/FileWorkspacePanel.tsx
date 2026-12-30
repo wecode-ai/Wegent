@@ -16,9 +16,8 @@ import { useCallback, useImperativeHandle, useMemo, useSyncExternalStore, type R
 import { createFileWorkspacePanelState } from './fileWorkspacePanelState'
 import { useWorkspaceMarkdownFileNavigation } from './useWorkspaceFileNavigation'
 import { WorkspaceAttachmentPreview } from './WorkspaceAttachmentPreview'
-import { WorkspaceFilePreview } from './WorkspaceFilePreview'
+import { WorkspaceFilePreview, WorkspaceFileTree } from './WorkspacePanelViews'
 import { WorkspaceFileRootSelector, WorkspaceFileToolbar } from './WorkspaceFileToolbar'
-import { WorkspaceFileTree } from './WorkspaceFileTree'
 import type { OpenWorkspaceFileTab } from './workspaceFileTabs'
 import { isPreviewableTextFile } from './workspaceFileTypes'
 

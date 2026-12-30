@@ -24,6 +24,28 @@ pub fn dump_task_crd(document: &serde_json::Value) -> String {
     task_mutation_api::task_crd::dump(document)
 }
 
+/// Whether a device cancellation has exceeded the configured recovery timeout.
+pub fn device_cancellation_is_stale(
+    updated: &serde_json::Value,
+    now: chrono::DateTime<chrono::Local>,
+) -> bool {
+    let Some(raw) = updated.as_str() else {
+        return false;
+    };
+    let age = if let Ok(time) = chrono::DateTime::parse_from_rfc3339(raw) {
+        now.signed_duration_since(time)
+    } else if let Ok(time) = raw.parse::<chrono::NaiveDateTime>() {
+        now.naive_local() - time
+    } else {
+        return false;
+    };
+    let timeout = std::env::var("CANCELLING_STUCK_TIMEOUT_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1800);
+    age > chrono::Duration::seconds(timeout)
+}
+
 pub trait ProjectDeletionEffects: Send + Sync {
     fn standalone(&self) -> bool;
 
@@ -54,13 +76,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

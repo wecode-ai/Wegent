@@ -34,17 +34,20 @@ export function registeredComputers(
   records: DeviceInfo[] | undefined,
   currentInstance?: string | null
 ) {
+  const byInstance = new Map<string, string>()
   const current: DeviceInfo[] = []
   const others: DeviceInfo[] = []
   for (const record of records ?? []) {
     const target =
       currentInstance && record.runtime_instance_id === currentInstance ? current : others
-    if (record.device_type === 'local') target.push(record)
+    let computer = record
     if (record.device_type === 'app' && record.execution_target_id) {
-      target.push({ ...record, device_id: record.execution_target_id })
-    }
+      computer = { ...record, device_id: record.execution_target_id }
+    } else if (record.device_type !== 'local') continue
+    target.push(computer)
+    if (record.runtime_instance_id) byInstance.set(record.runtime_instance_id, computer.device_id)
   }
-  return { current, others }
+  return { current, others, byInstance }
 }
 
 export type DeviceKind = 'any' | 'cloud' | 'remote' | 'computer'

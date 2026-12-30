@@ -53,10 +53,7 @@ fn history_resume_restores_task_shell_identity_before_the_next_turn() {
     use std::os::unix::fs::PermissionsExt;
 
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env: Vec<_> = [
@@ -124,6 +121,110 @@ done
         });
 }
 
+#[test]
+fn share_history_starts_with_frozen_messages_before_the_current_codex_thread() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = isolated_runtime_work_handler_for_device(root.path(), "desktop");
+        handler.store = RuntimeWorkStore::open_device(
+            root.path().join("index.json"),
+            &root.path().join("tasks.sqlite"),
+            true,
+        );
+        handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(0);
+        handler.store.upsert_task(RuntimeTaskLink {
+            local_task_id: "task".into(),
+            runtime: "claude_code".into(),
+            workspace_path: root.path().to_string_lossy().into_owned(),
+            status: "done".into(),
+            runtime_handle: json!({
+                "messages":[
+                    {"id":"prompt","clientUserMessageId":"original","turnId":"first","role":"user","status":"done","content":"Provider input"},
+                    {"id":"reply","turnId":"first","role":"assistant","status":"done","content":"Plan ready"}
+                ],
+                "userMessagePresentations":[
+                    {"clientUserMessageId":"original","content":"Draft a plan","restoreContent":true}
+                ]
+            }),
+            ..Default::default()
+        });
+        let receipt = handler.handle_app_runtime_rpc(json!({
+            "method":"runtime.tasks.send","payload":{
+                "address":{"deviceId":"desktop","runtime":"claude_code"},
+                "handoffTaskId":"task","handoffTarget":{"runtime":"codex"},
+                "message":"Continue","clientUserMessageId":"follow-up",
+                "executionRequest":{"task_id":"task","subtask_id":"turn","prompt":"Continue","new_session":true}
+            }
+        }), LocalEndpointRole::Owner).await.unwrap();
+        assert_eq!(receipt["runtime"], "codex");
+        assert_eq!(receipt["status"], "queued");
+        let active = handler
+            .store
+            .active_handoff_segment("task")
+            .unwrap()
+            .unwrap();
+        assert!(handler.record_local_task_thread("task", "thread-1"));
+        handler.record_runtime_turn_id(
+            "task",
+            active.first_turn_id.as_deref().unwrap(),
+            "current",
+            Some("follow-up"),
+        );
+        let item = json!({"id":"native","type":"userMessage","content":[{"type":"text","text":"Continue"}]});
+        install_native_history(
+            &mut handler,
+            root.path(),
+            vec![json!({"id":"current","status":"completed","items":[item]})],
+            None,
+        );
+        fs::write(
+            root.path().join("thread_items_list.json"),
+            json!({"data":[{"turnId":"current","item":item}],"nextCursor":null}).to_string(),
+        )
+        .unwrap();
+
+        let reads = handler.store.full_task_read_count();
+        let mut cursor = json!("start");
+        for (position, content) in ["Draft a plan", "Plan ready", "Continue"]
+            .into_iter()
+            .enumerate()
+        {
+            let response = handler
+                .handle_app_runtime_rpc(
+                    json!({
+                        "method":"runtime.tasks.transcript","payload":{
+                            "taskId":"task","threadId":"thread-1","transcriptProtocolVersion":2,
+                            "afterCursor":cursor,"limit":1
+                        }
+                    }),
+                    LocalEndpointRole::Owner,
+                )
+                .await
+                .unwrap();
+            let page = crate::runtime_work::transcript_transport::TranscriptDecoder::default()
+                .push(&response)
+                .unwrap()
+                .unwrap();
+            assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(page["messages"][0]["content"], content);
+            assert_eq!(page["hasMoreBefore"], false);
+            assert_eq!(page["hasMoreAfter"], position < 2);
+            if position < 2 {
+                assert_eq!(page["turns"][0]["sessionOffset"], -1);
+                assert_eq!(page["messages"][0]["messageIndex"], position);
+                assert_eq!(handler.store.full_task_read_count(), reads);
+                assert!(!root.path().join("requests.jsonl").exists());
+            }
+            cursor = page["afterCursor"].clone();
+        }
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
+    });
+}
+
 #[tokio::test]
 async fn transcript_transport_is_opt_in_and_keeps_legacy_responses() {
     use base64::Engine;
@@ -159,10 +260,7 @@ fn archived_transcript_refresh_reads_history_without_resuming() {
     use std::os::unix::fs::PermissionsExt;
 
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env: Vec<_> = [
@@ -366,10 +464,7 @@ fn named_home_transcript_refresh_does_not_acquire_a_writer() {
     use std::os::unix::fs::PermissionsExt;
 
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
     let root = tempfile::tempdir().unwrap();
     let _env: Vec<_> = [

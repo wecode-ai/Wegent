@@ -12,8 +12,15 @@ export function useLocalHarnessCatalog(
   preferences: LocalHarnessPreference[],
   detect: boolean
 ) {
-  const executableOverridesKey = JSON.stringify(
-    Object.fromEntries(preferences.map(preference => [preference.id, preference.executablePath]))
+  // Keep the probe identity across picker visibility and unrelated preference changes.
+  const executableOverridesKey = useMemo(
+    () =>
+      JSON.stringify(
+        Object.fromEntries(
+          preferences.map(preference => [preference.id, preference.executablePath])
+        )
+      ),
+    [preferences]
   )
   const enabledLocalHarnesses = useMemo(
     () => (enabled ? preferences.filter(preference => preference.enabled) : []),
@@ -23,9 +30,16 @@ export function useLocalHarnessCatalog(
   const resource = useMemo(() => {
     const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
       JSON.parse(executableOverridesKey)
+    // Closing the picker unsubscribes, but the executor probe continues.
+    let pending: ReturnType<typeof listLocalHarnesses> | undefined
     return createAsyncResource(
       executableOverridesKey,
-      () => listLocalHarnesses(executableOverrides),
+      () => {
+        pending ??= listLocalHarnesses(executableOverrides).finally(() => {
+          pending = undefined
+        })
+        return pending
+      },
       {
         failure: error => console.error('Failed to detect local harnesses:', error),
       }

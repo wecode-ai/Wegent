@@ -1,3 +1,4 @@
+import { runPrimaryTaskViewAction } from './sidebar-tools.mjs'
 import assert from 'node:assert/strict'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 import { waitForTerminalOutput } from './terminal-compatibility-flows.mjs'
@@ -58,7 +59,6 @@ async function assertLocalTerminalPreserved(control, sessionId, stage) {
 }
 
 export async function verifyLocalBoardUnread(control, taskTabSelector) {
-  const boardButtonSelector = '[data-testid="runtime-priority-filter-button"][aria-label="看板"]'
   const boardSurfaceSelector = '[data-testid="task-view-board-transition"]'
   await control.command('click', taskTabSelector, { visible: true })
   await control.command('waitFor', `${taskTabSelector}[aria-selected="true"]`)
@@ -82,7 +82,7 @@ export async function verifyLocalBoardUnread(control, taskTabSelector) {
       text: TERMINAL_PRESERVATION_MARKER,
     }
   )
-  await control.command('click', boardButtonSelector, { visible: true })
+  await runPrimaryTaskViewAction(control, '[aria-label="看板"]')
   await control.command('waitFor', boardSurfaceSelector, {
     visible: true,
   })
@@ -138,7 +138,7 @@ export async function verifyLocalBoardUnread(control, taskTabSelector) {
     'after opening the task from board'
   )
   await captureVerificationScreenshot(control, 'local-board-unread-02-opened.png')
-  await control.command('click', boardButtonSelector, { visible: true })
+  await runPrimaryTaskViewAction(control, '[aria-label="看板"]')
   await control.command('waitFor', boardSurfaceSelector, {
     visible: true,
   })
@@ -150,7 +150,7 @@ export async function verifyLocalBoardUnread(control, taskTabSelector) {
   assert.equal(readClasses.split(' ').includes('bg-focus/10'), false)
   await control.command('scrollIntoView', cardSelector)
   await captureVerificationScreenshot(control, 'local-board-unread-03-returned.png')
-  await control.command('click', boardButtonSelector, { visible: true })
+  await runPrimaryTaskViewAction(control, '[aria-label="看板"]')
   await control.command('waitFor', '[data-testid="work-item-guide-summary-title"]', {
     text: 'WEWORK_DESKTOP_E2E_TASK',
     visible: true,
