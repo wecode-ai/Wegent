@@ -32,10 +32,20 @@ test('shows a pending append immediately when find takes over or the turn settle
   })
   const address = { deviceId: 'device', taskId: 'task' }
   const subtaskId = 'turn'
+  // The pane only sees revisions published by the cache.
+  let published = getRuntimeConversationSnapshot(address)
   const transcript: LiveTranscript = {
-    getSnapshot: () => getRuntimeConversationSnapshot(address),
-    subscribe: listener =>
-      subscribeRuntimeConversation(address, (_, coalesced) => listener(coalesced)),
+    getSnapshot: () => published,
+    flushPending() {
+      published = getRuntimeConversationSnapshot(address)
+    },
+    subscribe: listener => {
+      published = getRuntimeConversationSnapshot(address)
+      return subscribeRuntimeConversation(address, (_, coalesced) => {
+        published = getRuntimeConversationSnapshot(address)
+        listener(coalesced)
+      })
+    },
   }
   applyRuntimeConversationAction(address, {
     type: 'assistant_started',

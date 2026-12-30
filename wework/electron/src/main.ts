@@ -326,6 +326,21 @@ isolateDevelopmentEnvironment(process.env, {
   homeDirectory: process.env.HOME?.trim() || app.getPath('home'),
 })
 const dshPreloadPath = resolve(packageRoot, 'dist/dsh-preload.cjs')
+
+function workbenchWebPreferences(): Electron.WebPreferences {
+  return {
+    backgroundThrottling: workbenchBackgroundThrottling(process.platform),
+    preload: dshPreloadPath,
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+    webviewTag: true,
+    // Balance heap growth against measured allocation and GC rates. Low-rate
+    // streams otherwise trigger repeated full-heap scans in a live workbench.
+    additionalArguments: ['--js-flags=--memory-balancer'],
+  }
+}
+
 const startupSplashPreloadPath = resolve(packageRoot, 'dist/startup-splash-preload.cjs')
 const browserAnnotationPreloadPath = resolve(packageRoot, 'dist/browser-annotation-preload.cjs')
 const isolatedSurfacePreloadPath = resolve(packageRoot, 'dist/isolated-surface-preload.cjs')
@@ -1423,14 +1438,7 @@ async function openWorkspaceWindow(input: {
     title: input.title,
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
-    webPreferences: {
-      backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webviewTag: true,
-    },
+    webPreferences: workbenchWebPreferences(),
   })
   workspaceWindows.set(input.label, workspaceWindow)
   secureDshContents(workspaceWindow.webContents, dshUrl)
@@ -1840,14 +1848,7 @@ async function createWindow(
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#181818' : '#fafafa',
     show: false,
-    webPreferences: {
-      backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webviewTag: true,
-    },
+    webPreferences: workbenchWebPreferences(),
   })
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)

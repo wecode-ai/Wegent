@@ -512,6 +512,10 @@ export function createWorkbenchPaneSessionSource(
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
     getTerminalMessages: () => terminalMessages,
+    flushPending() {
+      if (separateTranscript && isActive() && presentationActivity() === 'foreground')
+        publishLiveText(liveTranscriptCandidate())
+    },
     subscribe(listener) {
       transcriptListeners.add(listener)
       return () => {
@@ -544,6 +548,8 @@ export function createWorkbenchPaneSessionSource(
       return null
     }
     const next = readPresentedConversation(current.address)
+    // The row deadline may already have consumed the cache's queued revision.
+    if (next === transcriptSnapshot) return next
     const before = transcriptSnapshot.messages.at(-1)
     const after = next.messages.at(-1)
     return (next.messages !== transcriptSnapshot.messages ||
@@ -557,6 +563,15 @@ export function createWorkbenchPaneSessionSource(
       next.messages.length === transcriptSnapshot.messages.length
       ? next
       : null
+  }
+  function publishLiveText(next: Conversation | null) {
+    if (!next) return false
+    if (next === transcriptSnapshot) return true
+    if (!isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next)) return false
+    transcriptSnapshot = next
+    if (isActive()) diagnostics.updateMessages(next.messages)
+    for (const listener of transcriptListeners) listener(true)
+    return true
   }
   function publish(streaming = false) {
     // Search and history can both reset synchronously on a target change.
@@ -575,13 +590,7 @@ export function createWorkbenchPaneSessionSource(
         publishAgain = false
         const streamingTranscript =
           separateTranscript && streaming ? liveTranscriptCandidate() : null
-        if (
-          streamingTranscript &&
-          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, streamingTranscript)
-        ) {
-          transcriptSnapshot = streamingTranscript
-          if (isActive()) diagnostics.updateMessages(streamingTranscript.messages)
-          for (const listener of transcriptListeners) listener(true)
+        if (publishLiveText(streamingTranscript)) {
           streaming = false
           continue
         }
