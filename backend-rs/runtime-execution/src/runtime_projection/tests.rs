@@ -10,6 +10,7 @@ use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlError, MysqlExecution};
 
 use super::*;
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
+use crate::sql_support::StatementArg;
 
 #[test]
 fn statements_bind_every_value_instead_of_inlining_literals() {
