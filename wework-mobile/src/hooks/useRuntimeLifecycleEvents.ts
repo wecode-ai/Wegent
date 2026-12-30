@@ -29,6 +29,7 @@ const readFailureRecorded = () => {}
 
 interface RuntimeLifecycleEventsOptions {
   pendingSignals?: import('@/domain/pendingSignals').PendingSignals
+  onCommandExit?: (address: RuntimeTaskAddress) => void
   onIdle?: (address: RuntimeTaskAddress) => void
   readEventScope?: (address: RuntimeTaskAddress) => TranscriptEventScope | undefined
   stream: RuntimeStream
@@ -44,6 +45,7 @@ interface RuntimeLifecycleEventsOptions {
 export function useRuntimeLifecycleEvents({
   pendingSignals,
   onIdle,
+  onCommandExit,
   readEventScope,
   stream,
   lifecycle,
@@ -72,6 +74,11 @@ export function useRuntimeLifecycleEvents({
           if (transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current') return
           turnId = identity?.subtaskId?.trim() || undefined
           if (terminal && lifecycle.isOtherTurn(address, turnId)) return
+        }
+        if (onCommandExit && event.name === 'response.block.updated') {
+          const updates = asRecord(eventResult(event.payload).updates)
+          const payload = asRecord(updates?.render_payload)
+          if (typeof payload?.exitCode === 'number') onCommandExit(address)
         }
         if (pendingSignals) {
           if (terminal) pendingSignals.changed(address, 'terminal')
@@ -160,6 +167,7 @@ export function useRuntimeLifecycleEvents({
     [
       pendingSignals,
       onIdle,
+      onCommandExit,
       readEventScope,
       commitDeviceWork,
       currentAddressRef,

@@ -77,7 +77,7 @@ export function useMobileModels(options: MobileModelsOptions, target = mobileMod
     }
   )
   const loadLocalModels = useCallback(
-    () => models.loadDeviceModels(local?.device(), true),
+    (stillNeeded?: () => boolean) => models.loadDeviceModels(local?.device(), true, stillNeeded),
     [models.loadDeviceModels, local]
   )
   const modelSelection = models.modelSelection
