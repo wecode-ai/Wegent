@@ -1,3 +1,4 @@
+import { WorkspaceTabCloseButton } from '@/components/common/WorkspaceTabCloseButton'
 import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
 import { useNamedWorkspaceTab } from './workspaceTabTitles'
 import {
@@ -20,8 +21,7 @@ import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
-import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin, X } from 'lucide-react'
+import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin } from 'lucide-react'
 import {
   useContext,
   useCallback,
@@ -161,7 +161,7 @@ function WorkspaceTabButton({
         if (event.button === 1 && !tab.fixed && !main) closeTab(tab.id)
       }}
       className={cn(
-        'group relative flex h-12 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
+        'group/tab relative flex h-12 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
         unified ? 'w-max rounded-lg' : 'w-36 rounded-md border border-transparent',
         !unified && pendingCount !== null && 'w-40',
         !unified &&
@@ -258,27 +258,12 @@ function WorkspaceTabButton({
         </TabsTab>
       </Tooltip>
       {!tab.fixed && !main ? (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid={`workspace-tab-close-${tab.id}`}
-          tabIndex={active ? 0 : -1}
-          onClick={event => {
-            event.stopPropagation()
-            closeTab(tab.id)
-          }}
-          className={cn(
-            'flex h-11 w-11 shrink-0 items-center justify-center rounded outline-none transition-[background-color,color,opacity] hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:mr-1.5 md:h-6 md:w-6 wework:hover:bg-black/[0.06] wework:dark:hover:bg-white/[0.08]',
-            // Content-sized tabs can end a fraction past the last scrollable pixel.
-            unified && 'max-md:mr-px',
-            active || unified
-              ? 'text-text-secondary'
-              : 'text-text-secondary md:opacity-0 group-hover:opacity-100 group-hover:text-text-secondary group-focus-within:opacity-100'
-          )}
-          aria-label={closeLabel}
-        >
-          <X aria-hidden="true" className="h-3 w-3" />
-        </ControlButton>
+        <WorkspaceTabCloseButton
+          active={active}
+          testId={`workspace-tab-close-${tab.id}`}
+          label={closeLabel}
+          onClose={() => closeTab(tab.id)}
+        />
       ) : null}
     </div>
   )

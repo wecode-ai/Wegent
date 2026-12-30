@@ -2352,7 +2352,9 @@ export function createDesktopScenario({
         const idleCpuExceeded = measurements.idleCpuPercent >= limits.idleCpuPercent
         const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
         const concurrentCpuExceeded = measurements.tenTaskCpuPercent >= limits.tenTaskCpuPercent
-        if (enforceBudgets && (idleCpuExceeded || singleCpuExceeded || concurrentCpuExceeded)) {
+        const diagnoseCpu =
+          enforceBudgets && (idleCpuExceeded || singleCpuExceeded || concurrentCpuExceeded)
+        if (diagnoseCpu) {
           const log = await readFile(
             join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
             'utf8'
@@ -2393,7 +2395,7 @@ export function createDesktopScenario({
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         reportWritten = true
-        if (concurrentCpuExceeded && report.concurrentLongFrames) {
+        if (diagnoseCpu) {
           try {
             await archiveRendererAssets(report, {
               appBinary: process.env.WEWORK_E2E_APP_BIN,
@@ -2401,7 +2403,7 @@ export function createDesktopScenario({
               directory: resultDir,
             })
           } catch (error) {
-            console.warn('[renderer-profile] Long-frame asset archive unavailable:', error.name)
+            console.warn('[renderer-profile] Renderer asset archive unavailable:', error.name)
           }
         }
         console.log('[renderer-profile]', JSON.stringify(measurements))
