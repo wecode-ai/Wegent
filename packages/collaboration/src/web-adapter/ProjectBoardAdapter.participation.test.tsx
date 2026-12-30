@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
+import { createBoardReader } from "./useBrowserBoardRuntimeWork";
 import { ProjectBoardAdapter } from "./ProjectBoardAdapter";
 import { createCollaborationTranslator } from "../i18n";
 
@@ -234,25 +235,25 @@ describe("active project needs-my-input quick filter", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     const props = fixture();
-    const listRuntimeWork = vi.fn().mockResolvedValue({
-      projects: [],
-      chats: [
-        { deviceId: "device", tasks: [{ taskId: "task", running: true }] },
-      ],
-      totalTasks: 1,
-    });
+    const read = vi.fn().mockResolvedValue([{ taskId: "task", running: true }]);
+    const subscribe = vi.fn().mockResolvedValue(() => {});
     try {
       await act(async () =>
         root.render(
           <ProjectBoardAdapter
             {...props}
             runtime={
-              { work: { listRuntimeWork } } as unknown as Props["runtime"]
+              { boardTasks: { read, subscribe } } as unknown as Props["runtime"]
             }
           />,
         ),
       );
-      expect(listRuntimeWork).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith(
+        "device",
+        ["task"],
+        expect.any(AbortSignal),
+      );
       const filter = container.querySelector<HTMLButtonElement>(
         '[data-testid="project-needs-my-input-filter"]',
       )!;
@@ -269,4 +270,120 @@ describe("active project needs-my-input quick filter", () => {
       localStorage.clear();
     }
   });
+});
+
+it("isolates slow devices and retains only current owner bindings across snapshots", async () => {
+  const binding = { ...fixture().taskBindings[0], taskUserId: 7 };
+  const slow = Array.from({ length: 390 }, (_, i) => ({
+    ...binding,
+    deviceId: "slow",
+    taskId: String(i),
+  }));
+  const release =
+    Promise.withResolvers<{ taskId: string; running: boolean }[]>();
+  const read = vi.fn(async (device: string, ids: string[]) =>
+    device === "slow"
+      ? release.promise
+      : ids.map((taskId) => ({ taskId, running: true })),
+  );
+  const reader = createBoardReader({ read, subscribe: async () => () => {} });
+  const bindings = [
+    ...slow,
+    binding,
+    binding,
+    { ...binding, taskUserId: 9, taskId: "other" },
+  ];
+  const stop = reader.observe(bindings, 7, vi.fn());
+  await vi.waitFor(() => expect(reader.get(binding)?.running).toBe(true));
+  expect(read.mock.calls.map(([device, ids]) => [device, ids.length])).toEqual([
+    ["slow", 128],
+    ["device", 1],
+  ]);
+  stop();
+  const close = reader.observe([{ ...binding }], 7, vi.fn());
+  release.resolve([{ taskId: "0", running: true }]);
+  await release.promise;
+  expect(reader.get(slow[0])).toBeUndefined();
+  expect(reader.get(binding)?.running).toBe(true);
+  expect(read).toHaveBeenCalledTimes(2);
+  close();
+});
+
+it("reconciles after subscription failure and notifies only the affected card", async () => {
+  vi.useFakeTimers();
+  try {
+    const binding = fixture().taskBindings[0];
+    const other = { ...binding, taskId: "other" };
+    let running = false;
+    const close = vi.fn();
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(close);
+    const reader = createBoardReader({
+      subscribe,
+      read: async (_, ids) =>
+        ids.map((taskId) => ({
+          taskId,
+          running: taskId === binding.taskId && running,
+        })),
+    });
+    const board = vi.fn();
+    const stop = reader.observe([binding, other], undefined, board, new Set());
+    await vi.advanceTimersByTimeAsync(0);
+    const card = vi.fn();
+    const sibling = vi.fn();
+    const unwatch = reader.watch([binding], card);
+    const remove = reader.watch([other], sibling);
+    running = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reader.get(binding)?.running).toBe(true);
+    expect(card).toHaveBeenCalledOnce();
+    expect(sibling).not.toHaveBeenCalled();
+    expect(board).not.toHaveBeenCalled();
+    unwatch();
+    remove();
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps failed and queued IDs through lifecycle events during backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const bindings = Array.from({ length: 129 }, (_, index) => ({
+      ...fixture().taskBindings[0],
+      taskId: String(index),
+    }));
+    const read = vi
+      .fn(async (_: string, ids: string[]) =>
+        ids.map((taskId) => ({ taskId, running: true })),
+      )
+      .mockRejectedValueOnce(new Error("offline"));
+    let invalidate: (address: (typeof bindings)[number]) => void = () => {};
+    const reader = createBoardReader({
+      read,
+      subscribe: async (notify) => {
+        invalidate = notify;
+        return () => {};
+      },
+    });
+    const stop = reader.observe(bindings, undefined, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.error()).toBe("offline");
+    invalidate(bindings[0]);
+    expect(read).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(bindings.every((binding) => reader.get(binding)?.running)).toBe(
+      true,
+    );
+    expect(reader.error()).toBeNull();
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

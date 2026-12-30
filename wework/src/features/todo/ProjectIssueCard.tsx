@@ -7,7 +7,7 @@ import {
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { CloudLoopItem } from '@/api/deliveries'
 import { IssueChangeRequestBadges } from '@/features/change-requests/IssueChangeRequestBadges'
-import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
+import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { CloudTodoBoardCard, type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
@@ -28,7 +28,6 @@ type Props = Pick<
   projectStore: WeworkSharedProjectProps['project']['project_store']
   userId: WeworkSharedProjectProps['userId']
   runtimeWork?: WeworkSharedProjectProps['runtimeWork']
-  runtimeRunningByAddress?: ReadonlyMap<string, boolean>
   taskBindings?: WorkspaceTaskBinding[]
   focused: boolean
   issueChangeRequestMonitor: ComponentProps<typeof IssueChangeRequestBadges>['monitor']
@@ -59,38 +58,27 @@ const Card = memo(function Card({
   projectStore,
   userId,
   runtimeWork,
-  runtimeRunningByAddress,
   taskBindings,
   focused,
   issueChangeRequestMonitor,
   onOpen,
   ...cardProps
 }: Omit<Props, 'onDelete'> & { onArchive(): void; archiveDisabled: boolean }) {
-  const boardTaskBindings = taskBindings?.map(
-    binding =>
-      ({
-        id: binding.id,
-        device_id: binding.deviceId,
-        task_id: binding.taskId,
-        task_title: binding.taskTitle,
-        canReadNativeHistory:
-          binding.taskUserId > 0 && String(binding.taskUserId) === String(userId),
-        running:
-          runtimeRunningByAddress?.get(
-            runtimeConversationKey({
-              deviceId: binding.deviceId,
-              taskId: binding.taskId,
-            })
-          ) ?? false,
-        modelSelection: binding.modelSelection,
-        executionContext: binding.executionContext,
-        runtimeAddress: workspaceExecutionAddress(binding, runtimeWork, issue.id, projectStore),
-        runtimeTask: findRuntimeTask(runtimeWork, {
-          deviceId: binding.deviceId,
-          taskId: binding.taskId,
-        }),
-      }) as CloudTodoBoardTaskBinding
-  )
+  const boardTaskBindings = taskBindings?.map(binding => {
+    const runtimeTask = findRuntimeTask(runtimeWork, binding)
+    return {
+      id: binding.id,
+      device_id: binding.deviceId,
+      task_id: binding.taskId,
+      task_title: binding.taskTitle,
+      canReadNativeHistory: binding.taskUserId > 0 && String(binding.taskUserId) === String(userId),
+      running: runtimeTask ? isRuntimeTaskExecutionRunning(runtimeTask) : false,
+      modelSelection: binding.modelSelection,
+      executionContext: binding.executionContext,
+      runtimeAddress: workspaceExecutionAddress(binding, runtimeWork, issue.id, projectStore),
+      runtimeTask,
+    } as CloudTodoBoardTaskBinding
+  })
   return (
     <div className="w-full" data-testid={collaborationTestIds.issue(issue.id)}>
       <CloudTodoBoardCard

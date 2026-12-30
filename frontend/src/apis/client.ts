@@ -203,7 +203,11 @@ class APIClient {
   }
 
   async get<T>(endpoint: string, requestOptions?: RequestOptions): Promise<T> {
-    return this.request<T>(endpoint, { method: 'GET' }, requestOptions)
+    return this.request<T>(
+      endpoint,
+      { method: 'GET', headers: requestOptions?.headers },
+      requestOptions
+    )
   }
 
   getBlob(endpoint: string): Promise<Blob> {

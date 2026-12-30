@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+export { createBoardSnapshotReader, memoizeBoardProjection } from './boardSnapshotReader'
 export { ProjectLinkActions, CopyWebLink } from './WebLinkActions'
 
 export * from './automation'

@@ -161,7 +161,7 @@ describe('Web board with the native runtime progress presentation', () => {
           <DraftSeed />
           <BrowserIssueBoardCard
             runtime={runtime}
-            work={work}
+            getTask={address => work.chats[0].tasks.find(task => task.taskId === address.taskId)}
             taskBindings={[binding]}
             item={item}
             focused={false}

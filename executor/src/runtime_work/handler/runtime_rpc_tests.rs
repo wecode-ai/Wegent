@@ -477,6 +477,18 @@ async fn project_snapshot_projects_only_the_canonical_task_lifecycle() {
         call("thread-alias", authority).await.unwrap(),
         json!({"success":true,"task":null})
     );
+    let board = handler
+        .list_tasks(&json!({"boardTaskIds":["canonical","thread-alias","missing"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        board,
+        json!({"success":true,"workspaces":[{"tasks":[{"taskId":"canonical","running":false,"runtimeHandle":null}]}]})
+    );
+    assert!(handler
+        .list_tasks(&json!({"boardTaskIds":null}))
+        .await
+        .is_err());
     let response = call("canonical", authority).await.unwrap();
     let mut expected = json!({
         "taskId": "canonical",

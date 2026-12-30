@@ -15,11 +15,23 @@ impl RuntimeWorkRpcHandler {
             .and_then(Value::as_str)
             .filter(|task_id| !task_id.is_empty() && task_id.trim() == *task_id)
             .ok_or_else(|| AppIpcError::new("bad_request", "A canonical taskId is required"))?;
+        let task = self.read_task_lifecycle(task_id, |snapshot, pending, _| {
+            project_snapshot_fields(snapshot, pending)
+        })?;
+        Ok(json!({"success": true, "task": task}))
+    }
+
+    fn read_task_lifecycle(
+        &self,
+        task_id: &str,
+        project: impl FnOnce(&RuntimeTaskLink, bool, &RuntimeTaskLink) -> Value,
+    ) -> Result<Option<Value>, AppIpcError> {
         if let Err(error) = self.require_device_task_address(task_id, None) {
-            if error.code == "not_found" {
-                return Ok(json!({"success": true, "task": null}));
-            }
-            return Err(error);
+            return if error.code == "not_found" {
+                Ok(None)
+            } else {
+                Err(error)
+            };
         }
         let active = self.is_active_local_task(task_id);
         let queue_position = self.queued_local_task_position(task_id);
@@ -32,20 +44,49 @@ impl RuntimeWorkRpcHandler {
                 let mut snapshot = project_snapshot_lifecycle(link);
                 apply_local_execution_state(&mut snapshot, active, queue_position);
                 let pending = link.supervisor_completion_pending_for(&snapshot);
-                Some((snapshot, pending))
+                Some((
+                    snapshot.thread_id.clone(),
+                    project(&snapshot, pending, link),
+                ))
             })
             .map_err(|_| AppIpcError::new("runtime_unavailable", "Could not read the task state"))?
             .flatten();
-        let Some((link, pending)) = task.filter(|(link, _)| {
-            !self.store.has_loaded_tombstone(&link.local_task_id)
-                && !link
-                    .thread_id
-                    .as_deref()
-                    .is_some_and(|thread| self.store.has_loaded_tombstone(thread))
-        }) else {
-            return Ok(json!({"success": true, "task": null}));
-        };
-        Ok(json!({"success": true, "task": project_snapshot_fields(&link, pending)}))
+        Ok(task
+            .filter(|(thread, _)| {
+                !self.store.has_loaded_tombstone(task_id)
+                    && !thread
+                        .as_deref()
+                        .is_some_and(|id| self.store.has_loaded_tombstone(id))
+            })
+            .map(|(_, result)| result))
+    }
+
+    /// Same personal list authorization, with a bounded address set and no workspace metadata.
+    fn board_tasks(&self, ids: &Value) -> Result<Value, AppIpcError> {
+        let invalid = || AppIpcError::new("bad_request", "Invalid board task IDs");
+        let ids = ids
+            .as_array()
+            .filter(|ids| ids.len() <= 128)
+            .ok_or_else(invalid)?;
+        let mut tasks = Vec::with_capacity(ids.len());
+        for id in ids {
+            let id = id
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(invalid)?;
+            if let Some(task) = self.read_task_lifecycle(id, |snapshot, _, link| {
+                json!({
+                    "taskId": snapshot.local_task_id,
+                    "running": snapshot.running,
+                    "runtimeHandle": if link.runtime_handle["origin"]["initiatedBy"] == "stand_in" {
+                        json!({"origin":{"initiatedBy":"stand_in"}})
+                    } else { Value::Null }
+                })
+            })? {
+                tasks.push(task);
+            }
+        }
+        Ok(json!({"success":true,"workspaces":[{"tasks":tasks}]}))
     }
 
     /// Read task identity and model configuration without starting a provider or returning profiles.
@@ -209,6 +250,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_tasks(&self, payload: &Value) -> Result<Value, AppIpcError> {
+        if let Some(ids) = payload.get("boardTaskIds") {
+            return self.board_tasks(ids);
+        }
         let started_at = Instant::now();
         let project_index = self.load_task_list_project_index(started_at);
         self.list_tasks_with_project_index(payload, &project_index, started_at)

@@ -54,7 +54,7 @@ import { useCloudIssueApis } from './useCloudIssueApis'
 import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 
 import { getIssueExecutionDeviceNames } from '@/lib/workbench-device'
-import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
+import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import { WORKSPACE_TAB_LIST_ID } from '@/features/workspace-tabs/workspaceTabs'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { AiChatModal } from './AiChatModal'
@@ -445,32 +445,15 @@ export function WeworkSharedProject({
   )
   const issueTaskExecutionStates = useIssueTaskExecutionStates(runtimeTaskLifecycle)
   const getIssueTaskLifecycle = useIssueTaskLifecycleLookup(runtimeTaskLifecycle)
-  const runtimeRunningByAddress = useMemo(() => {
-    const running = new Map<string, boolean>()
-    const workspaces = [
-      ...(runtimeWork?.projects ?? []).flatMap(item => item.deviceWorkspaces),
-      ...(runtimeWork?.chats ?? []),
-    ]
-    for (const runtimeWorkspace of workspaces) {
-      for (const task of runtimeWorkspace.tasks) {
-        const key = runtimeConversationKey({
-          deviceId: runtimeWorkspace.deviceId,
-          taskId: task.taskId,
-        })
-        running.set(key, isRuntimeTaskExecutionRunning(task))
-      }
-    }
-    return running
-  }, [runtimeWork])
   const isBoundTaskRunning = useCallback(
     ({ deviceId, taskId }: WorkspaceTaskBinding) => {
       const address = { deviceId, taskId }
       const lifecycle = getIssueTaskLifecycle(address)
-      return lifecycle
-        ? lifecycle.execution.running || lifecycle.turn.active
-        : (runtimeRunningByAddress.get(runtimeConversationKey(address)) ?? false)
+      if (lifecycle) return lifecycle.execution.running || lifecycle.turn.active
+      const task = findRuntimeTask(runtimeWork, address)
+      return task ? isRuntimeTaskExecutionRunning(task) : false
     },
-    [getIssueTaskLifecycle, runtimeRunningByAddress]
+    [getIssueTaskLifecycle, runtimeWork]
   )
   const isIssueRunning = useCallback(
     (_issue: CollaborationIssue, bindings: WorkspaceTaskBinding[]) =>
@@ -908,9 +891,6 @@ export function WeworkSharedProject({
                   userId={userId}
                   taskBindings={taskBindings.length ? taskBindings : undefined}
                   runtimeWork={taskBindings.length ? runtimeWork : undefined}
-                  runtimeRunningByAddress={
-                    taskBindings.length ? runtimeRunningByAddress : undefined
-                  }
                   metadata={metadata}
                   childrenAction={childrenAction}
                   display={display}

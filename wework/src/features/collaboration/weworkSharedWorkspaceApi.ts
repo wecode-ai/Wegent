@@ -1,3 +1,4 @@
+import { memoizeBoardProjection } from '@wegent/collaboration'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
@@ -392,6 +393,7 @@ function isWithinPrefix(path: string, prefix: string): boolean {
 export function createWeworkDeliverySharedWorkspaceApi(
   deliveryApi: DeliveryApi
 ): WeworkDeliverySharedWorkspaceApi {
+  const projectBoard = memoizeBoardProjection(toBoardSnapshot)
   return {
     assignmentReceipts: {
       list: issueId => deliveryApi.getIssueAssignmentReceipts(issueId),
@@ -524,7 +526,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
         }
       },
       async getBoardSnapshot(projectId) {
-        return toBoardSnapshot(await deliveryApi.getBoardSnapshot(projectId), projectId)
+        return projectBoard(await deliveryApi.getBoardSnapshot(projectId), projectId)
       },
       get(issueId, signal, projectId) {
         return (

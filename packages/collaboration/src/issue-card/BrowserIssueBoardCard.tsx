@@ -1,7 +1,6 @@
 import type { RuntimeGoal } from '@wegent/chat-core/runtime-stream-types'
-import type { RuntimeWorkListResponse } from '@wegent/chat-core/runtime-task-api-types'
-import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
-import { useMemo } from 'react'
+import type { BoardTask } from '@wegent/chat-core'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { RuntimeDeviceAccessNotice } from '../conversation/RuntimeDeviceAccess'
 import { useRuntimeConversationSession } from '../conversation/useRuntimeConversationSession'
 import { useRuntimeDeviceAccess } from '../conversation/useRuntimeDeviceAccess'
@@ -27,7 +26,8 @@ interface BrowserBoardTask extends WorkspaceTaskBinding {
 /** Web transport adapter for the same card, progress projection and conversation as PC. */
 export function BrowserIssueBoardCard({
   runtime,
-  work,
+  getTask,
+  watch,
   taskBindings,
   item,
   focused,
@@ -38,21 +38,33 @@ export function BrowserIssueBoardCard({
   'item' | 'progressTaskBindings' | 'renderTaskSummary'
 > & {
   runtime: SharedWorkspaceRuntimeApi
-  work: RuntimeWorkListResponse | null
+  watch?(bindings: WorkspaceTaskBinding[], notify: () => void): () => void
+  getTask(binding: WorkspaceTaskBinding): BoardTask | undefined
   taskBindings: WorkspaceTaskBinding[]
   item: CollaborationIssue
   focused: boolean
 }) {
+  const subscribe = useCallback(
+    (notify: () => void) => watch?.(taskBindings, notify) ?? (() => {}),
+    [taskBindings, watch]
+  )
+  const status = useCallback(
+    () =>
+      taskBindings
+        .map(binding => {
+          const task = getTask(binding)
+          if (!task?.running) return '0'
+          return standInProcessingActor(task.runtimeHandle, true) ? '2' : '1'
+        })
+        .join(''),
+    [getTask, taskBindings]
+  )
+  useSyncExternalStore(subscribe, status, status)
   const bindings = taskBindings.map(binding => ({
     ...binding,
     task_id: binding.taskId,
     task_title: binding.taskTitle,
-    running: Boolean(
-      findRuntimeTask(work, {
-        deviceId: binding.deviceId,
-        taskId: binding.taskId,
-      })?.running
-    ),
+    running: Boolean(getTask(binding)?.running),
   }))
   const active = isLoopItemExecutionActive(item, isExecutionActive)
   const running = bindings.filter(binding => binding.running)
@@ -62,11 +74,17 @@ export function BrowserIssueBoardCard({
       ? [bindings[0]]
       : []
   const current = running[0] ?? bindings[0]
+  const [approached, setApproached] = useState(() => typeof IntersectionObserver === 'undefined')
+  const approach = useCallback<IntersectionObserverCallback>(entries => {
+    if (entries.some(entry => entry.isIntersecting)) setApproached(true)
+  }, [])
+  const requested =
+    (approached || focused || props.previewPinned) && item.can_view_detail !== false ? progress : []
   const access = useRuntimeDeviceAccess(
     runtime,
-    progress.map(binding => binding.deviceId)
+    requested.map(binding => binding.deviceId)
   )
-  const accessibleProgress = progress.filter(binding => access.get(binding.deviceId) === 'allowed')
+  const accessibleProgress = requested.filter(binding => access.get(binding.deviceId) === 'allowed')
   const goals = useBoardRuntimeGoals(
     runtime.work,
     accessibleProgress.map(binding => ({
@@ -81,17 +99,15 @@ export function BrowserIssueBoardCard({
   return (
     <IssueBoardCard
       {...props}
+      onApproach={
+        !approached && progress.length && item.can_view_detail !== false ? approach : undefined
+      }
       item={{
         ...item,
         execution_state: running.length ? 'running' : item.execution_state,
         processing_actor:
           standInProcessingActor(
-            current
-              ? findRuntimeTask(work, {
-                  deviceId: current.deviceId,
-                  taskId: current.taskId,
-                })?.runtimeHandle
-              : undefined,
+            current ? getTask(current)?.runtimeHandle : undefined,
             current?.running === true
           ) ?? item.processing_actor,
       }}
@@ -100,7 +116,7 @@ export function BrowserIssueBoardCard({
         <>
           {summary}
           {item.can_view_detail !== false &&
-            progress.map(binding => {
+            requested.map(binding => {
               const status = access.get(binding.deviceId)
               return status === 'allowed' ? null : (
                 <RuntimeDeviceAccessNotice

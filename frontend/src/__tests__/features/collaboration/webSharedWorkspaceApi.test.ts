@@ -101,7 +101,34 @@ describe('createWebSharedWorkspaceApi', () => {
     })
     expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1/board-snapshot', {
       cache: 'no-store',
+      headers: { 'X-Board-Revision': 'initial' },
     })
+  })
+
+  it('reuses unchanged board data only within the requesting account', async () => {
+    const client = createClient()
+    let account = 'first'
+    const api = createWebSharedWorkspaceApi(
+      { ...client, getCacheScope: () => account },
+      { getBlob: jest.fn() }
+    )
+    const snapshot = { items: [], members: [], agents: [], task_bindings: [] }
+    client.get
+      .mockResolvedValueOnce({ revision: 'v1', snapshot })
+      .mockResolvedValueOnce({ revision: 'v1' })
+      .mockResolvedValueOnce({ revision: 'v2', snapshot: { ...snapshot, items: [{ id: 'new' }] } })
+      .mockResolvedValueOnce({ revision: 'v2' })
+    const original = await api.issues.getBoardSnapshot('one')
+    await expect(api.issues.getBoardSnapshot('one')).resolves.toBe(original)
+    expect(client.get).toHaveBeenLastCalledWith('/v1/cloud-projects/one/board-snapshot', {
+      cache: 'no-store',
+      headers: { 'X-Board-Revision': 'v1' },
+    })
+    await expect(api.issues.getBoardSnapshot('one')).resolves.toMatchObject({
+      items: [{ id: 'new' }],
+    })
+    account = 'second'
+    await expect(api.issues.getBoardSnapshot('one')).rejects.toThrow('Missing board snapshot')
   })
 
   it.each(['public', 'user', 'group'] as const)(

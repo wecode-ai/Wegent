@@ -25,6 +25,7 @@ import type {
   WorkspaceMyWorkItem,
 } from '@wegent/collaboration'
 
+import { createBoardSnapshotReader, memoizeBoardProjection } from '@wegent/collaboration'
 import { resolveRunnerSelectionBody } from '@wegent/collaboration/runner-selection'
 import { ApiError, apiClient } from '@/apis/client'
 import { getToken } from '@/apis/user'
@@ -32,7 +33,10 @@ import { getApiBaseUrl } from '@/lib/runtime-config'
 
 export interface WebWorkspaceHttpClient {
   getCacheScope?(): unknown
-  get<T>(endpoint: string, options?: { cache?: RequestCache; signal?: AbortSignal }): Promise<T>
+  get<T>(
+    endpoint: string,
+    options?: { cache?: RequestCache; signal?: AbortSignal; headers?: HeadersInit }
+  ): Promise<T>
   post<T>(endpoint: string, data?: unknown): Promise<T>
   postForm<T>(endpoint: string, data: FormData): Promise<T>
   put<T>(endpoint: string, data?: unknown): Promise<T>
@@ -554,6 +558,16 @@ export function createWebSharedWorkspaceApi(
   binaryTransport: WebWorkspaceBinaryTransport = createDefaultBinaryTransport()
 ): SharedWorkspaceApi {
   const client = withRunnerSelection(transport)
+  type Board = CollaborationBoardSnapshot & { task_bindings: Array<Record<string, unknown>> }
+  const readBoard = createBoardSnapshotReader<Board>(client)
+  const projectBoard = memoizeBoardProjection((response: Board, projectId) => ({
+    items: response.items,
+    members: response.members,
+    agents: response.agents,
+    taskBindings: response.task_bindings.map(binding =>
+      mapWorkspaceTaskBindingDto(binding, projectId)
+    ),
+  }))
   const sharedHttpApi = createSharedWorkspaceHttpApi(client, getClientRequestCache(transport))
 
   return {
@@ -651,19 +665,10 @@ export function createWebSharedWorkspaceApi(
         }
       },
       async getBoardSnapshot(projectId) {
-        const response = await client.get<
-          CollaborationBoardSnapshot & {
-            task_bindings: Array<Record<string, unknown>>
-          }
-        >(`/v1/cloud-projects/${encoded(projectId)}/board-snapshot`, { cache: 'no-store' })
-        return {
-          items: response.items,
-          members: response.members,
-          agents: response.agents,
-          taskBindings: response.task_bindings.map(binding =>
-            mapWorkspaceTaskBindingDto(binding, projectId)
-          ),
-        }
+        return projectBoard(
+          await readBoard(`/v1/cloud-projects/${encoded(projectId)}/board-snapshot`),
+          projectId
+        )
       },
       get(issueId) {
         return client.get(`/v1/loop-items/${encoded(issueId)}`)

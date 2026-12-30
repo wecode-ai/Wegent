@@ -2,7 +2,7 @@ import type { Milestone, MilestoneInput } from '@wegent/collaboration'
 import type { IssueAttachmentContext } from '@wegent/collaboration'
 import type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 import type { RunnerSelection } from '@wegent/collaboration'
-import { deliveryUpdateForm } from '@wegent/collaboration'
+import { createBoardSnapshotReader, deliveryUpdateForm } from '@wegent/collaboration'
 import { getClientRequestCache, withRequestDeadline } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
@@ -738,6 +738,7 @@ export function readCloudProject(
 }
 
 export function createDeliveryApi(client: HttpClient) {
+  const readBoard = createBoardSnapshotReader<ProjectBoardSnapshot>(client)
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
   const pendingTrackedItems = new Map<string, CloudLoopItem>()
 
@@ -903,7 +904,7 @@ export function createDeliveryApi(client: HttpClient) {
         return gateRuntimeRequest('deliveries.board_snapshot', {
           project_id: String(projectId),
         }).then(async () => {
-          const snapshot = await client.get<ProjectBoardSnapshot>(path, { cache: 'no-store' })
+          const snapshot = await readBoard(path)
           await gateRuntimeResponse(
             'deliveries.board_snapshot',
             { project_id: String(projectId) },
@@ -912,7 +913,7 @@ export function createDeliveryApi(client: HttpClient) {
           return snapshot
         })
       }
-      return client.get(path, { cache: 'no-store' })
+      return readBoard(path)
     },
     listLoopItemExecutions(
       projectId: CloudProjectIdInput,

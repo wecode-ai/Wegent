@@ -180,3 +180,33 @@ describe('runtime conversation client', () => {
     expect(ipc.dispose).toHaveBeenCalledOnce()
   })
 })
+
+it('keeps only addressed board tasks and ignores streaming deltas during status reconciliation', async () => {
+  const { client, ipc, emit } = setup()
+  const signal = new AbortController().signal
+  const task = { taskId: address.taskId, running: true }
+  vi.mocked(ipc.request).mockResolvedValue({
+    success: true,
+    workspaces: [{ tasks: [task, { taskId: 'unbound', running: true }] }],
+  })
+  const board = client.boardTasks!
+  await expect(board.read(address.deviceId, [task.taskId], signal)).resolves.toEqual([task])
+  expect(ipc.request).toHaveBeenCalledWith(
+    'runtime.tasks.list',
+    {
+      boardTaskIds: [task.taskId],
+    },
+    address.deviceId,
+    undefined,
+    signal
+  )
+  const invalidate = vi.fn()
+  const stop = await board.subscribe(invalidate)
+  emit({ event: 'response.output_text.delta', payload: address })
+  expect(invalidate).not.toHaveBeenCalled()
+  emit({ event: 'response.completed', payload: address })
+  expect(invalidate).toHaveBeenCalledWith({ deviceId: address.deviceId, taskId: task.taskId })
+  emit({ event: 'executor.event_lagged', payload: {} })
+  expect(invalidate).toHaveBeenLastCalledWith()
+  stop()
+})

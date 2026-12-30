@@ -99,10 +99,10 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
         if (!isCurrent()) return
         const previous = state
         state = collaborationWorkspaceControllerReducer(state, action)
+        if (state === previous) return
         // Navigation may remount the board with the parent's cached project.
         if (
           action.type === 'replace-project' &&
-          state !== previous &&
           (previous.project?.id !== action.project.id ||
             previous.project.version !== action.project.version ||
             previous.project.access_role !== action.project.access_role) &&
@@ -219,25 +219,17 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
           startLocation()
         }
         const interval = observation.pollIntervalMs ?? 15_000
-        const issueOnly = state.selectedIssue?.invited_only ||
-          (route.issueId && state.selectedIssueLoad?.issueId === route.issueId &&
+        const issueOnly =
+          state.selectedIssue?.invited_only ||
+          (route.issueId &&
+            state.selectedIssueLoad?.issueId === route.issueId &&
             state.selectedIssueLoad.status !== 'failed')
-        const nextPollKeys = [
-          route.projectId,
-          route.view !== 'manage',
-          interval,
-          issueOnly,
-        ]
+        const nextPollKeys = [route.projectId, route.view !== 'manage', interval, issueOnly]
         if (changed(pollKeys, nextPollKeys)) {
           pollKeys = nextPollKeys
           if (timer !== undefined) clearInterval(timer)
           timer = undefined
-          if (
-            route.projectId &&
-            route.view !== 'manage' &&
-            interval > 0 &&
-            !issueOnly
-          ) {
+          if (route.projectId && route.view !== 'manage' && interval > 0 && !issueOnly) {
             const projectId = route.projectId
             const currentCommands = commands
             timer = setInterval(() => {
