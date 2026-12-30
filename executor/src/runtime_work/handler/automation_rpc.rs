@@ -348,6 +348,9 @@ impl RuntimeWorkRpcHandler {
                         &[("code", error.code)],
                     );
                 }
+                handler
+                    .maybe_run_scheduled_reply_prediction_learning()
+                    .await;
                 let due = match handler.automation_store.due(Utc::now()) {
                     Ok(due) => due,
                     Err(error) => {

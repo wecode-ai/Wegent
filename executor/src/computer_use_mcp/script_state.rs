@@ -50,7 +50,7 @@ impl ScriptState {
             .as_ref()
             .map_or_else(|| "{}".into(), |state| state.value.to_string());
         let literal = serde_json::to_string(&initial_state).expect("JSON string is serializable");
-        // Execute the user script in the original driver sandbox. Exchange only JSON
+        // Execute the user script in the desktop helper's QuickJS sandbox. Exchange only JSON
         // data with the desktop host, never a JavaScript object or a live AX handle.
         args["script"] = json!(format!(
             "const state = JSON.parse({literal});\nconst result = await (async () => {{\n{script}\n}})();\nreturn {{state, result: result ?? null}};"
