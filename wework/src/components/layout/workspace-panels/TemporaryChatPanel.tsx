@@ -36,7 +36,9 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
+import { OpenPendingInteractionButton } from '@/features/notifications/OpenPendingInteractionButton'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
+import { PENDING_INPUT_ERROR, pendingInputBlocksSend } from './pendingInputSendGuard'
 
 import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
@@ -979,6 +981,16 @@ export function TemporaryChatPanel({
   const showComposerWhilePending =
     allowMessagesDuringApproval &&
     (pendingRequest?.interactionKind ?? pendingRequest?.interaction_kind) === 'approval'
+  const sendBlockedByPendingInput =
+    nativeConversation &&
+    !showComposerWhilePending &&
+    pendingInputBlocksSend(
+      taskLifecycle?.interactionStatus,
+      pendingRequest,
+      hiddenRequestUserInputIds
+    )
+  // This is what stops the message, so an unrelated model catalog failure must not cover it.
+  const showsPendingInputNotice = sendBlockedByPendingInput && error === PENDING_INPUT_ERROR
   const externalDelivery = useStandInExternalDelivery(
     services.projectSpaceDetailServices?.cloud,
     externalProjects,
@@ -997,8 +1009,8 @@ export function TemporaryChatPanel({
       setError(t('workbench.harness_model_required'))
       return false
     }
-    if (nativeConversation && taskLifecycle?.interactionStatus && !showComposerWhilePending) {
-      setError(t('standIn.native_input_pending'))
+    if (sendBlockedByPendingInput) {
+      setError(PENDING_INPUT_ERROR)
       return false
     }
     if (requiresConversationToolSelection) {
@@ -1696,7 +1708,16 @@ export function TemporaryChatPanel({
                       goalDraftActive,
                       sideChatProjectChat.attachments
                     )}
-                    error={modelError ?? error}
+                    error={
+                      showsPendingInputNotice
+                        ? t(PENDING_INPUT_ERROR)
+                        : (modelError ?? (error === PENDING_INPUT_ERROR ? null : error))
+                    }
+                    errorAction={
+                      showsPendingInputNotice ? (
+                        <OpenPendingInteractionButton address={address} request={pendingRequest} />
+                      ) : undefined
+                    }
                     placeholder={placeholder}
                     variant="desktop"
                     collapseWhenIdle={collapseComposerWhenIdle}
