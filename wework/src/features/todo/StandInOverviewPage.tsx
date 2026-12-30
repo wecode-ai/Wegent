@@ -124,6 +124,7 @@ function OpenAssistantPage({
 /** Hosts personal conversations, work and settings on the selected Executor. */
 export function StandInOverviewPage({
   onOpenTask,
+  detailsState,
   initialPrimaryProfile = false,
   starterHome = false,
   pendingStarter,
@@ -168,6 +169,7 @@ export function StandInOverviewPage({
   reportOpen?: boolean
   onReportChange?(open: boolean): void
   initialWorkView?: 'work' | 'scheduled' | 'create'
+  detailsState?: [string | null, (scope: string | null) => void]
   settingsRequestKey?: string
   onSettingsRequestOpened?(key: string): void
   active?: boolean
@@ -228,10 +230,9 @@ export function StandInOverviewPage({
       entryRequestKey,
     })
   )
-  const [detailsTarget, setDetailsTarget] = useState<{ anchor: HTMLElement; scope: string } | null>(
-    null
-  )
-  const setDetailsAnchor = (anchor: null) => setDetailsTarget(anchor)
+  const localDetails = useState<string | null>(null)
+  const [openDetailsScope, setOpenDetailsScope] = detailsState ?? localDetails
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
   const detailsTrigger = useRef<HTMLButtonElement>(null)
   const overviewRef = useRef<HTMLElement>(null)
   const focusConversation = useRef(false)
@@ -310,7 +311,7 @@ export function StandInOverviewPage({
     setCreateViaChat(false)
     setSelectedShare(null)
     setSelectedTeam({ owner: teamOwner, id: team.id })
-    setDetailsTarget(null)
+    setOpenDetailsScope(null)
   }
   const deviceStopped = Boolean(props.stoppedContent && deviceId === primaryDeviceId)
   const openProfile = (
@@ -388,7 +389,7 @@ export function StandInOverviewPage({
       rememberProfileTrigger,
       requestLeave: leavePanel,
       closeReview: () => setReview(null),
-      closeDetails: () => setDetailsTarget(null),
+      closeDetails: () => setOpenDetailsScope(null),
       clearConversationSelection: () => {
         setReport(false)
         setSelectedTeam(null)
@@ -420,6 +421,7 @@ export function StandInOverviewPage({
       refreshIfBehind,
       inbox.refresh,
       rememberProfileTrigger,
+      setOpenDetailsScope,
       leavePanel,
       setReport,
       openCreate,
@@ -524,7 +526,7 @@ export function StandInOverviewPage({
       setReport(false)
       setReview(null)
       setProfile(null)
-      setDetailsAnchor(null)
+      setOpenDetailsScope(null)
       setDelegationTarget(null)
       open()
     })
@@ -533,13 +535,9 @@ export function StandInOverviewPage({
     scope: string
     anchor: HTMLElement
   } | null>(null)
-  const detailsScope = JSON.stringify([
-    props.userId,
-    deviceId,
-    conversationRole,
-    conversationScope,
-    active,
-  ])
+  const scopeFor = (device?: string, role?: string, scope?: string) =>
+    JSON.stringify([props.userId, device, role, scope, active])
+  const detailsScope = scopeFor(deviceId, conversationRole, conversationScope)
   const delegationAvailable = !deviceStopped && !shared && api && deviceId && saved
   const delegationAnchor =
     delegationAvailable &&
@@ -548,7 +546,13 @@ export function StandInOverviewPage({
     delegationTarget.anchor.isConnected
       ? delegationTarget.anchor
       : null
-  const detailsAnchor = detailsTarget?.scope === detailsScope ? detailsTarget.anchor : null
+  const detailsDisabled = (!state.saved && state.loading) || state.saving
+  const detailsOpen = openDetailsScope === detailsScope && !detailsDisabled
+  const detailsAnchor = detailsOpen ? anchor : null
+  const showDetails = (scope: string) => {
+    setDelegationTarget(null)
+    setOpenDetailsScope(scope)
+  }
   const personalAssistant = !team && !shared && !creatingAssistant && !!saved
   const showingReport = !showingSchedules && personalAssistant && (reportOpen ?? localReport)
   const conversationHidden = showingSchedules || showingReport
@@ -620,8 +624,9 @@ export function StandInOverviewPage({
       }),
     [items, conversationTaskId]
   )
-  const chooseRole = (id?: string, executionDevice?: string, assign = false) =>
+  const chooseRole = (id?: string, executionDevice?: string, action?: 'assign' | 'details') =>
     leavePanel(() => {
+      const assign = action === 'assign'
       if (assign) setReport(false)
       clearStarter()
       setChooser(undefined)
@@ -634,6 +639,8 @@ export function StandInOverviewPage({
           ? (roleLocations?.find(entry => entry.role.id === id)?.deviceId ??
             roles.find(role => role.id === id)?.executionDeviceId)
           : primaryDeviceId)
+      if (action === 'details') showDetails(scopeFor(target ?? deviceId, id))
+      else setOpenDetailsScope(null)
       onAssignChange?.(assign, id, target)
       if (target && (target !== deviceId || linkedRole) && onSelectLocation) {
         onSelectLocation(target, id ?? '@primary')
@@ -642,7 +649,6 @@ export function StandInOverviewPage({
       setCalendarRequest(0)
       setRoleId(id)
       setReview(null)
-      setDetailsAnchor(null)
       setProfile(null)
     })
   const closeChooser = () => {
@@ -696,7 +702,7 @@ export function StandInOverviewPage({
     detailsTrigger.current?.focus()
   }
   const openProposal = (proposalId: string) => {
-    setDetailsAnchor(null)
+    setOpenDetailsScope(null)
     setReview({ proposalId })
   }
   const proposalFailureMessage =
@@ -818,7 +824,7 @@ export function StandInOverviewPage({
             conversationTaskId={conversationTaskId}
             onOpenConversation={() =>
               leavePanel(() => {
-                setDetailsAnchor(null)
+                setOpenDetailsScope(null)
                 setProfile(null)
                 focusConversation.current = true
               })
@@ -930,22 +936,22 @@ export function StandInOverviewPage({
             overviewError={overviewError}
             processingError={processingError ?? feedbackSummary}
             onClose={() => {
-              setDetailsAnchor(null)
+              setOpenDetailsScope(null)
               detailsAnchor.focus()
             }}
             onSettings={() =>
               leavePanel(() => {
-                setDetailsAnchor(null)
+                setOpenDetailsScope(null)
                 setCalendarRequest(0)
                 openProfile(roleId ? 'role' : 'primary', detailsAnchor)
               })
             }
             onGuide={() => {
-              setDetailsAnchor(null)
+              setOpenDetailsScope(null)
               setGuideOpen(true)
             }}
             onAllActivity={() => {
-              setDetailsAnchor(null)
+              setOpenDetailsScope(null)
               setReview('work')
             }}
             renderActivity={item => (
@@ -966,7 +972,7 @@ export function StandInOverviewPage({
               />
             )}
             onStatus={() => {
-              setDetailsAnchor(null)
+              setOpenDetailsScope(null)
               setReview('status')
             }}
             onProposal={
@@ -1079,7 +1085,7 @@ export function StandInOverviewPage({
             />
           )}
         {active && onAssignChange && !deviceStopped && !linkedRole && !resumeSetup && saved && (
-          <StandInAssignmentAction onAssign={() => chooseRole(undefined, undefined, true)} />
+          <StandInAssignmentAction onAssign={() => chooseRole(undefined, undefined, 'assign')} />
         )}
         <StandInHeader unified={unified} active={active}>
           <StandInNavigation
@@ -1102,6 +1108,7 @@ export function StandInOverviewPage({
             retiredRoles={retiredRoles}
             matchDevice={!!roleLocations}
             chooseRole={chooseRole}
+            onDetails={(id, device) => chooseRole(id, device, 'details')}
             onCreate={trigger => leavePanel(() => openCreate(trigger))}
           />
           <div
@@ -1129,7 +1136,7 @@ export function StandInOverviewPage({
                 aria-pressed={showingReport}
                 onClick={() =>
                   leavePanel(() => {
-                    setDetailsAnchor(null)
+                    setOpenDetailsScope(null)
                     setDelegationTarget(null)
                     onAssignChange?.(false)
                     setReport(!showingReport)
@@ -1167,7 +1174,7 @@ export function StandInOverviewPage({
                 aria-expanded={Boolean(delegationAnchor)}
                 aria-controls={delegationAnchor ? 'stand-in-delegation-panel' : undefined}
                 onClick={event => {
-                  setDetailsAnchor(null)
+                  setOpenDetailsScope(null)
                   setDelegationTarget(
                     delegationAnchor ? null : { scope: detailsScope, anchor: event.currentTarget }
                   )
@@ -1181,14 +1188,13 @@ export function StandInOverviewPage({
                 label={t('standIn.workspace.details_title')}
                 status={feedbackSummary}
                 data-testid="stand-in-details-open"
-                ref={detailsTrigger}
+                ref={detailsOpen ? setAnchor : detailsTrigger}
                 aria-haspopup="dialog"
-                aria-expanded={!!detailsAnchor}
-                disabled={(!state.saved && state.loading) || state.saving}
-                onClick={event => {
-                  const anchor = event.currentTarget
-                  setDelegationTarget(null)
-                  setDetailsTarget(detailsAnchor ? null : { anchor, scope: detailsScope })
+                aria-expanded={detailsOpen}
+                disabled={detailsDisabled}
+                onClick={() => {
+                  if (detailsOpen) setOpenDetailsScope(null)
+                  else showDetails(detailsScope)
                 }}
               />
             )}
@@ -1303,7 +1309,7 @@ export function StandInOverviewPage({
                           roles={roles}
                           roleId={roleId}
                           deviceId={deviceId}
-                          chooseRole={(id, device) => chooseRole(id, device, true)}
+                          chooseRole={(id, device) => chooseRole(id, device, 'assign')}
                           onClose={() => {
                             onAssignChange?.(false)
                             setChooser({ mode: 'collapsed' })
@@ -1774,7 +1780,7 @@ export function StandInOverviewPage({
                     initialCreate={profile === 'create'}
                     onDeleted={() => {
                       setRoleId(undefined)
-                      setDetailsAnchor(null)
+                      setOpenDetailsScope(null)
                       if (primaryDeviceId && primaryDeviceId !== deviceId && onSelectLocation)
                         onSelectLocation(primaryDeviceId)
                       else reload()

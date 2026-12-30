@@ -440,6 +440,7 @@ function AccountStandInWorkspace({
   const [reportOpen, setReportOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
   // The workspace survives account updates that remount the overview on a new Executor.
+  const detailsState = useState<string | null>(null)
   const [openedSettingsRequest, setOpenedSettingsRequest] = useState<string>()
   const starterHome = !embedded && !scheduled && !creating && entry.kind === 'home'
   const api = useMemo(
@@ -810,6 +811,7 @@ function AccountStandInWorkspace({
       ) : api ? (
         <StandInOverviewPage
           key={JSON.stringify([ownerId, selectedDevice, contentRoute])}
+          detailsState={detailsState}
           ref={overview}
           rightWorkspaceAction={rightWorkspaceAction}
           stoppedContent={recoveryContent}

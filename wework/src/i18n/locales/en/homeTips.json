@@ -403,6 +403,11 @@
       "text": "To dictate a request, click the microphone and speak. Stop recording and check the text in the input box before sending."
     },
     {
+      "id": "assistantDetailsSidebar",
+      "module": "assistants",
+      "text": "In the desktop Assistants sidebar, right-click an assistant and choose Assistant details to see its status and recent activity."
+    },
+    {
       "id": "assistantDevice",
       "module": "assistants",
       "text": "To keep Issue tasks on this assistant’s device, disable cross-device execution in Manage assistant → Execution environment and save."

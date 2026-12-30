@@ -1253,6 +1253,27 @@ it('shows and announces only the current chat count across sessions and device a
   expect(screen.queryByTestId('stand-in-role-unread-count')).not.toBeInTheDocument()
 })
 
+it('opens the selected sidebar assistant details in the toolbar without entering settings', async () => {
+  const user = userEvent.setup()
+  const { props } = standInOverviewFixture([
+    { ...newStandInRole('device', 'reviewer'), name: 'Reviewer' },
+  ])
+  render(<div id="stand-in-sidebar-list" />)
+  render(
+    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+      <StandInOverviewPage {...props} initialDeviceId="device" primaryDeviceId="device" />
+    </RuntimeTaskLifecycleProvider>
+  )
+  const id = 'stand-in-overview-role-reviewer'
+  const row = await screen.findByTestId(id)
+  await user.pointer({ target: row, keys: '[MouseRight]' })
+  await user.click(await screen.findByTestId(id + '-details-menu'))
+  expect(await screen.findByTestId('stand-in-details-popover')).toHaveTextContent('Reviewer')
+  expect(screen.queryByTestId('stand-in-profile-panel')).toBeNull()
+  expect(screen.getByTestId('stand-in-details-open')).toHaveAttribute('aria-expanded', 'true')
+  expect(row).toHaveAttribute('aria-current', 'page')
+})
+
 it('opens a settings link once across an Executor remount and accepts a new link', async () => {
   const local = 'local-dev'
   const cloud = 'cloud-dev'

@@ -1,6 +1,6 @@
 import { projectRefKey } from './standInProjects'
 import { standInRoleChoices } from './standInRoleChoices'
-import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
+import { DesktopSidebarActionItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { createPortal } from 'react-dom'
 import { standInRoleName, type StandInRole } from '@/api/personalStandIn'
@@ -9,7 +9,7 @@ import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Check, Plus, UserRound } from 'lucide-react'
+import { ArrowLeft, Check, Plus, SlidersHorizontal, UserRound } from 'lucide-react'
 import { useMemo, type ComponentProps } from 'react'
 import { StandInDirectoryCreate } from './StandInDirectoryHeading'
 
@@ -176,6 +176,7 @@ function StandInRoleSelector({
   retiredRoles,
   matchDevice,
   chooseRole,
+  onDetails,
   onCreate,
 }: {
   sidebar?: boolean
@@ -189,6 +190,7 @@ function StandInRoleSelector({
   retiredRoles: ReadonlySet<string>
   matchDevice: boolean
   chooseRole(id?: string, device?: string): void
+  onDetails(id?: string, device?: string): void
   onCreate(trigger: HTMLElement): void
 }) {
   const { t } = useTranslation('common')
@@ -218,10 +220,17 @@ function StandInRoleSelector({
   if (sidebar) {
     const row = (name: string, selected: boolean, role?: StandInRole) => {
       const count = unreadCount(role)
+      const testId = role ? roleTestId(role) : 'stand-in-primary-open'
       return (
-        <DesktopSidebarNavItem
-          key={role ? roleTestId(role) : '@primary'}
-          testId={role ? roleTestId(role) : 'stand-in-primary-open'}
+        <DesktopSidebarActionItem
+          key={testId}
+          testId={testId}
+          action={{
+            label: t('standIn.workspace.details_title'),
+            icon: SlidersHorizontal,
+            testId: testId + '-details',
+            onSelect: () => onDetails(role?.id, role?.executionDeviceId),
+          }}
           label={name}
           tooltip={role ? roleScope(role).tooltip : primaryHelp}
           selected={selected && !inactive}
