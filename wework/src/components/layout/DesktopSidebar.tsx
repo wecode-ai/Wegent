@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
 import { buildRuntimeTaskRoute } from '@/lib/navigation'
 import { AssistantNavigationBadge, DesktopViewNavigation } from './DesktopViewNavigation'
@@ -88,6 +89,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
   props: DesktopSidebarProps
   setToolDialog: (dialog: ReactNode) => void
 }) {
+  recordComponentRenderDiagnostic('desktop-sidebar-content')
   const model = useDesktopSidebarModel(props)
   const worklistScrollTop = useRef(0)
   const {

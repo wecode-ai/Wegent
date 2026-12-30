@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { observeRowProximity } from '@wegent/collaboration/dom-events'
 import { SidebarRuntimeTaskStatus } from './SidebarRuntimeTaskStatus'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -205,6 +206,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   workspace,
   ...props
 }: RuntimeTaskRowProps) {
+  recordComponentRenderDiagnostic('sidebar-task-row')
   const { deviceId, deviceName, workspacePath, available, remoteHostId, repoUrl } = workspace
   const rowWorkspace = useMemo(
     () => ({ deviceId, deviceName, workspacePath, available, remoteHostId, repoUrl }),
@@ -290,6 +292,7 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
   delegatedChild = false,
   delegatedParentTaskId,
 }: RuntimeTaskRowContentProps) {
+  recordComponentRenderDiagnostic('sidebar-task-row-content')
   const { t } = useTranslation('common')
   const [optimisticMarked, setOptimisticMarked] = useState<{
     base: boolean

@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
 import { preferredEventSubscription } from '@/lib/sidebar-event-state'
@@ -68,6 +69,7 @@ export const SidebarRuntimeTaskStatus = memo(function SidebarRuntimeTaskStatus({
   unread,
   nowMs,
 }: StatusProps) {
+  recordComponentRenderDiagnostic('sidebar-runtime-task-status')
   const { t } = useTranslation('common')
   const selectStatus = useCallback(
     (snapshot: RuntimeTaskLifecycleSnapshot | null) => rowStatus(snapshot, task),
