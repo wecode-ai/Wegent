@@ -29,7 +29,7 @@ export function navigateWithin(
   host.navigate(location)
 }
 
-type NavigationWorkspace = {
+export type NavigationWorkspace = {
   workspace: CollaborationWorkspace | CollaborationWorkspaceNavigationContext
   canOpen: boolean
   isDefault?: boolean
