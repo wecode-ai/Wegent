@@ -621,6 +621,12 @@ export function createDesktopScenario({
         await control.command('click', `${page} [data-testid="interaction-list-item"]`)
         await openPendingContext()
         if (issueFixture) {
+          // The list unmounts the detail scroller. Wait for the original message before measuring it.
+          await control.command('waitFor', contextParagraph, {
+            text: CONTEXT,
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
           await waitForElementInsideScroller(
             control,
             contextParagraph,

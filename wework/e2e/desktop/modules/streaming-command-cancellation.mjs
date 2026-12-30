@@ -201,6 +201,13 @@ export function createStreamingCommandCancellationChecks({
         'The running-command stop task did not open',
         10_000
       )
+      // Task creation precedes the model call and native Shell startup.
+      await waitForValue(
+        size,
+        value => value > 0,
+        'The running command did not write its first heartbeat',
+        uiTimeoutMs
+      )
       await waitForValue(
         async () => ({ yielded: runningCommandYielded, size: await size() }),
         value => value.yielded && value.size > 0,

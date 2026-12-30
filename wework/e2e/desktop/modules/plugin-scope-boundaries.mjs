@@ -5,6 +5,7 @@ import { copyFile, lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/p
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { writeCodexConfig } from './desktop-build-flows.mjs'
+import { prepareNativeKeychainPreferences } from './native-keychain-preferences.mjs'
 import { declineInitialTelemetryConsent } from './preferences-automation-flows.mjs'
 import {
   assertComposerPluginPickerEntry,
@@ -354,6 +355,7 @@ export async function verifyPluginScopeBoundaries({
         await mkdir(path, { recursive: true, mode: 0o700 })
         assertWithin(root, await realpath(path))
       }
+      await prepareNativeKeychainPreferences(bHome)
       await writeCodexConfig(bCodex, control.url, '[features]\nplugins = true\n')
       await writeFile(
         join(bCodex, 'auth.json'),
