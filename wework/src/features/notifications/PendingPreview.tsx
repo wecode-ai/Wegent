@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { HoverCard } from '@/components/ui/hover-card'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ArrowRight, Bot, Folder, MessagesSquare } from 'lucide-react'
+import { ProjectActionLabel } from './IssueWaitingTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
 import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
 import { useOpenPendingQueue, usePendingSummary } from './usePendingQueue'
@@ -50,6 +51,11 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
               {label}
               {title && title !== question && ' · ' + title}
             </p>
+            {!request && project?.followUp && (
+              <p className="text-sm text-text-secondary">
+                <ProjectActionLabel action={project.followUp.kind} since={project.followUp.since} />
+              </p>
+            )}
             {request && target && <InteractionPrompt item={request} target={target} />}
             <InteractionQuestion testId="pending-preview-question">{question}</InteractionQuestion>
             {request && target && <RuntimeInteractionReply item={request} detail />}

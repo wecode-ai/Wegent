@@ -8152,6 +8152,10 @@
     "my_filter": "待我处理",
     "waiting_for": "等待{{name}}处理",
     "project_items": "项目待我处理",
+    "idle_unknown": "当前未检测到 AI 执行",
+    "idle_duration": "AI 已停止工作 {{duration}}",
+    "just_finished": "AI 刚刚结束执行",
+    "last_execution": "上次执行结束于 {{time}}",
     "waiting_duration": "在你这里 {{duration}}",
     "wait_unknown": "交接时间未记录",
     "since": "交接于 {{time}}",
@@ -8166,6 +8170,8 @@
     "delivering": "回答已保存，等待 AI 接收"
   },
   "interactions": {
+    "project_follow_up_hint": "你是事项创建人。请查看执行记录，决定是否需要继续推进。",
+    "project_progress": "请查看 AI 执行进度",
     "project_review": "请确认处理结果",
     "project_review_hint": "如需修改，请在讨论中说明要求。",
     "project_reply": "请回复讨论",

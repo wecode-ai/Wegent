@@ -650,6 +650,7 @@ export function RuntimeInteractionsPage({
                       question={entry.question}
                       waitingSince={entry.waitingSince}
                       projectAction={entry.projectAction}
+                      followUp={entry.followUp}
                       dismissed={entry.dismissed}
                       historyLabel={history ? historyStatus(entry) : null}
                       draftLabel={
@@ -925,6 +926,7 @@ export function RuntimeInteractionsPage({
                           active={active && showContext}
                           issueHeaderActions={issueHeaderActions}
                           projectAction={row.projectAction}
+                          followUp={row.followUp}
                         />
                       </ReplyDestinationContext.Provider>
                     </WorkbenchErrorBoundary>

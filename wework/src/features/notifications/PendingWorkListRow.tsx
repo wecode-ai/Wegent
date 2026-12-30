@@ -2,10 +2,9 @@ import { memo, type Ref } from 'react'
 import { CircleCheck, CircleMinus, X } from 'lucide-react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Tooltip } from '@/components/ui/tooltip'
-import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
-import { IssueWaitingTime } from './IssueWaitingTime'
+import { IssueWaitingTime, ProjectActionLabel } from './IssueWaitingTime'
 import type { PendingWorkRow } from './pendingWorkRows'
 
 export function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label: string }) {
@@ -31,6 +30,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   question,
   waitingSince,
   projectAction,
+  followUp,
   dismissed,
   historyLabel,
   draftLabel,
@@ -50,6 +50,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   | 'question'
   | 'waitingSince'
   | 'projectAction'
+  | 'followUp'
   | 'dismissed'
 > & {
   ref?: Ref<HTMLButtonElement>
@@ -63,7 +64,6 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   onSelect: (id: string) => void
   onDismiss: (id: string) => void
 }) {
-  const { t } = useTranslation('common')
   const history = historyLabel !== null
   const heading = question || title
   const showSummary = title && title !== heading
@@ -133,9 +133,14 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           {!history && source === 'project' && (projectAction || waitingSince) && (
             <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
               {projectAction && (
-                <span className="font-medium">{t(`interactions.project_${projectAction}`)}</span>
+                <span className="font-medium">
+                  <ProjectActionLabel
+                    action={followUp?.kind ?? projectAction}
+                    since={followUp?.since}
+                  />
+                </span>
               )}
-              {waitingSince && <IssueWaitingTime since={waitingSince} />}
+              {!followUp && waitingSince && <IssueWaitingTime since={waitingSince} />}
             </span>
           )}
         </span>

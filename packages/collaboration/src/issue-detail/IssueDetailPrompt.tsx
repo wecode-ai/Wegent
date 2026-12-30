@@ -1,13 +1,13 @@
-import { createContext, useContext, useMemo } from 'react'
+import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { Button } from '../markdown/Button'
 import type { IssueDetailModel } from './useSharedIssueDetailModel'
 
 export const IssueDetailPromptContext = createContext<{
   projectId: string
   issueId: string
-  title: string
+  title: ReactNode
   hint: string
-  transition?: { from: string; to: string; label: string; testId: string }
+  transition?: { from: string; to: string; label: string; testId: string; secondary?: boolean }
 } | null>(null)
 
 // An embedded Issue may open another detail. Keep its prompt on the original Issue.
@@ -39,6 +39,7 @@ export function IssueDetailPrompt({ model }: { model: IssueDetailModel }) {
             <Button
               type="button"
               size="sm"
+              variant={action.secondary ? 'outline' : 'primary'}
               className="ml-auto"
               data-testid={action.testId}
               disabled={fieldSaves.pendingFields.has('status') || status !== action.from}

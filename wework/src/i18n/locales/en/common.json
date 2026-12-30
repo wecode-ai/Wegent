@@ -8171,6 +8171,10 @@
     "my_filter": "Needs my input",
     "waiting_for": "Waiting for {{name}}",
     "project_items": "Project work needing you",
+    "idle_unknown": "No active AI run detected",
+    "idle_duration": "AI has been idle for {{duration}}",
+    "just_finished": "The AI run just ended",
+    "last_execution": "Last run ended at {{time}}",
     "waiting_duration": "With you for {{duration}}",
     "wait_unknown": "Handoff time not recorded",
     "since": "Handed over at {{time}}",
@@ -8185,6 +8189,8 @@
     "delivering": "Answer saved, awaiting AI acceptance"
   },
   "interactions": {
+    "project_follow_up_hint": "You created this issue. Check the run and decide whether to continue.",
+    "project_progress": "Check AI progress",
     "project_review": "Review the result",
     "project_review_hint": "If changes are needed, describe them in the discussion.",
     "project_reply": "Reply to the discussion",
