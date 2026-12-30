@@ -163,12 +163,14 @@ export function useRuntimeWorkLists({
   )
 
   const loadMissingWork = useCallback(
-    ({ address, projectKey, inventorySnapshot, workspaceFromTask }: ConversationItem) => {
+    (item: ConversationItem) => {
+      const { address, projectKey, inventorySnapshot, workspaceFromTask, unlistedInboxTask } = item
       const { deviceId } = address
-      const confirmed = !!projectKey || workspaceFromTask
+      // Listed standalone tasks can also be newer than the sidebar.
+      const confirmed =
+        !!projectKey || workspaceFromTask || (inventorySnapshot !== undefined && !unlistedInboxTask)
       // An inbox address alone needs only the device's initial sidebar load.
       if (!confirmed && workByDeviceRef.current[deviceId]) return
-      // A live task lookup or a confirmed project can be newer than the visible list.
       const observation = inventorySnapshot ?? address.taskId
       const pending = pendingReads.current.get(deviceId)
       if (

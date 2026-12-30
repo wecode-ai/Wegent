@@ -1796,7 +1796,10 @@ describe('creating a conversation on the only computer', () => {
     'refreshing',
     'interrupted',
     'inbox-only',
+    'inbox-only-stale',
     'standalone',
+    'standalone-stale',
+    'standalone-refreshing',
     'listed',
     'lookup',
     'lookup-stale',
@@ -1806,7 +1809,8 @@ describe('creating a conversation on the only computer', () => {
     const base = workFor(deviceId).chats[0]!
     const task = { ...base.tasks[0]!, taskId: 'new-overview-task', workspacePath: '/checkout' }
     const inboxTasks = [task, { ...task, taskId: 'other-inbox-task' }]
-    const standalone = scenario === 'standalone'
+    const standalone = scenario.startsWith('standalone')
+    const inboxOnly = scenario.startsWith('inbox-only')
     const workspace = {
       ...base,
       tasks: standalone || scenario === 'listed' ? inboxTasks : [task],
@@ -1832,11 +1836,11 @@ describe('creating a conversation on the only computer', () => {
       id === deviceId ? pending.promise : Promise.resolve(workFor(id))
     )
     const inbox =
-      scenario === 'inbox-only' || standalone || scenario === 'listed'
+      inboxOnly || standalone || scenario === 'listed'
         ? projectAssistantWork(
             [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
             {
-              work: scenario === 'inbox-only' ? undefined : work,
+              work: inboxOnly ? undefined : work,
               inbox: {
                 items: inboxTasks.map(entry => ({
                   taskId: entry.taskId,
@@ -1859,6 +1863,12 @@ describe('creating a conversation on the only computer', () => {
       : (inbox?.[0]?.item ?? flattenConversations(work)[0]!)
     const other = inbox ? inbox[1]!.item : item
     for (const row of [item, other, item, other, item]) await act(() => state.openConversation(row))
+    if (scenario === 'inbox-only-stale') {
+      expect(mocks.listWork).not.toHaveBeenCalled()
+      expect(state.selectedWorkspace).toBeNull()
+      expect(state.selectedProject).toBeNull()
+      return
+    }
     expect(mocks.listWork).toHaveBeenCalledTimes(1)
     expect(state.selectedProject).toBeNull()
     if (scenario === 'interrupted') await act(() => state.startNewConversation())
@@ -1866,7 +1876,8 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedProject).toEqual(scenario === 'interrupted' || standalone ? null : project)
     if (scenario.endsWith('refreshing')) {
       await act(async () => earlier.resolve(workFor(deviceId)))
-      expect(state.selectedProject).toEqual(project)
+      expect(state.selectedProject).toEqual(standalone ? null : project)
+      expect(state.selectedWorkspace).toEqual(workspace)
     }
     if (inbox) {
       await act(() => state.openConversation(other))
