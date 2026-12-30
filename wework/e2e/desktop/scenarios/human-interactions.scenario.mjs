@@ -30,7 +30,12 @@ import {
   handleDismissAllModel,
   verifyDismissAll,
 } from '../modules/human-interaction-dismiss-all.mjs'
-import { verifyPendingPreview, verifyTaskNavigation } from '../modules/workbench-navigation.mjs'
+import {
+  readReplyPresentation,
+  selectDesktopView,
+  verifyPendingPreview,
+  verifyTaskNavigation,
+} from '../modules/workbench-navigation.mjs'
 import {
   reopenClearedInbox,
   verifyPendingInteractionsTab,
@@ -178,7 +183,7 @@ export function createDesktopScenario({
         })
       }
       await verifyPendingInteractionsTab(control, 0, { openFromMenu: true })
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       await createSingleRootLocalProject(control, workspacePath, 'human-interactions')
       await selectE2EModel(control)
       if (checkpoint === 'human-interactions-issue') {
@@ -371,8 +376,9 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, '03-expanded-quick-reply-draft.png')
       await control.command('click', '[data-testid="interaction-notice-dismiss"]')
+      let previewPresentation
       if (checkpoint === 'human-interactions') {
-        await verifyPendingPreview(control, {
+        previewPresentation = await verifyPendingPreview(control, {
           question: QUESTION,
           context: CONTEXT,
           draft: ANSWER,
@@ -423,6 +429,13 @@ export function createDesktopScenario({
         await control.command('waitFor', `${page} [data-testid="interaction-reply"]`, {
           visible: true,
         })
+        if (previewPresentation) {
+          assert.deepEqual(
+            await readReplyPresentation(control, page, 'interaction-question'),
+            previewPresentation,
+            'Opening a question keeps its text, reply destination and typography'
+          )
+        }
         await captureScreenshot(control, '05-request-processing.png')
       }
       await openPendingContext()

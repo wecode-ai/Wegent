@@ -224,6 +224,20 @@ export async function openAssistantSchedules(control, timeoutMs) {
   return schedules
 }
 
+export async function readReplyPresentation(control, surface, questionId) {
+  const question = surface + ' [data-testid="' + questionId + '"]'
+  const prompt = await control.command('getText', surface + ' [data-testid="interaction-prompt"]', {
+    visible: true,
+  })
+  assert.ok(prompt.trim(), 'The reply destination must be visible before sending')
+  return {
+    prompt,
+    text: await control.command('getText', question),
+    fontSize: await control.command('getComputedStyleValue', question, { value: 'font-size' }),
+    lineHeight: await control.command('getComputedStyleValue', question, { value: 'line-height' }),
+  }
+}
+
 export async function verifyPendingPreview(control, { question, context, draft, timeoutMs }) {
   const preview = '[data-testid="workspace-rail-header"] [data-testid="pending-preview"]'
   const card = '[data-testid="pending-preview-card"]'
@@ -266,6 +280,7 @@ export async function verifyPendingPreview(control, { question, context, draft, 
   await control.command('hover', preview, visible)
   await control.command('waitFor', input, visible)
   assert.equal(await control.command('getValue', input), draft, 'Quick reply must retain the draft')
+  const presentation = await readReplyPresentation(control, card, 'pending-preview-question')
   await control.command('click', preview, visible)
   await control.command('waitFor', selected, visible)
   assert.equal(
@@ -286,4 +301,5 @@ export async function verifyPendingPreview(control, { question, context, draft, 
     visible
   )
   await control.command('waitFor', preview, { ...visible, text: question })
+  return presentation
 }

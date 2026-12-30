@@ -373,8 +373,9 @@ desktop UI is denser.
 App-shell tabs are `28px` high with a `10px` outer radius, an `8px` inner radius
 for hover and selection, `8px` horizontal padding, an `8px` icon-label gap and
 `14px` text. Use secondary text for inactive tabs and primary text for the
-active tab. Close controls may reveal on hover or focus and must remain
-keyboard accessible.
+active tab. Reserve space for the close button to the right of the title on
+closable workspace tabs. Reveal it on hover or visible keyboard focus, even
+on the active tab. Keep it visible on touch devices.
 
 For mutually exclusive settings and filters within one view, see
 [sliding segmented controls](#68-sliding-segmented-controls).
@@ -417,8 +418,8 @@ Use secondary text for resting toolbar icons. Preserve hover, selection and
 focus feedback.
 
 In the upper left of the 48px window bar, show one keyboard-accessible
-pending preview. Use only a small source icon and a gray summary on a
-lightly tinted background. Omit arrows and extra labels. Show the source
+pending preview. Use only a small source icon and a gray summary in a
+transparent, thin-bordered 28px control. Omit arrows and extra labels. Show the source
 on hover. Keep the icon and short summaries still. When the text overflows,
 pause briefly at the start, scroll horizontally to the end, pause again and
 return to the start. Pause automatic scrolling on hover, focus or manual
@@ -450,17 +451,20 @@ Show a hint when the list is empty. Scroll only the list and keep Manage
 workbenches below a divider at the bottom of the menu.
 
 Below the title, place Task, Assistants, Collaboration and Pending in a single
-32px tab strip. Use a full-width bottom border and underline the selected tab.
-Move the underline to the next tab as the previous view fades out over 150ms.
+tab strip with equal columns and a thin bottom divider. Center the 14px label
+and its count together with a 4px gap. Mark the active column with a centered
+32px by 2px underline. Tint only unselected tabs on hover, inset by 4px.
+When space is tight, replace labels with 16px icons and keep accessible names and counts.
+Slide the underline immediately over 300ms. Let the browser present
+the first frame before changing views and fade in the destination over 150ms.
 Switch immediately when reduced motion is enabled.
 Restore each view’s last selected page when switching sidebar views. Keep
 the number of top tabs stable. In Task, Assistants and Collaboration,
 More tools → Open in new tab opens the current page separately. Use its top
 tab to return to that page.
 
-Use the same neutral count badges in tabs and the assistant list. Set the
-text to sidebar secondary and tint the surface with 7% sidebar primary.
-Keep digits tabular and columns stable as the counts change.
+Place 12px tabular counts in neutral badges after the sidebar tab labels. Cap the visible count at 99+ and keep columns stable as counts
+change. Retain neutral badge backgrounds in lists.
 Show sidebar badges only for positive counts. Hide the entire badge
 when the count is zero or unknown.
 

@@ -242,17 +242,26 @@ export function historyParts<T>(rows: T[]): { history: T[]; tail: T[] } {
 
 /** Keep both hits and misses for an immutable prefix, including assistant-only pages. */
 export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
+  // Multiple subscribers can inspect the same batch before it becomes history.
+  const batches = new WeakMap<T[], number>()
+  function latestIn(rows: T[]) {
+    if (rows.length <= 1) return rows.length && matches(rows[0]) ? 0 : -1
+    const cached = batches.get(rows)
+    if (cached !== undefined) return cached
+    const index = lastHistoryIndex(rows, matches)
+    batches.set(rows, index)
+    return index
+  }
   const indices = createHistoryFold<T, number>((rows, previous, history) => {
-    const latest = lastHistoryIndex(rows, matches)
+    const latest = latestIn(rows)
     return latest < 0 ? (previous ?? -1) : history.length - rows.length + latest
   })
   return (rows: T[]) => {
-    if (rows.length === 0) return -1
-    if (rows.length === 1) return matches(rows[0]) ? 0 : -1
+    if (rows.length <= 1) return latestIn(rows)
     // A live hit supersedes every older match, even on a cold snapshot.
     const tail = appends.get(rows)?.tail as T[] | undefined
     if (tail) {
-      const latest = lastHistoryIndex(tail, matches)
+      const latest = latestIn(tail)
       if (latest >= 0) return rows.length - tail.length + latest
     }
     return indices(rows).index

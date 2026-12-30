@@ -357,6 +357,32 @@ it('rechecks cloud membership on directory reentry without reloading the local c
     expect(list).toHaveBeenCalledOnce()
 })
 
+it('refreshes only stale cloud projects after a failed cloud directory refresh', async () => {
+  const cloud = apiFor(cloudWorkspace, [project])
+  const localProject = { ...project, id: 'local-project', project_store: 'local' as const }
+  const local = apiFor(localWorkspace, [localProject])
+  local.projects.location = 'local'
+  const sources = [local, cloud]
+  const home = { ...location, projectId: null, workspaceId: null }
+  await render(sources, home)
+  vi.mocked(cloud.projects.list).mockRejectedValueOnce(new Error('offline'))
+  await render(sources, { ...home, rootView: 'projects' })
+  expect(currentState().navigationIncomplete).toBe(true)
+  expect(currentState().navigationProjects).toEqual([localProject, project])
+
+  await render(sources, location)
+  expect(currentState().navigationIncomplete).toBe(true)
+  expect(cloud.projects.list).toHaveBeenCalledTimes(2)
+
+  vi.mocked(local.projects.list).mockRejectedValueOnce(new Error('local unavailable'))
+  vi.mocked(cloud.projects.list).mockResolvedValueOnce([])
+  await render(sources, home)
+  expect(currentState().navigationProjects).toEqual([localProject])
+  expect(currentState().navigationIncomplete).toBe(false)
+  expect(local.projects.list).toHaveBeenCalledOnce()
+  expect(cloud.projects.list).toHaveBeenCalledTimes(3)
+})
+
 it('reuses the cache when the navigation source identities are unchanged', async () => {
   const cloudApi = apiFor(cloudWorkspace, [project])
   await render([cloudApi])

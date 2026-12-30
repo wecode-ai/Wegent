@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   issueAwaitsUser,
+  issueCreatorFollowUp,
   issueWaitingSince,
   issueHumanAssignees,
   issueNeedsUser,
@@ -170,6 +171,21 @@ describe('Issue participation', () => {
         7
       )
     ).toBe('2026-11-08T03:00:00Z')
+  })
+  it('distinguishes idle AI follow-up from personal review and explicit requests', () => {
+    const item = {
+      status: 'in_review',
+      created_by_user_id: 7,
+      assignee_agent_id: 'agent',
+      execution_state: 'succeeded',
+      human_waiting_since: '2026-11-08T03:00:00Z'
+    }
+    expect(issueCreatorFollowUp(item)).toEqual({ kind: 'idle', since: item.human_waiting_since })
+    expect(issueCreatorFollowUp({ ...item, human_waiting_since: null })).toEqual({ kind: 'idle', since: null })
+    expect(issueCreatorFollowUp({ ...item, execution_state: 'queued' })).toEqual({ kind: 'progress', since: null })
+    expect(issueCreatorFollowUp({ ...item, execution_state: 'running' })).toBeNull()
+    expect(issueCreatorFollowUp({ ...item, assignee_user_id: 7 })).toBeNull()
+    expect(issueCreatorFollowUp({ ...item, human_requests: [request] })).toBeNull()
   })
   it('does not infer AI activity from the Issue business status or absence of questions', () => {
     for (const status of ['pending', 'in_progress', 'in_review']) {

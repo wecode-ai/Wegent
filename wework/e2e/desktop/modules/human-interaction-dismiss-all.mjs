@@ -1,3 +1,4 @@
+import { withProjectRenderer } from './project-create-test-utils.mjs'
 import { openInteractionInbox, reopenClearedInbox } from './pending-interactions-tab.mjs'
 import { openSidebarTools } from './sidebar-tools.mjs'
 import assert from 'node:assert/strict'
@@ -66,6 +67,7 @@ export async function verifyDismissAll(control, timeoutMs, taskId) {
     await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
       text: question,
     })
+  await verifyPendingRowHover(control)
   const readUserMessages = async () => {
     const transcript = await requestExecutor(
       control,
@@ -103,4 +105,48 @@ export async function verifyDismissAll(control, timeoutMs, taskId) {
     await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
       text: question,
     })
+}
+
+/** Inspect a second question without switching away from the active reply. */
+async function verifyPendingRowHover(control) {
+  const row = `${PAGE} [data-testid="interaction-list-row"]:has([aria-pressed="false"])`
+  const content = row + ' [data-testid="interaction-list-item"]'
+  const dismiss = row + ' [data-testid="interaction-dismiss"]'
+  const geometry = async () =>
+    JSON.parse(
+      await control.command(
+        'getElementMetrics',
+        row +
+          ' [data-testid="interaction-list-title"], ' +
+          row +
+          ' [data-testid="interaction-list-time"]'
+      )
+    ).map(({ left, top, width, height }) => [left, top, width, height])
+  const background = () =>
+    control.command('getComputedStyleValue', row, { value: 'background-color' })
+  await withProjectRenderer(async (client, target) => {
+    const hover = async selector => {
+      const [rect] = JSON.parse(await control.command('getElementMetrics', selector))
+      await client({
+        action: 'command',
+        target,
+        method: 'Input.dispatchMouseEvent',
+        params: {
+          type: 'mouseMoved',
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        },
+      })
+      await control.command('waitFor', selector + ':hover', { timeoutMs: 3000 })
+    }
+    await hover(content)
+    const highlight = await background()
+    assert.notEqual(highlight, 'rgba(0, 0, 0, 0)', 'Hover highlights the entire pending item')
+    const before = await geometry()
+    assert.equal(before.length, 2)
+    await hover(dismiss)
+    assert.equal(await background(), highlight, 'Moving to dismiss keeps the row highlighted')
+    assert.deepEqual(await geometry(), before, 'The question and time must stay still')
+    assert.equal(await control.command('getAttribute', content, { value: 'aria-pressed' }), 'false')
+  }, 'main')
 }

@@ -152,65 +152,6 @@ export function threadCpuLowerBounds(events, window, possibleWindow = window) {
   return { threads: summarized, omittedThreads: Math.max(0, threads.size - summarized.length) }
 }
 
-/** Export only bounded native GC metadata, never arbitrary trace arguments. */
-export function summarizeRendererGcMetadata(trace, rendererPids, window) {
-  const pids = new Set(rendererPids)
-  const reasons = new Set([
-    'allocation failure',
-    'allocation limit',
-    'context disposal',
-    'idle task',
-    'memory pressure',
-    'memory reducer',
-    'memoryreducer',
-    'testing',
-    'finalize incremental marking via task',
-    'finalize incremental marking via stack guard',
-  ])
-  const result = {
-    events: 0,
-    reasons: {},
-    flags: {},
-    forcedEvents: 0,
-    maximumHeapBeforeBytes: 0,
-    maximumHeapAfterBytes: 0,
-  }
-  for (const event of trace.traceEvents) {
-    if (
-      !pids.has(event.pid) ||
-      (window && (event.ts + (event.dur ?? 0) < window.start || event.ts > window.end)) ||
-      !/^(?:MajorGC|MinorGC|V8\.GC)/.test(event.name) ||
-      typeof event.cat !== 'string' ||
-      !event.cat
-        .split(',')
-        .some(category =>
-          ['v8', 'disabled-by-default-v8.gc', 'devtools.timeline'].includes(category)
-        )
-    )
-      continue
-    const args = event.args?.data ?? event.args
-    if (!args || typeof args !== 'object') continue
-    result.events++
-    const reason =
-      typeof args.reason === 'string' && reasons.has(args.reason.toLowerCase())
-        ? args.reason.toLowerCase()
-        : Number.isInteger(args.reason) && args.reason >= 0 && args.reason <= 255
-          ? `code:${args.reason}`
-          : 'other'
-    result.reasons[reason] = (result.reasons[reason] ?? 0) + 1
-    if (Number.isInteger(args.flags) && args.flags >= 0 && args.flags <= 255)
-      result.flags[args.flags] = (result.flags[args.flags] ?? 0) + 1
-    if (args.forced === true) result.forcedEvents++
-    for (const [field, key] of [
-      ['usedHeapSizeBefore', 'maximumHeapBeforeBytes'],
-      ['usedHeapSizeAfter', 'maximumHeapAfterBytes'],
-    ])
-      if (Number.isSafeInteger(args[field]) && args[field] >= 0)
-        result[key] = Math.max(result[key], args[field])
-  }
-  return result
-}
-
 function retainPhaseEvents(events, turns) {
   if (events.length <= maximumPhaseEvents) return events
   const tasks = turns.map(turn => turn.task).filter(Boolean)
@@ -402,8 +343,14 @@ export async function archiveRendererAssets(report, { appBinary, userDataDirecto
   for (const node of report.cpuProfile?.nodes ?? []) include(node.callFrame?.asset)
   for (const node of report.allocations?.nodes ?? []) include(node.callFrame?.asset)
   for (const event of report.traceEvents ?? []) include(event.bundle)
-  for (const frames of Object.values(report.concurrentLongFrames ?? {})) {
-    for (const frame of frames) for (const script of frame.scripts ?? []) include(script.source)
+  for (const hotspot of report.singleTaskHotspots ?? []) include(hotspot.bundle)
+  for (const frames of [
+    report.idleLongFrames,
+    report.singleTaskLongFrames,
+    ...Object.values(report.concurrentLongFrames ?? {}),
+  ]) {
+    for (const frame of frames ?? [])
+      for (const script of frame.scripts ?? []) include(script.source)
   }
   const destination = join(directory, 'renderer-assets')
   await mkdir(join(destination, 'assets'), { recursive: true, mode: 0o700 })

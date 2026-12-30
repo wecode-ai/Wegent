@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use crate::device_identity::DeviceKindRow;
 use crate::device_identity::DeviceType;
 use crate::plugins_installed::write_coordination::PluginWriteLease;
-use crate::plugins_marketplace::db::KIND_COLUMNS;
 
 use super::EXCHANGE_FAILED;
 use super::connections::{self, AuthFailure};
@@ -36,11 +35,7 @@ const INSTALLED_PLUGINS_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_i
      AND kinds.id IN ({placeholders}) ORDER BY kinds.id";
 
 /// `_policy`: the active shared policy row, read by `enabled()` itself.
-const POLICY_ENABLED_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at FROM kinds \
+const POLICY_ENABLED_QUERY: &str = "SELECT kinds.json AS kinds_json FROM kinds \
      WHERE kinds.user_id = ? AND kinds.kind = 'ConnectorAuthPolicy' \
      AND kinds.namespace = 'plugin-auth' AND kinds.name = 'account' \
      AND kinds.is_active IS true LIMIT 1";
@@ -50,6 +45,32 @@ struct PolicyRow {
     /// The projection labels the column `kinds.json AS kinds_json`, so the
     /// derive must read that alias instead of the field name.
     #[mysql(rename = "kinds_json")]
+    json: Value,
+}
+
+#[derive(FromMysqlRow)]
+struct OwnerPolicy {
+    is_active: Option<bool>,
+    policy_id: Option<i64>,
+    policy_json: Option<Value>,
+}
+
+impl OwnerPolicy {
+    fn enabled(self) -> Result<bool, &'static str> {
+        if self.is_active != Some(true) {
+            return Err("plugin_auth_owner_unavailable");
+        }
+        // Only a missing policy defaults to enabled. An unreadable row must fail closed.
+        if self.policy_id.is_none() {
+            return Ok(true);
+        }
+        Ok(policy_enabled(&self.policy_json.ok_or(EXCHANGE_FAILED)?))
+    }
+}
+
+#[derive(FromMysqlRow)]
+struct GrantConnection {
+    id: i64,
     json: Value,
 }
 
@@ -79,14 +100,7 @@ pub(super) async fn reconcile_on(
             .await
             .map_err(|error| lease_code(&error))?;
     }
-    // The acquire-time `check()` above belongs to this same `_coordinate_owner`
-    // call (`plugin_account_connections.py:274-278`: `acquire_plugin_write_lock`
-    // then the owner read), so only the owner row is read here.
-    connections::owner_row(transaction, user_id)
-        .await
-        .map_err(failure_reason)?;
-    // `reconcile`'s own `enabled()` read (`plugin_auth_automation.py:84`).
-    if !enabled(transaction, user_id).await? {
+    if !owner_policy_enabled(transaction, user_id).await? {
         return Ok(json!({"success": true, (result_key): []}));
     }
     // `reconcile` resolves the identity before `grant_current_device`.
@@ -288,24 +302,41 @@ pub(super) async fn enabled<T: MysqlTransaction>(
         .fetch_optional(POLICY_ENABLED_QUERY, (user_id,))
         .await
         .map_err(|_| EXCHANGE_FAILED)?;
-    Ok(row.is_none_or(|row| {
-        row.json.get("spec").and_then(|spec| spec.get("enabled")) == Some(&Value::Bool(true))
-    }))
+    Ok(row.is_none_or(|row| policy_enabled(&row.json)))
 }
 
-/// `grant_current_device` (`plugin_auth_automation.py:139-152`): re-enters
-/// `_coordinate_owner`, re-reads the policy and the identity, and grants only
-/// for Cloud/Remote. Local/App performs the reads and then returns.
+fn policy_enabled(document: &Value) -> bool {
+    document.pointer("/spec/enabled") == Some(&Value::Bool(true))
+}
+
+// Under READ COMMITTED the owner or policy can change between reconciliation
+// and granting. Read both together at each authorization boundary.
+async fn owner_policy_enabled<T: MysqlTransaction>(
+    transaction: &mut T,
+    user_id: i64,
+) -> Result<bool, &'static str> {
+    let owner: Option<OwnerPolicy> = transaction
+        .fetch_optional(
+            "SELECT users.is_active, kinds.id AS policy_id, kinds.json AS policy_json \
+             FROM users LEFT JOIN kinds ON users.is_active IS TRUE AND kinds.user_id = users.id \
+             AND kinds.kind = 'ConnectorAuthPolicy' AND kinds.namespace = 'plugin-auth' \
+             AND kinds.name = 'account' AND kinds.is_active IS true \
+             WHERE users.id = ? LIMIT 1",
+            (user_id,),
+        )
+        .await
+        .map_err(|_| EXCHANGE_FAILED)?;
+    owner.ok_or("plugin_auth_owner_unavailable")?.enabled()
+}
+
 async fn grant_current_device<T: MysqlTransaction>(
     transaction: &mut T,
     lease: &PluginWriteLease<'_, brz_redis::RedisService>,
     user_id: i64,
     device_id: &str,
 ) -> Result<bool, &'static str> {
-    connections::coordinate_owner(transaction, lease, user_id)
-        .await
-        .map_err(failure_reason)?;
-    if !enabled(transaction, user_id).await? {
+    lease.verify_owned().await.map_err(|_| EXCHANGE_FAILED)?;
+    if !owner_policy_enabled(transaction, user_id).await? {
         return Ok(false);
     }
     let Some(identity) = route::identity_on(transaction, user_id, device_id)
@@ -318,6 +349,11 @@ async fn grant_current_device<T: MysqlTransaction>(
         return Ok(false);
     }
     let binding = route::device_binding_on(transaction, user_id, device_id).await?;
+    // No row can pass owns_installation for an explicitly empty scope.
+    // Otherwise refresh the connections after acquiring the installation leases.
+    if matches!(lease.installation_ids(), Some([])) {
+        return Ok(false);
+    }
     let logical = binding.logical_device_id.as_str();
     let rows = grant_connections(transaction, user_id).await?;
     let mut granted = false;
@@ -377,13 +413,11 @@ fn needs_device_grant(spec: &Value, logical: &str) -> bool {
 async fn grant_connections<T: MysqlTransaction>(
     transaction: &mut T,
     user_id: i64,
-) -> Result<Vec<DeviceKindRow>, &'static str> {
+) -> Result<Vec<GrantConnection>, &'static str> {
     transaction
         .fetch_all(
-            format!(
-                "SELECT {KIND_COLUMNS} FROM kinds WHERE kind='ConnectorConnection' \
-                 AND namespace='plugin-auth' AND user_id=? AND is_active IS true ORDER BY id"
-            ),
+            "SELECT id, json FROM kinds WHERE kind='ConnectorConnection' \
+             AND namespace='plugin-auth' AND user_id=? AND is_active IS true ORDER BY id",
             (user_id,),
         )
         .await
@@ -539,6 +573,32 @@ mod tests {
         let mut parameters: Vec<i64> = vec![432];
         parameters.extend([7_i64]);
         assert_eq!(parameters, vec![432_i64, 7_i64]);
+    }
+
+    #[test]
+    fn only_an_active_owner_without_a_policy_defaults_to_enabled() {
+        let check = |is_active, policy_id, policy_json| {
+            OwnerPolicy {
+                is_active,
+                policy_id,
+                policy_json,
+            }
+            .enabled()
+        };
+        assert_eq!(check(Some(true), None, None), Ok(true));
+        assert_eq!(
+            check(Some(false), None, None),
+            Err("plugin_auth_owner_unavailable")
+        );
+        assert_eq!(check(Some(true), Some(1), None), Err(EXCHANGE_FAILED));
+        for (enabled, expected) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(1), false),
+        ] {
+            let policy = json!({"spec": {"enabled": enabled}});
+            assert_eq!(check(Some(true), Some(1), Some(policy)), Ok(expected));
+        }
     }
 
     #[test]

@@ -282,8 +282,9 @@
   transform: rotate(90deg);
 }
 
+.collaboration-project-section-toggle > svg,
 .collaboration-workspace-section-heading:hover .collaboration-workspace-section-toggle > svg,
-.collaboration-workspace-section-heading:focus-within .collaboration-workspace-section-toggle > svg,
+.collaboration-workspace-section-heading:focus-within .collaboration-workspace-section-toggle > .collaboration-section-icon,
 .collaboration-workspace-section-toggle[aria-expanded='false'] > svg {
   opacity: 1;
 }
@@ -481,6 +482,7 @@ button.collaboration-sidebar-action:hover,
   transition: opacity 120ms ease-out;
 }
 
+.collaboration-group-tree .collaboration-workspace-actions,
 .collaboration-workspace-row:hover .collaboration-workspace-actions,
 .collaboration-workspace-row:focus-within .collaboration-workspace-actions,
 .collaboration-workspace-actions:has(button[aria-expanded='true']) {
@@ -5245,4 +5247,150 @@ button.collaboration-sidebar-action:hover,
     position: relative;
     bottom: auto;
   }
+}
+
+.collaboration-workspace-section-heading:has(.collaboration-project-section-toggle) .collaboration-workspace-section-actions {
+  position: static;
+  flex: none;
+  transform: none;
+}
+
+.collaboration-workspace-section-heading .collaboration-project-section-toggle {
+  padding-right: 4px;
+}
+
+.collaboration-dialog.collaboration-group-manager {
+  display: flex;
+  flex-direction: column;
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100dvh - 36px);
+  background: rgb(var(--color-bg-base));
+  color: rgb(var(--color-text-primary));
+  font-size: var(--text-base);
+}
+
+.collaboration-group-manager h2 {
+  margin: 0 0 6px;
+}
+
+.collaboration-group-manager p,
+.collaboration-manager-list h3 {
+  color: rgb(var(--color-text-secondary));
+  font-size: var(--text-sm);
+}
+
+.collaboration-manager-list {
+  min-height: 0;
+  overflow: auto;
+  margin-block: 12px;
+}
+
+.collaboration-manager-list h3 {
+  margin: 12px 0 4px;
+  font-weight: 500;
+}
+
+.collaboration-manager-row,
+.collaboration-manager-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.collaboration-manager-row {
+  min-height: 38px;
+  border-radius: 6px;
+  cursor: grab;
+}
+
+.collaboration-manager-row:hover {
+  background: rgb(var(--color-bg-hover));
+}
+
+.collaboration-manager-row > span:first-child svg {
+  width: 16px;
+  color: rgb(var(--color-text-secondary));
+}
+
+.collaboration-manager-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.collaboration-manager-row .collaboration-sidebar-action:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.collaboration-manager-row [aria-pressed='true'] svg {
+  fill: currentColor;
+  color: rgb(var(--color-text-primary));
+}
+
+.collaboration-manager-row label {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.collaboration-manager-footer {
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid rgb(var(--color-border));
+}
+
+.collaboration-platform-sidebar [data-sidebar-drop='true'],
+.collaboration-group-manager [data-sidebar-drop='true'] {
+  outline: 2px solid rgb(var(--color-focus));
+  outline-offset: -2px;
+}
+
+@media (max-width: 767px) {
+  .collaboration-manager-row .collaboration-sidebar-action,
+  .collaboration-manager-row label {
+    width: 44px;
+    min-height: 44px;
+  }
+  .collaboration-manager-row {
+    gap: 0;
+  }
+}
+
+.collaboration-manager-children {
+  padding-inline-start: 20px;
+}
+
+.collaboration-move-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 8px;
+  font-size: var(--text-sm);
+  color: rgb(var(--color-text-secondary));
+}
+
+.collaboration-move-notice span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collaboration-empty-group {
+  padding: 4px 12px 12px;
+  color: rgb(var(--color-text-secondary));
+  font-size: var(--text-sm);
+}
+
+.collaboration-project-section-toggle > svg.collaboration-heading-pin {
+  transform: none;
+  fill: currentColor;
+}
+
+.collaboration-workspace-tree + .collaboration-workspace-section-heading {
+  margin-top: 12px;
 }
