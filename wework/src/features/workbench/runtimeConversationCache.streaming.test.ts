@@ -1,6 +1,11 @@
 import { act, fireEvent, render } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
+import {
+  setComponentRenderDiagnosticPhase,
+  startComponentRenderDiagnosticCapture,
+  stopComponentRenderDiagnosticCapture,
+} from '@wegent/collaboration/conversation/conversationDiagnostics'
 import type { LiveTranscript } from '@/components/chat/useConversationSnapshot'
 import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import { getPlatform } from '@/lib/platform'
@@ -82,11 +87,16 @@ test('shows a pending append immediately when find takes over or the turn settle
   append(continuation)
   await advance(125)
   expect(paragraph.textContent).toBe(longReply)
+  startComponentRenderDiagnosticCapture()
+  setComponentRenderDiagnosticPhase('single-task-start')
   append(' after')
   append(' the')
   // A newer append is readable before its notification. Do not buffer it twice.
   append(' preview')
   expect(paragraph.textContent).toBe(longReply + ' after the preview')
+  setComponentRenderDiagnosticPhase('single-task-end')
+  const capture = stopComponentRenderDiagnosticCapture()
+  expect(capture?.phases[0].components['assistant-message'].renderCount).toBe(0)
   append(' before files')
   expect(paragraph.textContent).toBe(longReply + ' after the preview')
   act(() =>

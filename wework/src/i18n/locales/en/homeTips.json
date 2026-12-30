@@ -1331,6 +1331,11 @@
       "id": "messageGroupAssistant",
       "module": "assistants",
       "text": "If you own a group, ask your assistant in private to say hello to a member’s default assistant. You can read the reply and follow up in the same chat."
+    },
+    {
+      "id": "manageBrowserPasswords",
+      "module": "browser",
+      "text": "In the built-in browser, open More → Password manager to search, edit or delete logins saved on this device."
     }
   ]
 }

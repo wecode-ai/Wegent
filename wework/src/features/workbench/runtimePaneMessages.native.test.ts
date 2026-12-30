@@ -322,6 +322,30 @@ describe('native turn content settlement', () => {
     }
   })
 
+  test('publishes connector authorization to the pane even in the first text item', () => {
+    const subtaskId = 'login'
+    const turns = reduceRuntimeConversationTurns([], {
+      type: 'assistant_started',
+      taskId: address.taskId,
+      subtaskId,
+    })
+    const started = { turns, messages: projectRuntimeConversationTurns(turns) }
+    const transcriptOnly = (content: string) => {
+      const next = reduceRuntimeConversationTurns(turns, {
+        type: 'assistant_chunk',
+        subtaskId,
+        itemId: 'reply',
+        content,
+      })
+      return isTranscriptOnlyStreamingUpdate(started, {
+        turns: next,
+        messages: projectRuntimeConversationTurns(next),
+      })
+    }
+    expect(transcriptOnly('First words')).toBe(true)
+    expect(transcriptOnly('NEED_LOGIN\nconnectorSlug: account')).toBe(false)
+  })
+
   test.each(['native', 'platform'])(
     'shares %s history across repeated summary deliveries',
     mode => {
@@ -379,7 +403,8 @@ describe('native turn content settlement', () => {
           runtimeGeneratedUserMessage: { id, message, createdAt: 1000, source: {} },
         }
         handlers.onChatStart?.(delivery)
-        expect(snapshot().messages.slice(-2)).toMatchObject([
+        const started = snapshot()
+        expect(started.messages.slice(-2)).toMatchObject([
           { role: 'user', content: message },
           { role: 'assistant', content: '', status: 'streaming' },
         ])
@@ -390,6 +415,7 @@ describe('native turn content settlement', () => {
           content: 'OK',
         })
         const before = snapshot()
+        expect(isTranscriptOnlyStreamingUpdate(started, before)).toBe(true)
         handlers.onChatChunk?.({
           ...address,
           subtaskId,

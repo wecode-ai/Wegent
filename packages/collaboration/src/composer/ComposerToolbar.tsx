@@ -173,6 +173,8 @@ export function ComposerToolbar({
     const toolbar = toolbarRef.current
     if (!toolbar || typeof ResizeObserver === 'undefined') return
     const updateLayout = (width: number) => {
+      // A hidden composer has no layout. Keep its controls mounted until it has a width again.
+      if (width === 0) return
       setCompact(width < COMPACT_TOOLBAR_WIDTH)
       setHideLowPriorityStatusActions(width < LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH)
     }

@@ -1,3 +1,5 @@
+import { SidebarTools } from './SidebarTools'
+import { useSidebarServices } from './sidebarToolContext'
 import { Tooltip } from '@/components/ui/tooltip'
 import { getRuntimeConfig } from '@/config/runtime'
 import { useOptionalAppUpdate } from '@/features/app-update/app-update-context'
@@ -19,7 +21,7 @@ import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Download, Loader2, LogIn, Settings, UserRound } from 'lucide-react'
-import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useContext, useRef, useState, type RefObject } from 'react'
 import { DesktopSettingsMenu } from './DesktopSettingsMenu'
 
 export interface DesktopSidebarAccountSettingsOptions {
@@ -32,7 +34,7 @@ interface DesktopSidebarAccountProps {
   onOpenSettings: (options?: DesktopSidebarAccountSettingsOptions) => void
   onLogout: () => void
   containerRef?: RefObject<HTMLDivElement | null>
-  trailingActions?: ReactNode
+  showTools?: boolean
   compact?: boolean
 }
 
@@ -132,12 +134,12 @@ function SidebarAppUpdateButton({ onBeforeInstall }: { onBeforeInstall?: () => v
   )
 }
 
-export function DesktopSidebarAccount({
+export const DesktopSidebarAccount = memo(function DesktopSidebarAccount({
   user,
   onOpenSettings,
   onLogout,
   containerRef: containerRefProp,
-  trailingActions,
+  showTools = false,
   compact = false,
 }: DesktopSidebarAccountProps) {
   const { t } = useTranslation('common')
@@ -169,7 +171,7 @@ export function DesktopSidebarAccount({
   const containerRef = containerRefProp ?? internalContainerRef
   const AccountIcon = requiresCloudLogin ? LogIn : UserRound
   const settingsLabel = t('workbench.account_and_settings', '账户与设置')
-  const hasTools = !compact && Boolean(trailingActions)
+  const hasTools = !compact && showTools
   const separateActions = requiresCloudLogin || hasTools
   const openSettings = () => {
     setMenuOpen(false)
@@ -262,7 +264,7 @@ export function DesktopSidebarAccount({
               </ControlButton>
             )}
             {(!hasTools || !requiresCloudLogin) && menuTrigger}
-            {!compact && (hasAvailableAppUpdate || trailingActions) ? (
+            {!compact && (hasAvailableAppUpdate || hasTools) ? (
               <div
                 className={cn(
                   'flex shrink-0 items-center gap-1',
@@ -275,7 +277,7 @@ export function DesktopSidebarAccount({
                     <SidebarAppUpdateButton onBeforeInstall={() => setMenuOpen(false)} />
                   </div>
                 )}
-                {trailingActions}
+                {hasTools && <SidebarTools placement="account" />}
                 {hasTools &&
                   (requiresCloudLogin ? (
                     menuTrigger
@@ -353,5 +355,17 @@ export function DesktopSidebarAccount({
         />
       )}
     </>
+  )
+})
+
+export function WorkspaceSidebarAccount() {
+  const { user, onOpenSettings, onLogout } = useSidebarServices()
+  return (
+    <DesktopSidebarAccount
+      user={user}
+      onOpenSettings={onOpenSettings}
+      onLogout={onLogout}
+      showTools
+    />
   )
 }

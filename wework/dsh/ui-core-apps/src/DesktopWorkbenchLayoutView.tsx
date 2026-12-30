@@ -446,7 +446,7 @@ export function DesktopWorkbenchLayoutView({
                   onOpenRuntimeTask={openProjectSpaceRuntimeTask}
                   onMarkRuntimeTaskRead={taskReminders.markRuntimeTaskRead}
                   onArchiveRuntimeTasks={onArchiveChatConversations}
-                  onOpenSettings={options => openSettings(options)}
+                  onOpenSettings={openSettings}
                   onLogout={onLogout}
                   activeProjectRef={
                     ownedWorkspaceTab?.kind === 'board'
@@ -497,7 +497,7 @@ export function DesktopWorkbenchLayoutView({
                   onArchiveRuntimeTasks={onArchiveChatConversations}
                   onCancelRuntimeTask={onCancelRuntimeTask}
                   sendRuntimePaneMessage={sendRuntimePaneMessage}
-                  onOpenSettings={options => openSettings(options)}
+                  onOpenSettings={openSettings}
                   onLogout={onLogout}
                   activeProjectRef={
                     ownedWorkspaceTab?.kind === 'board'

@@ -64,6 +64,7 @@ import {
   cpuSnapshot,
   peakTenSecondCpuWindow,
   sampleInputThread,
+  summarizeInputScheduling,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -2341,6 +2342,7 @@ export function createDesktopScenario({
             console.warn('[renderer-profile] Long turn update', {
               status,
               ...timing,
+              inputScheduling: summarizeInputScheduling(report.singleTaskWindow.inputThread, task),
               longestBefore: stall?.longestBefore,
               longestAfter: stall?.longestAfter,
               longestGc: stall?.longestGc,
