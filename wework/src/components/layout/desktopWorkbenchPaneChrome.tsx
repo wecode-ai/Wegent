@@ -8,7 +8,6 @@ import {
 } from '@/components/topnav/TitlebarActionsPortal'
 import { rightPanelTitlebarWidth } from '@/components/topnav/useRightPanelTitlebarRef'
 import { Tooltip } from '@/components/ui/tooltip'
-import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, ArrowLeftRight, X } from 'lucide-react'
@@ -249,26 +248,15 @@ export function createDesktopWorkbenchPaneChrome(
       {panelChromeActions}
     </>
   ) : null
-  const conversationToolbarExtensions = currentRuntimeTask ? (
-    <DshMenuActions
-      args={{
-        deviceId: currentRuntimeTask.deviceId,
-        taskId: currentRuntimeTask.taskId,
-        workspacePath: currentRuntimeConversationSource?.workspacePath,
-      }}
-      buttonClassName={PANE_HEADER_BUTTON_CLASS}
-      location="conversation.toolbar"
-    />
-  ) : null
   const workspaceToolbarExtensions = (
-    <>
-      {conversationToolbarExtensions}
-      <WorkspaceToolbarExtensions
-        currentProject={currentProject}
-        environmentInfo={environmentInfo}
-        workspaceTarget={workspaceTarget}
-      />
-    </>
+    <WorkspaceToolbarExtensions
+      currentProject={currentProject}
+      environmentInfo={environmentInfo}
+      workspaceTarget={workspaceTarget}
+      deviceId={currentRuntimeTask?.deviceId}
+      taskId={currentRuntimeTask?.taskId}
+      workspacePath={currentRuntimeConversationSource?.workspacePath}
+    />
   )
   const conversationHeaderTitle =
     currentRuntimeConversationSource && runtimeTaskSummary && !activeLocalHarnessSession ? (

@@ -95,6 +95,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "goal",
     "lastTurnId",
     "lastRequestTurnId",
+    "managerContinuation",
     "modelSelection",
     "model_selection",
     "origin",

@@ -4,6 +4,7 @@ import {
   reduceRuntimeConversationTurns,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import type { RuntimeConversationTurn } from '@wegent/chat-core/runtime-conversation'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { createSubagentCollector } from './blocks/subagentTurns'
 import { SubagentAvatar } from './avatars/SubagentAvatar'
 import { getDisplayProcessingBlocks } from './assistantMessagePresentation'
@@ -189,11 +190,15 @@ describe('processing clock render isolation', () => {
     )
     const active = reply(row)
     const update = (message: WorkbenchMessage) => {
-      const live = message.status === 'streaming'
+      const snapshot = { messages: [message], turns: [] }
+      const batch =
+        message.status === 'streaming'
+          ? { getSnapshot: () => snapshot, subscribe: subscribeIdleResource }
+          : null
       render(
         <MainComposerActionContext.Provider value={{ label: 'Forward', append }}>
-          <BatchedAssistantMessageContext.Provider value={live ? { message } : null}>
-            {live ? active : reply(message)}
+          <BatchedAssistantMessageContext.Provider value={batch}>
+            {batch ? active : reply(message)}
           </BatchedAssistantMessageContext.Provider>
         </MainComposerActionContext.Provider>
       )

@@ -97,6 +97,7 @@ test('shows a pending append immediately when find takes over or the turn settle
   setComponentRenderDiagnosticPhase('single-task-end')
   const capture = stopComponentRenderDiagnosticCapture()
   expect(capture?.phases[0].components['assistant-message'].renderCount).toBe(0)
+  expect(capture?.phases[0].components['message-list'].renderCount).toBe(0)
   append(' before files')
   expect(paragraph.textContent).toBe(longReply + ' after the preview')
   act(() =>
@@ -127,6 +128,12 @@ test('shows a pending append immediately when find takes over or the turn settle
     })
     expect(list.getByTestId('conversation-find-input')).toBeInTheDocument()
     expect(paragraph.textContent?.endsWith(word)).toBe(true)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(paragraph.textContent?.endsWith(word)).toBe(true)
+    fireEvent.keyDown(window, {
+      key: 'f',
+      ...(getPlatform() === 'mac' ? { metaKey: true } : { ctrlKey: true }),
+    })
     append(' more')
     expect(paragraph.textContent?.endsWith(word)).toBe(true)
     await advance(150)

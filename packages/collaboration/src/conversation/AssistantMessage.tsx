@@ -12,6 +12,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import {
   isKnownTextAppend,
@@ -19,7 +20,16 @@ import {
 } from '@wegent/chat-core/runtime-conversation-turns'
 import { getAssistantContentPresentation } from '@wegent/chat-core'
 import { ChevronDown } from 'lucide-react'
-import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  Fragment,
+  memo,
+  use,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -198,10 +208,14 @@ function createAssistantMessageProjector() {
 }
 
 export const BatchedAssistantMessageContext = createContext<{
-  message: WorkbenchMessage
-  turn?: RuntimeConversationTurn
+  getSnapshot: () => {
+    messages: WorkbenchMessage[]
+    turns: RuntimeConversationTurn[]
+  }
+  subscribe: (listener: () => void) => () => void
 } | null>(null)
 
+const emptyBatch = () => null
 const RowReplyText = createContext<string | null>(null)
 const ProjectedReplyText = createContext<string | null>(null)
 const MemoAssistantMessage = memo(AssistantMessage)
@@ -240,12 +254,15 @@ function useBatchedReply(
 ) {
   const { message: row, runtimeTurn: rowTurn } = props
   const batch = subscribe && props.isActiveTurn ? use(BatchedAssistantMessageContext) : null
-  const live = batch?.message.id === row.id ? batch : null
+  const read = batch?.getSnapshot ?? emptyBatch
+  const snapshot = useSyncExternalStore(batch?.subscribe ?? subscribeIdleResource, read, read)
+  const tail = snapshot?.messages.at(-1)
+  const batched = tail?.id === row.id
   // Preserve any answers projected onto the row's tools.
-  const latest = live?.message ?? row
+  const latest = batched ? tail : row
   const message = latest.blocks === row.blocks ? latest : { ...latest, blocks: row.blocks }
-  const liveTurn = rowTurn && live?.turn?.id === rowTurn.id ? live.turn : undefined
-  const batched = Boolean(live)
+  const turn = batched ? snapshot?.turns.at(-1) : undefined
+  const liveTurn = rowTurn && turn?.id === rowTurn.id ? turn : undefined
   const stableRow = useMemo(
     () => batched && !props.isHistoricalTurn && canStreamReply(row, projection),
     [batched, props.isHistoricalTurn, row, projection]

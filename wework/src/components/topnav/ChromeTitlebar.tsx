@@ -1,3 +1,4 @@
+import { workspaceContentTab } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useSidebarWidth } from '@/components/layout/useResizableSidebar'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import {
@@ -348,16 +349,18 @@ function WorkspaceContentHeader({
 }
 
 function WorkspaceTitle({ multiple }: { multiple: boolean }) {
-  const { activeTab } = useWorkspaceTabs()
+  const tabs = useWorkspaceTabs()
+  const content = workspaceContentTab(tabs)
   const { t } = useTranslation('common')
-  const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, activeTab.id)
+  const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, content.id)
   const headerRef = usePortalTargetRef(id)
-  const sideId = getWorkspaceTabPortalTargetId(WORKBENCH_SIDE_HEADER_PORTAL_ID, activeTab.id)
+  const sideId = getWorkspaceTabPortalTargetId(WORKBENCH_SIDE_HEADER_PORTAL_ID, content.id)
   const sideHeaderRef = usePortalTargetRef(sideId)
   return (
     <>
       <div
         ref={headerRef}
+        inert={Boolean(tabs.backdrop)}
         id={id}
         data-testid="workbench-main-header"
         className={cn(
@@ -367,17 +370,18 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
       />
       {!multiple && (
         <div className="electron-titlebar-drag-region col-span-full hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex max-[560px]:peer-empty:empty:hidden sm:px-3">
-          {activeTab.kind !== 'board' && (
+          {content.kind !== 'board' && (
             <span className="truncate">
-              {activeTab.contentRoute.split('?')[0] === '/stand-in'
+              {content.contentRoute.split('?')[0] === '/stand-in'
                 ? t('workbench.assistant_view')
-                : activeTab.title}
+                : content.title}
             </span>
           )}
         </div>
       )}
       <div
         ref={sideHeaderRef}
+        inert={Boolean(tabs.backdrop)}
         id={sideId}
         data-testid="workbench-side-header"
         className="workspace-pane-header electron-titlebar-drag-region col-span-full flex h-full min-w-0 shrink-0 items-center overflow-hidden border-l border-border empty:hidden"
