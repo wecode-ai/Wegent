@@ -9,6 +9,8 @@ import {
 import { getSmartAppErrorMessage } from '@/lib/smart-app-error-message'
 import { normalizeBrowserUrl } from '@/lib/browser-url'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { queueSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import {
   canUseEmbeddedBrowser,
   navigateEmbeddedBrowser,
@@ -154,6 +156,54 @@ function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
   vi.mocked(invokeDesktopHost).mockClear()
   return { state, actions: result.current }
 }
+
+test('same-name previews in different task tabs own separate browsers', async () => {
+  const released = Promise.withResolvers<void>()
+  const update = vi.fn(async () => {
+    if (update.mock.calls.length === 2) released.resolve()
+    return false
+  })
+  vi.stubGlobal('weworkElectronLifecycle', { smartAppWindow: update })
+  const panes = ['first', 'second'].map(workspaceTabId => {
+    const { state, actions } = browserPanel(1)
+    const paneKey = 'blank:1'
+    const draftStore = createScopedDraftStore()
+    const { resources } = createDesktopPaneWorkspaceSession(state, paneKey, 1)
+    const service = createDesktopPaneBrowserService(state, resources)
+    queueSmartAppDevelopmentPreview(draftStore, paneKey, {
+      installationId: 'canvas',
+      displayName: 'Canvas',
+    })
+    const input = {
+      active: true,
+      workspaceTabId,
+      paneKey,
+      draftStore,
+      openBrowserTab: actions.openBrowserTab,
+      loadSmartPreview: vi.fn(),
+    } as unknown as DesktopPaneBrowserInput
+    service.reconcile(input)
+    service.reconcile(input)
+    return { service, read: () => state.getSnapshot().browserStates['browser:2'] }
+  })
+  try {
+    const [first, second] = panes
+    const survivor = second.read()
+    expect(first.read()?.developmentPreview?.displayName).toBe('Canvas')
+    expect(survivor?.developmentPreview?.displayName).toBe('Canvas')
+    expect(first.read()?.label).not.toBe(survivor?.label)
+    for (const { service } of panes) service.closeWorkspaceTabs(new Set(['first']))
+    expect(first.read()).toBeUndefined()
+    expect(second.read()).toBe(survivor)
+  } finally {
+    for (const { service } of panes) {
+      service.suspend()
+      service.disposePreviews()
+    }
+    await released.promise
+    vi.unstubAllGlobals()
+  }
+})
 
 test('refused reloads preserve the shared preview and a stale plugin dialog cannot report success', async () => {
   const { state, actions } = browserPanel(2)

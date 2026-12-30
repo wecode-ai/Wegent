@@ -97,7 +97,10 @@ import {
   appendRuntimeTerminalContext,
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
-import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
+import {
+  consumeNewChatComposerRequest,
+  requestWorkbenchNewChat,
+} from '@/lib/workbenchComposerFocus'
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type {
@@ -14743,10 +14746,13 @@ describe('WorkbenchProvider runtime tasks', () => {
 
   test('keeps rapid builder launches with their own new drafts even when panes activate out of order', async () => {
     const services = createWorkbenchServices()
-    const { result } = renderHook(useWorkbench, {
+    let active = false
+    const { result, rerender } = renderHook(useWorkbench, {
       wrapper: ({ children }) => (
         <WorkbenchProvider
-          taskRouteActive
+          taskRouteActive={active}
+          consumePluginTrials={active}
+          workspaceTabId="builder-tab"
           user={{ id: 1, user_name: 'alice', email: 'alice@example.test' }}
           services={services}
         >
@@ -14760,7 +14766,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       installationId,
       displayName: `Canvas ${installationId}`,
     }))
-    act(() => {
+    const launch = () => {
       for (const preview of previews) {
         queuePluginReferenceTrial({
           pluginName: 'builder',
@@ -14771,14 +14777,25 @@ describe('WorkbenchProvider runtime tasks', () => {
           developmentPreview: preview,
         })
       }
-    })
-    expect(consumeSmartAppDevelopmentPreview(draftStore, scopeKey)).toBeNull()
-    expect(consumeSmartAppDevelopmentPreview(createScopedDraftStore(), 'blank:2')).toBeNull()
-    for (const index of [1, 0]) {
-      const key = `blank:${index + 1}`
-      expect(draftStore.read(key).value).toContain(previews[index].displayName)
-      expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toEqual(previews[index])
-      expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toBeNull()
+    }
+    for (const offset of [0, 2]) {
+      act(launch)
+      if (!active) {
+        expect(draftStore.read('blank:1').value).toBe('')
+        active = true
+        rerender()
+      }
+      await waitFor(() => expect(result.current.projectChat.scopeKey).toBe(`blank:${offset + 2}`))
+      expect(consumeSmartAppDevelopmentPreview(draftStore, scopeKey)).toBeNull()
+      expect(consumeSmartAppDevelopmentPreview(createScopedDraftStore(), 'blank:2')).toBeNull()
+      for (const index of [1, 0]) {
+        const key = `blank:${offset + index + 1}`
+        expect(draftStore.read(key).value).toContain(previews[index].displayName)
+        expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toEqual(previews[index])
+        expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toBeNull()
+      }
+      expect(consumeNewChatComposerRequest('other-tab')).toBe(false)
+      expect(consumeNewChatComposerRequest('builder-tab')).toBe(true)
     }
   })
 

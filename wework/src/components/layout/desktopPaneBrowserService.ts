@@ -321,7 +321,7 @@ export function createDesktopPaneBrowserService(
         if (preview) {
           const viewId = crypto.randomUUID()
           const tab = next.openBrowserTab(null, undefined, {
-            label: preview.displayName,
+            label: `smart-app-preview:${viewId}`,
             developmentPreview: {
               installationId: preview.installationId,
               viewId,

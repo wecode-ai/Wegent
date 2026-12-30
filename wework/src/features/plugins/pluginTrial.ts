@@ -28,6 +28,7 @@ import { composerAppPluginKey } from './composerPluginMetadata'
 import { managedMarketplaceName } from './pluginMarketplaceIdentity'
 
 const PLUGIN_TRIAL_STORAGE_KEY = 'wework:pending-plugin-trial'
+const TRIAL_RANGE_KEY = `${PLUGIN_TRIAL_STORAGE_KEY}:range`
 export const PLUGIN_TRIAL_QUEUED_EVENT = 'wework:plugin-trial-queued'
 export const LOCAL_PLUGIN_SKILLS_CHANGED_EVENT = 'wework:local-plugin-skills-changed'
 export const FOCUS_PLUGIN_TRIAL_COMPOSER_EVENT = 'wework:focus-plugin-trial-composer'
@@ -72,11 +73,60 @@ function validTrialPreview({ developmentPreview, openInNewChat }: Partial<Pendin
   )
 }
 
+// The marketplace can finish several launches before the destination composer mounts.
+// Keep the single handoff unchanged and give overlapping launches their own slots.
+function trialSlot(index: number) {
+  return index === 0 ? PLUGIN_TRIAL_STORAGE_KEY : `${PLUGIN_TRIAL_STORAGE_KEY}:${index}`
+}
+
+function trialRange(): [number, number] {
+  const raw = window.sessionStorage.getItem(TRIAL_RANGE_KEY)
+  if (raw === null) return [0, 0]
+  const range: unknown = JSON.parse(raw)
+  if (
+    !Array.isArray(range) ||
+    range.length !== 2 ||
+    !Number.isSafeInteger(range[0]) ||
+    !Number.isSafeInteger(range[1]) ||
+    range[0] < 0 ||
+    range[0] > range[1] ||
+    range[1] < 1
+  )
+    throw new Error('Invalid pending plugin trial range')
+  return [range[0], range[1]]
+}
+
+function storeTrial(payload: PendingPluginTrial) {
+  const storage = window.sessionStorage
+  const [first, last] = trialRange()
+  const previous = storage.getItem(trialSlot(last))
+  if (last && previous === null) throw new Error('Missing pending plugin trial')
+  const raw = JSON.stringify(payload)
+  // Ordinary plugin choices can still replace a pending choice for the same composer.
+  if (
+    previous === null ||
+    (!last && !payload.developmentPreview && !JSON.parse(previous).developmentPreview)
+  ) {
+    storage.setItem(PLUGIN_TRIAL_STORAGE_KEY, raw)
+    return
+  }
+  const next = last + 1
+  if (!Number.isSafeInteger(next)) throw new Error('Invalid pending plugin trial index')
+  const slot = trialSlot(next)
+  storage.setItem(slot, raw)
+  try {
+    storage.setItem(TRIAL_RANGE_KEY, JSON.stringify([first, next]))
+  } catch (error) {
+    storage.removeItem(slot)
+    throw error
+  }
+}
+
 function queuePendingPluginTrial(payload: PendingPluginTrial): boolean {
   if (!validTrialPreview(payload)) return false
   const attempt = beginOperation('plugin.trial')
   try {
-    window.sessionStorage.setItem(PLUGIN_TRIAL_STORAGE_KEY, JSON.stringify(payload))
+    storeTrial(payload)
   } catch (error) {
     attempt.fail('request')
     throw error
@@ -304,11 +354,27 @@ export function queuePluginReferenceTrial({
   })
 }
 
+function takeTrial() {
+  const storage = window.sessionStorage
+  const [first, last] = trialRange()
+  const slot = trialSlot(first)
+  const raw = storage.getItem(slot)
+  if (raw === null) {
+    if (last) throw new Error('Missing pending plugin trial')
+    return null
+  }
+  if (first < last) {
+    storage.setItem(TRIAL_RANGE_KEY, JSON.stringify([first + 1, last]))
+    queueMicrotask(() => window.dispatchEvent(new Event(PLUGIN_TRIAL_QUEUED_EVENT)))
+  } else if (last) storage.removeItem(TRIAL_RANGE_KEY)
+  storage.removeItem(slot)
+  return raw
+}
+
 export function consumePluginTrial(): PendingPluginTrial | null {
-  const raw = window.sessionStorage.getItem(PLUGIN_TRIAL_STORAGE_KEY)
-  if (!raw) return null
-  window.sessionStorage.removeItem(PLUGIN_TRIAL_STORAGE_KEY)
   try {
+    const raw = takeTrial()
+    if (raw === null) return null
     const payload = JSON.parse(raw) as Partial<PendingPluginTrial>
     if (typeof payload.input !== 'string' || !payload.input.trim()) return null
     if (!validTrialPreview(payload)) return null

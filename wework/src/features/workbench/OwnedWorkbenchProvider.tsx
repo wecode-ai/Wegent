@@ -402,6 +402,7 @@ export function OwnedWorkbenchProvider({
   const applyQueuedPluginTrialToFreshChat = useApplyQueuedPluginTrialToFreshChat({
     getSnapshot: stateSource.getSnapshot,
     draftStore,
+    workspaceTabId,
     ownershipKey,
     dispatch,
     user,
