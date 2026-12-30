@@ -614,7 +614,7 @@ export function ProjectAgentConfiguration({
               clearLabel={closeLabel}
               value={search}
               onChange={setSearch}
-              testId="project-agent-search"
+              testId={composerOpen ? 'project-agent-roster-search' : 'project-agent-search'}
               clearTestId="project-agent-search-close"
             />
           </div>
