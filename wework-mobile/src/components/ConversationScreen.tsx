@@ -135,6 +135,7 @@ interface ConversationScreenProps {
   onRefreshConversation: () => Promise<void>
   refreshingConversation: boolean
   conversationActions: ConversationMenuActions
+  workspacePending?: boolean
   onNewConversation: () => void
   onOpenAdvancedModel: () => void
   onSelectDevice: (deviceId: string) => void
@@ -612,7 +613,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           />
         }
         onNewConversation={props.onNewConversation}
-        canCreateConversation={onlineDevices.length > 0}
+        canCreateConversation={!props.workspacePending && onlineDevices.length > 0}
         projectName={conversationProjectName}
         style={[styles.headerOverlay, { top: headerTop }]}
         title={props.currentTitle}

@@ -34,6 +34,7 @@ const runtime = vi.hoisted(() => ({
   taskRunningByKey: new Map<string, boolean>(),
   messages: [],
   currentAddress: null as { deviceId: string; taskId: string } | null,
+  workspacePending: false,
   selectedWorkspace: null,
   devices: [],
   clearError: vi.fn(),
@@ -556,6 +557,19 @@ describe('conversation archive navigation', () => {
         await pending
       })
   }
+
+  it('does not open a standalone draft while the active project is being verified', async () => {
+    runtime.workspacePending = true
+    try {
+      await act(() => renderer.update(<App />))
+      expect(conversation().props.workspacePending).toBe(true)
+      await act(() => conversation().props.onNewConversation())
+      expect(runtime.startNewConversation).not.toHaveBeenCalled()
+      expect(runtime.currentAddress).toBe(address)
+    } finally {
+      runtime.workspacePending = false
+    }
+  })
 
   it('returns to the list after the active archive clears its conversation', async () => {
     const complete = await beginArchive()

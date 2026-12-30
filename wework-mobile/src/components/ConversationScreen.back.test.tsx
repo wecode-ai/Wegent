@@ -225,6 +225,23 @@ describe('conversation keyboard layout and model navigation', () => {
     selectedProjectName: 'Repository',
   })
 
+  it('waits for workspace confirmation before offering a new conversation on another device', async () => {
+    const current = {
+      ...projectProps(),
+      isNew: false,
+      selectedWorkspace: null,
+      selectedProjectId: null,
+      selectedProjectName: null,
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...current} workspacePending />)
+    })
+    const header = () => renderer.root.findByType('Header' as never)
+    expect(header().props.canCreateConversation).toBe(false)
+    await act(() => renderer.update(<ConversationScreen {...projectProps()} isNew={false} />))
+    expect(header().props.canCreateConversation).toBe(true)
+  })
+
   it('selects only the current project when two projects share a directory', async () => {
     const handlers = projectProps()
     const workspaces = [6, 7].map(id => ({

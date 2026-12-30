@@ -542,7 +542,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                           navigation.goBack()
                       },
                     }}
+                    workspacePending={runtime.workspacePending}
                     onNewConversation={() => {
+                      if (runtime.workspacePending) return
                       const request = enterConversation()
                       runtime.startNewConversation(
                         runtime.selectedWorkspace ?? undefined,

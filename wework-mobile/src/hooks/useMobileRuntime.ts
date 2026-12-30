@@ -792,6 +792,35 @@ export function useMobileRuntime(
       })
   }, [publishAllDevices, reloadAllWork])
 
+  const selectConversationWorkspace = useCallback((item: ConversationItem) => {
+    const { deviceId } = item.address
+    // Resolve the row against the target inventory on render, after a device switch.
+    const source = { conversation: item }
+    openRead.current = { source, checked: false }
+    const snapshot = item.inventorySnapshot
+    setWaitingFor(
+      snapshot && snapshot > (verifiedSnapshots.current.get(deviceId) ?? 0) ? snapshot : undefined
+    )
+    setWorkspaceSelection(source)
+  }, [])
+
+  // A new assistant directory observation can refer to the already subscribed task.
+  const refreshActiveWorkspace = useCallback(
+    (item: ConversationItem) => {
+      const current = openRead.current?.source.conversation
+      if (!item.inventorySnapshot || !sameRuntimeAddress(currentAddressRef.current, item.address))
+        return
+      if (
+        current &&
+        sameRuntimeAddress(current.address, item.address) &&
+        (current.inventorySnapshot ?? 0) >= item.inventorySnapshot
+      )
+        return
+      selectConversationWorkspace(item)
+    },
+    [selectConversationWorkspace]
+  )
+
   const openConversation = useCallback(
     async (item: ConversationItem) => {
       selectionRevisionRef.current += 1
@@ -811,17 +840,16 @@ export function useMobileRuntime(
           publishSelectedDevice(deviceId)
         else preferredDeviceIdRef.current = deviceId
       }
-      // Resolve the row against the target inventory on render, after a device switch.
-      const source = { conversation: item }
-      openRead.current = { source, checked: false }
-      const snapshot = item.inventorySnapshot
-      setWaitingFor(
-        snapshot && snapshot > (verifiedSnapshots.current.get(deviceId) ?? 0) ? snapshot : undefined
-      )
-      setWorkspaceSelection(source)
+      selectConversationWorkspace(item)
       await subscribeAndRead(item.address)
     },
-    [activateTranscript, local, publishSelectedDevice, subscribeAndRead]
+    [
+      activateTranscript,
+      local,
+      publishSelectedDevice,
+      selectConversationWorkspace,
+      subscribeAndRead,
+    ]
   )
 
   // A report, pending item or linked task can be visible before the device list. Check once per open,
@@ -1274,6 +1302,8 @@ export function useMobileRuntime(
     currentTitle,
     selectedWorkspace,
     selectedProject,
+    workspacePending: needsSnapshot,
+    refreshActiveWorkspace,
     selectedDeviceId,
     allDevicesSelected,
     models,

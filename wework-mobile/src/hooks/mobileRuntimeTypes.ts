@@ -52,6 +52,8 @@ export interface MobileRuntimeState {
   archiveConversation: (address: RuntimeTaskAddress) => Promise<void>
   selectedWorkspace: RuntimeDeviceWorkspace | null
   selectedProject: RuntimeProjectRef | null
+  workspacePending: boolean
+  refreshActiveWorkspace: (item: ConversationItem) => void
   selectedDeviceId: string | null
   allDevicesSelected: boolean
   models: UnifiedModel[]
