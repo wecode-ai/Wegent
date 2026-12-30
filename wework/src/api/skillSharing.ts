@@ -148,8 +148,17 @@ export async function publishSkill(
   }
   if (previous && (!previous.owner || previous.id !== access.pluginId))
     throw new Error('Invalid owner')
+  const targets = new Set(change.targets.map(t => JSON.stringify([t.entityType, t.entityId])))
+  const removing =
+    access.targets.some(t => !targets.has(JSON.stringify([t.entityType, t.entityId]))) ||
+    (access.allowCopy && !change.allowCopy)
+  const changing =
+    removing ||
+    change.scope !== access.scope ||
+    access.targets.length !== targets.size ||
+    access.allowCopy !== change.allowCopy
   if (change.scope === 'private') {
-    if (previous) await update(change)
+    if (previous && changing) await update(change)
     return previous
   }
   if (!change.targets.length) throw new Error('Missing recipients')
@@ -160,17 +169,11 @@ export async function publishSkill(
     previous.snapshot.description === document.description &&
     previous.snapshot.body === document.body
   ) {
-    await update(change)
+    if (changing) await update(change)
     return previous
   }
   const version = previous ? nextVersion(previous.version) : '1.0.0'
   const file = await archive(slug, title, version, document)
-  const targets = new Set(change.targets.map(t => JSON.stringify([t.entityType, t.entityId])))
-  const removing =
-    access.targets.some(t => !targets.has(JSON.stringify([t.entityType, t.entityId]))) ||
-    (access.allowCopy && !change.allowCopy)
-  const changing =
-    removing || access.targets.length !== targets.size || access.allowCopy !== change.allowCopy
   if (previous) {
     const fresh = await api.getMarketplacePluginAccess(previous.id)
     if (fresh.accessRevision !== access.accessRevision) throw new Error('The access list changed')

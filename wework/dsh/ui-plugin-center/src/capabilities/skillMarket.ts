@@ -74,6 +74,8 @@ export function localIndex(skills: StandaloneSkill[], home: string, projectPath:
       origin,
       managed: canRemoveSkill(skill, home, projectPath),
       kind: origin.kind,
+      compatibility: origin.compatibility,
+      access: origin.compatibility ? 'downloaded' : undefined,
       title: origin.title || skill.name,
       description: skill.description,
       version: origin.version,
@@ -111,13 +113,16 @@ function catalogRows(
   cloud: SkillCloud | null,
   receipts: ReturnType<typeof readReceipts>,
   shares: Map<number, SharedSkill> | undefined,
-  checks: Map<string, PreviewCheck>
+  checks: Map<string, PreviewCheck>,
+  publications?: ReadonlyMap<string, SkillOrigin>
 ) {
   const rows = new Map(inventory.rows)
   if (!cloud) return [...rows.values()]
   const linked = new Set<number>()
   for (const row of inventory.rows.values()) {
-    const { publication, account, id } = row.origin!
+    const origin = publications?.get(row.key) ?? row.origin!
+    if (origin !== row.origin) rows.set(row.key, { ...row, origin, version: origin.version })
+    const { publication, account, id } = origin
     const owner = publication?.account === cloud.account
     const sharedId = owner
       ? publication.id
@@ -130,6 +135,8 @@ function catalogRows(
     linked.add(sharedId)
     rows.set(row.key, {
       ...row,
+      origin,
+      version: origin.version,
       share,
       author: share.author,
       changed: !owner && share.version !== row.version,
@@ -174,6 +181,7 @@ function catalogRows(
           rows.set(row.key, {
             ...row,
             ...data,
+            compatibility: changed && row.compatibility ? row.compatibility : compatibility,
             kind: 'wegent',
             title: item.displayName || item.name,
             version: receipt?.version,
@@ -207,7 +215,8 @@ export function useSkillMarket(
   cloud: SkillCloud | null,
   inventory: Inventory,
   home: string,
-  projectPath: string
+  projectPath: string,
+  publications?: ReadonlyMap<string, SkillOrigin>
 ) {
   const [view, setView] = useState<SkillSourceView>('available')
   const [history, setHistory] = useState([''])
@@ -235,8 +244,8 @@ export function useSkillMarket(
     [inventory, cloud, home, projectPath, page.data]
   )
   const items = useMemo(
-    () => catalogRows(inventory, cloud, receipts, shares.data, checks),
-    [inventory, cloud, receipts, shares.data, checks]
+    () => catalogRows(inventory, cloud, receipts, shares.data, checks, publications),
+    [inventory, cloud, receipts, shares.data, checks, publications]
   )
   return {
     items,

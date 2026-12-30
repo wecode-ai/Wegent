@@ -1,3 +1,4 @@
+import type { localCompatibility } from './skillCompatibility'
 import type { SkillRequirements } from '@/api/local/capabilities'
 import type { SkillCatalogEntry, WegentSkillSource } from '@/api/wegentSkillSource'
 export interface WegentSelection {
@@ -76,6 +77,7 @@ export function forgetInstallation(path: string) {
 
 export interface SkillOrigin {
   kind: 'created' | 'imported' | 'shared' | 'wegent'
+  compatibility?: ReturnType<typeof localCompatibility>
   title?: string
   version?: string
   account?: string

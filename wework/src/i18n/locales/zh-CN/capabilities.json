@@ -159,5 +159,6 @@
   "sharesFailed": "无法读取企业共享技能，请刷新重试。",
   "previousSource": "上一批 Wegent 技能",
   "nextSource": "下一批 Wegent 技能",
-  "snapshotLimit": "分享内容超过 32 KB，请精简描述或指令后再试。"
+  "snapshotLimit": "分享内容超过 32 KB，请精简描述或指令后再试。",
+  "useConfigured": "已配置，使用技能"
 }

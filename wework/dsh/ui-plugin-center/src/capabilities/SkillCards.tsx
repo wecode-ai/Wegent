@@ -170,7 +170,7 @@ export function SkillCard({
             {row.changed && <span>{t('updateAvailable')}</span>}
             {compatibility && (
               <span
-                data-testid={'wegent-compatibility-' + remote?.id}
+                data-testid={'wegent-compatibility-' + (remote?.id ?? origin?.id)}
                 title={t(compatibility)}
                 className={needsSetup(compatibility) ? 'text-amber-700 dark:text-amber-300' : ''}
               >
@@ -312,7 +312,7 @@ export function SkillDetails({
                   disabled={busy}
                   onClick={() => act('use', row)}
                 >
-                  {t('useSkill')}
+                  {t(compatibility && needsSetup(compatibility) ? 'useConfigured' : 'useSkill')}
                 </Button>
               )}
             </>

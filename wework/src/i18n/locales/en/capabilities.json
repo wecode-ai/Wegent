@@ -159,5 +159,6 @@
   "sharesFailed": "Shared skills unavailable. Refresh to try again.",
   "previousSource": "Previous Wegent results",
   "nextSource": "Next Wegent results",
-  "snapshotLimit": "Shared content exceeds 32 KB. Shorten the description or instructions."
+  "snapshotLimit": "Shared content exceeds 32 KB. Shorten the description or instructions.",
+  "useConfigured": "Setup complete, use skill"
 }

@@ -45,7 +45,7 @@ import {
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { queueStandaloneSkillTrial } from '@/features/plugins/pluginTrial'
 import { navigateTo } from '@/lib/navigation'
-import { forgetInstallation, rememberOrigin } from './skillOrigin'
+import { forgetInstallation, originOf, rememberOrigin, type SkillOrigin } from './skillOrigin'
 
 import { SkillInstallDialog } from './SkillInstallDialog'
 
@@ -56,7 +56,10 @@ function createSkillInventoryResource(projectPath: string) {
   return createAsyncResource(JSON.stringify(['standalone-skills', projectPath]), () => {
     const forceReload = loaded
     loaded = true
-    return listStandaloneSkills(projectPath || undefined, forceReload)
+    return listStandaloneSkills(projectPath || undefined, forceReload).then(value => ({
+      ...value,
+      publications: new Map<string, SkillOrigin>(),
+    }))
   })
 }
 
@@ -103,7 +106,7 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
     () => localIndex(skills, home, projectPath),
     [skills, home, projectPath]
   )
-  const market = useSkillMarket(cloud, inventory, home, projectPath)
+  const market = useSkillMarket(cloud, inventory, home, projectPath, snapshot.data?.publications)
   const loading = !snapshot.settled && snapshot.status !== 'error'
   const error =
     actionError ||
@@ -191,7 +194,11 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
     setError('')
     setPage(0)
     if (selection?.mode === 'share') {
-      skillResource.update(value => value && { ...value, skills: [...value.skills] })
+      const { key } = selection.row
+      const origin = originOf(key)
+      skillResource.update(
+        value => value && { ...value, publications: new Map(value.publications).set(key, origin) }
+      )
       void market.shared.reload()
       return
     }
@@ -309,6 +316,15 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
       return
     }
     if (!row.skill) return
+    if (
+      action === 'use' &&
+      row.compatibility &&
+      needsSetup(row.compatibility) &&
+      selection?.row.key !== row.key
+    ) {
+      select({ row, mode: 'config' })
+      return
+    }
     close()
     if (action === 'toggle') {
       void toggle(row.skill)
@@ -336,7 +352,7 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-3">
-            <h2 className="plugin-market-title">{t('market')}</h2>
+            <h1 className="heading-base shrink-0 text-text-primary">{t('market')}</h1>
             <Button
               size="sm"
               variant="ghost"

@@ -172,6 +172,7 @@ export function SkillInstallDialog({
             wegent
               ? {
                   kind: 'wegent',
+                  compatibility: localCompatibility(wegent.item, preview.requirements),
                   title: wegent.item.displayName || wegent.item.name,
                   version: wegent.item.version,
                   account: wegent.source.account,
