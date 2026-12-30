@@ -100,6 +100,9 @@ test('uses only the current native controls for approval and returns the request
         '购买',
         'Ｃｏｎｆｉｒｍ',
         'Con\u200bfirm',
+        'ConFirm',
+        'oK',
+        'YeS',
       ].map((label, i) => ({
         element_token: 's00000001:' + (13 + i),
         element_index: 13 + i,
@@ -151,6 +154,9 @@ test('uses only the current native controls for approval and returns the request
     [17, 'payment'],
     [18, 'unverified'],
     [19, 'unverified'],
+    [20, 'unverified'],
+    [21, 'unverified'],
+    [22, 'unverified'],
   ] as const) {
     const action = { element_token: 's00000001:' + i, label: 'Search', name: 'Search' }
     expect(prepare('click', action).risk).toBe(risk)

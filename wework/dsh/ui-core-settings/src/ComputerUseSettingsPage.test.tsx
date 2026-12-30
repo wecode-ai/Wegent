@@ -26,6 +26,7 @@ test('only a user request prompts, and live grants override a still-running driv
     currentTool: null,
     error: null,
   }
+  let copies = 0
   let prompts = 0
   const panes: string[] = []
   vi.mocked(invokeDesktopHost).mockImplementation(async method => {
@@ -37,7 +38,10 @@ test('only a user request prompts, and live grants override a still-running driv
       panes.push(method)
       return
     }
-    if (method === 'computerUse.copyPermissionAppPath') return
+    if (method === 'computerUse.copyPermissionAppPath') {
+      if (!copies++) throw new Error('Clipboard unavailable')
+      return
+    }
     if (method === 'computerUse.requestPermissions') {
       prompts++
       return
@@ -80,7 +84,16 @@ test('only a user request prompts, and live grants override a still-running driv
     await click('computer-use-setup')
     expect(screen.getByTestId('computer-use-setup-dialog')).toBeInTheDocument()
     expect(panes).toEqual([])
+    const dialog = screen.getByTestId('computer-use-setup-dialog')
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await click('computer-use-setup-copy-path')
+      expect(dialog).toHaveTextContent('workbench.computer_use_panel_guide_copy_failed')
+    } finally {
+      logError.mockRestore()
+    }
     await click('computer-use-setup-copy-path')
+    expect(dialog).not.toHaveTextContent('workbench.computer_use_panel_guide_copy_failed')
     expect(screen.getByText('workbench.computer_use_panel_guide_paste')).toBeInTheDocument()
     await click('computer-use-setup-allow-recording')
     expect(panes).toEqual(['computerUse.openScreenRecordingSettings'])

@@ -42,7 +42,6 @@ function normalizeLabel(text: string) {
   return text
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/[_\s-]+/g, ' ')
     .trim()
 }
@@ -54,7 +53,9 @@ function classify(row: Args): Control {
   const fields = [row.label, row.automation_id]
   if (!edit) fields.push(row.value, row.value_description)
   if (fields.some(v => v != null && (typeof v !== 'string' || v.length > 512))) return 'unverified'
-  const text = normalizeLabel(fields.join(' '))
+  const normalized = normalizeLabel(fields.join(' '))
+  // Split automation IDs for action matching, but keep mixed-case confirmations intact.
+  const text = normalized.replace(/([a-z])([A-Z])/g, '$1 $2')
   const risk = sensitive(
     text.replace(/\b(?:submit search|search submit)\b|提交[搜檢检][索尋]|搜[索尋]提交/giu, 'search')
   )
@@ -69,7 +70,7 @@ function classify(row: Args): Control {
   if (
     !text ||
     /^(?:ok|confirm|yes|确定|確定|确认|確認|是)$/iu.test(
-      typeof row.label === 'string' ? normalizeLabel(row.label) : text
+      typeof row.label === 'string' ? normalizeLabel(row.label) : normalized
     )
   )
     return 'unverified'

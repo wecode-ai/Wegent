@@ -204,7 +204,13 @@ export function ComputerUseSettingsPage() {
             status={status}
             disabled={saving || snapshot.status === 'error'}
             perform={mutate}
-            error={failure === 'permission' || snapshot.status === 'error' ? error : null}
+            error={
+              failure === 'permission' ||
+              failure === 'panel_guide_copy' ||
+              snapshot.status === 'error'
+                ? error
+                : null
+            }
           />
         )}
       </div>
