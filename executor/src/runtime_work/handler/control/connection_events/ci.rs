@@ -13,8 +13,8 @@ pub(in crate::runtime_work::handler) use scope::{
     canonical_target, workspace_repositories, REPOSITORIES, TARGET,
 };
 
-const GITHUB: &str = "@wegent/dsh-connection-git/github";
-const GITLAB: &str = "@wegent/dsh-connection-git/gitlab";
+use git_target::{GitTarget, GITHUB, GITLAB};
+use workbench_control::event_arguments::Step::Subscribe;
 
 // Initial local reservations omit the attempt. Explicit invalid values are never initial.
 fn attempt(value: &Value) -> Result<u64, AppIpcError> {
@@ -911,26 +911,21 @@ impl RuntimeWorkRpcHandler {
                 Ok(Some(connection_event_provider_catalog(catalog, provider)?))
             }
             "list_connection_event_resources" => {
-                if args["kind"] != "repository" || args.get("cursor").is_some() {
-                    return Err(denied());
-                }
-                let query: Value = serde_json::from_str(args["query"].as_str().ok_or_else(denied)?)
-                    .map_err(|_| denied())?;
-                if query.as_object().is_none_or(|fields| fields.len() != 3) {
-                    return Err(denied());
-                }
-                let source = json!({"providerId":args["provider_id"], "profile":json!([query["instance"]]).to_string(),
-                    "name":query["repository"],"kind":"repository","monitoredObjects":query["monitoredObjects"]});
-                check_repository(link, &source)?;
+                access::check_target(link, &GitTarget::discovery(args)?, None)?;
                 self.check_current_ci_binding(link)?;
                 Ok(None)
             }
             "subscribe_connection_events" => {
-                if args.get("git_wait").is_none() || args["wait_for_event"] != true {
-                    return Err(denied());
+                check_repository(link, &args["source"])?;
+                if args.get("git_wait").is_none() {
+                    return Err(Subscribe.error("git_wait", "expected merge or checks for change_request, run for workflow_run or pipeline"));
                 }
-                let source = &args["source"];
-                check_repository(link, source)?;
+                if args["wait_for_event"] != true {
+                    return Err(Subscribe.error(
+                        "wait_for_event",
+                        "expected boolean true for delegated Git waits",
+                    ));
+                }
                 self.check_current_ci_binding(link)?;
                 Ok(None)
             }
@@ -950,12 +945,22 @@ pub(super) async fn verify_discovery(task: &str, source: &Value) -> Result<(), A
         Some(&task_scope(task)),
     )
     .await?;
-    if discovered["items"]
+    let expected = discovered["items"]
         .as_array()
-        .is_none_or(|items| items.as_slice() != std::slice::from_ref(source))
+        .filter(|items| items.len() == 1)
+        .and_then(|items| items[0].as_object())
+        .ok_or_else(denied)?;
+    let supplied = source.as_object().ok_or_else(denied)?;
+    if let Some(field) = expected
+        .keys()
+        .chain(supplied.keys())
+        .find(|key| expected.get(*key) != supplied.get(*key))
     {
-        return Err(denied());
+        let field = workbench_control::event_arguments::field_name(field);
+        return Err(Subscribe.error(
+            &format!("source.{field}"),
+            "must match the original discovery result",
+        ));
     }
-
     Ok(())
 }

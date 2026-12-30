@@ -62,7 +62,7 @@ import {
   useRuntimeTaskLifecycleStore,
   type RuntimeTaskLifecycleSnapshot,
 } from '@/features/workbench/runtimeTaskLifecycle'
-import { useRuntimeTaskRateLimitWait } from '@/features/workbench/useRuntimeTaskRateLimitWait'
+import { isRuntimeTaskRateLimitWaiting } from '@/features/workbench/useRuntimeTaskRateLimitWait'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { WorkbenchQueueActionsContext } from '@/features/workbench/workbenchContexts'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
@@ -370,10 +370,9 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
         : subscriptions
     )
   }, [eventRunning, eventSubscriptions])
-  const rateLimitWaiting = useRuntimeTaskRateLimitWait(taskAddress)
-  const queuePaused = useRuntimeTaskQueuePaused(taskAddress)
   const queued = isRuntimeTaskQueued(task)
-  const showQueuePausedStatus = queuePaused && !(queued && running)
+  const conversationStatus = useTaskConversationStatus(taskAddress, running, queued)
+  const showQueuePausedStatus = conversationStatus === 'paused'
   const showQueuedStatus = queued && !running
   const showWaitingStatus =
     !showQueuedStatus && !showQueuePausedStatus && (waiting || priorityReason === 'waiting')
@@ -696,7 +695,7 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
                     subscription={eventSubscription}
                     taskId={task.taskId}
                   />
-                ) : running && rateLimitWaiting ? (
+                ) : conversationStatus === 'rate-limit' ? (
                   <Tooltip label={t('workbench.runtime_task_rate_limit_wait')}>
                     <span
                       data-testid={`runtime-local-task-rate-limit-wait-${task.taskId}`}
@@ -921,7 +920,7 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
   )
 })
 
-function useRuntimeTaskQueuePaused(address: RuntimeTaskAddress): boolean {
+function useTaskConversationStatus(address: RuntimeTaskAddress, running: boolean, queued: boolean) {
   const stableAddress = useMemo<RuntimeTaskAddress>(
     () => ({
       deviceId: address.deviceId,
@@ -933,10 +932,10 @@ function useRuntimeTaskQueuePaused(address: RuntimeTaskAddress): boolean {
     (listener: () => void) => subscribeRuntimeConversation(stableAddress, listener),
     [stableAddress]
   )
-  const getSnapshot = useCallback(
-    () => getRuntimeConversationQueuePaused(stableAddress),
-    [stableAddress]
-  )
+  const getSnapshot = useCallback(() => {
+    if (getRuntimeConversationQueuePaused(stableAddress) && !(queued && running)) return 'paused'
+    return running && isRuntimeTaskRateLimitWaiting(stableAddress) ? 'rate-limit' : null
+  }, [stableAddress, running, queued])
 
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

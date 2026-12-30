@@ -692,3 +692,734 @@ fn acp_allows_personal_direct_human_issue_assignment_while_blocking_restricted_d
         .insert("origin".into(), json!({"type": "issue_dispatch"}));
     assert!(validate_acp_execution_policy(&bare_dispatch, false, false).is_err());
 }
+
+#[test]
+fn acp_prompt_preserves_leading_slash_commands_with_system_prompt() {
+    assert_eq!(
+        compose_acp_prompt_text(
+            "/swarm audit backend".into(),
+            "Project instructions",
+            true,
+            None,
+            None,
+            false
+        ),
+        "/swarm audit backend"
+    );
+    assert_eq!(
+        compose_acp_prompt_text(
+            "  /swarm audit backend".into(),
+            "Project instructions",
+            false,
+            Some("Handoff summary"),
+            Some("Skill context"),
+            false,
+        ),
+        "/swarm audit backend\n\nProject instructions\n\nHandoff summary\n\nSkill context"
+    );
+    assert_eq!(
+        compose_acp_prompt_text(
+            "Fix bug".into(),
+            "Project instructions",
+            false,
+            None,
+            Some("Skill"),
+            false
+        ),
+        "Project instructions\n\nSkill\n\nFix bug"
+    );
+    assert_eq!(
+        compose_acp_prompt_text(
+            "Fix bug".into(),
+            "Project instructions",
+            true,
+            None,
+            None,
+            false
+        ),
+        "Fix bug"
+    );
+
+    assert!(is_swarm_slash_prompt(&json!([
+        {"type": "text", "text": "  /sw"},
+        {"type": "text", "text": "arm audit"}
+    ])));
+    assert!(!is_swarm_slash_prompt(&json!([
+        {"type": "text", "text": "/swarming"}
+    ])));
+
+    let with_swarm = acp_session_system_prompt_append(
+        "Project instructions",
+        &json!("/swarm audit backend"),
+        true,
+    )
+    .unwrap();
+    assert!(with_swarm.starts_with("Project instructions\n\n"));
+    assert!(with_swarm.contains("narrator"));
+    assert!(with_swarm.contains("monitor"));
+    assert!(with_swarm.contains("/swarm board"));
+
+    // When systemPrompt.append is unsupported, inline fallback must still keep /swarm at byte 0
+    // while carrying the Wework swarm host instructions.
+    let inline_swarm = compose_acp_prompt_text(
+        "/swarm audit backend".into(),
+        &with_swarm,
+        false,
+        None,
+        None,
+        false,
+    );
+    assert!(inline_swarm.starts_with("/swarm audit backend\n\n"));
+    assert!(inline_swarm.contains("narrator"));
+    assert!(inline_swarm.contains("/swarm board"));
+
+    assert_eq!(
+        acp_session_system_prompt_append("Project instructions", &json!("/swarming"), true)
+            .as_deref(),
+        Some("Project instructions")
+    );
+    assert_eq!(
+        acp_session_system_prompt_append(
+            "Project instructions",
+            &json!("/swarm audit backend"),
+            false
+        )
+        .as_deref(),
+        Some("Project instructions")
+    );
+    assert!(acp_session_system_prompt_append("", &json!("normal prompt"), true).is_none());
+}
+
+#[test]
+fn acp_approval_mode_maps_plan_collaboration_mode_to_native_plan_mode() {
+    let mut plan_request = ExecutionRequest::default();
+    plan_request
+        .extra
+        .insert("collaborationMode".into(), json!("plan"));
+    assert_eq!(
+        acp_approval_mode(true, &plan_request),
+        wegent_acp_harness::ApprovalMode::Plan
+    );
+    assert_eq!(
+        acp_approval_mode(false, &plan_request),
+        wegent_acp_harness::ApprovalMode::Plan
+    );
+
+    let mut default_request = ExecutionRequest::default();
+    default_request
+        .extra
+        .insert("collaborationMode".into(), json!("default"));
+    assert_eq!(
+        acp_approval_mode(true, &default_request),
+        wegent_acp_harness::ApprovalMode::AutoReview
+    );
+    default_request
+        .extra
+        .insert("runtime_command_approval".into(), json!("manual"));
+    assert_eq!(
+        acp_approval_mode(true, &default_request),
+        wegent_acp_harness::ApprovalMode::WorkspaceEdits
+    );
+    assert_eq!(
+        acp_approval_mode(false, &default_request),
+        wegent_acp_harness::ApprovalMode::Default
+    );
+}
+
+#[tokio::test]
+async fn antigravity_acp_goal_lifecycle_succeeds_and_opencode_is_isolated() {
+    let root = tempfile::tempdir().unwrap();
+    let (events, mut receiver) = broadcast::channel(32);
+    let mut handler = {
+        let _lock = crate::test_env::lock();
+        let _home =
+            crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+        RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+            "device", "unused", events, None, None,
+        )
+    };
+    handler.store = RuntimeWorkStore::new(root.path().join("tasks.json"));
+
+    let mut antigravity_task = RuntimeTaskLink::new_pending_with_runtime(
+        "agy-goal-task".into(),
+        root.path().display().to_string(),
+        "Antigravity Goal".into(),
+        "acp",
+    );
+    antigravity_task.runtime_handle = json!({"providerInstanceId": antigravity::ANTIGRAVITY_ID});
+    assert!(is_antigravity_acp_task(&antigravity_task));
+    handler.store.upsert_task(antigravity_task);
+
+    let mut opencode_task = RuntimeTaskLink::new_pending_with_runtime(
+        "opencode-task".into(),
+        root.path().display().to_string(),
+        "OpenCode".into(),
+        "acp",
+    );
+    opencode_task.runtime_handle = json!({"providerInstanceId": protected::OPENCODE});
+    assert!(!is_antigravity_acp_task(&opencode_task));
+    handler.store.upsert_task(opencode_task);
+
+    let mut request = ExecutionRequest {
+        task_id: "agy-goal-task".into(),
+        subtask_id: "turn-1".into(),
+        prompt: json!("Finish all checks"),
+        ..Default::default()
+    };
+    handler.prepare_claude_goal(
+        "agy-goal-task",
+        &mut request,
+        &json!({"initialGoal": {"objective": "Finish all checks", "status": "active"}}),
+    );
+    assert_eq!(request.prompt, json!("/goal Finish all checks"));
+
+    let fetched = handler
+        .get_task_goal(json!({"taskId": "agy-goal-task"}))
+        .await
+        .unwrap();
+    assert_eq!(fetched["goal"]["objective"], "Finish all checks");
+    assert_eq!(fetched["goal"]["status"], "active");
+
+    let paused = handler
+        .set_task_goal(json!({"taskId": "agy-goal-task", "status": "paused"}))
+        .await
+        .unwrap();
+    assert_eq!(paused["goal"]["status"], "paused");
+    assert_eq!(paused["goal"]["objective"], "Finish all checks");
+
+    let resumed = handler
+        .set_task_goal(json!({"taskId": "agy-goal-task", "status": "active"}))
+        .await
+        .unwrap();
+    assert_eq!(resumed["goal"]["status"], "active");
+
+    let make_acp_turn = |req: &ExecutionRequest| SpawnTurnRequest {
+        claude_edit: None,
+        scoped_followup: None,
+        platform_command: None,
+        task_kind: None,
+        local_task_id: "agy-goal-task".into(),
+        runtime: "acp".into(),
+        request: req.clone(),
+        send_payload: None,
+        direct_thread_id: None,
+        fork_thread_id: None,
+        fork_thread_path: None,
+        resume_thread_id: None,
+        initial_thread_goal: None,
+    };
+    let goal_turn = make_acp_turn(&request);
+    assert!(
+        handler.turn_runs_active_goal(&goal_turn),
+        "Antigravity /goal turn must be recognized as running an active goal"
+    );
+    let plain_followup = make_acp_turn(&ExecutionRequest {
+        task_id: "agy-goal-task".into(),
+        subtask_id: "turn-plain".into(),
+        prompt: json!("Just a plain follow-up"),
+        ..Default::default()
+    });
+    assert!(
+        !handler.turn_runs_active_goal(&plain_followup),
+        "non-goal ACP follow-up must not claim or overwrite active_goal_turns"
+    );
+    handler
+        .active_goal_turns
+        .lock()
+        .unwrap()
+        .insert("agy-goal-task".into(), goal_turn);
+    handler.set_goal_execution_status("agy-goal-task", Some("running"));
+
+    let (cancel, _cancel_rx) = oneshot::channel();
+    let (_stopped, stop) = oneshot::channel();
+    let execution_id = handler.start_local_task_execution("agy-goal-task".into(), cancel, stop);
+    let builder = ResponsesEventBuilder::new("agy-goal-task", "turn-1", "gemini-4-neon-high");
+    let sink = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "acp",
+        "agy-goal-task".into(),
+        execution_id,
+        request.clone(),
+    );
+    let completion = ScheduledTurnGuard::new(
+        handler.clone(),
+        "agy-goal-task".into(),
+        execution_id,
+        None,
+        None,
+    );
+    handler
+        .finish_shell_outcome(
+            &sink,
+            &builder,
+            ExecutionOutcome::Completed {
+                content: "Done".into(),
+            },
+            Vec::new(),
+            &completion,
+            None,
+        )
+        .await;
+
+    let completed = handler
+        .get_task_goal(json!({"taskId": "agy-goal-task"}))
+        .await
+        .unwrap();
+    assert_eq!(completed["goal"]["status"], "complete");
+    assert!(
+        !handler
+            .active_goal_turns
+            .lock()
+            .unwrap()
+            .contains_key("agy-goal-task"),
+        "completing an Antigravity ACP goal must retire active_goal_turns"
+    );
+    assert!(
+        handler
+            .store
+            .get_task("agy-goal-task")
+            .unwrap()
+            .goal_execution_status
+            .is_none(),
+        "completing an Antigravity ACP goal must clear goal_execution_status"
+    );
+
+    let mut saw_goal_updated = false;
+    while let Ok(event) = receiver.try_recv() {
+        if event["event"] == "runtime.goal.updated"
+            && event["payload"]["runtime"] == "acp"
+            && event["payload"]["data"]["goal"]["status"] == "complete"
+        {
+            saw_goal_updated = true;
+            break;
+        }
+    }
+    assert!(
+        saw_goal_updated,
+        "expected runtime.goal.updated event for ACP goal completion"
+    );
+
+    // Replacing Goal A with active Goal B while turn A is running must never complete Goal B.
+    let mut turn_a_request = ExecutionRequest {
+        task_id: "agy-goal-task".into(),
+        subtask_id: "turn-a".into(),
+        prompt: json!("Goal A"),
+        ..Default::default()
+    };
+    handler.prepare_claude_goal(
+        "agy-goal-task",
+        &mut turn_a_request,
+        &json!({"initialGoal": {"objective": "Goal A", "status": "active"}}),
+    );
+    handler
+        .set_task_goal(
+            json!({"taskId": "agy-goal-task", "objective": "Goal B", "status": "active"}),
+        )
+        .await
+        .unwrap();
+    let goal_b_turn = make_acp_turn(&ExecutionRequest {
+        task_id: "agy-goal-task".into(),
+        subtask_id: "turn-b".into(),
+        prompt: json!("/goal Goal B"),
+        ..Default::default()
+    });
+    handler
+        .active_goal_turns
+        .lock()
+        .unwrap()
+        .insert("agy-goal-task".into(), goal_b_turn);
+    let (cancel_a, _cancel_a_rx) = oneshot::channel();
+    let (_stopped_a, stop_a) = oneshot::channel();
+    let execution_a = handler.start_local_task_execution("agy-goal-task".into(), cancel_a, stop_a);
+    let builder_a = ResponsesEventBuilder::new("agy-goal-task", "turn-a", "gemini-4-neon-high");
+    let sink_a = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "acp",
+        "agy-goal-task".into(),
+        execution_a,
+        turn_a_request.clone(),
+    );
+    let completion_a = ScheduledTurnGuard::new(
+        handler.clone(),
+        "agy-goal-task".into(),
+        execution_a,
+        None,
+        None,
+    );
+    while receiver.try_recv().is_ok() {}
+    handler
+        .finish_shell_outcome(
+            &sink_a,
+            &builder_a,
+            ExecutionOutcome::Completed {
+                content: "Turn A done".into(),
+            },
+            Vec::new(),
+            &completion_a,
+            None,
+        )
+        .await;
+    let goal_b = handler
+        .get_task_goal(json!({"taskId": "agy-goal-task"}))
+        .await
+        .unwrap();
+    assert_eq!(goal_b["goal"]["objective"], "Goal B");
+    assert_eq!(goal_b["goal"]["status"], "active");
+    assert!(
+        handler
+            .active_goal_turns
+            .lock()
+            .unwrap()
+            .get("agy-goal-task")
+            .is_some_and(|turn| turn.request.subtask_id == "turn-b"),
+        "stale Goal A completion must not retire Goal B from active_goal_turns"
+    );
+    while let Ok(event) = receiver.try_recv() {
+        assert_ne!(
+            event["event"], "runtime.goal.updated",
+            "stale Goal A completion must not emit runtime.goal.updated for Goal B"
+        );
+    }
+
+    let cleared = handler
+        .clear_task_goal(json!({"taskId": "agy-goal-task"}))
+        .await
+        .unwrap();
+    assert_eq!(cleared["cleared"], true);
+
+    let opencode_err = handler
+        .set_task_goal(json!({"taskId": "opencode-task", "objective": "Nope"}))
+        .await
+        .unwrap_err();
+    assert_eq!(opencode_err.code, "goal_unsupported");
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_acp_event_wakeup_activates_blocked_goal_and_defers_on_human_input() {
+    use crate::runtime_work::handler::control::connection_events::goal_identity;
+
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home =
+        crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+    let (events, _receiver) = broadcast::channel(32);
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+        "device", "unused", events, None, None,
+    );
+    handler.store = RuntimeWorkStore::new(root.path().join("tasks.json"));
+    handler.turn_queue_path = Arc::new(root.path().join("queue.sqlite"));
+
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "agy-event-task".into(),
+        root.path().display().to_string(),
+        "Antigravity Event Goal".into(),
+        "acp",
+    );
+    task.runtime_handle = json!({
+        "providerInstanceId": antigravity::ANTIGRAVITY_ID,
+        "providerRevision": "rev-1",
+        "executorSession": {"sessionId": "agy-session-1"},
+    });
+    handler.store.upsert_task(task.clone());
+    let goal = handler
+        .set_claude_goal(
+            &task,
+            &json!({"objective": "Wait for CI", "status": "blocked", "tokenBudget": 500}),
+        )
+        .unwrap();
+    let operation = "event-op-1";
+    let record = json!({
+        "task_id": "agy-event-task",
+        "status": "resuming_goal",
+        "subscription_key": "ci-check",
+        "operation_id": operation,
+        "session": {"engine": "Acp", "id": "agy-session-1"},
+        "waiting_goal": goal_identity(&goal),
+        "continuation": "Process CI completion",
+        "resource_event_keys": ["a".repeat(64)],
+        "source": {"name": "CI"},
+    });
+    handler
+        .save_event_subscription_for_test("ci-check", &record)
+        .unwrap();
+
+    let mut request = ExecutionRequest {
+        task_id: "agy-event-task".into(),
+        subtask_id: "turn-event".into(),
+        prompt: json!("Process CI completion"),
+        ..Default::default()
+    };
+    request
+        .extra
+        .insert("client_user_message_id".into(), json!(operation));
+    apply_runtime_payload_metadata(
+        &mut request,
+        &json!({
+            "commandId": operation,
+            "message": "CI · Process CI completion",
+            "resourceEventKeys": record["resource_event_keys"],
+        }),
+    );
+
+    let prompt_seen = root.path().join("prompt-seen");
+    let script = r#"
+        IFS= read -r init || exit 1
+        echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}'
+        IFS= read -r load || exit 2
+        echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"agy-session-1"}}'
+        IFS= read -r prompt || exit 3
+        : > "$ACP_TEST_PROMPT_SEEN"
+        echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
+    "#;
+    let make_launch = || {
+        let mut launch = Launch::stdio(
+            "/bin/sh".into(),
+            vec!["-c".into(), script.into()],
+            root.path().into(),
+        );
+        launch.env.insert(
+            "ACP_TEST_PROMPT_SEEN".into(),
+            prompt_seen.display().to_string(),
+        );
+        launch
+    };
+
+    let binding = (antigravity::ANTIGRAVITY_ID.to_owned(), "rev-1".to_owned());
+    let lease = handler.live_acp_sessions.acquire(&binding.0, &binding.1);
+    let (cancel, cancel_rx) = oneshot::channel();
+    let (_stopped, stop) = oneshot::channel();
+    let generation = handler.start_local_task_execution("agy-event-task".into(), cancel, stop);
+    let builder = ResponsesEventBuilder::new("agy-event-task", "turn-event", "model");
+    let sink = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "acp",
+        "agy-event-task".into(),
+        generation,
+        request.clone(),
+    );
+
+    let outcome = handler
+        .run_acp_turn(
+            "agy-event-task",
+            generation,
+            &request,
+            make_launch(),
+            SessionStart::Resume("agy-session-1"),
+            "",
+            cancel_rx,
+            &builder,
+            &sink,
+            &lease,
+            &binding,
+            false,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(outcome, ExecutionOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert!(
+        prompt_seen.exists(),
+        "ACP prompt should run after Goal activation"
+    );
+
+    let active_goal = handler
+        .get_task_goal(json!({"taskId": "agy-event-task"}))
+        .await
+        .unwrap();
+    assert_eq!(active_goal["goal"]["status"], "active");
+    let saved_state = handler
+        .read_event_subscription_for_test("ci-check")
+        .unwrap();
+    assert_eq!(saved_state["status"], "delivered");
+    assert_eq!(saved_state["native_event_phase"], "activated");
+
+    // When a human input is pending, ACP event admission must return AUTOMATIC_INPUT_WAITING_FOR_HUMAN
+    // without executing session/prompt so prepare_acp_shell defers the wakeup.
+    let _ = std::fs::remove_file(&prompt_seen);
+    let task_now = handler.store.get_task("agy-event-task").unwrap();
+    let blocked_goal = handler
+        .set_claude_goal(&task_now, &json!({"status": "blocked"}))
+        .unwrap();
+    let defer_op = "event-op-2";
+    let defer_record = json!({
+        "task_id": "agy-event-task",
+        "status": "resuming_goal",
+        "subscription_key": "ci-defer",
+        "operation_id": defer_op,
+        "session": {"engine": "Acp", "id": "agy-session-1"},
+        "waiting_goal": goal_identity(&blocked_goal),
+        "continuation": "Process deferred event",
+        "resource_event_keys": ["b".repeat(64)],
+        "source": {"name": "CI"},
+    });
+    handler
+        .save_event_subscription_for_test("ci-defer", &defer_record)
+        .unwrap();
+    let mut defer_request = ExecutionRequest {
+        task_id: "agy-event-task".into(),
+        subtask_id: "turn-defer".into(),
+        prompt: json!("Process deferred event"),
+        ..Default::default()
+    };
+    defer_request
+        .extra
+        .insert("client_user_message_id".into(), json!(defer_op));
+    apply_runtime_payload_metadata(
+        &mut defer_request,
+        &json!({
+            "commandId": defer_op,
+            "message": "CI · Process deferred event",
+            "resourceEventKeys": defer_record["resource_event_keys"],
+        }),
+    );
+    handler
+        .store
+        .update_task_without_snapshot("agy-event-task", |link| {
+            link.interaction_status = Some("awaiting_user_reply".into());
+        });
+    let (cancel2, cancel2_rx) = oneshot::channel();
+    let (_stopped2, stop2) = oneshot::channel();
+    let gen2 = handler.start_local_task_execution("agy-event-task".into(), cancel2, stop2);
+    let builder2 = ResponsesEventBuilder::new("agy-event-task", "turn-defer", "model");
+    let sink2 = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "acp",
+        "agy-event-task".into(),
+        gen2,
+        defer_request.clone(),
+    );
+    let deferred_outcome = handler
+        .run_acp_turn(
+            "agy-event-task",
+            gen2,
+            &defer_request,
+            make_launch(),
+            SessionStart::Resume("agy-session-1"),
+            "",
+            cancel2_rx,
+            &builder2,
+            &sink2,
+            &lease,
+            &binding,
+            false,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            &deferred_outcome,
+            ExecutionOutcome::Failed { message } if message == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
+        ),
+        "expected AUTOMATIC_INPUT_WAITING_FOR_HUMAN, got {deferred_outcome:?}"
+    );
+    assert!(
+        !prompt_seen.exists(),
+        "deferred event wakeup must not send session/prompt"
+    );
+    let deferred_state = handler
+        .read_event_subscription_for_test("ci-defer")
+        .unwrap();
+    assert_eq!(
+        deferred_state["status"], "resuming_goal",
+        "human-waiting deferral must leave resuming_goal intact for outer defer_automatic_input"
+    );
+
+    // When admission fails with a non-deferrable error (e.g. waiting Goal changed after claim),
+    // ACP must settle the resuming_goal subscription to needs_attention instead of leaving it stuck.
+    handler
+        .store
+        .update_task_without_snapshot("agy-event-task", |link| {
+            link.interaction_status = None;
+        });
+    let fail_op = "event-op-3";
+    let fail_record = json!({
+        "task_id": "agy-event-task",
+        "status": "resuming_goal",
+        "subscription_key": "ci-fail",
+        "operation_id": fail_op,
+        "session": {"engine": "Acp", "id": "agy-session-1"},
+        "waiting_goal": {"objective": "Different goal", "createdAt": 999, "tokenBudget": 500},
+        "continuation": "Process stale goal event",
+        "resource_event_keys": ["c".repeat(64)],
+        "source": {"name": "CI"},
+    });
+    handler
+        .save_event_subscription_for_test("ci-fail", &fail_record)
+        .unwrap();
+    let mut fail_request = ExecutionRequest {
+        task_id: "agy-event-task".into(),
+        subtask_id: "turn-fail".into(),
+        prompt: json!("Process stale session event"),
+        ..Default::default()
+    };
+    fail_request
+        .extra
+        .insert("client_user_message_id".into(), json!(fail_op));
+    apply_runtime_payload_metadata(
+        &mut fail_request,
+        &json!({
+            "commandId": fail_op,
+            "message": "CI · Process stale session event",
+            "resourceEventKeys": fail_record["resource_event_keys"],
+        }),
+    );
+    let (cancel3, cancel3_rx) = oneshot::channel();
+    let (_stopped3, stop3) = oneshot::channel();
+    let gen3 = handler.start_local_task_execution("agy-event-task".into(), cancel3, stop3);
+    let builder3 = ResponsesEventBuilder::new("agy-event-task", "turn-fail", "model");
+    let sink3 = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "acp",
+        "agy-event-task".into(),
+        gen3,
+        fail_request.clone(),
+    );
+    let failed_outcome = handler
+        .run_acp_turn(
+            "agy-event-task",
+            gen3,
+            &fail_request,
+            make_launch(),
+            SessionStart::Resume("agy-session-1"),
+            "",
+            cancel3_rx,
+            &builder3,
+            &sink3,
+            &lease,
+            &binding,
+            false,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            &failed_outcome,
+            ExecutionOutcome::Failed { message } if message != crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
+        ),
+        "expected hard admission failure, got {failed_outcome:?}"
+    );
+    assert!(
+        !prompt_seen.exists(),
+        "failed event admission must not send session/prompt"
+    );
+    let failed_state = handler
+        .read_event_subscription_for_test("ci-fail")
+        .unwrap();
+    assert_eq!(failed_state["status"], "needs_attention");
+    assert_eq!(failed_state["error_code"], "event_admission_failed");
+    });
+}

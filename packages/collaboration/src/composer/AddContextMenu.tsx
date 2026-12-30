@@ -1,4 +1,4 @@
-import { ClipboardList, Eye, Paperclip, PencilLine, Plus, Target } from 'lucide-react'
+import { ClipboardList, Eye, Network, Paperclip, PencilLine, Plus, Target } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
 import type { CollaborationTranslate } from '../i18n'
@@ -11,6 +11,7 @@ export interface AddContextMenuProps {
   showCommandHints?: boolean
   onDraw?: () => void
   onSetPlanMode?: () => void
+  onSetSwarmMode?: () => void
   onSetGoal?: () => void
   onConfigureSupervisor?: () => void
   supervisorEnabled?: boolean
@@ -25,6 +26,7 @@ export function AddContextMenu({
   showAttachmentActions = true,
   showCommandHints = false,
   onSetPlanMode,
+  onSetSwarmMode,
   onSetGoal,
   onConfigureSupervisor,
   supervisorEnabled = false,
@@ -72,6 +74,20 @@ export function AddContextMenu({
             ),
             icon: ClipboardList,
             onSelect: onSetPlanMode,
+          },
+        ]
+      : []),
+    ...(onSetSwarmMode
+      ? [
+          {
+            testId: 'set-swarm-mode-button',
+            label: describe(
+              t('workbench.swarm_mode', '蜂群模式'),
+              t('workbench.enable_swarm_mode', '开启蜂群模式'),
+              { command: '/swarm' }
+            ),
+            icon: Network,
+            onSelect: onSetSwarmMode,
           },
         ]
       : []),
