@@ -294,7 +294,8 @@ mod workspaces;
 use super::{
     automations::{AutomationRunStatus, AutomationStore},
     codex_global_state::{
-        activate_codex_global_project, migrate_codex_global_thread_keys, open_codex_global_project,
+        activate_codex_global_project, migrate_codex_global_thread_keys,
+        migrate_codex_global_thread_keys_batch, open_codex_global_project,
         register_codex_global_thread_workspace_root, remove_codex_global_project,
         rename_codex_global_project, reorder_codex_global_project_thread,
         reorder_codex_global_projects, set_codex_global_project_appearance,

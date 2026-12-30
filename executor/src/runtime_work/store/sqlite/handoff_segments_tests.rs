@@ -215,7 +215,11 @@ fn unfinished_recovery_uses_partial_index_and_protects_live_boot() {
     pending.retain(|attempt| attempt.foreign_owner("boot-current").unwrap().is_some());
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].task_id, "task-0198");
-    assert!(db.recover_handoff_batch(&pending).unwrap().is_empty());
+    assert!(db
+        .recover_handoff_batch(&pending)
+        .unwrap()
+        .errors
+        .is_empty());
     assert_eq!(
         db.active_handoff_segment("task-0198")
             .unwrap()
@@ -264,9 +268,9 @@ fn unfinished_recovery_uses_partial_index_and_protects_live_boot() {
     let mut batch = db.unfinished_handoff_page(32, None).unwrap();
     batch.retain(|attempt| attempt.foreign_owner("boot-current").unwrap().is_some());
     assert_eq!(batch.len(), 2);
-    let errors = db.recover_handoff_batch(&batch).unwrap();
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].0, "broken");
+    let batch_outcome = db.recover_handoff_batch(&batch).unwrap();
+    assert_eq!(batch_outcome.errors.len(), 1);
+    assert_eq!(batch_outcome.errors[0].0, "broken");
     assert!(db.unfinished_handoff_for_task("broken").unwrap().is_some());
     assert_eq!(
         db.active_handoff_segment(task)
@@ -669,14 +673,16 @@ fn retry_from_failed_or_recovery_required_transitions_with_fresh_turn_and_launch
             Some("msg-retry-2"),
         )
         .unwrap());
-    assert!(!db
-        .settle_unfinished_handoff(
+    assert!(
+        !db.settle_unfinished_handoff(
             "task-retry",
             "seg-1",
             &req.launch_token,
             HandoffExecutionState::RecoveryRequired
         )
-        .unwrap());
+        .unwrap()
+        .changed
+    );
     assert!(db
         .mark_handoff_segment_running("task-retry", "seg-1", "boot-2:retry-1")
         .unwrap());
@@ -1610,14 +1616,16 @@ fn corrupt_handoff_meta_blob_is_isolated_without_blocking_sibling_recovery() {
     assert!(active_corrupt.handoff_meta.is_none());
     let listed = db.handoff_segments_for_task("task-corrupt-meta").unwrap();
     assert_eq!(listed.len(), 2);
-    assert!(db
-        .settle_unfinished_handoff(
+    assert!(
+        db.settle_unfinished_handoff(
             "task-corrupt-meta",
             "seg-corrupt",
             &corrupt_req.launch_token,
             HandoffExecutionState::RecoveryRequired
         )
-        .unwrap());
+        .unwrap()
+        .changed
+    );
     for invalid in [b"{bad".as_slice(), b"[]", b"null"] {
         db.connection
             .execute(
@@ -1650,14 +1658,16 @@ fn corrupt_handoff_meta_blob_is_isolated_without_blocking_sibling_recovery() {
             "SELECT handoff_meta FROM runtime_work_handoff_segments WHERE task_id='task-corrupt-meta' AND segment_id='seg-corrupt'", [], |row| row.get(0)).unwrap();
         assert_eq!(stored, invalid);
     }
-    assert!(db
-        .settle_unfinished_handoff(
+    assert!(
+        db.settle_unfinished_handoff(
             "task-healthy-meta",
             "seg-healthy",
             &healthy_req.launch_token,
             HandoffExecutionState::RecoveryRequired
         )
-        .unwrap());
+        .unwrap()
+        .changed
+    );
     assert!(db
         .prepare_handoff_segment_for_retry(
             "task-healthy-meta",

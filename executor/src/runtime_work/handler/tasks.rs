@@ -5181,12 +5181,10 @@ impl RuntimeWorkRpcHandler {
         };
         if updated.is_some() {
             if previous_sidebar_key != next_sidebar_key {
-                if let Some(next_key) = next_sidebar_key.as_deref() {
-                    super::sidebar::schedule_sidebar_task_key_migration(
-                        &[previous_sidebar_key.as_deref(), Some(local_task_id)],
-                        next_key,
-                    );
-                }
+                self.schedule_sidebar_task_key_reconcile(
+                    local_task_id,
+                    &[previous_sidebar_key.as_deref(), next_sidebar_key.as_deref()],
+                );
             }
             return;
         }

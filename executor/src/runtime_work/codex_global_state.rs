@@ -639,28 +639,45 @@ pub(crate) fn migrate_codex_global_thread_keys(
     let Some(to) = clean_text(to_thread_id) else {
         return Ok(false);
     };
-    let mut unique_from = Vec::with_capacity(from_thread_ids.len());
-    for candidate in from_thread_ids {
-        let Some(from) = clean_text(candidate) else {
+    let remaps: Vec<(String, String)> = from_thread_ids
+        .iter()
+        .filter_map(|candidate| clean_text(candidate))
+        .filter(|from| from != &to)
+        .map(|from| (from, to.clone()))
+        .collect();
+    migrate_codex_global_thread_keys_batch(&remaps)
+}
+
+pub(crate) fn migrate_codex_global_thread_keys_batch(
+    remaps: &[(String, String)],
+) -> Result<bool, String> {
+    if remaps.is_empty() {
+        return Ok(false);
+    }
+    let mut cleaned: Vec<(String, String)> = Vec::with_capacity(remaps.len());
+    let mut seen_from: HashSet<String> = HashSet::with_capacity(remaps.len());
+    for (raw_from, raw_to) in remaps {
+        let (Some(from), Some(to)) = (clean_text(raw_from), clean_text(raw_to)) else {
             continue;
         };
-        if from != to && !unique_from.iter().any(|existing| existing == &from) {
-            unique_from.push(from);
+        if from != to && seen_from.insert(from.clone()) {
+            cleaned.push((from, to));
         }
     }
-    if unique_from.is_empty() {
+    if cleaned.is_empty() {
         return Ok(false);
     }
     let index = CodexGlobalProjectIndex::load();
-    unique_from.retain(|from| index.has_sidebar_state_for_thread(from));
-    if unique_from.is_empty() {
+    cleaned.retain(|(from, _)| index.has_sidebar_state_for_thread(from));
+    if cleaned.is_empty() {
         return Ok(false);
     }
+    let remap_map: HashMap<&str, &str> = cleaned
+        .iter()
+        .map(|(from, to)| (from.as_str(), to.as_str()))
+        .collect();
     project_state_store::update(|payload| {
-        let mut changed = false;
-        for from in &unique_from {
-            changed |= migrate_thread_key_payload(payload, from, &to);
-        }
+        let changed = migrate_thread_keys_payload_batch(payload, &remap_map);
         Ok((changed, changed))
     })
 }
@@ -1939,31 +1956,32 @@ fn set_workspace_root_label(
     }
 }
 
-fn rename_text_list_item(
+fn rename_text_list_items_batch(
     payload: &mut Map<String, Value>,
     key: &str,
-    from: &str,
-    to: &str,
+    remaps: &HashMap<&str, &str>,
 ) -> bool {
     let Some(existing) = payload.get(key).and_then(Value::as_array) else {
         return false;
     };
-    if !existing
-        .iter()
-        .any(|item| item.as_str().map(str::trim) == Some(from))
-    {
+    if !existing.iter().any(|item| {
+        item.as_str()
+            .map(str::trim)
+            .is_some_and(|trimmed| remaps.contains_key(trimmed))
+    }) {
         return false;
     }
-    let to_exists = existing
+    let existing_targets: HashSet<&str> = existing
         .iter()
-        .any(|item| item.as_str().map(str::trim) == Some(to));
+        .filter_map(|item| item.as_str().map(str::trim))
+        .filter(|trimmed| !trimmed.is_empty() && !remaps.contains_key(trimmed))
+        .collect();
     let mut updated = Vec::with_capacity(existing.len());
-    let mut replaced = false;
+    let mut inserted_targets: HashSet<String> = HashSet::new();
     for item in existing.iter().filter_map(clean_string) {
-        if item == from {
-            if !to_exists && !replaced {
+        if let Some(&to) = remaps.get(item.as_str()) {
+            if !existing_targets.contains(to) && inserted_targets.insert(to.to_owned()) {
                 updated.push(Value::String(to.to_owned()));
-                replaced = true;
             }
         } else {
             updated.push(Value::String(item));
@@ -1973,17 +1991,20 @@ fn rename_text_list_item(
     true
 }
 
-fn migrate_thread_key_payload(payload: &mut Map<String, Value>, from: &str, to: &str) -> bool {
+fn migrate_thread_keys_payload_batch(
+    payload: &mut Map<String, Value>,
+    remaps: &HashMap<&str, &str>,
+) -> bool {
     let mut changed = false;
-    changed |= rename_text_list_item(payload, PINNED_THREAD_IDS_KEY, from, to);
-    changed |= rename_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, from, to);
+    changed |= rename_text_list_items_batch(payload, PINNED_THREAD_IDS_KEY, remaps);
+    changed |= rename_text_list_items_batch(payload, PROJECTLESS_THREAD_IDS_KEY, remaps);
     if let Some(orders) = payload
         .get_mut(SIDEBAR_PROJECT_THREAD_ORDERS_KEY)
         .and_then(Value::as_object_mut)
     {
         for order in orders.values_mut() {
             if let Some(order_map) = order.as_object_mut() {
-                changed |= rename_text_list_item(order_map, "threadIds", from, to);
+                changed |= rename_text_list_items_batch(order_map, "threadIds", remaps);
             }
         }
     }
@@ -1992,9 +2013,11 @@ fn migrate_thread_key_payload(payload: &mut Map<String, Value>, from: &str, to: 
         THREAD_WORKSPACE_ROOT_HINTS_KEY,
     ] {
         if let Some(entries) = payload.get_mut(map_key).and_then(Value::as_object_mut) {
-            if let Some(entry) = entries.remove(from) {
-                entries.entry(to.to_owned()).or_insert(entry);
-                changed = true;
+            for (&from, &to) in remaps {
+                if let Some(entry) = entries.remove(from) {
+                    entries.entry(to.to_owned()).or_insert(entry);
+                    changed = true;
+                }
             }
         }
     }

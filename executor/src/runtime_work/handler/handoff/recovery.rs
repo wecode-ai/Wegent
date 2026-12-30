@@ -97,7 +97,7 @@ impl RuntimeWorkRpcHandler {
                 .launch_token
                 .as_deref()
                 .ok_or_else(|| storage(io::Error::other("Missing handoff token")))?;
-            if self
+            let settled = self
                 .store
                 .settle_unfinished_handoff(
                     task,
@@ -105,9 +105,20 @@ impl RuntimeWorkRpcHandler {
                     token,
                     HandoffExecutionState::RecoveryRequired,
                 )
-                .map_err(storage)?
-            {
-                self.emit_handoff_segment_updated(task, &attempt.segment_id);
+                .map_err(storage)?;
+            if settled.changed {
+                if let Some(cleared_thread) = settled.cleared_thread_id.as_deref() {
+                    let handler = self.clone();
+                    let task_id = task.to_owned();
+                    let segment_id = attempt.segment_id.clone();
+                    self.schedule_sidebar_task_key_reconcile_then(
+                        task,
+                        &[Some(cleared_thread)],
+                        move || handler.emit_handoff_segment_updated(&task_id, &segment_id),
+                    );
+                } else {
+                    self.emit_handoff_segment_updated(task, &attempt.segment_id);
+                }
             }
             // The winning recovery or a racing retry may have changed the session.
             return Ok(true);
@@ -191,8 +202,11 @@ impl RuntimeWorkRpcHandler {
             );
             if !page.is_empty() {
                 match self.store.recover_handoff_batch(&page) {
-                    Ok(errors) => {
-                        for (task, error) in errors {
+                    Ok(outcome) => {
+                        if !outcome.cleared_threads.is_empty() {
+                            self.reconcile_sidebar_task_keys_batch(&outcome.cleared_threads);
+                        }
+                        for (task, error) in outcome.errors {
                             succeeded = false;
                             log_executor_event(
                                 "handoff recovery failed",

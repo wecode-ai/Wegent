@@ -740,11 +740,13 @@ impl RuntimeWorkRpcHandler {
             .filter(|previous| *previous != local_task_id)
             .map(str::to_owned)
         {
-            let target_key = local_task_id.to_owned();
+            let store = self.store.clone();
+            let task_id = local_task_id.to_owned();
             let _ = tokio::task::spawn_blocking(move || {
-                super::sidebar::migrate_sidebar_task_keys_sync(
+                super::sidebar::reconcile_sidebar_task_keys_for_store(
+                    &store,
+                    &task_id,
                     &[Some(previous_key.as_str())],
-                    &target_key,
                 );
             })
             .await;
@@ -884,8 +886,21 @@ impl RuntimeWorkRpcHandler {
             token,
             HandoffExecutionState::Failed,
         ) {
-            Ok(true) => self.emit_handoff_segment_updated(task, segment),
-            Ok(false) => (),
+            Ok(settled) if settled.changed => {
+                if let Some(cleared_thread) = settled.cleared_thread_id.as_deref() {
+                    let handler = self.clone();
+                    let task_id = task.to_owned();
+                    let segment_id = segment.to_owned();
+                    self.schedule_sidebar_task_key_reconcile_then(
+                        task,
+                        &[Some(cleared_thread)],
+                        move || handler.emit_handoff_segment_updated(&task_id, &segment_id),
+                    );
+                } else {
+                    self.emit_handoff_segment_updated(task, segment);
+                }
+            }
+            Ok(_) => (),
             Err(error) => log_executor_event(
                 "Failed to record handoff launch failure",
                 &[("task_id", task.to_owned()), ("error", error.to_string())],

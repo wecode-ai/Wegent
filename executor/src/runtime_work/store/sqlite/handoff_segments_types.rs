@@ -42,6 +42,18 @@ impl HandoffExecutionState {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SettledHandoff {
+    pub(crate) changed: bool,
+    pub(crate) cleared_thread_id: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RecoveredHandoffBatch {
+    pub(crate) cleared_threads: Vec<(String, String)>,
+    pub(crate) errors: Vec<(String, io::Error)>,
+}
+
 /// Lease checks do not need the serialized handoff policy or transcript.
 #[derive(Debug)]
 pub(crate) struct UnfinishedHandoff {

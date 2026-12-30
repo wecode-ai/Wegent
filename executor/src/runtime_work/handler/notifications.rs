@@ -1146,9 +1146,9 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         if accepted && previous_sidebar_key.as_deref() != Some(thread_id) {
-            super::sidebar::schedule_sidebar_task_key_migration(
-                &[previous_sidebar_key.as_deref(), Some(local_task_id)],
-                thread_id,
+            self.schedule_sidebar_task_key_reconcile(
+                local_task_id,
+                &[previous_sidebar_key.as_deref(), Some(thread_id)],
             );
         }
         accepted
@@ -1230,9 +1230,9 @@ impl RuntimeWorkRpcHandler {
             link.updated_at = now_ms();
         });
         if updated.is_some() && previous_sidebar_key.as_deref() != Some(thread_id) {
-            super::sidebar::schedule_sidebar_task_key_migration(
-                &[previous_sidebar_key.as_deref(), Some(&local_task_id)],
-                thread_id,
+            self.schedule_sidebar_task_key_reconcile(
+                &local_task_id,
+                &[previous_sidebar_key.as_deref(), Some(thread_id)],
             );
         }
         self.replay_codex_notifications(pending_replay);

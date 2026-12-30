@@ -934,34 +934,54 @@ impl RuntimeWorkRpcHandler {
         } = completion;
         let thread_id = (!aborted_handoff_first_turn).then(|| result.thread_id.clone());
         let outcome = Outcome::from_execution(&result.outcome);
-        self.finish_local_task_with_update(local_task_id, execution_id, status, outcome, |link| {
-            if let Some(turn) = parent_turn.filter(|turn| {
-                thread_id.is_some()
-                    && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
-                        |state| {
-                            state.outcome.is_none()
-                                && state.latest_turn_id.as_deref().is_none_or(|id| id == *turn)
-                        },
-                    )
-            }) {
-                super::stand_in_subagents::record_native_child_parent_outcome(
-                    link,
-                    &result.thread_id,
-                    turn,
-                    matches!(&result.outcome, ExecutionOutcome::Completed { .. }),
+        let mut cleared_thread_id: Option<String> = None;
+        let finished = self.finish_local_task_with_update(
+            local_task_id,
+            execution_id,
+            status,
+            outcome,
+            |link| {
+                if let Some(turn) = parent_turn.filter(|turn| {
+                    thread_id.is_some()
+                        && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
+                            |state| {
+                                state.outcome.is_none()
+                                    && state.latest_turn_id.as_deref().is_none_or(|id| id == *turn)
+                            },
+                        )
+                }) {
+                    super::stand_in_subagents::record_native_child_parent_outcome(
+                        link,
+                        &result.thread_id,
+                        turn,
+                        matches!(&result.outcome, ExecutionOutcome::Completed { .. }),
+                    );
+                }
+                if thread_id.is_none() {
+                    if let Some(previous) = link.thread_id.take() {
+                        if !previous.trim().is_empty() {
+                            cleared_thread_id = Some(previous);
+                        }
+                    }
+                }
+                // A failed first handoff has detached its thread. Its native terminal
+                // event can no longer settle a running request through that route.
+                if recovered || aborted_handoff_first_turn {
+                    apply_terminal_execution_state(link, thread_id.clone(), status)
+                } else {
+                    complete_local_execution_link(link, thread_id.clone(), status)
+                }
+            },
+        );
+        if finished && aborted_handoff_first_turn {
+            if let Some(cleared_thread) = cleared_thread_id.as_deref() {
+                self.schedule_sidebar_task_key_reconcile(
+                    local_task_id,
+                    &[Some(cleared_thread), Some(result.thread_id.as_str())],
                 );
             }
-            if thread_id.is_none() {
-                link.thread_id = None;
-            }
-            // A failed first handoff has detached its thread. Its native terminal
-            // event can no longer settle a running request through that route.
-            if recovered || aborted_handoff_first_turn {
-                apply_terminal_execution_state(link, thread_id.clone(), status)
-            } else {
-                complete_local_execution_link(link, thread_id.clone(), status)
-            }
-        })
+        }
+        finished
     }
 
     fn finish_local_task_with_update(

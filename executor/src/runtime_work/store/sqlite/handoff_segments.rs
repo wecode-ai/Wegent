@@ -93,7 +93,8 @@ const SCHEMA: &str = "
 mod types;
 pub(crate) use types::{
     HandoffCommitOutcome, HandoffCommitRequest, HandoffExecutionState, HandoffInitialSegmentSeed,
-    HandoffSegmentRecord, HandoffTaskMetadataPatch, UnfinishedHandoff,
+    HandoffSegmentRecord, HandoffTaskMetadataPatch, RecoveredHandoffBatch, SettledHandoff,
+    UnfinishedHandoff,
 };
 
 pub(super) fn has_lookup_indexes(connection: &Connection) -> io::Result<bool> {
