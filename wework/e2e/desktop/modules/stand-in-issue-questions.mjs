@@ -5,7 +5,11 @@ import { waitForElementWidth } from './layout-metrics.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { isDetachedResponsesContext } from './model-tool-output.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
-import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import {
+  openInteractionInbox,
+  reopenClearedInbox,
+  verifyPendingInteractionsTab,
+} from './pending-interactions-tab.mjs'
 import {
   assistantMessage,
   modelMessageText,
@@ -318,6 +322,11 @@ async function verifyOwnerQuestions(
   assert.equal(Number(await control.command('getElementCount', context)), 0)
   assert.equal(await control.command('getValueWhenReady', PRIVATE_INPUT, ready), ANSWER)
   await click(ACTION + ' [data-testid="interaction-reply-send"]')
+  // The first answer can empty Pending before the resumed turn asks its next questions.
+  await verifyPendingInteractionsTab(control, 2, {
+    openFromMenu: true,
+    timeoutMs: modelResponseTimeoutMs,
+  })
   await waitForRemoval(first)
   const manual = await select(DISMISS)
   await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
@@ -334,6 +343,8 @@ async function verifyOwnerQuestions(
   assert.notEqual(current.status, 'completed')
   await rpc('todos.update', { ...ref, todo: { version: current.version, status: 'completed' } })
   await click(`${PAGE} [data-testid="interactions-refresh"]`)
+  await control.command('waitFor', ACTIVE_WORKSPACE + ' ' + BOARD, ready)
+  await reopenClearedInbox(control)
   await waitForRemoval(automatic)
   const draft = `${PAGE} [data-testid="interaction-unsent-text"]`
   assert.equal(Number(await control.command('getElementCount', draft)), 0)
