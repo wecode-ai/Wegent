@@ -283,30 +283,33 @@ it('keeps cloud pagination available while the phone page is still pending', asy
     projects: [],
     onChange: service.onChange,
   } as unknown as NonNullable<React.ContextType<typeof Context>>
+  const renderWork = (cloudReady: boolean) => (
+    <WorkspaceContext.Provider
+      value={{
+        active: 'collaboration',
+        pendingCount: '',
+        count: '',
+        select: vi.fn(),
+        setCount: vi.fn(),
+      }}
+    >
+      <Context.Provider value={{ ...context, cloudReady }}>
+        <MyWork
+          toolbar={null}
+          bottomInset={0}
+          navigation={{} as Navigation}
+          query=""
+          catalogPending={false}
+          catalogError={false}
+        />
+      </Context.Provider>
+    </WorkspaceContext.Provider>
+  )
   await act(async () => {
-    renderer = create(
-      <WorkspaceContext.Provider
-        value={{
-          active: 'collaboration',
-          pendingCount: '',
-          count: '',
-          select: vi.fn(),
-          setCount: vi.fn(),
-        }}
-      >
-        <Context.Provider value={context}>
-          <MyWork
-            toolbar={null}
-            bottomInset={0}
-            navigation={{} as Navigation}
-            query=""
-            catalogPending={false}
-            catalogError={false}
-          />
-        </Context.Provider>
-      </WorkspaceContext.Provider>
-    )
+    renderer = create(renderWork(false))
   })
+  expect(get).not.toHaveBeenCalled()
+  await act(async () => renderer.update(renderWork(true)))
   const more = () =>
     React.Children.toArray(
       renderer.root.findByProps({ testID: 'collab-my-work' }).props.ListFooterComponent.props
@@ -316,9 +319,21 @@ it('keeps cloud pagination available while the phone page is still pending', asy
     ) as React.ReactElement<{ onPress: () => void }>
   await act(async () => more().props.onPress())
   expect(request).toHaveBeenCalledTimes(2)
+  const loaded = get.mock.calls.length
+  await act(async () => renderer.update(renderWork(false)))
+  await act(async () => renderer.update(renderWork(true)))
+  expect(get).toHaveBeenCalledTimes(loaded)
   expect(more()).toBeDefined()
   await act(async () => more().props.onPress())
   expect(get.mock.calls.some(([path]) => path.includes('cursor=c2'))).toBe(true)
   expect(request).toHaveBeenCalledTimes(2)
+  await act(async () => renderer.update(renderWork(false)))
+  const beforeWrite = get.mock.calls.length
+  await act(async () => {
+    service.changed({ project: null, id: 'created' })
+  })
+  expect(get).toHaveBeenCalledTimes(beforeWrite)
+  await act(async () => renderer.update(renderWork(true)))
+  expect(get.mock.calls.length).toBeGreaterThan(beforeWrite)
   await act(async () => release())
 })

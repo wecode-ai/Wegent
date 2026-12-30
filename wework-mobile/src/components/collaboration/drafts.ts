@@ -9,11 +9,13 @@ export class IssueDrafts extends Map<string, IssueDraft> {
     const old = this.get(key)
     if (
       old &&
-      old.title === fields.title &&
-      old.description === fields.description &&
-      old.assignee?.key === fields.assignee?.key
-    )
+      old.assignee?.key === fields.assignee?.key &&
+      old.title.trim() === fields.title.trim() &&
+      old.description.trim() === fields.description.trim()
+    ) {
+      Object.assign(old, fields)
       return old
+    }
     const requestId = old && !old.submitted ? old.requestId : newId()
     const next = { ...fields, requestId }
     this.set(key, next)

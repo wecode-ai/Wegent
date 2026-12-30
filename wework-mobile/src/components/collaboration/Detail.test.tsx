@@ -1014,6 +1014,9 @@ it('reuses the request only for an unchanged issue after an uncertain submission
   }
   const first = issues.remember('project', fields, newId)
   const confirmFirst = issues.receipt('project')
+  const spaced = { ...fields, title: ' Review ', description: '  ' }
+  expect(issues.remember('project', spaced, newId).requestId).toBe('first')
+  expect(issues.get('project')).toMatchObject(spaced)
   expect(
     issues.remember('project', { ...fields, assignee: { ...fields.assignee } }, newId).requestId
   ).toBe(first.requestId)

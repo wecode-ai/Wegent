@@ -134,11 +134,17 @@ export function MyWork({
   )
   const assigned = scope === 'assigned',
     done = scope === 'completed'
-  const cloud = usePersonalHomeIssues(sources, cloudReady, assigned, done, viewers)
+  // Resubscribing reads page one and drops appended pages. Keep the current query
+  // subscribed through socket interruptions, but never start a new query offline.
+  const [started, setStarted] = useState<{ service: typeof service; scope: Scope }>()
+  const currentQuery = started?.service === service && started.scope === scope
+  if (!currentQuery && (cloudReady || started))
+    setStarted(cloudReady ? { service, scope } : undefined)
+  const cloud = usePersonalHomeIssues(sources, cloudReady || currentQuery, assigned, done, viewers)
   const local = usePersonalHomeIssues(service.phoneSources, localReady, assigned, done, viewers)
   const state = {
-    loading: local.loading || cloud.loading,
-    loadingMore: local.loadingMore || cloud.loadingMore,
+    loading: local.loading || (cloudReady && cloud.loading),
+    loadingMore: local.loadingMore || (cloudReady && cloud.loadingMore),
     error: (localReady && local.error) || (cloudReady && cloud.error),
     hasMore: (localReady && local.hasMore) || (cloudReady && cloud.hasMore),
     canAutoLoadMore: (localReady && local.canAutoLoadMore) || (cloudReady && cloud.canAutoLoadMore),
@@ -204,11 +210,14 @@ export function MyWork({
       onChange((target, updated) => {
         const source = target.project?.project_store === 'local' ? local : cloud
         if (updated) source.replaceIssue(updated)
+        // A confirmed write without a patch needs a fresh subscription once online.
+        else if (source === cloud && !cloudReady) setStarted(undefined)
         else source.reload()
         if (!assigned) setCount('')
       }),
     [
       onChange,
+      cloudReady,
       local.reload,
       cloud.reload,
       local.replaceIssue,
