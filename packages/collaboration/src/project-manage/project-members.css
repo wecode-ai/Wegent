@@ -20,8 +20,15 @@
     gap: 16px;
   }
 
-  .collaboration-project-member-field-label {
+  .collaboration-project-member-grid .collaboration-project-member-field-label {
     display: none;
+  }
+
+  .collaboration-project-member-grid .memberRole {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
   }
 
   .collaboration-project-member-heading {

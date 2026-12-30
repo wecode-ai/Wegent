@@ -1,5 +1,6 @@
 import { useCallback, useMemo, type ContextType, type ReactNode } from 'react'
 import { IssueDetailPromptContext } from '@wegent/collaboration'
+import { ProjectActionLabel } from './IssueWaitingTime'
 import type { PendingWorkRow } from './pendingWorkRows'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { ProjectIssueContextPanel } from '@/features/todo/ProjectIssueContextPanel'
@@ -21,6 +22,7 @@ export function NotificationEntitySurface({
   onOriginalUrlChange,
   focusedRequest,
   projectAction,
+  followUp,
   issueHeaderActions,
 }: {
   url: string
@@ -31,6 +33,7 @@ export function NotificationEntitySurface({
   onOriginalUrlChange?: (interactionId: string, url: string) => void
   focusedRequest?: RequestUserInputPayload | null
   projectAction?: PendingWorkRow['projectAction']
+  followUp?: PendingWorkRow['followUp']
   issueHeaderActions?: ReactNode
 }) {
   const { state } = useWorkbench()
@@ -105,14 +108,17 @@ export function NotificationEntitySurface({
       ? {
           projectId: destination.projectId,
           issueId: destination.itemId,
-          title: t(`interactions.project_${projectAction}`),
-          hint: t(`interactions.project_${projectAction}_hint`),
+          title: (
+            <ProjectActionLabel action={followUp?.kind ?? projectAction} since={followUp?.since} />
+          ),
+          hint: t(`interactions.project_${followUp ? 'follow_up' : projectAction}_hint`),
           transition:
             projectAction === 'review'
               ? {
                   from: 'in_review',
                   to: 'completed',
                   label: t('todo.confirm_complete'),
+                  secondary: Boolean(followUp),
                   testId: 'issue-confirm-completion',
                 }
               : undefined,

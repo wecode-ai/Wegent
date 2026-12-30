@@ -53,6 +53,7 @@ import { ProjectSidebarHoverCardContent } from './ProjectSidebarHoverCardContent
 import {
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
   getNextRuntimeSidebarTaskVisibleLimit,
+  regularSidebarTasks,
   getRuntimeSidebarTaskItems,
   hasExpandedRuntimeSidebarTaskItems,
   hasHiddenRuntimeSidebarTaskItems,
@@ -190,11 +191,7 @@ export function ProjectItem({
     [runtimeWorkspaces]
   )
   const runtimeTaskItems = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(
-        ({ workspace, task }) =>
-          !task.pinned && !collapsedReadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ),
+    () => regularSidebarTasks(allRuntimeTaskItems, collapsedReadTaskKeys),
     [allRuntimeTaskItems, collapsedReadTaskKeys]
   )
   const [runtimeTaskVisibleLimit, setRuntimeTaskVisibleLimit] = useState(

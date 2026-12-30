@@ -1,5 +1,6 @@
 import type { CollaborationTranslate } from '../i18n'
-import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
+import type { ProjectBinding } from './ProjectBindingFields'
+import type { SharedWorkspaceApi, WorkspaceProjectAgent } from '../ports/SharedWorkspaceApi'
 import type { CollaborationAgent, CollaborationOwnedAgent, CollaborationProject } from '../types'
 import { requestFailureMessage as errorMessage } from '../controls/requestFailure'
 import {
@@ -31,9 +32,14 @@ export interface ProjectAgentConfigurationInput {
   openComposerRequestId?: number
   onOpenComposerRequestConsumed?(requestId: number): void
 }
+function rosterEntry(row: WorkspaceProjectAgent) {
+  return { ...normalizeProjectAgent(row), sourceRow: row }
+}
+type RosterEntry = ReturnType<typeof rosterEntry>
+
 interface Snapshot {
   agentRevision: number
-  agents: ProjectAgentConfigurationRecord[]
+  agents: RosterEntry[]
   candidates: ReadonlyMap<string, CollaborationOwnedAgent>
   workspaceAgents: CollaborationOwnedAgent[]
   selectedTeamId: string
@@ -96,17 +102,17 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
   }
   let started = false
   let generation = 0
+  // A binding replaces one row without changing roster order.
+  const positions = new Map<string, number>()
   let listVersion = 0
+  let updatesDuringRead: Map<string, RosterEntry> | undefined
   let candidateVersion = 0
   let accessVersion = 0
   let candidateOwner: number | null = null
   let busyWrites = 0
   let archiveVersion = 0
   let createdVersion = 0
-  const createdDuringReads = new Map<
-    string,
-    { version: number; agent: ProjectAgentConfigurationRecord }
-  >()
+  const createdDuringReads = new Map<string, { version: number; agent: RosterEntry }>()
   const consumedComposerRequests = new Set<number>()
   const owned = (owner = generation) => owner === generation && observers.size > 0
   const canCreate = () =>
@@ -148,6 +154,8 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     const owner = generation
     const request = ++listVersion
     const creationAtStart = createdVersion
+    const updates = new Map<string, RosterEntry>()
+    updatesDuringRead = updates
     const current = () => owned(owner) && request === listVersion
     try {
       const rows = await api.agents.list(projectId, {
@@ -155,7 +163,10 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       })
       if (!current()) return
       const agents = rows
-        .map(normalizeProjectAgent)
+        .map(row => {
+          const saved = updates.get(String(row.id))
+          return saved && saved.version > Number(row.version ?? 0) ? saved : rosterEntry(row)
+        })
         .filter(agent => canManage || agent.status !== 'archived')
       // A list begun before a successful create must not erase the newly bound Agent.
       for (const created of createdDuringReads.values()) {
@@ -166,15 +177,22 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
           continue
         agents.push(created.agent)
       }
+      positions.clear()
+      agents.forEach((agent, index) => positions.set(agent.id, index))
       createdDuringReads.clear()
       publish({ loadError: null, agents })
       // A concurrent creation has already published its own refresh.
-      return creationAtStart === createdVersion ? rows : undefined
+      return creationAtStart === createdVersion
+        ? updates.size
+          ? agents.map(a => a.sourceRow)
+          : rows
+        : undefined
     } catch (cause) {
       if (!current()) return
       if (failure === 'list') reportLoad(cause)
       else throw cause
     } finally {
+      if (updatesDuringRead === updates) updatesDuringRead = undefined
       if (current()) publish({ loading: false })
     }
   }
@@ -344,8 +362,9 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     try {
       const created = await api.agents.create(projectId, binding)
       if (!owned(owner)) return false
-      const agent = normalizeProjectAgent(created)
+      const agent = rosterEntry(created)
       createdDuringReads.set(agent.id, { version: ++createdVersion, agent })
+      positions.set(agent.id, state.agents.length)
       publish({ agents: [...state.agents, agent] })
       notify('agents')
       return owned(owner) && agent.id
@@ -521,6 +540,26 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       }
     },
     finishAgentChange,
+    async saveBinding(agent: ProjectAgentConfigurationRecord, binding: ProjectBinding) {
+      if (!owned() || !canManage || scope !== 'project') return
+      const owner = generation
+      const saved = rosterEntry(
+        await api.agents.update(projectId, agent.id, {
+          version: agent.version,
+          ...binding,
+        })
+      )
+      if (!owned(owner)) return
+      const position = positions.get(agent.id)
+      if (position === undefined || state.agents[position].version >= saved.version) return
+      updatesDuringRead?.set(agent.id, saved)
+      const agents = state.agents.slice()
+      agents[position] = saved
+      publish({ agents })
+      // A routing change does not change membership or personal delegation rights.
+      const rows = agents.map(row => row.sourceRow)
+      for (const observer of observers) observer.input.onAgentsChange?.(rows)
+    },
     async saveEditedAgent(
       saved: { name: string; teamId: number },
       editor: { id: string; version: number }
@@ -585,7 +624,10 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         await api.agents.remove(projectId, agent.id, agent.version)
         if (!owned(owner)) return
         listVersion += 1
-        publish({ agents: state.agents.filter(row => row.id !== agent.id) })
+        const agents = state.agents.filter(row => row.id !== agent.id)
+        positions.clear()
+        agents.forEach((row, index) => positions.set(row.id, index))
+        publish({ agents })
         await finishAgentChange({
           id: agent.id,
           version: state.editingVersion,

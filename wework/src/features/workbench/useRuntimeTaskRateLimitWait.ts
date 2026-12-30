@@ -1,12 +1,9 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
-import type {
-  RuntimeConversationItem,
-  RuntimeConversationTurn,
-} from '@wegent/chat-core/runtime-conversation'
 import {
-  createLastHistoryIndex,
+  createHistoryFold,
   isRuntimeRateLimitWaitBlock,
 } from '@wegent/chat-core/runtime-conversation-turns'
+import type { RuntimeConversationItem, RuntimeConversationTurn } from '@/types/workbench'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
   getRuntimeConversationTurns,
@@ -30,19 +27,30 @@ export function useRuntimeTaskRateLimitWait(address: RuntimeTaskAddress): boolea
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
-// Streaming replaces the live tail. Keep the index for the immutable prefix,
-// but avoid allocating cache entries for the common short, copied arrays.
-function historyHas<T>(matches: (row: T) => boolean) {
-  const lastMatch = createLastHistoryIndex(matches)
-  return (rows: T[]) => (rows.length <= 8 ? rows.some(matches) : lastMatch(rows) >= 0)
+// Reuse immutable prefixes across stream updates. A merge can also publish a
+// multi-row tail that several subscribers read before it becomes a prefix.
+function createHistorySome<T>(matches: (row: T) => boolean) {
+  const batches = new WeakMap<T[], boolean>()
+  function some(rows: T[]): boolean {
+    if (rows.length <= 1) return rows.length === 1 && matches(rows[0])
+    const cached = batches.get(rows)
+    if (cached !== undefined) return cached
+    const result = rows.some(matches)
+    batches.set(rows, result)
+    return result
+  }
+  const fold = createHistoryFold<T, boolean>((rows, previous) => previous || some(rows))
+  return (rows: T[]) => {
+    const { index, tail } = fold(rows)
+    return index || some(tail)
+  }
 }
 
-const hasWaitingItem = historyHas<RuntimeConversationItem>(
+const hasWaitItem = createHistorySome<RuntimeConversationItem>(
   item => item.type === 'block' && isRuntimeRateLimitWaitBlock(item.block)
 )
-
-const hasWaitingTurn = historyHas<RuntimeConversationTurn>(
-  turn => (turn.status === 'streaming' || turn.status === 'pending') && hasWaitingItem(turn.items)
+const hasWaitingTurn = createHistorySome<RuntimeConversationTurn>(
+  ({ status, items }) => (status === 'streaming' || status === 'pending') && hasWaitItem(items)
 )
 
 export function isRuntimeTaskRateLimitWaiting(address: RuntimeTaskAddress): boolean {
