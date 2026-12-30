@@ -7,7 +7,7 @@ settings:
 patchedDependencies:
   '@legendapp/list@3.7.2': 930e1cd874a3e850cb89c04d8282f5bc2795c284b44c7a2c7c2ef0ae74592cfd
   expo-speech-recognition@57.1.1: f3c319cdbfe558f699d73fe19aecb1ea75bac1b83828890d543a87a07c94c6da
-  react-native-enriched-markdown@1.0.2: f149b307493af87651d050f20710016d60929cbdac569a2b7801baf22c2a7165
+  react-native-enriched-markdown@1.0.2: 0859460c9c713000f319ddada80cafc13c7763cc333ef1f3ee90cd3bd2cd27d9
 
 importers:
 
@@ -123,7 +123,7 @@ importers:
         version: 0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3)
       react-native-enriched-markdown:
         specifier: 1.0.2
-        version: 1.0.2(patch_hash=f149b307493af87651d050f20710016d60929cbdac569a2b7801baf22c2a7165)(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+        version: 1.0.2(patch_hash=0859460c9c713000f319ddada80cafc13c7763cc333ef1f3ee90cd3bd2cd27d9)(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
       react-native-keyboard-controller:
         specifier: 1.23.0
         version: 1.23.0(react-native-reanimated@4.5.1(react-native-worklets@0.10.1(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
@@ -6189,7 +6189,7 @@ snapshots:
 
   react-is@19.2.8: {}
 
-  react-native-enriched-markdown@1.0.2(patch_hash=f149b307493af87651d050f20710016d60929cbdac569a2b7801baf22c2a7165)(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3):
+  react-native-enriched-markdown@1.0.2(patch_hash=0859460c9c713000f319ddada80cafc13c7763cc333ef1f3ee90cd3bd2cd27d9)(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3):
     dependencies:
       react: 19.2.3
       react-native: 0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3)

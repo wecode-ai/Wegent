@@ -335,3 +335,129 @@ index e69c364..ef0e3c4 100644
    /**
     * Markdown content to render.
     */
+diff --git a/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerDelegate.java b/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerDelegate.java
+index 27e29a7..0406f4d 100644
+--- a/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerDelegate.java
++++ b/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerDelegate.java
+@@ -28,2 +28,5 @@ public class EnrichedMarkdownManagerDelegate<T extends View, U extends BaseViewM
+     switch (propName) {
++      case "previewLines":
++        mViewManager.setPreviewLines(view, value == null ? 0 : ((Double) value).intValue());
++        break;
+       case "markdown":
+diff --git a/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerInterface.java b/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerInterface.java
+index 59b7c43..cd83018 100644
+--- a/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerInterface.java
++++ b/android/generated/java/com/facebook/react/viewmanagers/EnrichedMarkdownManagerInterface.java
+@@ -18,2 +18,3 @@ import com.facebook.react.uimanager.ViewManagerWithGeneratedInterface;
+ public interface EnrichedMarkdownManagerInterface<T extends View> extends ViewManagerWithGeneratedInterface {
++  void setPreviewLines(T view, int value);
+   void setMarkdown(T view, @Nullable String value);
+diff --git a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.cpp b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.cpp
+index b9c4939..25b6048 100644
+--- a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.cpp
++++ b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.cpp
+@@ -15,2 +15,11 @@ namespace facebook::react {
+
++void EnrichedMarkdownEventEmitter::onPreviewLayout(OnPreviewLayout event) const {
++  dispatchEvent("previewLayout", [event=std::move(event)](jsi::Runtime &runtime) {
++    auto payload = jsi::Object(runtime);
++    payload.setProperty(runtime, "height", event.height);
++    return payload;
++  });
++}
++
++
+ void EnrichedMarkdownEventEmitter::onLinkPress(OnLinkPress event) const {
+diff --git a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.h b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.h
+index f8c9332..406b72b 100644
+--- a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.h
++++ b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.h
+@@ -19,2 +19,6 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
+
++  struct OnPreviewLayout {
++      double height;
++    };
++
+   struct OnLinkPress {
+@@ -44,2 +48,4 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
+     };
++  void onPreviewLayout(OnPreviewLayout value) const;
++
+   void onLinkPress(OnLinkPress value) const;
+diff --git a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.cpp b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.cpp
+index 9042352..8cda6a6 100644
+--- a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.cpp
++++ b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.cpp
+@@ -21,2 +21,3 @@ EnrichedMarkdownProps::EnrichedMarkdownProps(
+
++    previewLines(convertRawProp(context, rawProps, "previewLines", sourceProps.previewLines, {0})),
+     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
+@@ -60,1 +61,5 @@ folly::dynamic EnrichedMarkdownProps::getDiffProps(
++  if (previewLines != oldProps->previewLines) {
++    result["previewLines"] = previewLines;
++  }
++
+   if (markdown != oldProps->markdown) {
+diff --git a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.h b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.h
+index 1416540..25ea05e 100644
+--- a/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.h
++++ b/android/generated/jni/react/renderer/components/EnrichedMarkdownTextSpec/Props.h
+@@ -2778,2 +2778,3 @@ class EnrichedMarkdownProps final : public ViewProps {
+
++  int previewLines{0};
+   std::string markdown{};
+diff --git a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.cpp b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.cpp
+index b9c4939..25b6048 100644
+--- a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.cpp
++++ b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.cpp
+@@ -15,2 +15,11 @@ namespace facebook::react {
+
++void EnrichedMarkdownEventEmitter::onPreviewLayout(OnPreviewLayout event) const {
++  dispatchEvent("previewLayout", [event=std::move(event)](jsi::Runtime &runtime) {
++    auto payload = jsi::Object(runtime);
++    payload.setProperty(runtime, "height", event.height);
++    return payload;
++  });
++}
++
++
+ void EnrichedMarkdownEventEmitter::onLinkPress(OnLinkPress event) const {
+diff --git a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.h b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.h
+index f8c9332..406b72b 100644
+--- a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.h
++++ b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/EventEmitters.h
+@@ -19,2 +19,6 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
+
++  struct OnPreviewLayout {
++      double height;
++    };
++
+   struct OnLinkPress {
+@@ -44,2 +48,4 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
+     };
++  void onPreviewLayout(OnPreviewLayout value) const;
++
+   void onLinkPress(OnLinkPress value) const;
+diff --git a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.cpp b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.cpp
+index 9042352..8cda6a6 100644
+--- a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.cpp
++++ b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.cpp
+@@ -21,2 +21,3 @@ EnrichedMarkdownProps::EnrichedMarkdownProps(
+
++    previewLines(convertRawProp(context, rawProps, "previewLines", sourceProps.previewLines, {0})),
+     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
+@@ -60,1 +61,5 @@ folly::dynamic EnrichedMarkdownProps::getDiffProps(
++  if (previewLines != oldProps->previewLines) {
++    result["previewLines"] = previewLines;
++  }
++
+   if (markdown != oldProps->markdown) {
+diff --git a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.h b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.h
+index 1416540..25ea05e 100644
+--- a/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.h
++++ b/ios/generated/ReactCodegen/EnrichedMarkdownTextSpec/Props.h
+@@ -2778,2 +2778,3 @@ class EnrichedMarkdownProps final : public ViewProps {
+
++  int previewLines{0};
+   std::string markdown{};
