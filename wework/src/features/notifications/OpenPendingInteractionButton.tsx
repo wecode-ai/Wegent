@@ -32,7 +32,8 @@ export function OpenPendingInteractionButton({
           !request?.interactionScope &&
           requestUserInputPayloadKey({ ...payload, interactionScope: undefined }) === key
       ) ??
-      newestFirst[0]
+      (key ? undefined : newestFirst[0])
+    // Without the blocking request the whole list opens, never an unrelated question.
     interactions.open(item?.id)
   }
   return (

@@ -5,7 +5,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { DEFAULT_MODEL_ID } from '../modules/shared.mjs'
+import { CLOUD_MODEL_CASES, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
 import {
   openStoryPrimary,
   STORY_CHAT as CHAT,
@@ -47,12 +47,18 @@ export function createDesktopScenario({
       await mkdir(capabilities, { recursive: true })
       await writeFile(
         join(capabilities, 'model-catalog-overrides.json'),
-        JSON.stringify([
-          {
-            slug: DEFAULT_MODEL_ID,
+        // The account assistant saves no model, so its chat can start on a cloud model.
+        JSON.stringify(
+          [
+            DEFAULT_MODEL_ID,
+            ...CLOUD_MODEL_CASES.filter(model => model.protocol === 'responses').map(
+              model => `wework-${model.modelId}`
+            ),
+          ].map(slug => ({
+            slug,
             fields: { experimental_supported_tools: ['request_user_input_async'] },
-          },
-        ])
+          }))
+        )
       )
       await rm(join(executorHome, 'codex', 'models_cache.json'), { force: true })
     },

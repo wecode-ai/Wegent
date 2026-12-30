@@ -18,7 +18,11 @@ it('never lets a skipped question release a blocking request or an unseen questi
   expect(pendingInputBlocksSend(null, null, new Set())).toBe(false)
 })
 
-it('opens the request that blocks this conversation', async () => {
+it.each([
+  ['blocking', 'blocking'],
+  // A dismissed request is no longer listed, so no other question may take its place.
+  ['dismissed', undefined],
+])('opens the blocking request %s, never another one', async (itemId, opened) => {
   const open = vi.fn()
   const pending = [
     { id: 'other', task: { address: { deviceId: 'device-1', taskId: 'task-2' } } },
@@ -44,10 +48,10 @@ it('opens the request that blocks this conversation', async () => {
     >
       <OpenPendingInteractionButton
         address={address}
-        request={{ kind: 'request_user_input', itemId: 'blocking' }}
+        request={{ kind: 'request_user_input', itemId }}
       />
     </RuntimeInteractionsContext.Provider>
   )
   await userEvent.click(screen.getByTestId('open-pending-interaction'))
-  expect(open).toHaveBeenCalledWith('blocking')
+  expect(open).toHaveBeenCalledWith(opened)
 })

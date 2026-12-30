@@ -1708,7 +1708,11 @@ export function TemporaryChatPanel({
                       goalDraftActive,
                       sideChatProjectChat.attachments
                     )}
-                    error={showsPendingInputNotice ? t(PENDING_INPUT_ERROR) : (modelError ?? error)}
+                    error={
+                      showsPendingInputNotice
+                        ? t(PENDING_INPUT_ERROR)
+                        : (modelError ?? (error === PENDING_INPUT_ERROR ? null : error))
+                    }
                     errorAction={
                       showsPendingInputNotice ? (
                         <OpenPendingInteractionButton address={address} request={pendingRequest} />
