@@ -24,7 +24,10 @@ vi.mock('./NotificationEntitySurface', () => ({
 const harness = vi.hoisted(() => ({
   t: (key: string) => key,
   tabs: {
-    tabs: [],
+    tabs: [
+      { id: 'task', kind: 'task', contentRoute: '/' },
+      { id: 'board', kind: 'board', contentRoute: '/todo' },
+    ],
     activeTab: { kind: 'board', contentRoute: '/todo' },
     openTab: vi.fn(),
     selectTab: vi.fn(),
@@ -98,7 +101,8 @@ export function view(
   active = false,
   initialError?: Error,
   listed = true,
-  running = false
+  running = false,
+  previousTabId?: string
 ) {
   if (initialError) harness.transcript.mockRejectedValue(initialError)
   else harness.transcript.mockResolvedValue({ ...interactionTranscript(payload), running })
@@ -122,7 +126,7 @@ export function view(
       <RuntimeInteractionsProvider accountKey={accountKey}>
         {probe}
         <RuntimeInteractionNotice />
-        <RuntimeInteractionsPage active={active} />
+        <RuntimeInteractionsPage active={active} previousTabId={previousTabId} />
       </RuntimeInteractionsProvider>
     </NotificationTaskContext.Provider>
   )

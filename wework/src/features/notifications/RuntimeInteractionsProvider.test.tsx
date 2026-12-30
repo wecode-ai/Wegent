@@ -23,6 +23,17 @@ import {
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
 describe('unified human response', () => {
+  it('returns to the previous tab after the last answer without a returnTo parameter', async () => {
+    view(undefined, undefined, true, undefined, true, false, 'board')
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(true)
+    })
+    await waitFor(() => expect(harness.tabs.selectTab).toHaveBeenCalledWith('board'))
+    expect(harness.tabs.selectTab).toHaveBeenCalledTimes(1)
+  })
+
   it('only republishes filtered Issues when the visible work changes', async () => {
     const { taskSource, rerenderSource } = view(undefined, undefined, true, undefined, false)
     let questionIds: string[] = []
