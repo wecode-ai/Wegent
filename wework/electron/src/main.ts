@@ -338,9 +338,11 @@ function workbenchWebPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     sandbox: true,
     webviewTag: true,
-    // Keep incremental marking and one proactive pass to reclaim discarded
-    // conversations, without concurrent marking workers competing with rendering.
-    additionalArguments: ['--js-flags=--memory-reducer-gc-count=1 --no-concurrent-marking'],
+    // Share marking with one background worker to limit CPU contention.
+    // One proactive pass still reclaims discarded conversations.
+    additionalArguments: [
+      '--js-flags=--memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
+    ],
   }
 }
 
