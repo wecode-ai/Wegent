@@ -8,9 +8,8 @@
 //! and `_sync_runtime_auth_for_heartbeat_device`. When a heartbeat reports the
 //! Codex runtime auth file as missing, the source schedules one `asyncio` task
 //! (deduped by `(user_id, device_id, "codex")` while one is in flight) that
-//! opens a session and reads the user row followed by the user's
-//! `UserRuntimeConfig` (`codex`) and `UserProxyConfig` (`default`) documents in
-//! one transaction. The task runs independently of the registration capability
+//! reads the user's preferences and Codex credential in one query.
+//! The task runs independently of the registration capability
 //! sync, so this module gives it its own startup-owned bounded queue rather
 //! than sharing the registration worker.
 //!
@@ -23,14 +22,9 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use brz_mysql::FromMysqlRow;
 use tokio::sync::mpsc;
 
-use crate::user_reader::USER_BY_ID_QUERY;
-use crate::users_runtime_configs::{
-    KindDocumentRow, PROXY_CONFIG_KIND, PROXY_CONFIG_NAME, RUNTIME_CONFIG_KIND, auth_file_for_sync,
-    execution_config_from_documents, fetch_kind_in_transaction,
-};
+use crate::users_runtime_configs::heartbeat_auth;
 use wegent_devices::DevicesState;
 
 use super::device_heartbeat::CODEX_RUNTIME;
@@ -85,16 +79,6 @@ pub(crate) async fn run_worker(
     }
 }
 
-/// The `users` projection reduced to the one column the sync consumes.
-#[derive(FromMysqlRow)]
-struct UserPreferencesRow {
-    #[mysql(rename = "users_preferences")]
-    preferences: String,
-}
-
-/// `_sync_runtime_auth_for_heartbeat_device`'s session work: the user lookup
-/// and both kind lookups share one transaction, which commits when the
-/// callback returns.
 async fn sync_after_heartbeat(
     mysql: &MysqlService,
     redis: Option<&RedisService>,
@@ -104,16 +88,13 @@ async fn sync_after_heartbeat(
     user_id: i64,
     device_id: &str,
 ) {
-    let documents = mysql
-        .with_transaction(async |transaction| {
-            let Some(preferences) = read_runtime_auth_documents(transaction, user_id).await? else {
-                return Ok(None);
-            };
-            Ok(Some(preferences))
-        })
-        .await;
-    let documents = match documents {
-        Ok(documents) => documents,
+    // Transactions pin reads to the primary. Replica lag after opt-out or
+    // credential rotation must not restore an obsolete auth file on a device.
+    let snapshot = match mysql
+        .with_transaction(async |transaction| heartbeat_auth(transaction, user_id).await)
+        .await
+    {
+        Ok(snapshot) => snapshot,
         Err(error) => {
             tracing::warn!(
                 %error,
@@ -124,7 +105,7 @@ async fn sync_after_heartbeat(
             return;
         }
     };
-    let Some((preferences, config, proxy)) = documents else {
+    let Some(snapshot) = snapshot else {
         tracing::warn!(
             user_id,
             device = %device_id,
@@ -132,32 +113,13 @@ async fn sync_after_heartbeat(
         );
         return;
     };
-    let status = match execution_config_from_documents(
-        CODEX_RUNTIME,
-        config.as_ref(),
-        &preferences,
-        proxy.as_ref(),
-    ) {
-        Ok(status) => status,
+    let content = match snapshot.auth_file() {
+        Ok(Some(content)) => content,
+        Ok(None) => return,
         Err(error) => {
-            tracing::warn!(
-                ?error,
-                user_id,
-                device = %device_id,
-                "runtime auth heartbeat sync failed"
-            );
+            tracing::warn!(?error, user_id, device = %device_id, "runtime auth heartbeat sync failed");
             return;
         }
-    };
-    if !status.use_user_config || !status.configured {
-        return;
-    }
-    let Some(content) = config
-        .as_ref()
-        .and_then(|config| auth_file_for_sync(config).ok().flatten())
-    else {
-        tracing::warn!(user_id, device = %device_id, "runtime auth heartbeat sync content unavailable");
-        return;
     };
     if let wegent_runtime_work::RuntimeAuthSync::Failed(reason) =
         super::runtime_request::sync_runtime_auth_file(
@@ -177,30 +139,8 @@ async fn sync_after_heartbeat(
     }
 }
 
-/// The source session's three reads, in order: the `users` row, then
-/// `UserRuntimeConfig(codex)` and `UserProxyConfig(default)`.
-async fn read_runtime_auth_documents<T: brz_mysql::MysqlTransaction>(
-    transaction: &mut T,
-    user_id: i64,
-) -> brz_mysql::MysqlResult<Option<(String, Option<KindDocumentRow>, Option<KindDocumentRow>)>> {
-    let user: Option<UserPreferencesRow> = transaction
-        .fetch_optional(USER_BY_ID_QUERY, (user_id,))
-        .await?;
-    let Some(user) = user else {
-        return Ok(None);
-    };
-    let config =
-        fetch_kind_in_transaction(transaction, RUNTIME_CONFIG_KIND, CODEX_RUNTIME, user_id).await?;
-    let proxy =
-        fetch_kind_in_transaction(transaction, PROXY_CONFIG_KIND, PROXY_CONFIG_NAME, user_id)
-            .await?;
-    Ok(Some((user.preferences, config, proxy)))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex as StdMutex};
-
     use brz_mysql::{
         FromMysqlRow, MysqlArgs, MysqlError, MysqlExecution, MysqlResult, MysqlTransaction,
     };
@@ -208,17 +148,10 @@ mod tests {
 
     use super::*;
 
-    /// Records every transaction read so the source statement order is
-    /// asserted without a database. Rows are never returned.
-    #[derive(Clone, Default)]
+    /// Records the heartbeat query budget without a database.
+    #[derive(Default)]
     struct RecordingTransaction {
-        statements: Arc<StdMutex<Vec<(String, usize)>>>,
-    }
-
-    impl RecordingTransaction {
-        fn statements(&self) -> Vec<(String, usize)> {
-            self.statements.lock().unwrap().clone()
-        }
+        statements: Vec<(String, usize)>,
     }
 
     impl MysqlTransaction for RecordingTransaction {
@@ -241,7 +174,7 @@ mod tests {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            self.statements.lock().unwrap().push((sql, args.len()));
+            self.statements.push((sql, args.len()));
             Ok(None)
         }
 
@@ -277,76 +210,27 @@ mod tests {
         }
     }
 
-    /// The session starts with the source's exact `users` by-id read.
     #[tokio::test]
-    async fn the_session_reads_the_user_first_with_the_id_bound() {
-        let recorder = RecordingTransaction::default();
-        let mut transaction = recorder.clone();
+    async fn heartbeat_reads_only_preferences_and_the_active_runtime_document_once() {
+        let mut transaction = RecordingTransaction::default();
         assert!(
-            read_runtime_auth_documents(&mut transaction, 237)
+            heartbeat_auth(&mut transaction, 237)
                 .await
-                .expect("the read runs")
+                .unwrap()
                 .is_none()
         );
-        let statements = recorder.statements();
-        assert_eq!(statements.len(), 1, "{statements:?}");
+        let statements = transaction.statements;
+        assert_eq!(statements.len(), 1);
         let (sql, args) = &statements[0];
-        assert_eq!(
-            sql,
-            &USER_BY_ID_QUERY
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        assert_eq!(*args, 1);
-    }
-
-    /// The two kind lookups follow the source order and carry the exact
-    /// kind/namespace/name filters.
-    #[tokio::test]
-    async fn the_config_lookups_keep_the_source_order_and_filters() {
-        let recorder = RecordingTransaction::default();
-        let mut transaction = recorder.clone();
-        fetch_kind_in_transaction(&mut transaction, RUNTIME_CONFIG_KIND, CODEX_RUNTIME, 237)
-            .await
-            .expect("the runtime config read runs");
-        fetch_kind_in_transaction(&mut transaction, PROXY_CONFIG_KIND, PROXY_CONFIG_NAME, 237)
-            .await
-            .expect("the proxy config read runs");
-        let statements = recorder.statements();
-        assert_eq!(statements.len(), 2, "{statements:?}");
+        assert_eq!(*args, 4);
         assert!(
-            statements[0].0.contains("kinds.kind = 'UserRuntimeConfig'"),
-            "{}",
-            statements[0].0
+            sql.contains(
+                "SELECT u.preferences, (SELECT k.json FROM kinds k WHERE k.user_id = u.id"
+            )
         );
-        assert!(
-            statements[0].0.contains("kinds.name = 'codex'"),
-            "{}",
-            statements[0].0
-        );
-        assert!(
-            statements[1].0.contains("kinds.kind = 'UserProxyConfig'"),
-            "{}",
-            statements[1].0
-        );
-        assert!(
-            statements[1].0.contains("kinds.name = 'default'"),
-            "{}",
-            statements[1].0
-        );
-        assert!(statements[1].0.contains("kinds.namespace = 'default'"));
-        assert!(statements[1].0.contains("kinds.is_active IS true"));
-    }
-
-    /// With neither document present the source's early return skips
-    /// `sync_auth_to_devices`: both gates are false.
-    #[test]
-    fn absent_documents_do_not_enable_the_auth_sync() {
-        let status =
-            execution_config_from_documents(CODEX_RUNTIME, None, "{}", None).expect("status");
-        assert!(!status.use_user_config);
-        assert!(!status.configured);
-        assert!(!status.use_proxy);
+        assert!(sql.contains(
+            "k.kind = ? AND k.namespace = ? AND k.name = ? AND k.is_active IS true LIMIT 1"
+        ));
+        assert!(sql.ends_with("FROM users u WHERE u.id = ?"));
     }
 }
