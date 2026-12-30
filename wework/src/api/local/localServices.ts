@@ -752,6 +752,7 @@ function modelTypeValue(value: unknown): ModelType | null {
 }
 
 function modelSelectionValue(value: unknown): ModelSelectionConfig | null {
+  if (value == null) return null
   const selection = recordValue(value)
   const modelName = stringValue(selection.modelName) ?? stringValue(selection.model_name)
   if (!modelName) return null
@@ -867,15 +868,15 @@ function normalizeRuntimeTaskSummary(
   const updatedAt = timestampValue(taskRecord.updatedAt) ?? timestampValue(taskRecord.updated_at)
   const recencyAt = timestampValue(taskRecord.recencyAt) ?? timestampValue(taskRecord.recency_at)
   const gitInfo = taskRecord.gitInfo ?? taskRecord.git_info
-  const runtimeHandle = recordValue(taskRecord.runtimeHandle ?? taskRecord.runtime_handle)
+  const handle = taskRecord.runtimeHandle ?? taskRecord.runtime_handle
+  const runtimeHandle = handle == null ? null : recordValue(handle)
   const modelSelection =
     modelSelectionValue(taskRecord.modelSelection ?? taskRecord.model_selection) ??
-    modelSelectionValue(runtimeHandle.modelSelection ?? runtimeHandle.model_selection)
+    modelSelectionValue(runtimeHandle?.modelSelection ?? runtimeHandle?.model_selection)
   const rawGoalStatus = Object.hasOwn(taskRecord, 'goalStatus')
     ? taskRecord.goalStatus
     : taskRecord.goal_status
   const goalStatus = rawGoalStatus === null ? null : runtimeGoalStatusValue(rawGoalStatus)
-  const hasGoalStatus = rawGoalStatus === null || goalStatus !== undefined
   const goalExecutionStatus = runtimeGoalExecutionStatusValue(
     taskRecord.goalExecutionStatus ?? taskRecord.goal_execution_status
   )
@@ -889,11 +890,8 @@ function normalizeRuntimeTaskSummary(
           rawInteractionStatus === 'awaitingUserReply'
         ? rawInteractionStatus
         : undefined
-  const hasInteractionStatus = rawInteractionStatus === null || interactionStatus !== undefined
   const threadStatus = stringValue(taskRecord.threadStatus ?? taskRecord.thread_status)
   const turnStatus = stringValue(taskRecord.turnStatus ?? taskRecord.turn_status)
-  const continuableValue = taskRecord.continuable
-  const continuable = typeof continuableValue === 'boolean' ? continuableValue : undefined
   const rawProjectPluginIds = taskRecord.projectPluginIds ?? taskRecord.project_plugin_ids
   const projectPluginIds = Array.isArray(rawProjectPluginIds)
     ? rawProjectPluginIds
@@ -902,35 +900,36 @@ function normalizeRuntimeTaskSummary(
         .filter(Boolean)
     : []
 
+  // Keep wire fields on one copy. A missing status and an explicit clear are distinct.
   const normalized = {
     ...taskRecord,
     taskId,
     threadId: stringValue(taskRecord.threadId) ?? stringValue(taskRecord.thread_id) ?? undefined,
-    ...(taskId ? { taskId } : {}),
     workspacePath,
-    title: stringValue(taskRecord.title) ?? taskId ?? String(taskId),
+    title: stringValue(taskRecord.title) ?? taskId,
     runtime: stringValue(taskRecord.runtime) ?? getDefaultRuntimeProvider().id,
-    ...(workspaceKind ? { workspaceKind } : {}),
-    ...(worktreeId ? { worktreeId } : {}),
-    ...(createdAt ? { createdAt } : {}),
-    ...(updatedAt ? { updatedAt } : {}),
-    ...(recencyAt ? { recencyAt } : {}),
-    ...(gitInfo !== undefined ? { gitInfo } : {}),
-    ...(Object.keys(runtimeHandle).length > 0 ? { runtimeHandle } : {}),
-    ...(modelSelection ? { modelSelection } : {}),
-    ...(hasGoalStatus ? { goalStatus } : {}),
-    ...(taskRecord.executionState
-      ? { executionState: taskRecord.executionState as RuntimeTaskSummary['executionState'] }
-      : {}),
-    ...(goalExecutionStatus ? { goalExecutionStatus } : {}),
-    ...(hasInteractionStatus ? { interactionStatus } : {}),
-    ...(threadStatus ? { threadStatus } : {}),
-    ...(turnStatus ? { turnStatus } : {}),
-    ...(continuable !== undefined ? { continuable } : {}),
-    ...(projectPluginIds.length > 0 ? { projectPluginIds } : {}),
+  } as RuntimeTaskSummary
+  if (workspaceKind) normalized.workspaceKind = workspaceKind
+  if (worktreeId) normalized.worktreeId = worktreeId
+  if (createdAt) normalized.createdAt = createdAt
+  if (updatedAt) normalized.updatedAt = updatedAt
+  if (recencyAt) normalized.recencyAt = recencyAt
+  if (gitInfo !== undefined) normalized.gitInfo = gitInfo as RuntimeTaskSummary['gitInfo']
+  if (
+    runtimeHandle &&
+    normalized.runtimeHandle !== runtimeHandle &&
+    Object.keys(runtimeHandle).length > 0
+  ) {
+    normalized.runtimeHandle = runtimeHandle
   }
-
-  return normalized as RuntimeTaskSummary
+  if (modelSelection) normalized.modelSelection = modelSelection
+  if (goalStatus !== undefined) normalized.goalStatus = goalStatus
+  if (goalExecutionStatus) normalized.goalExecutionStatus = goalExecutionStatus
+  if (interactionStatus !== undefined) normalized.interactionStatus = interactionStatus
+  if (threadStatus) normalized.threadStatus = threadStatus
+  if (turnStatus) normalized.turnStatus = turnStatus as RuntimeTaskSummary['turnStatus']
+  if (projectPluginIds.length > 0) normalized.projectPluginIds = projectPluginIds
+  return normalized
 }
 
 function runtimeGoalStatusValue(value: unknown): RuntimeGoalStatus | undefined {
@@ -957,9 +956,11 @@ function normalizeRuntimeTaskSummaries(
   fallbackWorkspacePath: string
 ): RuntimeTaskSummary[] {
   if (!Array.isArray(tasks)) return []
-  const normalizedTasks = tasks
-    .map(task => normalizeRuntimeTaskSummary(task, fallbackWorkspacePath))
-    .filter((task): task is RuntimeTaskSummary => task !== null)
+  const normalizedTasks: RuntimeTaskSummary[] = []
+  for (const task of tasks) {
+    const normalized = normalizeRuntimeTaskSummary(task, fallbackWorkspacePath)
+    if (normalized) normalizedTasks.push(normalized)
+  }
   if (tasks.length > 0 && normalizedTasks.length === 0) {
     console.warn('[Wework] Dropped runtime tasks without taskId', {
       workspacePath: fallbackWorkspacePath,
@@ -2158,8 +2159,9 @@ function adaptRuntimeWorkListResponse(
 
     const workspaceKindFromWorkspace =
       stringValue(workspace.workspaceKind) ?? stringValue(workspace.workspace_kind)
-    const hasChatTask = tasks.some(task => task.workspaceKind === 'chat')
-    const workspaceKind = workspaceKindFromWorkspace ?? (hasChatTask ? 'chat' : 'workspace')
+    const workspaceKind =
+      workspaceKindFromWorkspace ??
+      (tasks.some(task => task.workspaceKind === 'chat') ? 'chat' : 'workspace')
     const worktreeId = stringValue(workspace.worktreeId) ?? stringValue(workspace.worktree_id)
     const label = workspaceLabel(workspacePath, workspace.label)
     const workspaceSource =
