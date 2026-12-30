@@ -533,6 +533,41 @@ fn parse_frontmatter_folds_folded_block_scalar() {
     fs::remove_dir_all(dir).ok();
 }
 
+#[tokio::test]
+async fn list_local_skills_in_reads_explicit_codex_home() {
+    let codex_home = tempfile::tempdir().unwrap();
+    write_inventory_file(
+        codex_home.path(),
+        "skills/cloud-skill/SKILL.md",
+        "---\nname: cloud-skill\ndescription: Skill inside explicit Codex home\n---\n",
+    );
+
+    let result = list_local_skills_in(codex_home.path().to_path_buf()).await;
+
+    assert!(result.success);
+    assert_eq!(result.exit_code, Some(0));
+    let skills = result.stdout.as_array().unwrap();
+    let custom = skills
+        .iter()
+        .find(|skill| skill["name"] == "cloud-skill")
+        .expect("explicit Codex home skill should be listed");
+    assert_eq!(custom["description"], "Skill inside explicit Codex home");
+    assert_eq!(
+        custom["path"],
+        codex_home
+            .path()
+            .join("skills/cloud-skill/SKILL.md")
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert!(
+        skills
+            .iter()
+            .any(|skill| skill["name"] == crate::local::plugin_creator::SKILL_NAME),
+        "bundled creator skill should be materialized inside the explicit Codex home"
+    );
+}
+
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
