@@ -23,7 +23,7 @@ use wegent_runtime_work::require_project_chat_scope;
 use super::device_reconcile::apply_snapshot;
 use super::execution_aggregate::ExecutionRow;
 use super::runtime_projection::{
-    execution_for_runtime, is_collaboration_member, owned_identity_ids, reload_execution,
+    execution_for_runtime, owned_identity_ids, reload_execution, snapshot_roles,
 };
 
 /// Snapshot turn statuses accepted by the schema.
@@ -509,12 +509,20 @@ async fn persist_outcome(
         if mismatched {
             return Ok(None);
         }
+        // A stale activity binding or a shared trigger cannot settle a different
+        // manager execution on the same persistent thread.
+        let (manager, member) = snapshot_roles(execution);
+        if let Some(expected) = manager
+            && !execution.authorization_revoked()
+            && (expected.is_empty() || !turn.user_message_ids.contains(&expected))
+        {
+            return Ok(None);
+        }
         // A revoked execution can only publish cancellation. A member missing
         // its report must wait for the authoritative completion. Neither may
         // set a completed turn on the activity from the desktop snapshot.
-        let needs_report = status == "completed"
-            && execution.status.as_deref() != Some("completed")
-            && is_collaboration_member(execution);
+        let needs_report =
+            status == "completed" && execution.status.as_deref() != Some("completed") && member;
         if execution.authorization_revoked() || needs_report {
             if let Some(effect) = apply_snapshot(
                 transaction,

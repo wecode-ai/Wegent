@@ -1,14 +1,33 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createContext, useMemo } from 'react'
 import { createHttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { pluginMarketplaceCacheKey } from '@/features/plugins/pluginMarketplaceCache'
 import { receiptState } from './deviceManagement'
 import {
   createLocalDevicePluginApi,
   resolveLocalPluginDeviceRouteId,
 } from '@/features/plugins/pluginDeviceApi'
 
-import { createContext } from 'react'
-import type { createDeviceInventory } from './deviceInventorySource'
+import type { createDeviceInventory, DeviceAccess } from './deviceInventorySource'
+
+// The menu, tabs and data readers use the same account capability. Build the
+// per-device client only when a reader actually needs it.
+export function useDeviceAccountScope() {
+  const { apiBaseUrl, token, isConnected } = useOptionalCloudConnection()
+  return useMemo(
+    () => ({
+      cacheKey: pluginMarketplaceCacheKey(apiBaseUrl, token),
+      createAccount:
+        isConnected && apiBaseUrl && token
+          ? (deviceId: string, access: DeviceAccess) =>
+              createDeviceAccount(apiBaseUrl, token, deviceId, access === 'local')
+          : undefined,
+    }),
+    [apiBaseUrl, token, isConnected]
+  )
+}
 
 export function createDeviceAccount(
   apiBaseUrl: string,
