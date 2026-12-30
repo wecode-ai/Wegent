@@ -12,7 +12,11 @@ import {
   interactionTask,
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
-import { canReplyToInteraction } from './runtimeInteractions'
+import { requestUserInputPayloadKey } from '@wegent/chat-core/runtime-user-input'
+import { createQuestionReceipts } from './questionReceipts'
+import { createPendingQuestionSelector } from '@/components/layout/requestUserInputOverlay'
+import { projectRuntimePaneTranscript } from '@/features/workbench/runtimeTaskLifecycle/projection'
+import { canReplyToInteraction, interactionId } from './runtimeInteractions'
 import { weworkInteractionScheme } from './scheme'
 
 const remoteTask = {
@@ -83,6 +87,40 @@ async function discoverQuestions(focused: boolean) {
 }
 
 describe('cross-device human input', () => {
+  it('hides only accepted async requests when a grouped task returns after receipt cleanup', () => {
+    const receipts = createQuestionReceipts('test:1:accepted:')
+    const first = { ...interactionQuestion, interactionScope: 'first' }
+    const second = { ...interactionQuestion, interactionScope: 'second' }
+    const messages = [first, second].flatMap(
+      payload => projectRuntimePaneTranscript(interactionTranscript(payload)).messages
+    )
+    const select = createPendingQuestionSelector()
+    const grouped = select(messages)
+    expect(select(messages.slice())).toBe(grouped)
+    const firstId = interactionId(interactionTask, requestUserInputPayloadKey(first)!)
+    const secondId = interactionId(interactionTask, requestUserInputPayloadKey(second)!)
+    localStorage.setItem('test:1:accepted:' + firstId, 'true')
+    localStorage.setItem('test:1:accepted:' + secondId, JSON.stringify('dismissed'))
+    const hidden = new Set<string>()
+    const skip = vi.fn((requests: (typeof interactionQuestion)[]) =>
+      requests.forEach(request => hidden.add(requestUserInputPayloadKey(request)!))
+    )
+    receipts.observe(remoteTask.address, grouped.requests, skip)()
+    expect(hidden.size).toBe(0)
+    receipts.observe(interactionTask.address, grouped.requests, skip)()
+    expect(select(messages, hidden).form).toEqual(second)
+    localStorage.removeItem('test:1:accepted:' + firstId)
+    hidden.clear()
+    skip.mockClear()
+    const stop = receipts.observe(interactionTask.address, grouped.requests, skip)
+    expect(select(messages, hidden).form).toEqual(second)
+    receipts.receive(secondId)
+    receipts.receive(secondId)
+    expect(skip).toHaveBeenCalledTimes(2)
+    expect(select(messages, hidden).form).toBeNull()
+    stop()
+  })
+
   it('rediscovers tasks only when their relevant fields change', async () => {
     vi.useFakeTimers()
     try {

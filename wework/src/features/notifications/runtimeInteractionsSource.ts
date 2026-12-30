@@ -1,3 +1,4 @@
+import { createQuestionReceipts } from './questionReceipts'
 import { dequal } from 'dequal'
 import {
   createQuestionIssueIndex,
@@ -98,6 +99,7 @@ export function createRuntimeInteractionsSource(
   let stopInbox: (() => void) | undefined
   const cacheKey = `wework.interactions:${accountKey}:pending`
   const acceptancePrefix = `wework.interactions:${accountKey}:accepted:`
+  const receipts = createQuestionReceipts(acceptancePrefix)
   const historyKey = `wework.interactions:${accountKey}:history`
   let loaded: Record<string, RuntimeInteraction[]> = {}
   for (const item of cached) (loaded[item.task.key] ??= []).push(item)
@@ -164,12 +166,10 @@ export function createRuntimeInteractionsSource(
     preferences = next
     publish()
   }
-
   const registerView = (owner: string, id: string | null) => {
     if (id) views.set(owner, id)
     else views.delete(owner)
   }
-
   const archive = async (
     item: RuntimeInteraction | InteractionHistory,
     answeredAt = 'task' in item ? item.createdAt : item.answeredAt,
@@ -409,6 +409,7 @@ export function createRuntimeInteractionsSource(
                 stage = `archive:${answered.requestKey}`
                 await context.retainDraft(interactionHistoryEntry(answered, answered.createdAt))
                 await archive(answered)
+                receipts.receive(answered.id)
                 if (!readInteractionDismissal(acceptancePrefix + answered.id))
                   localStorage.removeItem(acceptancePrefix + answered.id)
               }
@@ -482,7 +483,7 @@ export function createRuntimeInteractionsSource(
     const at = item.issueClosure?.at ?? Date.now()
     await context.retainDraft(interactionHistoryEntry(item, at))
     await archive(item, at)
-    saveInteractionState(acceptancePrefix + item.id, true)
+    receipts.accept(item.id)
     // A task answer settles the question, not another sender's unsent text.
     if (active()) markHandled(item.id)
   }
@@ -613,7 +614,7 @@ export function createRuntimeInteractionsSource(
           if (result !== 'inactive') await settle(result.settled)
           return false
         }
-        saveInteractionState(acceptancePrefix + item.id, true)
+        receipts.accept(item.id)
         // Delivery is already accepted. Archive failure must never reclassify it as unsent.
         await archive(item, Date.now()).catch(error =>
           logInteractionLoadFailure('archive', error, item.task.address)
@@ -657,9 +658,7 @@ export function createRuntimeInteractionsSource(
 
   const isHandled = (id: string) =>
     submitted.has(id) || localStorage.getItem(acceptancePrefix + id) !== null
-
   const isBusy = (id: string) => inFlight.has(id)
-
   const dismissNotice = () => setNoticeIds(current => current.filter(id => id !== notice?.id))
 
   const computePending = (onPending: (item: RuntimeInteraction) => void) =>
@@ -726,6 +725,7 @@ export function createRuntimeInteractionsSource(
     if (!active()) return
     if (event.key?.startsWith(acceptancePrefix) && event.newValue !== null) {
       const id = event.key.slice(acceptancePrefix.length)
+      if (event.newValue === 'true') receipts.receive(id)
       if (submitted.has(id)) return
       submitted = new Set(submitted).add(id)
       publish()
@@ -980,6 +980,7 @@ export function createRuntimeInteractionsSource(
       observation = { options: next, binding }
       return binding
     },
+    observeQuestionReceipts: receipts.observe,
     handleStorage,
     refreshPreferences: () => setPreferences(readActiveNotificationPreferences()),
     clearReplyNotice: () => setReplyNotice(null),

@@ -29,7 +29,23 @@ export function pendingRequestUserInputPayload(
   messages: WorkbenchMessage[],
   hiddenRequestUserInputIds?: ReadonlySet<string>
 ): RequestUserInputPayload | null {
-  const asyncPayloads = pendingRequestUserInputPayloads(messages, hiddenRequestUserInputIds)
+  return groupRequests(pendingRequestUserInputPayloads(messages, hiddenRequestUserInputIds))
+}
+
+/** A transcript update need not rebuild the same form or replace its receipt subscriptions. */
+export function createPendingQuestionSelector() {
+  let previous:
+    | { requests: RequestUserInputPayload[]; form: RequestUserInputPayload | null }
+    | undefined
+  return (messages: WorkbenchMessage[], hidden?: ReadonlySet<string>) => {
+    const requests = pendingRequestUserInputPayloads(messages, hidden, previous?.requests)
+    if (previous && requests === previous.requests) return previous
+    previous = { requests, form: groupRequests(requests) }
+    return previous
+  }
+}
+
+function groupRequests(asyncPayloads: RequestUserInputPayload[]): RequestUserInputPayload | null {
   if (asyncPayloads.length === 0) return null
   if (asyncPayloads.length === 1) return asyncPayloads[0]
 
@@ -121,7 +137,8 @@ export function pendingRequestUserInputResponses(
 /** The original requests behind the form, also used to dismiss the whole group. */
 export function pendingRequestUserInputPayloads(
   messages: WorkbenchMessage[],
-  hiddenRequestUserInputIds?: ReadonlySet<string>
+  hiddenRequestUserInputIds?: ReadonlySet<string>,
+  previous?: RequestUserInputPayload[]
 ): RequestUserInputPayload[] {
   const asyncPayloads: RequestUserInputPayload[] = []
   let planPayload: RequestUserInputPayload | null = null
@@ -159,13 +176,16 @@ export function pendingRequestUserInputPayloads(
   if (blocking.length) return blocking
   if (asyncPayloads.length === 0) return planPayload ? [planPayload] : []
   const seen = new Set<string>()
-  return asyncPayloads.reverse().filter(payload => {
+  const unique: RequestUserInputPayload[] = []
+  let unchanged = true
+  for (const payload of asyncPayloads.reverse()) {
     const key = requestUserInputPayloadKey(payload)
-    if (!key) return true
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+    if (key && seen.has(key)) continue
+    if (key) seen.add(key)
+    if (previous?.[unique.length] !== payload) unchanged = false
+    unique.push(payload)
+  }
+  return unchanged && previous?.length === unique.length ? previous : unique
 }
 
 function pendingImplementationPlanPayload(
