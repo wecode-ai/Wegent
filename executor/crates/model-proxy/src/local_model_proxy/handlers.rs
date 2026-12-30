@@ -422,35 +422,22 @@ impl AuthorizedRequest {
         forked: bool,
     ) -> Result<request_policy::PreparedRequest, HttpError> {
         log_stale_requested_model(&self.upstream, body);
-        let text_only_body = || {
+        let sanitized;
+        let body = if self.require_text_only
+            || (self.text_only && self.upstream.codex_request_mode != CodexRequestMode::Passthrough)
+        {
             let responses_lite = self.upstream.api_format == "openai-responses"
                 && headers
                     .get(RESPONSES_LITE_HEADER)
                     .is_some_and(|value| value == "true");
-            text_only_request(body, responses_lite)
-        };
-        let body = if self.require_text_only {
-            std::borrow::Cow::Owned(text_only_body()?)
-        } else if self.upstream.codex_request_mode == CodexRequestMode::Passthrough {
-            std::borrow::Cow::Borrowed(body)
+            sanitized = text_only_request(body, responses_lite)?;
+            &sanitized[..]
         } else {
-            let text_only;
-            let body = if self.text_only {
-                text_only = text_only_body()?;
-                &text_only[..]
-            } else {
-                body
-            };
-            std::borrow::Cow::Owned(progressive_tools::prepare(body).map_err(|error| {
-                HttpError {
-                    status: StatusCode::BAD_REQUEST,
-                    detail: format!("Invalid native Code Mode request: {error}"),
-                }
-            })?)
+            body
         };
         request_policy::prepare(
             &self.upstream,
-            &body,
+            body,
             self.vision_sidecar
                 .as_ref()
                 .map(|sidecar| (sidecar, self.gateway_credentials.as_ref())),
