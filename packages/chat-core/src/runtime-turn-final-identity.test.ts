@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import type { RuntimeConversationTurn } from './runtime-conversation'
 import {
   hasVisibleAssistantText,
+  isAssistantTextAppend,
   mergeRuntimeConversationTurns,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
@@ -9,6 +10,26 @@ import {
 
 const content = 'The complete answer'
 const nativeId = 'wework-e2e-response-2-message'
+
+test('recognizes batched text growth without confusing branches or corrections', () => {
+  const append = (turns: RuntimeConversationTurn[], content: string, offset?: number) =>
+    reduceRuntimeConversationTurns(turns, {
+      type: 'assistant_chunk', subtaskId: 'turn', itemId: nativeId, content, offset,
+    })
+  const text = (turns: RuntimeConversationTurn[]) => {
+    const item = turns[0].items[0]
+    if (item.type !== 'assistant_text') throw new Error('Expected assistant text')
+    return item
+  }
+  const first = append([{ id: 'turn', status: 'streaming', items: [] }], 'a')
+  const base = append(first, 'b', 1)
+  const left = append(base, 'c')
+  const end = append(left, 'd')
+  const right = append(base, 'xyz')
+  expect(isAssistantTextAppend(text(base), text(end))).toBe(true)
+  expect(isAssistantTextAppend(text(left), text(right))).toBe(false)
+  expect(isAssistantTextAppend(text(end), text(append(end, 'XYZ', 2)))).toBe(false)
+})
 
 test('tracks visible text across batched appends, offset corrections and replacement snapshots', () => {
   let turns: RuntimeConversationTurn[] = [{ id: 'turn', status: 'streaming', items: [] }]

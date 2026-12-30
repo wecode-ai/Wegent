@@ -7,7 +7,7 @@ export {
   appendRuntimeConversationGuidance,
 } from "./runtime-turns";
 export { detachedSubagents, retainProjectionForTailItem, runtimeTurnTailRevisionKey, sameTurnsBeforeLast } from "./runtime-turn-projection";
-export { appendAcceptedRuntimeConversationUser, hasVisibleAssistantText } from './runtime-turn-updates'
+export { appendAcceptedRuntimeConversationUser, hasVisibleAssistantText, isAssistantTextAppend } from './runtime-turn-updates'
 export { assistantTextRepresentationContent } from "./runtime-turn-merge";
 export {
   appendHistory,

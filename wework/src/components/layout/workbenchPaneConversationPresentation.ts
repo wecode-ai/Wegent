@@ -7,6 +7,7 @@ import type {
 } from '@/types/workbench'
 import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
 import {
+  isAssistantTextAppend,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
   projectRuntimeConversationTurns,
   runtimeTurnTailRevisionKey,
@@ -184,7 +185,7 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
   if (hasConnectorAuth(previous, current)) return false
   if (first?.type === 'assistant_text' && next?.type === 'assistant_text') {
     return (
-      equalExcept(first, next, 'content', 'streamTextOffset') && grows(first.content, next.content)
+      equalExcept(first, next, 'content', 'streamTextOffset') && isAssistantTextAppend(first, next)
     )
   }
   if (

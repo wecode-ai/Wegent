@@ -483,6 +483,19 @@ function retainSettledReconnects(
   return after;
 }
 
+// Share a token only along a linear append sequence. A branch from an older
+// revision starts its own sequence. Tokens never retain items or their text.
+const textAppends = new WeakMap<RuntimeConversationItem, { length: number }>()
+
+export function isAssistantTextAppend(
+  before: Extract<RuntimeConversationItem, { type: 'assistant_text' }>,
+  after: Extract<RuntimeConversationItem, { type: 'assistant_text' }>,
+) {
+  if (before.content.length >= after.content.length) return false
+  const sequence = textAppends.get(before)
+  return (sequence && sequence === textAppends.get(after)) || after.content.startsWith(before.content)
+}
+
 export function upsertAssistantText(
   items: RuntimeConversationItem[],
   itemId: string,
@@ -520,10 +533,11 @@ export function upsertAssistantText(
         }
       : existing;
   if (current.type !== "assistant_text") return items;
+  const append = offset === undefined || offset >= current.content.length
   const mergedContent =
     contentMode === "snapshot"
       ? content
-      : offset === undefined
+      : append
         ? `${current.content}${content}`
         : `${current.content.slice(0, offset)}${content}${current.content.slice(
             offset + content.length,
@@ -534,10 +548,16 @@ export function upsertAssistantText(
     streamTextOffset,
   });
   if (existing.type === 'block') edits.record(existing, next[index])
+  if (append && contentMode !== 'snapshot' && content.length > 0) {
+    const previous = textAppends.get(current)
+    const sequence = previous?.length === current.content.length ? previous : { length: 0 }
+    sequence.length = mergedContent.length
+    textAppends.set(next[index], sequence)
+  }
   const visible = assistantTextVisibility.get(existing)
   if (visible !== undefined && contentMode !== 'snapshot') {
     // An overwrite can erase the only visible character. Recheck on demand.
-    if (!visible || offset === undefined || offset >= current.content.length)
+    if (!visible || append)
       assistantTextVisibility.set(next[index], visible || /\S/.test(content))
   }
   assistantTextItemIndexes.set(next, cached?.id === itemId ? cached : { id: itemId, index });
