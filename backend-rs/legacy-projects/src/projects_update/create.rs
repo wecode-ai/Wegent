@@ -5,7 +5,8 @@
 //! Creation shares the project config validator and refreshed response with PUT.
 use super::{Field, ProjectUpdateRequest, dump_config, refresh_project, response};
 use crate::{
-    ProjectsState, auth::SessionUser, http_compat::FastApiError, json_compat::python_json_value,
+    ProjectsState, flexible_auth::SessionOrApiKeyUser, http_compat::FastApiError,
+    json_compat::python_json_value,
 };
 use brz_http_server::{Response, StatusCode};
 use brz_mysql::{MysqlResult, MysqlTransaction};
@@ -101,10 +102,12 @@ impl Create {
     }
 }
 
+/// `POST /api/projects`: the create free function. Dual authentication (JWT
+/// session or personal API key); both credentials resolve the same owner row.
 #[brz_http_server::post("/api/projects")]
 async fn create_project(
     #[inject(state)] state: &ProjectsState,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: SessionOrApiKeyUser,
     body: Value,
 ) -> Result<Response, FastApiError> {
     let input = Create::decode(body)?;
