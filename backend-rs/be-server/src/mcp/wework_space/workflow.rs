@@ -406,6 +406,7 @@ async fn admit(
         if let Some(reply) = manager.reply() {
             if investigation {
                 data["investigation_execution_id"] = json!(reply.execution);
+                data["investigation_question_id"] = root["pending_reply"]["question_id"].clone();
                 data["manager_reply_execution_id"] = root["manager_reply_execution_id"].clone();
             } else {
                 reply.hand_back(&mut root, &mut data);
@@ -804,7 +805,7 @@ impl Manager {
         }
         Ok(())
     }
-    fn follows_batch(&self, batch: &Batch) -> bool {
+    fn follows_batch(&self, batch: &Batch, root: &Value) -> bool {
         let meta = &batch.metadata;
         batch.agent == self.agent
             && meta["dispatch_id"] == self.dispatch
@@ -814,9 +815,14 @@ impl Manager {
                     && match self.reply() {
                         Some(reply) => {
                             reply.comment > batch.id
-                                || (meta["investigation_execution_id"].is_i64()
-                                    && meta["manager_reply_execution_id"] == reply.execution
-                                    && self.first == manager_round_turn(&self.dispatch, round))
+                                || (crate::project_activity_comments::investigation_matches(
+                                    root, meta,
+                                ) && root["manager_reply_execution_id"] == reply.execution
+                                    && (self.first == manager_round_turn(&self.dispatch, round)
+                                        || (root["manager_answer"]["execution_id"]
+                                            == reply.execution
+                                            && root["manager_answer"]["comment_id"]
+                                                == reply.comment)))
                         }
                         None => self.first == manager_round_turn(&self.dispatch, round),
                     }
@@ -845,7 +851,7 @@ impl Manager {
             return Ok(None);
         };
         let batch = load_batch(tx, project, issue, id).await?;
-        if (self.has_device_turn && !self.follows_batch(&batch))
+        if (self.has_device_turn && !self.follows_batch(&batch, root))
             || (!self.has_device_turn && !batch.metadata["manager_answer_execution_id"].is_null())
         {
             return Err(Error::detail(

@@ -10,13 +10,31 @@ mod custom_mcp_projection;
 // Queuing a new request can leave the preceding native turn visible.
 fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str> {
     let handle = &task.runtime_handle;
+    if task.running {
+        return None;
+    }
+    // These providers bind the request at launch and clear completed_at in
+    // the same store update. A queued request has no terminal receipt yet.
+    if matches!(task.runtime.as_str(), "claude_code" | "acp") {
+        if handle["lastTurnId"] != request || task.completed_at.is_none() {
+            return None;
+        }
+        return match task.status.as_str() {
+            "done" => Some("completed"),
+            "failed" => Some("failed"),
+            "cancelled" => Some("cancelled"),
+            _ => None,
+        };
+    }
     let native = handle["turnIdsBySubtask"][request]
         .as_str()
         .filter(|id| !id.is_empty())?;
     let state = task.execution_state.as_ref()?;
-    if task.running
-        || handle["lastRequestTurnId"] != request
-        || handle["lastTurnId"] != native
+    if handle["lastRequestTurnId"] != request
+        || state
+            .latest_turn_id
+            .as_deref()
+            .is_none_or(|latest| handle["lastTurnId"] != latest)
         || state.request_turn_id.as_deref() != Some(native)
         || state.turn_id.is_some()
     {
@@ -1507,6 +1525,58 @@ mod outcome_tests {
             call(7, json!(vec![target; 101])).await.unwrap_err().code,
             "bad_request"
         );
+        drop(handler);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn provider_receipt_is_bound_to_the_launched_request() {
+        for runtime in ["claude_code", "acp"] {
+            let mut task = RuntimeTaskLink::new_pending_with_runtime(
+                "task".into(),
+                "".into(),
+                "Issue".into(),
+                runtime,
+            );
+            task.runtime_handle = json!({"lastTurnId":"request"});
+            task.running = false;
+            task.status = "done".into();
+            assert_eq!(manager_outcome(&task, "request"), None);
+            task.completed_at = Some(1);
+            for (status, expected) in [
+                ("done", "completed"),
+                ("failed", "failed"),
+                ("cancelled", "cancelled"),
+            ] {
+                task.status = status.into();
+                assert_eq!(manager_outcome(&task, "request"), Some(expected));
+                assert_eq!(manager_outcome(&task, "next"), None);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn manager_goal_keeps_the_opening_request() {
+        use crate::runtime_work::lifecycle::{begin_native_request, settle_native_execution};
+        let (handler, root) = super::super::tests::isolated_runtime_work_handler("manager-goal");
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "".into(),
+            "Issue".into(),
+            "codex",
+        );
+        begin_native_request(&mut task);
+        let state = task.execution_state.as_mut().unwrap();
+        state.request_turn_id = Some("opening".into());
+        state.latest_turn_id = Some("opening".into());
+        handler.upsert_local_task(task);
+        handler.record_runtime_turn_id("task", "request", "opening", None);
+        handler.record_runtime_turn_id("task", "continuation", "continuation", None);
+        let mut task = handler.local_task_link("task").unwrap();
+        task.execution_state.as_mut().unwrap().latest_turn_id = Some("continuation".into());
+        settle_native_execution(&mut task, "succeeded");
+        assert_eq!(manager_outcome(&task, "request"), Some("completed"));
+        assert_eq!(manager_outcome(&task, "next"), None);
         drop(handler);
         std::fs::remove_dir_all(root).unwrap();
     }

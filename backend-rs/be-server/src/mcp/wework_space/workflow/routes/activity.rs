@@ -373,7 +373,7 @@ fn resume_allowed(root: &Value, batch: &Value) -> bool {
         .as_i64()
         .is_some_and(|id| id > 0)
     {
-        return root["manager_reply_execution_id"] == batch["manager_reply_execution_id"];
+        return crate::project_activity_comments::investigation_matches(root, batch);
     }
     !root["pending_reply"].is_object() && root["manager_reply_execution_id"].is_null()
 }
@@ -381,11 +381,16 @@ fn resume_allowed(root: &Value, batch: &Value) -> bool {
 #[test]
 fn only_investigation_may_resume_with_unchanged_confirmation() {
     let waiting = json!({"pending_reply":{"question_id":3}});
-    let mut batch = json!({"investigation_execution_id":4});
+    let mut batch = json!({"investigation_execution_id":4,"investigation_question_id":3});
     assert!(!resume_allowed(&waiting, &json!({})));
     assert!(resume_allowed(&waiting, &batch));
     let answered = json!({"manager_reply_execution_id":5});
     assert!(!resume_allowed(&answered, &batch));
+    let mut admitted = json!({"manager_reply_execution_id":5,"manager_reply_comment_id":6,"manager_answer":{"execution_id":5,"comment_id":6,"question":{"question_id":3}}});
+    assert!(resume_allowed(&admitted, &batch));
+    admitted["manager_answer"]["question"]["question_id"] = json!(2);
+    assert!(!resume_allowed(&admitted, &batch));
+    batch["investigation_question_id"] = Value::Null;
     batch["manager_reply_execution_id"] = json!(5);
     assert!(resume_allowed(&answered, &batch));
 }

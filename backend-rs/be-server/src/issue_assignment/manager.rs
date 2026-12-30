@@ -330,7 +330,11 @@ impl Manager {
                  AND r.status='active' AND r.metadata->>'$.last_batch'=b.message_id
                  AND r.metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
                  AND r.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
-                 AND b.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                 AND (b.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                      OR (CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)>0
+                          AND b.metadata->'$.investigation_question_id'=r.metadata->'$.manager_answer.question.question_id'
+                          AND CAST(r.metadata->>'$.manager_reply_comment_id' AS SIGNED)>CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)
+                          AND r.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_answer.comment_id'))
                  AND b.metadata->>'$.dispatch_id'=? AND b.metadata->>'$.activity_type'='manager_assignment'
                  AND b.metadata->'$.investigation_execution_id' IS NOT NULL
                  AND b.metadata->>'$.manager_runtime_task_id'=? FOR UPDATE",
@@ -398,7 +402,11 @@ impl Manager {
                 || batch.task_id != dispatch.loop_item_id
                 || batch.agent_id != reply.agent_id
                 || batch.metadata.0["dispatch_id"] != dispatch.context()["dispatch_id"]
-                || batch.metadata.0["manager_reply_execution_id"] != reply.id
+                || (batch.metadata.0["manager_reply_execution_id"] != reply.id
+                    && !crate::project_activity_comments::investigation_matches(
+                        &root.metadata.0,
+                        &batch.metadata.0,
+                    ))
                 || batch.metadata.0["coordination_round_id"].is_null()
             {
                 return Err(denied());

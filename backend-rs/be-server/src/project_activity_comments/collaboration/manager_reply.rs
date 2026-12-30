@@ -14,6 +14,37 @@ use wegent_project_coordination::{
     project_execution::Execution, project_group_access::coordination_key,
 };
 
+// An answer may be admitted after the investigation locked the Issue, even
+// when its comment was published before the batch. Match the locked question.
+pub(crate) fn investigation_matches(root: &Value, batch: &Value) -> bool {
+    if !batch["investigation_execution_id"]
+        .as_i64()
+        .is_some_and(|id| id > 0)
+    {
+        return false;
+    }
+    let current = &root["manager_reply_execution_id"];
+    let saved = &batch["manager_reply_execution_id"];
+    let question = &batch["investigation_question_id"];
+    if question.is_null() {
+        return current == saved && root["pending_reply"].is_null();
+    }
+    if !question.as_i64().is_some_and(|id| id > 0) {
+        return false;
+    }
+    if root["pending_reply"].is_object() {
+        return current == saved && root["pending_reply"]["question_id"] == *question;
+    }
+    let answer = &root["manager_answer"];
+    current.as_i64().is_some_and(|id| id > 0)
+        && answer["execution_id"] == *current
+        && answer["comment_id"]
+            .as_i64()
+            .is_some_and(|id| id > question.as_i64().unwrap_or_default())
+        && answer["comment_id"] == root["manager_reply_comment_id"]
+        && answer["question"]["question_id"] == *question
+}
+
 pub(crate) fn manager_resume_id(dispatch: &str, round: &str) -> String {
     sha256_hex(format!("manager-resume:{dispatch}:{round}").as_bytes())
 }
