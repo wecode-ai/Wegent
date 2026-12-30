@@ -311,13 +311,17 @@ async fn read_authorization(
     timing: &mut ExchangeTiming,
 ) -> Result<Value, ExchangeFailure> {
     timing.failure_stage = Some("auth_read_mysql");
-    let outcome = timed(
-        &mut timing.auth_read_mysql_ms,
-        app.mysql.with_transaction(async |tx| {
-            state::exchange(tx, principal, &body.operation, &body.data).await
-        }),
-    )
-    .await
+    let outcome = {
+        let timer = timing::StageTimer::start(&mut timing.auth_read_mysql_ms);
+        app.mysql
+            .with_transaction(async |tx| {
+                timing
+                    .transaction
+                    .record_slow_begin(&app.mysql, timer.started.elapsed());
+                state::exchange(tx, principal, &body.operation, &body.data).await
+            })
+            .await
+    }
     .map_err(|error| traced_mysql_error(error, timing))?;
     Ok(outcome.into_response())
 }
@@ -558,8 +562,9 @@ async fn write_transaction(
                             .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                         async |tx| {
                             entered = true;
-                            timing.transaction.begin_mysql_ms =
-                                Some(started.elapsed().as_millis() as u64);
+                            let elapsed = started.elapsed();
+                            timing.transaction.begin_mysql_ms = Some(elapsed.as_millis() as u64);
+                            timing.transaction.record_slow_begin(&app.mysql, elapsed);
                             let result = apply_authorization_write(
                                 tx, principal, body, targets, lease, timing,
                             )

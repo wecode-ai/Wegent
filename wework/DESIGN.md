@@ -373,8 +373,9 @@ desktop UI is denser.
 App-shell tabs are `28px` high with a `10px` outer radius, an `8px` inner radius
 for hover and selection, `8px` horizontal padding, an `8px` icon-label gap and
 `14px` text. Use secondary text for inactive tabs and primary text for the
-active tab. Close controls may reveal on hover or focus and must remain
-keyboard accessible.
+active tab. Reserve space for the close button to the right of the title on
+closable workspace tabs. Reveal it on hover or visible keyboard focus, even
+on the active tab. Keep it visible on touch devices.
 
 For mutually exclusive settings and filters within one view, see
 [sliding segmented controls](#68-sliding-segmented-controls).

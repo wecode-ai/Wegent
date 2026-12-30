@@ -33,6 +33,7 @@ function createPendingBindings() {
   const bindingErrors = new Map<string, string>()
   const bindingErrorListeners = new Map<string, Set<() => void>>()
   const listeners = new Set<(update: BoundProjectSpaceContextUpdate) => void>()
+  const restoreListeners = new Set<(binding: PendingTodoBinding) => void>()
   let publication: ProjectSpaceTaskBindingChange | null = null
   const setBindingError = (key: string, message: string | null) => {
     if ((bindingErrors.get(key) ?? null) === message) return
@@ -141,6 +142,23 @@ function createPendingBindings() {
         if (panes.get(binding.paneKey) === (previous ?? binding)) panes.delete(binding.paneKey)
       } else panes.set(binding.paneKey, binding)
       return binding
+    },
+    /**
+     * Gives a selection back to its blank pane, which can already be mounted again.
+     * A project or issue the user chose there since the submission wins.
+     */
+    restore(binding: PendingTodoBinding) {
+      const current = panes.get(binding.paneKey)
+      if (current && !current.automatic) return
+      const restored = { ...binding, target: null, description: '' }
+      panes.set(restored.paneKey, restored)
+      restoreListeners.forEach(listener => listener(restored))
+    },
+    subscribeRestored(listener: (binding: PendingTodoBinding) => void) {
+      restoreListeners.add(listener)
+      return () => {
+        restoreListeners.delete(listener)
+      }
     },
     clear,
     getDeferredAutoJoin(task: RuntimeTaskAddress) {

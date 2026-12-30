@@ -28,6 +28,11 @@
       "text": "Drag another task from the sidebar to either side of the open chat. Both chats stay visible so you can compare proposals side by side."
     },
     {
+      "id": "personal-workspace-groups",
+      "module": "collab",
+      "text": "In Collaboration, choose … → Move to group → Create group and move here on a workspace to organize it in your sidebar without affecting other members."
+    },
+    {
       "id": "myWork",
       "module": "collab",
       "text": "Open Collaboration → My work → Assigned to me to see your open issues. Requests for a reply or approval come first by default."

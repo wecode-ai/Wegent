@@ -231,6 +231,7 @@ export interface ChatInputProps {
   requireText?: boolean
   allowEmptySubmit?: boolean
   error?: string | null
+  errorAction?: ReactNode
   onDismissError?: () => void
   disabledReason?: string
   placeholder?: string
@@ -395,6 +396,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     requireText = false,
     allowEmptySubmit = false,
     error,
+    errorAction,
     onDismissError,
     disabledReason,
     placeholder,
@@ -1137,6 +1139,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const dismissError = unsupportedPermission
     ? undefined
     : (controls.permissionError?.dismiss ?? onDismissError)
+  // The action belongs to the supplied error, not to a permission error shown in its place.
+  const bannerAction = unsupportedPermission || controls.permissionError ? undefined : errorAction
   const errorBanner = (
     <ComposerErrorBanner
       error={
@@ -1145,18 +1149,23 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           : (controls.permissionError?.message ?? error)
       }
       action={
-        dismissError && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
-            aria-label={t('workbench.dismiss_composer_error')}
-            data-testid="dismiss-chat-input-error"
-            onClick={dismissError}
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </Button>
+        (bannerAction || dismissError) && (
+          <>
+            {bannerAction}
+            {dismissError && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
+                aria-label={t('workbench.dismiss_composer_error')}
+                data-testid="dismiss-chat-input-error"
+                onClick={dismissError}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            )}
+          </>
         )
       }
     />

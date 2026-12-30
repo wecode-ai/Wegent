@@ -31,6 +31,7 @@ import {
   verifyDismissAll,
 } from '../modules/human-interaction-dismiss-all.mjs'
 import {
+  readReplyPresentation,
   selectDesktopView,
   verifyPendingPreview,
   verifyTaskNavigation,
@@ -375,8 +376,9 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, '03-expanded-quick-reply-draft.png')
       await control.command('click', '[data-testid="interaction-notice-dismiss"]')
+      let previewPresentation
       if (checkpoint === 'human-interactions') {
-        await verifyPendingPreview(control, {
+        previewPresentation = await verifyPendingPreview(control, {
           question: QUESTION,
           context: CONTEXT,
           draft: ANSWER,
@@ -427,6 +429,13 @@ export function createDesktopScenario({
         await control.command('waitFor', `${page} [data-testid="interaction-reply"]`, {
           visible: true,
         })
+        if (previewPresentation) {
+          assert.deepEqual(
+            await readReplyPresentation(control, page, 'interaction-question'),
+            previewPresentation,
+            'Opening a question keeps its text, reply destination and typography'
+          )
+        }
         await captureScreenshot(control, '05-request-processing.png')
       }
       await openPendingContext()
