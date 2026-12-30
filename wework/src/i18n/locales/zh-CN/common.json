@@ -2960,6 +2960,7 @@
     "smart_app_preview_ready": "DSH 开发预览 · 文件改动后可重新加载",
     "smart_app_preview_refresh": "刷新页面",
     "smart_app_preview_reload": "重新加载 DSH",
+    "smart_app_preview_shared": "其他标签页也在使用此工作台。请先保存任务并关闭其他标签页，再重新加载 DSH 或添加插件。",
     "smart_app_preview_add_plugins": "添加插件",
     "smart_app_preview_verify": "验证",
     "smart_app_preview_verification_unverified": "尚未验证",

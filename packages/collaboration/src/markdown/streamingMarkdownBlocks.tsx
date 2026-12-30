@@ -19,19 +19,25 @@ import type { AssistantMarkdownProps } from './AssistantMarkdown'
 export const MarkdownSourceLinesContext = createContext(false)
 type ListTarget = { index: number; block: string }
 type ListItemComponent = ReturnType<typeof createProseComponents>['li']
-type ListExtension = { first: string; rows: ReactNode[]; appended: 'tight' | 'loose'; nextIndex: number }
+type ListExtension = {
+  first: string
+  rows: ReactNode[]
+  appended: 'tight' | 'loose'
+  nextIndex: number
+  finalText?: string
+}
+type ListLayout = { target: ListTarget; block: string; extension?: ListExtension }
 type ListTail = {
   source: string
-  target: ListTarget
+  layout: ListLayout
   lastItem: number
   text: string
-  block: string
-  extension?: ListExtension
 }
 export const StreamingBlocks = createContext<
   ReturnType<typeof createStreamingBlockParser> | undefined
 >(undefined)
-export const StreamingListTail = createContext<ListTail | undefined>(undefined)
+export const StreamingListLayout = createContext<ListLayout | undefined>(undefined)
+export const StreamingListText = createContext<string | undefined>(undefined)
 
 function extendList(
   ListItem: ListItemComponent,
@@ -46,7 +52,7 @@ function extendList(
   const appended = previous?.appended ?? (block.includes('\n\n') ? 'loose' : 'tight')
   if (appended === 'tight' && lines.includes('')) return
   // Keep the parsed tail in place and reuse every finished JSX row. Only the
-  // last appended row reads AppendedText, so replace it when its text settles.
+  // last appended row reads StreamingListText, so replace it when its text settles.
   const rows = previous?.rows.slice() ?? []
   let first = previous?.first
   let nextIndex = previous?.nextIndex ?? block.split('- ').length - 1
@@ -71,24 +77,27 @@ function extendList(
 
 // Keep Streamdown's block boundaries while an already parsed plain list grows.
 // New rows update just that block. Literal appends update just its last item.
-export function createStreamingBlockParser(ListItem: ListItemComponent) {
+export function createStreamingBlockParser(
+  ListItem: ListItemComponent,
+  skipBlankBlocks: boolean
+) {
   let base: { source: string; target: ListTarget; start: number } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
   // Retain only the most recently closed list. Streamdown still determines
   // its boundary, including when the last words and next paragraph arrive together.
-  let closed: { content: string; tail: Omit<ListTail, 'source' | 'lastItem'> } | undefined
+  let closed: { content: string; layout: ListLayout } | undefined
   const parse = (source: string) => {
     const blocks = parseMarkdownIntoBlocks(source)
-    if (closed && blocks[closed.tail.target.index] !== closed.content) closed = undefined
-    if (base && projected?.extension && base.target.index < blocks.length - 1) {
+    if (closed && blocks[closed.layout.target.index] !== closed.content) closed = undefined
+    if (base && projected?.layout.extension && base.target.index < blocks.length - 1) {
       const content = blocks[base.target.index]
       const offset = base.source.length - base.target.block.length
       if (!isOversizedAtomicMarkdownChunk(content) && content.startsWith(projected.source.slice(offset))) {
         const text = content.slice(projected.lastItem - offset + 2)
         if (isPlainLine(text) && !/\s$/.test(text)) {
-          const { target, block, extension } = projected
-          closed = { content, tail: { target, block, extension, text } }
+          const { target, block, extension } = projected.layout
+          closed = { content, layout: { target, block, extension: { ...extension, finalText: text } } }
         }
       }
     }
@@ -117,24 +126,24 @@ export function createStreamingBlockParser(ListItem: ListItemComponent) {
     const tail = projected && source.startsWith(projected.source) ? projected : undefined
     if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
       const { target, start } = base
-      const block = tail?.block ?? target.block
+      const block = tail?.layout.block ?? target.block
       const lastItem = tail?.lastItem ?? start
       const text = source.slice(lastItem + 2)
       if (isPlainLine(text)) {
-        projected = { source, target, block, lastItem, text, extension: tail?.extension }
+        // Only the last item needs a new value when the list structure stays the same.
+        const layout = tail?.layout ?? { target, block }
+        projected = { source, layout, lastItem, text }
         return { content: base.source, tail: projected }
       }
       const lines = plainProseLines(source.slice(lastItem))
       if (lines) {
         const next = source.slice(base.source.length - target.block.length)
-        const extension = extendList(ListItem, block, next, lines, tail?.extension)
+        const extension = extendList(ListItem, block, next, lines, tail?.layout.extension)
         projected = {
           source,
-          target,
-          block: extension ? block : next,
+          layout: { target, block: extension ? block : next, extension },
           lastItem: source.lastIndexOf('- '),
           text: lines.at(-1)!.slice(2),
-          extension,
         }
         return { content: base.source, tail: projected }
       }
@@ -142,10 +151,10 @@ export function createStreamingBlockParser(ListItem: ListItemComponent) {
     // Keep the old rows mounted while Streamdown transitions to a rewritten block.
     const visible =
       tail ??
-      (projected?.extension && base && source !== base.source && source.startsWith(base.source)
+      (projected?.layout.extension && base && source !== base.source && source.startsWith(base.source)
         ? projected
         : undefined)
-    previous = visible?.target
+    previous = visible?.layout.target
     return { content: source, tail: visible }
   }
 
@@ -154,32 +163,33 @@ export function createStreamingBlockParser(ListItem: ListItemComponent) {
     if (previous?.index === index && previous.block === content) return previous
   }
   function closedFor(index: number, content: string) {
-    if (closed?.tail.target.index === index && closed.content === content) return closed.tail
+    if (closed?.layout.target.index === index && closed.content === content) return closed.layout
   }
-  return { parse, project, targetFor, closedFor }
+  return { parse, project, targetFor, closedFor, skipBlankBlocks }
 }
 
-const PlainListTail = createContext<string | undefined>(undefined)
+// The parsed tail shows live text until an extension freezes its first value.
+const PlainListTail = createContext<string | true | undefined>(undefined)
 const PlainListExtension = createContext<ListExtension | undefined>(undefined)
-const AppendedText = createContext<string | undefined>(undefined)
 
 // Streamdown maps the blocks after parsing. Select the subscriber here so
 // completed lists never subscribe to the stream, even on the first append.
 export function StreamingMarkdownBlock(props: BlockProps) {
   const blocks = useContext(StreamingBlocks)
   const target = blocks?.targetFor(props.index, props.content)
-  const tail = target ? use(StreamingListTail) : undefined
-  const active = target
-    ? tail?.target === target ? tail : undefined
+  const tail = target ? use(StreamingListLayout) : undefined
+  // Streamdown emits paragraph separators as standalone blocks. Preserve their
+  // indices, but skip the Markdown pipeline when no plugin can decorate them.
+  if (blocks?.skipBlankBlocks && props.content === '\n\n') return null
+  const active = target && tail?.target === target
+    ? tail
     : blocks?.closedFor(props.index, props.content)
   return (
-    <PlainListTail.Provider value={active?.extension?.first ?? active?.text}>
+    <PlainListTail value={active && (active.extension?.first ?? true)}>
       <PlainListExtension value={active?.extension}>
-        <AppendedText value={active?.extension && active.text}>
-          <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
-        </AppendedText>
+        <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
       </PlainListExtension>
-    </PlainListTail.Provider>
+    </PlainListTail>
   )
 }
 
@@ -227,10 +237,10 @@ function useListText(
   children: ReactNode,
   appended?: ListItemProps['appended']
 ) {
-  if (appended && children === undefined) return use(AppendedText)
-  return node?.properties.dataPlainListTail && typeof children === 'string'
-    ? (use(PlainListTail) ?? children)
-    : children
+  if (appended && children === undefined) return use(StreamingListText)
+  if (!node?.properties.dataPlainListTail || typeof children !== 'string') return children
+  const tail = use(PlainListTail)
+  return tail === true ? use(StreamingListText) : (tail ?? children)
 }
 
 function sameListText(previous: ListItemProps, next: ListItemProps) {
@@ -285,7 +295,9 @@ export function createProseComponents(
     const items = extension
       ? (Array.isArray(children) ? children : [children]).concat(
           extension.rows,
-          <ListItem key={`li-${extension.nextIndex}`} appended={extension.appended} />,
+          <ListItem key={`li-${extension.nextIndex}`} appended={extension.appended}>
+            {extension.finalText}
+          </ListItem>,
           '\n'
         )
       : children

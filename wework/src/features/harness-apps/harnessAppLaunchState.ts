@@ -1,8 +1,11 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
+import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
+export { harnessAppInstallationIdFromPath }
 
 export interface HarnessAppLaunchState {
-  status: 'starting' | 'failed'
+  status: 'starting' | 'failed' | 'stopped'
   error: string | null
   retry: () => void
 }
@@ -42,6 +45,42 @@ export function beginHarnessAppLaunch(installationId: string, retry: () => void)
   })
 }
 
+// Stopping an installation leaves pinned tabs in place. They must not start the
+// runtime again when a sibling closes or the model catalog refreshes.
+export function stopHarnessAppTabs(
+  installationId: string,
+  closeTabs: WorkspaceTabsContextValue['closeTabs'],
+  beforeResume: () => void
+): void {
+  const stopped: HarnessAppLaunchState = {
+    status: 'stopped',
+    error: null,
+    retry: () => {
+      if (getHarnessAppTabState(installationId).launch === stopped) {
+        beforeResume()
+        updateHarnessAppTabState(installationId, { launch: null, installation: null })
+      }
+    },
+  }
+  updateHarnessAppTabState(installationId, {
+    launch: listeners.has(installationId) ? stopped : null,
+    installation: null,
+  })
+  closeTabs(
+    tab => harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0]) === installationId
+  )
+}
+
+export function resumeHarnessAppTab(contentRoute: string): void {
+  if (!contentRoute.startsWith('/app/harness-')) return
+  const id = harnessAppInstallationIdFromPath(
+    new URL(contentRoute, window.location.origin).pathname
+  )
+  if (!id) return
+  const { launch } = getHarnessAppTabState(id)
+  if (launch?.status === 'stopped') launch.retry()
+}
+
 export function failHarnessAppLaunch(installationId: string, error: string): void {
   const current = getHarnessAppTabState(installationId).launch
   if (!current) return
@@ -50,11 +89,6 @@ export function failHarnessAppLaunch(installationId: string, error: string): voi
 
 export function completeHarnessAppLaunch(installation: HarnessAppInstallation): void {
   updateHarnessAppTabState(installation.id, { installation, launch: null })
-}
-
-export function harnessAppInstallationIdFromPath(path: string): string | null {
-  const match = path.match(/^\/app\/harness-([^/]+)$/)
-  return match ? decodeURIComponent(match[1]) : null
 }
 
 export function subscribeHarnessAppTab(installationId: string, listener: () => void) {

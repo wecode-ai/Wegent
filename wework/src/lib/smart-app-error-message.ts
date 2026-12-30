@@ -3,6 +3,12 @@ import { formatOperationError } from '@/lib/operation-error'
 
 export type SmartAppTranslate = (key: string, fallback: string) => string
 
+export class SmartAppPreviewError extends Error {
+  constructor(key: 'workbench.smart_app_preview_not_found' | 'workbench.smart_app_preview_shared') {
+    super(key)
+  }
+}
+
 interface ErrorTranslation {
   pattern: RegExp
   key: string
@@ -213,6 +219,7 @@ const FIELD_TRANSLATIONS: Record<string, Omit<ErrorTranslation, 'pattern'>> = {
 }
 
 interface SmartAppApiError {
+  code?: unknown
   errorCode?: unknown
   detail?: unknown
 }
@@ -247,7 +254,10 @@ export function getSmartAppErrorMessage(
   fallback: string,
   t: SmartAppTranslate
 ): string {
+  if (error instanceof SmartAppPreviewError) return t(error.message, fallback)
   const apiError = asSmartAppApiError(error)
+  if (apiError?.code === 'smart_app_in_use')
+    return t('workbench.smart_app_preview_shared', fallback)
   if (apiError?.errorCode === 'smart_app_storage_unavailable') {
     return t('workbench.smart_apps_storage_unavailable', '文件存储服务暂不可用，请稍后重试')
   }

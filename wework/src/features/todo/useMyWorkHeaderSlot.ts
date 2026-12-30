@@ -2,14 +2,22 @@ import { WorkbenchMainHeaderPortal } from '@/components/topnav/TitlebarActionsPo
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 
-export function useMyWorkHeaderSlot(enabled: boolean) {
+// An inactive docked page has no header target. Rendering inline here would
+// remount the entire toolbar inside the hidden page on every switch.
+function HiddenHeader() {
+  return null
+}
+
+export function useMyWorkHeaderSlot(isDesktop: boolean, headerVisible: boolean) {
   const unified = useUnifiedWorkspace()
   const workspace = useOptionalWorkspaceTabs()
-  return enabled &&
-    unified &&
-    workspace &&
-    !workspace.focusedWindow &&
-    (workspace.display?.tabs ?? workspace.tabs).length === 1
-    ? WorkbenchMainHeaderPortal
-    : undefined
+  if (
+    !isDesktop ||
+    !unified ||
+    !workspace ||
+    workspace.focusedWindow ||
+    (workspace.display?.tabs ?? workspace.tabs).length !== 1
+  )
+    return undefined
+  return headerVisible ? WorkbenchMainHeaderPortal : HiddenHeader
 }
