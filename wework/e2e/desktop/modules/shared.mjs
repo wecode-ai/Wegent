@@ -1157,9 +1157,11 @@ export function createNativeShutdownCapture(
       throw new Error('The isolated application exited before its shutdown capture')
     }
     let snapshot
+    // A changing parent must not restart the Linux enumeration budget.
+    const enumerationStartedAt = performance.now()
     for (let attempt = 0; ; attempt += 1) {
       try {
-        snapshot = capture(applicationIdentity)
+        snapshot = capture(applicationIdentity, { enumerationStartedAt })
         break
       } catch (error) {
         const transientOwnershipChange =

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { opendirSync, readFileSync } from 'node:fs'
 
 let linuxClock
 
@@ -23,7 +23,7 @@ export function linuxProcessClock() {
   throw new Error('Linux process clock is unavailable')
 }
 
-function linuxIdentity(pid, readFile = readFileSync) {
+function linuxIdentity(pid, readFile, { bootSeconds, ticksPerSecond }) {
   let stat
   try {
     stat = readFile(`/proc/${pid}/stat`, 'utf8')
@@ -42,25 +42,38 @@ function linuxIdentity(pid, readFile = readFileSync) {
   const fields = stat
     .slice(end + 1)
     .trim()
-    .split(/\s+/)
+    .split(/\s+/, 20)
+  const startedAt = (bootSeconds + Math.floor(Number(fields[19]) / ticksPerSecond)) * 1000
   if (
     !stat.startsWith(`${pid} (`) ||
     end <= stat.indexOf('(') ||
+    stat[end + 1] !== ' ' ||
+    !/^[a-zA-Z]$/.test(fields[0]) ||
     !/^\d+$/.test(fields[19] ?? '') ||
     !Number.isSafeInteger(Number(fields[19])) ||
+    !Number.isSafeInteger(startedAt) ||
+    startedAt <= 0 ||
+    !/^\d+$/.test(fields[1]) ||
     !Number.isSafeInteger(Number(fields[1])) ||
-    Number(fields[1]) < 0 ||
-    !Number.isSafeInteger(Number(fields[2])) ||
-    Number(fields[2]) <= 0
+    !/^\d+$/.test(fields[2]) ||
+    !Number.isSafeInteger(Number(fields[2]))
   ) {
     throw new Error(`Process ${pid} has no readable kernel start identity`)
   }
-  if (['Z', 'X', 'x'].includes(fields[0])) return null
   return {
+    pid,
+    startedAt,
     instanceToken: fields[19],
     parentPid: Number(fields[1]),
     processGroupId: Number(fields[2]),
+    ...(['Z', 'X', 'x'].includes(fields[0]) ? { exited: true } : {}),
   }
+}
+
+function requireLinuxProcessGroup(record) {
+  // Kernel threads can have PGID 0, but no owned process may use it.
+  if (record.processGroupId <= 0)
+    throw new Error(`Process ${record.pid} has no readable kernel process group`)
 }
 
 /** Fresh native identity; null means an observed exit, never a query failure. */
@@ -74,16 +87,13 @@ export function readNativeProcessIdentity(
   } = {}
 ) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Identity requires a positive PID')
+  if (platform === 'linux') {
+    const identity = linuxIdentity(pid, readFile, clock())
+    if (!identity) return null
+    requireLinuxProcessGroup(identity)
+    return identity.exited ? null : { ...identity, precisionMs: 1000 }
+  }
   try {
-    if (platform === 'linux') {
-      const { bootSeconds, ticksPerSecond } = clock()
-      // Derive ps lstart and the exact instance token from the same kernel record.
-      const identity = linuxIdentity(pid, readFile)
-      if (!identity) return null
-      const startedAt =
-        (bootSeconds + Math.floor(Number(identity.instanceToken) / ticksPerSecond)) * 1000
-      return { pid, startedAt, precisionMs: 1000, ...identity }
-    }
     if (platform !== 'darwin') {
       throw new Error(`Native process identity is unavailable on ${platform}`)
     }
@@ -145,6 +155,34 @@ export function ownedProcessIdentityMatches(expected, actual) {
   return expected.startedAt === actual.startedAt
 }
 
+// Record only identity fields from the same snapshot that blocked the crash.
+// Names, commands and host-supplied labels can contain private data.
+function windowsTargetError(record, native, reason, capturedAt) {
+  const source = ['host', 'electron', 'system'].includes(record.source) ? record.source : 'unknown'
+  const kind = [
+    'application',
+    'window',
+    'gpu',
+    'utility',
+    'zygote',
+    'sandbox-helper',
+    'pepper',
+    'host-service',
+    'host-child',
+    'system',
+  ].includes(record.kind)
+    ? record.kind
+    : 'unknown'
+  const service = ['executor', 'core-runtime', 'plugin-development'].includes(record.owner?.key)
+    ? record.owner.key
+    : 'other'
+  const pid = Number.isSafeInteger(record.pid) ? record.pid : 'unknown'
+  const registeredStart = Number.isFinite(record.startedAt) ? record.startedAt : null
+  return new Error(
+    `Windows crash target ${pid} ${reason}: source=${source} kind=${kind} service=${service} capturedAt=${capturedAt} registeredStart=${registeredStart} nativeStart=${native?.startedAt ?? null} nativeParent=${native?.parentPid ?? null}`
+  )
+}
+
 // The native tree includes unregistered descendants. Conversely, a detached
 // service is visible only in the registration list and must block the crash.
 export function registeredWindowsProcessTree(registration, rows) {
@@ -155,17 +193,23 @@ export function registeredWindowsProcessTree(registration, rows) {
   }
   const tree = ownedProcessTree(
     { pid: applicationPid, startedAt: Math.floor(root.startedAt) },
-    rows,
+    rows.values(),
     capturedAt,
     'win32'
   )
-  const remaining = new Map(tree.processes.map(record => [record.pid, record]))
+  const registered = new Map(tree.processes.map(record => [record.pid, false]))
   for (const record of processes) {
-    const native = remaining.get(record.pid)
-    if (!native || native.exited || record.exited || native.startedAt > capturedAt) {
-      throw new Error(`Missing, repeated or replaced Windows crash target ${record.pid}`)
+    const native = rows.get(record.pid)
+    if (!native) throw windowsTargetError(record, native, 'absent from native snapshot', capturedAt)
+    if (registered.get(record.pid) !== false) {
+      const reason = registered.has(record.pid) ? 'repeated' : 'outside application tree'
+      throw windowsTargetError(record, native, reason, capturedAt)
     }
-    remaining.delete(record.pid)
+    if (native.exited || record.exited)
+      throw windowsTargetError(record, native, 'marked exited', capturedAt)
+    if (native.startedAt > capturedAt)
+      throw windowsTargetError(record, native, 'started after registration', capturedAt)
+    registered.set(record.pid, true)
     // Host-only registrations have no creation time until the native read.
     if (record.source === 'host' && record.startedAt === null) continue
     if (
@@ -173,18 +217,71 @@ export function registeredWindowsProcessTree(registration, rows) {
       !Number.isFinite(record.startedAt) ||
       !ownedProcessIdentityMatches(record, { ...native, precisionMs: 1 })
     ) {
-      throw new Error(`Windows crash target ${record.pid} changed identity`)
+      throw windowsTargetError(record, native, 'changed identity', capturedAt)
     }
   }
   return tree
 }
 
-/** Enumerate the complete isolated application tree without any renderer action. */
-export function captureOwnedProcessSnapshot(
+// Read every thread-group leader once. A group filter misses detached services,
+// and a leader's children file omits processes started by its other threads.
+function* linuxProcessRows(openDir, readLinux) {
+  const directory = openDir('/proc')
+  try {
+    for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
+      if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue
+      const pid = Number(entry.name)
+      if (!Number.isSafeInteger(pid) || pid <= 0 || String(pid) !== entry.name)
+        throw new Error('Native process enumeration contains an invalid PID')
+      const record = readLinux(pid)
+      if (record) yield { ...record, source: 'native' }
+    }
+  } finally {
+    directory.closeSync()
+  }
+}
+
+function captureLinuxProcessSnapshot(
   applicationIdentity,
-  { platform = process.platform, execute = execFileSync, readLinux = linuxIdentity } = {}
+  capturedAt,
+  {
+    openDir = opendirSync,
+    readFile = readFileSync,
+    clock = linuxProcessClock,
+    now = () => performance.now(),
+    enumerationStartedAt = now(),
+  }
 ) {
+  const deadline = enumerationStartedAt + 1000
+  const checkDeadline = () => {
+    if (now() >= deadline)
+      throw Object.assign(new Error('Linux process enumeration exceeded 1000 ms'), {
+        code: 'ETIMEDOUT',
+      })
+  }
+  if (!applicationIdentity.instanceToken)
+    throw new Error('The isolated application has no Linux start token')
+  checkDeadline()
+  const processClock = clock()
+  checkDeadline()
+  const readLinux = pid => {
+    checkDeadline()
+    const identity = linuxIdentity(pid, readFile, processClock)
+    checkDeadline()
+    return identity
+  }
+  const rows = linuxProcessRows(openDir, readLinux)
+  const tree = ownedProcessTree(applicationIdentity, rows, capturedAt, 'linux', readLinux)
+  checkDeadline()
+  return tree
+}
+
+/** Enumerate the complete isolated application tree without any renderer action. */
+export function captureOwnedProcessSnapshot(applicationIdentity, options = {}) {
+  const { platform = process.platform, execute = execFileSync } = options
   const capturedAt = Date.now()
+  if (platform === 'linux')
+    return captureLinuxProcessSnapshot(applicationIdentity, capturedAt, options)
   const output = execute('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
     encoding: 'utf8',
     timeout: 1000,
@@ -207,7 +304,7 @@ export function captureOwnedProcessSnapshot(
     if (['Z', 'X', 'x'].includes(row[4][0])) record.exited = true
     rows.push(record)
   }
-  return ownedProcessTree(applicationIdentity, rows, capturedAt, platform, readLinux)
+  return ownedProcessTree(applicationIdentity, rows, capturedAt, platform)
 }
 
 export function ownedProcessTree(applicationIdentity, rows, capturedAt, platform, readLinux) {
@@ -227,19 +324,7 @@ export function ownedProcessTree(applicationIdentity, rows, capturedAt, platform
     const pid = pending[index]
     const record = records.get(pid)
     if (!record) throw new Error('Native process enumeration omitted the application')
-    if (platform === 'linux' && !record.exited) {
-      const current = readLinux(pid)
-      if (current === null) record.exited = true
-      else {
-        if (
-          current.parentPid !== record.parentPid ||
-          current.processGroupId !== record.processGroupId
-        ) {
-          throw new Error(`Process ${pid} changed ownership during enumeration`)
-        }
-        record.instanceToken = current.instanceToken
-      }
-    }
+    if (platform === 'linux') verifyLinuxProcess(record, readLinux)
     processes.push(record)
     for (const child of children.get(pid) ?? []) {
       // Windows keeps a dead parent's numeric PID even after it is reused.
@@ -259,4 +344,19 @@ export function ownedProcessTree(applicationIdentity, rows, capturedAt, platform
     throw new Error('The isolated application changed identity before shutdown')
   }
   return { applicationPid: applicationIdentity.pid, platform, capturedAt, degraded: [], processes }
+}
+
+function verifyLinuxProcess(record, readLinux) {
+  requireLinuxProcessGroup(record)
+  // Keep exited nodes as ancestry evidence, but never authorize signalling them.
+  if (record.exited) return
+  const current = readLinux(record.pid)
+  if (current) {
+    requireLinuxProcessGroup(current)
+    if (current.instanceToken !== record.instanceToken)
+      throw new Error(`Process ${record.pid} changed identity during enumeration`)
+    if (current.parentPid !== record.parentPid || current.processGroupId !== record.processGroupId)
+      throw new Error(`Process ${record.pid} changed ownership during enumeration`)
+  }
+  if (!current || current.exited) record.exited = true
 }

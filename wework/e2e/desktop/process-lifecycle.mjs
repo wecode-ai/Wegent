@@ -706,7 +706,7 @@ export async function captureWindowsCrashSnapshot(child, control) {
   )
   validateSnapshotHeader(child, registration)
   const rows = await windowsProcessRows(undefined, remaining())
-  const tree = registeredWindowsProcessTree(registration, rows.values())
+  const tree = registeredWindowsProcessTree(registration, rows)
   const connectedPid = await readConnectedApplicationPid(control, {
     timeoutMs: remaining(),
     deadlineAt,
@@ -771,44 +771,52 @@ export function validateOwnedProcessSnapshot(child, snapshot) {
 
 export async function crashOwnedProcessTree(child, snapshot) {
   const identities = ownedProcessIdentities(child, snapshot)
-  const targets = identities.map(target => target.pid)
   if (process.platform === 'win32') {
     await stopWindowsProcessTree(child, { requireCrash: true })
     await waitForWindowsOwnedProcessExit(identities, PROCESS_STOP_TIMEOUT_MS)
     return
-  } else {
-    const frozen = []
-    try {
-      // Freeze every owned process before closing any pipe can settle native turns.
-      for (const pid of targets) {
-        try {
-          process.kill(pid, 'SIGSTOP')
-          frozen.push(pid)
-        } catch (error) {
-          if (error?.code !== 'ESRCH') throw error
-        }
-      }
-      logDesktopE2eSignal({ action: 'crash-freeze', signal: 'SIGSTOP', pids: frozen })
-      for (const pid of frozen.toReversed()) {
-        try {
-          process.kill(pid, 'SIGKILL')
-        } catch (error) {
-          if (error?.code !== 'ESRCH') throw error
-        }
-      }
-      logDesktopE2eSignal({ action: 'crash-kill', signal: 'SIGKILL', pids: frozen })
-    } catch (error) {
-      // Leave a diagnosable live application if the crash injection is rejected.
-      logDesktopE2eSignal({ action: 'crash-resume', signal: 'SIGCONT', pids: frozen })
-      for (const pid of frozen) {
-        try {
-          process.kill(pid, 'SIGCONT')
-        } catch (resumeError) {
-          if (resumeError?.code !== 'ESRCH') throw resumeError
-        }
-      }
-      throw error
+  }
+  // Exited parents still prove ancestry. Their numeric PIDs may already
+  // belong to another process and must never receive a signal.
+  const targets = identities.filter(target => !target.exited).map(target => target.pid)
+  if (identities[0].exited) throw new Error('Application exited before crash injection')
+  const pinned = identities[0].instanceToken
+    ? createOwnedIdentityState(identities, readNativeProcessIdentity, child)
+    : null
+  const send = (pid, signal) => {
+    if (pinned && !pinned.isAlive(pid)) {
+      if (processIsAlive(pid)) throw new Error(`Process ${pid} changed identity before ${signal}`)
+      return false
     }
+    try {
+      return process.kill(pid, signal)
+    } catch (error) {
+      if (error?.code !== 'ESRCH') throw error
+      return false
+    }
+  }
+  const frozen = []
+  try {
+    // Freeze every owned process before closing any pipe can settle native turns.
+    for (const pid of targets) {
+      if (send(pid, 'SIGSTOP')) frozen.push(pid)
+      else if (pid === child.pid) throw new Error('Application exited before crash injection')
+    }
+    logDesktopE2eSignal({ action: 'crash-freeze', signal: 'SIGSTOP', pids: frozen })
+    for (const pid of frozen.toReversed()) send(pid, 'SIGKILL')
+    logDesktopE2eSignal({ action: 'crash-kill', signal: 'SIGKILL', pids: frozen })
+  } catch (error) {
+    // An identity failure must not strand the other processes frozen.
+    const errors = [error]
+    logDesktopE2eSignal({ action: 'crash-resume', signal: 'SIGCONT', pids: frozen })
+    for (const pid of frozen) {
+      try {
+        send(pid, 'SIGCONT')
+      } catch (resumeError) {
+        errors.push(resumeError)
+      }
+    }
+    throwShutdownErrors(errors)
   }
   const startedAt = Date.now()
   while (targets.some(processIsAlive)) {
