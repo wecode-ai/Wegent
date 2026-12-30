@@ -160,6 +160,8 @@ export function OwnedWorkbenchProvider({
   syncRemoteProjects = true,
   temporaryProjectSession = false,
   syncRuntimeTaskLifecycle = true,
+  syncStreams = true,
+  devicesOnly = false,
   workbenchIdentity,
   ownershipKey,
 }: WorkbenchProviderProps & { workbenchIdentity: User; ownershipKey: string }) {
@@ -248,6 +250,7 @@ export function OwnedWorkbenchProvider({
     isWorkspaceTabActive,
     temporaryProjectSession,
     syncRuntimeTaskLifecycle,
+    syncStreams,
     syncRemoteProjects,
     consumePluginTrials,
     composerAppsSourceActive,
@@ -645,6 +648,7 @@ export function OwnedWorkbenchProvider({
     canNavigate: canNavigateWorkspaceTab,
     executorClient,
     services: resolvedServices,
+    devicesOnly,
   })
 
   const markRuntimeTasksArchived = useMarkRuntimeTasksArchived({

@@ -662,10 +662,12 @@ export function createWorkbenchDataRefreshSource(
     const supervisorRequestRevision = supervisorSnapshots.capture()
     const activeChecks: CloudWorkCheckKey[] = []
     const refreshTeams =
-      options.refreshDevices !== false ||
-      (options.recoveredInventory && cloudWorkStatus.checks.teams === 'unavailable')
+      !options.devicesOnly &&
+      (options.refreshDevices !== false ||
+        (options.recoveredInventory && cloudWorkStatus.checks.teams === 'unavailable'))
     const refreshWork =
-      options.trigger !== 'device-event' || cloudWorkStatus.checks.runtimeWork === 'unavailable'
+      !options.devicesOnly &&
+      (options.trigger !== 'device-event' || cloudWorkStatus.checks.runtimeWork === 'unavailable')
     if (refreshTeams && backgroundApi.listTeams) activeChecks.push('teams')
     const listCloudDevices = options.refreshDevices !== false && backgroundApi.listDevices
     if (listCloudDevices) activeChecks.push('devices')
@@ -1019,17 +1021,21 @@ export function createWorkbenchDataRefreshSource(
     const deviceRevision = ++deviceListRevision
     const traceId = createModelLoadingTrace()
     const startedAt = nowMs()
+    const onlyDevices = devicesOnly()
     logModelLoading(traceId, 'bootstrap.devices_started')
-    logModelLoading(traceId, 'bootstrap.tasks_started', { transportChanged })
-    const localWorkReady = loadLocalRuntimeWork(true, isCurrent)
-      .then(runtimeWork => {
-        logModelLoading(traceId, 'bootstrap.tasks_received', {
-          elapsedMs: Math.round(nowMs() - startedAt),
-          ok: Boolean(runtimeWork),
-          cancelled: !isCurrent(),
-        })
-      })
-      .catch(error => console.error('[Wework] Workbench task bootstrap failed', error))
+    if (!onlyDevices) logModelLoading(traceId, 'bootstrap.tasks_started', { transportChanged })
+    // A read-only surface only needs the device inventory; skip task discovery entirely.
+    const localWorkReady = onlyDevices
+      ? Promise.resolve()
+      : loadLocalRuntimeWork(true, isCurrent)
+          .then(runtimeWork => {
+            logModelLoading(traceId, 'bootstrap.tasks_received', {
+              elapsedMs: Math.round(nowMs() - startedAt),
+              ok: Boolean(runtimeWork),
+              cancelled: !isCurrent(),
+            })
+          })
+          .catch(error => console.error('[Wework] Workbench task bootstrap failed', error))
     const devicesRequest = timedWorkbenchBootstrapRequest(
       'devices',
       executorClient.commands.listDevices()
@@ -1078,6 +1084,7 @@ export function createWorkbenchDataRefreshSource(
           trigger: 'bootstrap',
           localWorkReady,
           isCancelled: () => !isCurrent(),
+          devicesOnly: onlyDevices,
         })
       })
       .catch(error => console.error('[Wework] Workbench background bootstrap failed', error))
@@ -1300,6 +1307,8 @@ export function createWorkbenchDataRefreshSource(
     }
   }
 
+  const devicesOnly = () => observation.devicesOnly === true
+
   const refreshDevices = async (options?: { useCacheFallback?: boolean; cloudOnly?: boolean }) => {
     if (!isActive()) return
     const listCloudDevices = transport.cloudBackgroundApi?.listDevices
@@ -1342,6 +1351,7 @@ export function createWorkbenchDataRefreshSource(
     void refreshCloudBackgroundData(devices, state.runtimeWork ?? EMPTY_RUNTIME_WORK, {
       projects: state.projects,
       trigger: 'manual-refresh',
+      devicesOnly: devicesOnly(),
     }).catch(() => undefined)
   }
 

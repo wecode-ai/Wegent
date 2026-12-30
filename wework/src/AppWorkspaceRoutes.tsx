@@ -63,7 +63,11 @@ import {
   harnessAppInstallationIdFromPath,
   useHarnessAppTabState,
 } from '@/features/harness-apps/harnessAppLaunchState'
-import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
+import {
+  getDesktopWindowLabel,
+  isElectronRuntime,
+  isIsolatedSurfaceWindow,
+} from '@/lib/runtime-environment'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
@@ -627,6 +631,8 @@ export function AppRoutes({
   const { pathname: path, search } = useCurrentLocation()
   const registeredRoutes = useAvailableDshRoutes()
   const isPopoutWindow = isPopoutWindowRuntime()
+  const isolatedWindow = isIsolatedSurfaceWindow()
+  const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const { loaded: preferencesLoaded } = useResolvedAppPreferences()
@@ -649,7 +655,7 @@ export function AppRoutes({
     path !== '/login' &&
     path !== '/login/oidc' &&
     path !== '/auth/wework/authorize' &&
-    !deviceSurfaceExtension.isIsolatedSurface(path, search) &&
+    !isIsolatedSurface &&
     (isPopoutWindow || Boolean(workspaceTabs))
   const pluginUpdatesEnabled =
     isElectronRuntime() &&
@@ -659,7 +665,7 @@ export function AppRoutes({
     preferencesLoaded &&
     path !== '/login' &&
     path !== '/login/oidc' &&
-    !deviceSurfaceExtension.isIsolatedSurface(path, search)
+    !isIsolatedSurface
   const pluginUpdateProfile = useMemo(
     () => ({
       apiBaseUrl: cloudConnection.apiBaseUrl,
@@ -703,7 +709,7 @@ export function AppRoutes({
           (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
-          !deviceSurfaceExtension.isIsolatedSurface(path, search)
+          !isIsolatedSurface
           ? { tabs: workspaceTabs, pathname: path }
           : undefined,
         workspaceTabs &&
@@ -712,7 +718,7 @@ export function AppRoutes({
           (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
-          !deviceSurfaceExtension.isIsolatedSurface(path, search)
+          !isIsolatedSurface
           ? {
               tabs: workspaceTabs,
               connection: cloudConnection,
@@ -720,7 +726,8 @@ export function AppRoutes({
               t,
             }
           : undefined,
-        services
+        services,
+        !isIsolatedSurface
       ),
     [
       routeSession,
@@ -738,6 +745,7 @@ export function AppRoutes({
       preferencesLoaded,
       cloudConnection,
       t,
+      isIsolatedSurface,
     ]
   )
   const mountedTabs = useSyncExternalStore(
@@ -780,7 +788,7 @@ export function AppRoutes({
     return null
   }
 
-  if (deviceSurfaceExtension.isIsolatedSurface(path, search)) {
+  if (isIsolatedSurface) {
     const route = registeredRoutes.find(entry => entry.path === path)
     return (
       <WorkbenchProvider
@@ -794,6 +802,8 @@ export function AppRoutes({
         syncCoreDshModels={false}
         syncRemoteProjects={false}
         syncRuntimeTaskLifecycle={false}
+        syncStreams={false}
+        devicesOnly
       >
         <div
           className="h-dvh min-h-0 overflow-hidden bg-background"

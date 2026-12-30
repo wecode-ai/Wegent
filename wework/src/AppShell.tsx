@@ -119,9 +119,10 @@ function AppShellContent() {
   const currentWindowLabel = isElectron ? getDesktopWindowLabel() : null
   const isMainWindow = currentWindowLabel === 'main'
   const isWorkspaceWindow = currentWindowLabel?.startsWith('workspace-') === true
+  const isolatedWindow = isIsolatedSurfaceWindow()
   const localExecutorCloudInput = useMemo(
     () =>
-      !isPopoutWindow && !isWorkspaceWindow
+      !isPopoutWindow && !isWorkspaceWindow && !isolatedWindow
         ? {
             apiBaseUrl: cloudConnection.apiBaseUrl,
             backendUrl: cloudConnection.backendUrl,
@@ -140,6 +141,7 @@ function AppShellContent() {
     [
       isPopoutWindow,
       isWorkspaceWindow,
+      isolatedWindow,
       cloudConnection.apiBaseUrl,
       cloudConnection.backendUrl,
       cloudConnection.socketBaseUrl,
@@ -155,7 +157,6 @@ function AppShellContent() {
   const cloudToken = cloudConnection.token
   const titlebarOverlaysContent = false
   const showChromeTitlebar = (isDesktop || isElectron) && !isPopoutWindow
-  const isolatedWindow = isIsolatedSurfaceWindow()
   const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
   const workspaceTabStorageScope = useMemo(
     () => (isElectron ? (currentWindowLabel ?? 'main') : browserWorkspaceTabStorageScope()),

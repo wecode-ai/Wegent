@@ -1,6 +1,6 @@
+import { AppUpdateProvider } from '@/features/app-update/AppUpdateProvider'
 import { ProjectProgramProvider } from '@/features/todo/ProjectProgramProvider'
 import { AppPreferencesProvider } from '@/features/app-preferences/AppPreferencesProvider'
-import { AppUpdateProvider } from '@/features/app-update/AppUpdateProvider'
 import { AppearanceProvider } from '@/features/appearance'
 import { AuthProvider } from '@/features/auth/AuthProvider'
 import { CloudConnectionProvider } from '@/features/cloud-connection/CloudConnectionProvider'
@@ -38,7 +38,9 @@ export default function App() {
     <AppEnvironment
       persistAppearance={
         !isDesktopRuntime() ||
-        (!['/system-drag', '/process-explorer'].includes(path) && !isPopoutWindowRuntime())
+        (!isolatedWindow &&
+          !['/system-drag', '/process-explorer'].includes(path) &&
+          !isPopoutWindowRuntime())
       }
     >
       <DshSlotSurface className="contents" slot={WEWORK_DSH_SLOTS.shellBefore} />
@@ -64,19 +66,21 @@ function StandaloneRoute({ path }: { path: string }) {
 }
 
 function MainApp() {
-  return (
-    <AppUpdateProvider>
-      <CloudConnectionProvider>
-        <AuthProvider>
-          <TelemetryBridge />
-          <DesktopDownloadNotice />
-          <ProjectProgramProvider>
-            <AppShell />
-          </ProjectProgramProvider>
-        </AuthProvider>
-      </CloudConnectionProvider>
-    </AppUpdateProvider>
+  const content = (
+    <CloudConnectionProvider>
+      <AuthProvider>
+        <TelemetryBridge />
+        <DesktopDownloadNotice />
+        <ProjectProgramProvider>
+          <AppShell />
+        </ProjectProgramProvider>
+      </AuthProvider>
+    </CloudConnectionProvider>
   )
+  // The workbench window owns app updates and their dialogs; isolated surfaces
+  // never auto-check, download, or show restart prompts over the guest content.
+  if (isIsolatedSurfaceWindow()) return content
+  return <AppUpdateProvider>{content}</AppUpdateProvider>
 }
 
 function AppEnvironment({

@@ -332,7 +332,7 @@ describe('desktop host events', () => {
     expect(sockets).toHaveLength(2)
   })
 
-  test('starts an isolated surface at the current host sequence without replaying history', async () => {
+  test('isolated surfaces also start from the stored cursor instead of skipping history blindly', async () => {
     vi.useFakeTimers()
     const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
     window.__WEWORK_RUNTIME_CONFIG__ = {
@@ -340,6 +340,7 @@ describe('desktop host events', () => {
       desktopHost: 'electron',
       desktopWindowLabel: 'isolated-surface',
     }
+    window.sessionStorage.setItem('wework.desktopHostEventCursor', '12')
     const sockets: FakeSocket[] = []
     vi.stubGlobal(
       'WebSocket',
@@ -350,23 +351,13 @@ describe('desktop host events', () => {
         }
       }
     )
-    const { subscribeDesktopHostEvents, readDesktopHostEventCursor } = await import('./desktopHost')
+    const { subscribeDesktopHostEvents } = await import('./desktopHost')
     const handler = vi.fn()
     const unsubscribe = subscribeDesktopHostEvents(handler)
     expect(sockets).toHaveLength(1)
-    expect(sockets[0].url.searchParams.get('after')).toBe(String(Number.MAX_SAFE_INTEGER))
-
-    // The host skips historical events for a cursor above its latest sequence and
-    // returns the actual sequence for subsequent reconnects.
-    sockets[0].deliver({ events: [], latestSequence: 28, historyLost: false })
-
+    expect(sockets[0].url.searchParams.get('after')).toBe('12')
+    sockets[0].deliver({ events: [], latestSequence: 12, historyLost: false })
     expect(handler).not.toHaveBeenCalled()
-    expect(readDesktopHostEventCursor()).toBe(28)
-    sockets[0].close()
-    await vi.advanceTimersByTimeAsync(500)
-    expect(sockets).toHaveLength(2)
-    expect(sockets[1].url.searchParams.get('after')).toBe('28')
-    expect(window.sessionStorage.getItem('wework.desktopHostEventCursor')).toBe('28')
     unsubscribe()
     window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
   })

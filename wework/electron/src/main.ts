@@ -650,7 +650,7 @@ const pendingEmbeddedBrowserAttachments = new Map<
   number,
   Array<
     | { kind: 'browser'; label: string; partition: string }
-    | { kind: 'isolated-surface'; label: string; partition: Session }
+    | { kind: 'isolated-surface'; partition: Session }
   >
 >()
 const rendererHealth = new RendererHealthService()
@@ -681,20 +681,6 @@ const localWorkspaceCatalogLog = new RuntimeDiagnosticsLog(
   '[Wework] Local workspace catalog '
 )
 app.on('web-contents-created', (_event, contents) => {
-  if (contents.getType() === 'webview') {
-    const host = contents.hostWebContents
-    const pending = host
-      ? pendingEmbeddedBrowserAttachments
-          .get(host.id)
-          ?.find(item => item.kind === 'isolated-surface' && item.partition === contents.session)
-      : undefined
-    if (pending?.kind === 'isolated-surface') {
-      dshWindowLabels.set(contents.id, pending.label)
-      contents.once('destroyed', () => {
-        if (dshWindowLabels.get(contents.id) === pending.label) dshWindowLabels.delete(contents.id)
-      })
-    }
-  }
   if (process.platform === 'linux' && process.env.VITE_WEWORK_E2E === 'true') {
     contents.on('before-mouse-event', (_event, mouse) => {
       if (mouse.type !== 'mouseMove' && mouse.type !== 'mouseDown' && mouse.type !== 'mouseUp')
@@ -1005,11 +991,7 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
     const queue = pendingEmbeddedBrowserAttachments.get(contents.id) ?? []
     queue.push(
       isolatedSurface
-        ? {
-            kind: 'isolated-surface',
-            label: ISOLATED_SURFACE_WINDOW_LABEL,
-            partition: contents.session,
-          }
+        ? { kind: 'isolated-surface', partition: contents.session }
         : { kind: 'browser', label: route!.label, partition: route!.routePartition }
     )
     pendingEmbeddedBrowserAttachments.set(contents.id, queue)
@@ -1056,13 +1038,11 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       console.log('[isolated-surface] isolated Chromium renderer attached', {
         guestId: guestContents.id,
         ownerId: contents.id,
-        label: pending.label,
+        label: ISOLATED_SURFACE_WINDOW_LABEL,
       })
-      // Register the guest before its first request so runtime-config.js reads the isolated
-      // window identity instead of falling back to the main window.
-      if (dshWindowLabels.get(guestContents.id) !== pending.label) {
-        registerDshWindowLabel(guestContents, pending.label)
-      }
+      // did-attach-webview fires before the guest's first main-frame request, so registering
+      // here covers the runtime-config.js fetch without guessing at creation time.
+      registerDshWindowLabel(guestContents, ISOLATED_SURFACE_WINDOW_LABEL)
       secureDshContents(guestContents, currentDshUrl)
       return
     }

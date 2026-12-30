@@ -98,7 +98,8 @@ export function createAppRouteSession({
       pluginUpdateInput?: PluginAutoUpdateProfile,
       menuInput?: WorkspaceMenuInput,
       schemeInput?: WeworkSchemeInput,
-      lifecycleServices?: WorkbenchServices
+      lifecycleServices?: WorkbenchServices,
+      retainConnections = true
     ) {
       listeners.add(listener)
       if (!release) {
@@ -136,11 +137,18 @@ export function createAppRouteSession({
         releaseTaskActivity()
         releaseTaskActivity = undefined
       }
-      if (serviceOwner !== services) {
-        const previous = releaseConnections
-        releaseConnections = retainWorkbenchServiceConnections(services)
-        serviceOwner = services
-        previous?.()
+      if (retainConnections) {
+        if (serviceOwner !== services) {
+          const previous = releaseConnections
+          releaseConnections = retainWorkbenchServiceConnections(services)
+          serviceOwner = services
+          previous?.()
+        }
+      } else if (releaseConnections) {
+        // A read-only surface owns no tab session, so it must not hold sockets open.
+        releaseConnections()
+        releaseConnections = undefined
+        serviceOwner = undefined
       }
       synchronize()
       const nextRouteKey = JSON.stringify([location.pathname, location.search, popout])
