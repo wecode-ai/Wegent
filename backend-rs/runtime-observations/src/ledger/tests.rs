@@ -915,7 +915,22 @@ fn deadline_sync_captures_one_timeout_and_allows_a_fresh_wait() {
     let id = run(&mut state, input.clone(), start)["subscriptionId"].clone();
     let projection =
         json!({"action":"get_subscription","subscriptionId":id,"checkWaitDeadline":true});
+    assert!(state::needs_deadline_write(
+        &state,
+        &projection,
+        start + 2999
+    ));
     assert!(run(&mut state, projection.clone(), start + 2999)["delivery"].is_null());
+    assert!(!state::needs_deadline_write(
+        &state,
+        &projection,
+        start + 2999
+    ));
+    assert!(state::needs_deadline_write(
+        &state,
+        &projection,
+        start + 3000
+    ));
     let lease = run(&mut state, json!({"action":"claim"}), start + 2999);
     let late = json!({"id":"late","eventType":"document.updated","at":"2026-11-15T00:00:03Z"});
     run(&mut state, commit_input(&lease, late), start + 3000);
