@@ -60,6 +60,8 @@ export interface RuntimePaneSendOptions {
   wegentTeamId?: number
   onRuntimeTaskCreated?: (address: RuntimeTaskAddress) => void
   onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
+  // The submission is back in the blank composer it came from, ready to be sent again.
+  onRuntimeTaskSubmissionRestored?: () => void
   onRuntimeTaskReady?: (address: RuntimeTaskAddress) => void
   handoff?: RuntimeHandoffSubmission
 }
