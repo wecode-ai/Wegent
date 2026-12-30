@@ -1714,7 +1714,7 @@ describe('creating a conversation on the only computer', () => {
   it('coalesces rapid opens from one pending task inventory', async () => {
     const deviceId = socketDevice.device_id
     const base = workFor(deviceId).chats[0]!
-    const tasks = ['one', 'two'].map(taskId => ({
+    const tasks = ['one', 'two', 'three'].map(taskId => ({
       ...base.tasks[0]!,
       taskId,
       updatedAt: 1,
@@ -1724,14 +1724,14 @@ describe('creating a conversation on the only computer', () => {
     const work = {
       projects: [{ project, deviceWorkspaces: [{ ...base, tasks }] }],
       chats: [],
-      totalTasks: 2,
+      totalTasks: tasks.length,
     }
     mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
     await mount()
     const pending = deferred<RuntimeWorkListResponse>()
     const newer = deferred<RuntimeWorkListResponse>()
     mocks.listWork.mockClear().mockReturnValueOnce(pending.promise).mockReturnValue(newer.promise)
-    const updated = [tasks[0]!, { ...tasks[1]!, updatedAt: 2 }]
+    const updated = [tasks[0]!, { ...tasks[1]!, updatedAt: 2 }, { ...tasks[2]!, updatedAt: 2 }]
     const latest = {
       ...work,
       projects: [{ project, deviceWorkspaces: [{ ...base, tasks: updated }] }],
@@ -1769,10 +1769,16 @@ describe('creating a conversation on the only computer', () => {
     }))
     const signal = new AbortController().signal
     const first = await readPendingRuntime(state.api, deviceId, signal)
-    const refreshed = await readPendingRuntime(state.api, deviceId, signal, { previous: first })
-    expect(state.api.getPendingTranscript).toHaveBeenCalledTimes(3)
+    vi.mocked(state.api.getPendingTranscript).mockRejectedValueOnce(new Error('Unavailable'))
+    const onError = vi.fn()
+    const refreshed = await readPendingRuntime(state.api, deviceId, signal, {
+      previous: first,
+      onError,
+    })
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(state.api.getPendingTranscript).toHaveBeenCalledTimes(5)
     for (const [i, rows] of [first, refreshed].entries()) {
-      expect(rows).toHaveLength(2)
+      expect(rows).toHaveLength(3)
       for (const row of [...rows, ...rows]) {
         await act(() => state.openConversation(row.conversation!))
         expect(mocks.listWork).toHaveBeenCalledTimes(i + 1)
@@ -1793,7 +1799,9 @@ describe('creating a conversation on the only computer', () => {
     'standalone',
     'listed',
     'lookup',
-  ])('loads a missing overview workspace once (%s)', async scenario => {
+    'lookup-stale',
+    'lookup-refreshing',
+  ])('loads a missing task workspace once (%s)', async scenario => {
     const deviceId = socketDevice.device_id
     const base = workFor(deviceId).chats[0]!
     const task = { ...base.tasks[0]!, taskId: 'new-overview-task', workspacePath: '/checkout' }
@@ -1812,9 +1820,9 @@ describe('creating a conversation on the only computer', () => {
     mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
     mocks.listWork.mockImplementation(async (id: string) => workFor(id))
     await mount()
-    if (scenario === 'stale') await act(() => state.selectDevice(deviceId))
+    if (scenario.endsWith('stale')) await act(() => state.selectDevice(deviceId))
     const earlier = deferred<RuntimeWorkListResponse>()
-    if (scenario === 'refreshing') {
+    if (scenario.endsWith('refreshing')) {
       mocks.listWork.mockReturnValueOnce(earlier.promise)
       await act(() => state.selectDevice(deviceId))
     }
@@ -1846,10 +1854,9 @@ describe('creating a conversation on the only computer', () => {
           )
         : undefined
     const address = { deviceId, taskId: task.taskId, workspacePath: task.workspacePath }
-    const item =
-      scenario === 'lookup'
-        ? fromTaskLookup(assistantConversationItem(address, task.title, deviceId), task)
-        : (inbox?.[0]?.item ?? flattenConversations(work)[0]!)
+    const item = scenario.startsWith('lookup')
+      ? fromTaskLookup(assistantConversationItem(address, task.title, deviceId), task)
+      : (inbox?.[0]?.item ?? flattenConversations(work)[0]!)
     const other = inbox ? inbox[1]!.item : item
     for (const row of [item, other, item, other, item]) await act(() => state.openConversation(row))
     expect(mocks.listWork).toHaveBeenCalledTimes(1)
@@ -1857,7 +1864,7 @@ describe('creating a conversation on the only computer', () => {
     if (scenario === 'interrupted') await act(() => state.startNewConversation())
     await act(async () => pending.resolve(work))
     expect(state.selectedProject).toEqual(scenario === 'interrupted' || standalone ? null : project)
-    if (scenario === 'refreshing') {
+    if (scenario.endsWith('refreshing')) {
       await act(async () => earlier.resolve(workFor(deviceId)))
       expect(state.selectedProject).toEqual(project)
     }

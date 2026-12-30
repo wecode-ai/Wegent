@@ -133,6 +133,10 @@ function failedRead(item: ConversationItem, previous: PendingEntry[]): PendingEn
   if (previous.length)
     return previous.map(row => ({
       ...row,
+      conversation: row.conversation && {
+        ...row.conversation,
+        inventorySnapshot: item.inventorySnapshot,
+      },
       cached: true,
       replyTarget: undefined,
       standInOwner: undefined,
@@ -209,7 +213,7 @@ export async function readPendingRuntime(
   if (reused.length !== tasks.length) {
     for (const slot of reused) {
       results[slot] = results[slot]!.map(row => {
-        if (!row.conversation?.projectKey) return row
+        if (!row.conversation) return row
         const next = { ...row, conversation: { ...row.conversation, inventorySnapshot } }
         freshReads.set(next, freshReads.get(row)!)
         return next
