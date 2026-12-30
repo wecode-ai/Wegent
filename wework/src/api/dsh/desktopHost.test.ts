@@ -298,6 +298,45 @@ describe('desktop host events', () => {
     }
   })
 
+  test('reconciles a timed-out Smart app start before releasing its routes', async () => {
+    const { harnessAppsApi, hostOwnsStartRoutes } = await import('@/api/local/harnessApps')
+    const running = { id: 'canvas', state: 'running', webUrl: 'https://example.test/' }
+    const fail = (code: string, status: number) =>
+      Response.json({ ok: false, error: { code, message: code } }, { status })
+    const request = vi.fn<typeof globalThis.fetch>()
+    vi.stubGlobal('fetch', request)
+    const start = () => harnessAppsApi.start({ installationId: running.id })
+
+    request.mockResolvedValueOnce(fail('body_timeout', 408))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(false)
+    request.mockResolvedValueOnce(fail('smart_app_start_failed', 500))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(true)
+    expect(request).toHaveBeenCalledTimes(2)
+
+    request
+      .mockClear()
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(Response.json({ ok: true, result: running }))
+    await expect(start()).resolves.toEqual(running)
+    const [sent, lookup] = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(sent.capability).toBe('smartApps.start')
+    expect(sent.params.startupId).toBeTruthy()
+    expect(lookup).toEqual({
+      capability: 'smartApps.startResult',
+      params: { installationId: running.id, startupId: sent.params.startupId },
+    })
+
+    request
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(Response.json({ ok: true, result: null }))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(false)
+    request
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(true)
+    expect(request).toHaveBeenCalledTimes(6)
+  })
+
   test('E2E can drop a completed real host response as a transport failure', async () => {
     vi.stubEnv('VITE_WEWORK_E2E', 'true')
     const gates = await import('@/e2e/runtime-transport-gates')

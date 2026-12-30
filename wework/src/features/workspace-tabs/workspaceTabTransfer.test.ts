@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { createElement } from 'react'
 import { act, render, renderHook } from '@testing-library/react'
 import { RoutingHarness } from './workspaceTabsTestHarness'
@@ -6,6 +6,9 @@ import { fixedWorkspaceTabPreference } from './fixedWorkspaceTabs'
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 import { persistWorkspaceTabs, workspaceTabRoute, createWorkspaceRouteTab } from './workspaceTabs'
 import { useNamedWorkspaceTab } from './workspaceTabTitles'
+import { createWorkspaceTabsSession } from './workspaceTabsSession'
+import { labels } from './workspaceTabsTestLabels'
+import { SmartAppWindows } from '../../../electron/src/host/smart-app-windows'
 import {
   releaseUnusedRuntimes,
   runHarnessAppRuntimeOperation,
@@ -76,6 +79,79 @@ describe('workspace tab transfer state', () => {
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
+  })
+
+  test('reserves a returned pin only on an explicit transfer, even when preferences arrive first', async () => {
+    const windows = new SmartAppWindows()
+    const main = 1
+    windows.retainPreview(4, 'canvas', 'preview')
+    const exclusive = () => windows.exclusivePreview(4, 'canvas', 'preview')
+    const drain = () => runHarnessAppRuntimeOperation('canvas', async () => {})
+    vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
+    vi.stubGlobal('weworkElectronLifecycle', {
+      restoreSmartAppWindows: async (ids: string[], active: string | null) => {
+        windows.setMainReady(true)
+        windows.restore(main, new Set(ids), active)
+      },
+      smartAppWindow: async (action: string, id: string) => {
+        if (action === 'retain') return windows.retainForLaunch(main, id)
+        if (action === 'release') return windows.release(main, id)
+        throw new Error('Unexpected window operation: ' + action)
+      },
+      stopUnusedSmartApps: async (ids: string[], release: boolean) =>
+        windows.stopUnused(ids, async () => {}, undefined, release ? main : undefined),
+    })
+    const task = createWorkspaceRouteTab('task', '/', 'Task', { fixed: true })
+    const pin = createWorkspaceRouteTab('auxiliary', '/app/harness-canvas', 'Pinned', {
+      fixed: true,
+    })
+    const options = {
+      pathname: '/',
+      search: '',
+      labels,
+      storageScope: 'transfer',
+      restoreSessionTabs: false,
+      fixedTabs: [task],
+    }
+    const session = createWorkspaceTabsSession(options)
+    const observe = (fixedTabs: typeof options.fixedTabs) =>
+      session.observe({ ...options, fixedTabs }).subscribe(() => {})
+    let unsubscribe = observe([task])
+    try {
+      for (const source of [2, 3]) {
+        const temporary = createWorkspaceRouteTab('auxiliary', pin.contentRoute, 'Temporary')
+        const other = createWorkspaceRouteTab('auxiliary', '/app/harness-other', 'Other')
+        session.dispatch({ type: 'open', tab: temporary })
+        session.dispatch({ type: 'open', tab: other })
+        await drain()
+        expect(exclusive()).toBe(false)
+        session.dispatch({
+          type: 'closeTabs',
+          activeTab: task,
+          closingIds: new Set([temporary.id, other.id]),
+        })
+        unsubscribe()
+        unsubscribe = observe([task, pin])
+        await drain()
+        expect(session.getSnapshot().activeTabId).toBe(task.id)
+        expect(session.getSnapshot().tabs).toContainEqual(pin)
+        expect(exclusive()).toBe(true)
+
+        windows.retainForLaunch(source, 'canvas')
+        session.dispatch({ type: 'receive', tab: pin })
+        await drain()
+        expect(windows.close(source)).toEqual([])
+        expect(exclusive()).toBe(false)
+        session.dispatch({ type: 'detach', tabId: pin.id, fallback: task })
+        await drain()
+        expect(exclusive()).toBe(true)
+      }
+    } finally {
+      unsubscribe()
+      await Promise.resolve()
+      await drain()
+      vi.unstubAllGlobals()
+    }
   })
 
   test('keeps the live title when pin settings arrive late, but not after a cold restore', () => {

@@ -19,7 +19,9 @@ export function hostOwnsStartRoutes(error: unknown) {
 }
 
 async function recoverStart(error: unknown, installationId: string, startupId: string) {
-  if (!(error instanceof DesktopHostTransportError)) throw error
+  // DSH stops waiting after dispatch, but Electron can still finish the start.
+  const hostTimedOut = error instanceof DesktopHostError && error.code === 'host_timeout'
+  if (!(error instanceof DesktopHostTransportError) && !hostTimedOut) throw error
   let running: HarnessAppInstallation | null
   try {
     running = await invokeDesktopHost<HarnessAppInstallation | null>('smartApps.startResult', {

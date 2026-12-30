@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { WORKBENCH_READY_TIMEOUT_MS, withTimeout } from './shared.mjs'
 import { waitForEmbeddedBrowserVisibility } from './embedded-browser-visibility.mjs'
 import { fetchLocalRuntimeJson } from './runtime-request.mjs'
@@ -179,6 +181,7 @@ export async function movePinnedCanvas(control, installationId, timeoutMs) {
   const original = await readPin()
   assert.equal(original?.kind, 'smart_app')
   assert.equal(original.installationId, installationId)
+  assert.ok(original.title, 'The new pin must have a saved name')
   await renameCanvas(control, tab, 'Session canvas')
   const detached = await detachCanvas(control, tab, 'Session canvas', timeoutMs)
   assert.deepEqual(await readPin(), { ...original, windowLabel: detached.label })
@@ -186,7 +189,7 @@ export async function movePinnedCanvas(control, installationId, timeoutMs) {
   await returnCanvas(control, detached, tab, 'Returned canvas', timeoutMs)
   await waitForDetachedWindowClosed(control, timeoutMs)
   assert.deepEqual(await readPin(), original)
-  return { first, id, tab }
+  return { first, id, tab, title: original.title }
 }
 
 async function visiblePreview(control, installation, timeoutMs) {
@@ -205,12 +208,27 @@ async function visiblePreview(control, installation, timeoutMs) {
     'The development preview did not finish loading'
   )
   assert.equal(new URL(page.url).origin, new URL(installation.webUrl).origin)
+  return label
 }
 
 const active = '[data-workspace-tab-content][aria-hidden="false"]'
 const reload = '[data-testid="smart-app-development-preview-reload"]'
+const sharedMessage = '其他标签页也在使用此工作台'
 
-async function restartPreview(control, installationId, click, timeoutMs) {
+async function addPreviewPlugin(control, click, pluginPath) {
+  await click('[data-testid="smart-app-development-preview-add-plugins"]')
+  await control.command('fill', '[data-testid="smart-app-plugin-spec-input"]', {
+    value: pluginPath,
+  })
+  await click('[data-testid="smart-app-plugin-confirm"]')
+}
+
+async function restartPreview(
+  control,
+  installationId,
+  click,
+  { timeoutMs, pluginPath, electronUserDataDirectory }
+) {
   const gates = runtimeTransportGates(control)
   const where = [{ path: 'params.installationId', equals: installationId }]
   const watch = (id, name) => gates.arm({ id, kind: 'response', name, where, hold: false })
@@ -228,25 +246,43 @@ async function restartPreview(control, installationId, click, timeoutMs) {
     const restarted = await gates.wait('preview-restart', undefined, 60_000)
     await visiblePreview(control, restarted.value.result, timeoutMs)
 
-    return restarted.value.result
+    // Verify the running DSH profile picked up the local bundle after the edit.
+    await watch('preview-with-plugin', 'smartApps.start')
+    await addPreviewPlugin(control, click, pluginPath)
+    const updated = await gates.wait('preview-with-plugin', undefined, 60_000)
+    await waitForSelectorGone(control, '[data-testid="smart-app-plugin-dialog"]', timeoutMs)
+    const running = updated.value.result
+    const label = await visiblePreview(control, running, timeoutMs)
+    const profile = join(
+      electronUserDataDirectory,
+      'harness-apps',
+      'instances',
+      installationId,
+      'profiles',
+      running.manifest.entry.profile
+    )
+    const manifest = async dir => JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
+    const plugin = await manifest(pluginPath)
+    assert.ok((await manifest(profile)).dsh.profile.bundles.includes(plugin.name))
+    return { running, label }
   } finally {
     await gates.reset()
   }
 }
 
-export async function verifyStoppedCanvasPreview(control, installationId, pinned, timeoutMs) {
+export async function verifyStoppedCanvasPreview(control, installationId, pinned, options) {
+  const { timeoutMs, pluginPath } = options
   await waitForSelectorGone(control, `[data-workspace-tab-content="${pinned.first}"]`, timeoutMs)
   await control.command('waitFor', `${pinned.tab}[aria-selected="false"]`, { timeoutMs })
-  await control.command(
-    'waitFor',
-    `[data-workspace-tab-content="${pinned.id}"] [data-testid="harness-app-resume-${installationId}"]`,
-    { timeoutMs }
-  )
+  const resume = `[data-workspace-tab-content="${pinned.id}"] [data-testid="harness-app-resume-${installationId}"]`
+  await control.command('waitFor', resume, { timeoutMs })
   const click = selector =>
     control.command('clickWhenEnabled', selector, { visible: true, timeoutMs })
   const actions = `${active} [data-testid="smart-app-actions-${installationId}"]`
   await click(actions)
-  const running = await restartPreview(control, installationId, click, timeoutMs)
+  const { running, label } = await restartPreview(control, installationId, click, options)
+  const marker = { value: JSON.stringify({ label, key: '__sharedPreview', value: pinned.id }) }
+  await control.command('setEmbeddedBrowserWindowValue', 'body', marker)
   const owner = await control.command('getAttribute', active, {
     value: 'data-workspace-tab-content',
   })
@@ -258,16 +294,25 @@ export async function verifyStoppedCanvasPreview(control, installationId, pinned
   await click(`[data-testid="workspace-tab-strip"] [data-tab-id="${owner}"]`)
   await click(reload)
   await control.command('waitFor', '[data-testid="smart-app-development-preview"] header', {
-    text: '其他标签页也在使用此工作台',
+    text: sharedMessage,
     visible: true,
     timeoutMs,
   })
-  await visiblePreview(control, running, timeoutMs)
-  await control.command('contextMenu', pinned.tab)
-  await click('[data-testid="workspace-tab-unpin"]')
-  await control.command('waitFor', `[data-testid="workspace-tab-close-${pinned.id}"]`, {
+  await addPreviewPlugin(control, click, pluginPath)
+  await control.command('waitFor', '[data-testid="smart-app-plugin-error"]', {
+    text: sharedMessage,
+    visible: true,
     timeoutMs,
   })
+  await click('[data-testid="smart-app-plugin-cancel"]')
+  assert.equal(await visiblePreview(control, running, timeoutMs), label)
+  assert.equal(await control.command('getEmbeddedBrowserWindowValue', 'body', marker), pinned.id)
+  await stopSharedPreview(control, installationId, click, actions, timeoutMs)
+  await control.command('waitFor', resume, { timeoutMs })
+  await waitForSelectorGone(control, `webview[data-wework-browser-label="${label}"]`, timeoutMs)
+}
+
+async function stopSharedPreview(control, installationId, click, actions, timeoutMs) {
   await openWorkbenchMenu(control, timeoutMs)
   await click('[data-testid="workspace-tab-add-smart-app"]')
   await click(`${active} [data-testid="smart-apps-section-owned"]`)
@@ -281,8 +326,19 @@ export async function verifyStoppedCanvasPreview(control, installationId, pinned
     `${active} [data-testid="harness-app-start-${installationId}"]`,
     { timeoutMs: 30_000 }
   )
+}
+
+export async function verifyRestoredCanvas(control, installationId, pinned, timeoutMs) {
+  await control.command('waitFor', pinned.tab, { text: pinned.title, visible: true, timeoutMs })
+  await control.command('contextMenu', pinned.tab)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-unpin"]')
+  await control.command('clickWhenEnabled', `[data-testid="workspace-tab-close-${pinned.id}"]`)
   await waitForSelectorGone(control, pinned.tab, timeoutMs)
-  await waitForSelectorGone(control, '[data-testid="smart-app-development-preview"]', timeoutMs)
+  await waitForSelectorGone(
+    control,
+    `[data-testid="app-iframe-harness-${installationId}"]`,
+    timeoutMs
+  )
 }
 
 export async function verifyIndependentHarnessTabs(control, installation, timeoutMs) {

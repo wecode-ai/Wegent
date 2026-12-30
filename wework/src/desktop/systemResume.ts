@@ -3,7 +3,7 @@ import type { BrowserOpenTarget } from '../../electron/src/shared/browser-open-t
 declare global {
   interface Window {
     weworkElectronLifecycle?: {
-      restoreSmartAppWindows?(ids: string[]): Promise<void>
+      restoreSmartAppWindows?(ids: string[], activeId: string | null): Promise<void>
       stopUnusedSmartApps?(
         ids: string[],
         releaseTabs?: boolean,

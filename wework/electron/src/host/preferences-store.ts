@@ -3,7 +3,10 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from '../runtime/local-json.js'
-import { fixedTabsReturnedFromWindow } from './fixed-workspace-window-restore.js'
+import {
+  fixedTabsReturnedFromWindow,
+  type ReturnedAppPin,
+} from './fixed-workspace-window-restore.js'
 
 // Windows can deny replacement while another process holds a file handle.
 // Keep the original visible and only repeat the atomic rename, never the write.
@@ -32,6 +35,8 @@ export class PreferencesStore {
   private closing?: Promise<void>
   private diagnosticsConsent = new AbortController()
   private readonly closedWindows = new Set<string>()
+  private returnedTabs = new Map<string, ReturnedAppPin>()
+  private pinned = new Set<ReturnedAppPin>()
 
   constructor(private readonly dataDirectory: string) {}
 
@@ -88,19 +93,38 @@ export class PreferencesStore {
    * Resolves to `null`, without writing, when the window holds no pinned tab.
    * The whole edit is queued at once, so closing the store still drains it.
    */
-  returnWindowTabs(windowLabel: string): Promise<Record<string, unknown> | null> {
-    this.closedWindows.add(windowLabel)
-    return this.save<null>({}, undefined, async current => {
-      const fixedWorkspaceTabs = fixedTabsReturnedFromWindow(
-        current.fixedWorkspaceTabs,
-        windowLabel
-      )
-      return fixedWorkspaceTabs && { fixedWorkspaceTabs }
-    }).catch(error => {
+  async returnWindowTabs(windowLabel: string) {
+    const returnedApps = new Map<string, ReturnedAppPin>()
+    const movedTabs = new Map<string, ReturnedAppPin>()
+    try {
+      const preferences = await this.save<null>({}, undefined, async current => {
+        // A concurrent close needs its own turn to transfer its live apps.
+        this.closedWindows.add(windowLabel)
+        const fixedWorkspaceTabs = fixedTabsReturnedFromWindow(
+          current.fixedWorkspaceTabs,
+          new Set([windowLabel]),
+          (tabId, installationId, moved) => {
+            if (!moved || !tabId || !installationId) return
+            const pin: ReturnedAppPin = returnedApps.get(installationId) ?? {
+              installationId,
+              isPinned: () => this.pinned.has(pin),
+            }
+            returnedApps.set(installationId, pin)
+            movedTabs.set(tabId, pin)
+          }
+        )
+        return fixedWorkspaceTabs && { fixedWorkspaceTabs }
+      })
+      for (const [tabId, pin] of movedTabs) {
+        this.returnedTabs.set(tabId, pin)
+        this.pinned.add(pin)
+      }
+      return preferences && { preferences, returnedApps }
+    } catch (error) {
       // The saved tabs still name this window, so a runtime restart reopens it.
       this.closedWindows.delete(windowLabel)
       throw error
-    })
+    }
   }
 
   editQuickPhrase(id: string, edit: Record<string, unknown>, verify: () => Promise<void>) {
@@ -147,8 +171,23 @@ export class PreferencesStore {
         patch = prepared
       }
       // A tab edit based on an older read must not assign a tab to a closed window.
-      for (const windowLabel of this.closedWindows) {
-        const tabs = fixedTabsReturnedFromWindow(patch.fixedWorkspaceTabs, windowLabel)
+      let retained: { tabs: Map<string, ReturnedAppPin>; pins: Set<ReturnedAppPin> } | undefined
+      if (this.closedWindows.size && Object.hasOwn(patch, 'fixedWorkspaceTabs')) {
+        // Check the exact pin during the existing stale-window pass. A different
+        // main pin for the same installation must not extend the handoff.
+        const tabsById = new Map<string, ReturnedAppPin>()
+        const pins = new Set<ReturnedAppPin>()
+        const tabs = fixedTabsReturnedFromWindow(
+          patch.fixedWorkspaceTabs,
+          this.closedWindows,
+          (tabId, id) => {
+            const pin = this.returnedTabs.get(tabId)
+            if (pin?.installationId !== id) return
+            tabsById.set(tabId, pin)
+            pins.add(pin)
+          }
+        )
+        retained = { tabs: tabsById, pins }
         if (tabs) patch = { ...patch, fixedWorkspaceTabs: tabs }
       }
       const revision =
@@ -182,6 +221,10 @@ export class PreferencesStore {
       try {
         await writeFile(temporary, `${JSON.stringify(preferences, null, 2)}\n`, { mode: 0o600 })
         await replaceFile(temporary, path)
+        if (retained) {
+          this.returnedTabs = retained.tabs
+          this.pinned = retained.pins
+        }
       } catch (error) {
         await rm(temporary, { force: true }).catch(() => {})
         throw error
@@ -214,7 +257,11 @@ export class PreferencesStore {
 
   clear(): Promise<void> {
     this.diagnosticsConsent.abort()
-    return this.trackWrite(() => rm(this.path(), { force: true }))
+    return this.trackWrite(async () => {
+      await rm(this.path(), { force: true })
+      this.returnedTabs.clear()
+      this.pinned.clear()
+    })
   }
 
   private path(): string {

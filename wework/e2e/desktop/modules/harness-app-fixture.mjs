@@ -286,7 +286,7 @@ export async function createOfficialSource(resultDir, packagePath) {
   return source
 }
 
-export async function createLocalDshPlugin(resultDir) {
+export async function createLocalDshPlugin(resultDir, dependencies = { 'node-pty': '1.1.0' }) {
   const pluginPath = join(resultDir, 'local-dsh-plugin')
   await mkdir(pluginPath, { recursive: true })
   await writeFile(
@@ -297,9 +297,7 @@ export async function createLocalDshPlugin(resultDir) {
         version: '0.1.0',
         type: 'module',
         files: ['cordis.patch.yml'],
-        dependencies: {
-          'node-pty': '1.1.0',
-        },
+        dependencies,
         dsh: { bundle: { patch: './cordis.patch.yml' } },
       },
       null,

@@ -37,7 +37,8 @@ describe('Smart app window ownership', () => {
     async mainFirst => {
       const windows = new SmartAppWindows()
       for (const id of [2, 4]) {
-        windows.restore(id, new Set(['pinned', 'temporary']))
+        windows.restore(id, new Set(['pinned']), 'pinned')
+        windows.retainForLaunch(id, 'temporary')
         windows.beginRestore()
         expect(windows.takeUnused(windows.close(id))).toEqual([])
         if (mainFirst) windows.setMainReady(true)
@@ -69,16 +70,18 @@ describe('Smart app window ownership', () => {
     }
   )
 
-  test('reserves every pinned app in a single detached window before its renderer subscribes', async () => {
+  test('reserves every live pinned app in a detached window before its renderer subscribes', async () => {
     const windows = new SmartAppWindows()
-    const tabs = ['alpha', 'beta', 'alpha'].map((installationId, index) => ({
+    const tabs = ['alpha', 'beta', 'alpha', 'stopped'].map((installationId, index) => ({
       id: 'tab-' + index,
       kind: 'smart_app',
       installationId,
       windowLabel: 'workspace-pinned',
     }))
     for (const windowId of [2, 3]) {
-      windows.restore(windowId, new Set(['alpha', 'beta', 'temporary']))
+      windows.restore(windowId, new Set(['alpha', 'beta']), 'alpha')
+      windows.retainForLaunch(windowId, 'beta')
+      windows.retainForLaunch(windowId, 'temporary')
       windows.beginRestore()
       expect(windows.takeUnused(windows.close(windowId))).toEqual([])
       windows.setMainReady(true)
@@ -94,7 +97,11 @@ describe('Smart app window ownership', () => {
       })
       expect(windows.takeUnused([])).toEqual(['temporary'])
       expect(windows.cleaned('temporary')).toBe(true)
-      expect(windows.restore(windowId + 1, new Set(['alpha', 'beta']))).toEqual([])
+      expect(windows.owners('stopped')).toBeUndefined()
+      expect(windows.restore(windowId + 1, new Set(['alpha', 'beta', 'stopped']), 'alpha')).toEqual(
+        []
+      )
+      expect(windows.owners('stopped')).toBeUndefined()
     }
     expect(windows.close(4)).toEqual(['alpha', 'beta'])
   })
@@ -148,7 +155,7 @@ describe('Smart app window ownership', () => {
 
       // A reload or close can overtake the stop notification.
       windows.stopOwners('canvas')
-      expect(windows.restore(owner, new Set(['canvas']))).toEqual([])
+      expect(windows.restore(owner, new Set(['canvas']), 'canvas')).toEqual([])
       expect(windows.confirmStop(owner, 'canvas')).toBe(false)
       expect(windows.owners('canvas')).toEqual(new Set([owner]))
       windows.stopOwners('canvas')
@@ -189,7 +196,7 @@ describe('Smart app window ownership', () => {
       expect(windows.stopPreviews('canvas').size).toBe(0)
       windows.retainPreview(windowId, 'canvas', 'third')
       windows.retain(1, 'canvas')
-      expect(windows.restore(windowId, new Set(windowId === 1 ? ['canvas'] : []))).toEqual([])
+      expect(windows.restore(windowId, new Set(windowId === 1 ? ['canvas'] : []), null)).toEqual([])
       expect(windows.close(1)).toEqual(['canvas'])
     }
   })
@@ -210,11 +217,13 @@ describe('Smart app window ownership', () => {
       expect(windows.release(99, 'canvas')).toBe(false)
       expect(windows.release(main, 'canvas')).toBe(false)
       expect(windows.unused('canvas')).toBe(false)
-      expect(windows.restore(detached, new Set(['canvas']))).toEqual(['other'])
-      windows.returnPinned(detached, main, [
-        { kind: 'smart_app', installationId: 'canvas' },
-        { kind: 'smart_app', installationId: 'unrelated' },
-      ])
+      expect(windows.restore(detached, new Set(['canvas']), 'canvas')).toEqual(['other'])
+      const returned = new Map(
+        ['canvas', 'unrelated'].map(
+          installationId => [installationId, { installationId, isPinned: () => false }] as const
+        )
+      )
+      windows.returnPinned(detached, main, returned)
       expect(windows.unused('unrelated')).toBe(true)
       expect(windows.close(detached)).toEqual([])
       expect(windows.release(detached, 'canvas')).toBe(false)

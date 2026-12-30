@@ -1521,12 +1521,8 @@ async function returnWindowTabsToMain(windowLabel: string, contentsId: number): 
     const updated = await requiredPreferences().returnWindowTabs(windowLabel)
     if (updated) {
       if (mainWindow && !mainWindow.isDestroyed())
-        smartAppWindows.returnPinned(
-          contentsId,
-          mainWindow.webContents.id,
-          updated.fixedWorkspaceTabs
-        )
-      desktopHostEvents.publish('preferences.changed', updated)
+        smartAppWindows.returnPinned(contentsId, mainWindow.webContents.id, updated.returnedApps)
+      desktopHostEvents.publish('preferences.changed', updated.preferences)
     }
   } catch (error) {
     console.error(`[workspace-window] failed to return pinned tabs from ${windowLabel}`, error)
@@ -2696,8 +2692,11 @@ function installIpc(): void {
         )
           throw new Error('Invalid Smart app window snapshot')
         if (action === 'restore') {
+          const ids = new Set<string>(installationId)
+          if (detail !== null && (typeof detail !== 'string' || !ids.has(detail)))
+            throw new Error('Invalid active Smart app')
           if (label === 'main') smartAppWindows.setMainReady(true)
-          notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
+          notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, ids, detail))
           return
         }
         const manager = smartApps

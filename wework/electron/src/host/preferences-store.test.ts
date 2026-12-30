@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { PreferencesStore } from './preferences-store.js'
+import { SmartAppWindows } from './smart-app-windows.js'
 
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>()
@@ -48,7 +49,10 @@ describe('PreferencesStore', () => {
     await store.update({ theme: 'dark', fixedWorkspaceTabs: [task, board, agent] })
 
     await expect(store.returnWindowTabs('workspace-closed')).resolves.toBeNull()
-    await expect(store.returnWindowTabs('workspace-a')).resolves.toMatchObject({ theme: 'dark' })
+    await expect(store.returnWindowTabs('workspace-a')).resolves.toMatchObject({
+      preferences: { theme: 'dark' },
+      returnedApps: new Map(),
+    })
 
     expect((await store.read()).fixedWorkspaceTabs).toEqual([
       { id: 'fixed-task', kind: 'task', contentRoute: '/' },
@@ -63,6 +67,60 @@ describe('PreferencesStore', () => {
       { id: 'fixed-task', kind: 'task', contentRoute: '/' },
       board,
     ])
+  })
+  test('isolates concurrent returns from other windows and existing main pins', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const pin = { id: 'main', kind: 'smart_app', installationId: 'canvas' }
+    const task = { id: 'task', kind: 'task', windowLabel: 'workspace-a' }
+    const app = { id: 'fixed', kind: 'smart_app', installationId: 'other' }
+    await store.update({
+      fixedWorkspaceTabs: [pin, task, { ...app, windowLabel: 'workspace-b' }],
+    })
+    const [first, second] = await Promise.all([
+      store.returnWindowTabs('workspace-a'),
+      store.returnWindowTabs('workspace-b'),
+    ])
+    expect(first?.returnedApps.size).toBe(0)
+    expect([...second!.returnedApps.keys()]).toEqual(['other'])
+    expect((await store.read()).fixedWorkspaceTabs).toEqual([
+      pin,
+      { id: 'task', kind: 'task' },
+      app,
+    ])
+  })
+  test('protects a live return from earlier releases until its last pin leaves the main window', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const windows = new SmartAppWindows()
+    const pin = { id: 'existing', kind: 'smart_app', installationId: 'canvas' }
+    const main = 1
+    for (const source of [2, 3]) {
+      const windowLabel = 'workspace-' + source
+      const returned = { ...pin, id: 'returned' }
+      await store.update({
+        fixedWorkspaceTabs: [
+          pin,
+          { ...returned, windowLabel },
+          { ...returned, id: 'sibling', windowLabel },
+        ],
+      })
+      windows.retainForLaunch(main, 'canvas')
+      windows.retainForLaunch(source, 'canvas')
+      const result = await store.returnWindowTabs(windowLabel)
+      windows.returnPinned(source, main, result!.returnedApps)
+      expect(windows.close(source)).toEqual([])
+      expect(windows.release(main, 'canvas')).toBe(false)
+      await store.update({ fixedWorkspaceTabs: [pin, returned] })
+      vi.mocked(rename).mockRejectedValueOnce(new Error('Full'))
+      await expect(store.update({ fixedWorkspaceTabs: [pin] })).rejects.toThrow('Full')
+      await windows.stopUnused(['canvas'], async () => {}, undefined, main)
+      expect(windows.owners('canvas')).toEqual(new Set([main]))
+      await store.update({ fixedWorkspaceTabs: [pin] })
+      expect(windows.release(main, 'canvas')).toBe(true)
+    }
   })
   test('keeps tabs assigned to a window whose return could not be saved', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
@@ -87,7 +145,9 @@ describe('PreferencesStore', () => {
     const returned = store.returnWindowTabs('workspace-a')
     await store.close()
 
-    await expect(returned).resolves.toMatchObject({ fixedWorkspaceTabs: [{ id: 'fixed-task' }] })
+    await expect(returned).resolves.toMatchObject({
+      preferences: { fixedWorkspaceTabs: [{ id: 'fixed-task' }] },
+    })
     expect((await new PreferencesStore(root).read()).fixedWorkspaceTabs).toEqual([
       { id: 'fixed-task' },
     ])

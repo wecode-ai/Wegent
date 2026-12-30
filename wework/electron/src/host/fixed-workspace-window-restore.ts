@@ -11,6 +11,11 @@ export interface FixedWorkspaceWindowDescriptor {
   title: string
 }
 
+export interface ReturnedAppPin {
+  installationId: string
+  isPinned(): boolean
+}
+
 function defaultContentRoute(kind: string): string | null {
   if (kind === 'task') return '/'
   if (kind === 'board') return '/todo'
@@ -31,12 +36,23 @@ function workspaceTabRoute(contentRoute: string, id: string, title: string): str
  */
 export function fixedTabsReturnedFromWindow(
   fixedWorkspaceTabs: unknown,
-  windowLabel: string
+  windowLabels: ReadonlySet<string>,
+  visitMainApp?: (tabId: string, installationId: string, moved: boolean) => void
 ): unknown[] | null {
   if (!Array.isArray(fixedWorkspaceTabs)) return null
   let returned = false
   const tabs = fixedWorkspaceTabs.map(tab => {
-    if (!tab || typeof tab !== 'object' || tab.windowLabel !== windowLabel) return tab
+    if (!tab || typeof tab !== 'object') return tab
+    const label = typeof tab.windowLabel === 'string' ? tab.windowLabel.trim() : ''
+    const moved = windowLabels.has(label)
+    if (
+      (!label || moved) &&
+      tab.kind === 'smart_app' &&
+      typeof tab.id === 'string' &&
+      typeof tab.installationId === 'string'
+    )
+      visitMainApp?.(tab.id.trim(), tab.installationId.trim(), moved)
+    if (!moved) return tab
     returned = true
     const preference = { ...tab }
     delete preference.windowLabel

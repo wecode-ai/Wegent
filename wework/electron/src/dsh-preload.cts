@@ -53,7 +53,8 @@ ipcRenderer.on(
 )
 
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
-  restoreSmartAppWindows: (ids: string[]) => ipcRenderer.invoke('window:smart-app', 'restore', ids),
+  restoreSmartAppWindows: (ids: string[], activeId: string | null) =>
+    ipcRenderer.invoke('window:smart-app', 'restore', ids, activeId),
   stopUnusedSmartApps: async (ids: string[], releaseTabs = false, onProgress?: CleanupProgress) => {
     const batch = ids.length > 1 && onProgress ? crypto.randomUUID() : undefined
     if (batch && onProgress) cleanups.set(batch, onProgress)
