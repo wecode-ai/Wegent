@@ -387,6 +387,8 @@ Excel 工作簿（`.xlsx`、`.xlsm`）会保存每个公式和图表最后一次
 
 展开标题栏的应用菜单或进入设置页时，Wework 会刷新本机工具检测。应用重新获得焦点时，距上次刷新超过 30 秒才会再次检测；冷却期间安装或移除的工具可能不会立即更新，需要立即刷新时使用设置页的 **重新检测**。如果某个工具在列表中但已被移动或卸载，启动失败后界面会刷新列表并给出提示，宿主会记录工具 ID、操作类型、目标路径和底层错误，便于从开发者工具和 Wework 日志排查。
 
+如果标题栏提示检测可用应用超时或失败，点击提示旁的 **重新检测**。刷新期间仍可使用上次检测到的应用。检测成功后，列表更新，提示消失。
+
 macOS 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、MacVim、Sublime Text、Windsurf、IntelliJ IDEA、PyCharm、WebStorm、GoLand、CLion、Rider、PhpStorm、Android Studio、BBEdit、Nova、Rex、Xcode、Terminal、iTerm2、Ghostty、Warp 和 Finder。
 
 Windows 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、Sublime Text、Windsurf、IntelliJ IDEA、PyCharm、WebStorm、GoLand、CLion、Rider、PhpStorm、Android Studio、Visual Studio 2022、EditPlus、Windows Terminal、CMD、PowerShell 和资源管理器。MacVim 仅适用于 macOS。Linux 桌面版只提供文件管理器入口，不提供其它预置编辑器或终端。
