@@ -52,8 +52,8 @@ pub use runtime_request::{
     handle_device_role_request, sync_runtime_auth_file,
 };
 pub use runtime_rpc::{
-    CallFailure, RuntimeRpcError, call as call_owned_runtime, relay_role_result_ready,
-    runner_catalog, send_im_question_answer,
+    CallFailure, RuntimeRpcError, apply_runtime_proxy, call as call_owned_runtime,
+    has_runtime_model_configs, relay_role_result_ready, runner_catalog, send_im_question_answer,
 };
 pub use runtime_rpc_policy::personal_events_allowed;
 pub use runtime_transcript_search::request::SearchRequest;
