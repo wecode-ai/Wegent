@@ -3,7 +3,14 @@ import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { PEER_PROVIDER_ID, prepareAcpProvider } from './remote-model-sync.mjs'
 import { findRuntimeWorkTask, waitForCompletedOwnerTask } from './runtime-task-evidence.mjs'
-import { LOCAL_MODEL_CASES, selectE2EModel } from './shared.mjs'
+import {
+  ACTIVE_WORKBENCH_SELECTOR,
+  CLOUD_PUBLIC_MODEL_NAME,
+  CLOUD_PUBLIC_MODEL_OPTIONS,
+  fetchJson,
+  LOCAL_MODEL_CASES,
+  selectE2EModel,
+} from './shared.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import { STORY_CHAT } from './stand-in-source-story-evidence.mjs'
 
@@ -12,6 +19,10 @@ const TURNS = [
   { prompt: 'LOCAL_ASSISTANT_FOLLOW_UP', reply: 'LOCAL_ASSISTANT_FOLLOW_UP_CONFIRMED' },
   { prompt: 'LOCAL_ASSISTANT_FIRST_MESSAGE', reply: 'LOCAL_ASSISTANT_FIRST_MESSAGE_CONFIRMED' },
 ]
+export const REMOTE_TURN = {
+  prompt: 'MAIN_WORKSPACE_ON_OTHER_DEVICE',
+  reply: 'MAIN_WORKSPACE_ON_OTHER_DEVICE_CONFIRMED',
+}
 const CHOSEN_MODEL = LOCAL_MODEL_CASES.find(({ protocol }) => protocol === 'responses')
 const testId = value => `[data-testid=${JSON.stringify(value)}]`
 const MENU = testId('model-selector-menu')
@@ -41,14 +52,18 @@ async function openModelMenu(control, scope, timeoutMs) {
 /**
  * A role without a saved model offers only the models of its own tool and continues on the one
  * that its conversation remembers. The steps reuse one of the scenario's assistants, its account
- * update, window reload and assistant navigation, so that they add little backend load.
+ * update, window reload and assistant navigation, so that they add little backend load. Only the
+ * main workspace needs one conversation of its own, on another device than the role.
  */
 export function createLocalRoleModelScope({
   control,
+  cloud,
   executorHome,
   role,
+  remoteDevice,
   uiTimeoutMs,
   modelResponseTimeoutMs,
+  workbenchReadyTimeoutMs,
 }) {
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const [followUp, first] = TURNS
@@ -115,6 +130,44 @@ export function createLocalRoleModelScope({
           ],
         },
       })
+    },
+
+    /** Shows a conversation of the other device in the main workspace, then the assistants. */
+    async openAssistantsFromRemoteConversation() {
+      const modelSelection = {
+        modelName: CLOUD_PUBLIC_MODEL_NAME,
+        modelType: 'public',
+        options: CLOUD_PUBLIC_MODEL_OPTIONS,
+      }
+      const created = await fetchJson(`${cloud.backendUrl}/api/runtime-work/create`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cloud.authToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schemaVersion: 2,
+          deviceId: remoteDevice,
+          standaloneChatWorkspace: true,
+          workspaceKind: 'chat',
+          runtime: 'codex',
+          message: REMOTE_TURN.prompt,
+          modelId: modelSelection.modelName,
+          modelType: modelSelection.modelType,
+          modelOptions: modelSelection.options,
+          modelSelection,
+        }),
+        signal: AbortSignal.timeout(workbenchReadyTimeoutMs),
+      })
+      assert.equal(created.accepted, true, created.error)
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('refreshRuntimeWork', 'body')
+      const row = testId(`runtime-local-task-open-${created.taskId}`)
+      await control.command('waitFor', row, { visible: true, timeoutMs: workbenchReadyTimeoutMs })
+      await control.command('clickWhenEnabled', row, { timeoutMs: uiTimeoutMs })
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} ${testId('message-assistant')}`,
+        { text: REMOTE_TURN.reply, timeoutMs: workbenchReadyTimeoutMs }
+      )
+      await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
     },
 
     /** Starts on the assistant overview. */

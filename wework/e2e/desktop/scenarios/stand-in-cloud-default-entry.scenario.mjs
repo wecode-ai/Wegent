@@ -29,7 +29,11 @@ import {
 } from '../modules/stand-in-instance-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
-import { createLocalRoleModelScope, localRoleReply } from '../modules/stand-in-role-model-scope.mjs'
+import {
+  createLocalRoleModelScope,
+  localRoleReply,
+  REMOTE_TURN,
+} from '../modules/stand-in-role-model-scope.mjs'
 import {
   collectProtocolEvents,
   createDevtoolsClient,
@@ -52,6 +56,7 @@ export function createDesktopScenario({
   resultDir,
   uiTimeoutMs,
   modelResponseTimeoutMs,
+  workbenchReadyTimeoutMs,
 }) {
   let cloud
   let localDeviceId
@@ -105,7 +110,10 @@ export function createDesktopScenario({
         )
         events = conversationReferenceReadEvents(body, referenceReadCall)
       } else if (input.includes(peerPrompt)) {
+        // The assistant's context also quotes the earlier chat on that desktop.
         events = [assistantMessage(peerReply)]
+      } else if (input.includes(REMOTE_TURN.prompt)) {
+        events = [assistantMessage(REMOTE_TURN.reply)]
       } else if (input.includes(referenceSource)) {
         events = [assistantMessage(referenceEvidence)]
       } else {
@@ -284,10 +292,13 @@ export function createDesktopScenario({
       ]
       const localRole = createLocalRoleModelScope({
         control,
+        cloud,
         executorHome,
         role: entries.find(entry => entry.roleId === 'triage'),
+        remoteDevice: peerDevice,
         uiTimeoutMs,
         modelResponseTimeoutMs,
+        workbenchReadyTimeoutMs,
       })
       await localRole.prepare()
       await fetchJson(cloud.backendUrl + '/api/v1/personal-assistant', {
@@ -300,7 +311,7 @@ export function createDesktopScenario({
         signal: AbortSignal.timeout(uiTimeoutMs),
       })
       await reloadMainWindow(control)
-      await control.command('navigate', 'body', { value: '/stand-in' })
+      await localRole.openAssistantsFromRemoteConversation()
       await control.command('waitFor', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
