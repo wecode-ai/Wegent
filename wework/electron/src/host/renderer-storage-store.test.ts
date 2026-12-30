@@ -22,3 +22,12 @@ test('removes only the entries with the given prefix', async () => {
     theme: 'dark',
   })
 })
+
+test('finishes a cleanup that is still running when the store closes', async () => {
+  const store = new RendererStorageStore(directory)
+  await store.initialize({ 'queue:window-1:a': '1', theme: 'dark' })
+  const cleanup = store.removeByPrefix('queue:window-1:')
+  await store.close()
+  await cleanup
+  await expect(new RendererStorageStore(directory).read()).resolves.toEqual({ theme: 'dark' })
+})

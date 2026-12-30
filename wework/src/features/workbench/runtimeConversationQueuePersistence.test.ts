@@ -117,7 +117,7 @@ describe('queued follow-up persistence', () => {
     ])
     reload()
     expect(queued()).toMatchObject([{ id: 'a', status: 'failed' }])
-    expect(queued()[0].error).toBeTruthy()
+    expect(queued()[0].restoreIssue).toBe('unconfirmed')
   })
 
   test.each(['queued', 'sending'] as const)(
@@ -149,7 +149,7 @@ describe('queued follow-up persistence', () => {
     ])
     reload()
     expect(queued()).toMatchObject([{ id: 'a', status: 'failed' }])
-    expect(queued()[0].error).toBeTruthy()
+    expect(queued()[0].restoreIssue).toBe('attachment_missing')
   })
 
   test('saves an upload that finished while its message was queued', async () => {
@@ -214,7 +214,7 @@ describe('queued follow-up persistence', () => {
     )
     reload()
     expect(queued()).toMatchObject([{ id: 'a', status: 'failed', content: 'Message a' }])
-    expect(queued()[0].error).toBeTruthy()
+    expect(queued()[0].restoreIssue).toBe('attachment_missing')
     expect(queued()[0].attachments).toHaveLength(1)
     expect(getRuntimeConversationQueuedMessages(other).map(item => item.id)).toEqual(['b'])
   })

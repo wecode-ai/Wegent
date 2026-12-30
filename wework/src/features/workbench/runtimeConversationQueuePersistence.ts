@@ -1,4 +1,3 @@
-import i18n from '@/i18n'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import type { Attachment } from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
@@ -91,7 +90,7 @@ function restoredMessage(message: RuntimePaneQueuedMessage): RuntimePaneQueuedMe
   }
   // The request may have reached the executor. Only the user can decide to send it again.
   if (message.status === 'sending' || message.awaitingGuidanceAcceptance) {
-    return { ...restored, status: 'failed', error: i18n.t('workbench.queue_restored_unconfirmed') }
+    return { ...restored, status: 'failed', error: undefined, restoreIssue: 'unconfirmed' }
   }
   // Unfinished uploads live in memory and cannot continue in a new renderer. A damaged entry
   // is lost too, so the message must not go out as if it were complete.
@@ -99,11 +98,7 @@ function restoredMessage(message: RuntimePaneQueuedMessage): RuntimePaneQueuedMe
     attachments?.length !== message.attachments?.length ||
     attachments?.some(attachment => attachment.status !== 'ready')
   ) {
-    return {
-      ...restored,
-      status: 'failed',
-      error: i18n.t('workbench.queue_restored_attachment_missing'),
-    }
+    return { ...restored, status: 'failed', error: undefined, restoreIssue: 'attachment_missing' }
   }
   return restored
 }
