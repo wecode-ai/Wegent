@@ -376,6 +376,9 @@ main crate's platform tests on macOS. These verify that authentication leases
 are released only after process exit. Other PRs avoid this extra compilation.
 Use `ci:all` to run all platform checks on any PR. Windows always
 runs the main crate's platform tests for named pipes, PowerShell and long paths.
+Windows desktop E2E builds the Executor and Rust backend with the dev profile,
+keeping debug assertions enabled and omitting debug symbols. The toolchain
+cache key includes this setting for both main warmups and PR builds.
 The macOS warmup builds release artifacts, so
 platform tests query sccache only for reusable C/C++ and assembly objects.
 The desktop build validates the source fingerprint
@@ -472,6 +475,10 @@ CI reliability depends on these invariants:
 - Desktop E2E element mounting and subsequent value polling each use the shared
   step budget. Mounting must not consume the entire value loop before its first
   read; retain actual-value diagnostics and exact-match assertions.
+- The desktop E2E client polls for commands at low priority so background RPCs
+  can proceed. Style, splash status and read-only element queries preserve the
+  input interval. Measurements that click or pass unknown options still wait
+  for that interval.
 - After routing control commands back from another window, explicitly restore
   native window focus before checking virtualized content. Control routing does
   not bring a native window to the foreground.
