@@ -1,6 +1,33 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { desktopCpuMetrics, readLinuxCpuCounters } from './desktop-cpu-benchmark.mjs'
+import { readNativeProcessIdentity } from './process-identity.mjs'
+
+test('reads the exact Linux process instance and second-resolution start without a ps subprocess', () => {
+  const pid = process.pid
+  const stat = `${pid} (renderer ) worker) S 1 2 3 4 5 6 7 8 9 10 25 5 999 999 0 0 1 0 1277`
+  const read = value =>
+    readNativeProcessIdentity(pid, {
+      platform: 'linux',
+      clock: () => ({ bootSeconds: 1700000000, ticksPerSecond: 250 }),
+      readFile: () => value,
+      execute: () => assert.fail('Single-process identity must not depend on ps'),
+    })
+  assert.deepEqual(read(stat), {
+    pid,
+    parentPid: 1,
+    processGroupId: 2,
+    instanceToken: '1277',
+    startedAt: 1700000005000,
+    precisionMs: 1000,
+  })
+  assert.equal(read(stat.replace(') S ', ') Z ')), null)
+  assert.throws(() => read(stat.replace('1277', '?')), /no readable kernel start identity/)
+  assert.throws(
+    () => read(stat.replace(String(pid), String(pid + 1))),
+    /no readable kernel start identity/
+  )
+})
 
 test('reports separate CPU-time deltas across all measured threads and renderers', () => {
   const stat = '42 (renderer ) worker) S 1 2 3 4 5 6 7 8 9 10 25 5 999 999 0 0 1 0 77'
