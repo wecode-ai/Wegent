@@ -20,10 +20,7 @@ import {
   supportsLocalTextGeneration,
 } from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
-import {
-  fixedWorkspaceTabsPatch,
-  saveFixedWorkspaceTabs as persistFixedWorkspaceTabs,
-} from '@/features/workspace-tabs/fixedWorkspaceTabs'
+import { fixedWorkspaceTabsPatch } from '@/features/workspace-tabs/fixedWorkspaceTabs'
 import { useTranslation } from '@/hooks/useTranslation'
 import { applyLanguagePreference, languagePreferenceOptions } from '@/i18n/languagePreference'
 import { keybindingFromKeyboardEvent, normalizeKeybinding } from '@/lib/keybindings'
@@ -403,7 +400,7 @@ export function GeneralSettingsPage() {
     setSaving(true)
     setError(null)
     try {
-      setPreferences(await persistFixedWorkspaceTabs(fixedWorkspaceTabs, startupWorkspaceTabId))
+      setPreferences(await updateAppPreferences(patch))
     } catch (saveError) {
       console.error('[Wework] Failed to update fixed workspace tabs', saveError)
       setPreferences(previousPreferences)
