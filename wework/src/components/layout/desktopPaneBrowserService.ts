@@ -331,7 +331,10 @@ export function createDesktopPaneBrowserService(
             },
           })
           trackHarnessAppPreview(viewId, tab, closeStoppedPreviews)
-          return next.loadSmartPreview(tab, preview.installationId, false, preview.displayName)
+          // The pane now owns the preview. Runtime startup can outlive this draft.
+          void next
+            .loadSmartPreview(tab, preview.installationId, false, preview.displayName)
+            .catch(error => console.error('Failed to start development preview:', error))
         })
       }
       previousActive = next.active

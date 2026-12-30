@@ -159,6 +159,7 @@ function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
 
 test('same-name previews in different task tabs own separate browsers', async () => {
   const released = Promise.withResolvers<void>()
+  const loading = Promise.withResolvers<void>()
   const update = vi.fn(async () => {
     if (update.mock.calls.length === 2) released.resolve()
     return false
@@ -170,6 +171,7 @@ test('same-name previews in different task tabs own separate browsers', async ()
     const draftStore = createScopedDraftStore()
     const { resources } = createDesktopPaneWorkspaceSession(state, paneKey, 1)
     const service = createDesktopPaneBrowserService(state, resources)
+    const resume = vi.fn()
     queueSmartAppDevelopmentPreview(
       draftStore,
       paneKey,
@@ -177,7 +179,7 @@ test('same-name previews in different task tabs own separate browsers', async ()
         installationId: 'canvas',
         displayName: 'Canvas',
       },
-      vi.fn()
+      resume
     )
     const input = {
       active: true,
@@ -185,7 +187,7 @@ test('same-name previews in different task tabs own separate browsers', async ()
       paneKey,
       draftStore,
       openBrowserTab: actions.openBrowserTab,
-      loadSmartPreview: vi.fn(async () => {}),
+      loadSmartPreview: () => loading.promise,
     } as unknown as DesktopPaneBrowserInput
     service.reconcile({ ...input, paneKey: 'blank:0' })
     service.reconcile({ ...input, active: false })
@@ -194,7 +196,7 @@ test('same-name previews in different task tabs own separate browsers', async ()
     service.reconcile({ ...input, active: false })
     service.reconcile(input)
     service.reconcile(input)
-    return { service, read: () => state.getSnapshot().browserStates['browser:2'] }
+    return { service, resume, read: () => state.getSnapshot().browserStates['browser:2'] }
   })
   try {
     const [first, second] = panes
@@ -202,10 +204,15 @@ test('same-name previews in different task tabs own separate browsers', async ()
     expect(first.read()?.developmentPreview?.displayName).toBe('Canvas')
     expect(survivor?.developmentPreview?.displayName).toBe('Canvas')
     expect(first.read()?.label).not.toBe(survivor?.label)
+    // Once the pane owns the preview, a slow runtime must not block the next draft.
+    await vi.waitFor(() => {
+      for (const pane of panes) expect(pane.resume).toHaveBeenCalledOnce()
+    })
     for (const { service } of panes) service.closeWorkspaceTabs(new Set(['first']))
     expect(first.read()).toBeUndefined()
     expect(second.read()).toBe(survivor)
   } finally {
+    loading.resolve()
     for (const { service } of panes) {
       service.suspend()
       service.disposePreviews()

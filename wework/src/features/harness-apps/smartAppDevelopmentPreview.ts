@@ -45,7 +45,7 @@ export function queueSmartAppDevelopmentPreview(
 export function openPendingSmartAppDevelopmentPreview(
   store: ScopedDraftStore,
   paneKey: string,
-  open: (preview: PendingSmartAppDevelopmentPreview) => Promise<void>
+  open: (preview: PendingSmartAppDevelopmentPreview) => void | Promise<void>
 ) {
   const launch = pending.get(store)
   if (!launch || launch.paneKey !== paneKey || launch.opened) return
