@@ -1,6 +1,6 @@
 const UTC8_OFFSET_MS = 8 * 60 * 60 * 1000
 
-function parseBackendUTCDate(value: string): Date {
+export function parseBackendUTCDate(value: string): Date {
   const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`
   return new Date(normalized)
 }

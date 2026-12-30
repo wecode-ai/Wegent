@@ -326,11 +326,6 @@ export function useWorkbenchPaneEnvironment({
   )
   const selectedWorktreeDeviceId = worktreeWorkspaceDeviceId(selectedProjectDeviceWorkspace)
   const selectedWorktreeDevice = findWorkbenchDevice(state.devices, selectedWorktreeDeviceId)
-  const projectedWorktreeAvailability = resolveProjectWorktreeAvailability({
-    project: selectedWorkspaceProject,
-    workspace: selectedProjectDeviceWorkspace,
-    device: selectedWorktreeDevice,
-  })
   const worktreeProbeKey = JSON.stringify([
     selectedWorkspaceProject?.id ?? null,
     selectedWorkspaceProject?.config?.mode ?? null,
@@ -365,6 +360,15 @@ export function useWorkbenchPaneEnvironment({
     ref: projectWork.worktreeBranch,
     workspace: selectedProjectDeviceWorkspace,
   })
+  const projectedWorktreeAvailability = useMemo(
+    () =>
+      resolveProjectWorktreeAvailability({
+        project: selectedWorkspaceProject,
+        workspace: selectedProjectDeviceWorkspace,
+        device: selectedWorktreeDevice,
+      }),
+    [selectedWorkspaceProject, selectedProjectDeviceWorkspace, selectedWorktreeDevice]
+  )
   const worktreeAvailability =
     worktreeProbe?.key === worktreeProbeKey
       ? worktreeProbe.availability

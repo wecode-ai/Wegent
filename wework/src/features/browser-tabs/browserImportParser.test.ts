@@ -928,8 +928,9 @@ test('both tab menus send only changed terms and keep shared matches through the
     (tab: string): tab is `browser:${string}` => tab.startsWith('browser:'),
     () => worker
   )
-  let batch: TabSearchBatch
-  port1.on('message', message => (batch = message))
+  // A time slice can end after the last update, leaving only the query in the final batch.
+  const updates: TabSearchBatch['updates'] = []
+  port1.on('message', (batch: TabSearchBatch) => updates.push(...batch.updates))
   vi.stubGlobal('self', port1)
   try {
     await import('./browserTabSearch.worker')
@@ -940,6 +941,7 @@ test('both tab menus send only changed terms and keep shared matches through the
       let states: States = {}
       let stop: (() => void) | undefined
       const update = async (title: string | null, query: string, address = url) => {
+        updates.length = 0
         states = recordBrowserStatesDelta(
           states,
           title === null ? {} : { [key]: { ...row, title, url: address } },
@@ -957,16 +959,19 @@ test('both tab menus send only changed terms and keep shared matches through the
       }
 
       expect(await update('Shared old', 'shared-tail')).toEqual(['Shared old'])
-      expect(batch.updates[0][1]).toContain(url)
+      expect(updates).toHaveLength(1)
+      expect(updates[0][1]).toContain(url)
       for (const title of ['New title', 'Shared old', 'New title']) {
         expect(await update(title, 'shar')).toEqual([title])
-        expect(batch.updates[0][1]?.filter(term => term !== undefined)).toEqual([title])
+        expect(updates).toHaveLength(1)
+        expect(updates[0][1]?.filter(term => term !== undefined)).toEqual([title])
       }
       expect(await update('New title', 'shared old')).toEqual([])
-      expect(batch.updates).toEqual([])
+      expect(updates).toEqual([])
       const next = 'https://example.test/new-path'
       expect(await update('New title', 'shared-tail', next)).toEqual([])
-      expect(batch.updates[0][1]?.filter(term => term !== undefined)).toEqual([next])
+      expect(updates).toHaveLength(1)
+      expect(updates[0][1]?.filter(term => term !== undefined)).toEqual([next])
       expect(await update('Final', 'new', next)).toEqual(['Final'])
       expect(await update(null, 'new')).toEqual([])
       stop?.()

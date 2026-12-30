@@ -542,6 +542,8 @@ export function createDesktopScenario(options) {
         await control.command('setMainWindowSize', 'body', {
           value: JSON.stringify({ width: 375, height: 800 }),
         })
+        // The assistant toolbar scrolls horizontally at this width.
+        await control.command('scrollIntoView', testId('stand-in-details-open'), { visible: true })
         await verifyLearningReport(
           control,
           options.captureScreenshot,

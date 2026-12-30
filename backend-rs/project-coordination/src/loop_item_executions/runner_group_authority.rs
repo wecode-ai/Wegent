@@ -36,6 +36,7 @@ pub(super) async fn require_current_group(
     access: &ExecutionGrant,
     project_id: i64,
     agents: AgentReads<'_>,
+    mut sweep_agents: Option<&mut super::revocation::SweepRows<ChatAgentRow>>,
     for_comment: bool,
 ) -> MysqlResult<bool> {
     let delegated = execution.origin["dispatch_protocol_version"] == 2;
@@ -65,7 +66,7 @@ pub(super) async fn require_current_group(
         return Ok(false);
     }
     if group.namespace != format!("projects/{project_id}") {
-        let Some(workspace_id) = access.workspace_id else {
+        let Some(workspace_id) = access.workspace.id() else {
             return Ok(false);
         };
         if !group_granted(mysql, group.id, "workspace", workspace_id).await?
@@ -105,7 +106,7 @@ pub(super) async fn require_current_group(
     let humans = active_participants_on(
         &mut mysql,
         project_id,
-        access.workspace_id,
+        access.workspace,
         &access.membership_mode,
         "Developer",
         Some(&selected),
@@ -124,15 +125,18 @@ pub(super) async fn require_current_group(
                 mysql,
                 &execution.cloud_project_id,
                 execution.assigner_user_id,
-                access.workspace_id,
+                access.workspace,
                 &id,
                 agents.retained,
+                sweep_agents.as_deref_mut(),
             )
             .await?
         } else {
             // A numeric Team reference must not inherit a binding's runtime profile.
             let loaded;
-            let retained = if let Some(agent) = agents.retained.filter(|agent| agent.id == id) {
+            let retained = if let Some(batch) = sweep_agents.as_deref_mut() {
+                batch.resolve(&id, chat_agent_by_id(mysql, &id)).await?
+            } else if let Some(agent) = agents.retained.filter(|agent| agent.id == id) {
                 Some(agent)
             } else {
                 loaded = chat_agent_by_id(mysql, &id).await?;
@@ -145,7 +149,7 @@ pub(super) async fn require_current_group(
                 mysql,
                 redis,
                 execution,
-                access.workspace_id,
+                access.workspace,
                 &id,
                 None,
                 AgentReads { retained, ..agents },
@@ -256,15 +260,18 @@ async fn require_delegated_agent(
     mysql: &impl Mysql,
     project_id: &str,
     assigner: i32,
-    workspace_id: Option<i64>,
+    workspace_id: impl Into<crate::cloud_projects::members::WorkspaceRef>,
     id: &str,
     retained_agent: Option<&ChatAgentRow>,
+    sweep_agents: Option<&mut super::revocation::SweepRows<ChatAgentRow>>,
 ) -> MysqlResult<bool> {
     // The initial existence check distinguishes a direct Agent from a
     // numeric Team reference. Once classified, a revoked Agent cannot fall
     // through to a Team of the same ID during the authorization read.
     let loaded;
-    let agent = if let Some(retained) = retained_agent.filter(|agent| agent.id == id) {
+    let agent = if let Some(batch) = sweep_agents {
+        batch.resolve(id, chat_agent_by_id(mysql, id)).await?
+    } else if let Some(retained) = retained_agent.filter(|agent| agent.id == id) {
         Some(retained)
     } else if chat_agent_by_id(mysql, id).await?.is_some() {
         loaded = chat_agent_by_id(mysql, id).await?;
@@ -357,9 +364,24 @@ async fn personal_team_bindings_match(
     Ok(current == expected)
 }
 
+#[cfg(test)]
+fn agent_binding_row(status: &str) -> crate::sql_test_support::mysql_rows::Row {
+    use crate::sql_test_support::mysql_rows::Value;
+    vec![
+        ("loop_items_id", Value::Text("42".into())),
+        ("loop_items_cloud_project_id", Value::Text("7".into())),
+        ("loop_items_status", Value::Text(status.into())),
+        ("loop_items_created_by_user_id", Value::Null),
+        ("loop_items_deleted_at", Value::Null),
+        ("loop_items_metadata", Value::Null),
+        ("loop_items_name", Value::Null),
+        ("loop_items_title", Value::Null),
+    ]
+}
+
 #[tokio::test]
 async fn revoked_delegated_agent_cannot_be_reinterpreted_as_a_team() {
-    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+    use crate::sql_test_support::mysql_rows::MysqlRows;
     use std::sync::atomic::{AtomicBool, Ordering};
     let first = AtomicBool::new(true);
     let db = MysqlRows::start(move |_| {
@@ -368,20 +390,11 @@ async fn revoked_delegated_agent_cannot_be_reinterpreted_as_a_team() {
         } else {
             "disabled"
         };
-        vec![
-            ("loop_items_id", Value::Text("42".into())),
-            ("loop_items_cloud_project_id", Value::Text("7".into())),
-            ("loop_items_status", Value::Text(status.into())),
-            ("loop_items_created_by_user_id", Value::Null),
-            ("loop_items_deleted_at", Value::Null),
-            ("loop_items_metadata", Value::Null),
-            ("loop_items_name", Value::Null),
-            ("loop_items_title", Value::Null),
-        ]
+        agent_binding_row(status)
     })
     .await;
     assert!(
-        !require_delegated_agent(&db.mysql, "7", 1, Some(3), "42", None)
+        !require_delegated_agent(&db.mysql, "7", 1, Some(3), "42", None, None)
             .await
             .unwrap()
     );
@@ -392,4 +405,22 @@ async fn revoked_delegated_agent_cannot_be_reinterpreted_as_a_team() {
             .iter()
             .all(|sql| sql.contains("loop_items.id = '42'"))
     );
+}
+
+#[tokio::test]
+async fn sweep_reuses_disabled_bindings_only_within_a_project() {
+    use super::revocation::SweepRows;
+    use crate::sql_test_support::mysql_rows::MysqlRows;
+    let db = MysqlRows::start(|_| agent_binding_row("disabled")).await;
+    for expected in 1..=2 {
+        let mut batch = SweepRows::default();
+        for _ in 0..3 {
+            assert!(
+                !require_delegated_agent(&db.mysql, "7", 1, Some(3), "42", None, Some(&mut batch))
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(db.queries().len(), expected);
+    }
 }

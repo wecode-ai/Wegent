@@ -40,7 +40,7 @@ pub(crate) async fn load_issue(mysql: &impl Mysql, id: &str) -> MysqlResult<Opti
     let row: Option<Issue> = mysql
         .fetch_optional(
             format!(
-                "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND \
+                "SELECT cloud_project_id AS loop_items_cloud_project_id, metadata AS loop_items_metadata FROM loop_items WHERE loop_items.id = {} AND \
          loop_items.resource_type IN ('task')",
                 literal(id)
             ),
@@ -399,7 +399,7 @@ async fn routed(
                     mysql,
                     redis,
                     &execution,
-                    IssueSource::Sweep(authority),
+                    IssueSource::Discovery(authority),
                     None,
                     None,
                     false,
