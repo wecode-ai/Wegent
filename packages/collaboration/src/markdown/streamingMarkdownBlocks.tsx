@@ -75,8 +75,23 @@ export function createStreamingBlockParser(ListItem: ListItemComponent) {
   let base: { source: string; target: ListTarget; start: number } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
+  // Retain only the most recently closed list. Streamdown still determines
+  // its boundary, including when the last words and next paragraph arrive together.
+  let closed: { content: string; tail: Omit<ListTail, 'source' | 'lastItem'> } | undefined
   const parse = (source: string) => {
     const blocks = parseMarkdownIntoBlocks(source)
+    if (closed && blocks[closed.tail.target.index] !== closed.content) closed = undefined
+    if (base && projected?.extension && base.target.index < blocks.length - 1) {
+      const content = blocks[base.target.index]
+      const offset = base.source.length - base.target.block.length
+      if (!isOversizedAtomicMarkdownChunk(content) && content.startsWith(projected.source.slice(offset))) {
+        const text = content.slice(projected.lastItem - offset + 2)
+        if (isPlainLine(text) && !/\s$/.test(text)) {
+          const { target, block, extension } = projected
+          closed = { content, tail: { target, block, extension, text } }
+        }
+      }
+    }
     // An unchanged block followed by a new paragraph must lose its projected rows.
     if (previous && blocks[previous.index] === previous.block) previous = undefined
     const block = blocks.at(-1)
@@ -138,7 +153,10 @@ export function createStreamingBlockParser(ListItem: ListItemComponent) {
     if (base?.target.index === index && base.target.block === content) return base.target
     if (previous?.index === index && previous.block === content) return previous
   }
-  return { parse, project, targetFor }
+  function closedFor(index: number, content: string) {
+    if (closed?.tail.target.index === index && closed.content === content) return closed.tail
+  }
+  return { parse, project, targetFor, closedFor }
 }
 
 const PlainListTail = createContext<string | undefined>(undefined)
@@ -151,7 +169,9 @@ export function StreamingMarkdownBlock(props: BlockProps) {
   const blocks = useContext(StreamingBlocks)
   const target = blocks?.targetFor(props.index, props.content)
   const tail = target ? use(StreamingListTail) : undefined
-  const active = tail?.target === target ? tail : undefined
+  const active = target
+    ? tail?.target === target ? tail : undefined
+    : blocks?.closedFor(props.index, props.content)
   return (
     <PlainListTail.Provider value={active?.extension?.first ?? active?.text}>
       <PlainListExtension value={active?.extension}>

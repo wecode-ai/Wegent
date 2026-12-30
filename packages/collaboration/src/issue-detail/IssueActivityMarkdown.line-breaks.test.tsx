@@ -164,6 +164,14 @@ it.each(['\n', '\n\n'])('retains appended rows when a plain list gains markup (%
   await render(initial)
   await render(extended)
   const retained = rows()[2]
+  const finished = extended + ' final'
+  const beforeFinish = parses.length
+  await render(finished + '\n\nDone.', false)
+  expect(rows()[2]).toBe(retained)
+  expect(rows()[3].textContent?.trim()).toBe('Fourth final')
+  expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+  expect(parses.slice(beforeFinish)).not.toContain(finished)
+
   await render(initial + gap + '- Third **revised**', false)
   expect(rows()[2]).toBe(retained)
   expect(retained.querySelector('strong')?.textContent).toBe('revised')
