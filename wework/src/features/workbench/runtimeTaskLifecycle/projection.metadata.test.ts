@@ -51,6 +51,73 @@ const work = (task: RuntimeTaskSummary): RuntimeWorkListResponse => ({
 })
 
 describe('persistent metadata and native lifecycle ownership', () => {
+  test('a failed handoff stays unbound through late lists and binds only to the retried turn', () => {
+    const bound = {
+      ...address,
+      title: 'Native task',
+      runtime: 'codex',
+      threadId: 'original',
+      snapshotRevision: '100',
+      pinned: true,
+      pinnedOrder: 2,
+      sidebarOrder: 8,
+    }
+    let state = workbenchReducer(initialWorkbenchState, {
+      type: 'runtime_work_refreshed',
+      runtimeWork: work(bound),
+    })
+    const refresh = (task: RuntimeTaskSummary) => {
+      state = workbenchReducer(state, { type: 'runtime_work_refreshed', runtimeWork: work(task) })
+      return state.runtimeWork!.chats[0].tasks[0]
+    }
+    for (const handoffCount of [1, 2]) {
+      const segment = { handoffCount, activeSegmentId: 'segment-' + handoffCount }
+      const revision = 100 + handoffCount * 10
+      const candidate = {
+        ...bound,
+        ...segment,
+        snapshotRevision: String(revision),
+        threadId: 'outgoing-' + handoffCount,
+      }
+      const detached = {
+        ...address,
+        ...segment,
+        title: bound.title,
+        runtime: bound.runtime,
+        runtimeHandle: { threadId: null },
+        snapshotRevision: String(revision + 1),
+        pinned: false,
+      }
+      if (handoffCount === 1) {
+        state = workbenchReducer(state, {
+          type: 'runtime_task_snapshot_updated',
+          address,
+          task: detached,
+        })
+        expect(state.runtimeWork!.chats[0].tasks[0].threadId).toBeNull()
+      } else {
+        expect(refresh(candidate)).toMatchObject(candidate)
+        // The list response omits the top-level id and explicitly clears the handle.
+        expect(refresh(detached).threadId).toBeUndefined()
+      }
+      for (const task of [state.runtimeWork!.chats[0].tasks[0], refresh(candidate)]) {
+        expect(task.threadId ?? task.runtimeHandle?.threadId).toBeNull()
+        expect(task.snapshotRevision).toBe(detached.snapshotRevision)
+        expect(task.runtimeHandle?.threadId).toBeNull()
+        expect(task.pinned).toBe(false)
+        expect(task.pinnedOrder).toBeUndefined()
+        expect(task.sidebarOrder).toBeUndefined()
+      }
+      const retry = {
+        ...candidate,
+        threadId: 'retry-' + handoffCount,
+        snapshotRevision: String(revision + 2),
+      }
+      expect(refresh(retry)).toMatchObject(retry)
+      expect(refresh(detached)).toMatchObject(retry)
+    }
+  })
+
   test('a newer permission supersedes an automatic selection while a user edit remains explicit', () => {
     const listed = {
       ...previous,

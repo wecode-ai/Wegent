@@ -228,6 +228,17 @@ function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): strin
   return null
 }
 
+// The executor omits the top-level id after an interrupted handoff but emits
+// an explicit null in the handle. An ordinary initial binding has no segment.
+function hasDetachedThread(task: Partial<RuntimeTaskSummary>): boolean {
+  return Boolean(
+    task.activeSegmentId &&
+    (task.handoffCount ?? 0) > 0 &&
+    !task.threadId &&
+    (task.threadId === null || task.runtimeHandle?.threadId === null)
+  )
+}
+
 /** A task can keep its id while handing off to another native thread. */
 export function acceptsRuntimeTaskSidebarState(
   target: RuntimeTaskSummary,
@@ -235,6 +246,7 @@ export function acceptsRuntimeTaskSidebarState(
 ): boolean {
   if (target.activeSegmentId && target.activeSegmentId !== source.activeSegmentId) return false
   const thread = activeThreadIdOfSnapshot(target)
+  if (!thread && hasDetachedThread(target)) return !activeThreadIdOfSnapshot(source)
   return !thread || thread === activeThreadIdOfSnapshot(source)
 }
 
@@ -246,12 +258,17 @@ export function mergeRuntimeTaskPointSnapshot(
   const merged = { ...current, ...updates }
   // Resolving an initially unbound task is not a handoff.
   const segmentChanged =
-    current.activeSegmentId &&
     updates.activeSegmentId &&
-    current.activeSegmentId !== updates.activeSegmentId
+    current.activeSegmentId !== updates.activeSegmentId &&
+    (current.activeSegmentId || (updates.handoffCount ?? 0) > (current.handoffCount ?? 0))
+  const detached = hasDetachedThread(updates)
+  if (detached || segmentChanged) {
+    merged.threadId = updates.threadId ?? null
+    merged.runtimeHandle = updates.runtimeHandle
+  }
   const nextThread = (updates.threadId || updates.runtimeHandle) && activeThreadIdOfSnapshot(merged)
   const previousThread = nextThread && activeThreadIdOfSnapshot(current)
-  if (segmentChanged || (previousThread && nextThread !== previousThread)) {
+  if (detached || segmentChanged || (previousThread && nextThread !== previousThread)) {
     merged.pinned = updates.pinned
     merged.pinnedOrder = updates.pinned ? updates.pinnedOrder : undefined
     merged.sidebarOrder = updates.sidebarOrder
@@ -269,6 +286,7 @@ export function mergeRuntimeTaskListMetadata(
   const switched = current.activeSegmentId !== merged.activeSegmentId
   if (
     !switched &&
+    !hasDetachedThread(candidate) &&
     (!candidate.threadId || candidate.threadId === activeThreadIdOfSnapshot(current))
   )
     return merged
