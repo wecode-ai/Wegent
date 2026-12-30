@@ -1,6 +1,7 @@
 import { createSocketClient, type AuthenticatedSocketClient, type SocketAccount } from "./socket";
 import {
   decodeBrowserGzipJson,
+  readRuntimeTaskList,
   readRuntimeTranscript,
   TRANSCRIPT_ACK_TIMEOUT_MS,
   TRANSCRIPT_FRAME_MS,
@@ -88,6 +89,33 @@ export function createCloudRuntimeIpcClient(
       signal?: AbortSignal,
     ): Promise<T> {
       const requestSignal = signal ? AbortSignal.any([session, signal]) : session
+      if (method === 'runtime.tasks.list') {
+        const release = (page: unknown) => {
+          const transfer = (page as {
+            transfer?: { snapshotId?: unknown; nextOffset?: unknown }
+          })?.transfer
+          const snapshotId = transfer?.snapshotId
+          if (
+            !client.socket.connected ||
+            typeof snapshotId !== 'string' ||
+            !/^[a-f0-9]{32}$/.test(snapshotId) ||
+            transfer?.nextOffset == null
+          ) return
+          // Best effort: never reconnect or delay the next refresh for cleanup.
+          void emitRuntimeRequest(client, method, {
+            ...params,
+            taskListProtocolVersion: 1,
+            taskListTransfer: { snapshotId, release: true },
+          }, deviceId, timeoutMs, session).catch(() => undefined)
+        }
+        return readRuntimeTaskList<T>(
+          params,
+          query => emitRuntimeRequest(client, method, query, deviceId, timeoutMs, requestSignal,
+            query.taskListTransfer ? undefined : release),
+          requestSignal,
+          release
+        )
+      }
       if (
         method === "runtime.tasks.transcript" &&
         params.transcriptProtocolVersion === undefined
@@ -146,6 +174,27 @@ export function createCloudRuntimeIpcClient(
   };
 }
 
+function emitWithRuntimeAck<T>(
+  client: AuthenticatedSocketClient,
+  request: { method: string; [key: string]: unknown },
+  timeoutMs: number,
+  acknowledge: (ack: RuntimeIpcAck<T> | undefined) => void
+) {
+  if (request.method !== 'runtime.tasks.list') {
+    client.socket.emit(REQUEST_EVENT, request, acknowledge)
+    return
+  }
+  // Bound Socket.IO's own ACK registry even when the caller has stopped waiting.
+  // The application timeout and disconnect handlers own the rejection reason.
+  client.getRawSocket()?.timeout(timeoutMs).emit(
+    REQUEST_EVENT,
+    request,
+    (error: Error | null, ack: RuntimeIpcAck<T>) => {
+      if (!error) acknowledge(ack)
+    }
+  )
+}
+
 async function emitRuntimeRequest<T>(
   client: AuthenticatedSocketClient,
   method: string,
@@ -153,6 +202,7 @@ async function emitRuntimeRequest<T>(
   deviceId?: string,
   timeoutMs = ACK_TIMEOUT_MS,
   signal?: AbortSignal,
+  onLateResult?: (result: unknown) => void,
 ): Promise<T> {
   signal?.throwIfAborted()
   const requestId = `cloud-runtime-${globalThis.crypto.randomUUID()}`;
@@ -235,8 +285,8 @@ async function emitRuntimeRequest<T>(
       onDisconnect("connection closed before request");
       return;
     }
-    client.socket.emit(
-      REQUEST_EVENT,
+    emitWithRuntimeAck<T>(
+      client,
       {
         type: "request",
         id: requestId,
@@ -245,8 +295,11 @@ async function emitRuntimeRequest<T>(
         device_id: targetDeviceId,
         timeout_seconds: relayTimeoutSeconds,
       },
+      acknowledgementTimeoutMs,
       (ack: RuntimeIpcAck<T> | undefined) => {
         if (settled) {
+          onLateResult?.(ack?.result)
+          if (signal?.aborted) return
           console.warn(
             "[Wework] Cloud runtime RPC acknowledgement arrived after settlement",
             {
@@ -309,6 +362,7 @@ async function emitRuntimeRequest<T>(
         void decodeRuntimeIpcResult<T>(ack.result ?? null, signal).then(
           (result) => {
             if (signal?.aborted) {
+              onLateResult?.(result)
               reject(signal.reason)
               return
             }

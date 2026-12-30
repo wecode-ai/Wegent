@@ -323,9 +323,18 @@ function mergeRuntimeTaskListState(
   const merged = mergeRuntimeTaskSnapshotMetadata(current, next)
   // An older list can still carry the native thread from before the handoff.
   const sameSegment = !merged.activeSegmentId || merged.activeSegmentId === next.activeSegmentId
+  const threadId = sameSegment && next.threadId
+  if (
+    (!threadId || threadId === merged.threadId) &&
+    (next.pinned === undefined || next.pinned === merged.pinned) &&
+    (next.pinnedOrder === undefined || next.pinnedOrder === merged.pinnedOrder) &&
+    (next.sidebarOrder === undefined || next.sidebarOrder === merged.sidebarOrder)
+  ) {
+    return merged
+  }
   return {
     ...merged,
-    ...(sameSegment && next.threadId ? { threadId: next.threadId } : {}),
+    ...(threadId ? { threadId } : {}),
     ...(next.pinned === undefined ? {} : { pinned: next.pinned }),
     ...(next.pinnedOrder === undefined ? {} : { pinnedOrder: next.pinnedOrder }),
     ...(next.sidebarOrder === undefined ? {} : { sidebarOrder: next.sidebarOrder }),

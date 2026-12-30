@@ -14,6 +14,22 @@ import type {
   RuntimeTaskAddress,
   RuntimeTaskCreateRequest,
 } from '@/types/api'
+export interface ContextSnapshot {
+  taskScope: string | null
+  deliveryItem: Omit<LocalWorkItem, 'projectId'> | null
+  boundCloudProject: CloudProject | null
+  boundCloudItem: CloudLoopItem | null
+  replacingIssue: boolean
+  boundRuntimeTaskAddress: RuntimeTaskAddress | null
+  pendingCloudProject: CloudProject | null
+  pendingTodoItem: CloudLoopItem | null
+  deliveryDialogOpen: boolean
+  todoBindingError: string | null
+  contextAvailabilityError: string | null
+  dismissedDefaultCloudProjectKey: string | null
+  cloudActionNotice: string | null
+  taskBoardAssociation: TaskBoardAssociationState | null
+}
 export interface PendingTodoBinding {
   paneKey: string
   project: CloudProject

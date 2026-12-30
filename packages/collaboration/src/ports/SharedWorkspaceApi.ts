@@ -1316,6 +1316,7 @@ export interface WeworkWorkspaceRuntimePort {
   findCloudContextForTask(task: WorkspaceRuntimeTaskAddress): Promise<{
     project: CollaborationProject;
     issueId: string | null;
+    linkedAt?: string | null;
   }>;
   bindTask(
     issueId: string,
@@ -1329,7 +1330,11 @@ export interface WeworkWorkspaceRuntimePort {
     } | null,
   ): Promise<WorkspaceRuntimeTaskAddress | void>
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
-  /** The writer returns the surviving project ID, or null after the final Issue. */
+  /** Read the writer's current selection without repeating a deletion. */
+  verifyCloudSelection(
+    task: WorkspaceRuntimeTaskAddress,
+  ): Promise<string | null>;
+  /** The writer returns the selected project ID, or null if none is selected. */
   unbindCloudContext(
     task: WorkspaceRuntimeTaskAddress,
     issue?: { projectId: string; itemId: string },

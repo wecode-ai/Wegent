@@ -1253,11 +1253,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     },
     [branchNameApi, branchDeviceId, paneModelChat, preferences, translate]
   )
-  const emptyProjectWork = {
-    ...paneContext.paneProjectWork,
-    projectMenuOpenSignal,
-    projectMenuAnchorElement,
-  }
+  const emptyProjectWork = useMemo(
+    () => ({ ...paneContext.paneProjectWork, projectMenuOpenSignal, projectMenuAnchorElement }),
+    [paneContext.paneProjectWork, projectMenuOpenSignal, projectMenuAnchorElement]
+  )
   const popoutComposerPlaceholder = getPopoutComposerPlaceholder(
     paneContext.currentProject?.name,
     paneContext.paneProjectWork.executionMode

@@ -68,7 +68,8 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
 }: {
   ref?: Ref<BottomWorkspacePanelHandle>
   panelKey: string
-  open: boolean
+  // An absent entry means this workspace has never opened the panel.
+  open: boolean | undefined
   active: boolean
   paneVisible: boolean
   context: BottomPanelRenderContext
@@ -83,9 +84,8 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
   return (
     <BottomWorkspacePanel
       ref={ref}
-      open={open && paneVisible}
+      open={open}
       active={active && paneVisible}
-      preserveContent
       testIdsEnabled={active && paneVisible}
       currentProject={context.currentProject}
       devices={context.devices}
@@ -739,7 +739,7 @@ export function DesktopWorkbenchPaneView({
               key={context.key}
               ref={active ? bottomPanelRef : null}
               panelKey={context.key}
-              open={active && (bottomPanelOpenByKey[context.key] ?? false)}
+              open={bottomPanelOpenByKey[context.key]}
               active={active}
               paneVisible={paneVisible && workbenchVisible}
               context={context}
