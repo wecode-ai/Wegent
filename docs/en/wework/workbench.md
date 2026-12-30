@@ -387,6 +387,8 @@ Use **the arrow beside Open → Manage open-with apps** or **Settings → Coding
 
 Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
 
+When you switch tasks, the title bar reuses the app list if the last successful check was less than 30 seconds ago. If detection times out or fails, click **Refresh** beside the message. You can still use the apps from the last successful check. Once the check succeeds, the list updates and the message disappears.
+
 macOS presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, MacVim, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, BBEdit, Nova, Rex, Xcode, Terminal, iTerm2, Ghostty, Warp and Finder.
 
 Windows presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, Visual Studio 2022, EditPlus, Windows Terminal, CMD, PowerShell and File Explorer. MacVim is macOS-only. The Linux desktop app only offers a file manager entry, with no other preset editors or terminals.

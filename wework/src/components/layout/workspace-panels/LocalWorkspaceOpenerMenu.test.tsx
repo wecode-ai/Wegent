@@ -1,6 +1,7 @@
-import '@/i18n'
-import { listLocalWorkspaceOpeners } from '@/lib/local-terminal'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import i18n from '@/i18n'
+import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
+import * as localTerminal from '@/lib/local-terminal'
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 import { WorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
@@ -57,24 +58,66 @@ test('remote files stay accessible while the local app catalog is refreshing', a
   expect(onBrowseFiles).toHaveBeenCalledOnce()
 })
 
-test('concurrent workspace app refreshes share one host scan until it settles', async ({
+test('task switches reuse a fresh catalog but a timed-out refresh stays retryable', async ({
   onTestFinished,
 }) => {
   onTestFinished(() => {
     vi.restoreAllMocks()
-    vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
-  vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
-  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
-  const apps = [{ id: 'vscode', category: 'ide', available: true }]
-  const fetch = vi.fn(async () => Response.json({ ok: true, result: apps }))
-  vi.stubGlobal('fetch', fetch)
-
-  const first = listLocalWorkspaceOpeners(true)
-  const concurrent = listLocalWorkspaceOpeners(true)
-  await expect(Promise.all([first, concurrent])).resolves.toEqual([apps, apps])
-  expect(fetch).toHaveBeenCalledOnce()
-
-  await listLocalWorkspaceOpeners(true)
-  expect(fetch).toHaveBeenCalledTimes(2)
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const apps: localTerminal.LocalWorkspaceOpenerAvailability[] = [
+    { id: 'vscode', category: 'ide', available: true },
+  ]
+  const list = vi
+    .spyOn(localTerminal, 'listLocalWorkspaceOpeners')
+    .mockResolvedValueOnce(apps)
+    .mockRejectedValueOnce({ code: 'host_timeout' })
+    .mockResolvedValueOnce([])
+  const t = i18n.getFixedT('zh-CN', 'common')
+  const mount = () => renderHook(() => useLocalWorkspaceOpeners(true, t))
+  const first = mount()
+  await waitFor(() => expect(first.result.current.data).toEqual(apps))
+  first.unmount()
+  vi.setSystemTime(Date.now() + 29_999)
+  const next = mount()
+  expect(next.result.current.status).toBe('ready')
+  expect(list).toHaveBeenCalledOnce()
+  next.unmount()
+  vi.setSystemTime(Date.now() + 1)
+  const expired = mount()
+  await waitFor(() =>
+    expect(expired.result.current.errorMessage).toBe('检测可用应用超时，请重试。')
+  )
+  expect(expired.result.current.data).toEqual(apps)
+  const menu = renderHook(() => useLocalWorkspaceOpeners(true, t, 'refresh'))
+  await waitFor(() => expect(menu.result.current.status).toBe('ready'))
+  expect(expired.result.current.data).toEqual([])
+  expect(expired.result.current.errorMessage).toBeUndefined()
 })
+
+test.for([
+  { platform: 'Win32', initialRefresh: true },
+  { platform: 'MacIntel', initialRefresh: false },
+])(
+  'concurrent workspace app refreshes on $platform share one host scan until it settles',
+  async ({ platform, initialRefresh }, { onTestFinished }) => {
+    onTestFinished(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+    vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+    const apps = [{ id: 'vscode', category: 'ide', available: true }]
+    const fetch = vi.fn(async () => Response.json({ ok: true, result: apps }))
+    vi.stubGlobal('fetch', fetch)
+
+    const first = localTerminal.listLocalWorkspaceOpeners(initialRefresh)
+    const concurrent = localTerminal.listLocalWorkspaceOpeners(true)
+    await expect(Promise.all([first, concurrent])).resolves.toEqual([apps, apps])
+    expect(fetch).toHaveBeenCalledOnce()
+
+    await localTerminal.listLocalWorkspaceOpeners(true)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  }
+)

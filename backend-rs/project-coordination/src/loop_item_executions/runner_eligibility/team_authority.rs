@@ -2,30 +2,27 @@
 
 //! Project Team authorization is evaluated per live agent binding. A grant
 //! for a different binding must never authorize a selected agent.
-use super::{KindRow, kind_by_id, workspace_kind};
+use super::{KindRow, WorkspaceRef, kind_by_id};
 use brz_mysql::{Mysql, MysqlResult};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 pub(crate) async fn require_project_team(
     mysql: &impl Mysql,
     project_id: &str,
-    workspace_id: Option<i64>,
+    workspace_id: impl Into<WorkspaceRef>,
     team_id: i64,
     binding_id: Option<&str>,
 ) -> MysqlResult<Option<KindRow>> {
-    let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
+    let Some((workspace, _)) = workspace_id.into().active(&mut &*mysql).await? else {
         return Ok(None);
     };
-    if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
-        return Ok(None);
-    }
     let Some(team) = kind_by_id(mysql, team_id).await? else {
         return Ok(None);
     };
     if team.kind != "Team" || team.is_active == 0 {
         return Ok(None);
     }
-    let sql = binding_statement(project_id, workspace.id, team_id, team.user_id, binding_id);
+    let sql = binding_statement(project_id, workspace, team_id, team.user_id, binding_id);
     let valid: Option<Option<i64>> = mysql.fetch_optional(sql, ()).await?;
     Ok((valid.flatten() == Some(1)).then_some(team))
 }
