@@ -272,6 +272,28 @@ fn runtime_event_uses_the_source_turn_scope_for_private_discussions() {
     assert!(!runtime_identity(json!({})).is_private_discussion());
 }
 
+#[test]
+fn only_a_true_ordinary_execution_miss_can_be_reused() {
+    use super::execution_lookup::can_reuse_miss;
+
+    let mut identity = runtime_identity(json!({}));
+    assert!(can_reuse_miss(&identity, None));
+    // A case-insensitive SQL match can be discarded by the later Rust comparison.
+    let filtered = execution_row(Some("Runtime-958444342"), "{}");
+    assert!(!can_reuse_miss(&identity, Some(&filtered)));
+    for event in [
+        "runtime.turn.updated",
+        "response.created",
+        "response.completed",
+    ] {
+        identity.event_name = event;
+        assert!(!can_reuse_miss(&identity, None), "{event}");
+    }
+    identity.event_name = "response.block.created";
+    identity.runtime_task_id.push_str("-manager-initial");
+    assert!(!can_reuse_miss(&identity, None));
+}
+
 #[tokio::test]
 async fn a_projection_reuses_the_owner_scoped_execution_read() {
     let recorder = RecordingTransaction::default();
@@ -1001,7 +1023,7 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
     let projected = project_runtime_event(
         &mut transaction,
         &crate::TestActivities,
-        ChatLookup::Deferred(3246, "fixture-device"),
+        ChatLookup::Deferred(3246, "fixture-device", None),
         &identity,
         false,
         &mut Vec::new(),
