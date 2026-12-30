@@ -248,7 +248,7 @@ export interface ProjectChatClient {
     taskId: string
     triggerMessageId: string
     attachmentIds?: number[]
-  }) => Promise<ProjectChatMessage[]>
+  }, requestRunnerSelection?: ProjectChatClientOptions['requestRunnerSelection']) => Promise<ProjectChatMessage[]>
   continueWegentTask?: (input: {
     projectId: string
     taskId: string
@@ -763,7 +763,7 @@ export function bindProjectChatClient(
     failAgentResponse(input) {
       return emitWithAck<ProjectChatMessage>(client, AGENT_FAILED_EVENT, input)
     },
-    async executeTaskComment(input) {
+    async executeTaskComment(input, requestRunnerSelection = options.requestRunnerSelection) {
       try {
         return await emitWithAck<ProjectChatMessage[]>(
           client,
@@ -775,13 +775,8 @@ export function bindProjectChatClient(
         const request = (
           error as { detail?: { runner_selection_request?: unknown } }
         ).detail?.runner_selection_request
-        if (
-          !request ||
-          !options.requestRunnerSelection ||
-          input.runnerSelection
-        )
-          throw error
-        const runnerSelection = await options.requestRunnerSelection(request)
+        if (!request || !requestRunnerSelection || input.runnerSelection) throw error
+        const runnerSelection = await requestRunnerSelection(request)
         return emitWithAck<ProjectChatMessage[]>(
           client,
           'wework:project_chat:comment:execute',

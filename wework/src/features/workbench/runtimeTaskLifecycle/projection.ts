@@ -1,15 +1,18 @@
-import { getDefaultRuntimeProvider } from '@/providers'
-import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
-import type { RuntimePaneTranscript } from '@/types/workbench'
+import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
+import type { RuntimeTaskSummary } from '@wegent/chat-core/runtime-task-api-types'
+import type { RuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 import type { RuntimeTaskLifecycleSnapshot } from './types'
 
-export function emptyRuntimeTaskSummary(address: RuntimeTaskAddress): RuntimeTaskSummary {
+export function emptyRuntimeTaskSummary(
+  address: RuntimeTaskAddress,
+  runtime: RuntimeTaskSummary['runtime']
+): RuntimeTaskSummary {
   return {
     taskId: address.taskId,
     threadId: address.threadId,
     workspacePath: address.workspacePath ?? '',
     title: address.taskId,
-    runtime: address.runtime ?? getDefaultRuntimeProvider().id,
+    runtime,
     runtimeHandle: address.runtimeHandle,
   }
 }

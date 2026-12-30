@@ -1,3 +1,4 @@
+import { ProjectBridge } from './ProjectControl'
 import {
   ComposerPreferencesContext,
   RuntimeTaskRemindersContext,
@@ -101,7 +102,8 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
   )
 })
 
-export function WorkbenchContextProviders({
+export const WorkbenchContextProviders = memo(function WorkbenchContextProviders({
+  syncRuntimeTaskLifecycle,
   value,
   paneValue,
   sharedLifecycleStore,
@@ -111,6 +113,7 @@ export function WorkbenchContextProviders({
   publishTaskReminders,
   children,
 }: {
+  syncRuntimeTaskLifecycle: boolean
   value: WorkbenchContextValue
   paneValue: WorkbenchPaneContextValue
   sharedLifecycleStore: RuntimeTaskLifecycleStore
@@ -178,7 +181,10 @@ export function WorkbenchContextProviders({
                         >
                           <ComposerPreferencesContext.Provider value={composerPreferences}>
                             <AttachmentPreviewProvider>
-                              <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                              <QuestionDiscussionScope>
+                                {syncRuntimeTaskLifecycle && <ProjectBridge />}
+                                {children}
+                              </QuestionDiscussionScope>
                             </AttachmentPreviewProvider>
                           </ComposerPreferencesContext.Provider>
                         </WorkbenchReminderProvider>
@@ -193,4 +199,4 @@ export function WorkbenchContextProviders({
       </AttachmentDownloadProvider>
     </RuntimeTaskLifecycleProvider>
   )
-}
+})

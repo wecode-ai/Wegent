@@ -314,14 +314,52 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   }
 
   .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
+    container-type: inline-size;
+    background: none;
+  }
+
+  /* Keep both snapshots the same size so the browser interpolates the transform
+     without laying out a different underline width on each animation frame. */
+  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline::before {
+    content: '';
+    display: block;
+    width: 1px;
+    height: 100%;
+    background: currentColor;
+    transform-origin: left;
+    transform: scaleX(calc(100cqw / 1px));
     view-transition-name: workspace-underline;
+  }
+
+  /* A retained backdrop also has a selected tab. Only the active rail owns the snapshot. */
+  [inert] .workspace-view-navigation .workspace-view-underline::before {
+    view-transition-name: none;
   }
 
   :root:active-view-transition-type(workspace-view)::view-transition {
     pointer-events: none;
   }
 
-  ::view-transition-group(workspace-body),
+  /* The outgoing route only fades. Its bounds stay fixed. */
+  ::view-transition-group(workspace-body) {
+    animation: none;
+  }
+
+  /* Move one underline instead of blending two identical snapshots. */
+  ::view-transition-old(workspace-underline) {
+    display: none;
+  }
+
+  ::view-transition-new(workspace-underline) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+
+  ::view-transition-image-pair(workspace-underline) {
+    animation: none;
+    isolation: auto;
+  }
+
   ::view-transition-group(workspace-underline) {
     animation-duration: 150ms;
     animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);

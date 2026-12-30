@@ -89,6 +89,9 @@ describe('conversation diagnostics', () => {
         presentationInactiveRenderCount: 0,
       })
     }
+    const single = snapshot.phases.find(phase => phase.phase === 'single-task')!
+    expect(single.renderOffsetsMs?.['message-list']).toHaveLength(64)
+    expect(snapshot.phases[0].renderOffsetsMs).toBeUndefined()
     expect(JSON.stringify(snapshot)).not.toMatch(/private|transcript|__proto__/)
 
     startComponentRenderDiagnosticCapture()

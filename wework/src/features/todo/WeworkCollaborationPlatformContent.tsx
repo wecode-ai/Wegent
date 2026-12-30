@@ -65,7 +65,6 @@ import { AddCloudDeviceDialog } from '@/components/settings/AddCloudDeviceDialog
 import { resolveDeviceResourceSettingsOptions } from './deviceResourceSettings'
 import { normalizeClipboardImageFiles } from '@/lib/clipboard-images'
 import { DesktopSidebarAccount } from '@/components/layout/DesktopSidebarAccount'
-import { SidebarTools } from '@/components/layout/SidebarTools'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import {
@@ -462,7 +461,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     (listener: () => void) => navigation.subscribe(listener, navigationInput),
     [navigation, navigationInput]
   )
-  const { location, personalHomeEntryKey } = useSyncExternalStore(
+  const { location, personalHomeEntryKey, activationRevision } = useSyncExternalStore(
     subscribeNavigation,
     navigation.getSnapshot,
     navigation.getSnapshot
@@ -669,7 +668,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
         <CollaborationPlatformApp
           api={platformApi}
           delegationOpen={independentIssueSelection !== undefined && independentSelection.delegated}
-          refreshKey={`${Boolean(props.startupActive)}:${migrationRevision}`}
+          refreshKey={`${activationRevision}:${migrationRevision}`}
           navigationApis={navigationApis}
           locale={locale}
           onReady={handleReady}
@@ -933,7 +932,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
           sidebarFooter={
             props.onOpenSettings && props.onLogout ? (
               <DesktopSidebarAccount
-                trailingActions={unified ? <SidebarTools placement="account" /> : undefined}
+                showTools={unified}
                 user={props.user}
                 onOpenSettings={props.onOpenSettings}
                 onLogout={props.onLogout}

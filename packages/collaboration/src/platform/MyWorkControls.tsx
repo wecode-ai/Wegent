@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Check, ChevronDown, ListFilter, ArrowUpDown } from 'lucide-react'
-import { createContext, useState } from 'react'
+import { createContext, memo, useState } from 'react'
 import {
   Menu,
   MenuCheckboxItem,
@@ -78,7 +78,7 @@ export function MyWorkScopes({
   )
 }
 
-export function MyWorkFilters({
+export const MyWorkFilters = memo(function MyWorkFilters({
   prefix,
   translate: t,
   loading,
@@ -113,7 +113,7 @@ export function MyWorkFilters({
         role="img"
         aria-label={t('personalHome.loading')}
         aria-hidden={!loading}
-        className={`mr-1 size-3 text-text-secondary ${loading ? '' : 'invisible'}`}
+        className={`mr-1 size-3 text-text-secondary ${loading ? '' : 'invisible animate-none will-change-auto'}`}
       />
       <Menu open={open} onOpenChange={setOpen}>
         <MenuTrigger
@@ -202,4 +202,4 @@ export function MyWorkFilters({
       </SelectRoot>
     </>
   )
-}
+})

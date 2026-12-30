@@ -94,6 +94,7 @@ import type {
   CreateProjectRuntimeTaskOptions,
   CreateTemporaryRuntimeTaskOptions,
   ProjectRuntimeTaskDraft,
+  RefreshWorkLists,
   RuntimePaneActionOptions,
   RuntimePaneGuidanceResult,
   RuntimeTaskModelSelectionControls,
@@ -112,6 +113,7 @@ import {
   isRecord,
   isSameRuntimeTaskIdentity,
   mergeRuntimeTaskHandles,
+  workspaceOnDevice,
 } from './workbenchRuntimeHelpers'
 import type { WorkbenchRuntimeTasks } from './useWorkbenchRuntimeTasks'
 import {
@@ -325,7 +327,7 @@ interface UseWorkbenchRuntimeMessagingOptions {
     address: RuntimeTaskAddress
   ) => RuntimeTaskModelSelectionControls
   skillSelection: RuntimeMessagingSkillSelection
-  refreshWorkLists: () => Promise<void>
+  refreshWorkLists: RefreshWorkLists
   workspaceTabId?: string
 }
 
@@ -2157,6 +2159,15 @@ export function useWorkbenchRuntimeMessaging({
         } else {
           lifecycleStore.sendAccepted(address)
         }
+        // Acceptance commits the originating draft. A later inventory read
+        // must not switch the draft scope after the user has navigated away.
+        if (mainSurface && sourceBlankChatKey !== null) {
+          dispatch({
+            type: 'blank_chat_committed',
+            standaloneChatKey: sourceBlankChatKey,
+            background: !runtimeTasks.isCurrentRuntimeTask(address),
+          })
+        }
         const notifyCreated = ({ deviceId, taskId }: RuntimeTaskAddress) => {
           void notifyMainRuntimeWorkChanged({ deviceId, taskId }, workspaceTabId).catch(error => {
             console.warn('[Wework] Failed to notify main window about runtime task creation', {
@@ -2178,7 +2189,12 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!options.launchBatch && options.refreshWorkListsOnResolve !== false) {
           try {
-            await refreshWorkLists()
+            await refreshWorkLists({
+              refreshDevices:
+                address.deviceId === optimisticAddress.deviceId
+                  ? { unlessOnline: address.deviceId }
+                  : true,
+            })
           } catch (error) {
             console.warn('[Wework] Runtime task accepted but work-list refresh failed', {
               deviceId: address.deviceId,
@@ -2186,13 +2202,6 @@ export function useWorkbenchRuntimeMessaging({
               error,
             })
           }
-        }
-        if (mainSurface && sourceBlankChatKey !== null) {
-          dispatch({
-            type: 'blank_chat_committed',
-            standaloneChatKey: sourceBlankChatKey,
-            background: !runtimeTasks.isCurrentRuntimeTask(address),
-          })
         }
         return address
       } catch (error) {
@@ -2668,7 +2677,7 @@ export function useWorkbenchRuntimeMessaging({
 }
 
 export function buildOptimisticRuntimeWorkspace({
-  baseWorkspace,
+  baseWorkspace: candidate,
   devices,
   deviceId,
   workspacePath,
@@ -2684,6 +2693,7 @@ export function buildOptimisticRuntimeWorkspace({
   hasProject?: boolean
   workspaceKind?: RuntimeDeviceWorkspace['workspaceKind']
 }): RuntimeDeviceWorkspace {
+  const baseWorkspace = workspaceOnDevice(candidate, deviceId, devices)
   const device = findWorkbenchDevice(devices, deviceId)
   return {
     ...baseWorkspace,
