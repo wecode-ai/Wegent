@@ -148,5 +148,5 @@ async function verifyPendingRowHover(control) {
     assert.equal(await background(), highlight, 'Moving to dismiss keeps the row highlighted')
     assert.deepEqual(await geometry(), before, 'The question and time must stay still')
     assert.equal(await control.command('getAttribute', content, { value: 'aria-pressed' }), 'false')
-  })
+  }, 'main')
 }
