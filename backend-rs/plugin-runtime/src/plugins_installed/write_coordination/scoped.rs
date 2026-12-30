@@ -22,7 +22,8 @@ struct InstallationIdentity {
 struct ScopedRevision {
     id: i64,
     name: String,
-    write_revision: String,
+    // MySQL may mark the JSON_UNQUOTE projection as a binary LONG_BLOB.
+    write_revision: Vec<u8>,
 }
 
 #[derive(FromMysqlRow)]
@@ -496,10 +497,9 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
                 if row.id != *id || row.name != *name || is_coordination_key(name) {
                     return Err(conflict());
                 }
-                let revision = row
-                    .write_revision
-                    .parse::<i64>()
+                let revision = std::str::from_utf8(&row.write_revision)
                     .ok()
+                    .and_then(|text| text.parse::<i64>().ok())
                     .filter(|value| (0..i64::MAX).contains(value))
                     .ok_or_else(conflict)?;
                 visit(PluginRevision {

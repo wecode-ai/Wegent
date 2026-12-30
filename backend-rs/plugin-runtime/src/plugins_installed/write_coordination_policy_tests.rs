@@ -375,7 +375,7 @@ async fn installation_reads_stay_batched_and_refresh_revisions_after_policy() {
                             ("name", name),
                             (
                                 "write_revision",
-                                Value::Text((id + phase as i64).to_string()),
+                                Value::Bytes((id + phase as i64).to_string().into_bytes()),
                             ),
                         ]
                     }
