@@ -4639,7 +4639,6 @@
     "cloud_todo_status_in_review": "In review",
     "cloud_todo_status_completed": "Completed",
     "cloud_project_bind_failed": "Failed to link the project space",
-    "cloud_project_restore_failed": "Issue unlinked. Could not restore the previous local Issue.",
     "cloud_project_context_load_failed": "Failed to load the project space link",
     "task_board_change": "Change board link",
     "task_board_association_title": "Add to \"{{name}}\"",
@@ -7982,6 +7981,12 @@
     "delivering": "Answer saved, awaiting AI acceptance"
   },
   "interactions": {
+    "project_review": "Review the result",
+    "project_review_hint": "If changes are needed, describe them in the discussion below.",
+    "project_reply": "Reply to the discussion",
+    "project_reply_hint": "Find the question waiting for you below and select “Reply” on that thread to send your answer.",
+    "project_handle": "Follow up on this issue",
+    "project_handle_hint": "Read the description, then post an update in the discussion or change the status under the title.",
     "close_preview": "Close preview",
     "view_context": "View full context",
     "sources": {

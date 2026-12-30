@@ -833,6 +833,7 @@ export function createWeworkWorkspaceRuntimePort(
       return {
         project: toProject(context.project),
         issueId: context.loop_item_id,
+        linkedAt: context.linked_at,
       }
     },
     bindTask(issueId, task, taskTitle, dispatch) {
@@ -840,6 +841,9 @@ export function createWeworkWorkspaceRuntimePort(
     },
     unbindTask(issueId, task) {
       return deliveryApi.unbindTask(issueId, toRuntimeTaskAddress(task))
+    },
+    verifyCloudSelection(task) {
+      return deliveryApi.verifyCloudSelection(toRuntimeTaskAddress(task))
     },
     unbindCloudContext(task, issue) {
       const address = toRuntimeTaskAddress(task)
