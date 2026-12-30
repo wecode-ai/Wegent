@@ -1,3 +1,4 @@
+import { resolveAssistantExecutionDevice } from '@/api/assistantChatDirectory'
 import {
   assistantDefinitionName,
   type PersonalAssistantAccount,
@@ -7,6 +8,7 @@ import { useMemo } from 'react'
 import type { StandInRoleLocation } from './useStandInRoleDirectory'
 
 export interface StandInRoleSource {
+  isKnownAssistantDevice?: (id: string) => boolean
   account?: PersonalAssistantAccount
   primaryDeviceId?: string
   roleLocations?: readonly StandInRoleLocation[]
@@ -14,7 +16,7 @@ export interface StandInRoleSource {
 
 /** Keep discovered device locations, using drafts and account definitions for display and missing roles. */
 export function useStandInRoleCatalog(
-  { account, primaryDeviceId, roleLocations }: StandInRoleSource,
+  { account, primaryDeviceId, roleLocations, isKnownAssistantDevice }: StandInRoleSource,
   draft?: readonly StandInRole[]
 ) {
   const definitions = account?.definitions
@@ -25,8 +27,16 @@ export function useStandInRoleCatalog(
       for (const definition of definitions ?? []) {
         const { roleId } = definition
         if (roleId === '@primary' || rolesById.has(roleId)) continue
+        const configured = definition.bot.spec?.execution_policy?.environment_id
         const role = newStandInRole(
-          definition.bot.spec?.execution_policy?.environment_id ?? primaryDeviceId,
+          isKnownAssistantDevice
+            ? resolveAssistantExecutionDevice(
+                configured,
+                primaryDeviceId,
+                primaryDeviceId,
+                isKnownAssistantDevice
+              )
+            : (configured ?? primaryDeviceId),
           roleId
         )
         rolesById.set(roleId, {
@@ -38,11 +48,18 @@ export function useStandInRoleCatalog(
     }
     const roles = (roleLocations ?? []).map(entry => {
       const role = rolesById.get(entry.role.id)
+      // Another device can publish the same ID before this role's device responds.
+      if (!role || role.executionDeviceId !== entry.deviceId) return entry.role
       rolesById.delete(entry.role.id)
-      return role ? { ...entry.role, name: role.name, prompt: role.prompt } : entry.role
+      return { ...entry.role, name: role.name, prompt: role.prompt }
     })
-    return { primaryDeviceId, roles: [...roles, ...rolesById.values()], retired }
-  }, [draft, primaryDeviceId, definitions, roleLocations, retired])
+    return {
+      primaryDeviceId,
+      unlocatedRoles: rolesById,
+      roles: [...roles, ...rolesById.values()],
+      retired,
+    }
+  }, [draft, primaryDeviceId, definitions, roleLocations, retired, isKnownAssistantDevice])
 }
 
 export type StandInRoleCatalog = ReturnType<typeof useStandInRoleCatalog>
