@@ -9538,9 +9538,10 @@ describe('WorkbenchProvider runtime tasks', () => {
     { sync: true, reassigned: false },
     { sync: false, reassigned: false },
     { sync: true, reassigned: true },
+    { sync: false, reassigned: true, queued: true },
   ])(
     'keeps the pending send when creation settles in the background (sync=$sync, reassigned=$reassigned)',
-    async ({ sync, reassigned }) => {
+    async ({ sync, reassigned, queued }) => {
       const createRuntimeTask =
         deferred<
           Awaited<ReturnType<NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']>>
@@ -9589,6 +9590,12 @@ describe('WorkbenchProvider runtime tasks', () => {
         lifecycleStore.getTask({ deviceId: 'device-1', taskId: request.taskId })?.turn.phase
       ).toBe('submitting')
       const taskId = reassigned ? 'runtime-assigned' : request.taskId
+      const address = { deviceId: 'device-1', taskId }
+      const phases: string[] = []
+      const unsubscribe = lifecycleStore.subscribeTask(address, () => {
+        const task = lifecycleStore.getTask(address)
+        if (task) phases.push(task.execution.phase === 'queued' ? 'queued' : task.turn.phase)
+      })
       await act(async () => {
         createRuntimeTask.resolve({
           accepted: true,
@@ -9596,11 +9603,18 @@ describe('WorkbenchProvider runtime tasks', () => {
           taskId,
           workspacePath: '/workspace/project-alpha',
           runtime: 'claude_code',
+          ...(queued ? { status: 'queued' as const, queuePosition: 2 } : {}),
         })
       })
-      expect(lifecycleStore.getTask({ deviceId: 'device-1', taskId })?.turn.phase).toBe('awaiting')
+      unsubscribe()
+      expect(phases).toEqual([queued ? 'queued' : 'awaiting'])
       await waitFor(() => expect(screen.getByTestId('sending-state')).toHaveTextContent('idle'))
-      expect(screen.getByTestId('thinking-indicator')).toHaveTextContent('正在思考')
+      if (queued) {
+        expect(lifecycleStore.getTask(address)?.task?.queuePosition).toBe(2)
+      } else {
+        expect(lifecycleStore.getTask(address)?.turn.phase).toBe('awaiting')
+        expect(screen.getByTestId('thinking-indicator')).toHaveTextContent('正在思考')
+      }
     }
   )
 

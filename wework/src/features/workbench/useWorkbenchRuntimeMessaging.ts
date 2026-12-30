@@ -2131,6 +2131,21 @@ export function useWorkbenchRuntimeMessaging({
               }),
             })
           }
+          // Publish the resolved identity, task and acceptance together before opening the view.
+          if (response.status === 'queued') {
+            lifecycleStore.syncRuntimeTask(address, {
+              taskId: address.taskId,
+              workspacePath: resolvedWorkspacePath ?? '',
+              title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
+              runtime: address.runtime ?? runtime,
+              running: false,
+              status: 'queued',
+              queuePosition: response.queuePosition,
+              optimistic: true,
+            })
+          } else {
+            lifecycleStore.sendAccepted(address)
+          }
         })
         if (!resolvedSameIdentity) {
           debugRuntimeCreateFlow('create-final-open', {
@@ -2149,20 +2164,6 @@ export function useWorkbenchRuntimeMessaging({
             markOpened: !resolvedSameIdentity,
             navigate: !resolvedSameIdentity,
           })
-        }
-        if (response.status === 'queued') {
-          lifecycleStore.syncRuntimeTask(address, {
-            taskId: address.taskId,
-            workspacePath: resolvedWorkspacePath ?? '',
-            title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
-            runtime: address.runtime ?? runtime,
-            running: false,
-            status: 'queued',
-            queuePosition: response.queuePosition,
-            optimistic: true,
-          })
-        } else {
-          lifecycleStore.sendAccepted(address)
         }
         // Acceptance commits the originating draft. A later inventory read
         // must not switch the draft scope after the user has navigated away.
