@@ -157,14 +157,15 @@ export function persistWorkspaceTabs(
   scope: string,
   tabs: WorkspaceTab[],
   activeTabId: string,
-  focused?: boolean
+  options: { focused?: boolean; transferred?: boolean } = {}
 ): void {
   workspaceTabsStorage(scope).setItem(
     workspaceTabsStorageKey(scope),
     JSON.stringify({
       activeTabId,
       tabs,
-      focused: focused || undefined,
+      focused: options.focused || undefined,
+      transferTarget: options.transferred ? scope : undefined,
     })
   )
 }

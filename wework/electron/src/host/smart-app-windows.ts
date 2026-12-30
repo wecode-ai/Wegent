@@ -2,13 +2,43 @@ import { WEWORK_APP_PATH } from './dsh-app-route.js'
 import { harnessAppInstallationIdFromPath } from '../shared/smart-app-route.js'
 import type { ClaimReturnedPins, ReturnedAppPin } from './fixed-workspace-window-restore.js'
 
+interface CanvasOwner {
+  tabs: Set<string>
+  returned?: ReturnedAppPin
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === 'string' && Boolean(value.trim())
+}
+
+// Validate the entire renderer snapshot before replacing any live ownership.
+function readWindowTabs(snapshot: unknown, activeTab: unknown) {
+  const ids = new Set<string>()
+  const tabs = new Map<string, string>()
+  if (!Array.isArray(snapshot)) throw new Error('Invalid Smart app window snapshot')
+  for (const entry of snapshot) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw new Error('Invalid Smart app entry')
+    const [id, tabIds] = entry
+    if (!isId(id) || ids.has(id) || !Array.isArray(tabIds) || !tabIds.length)
+      throw new Error('Invalid Smart app installation')
+    ids.add(id)
+    for (const tab of tabIds) {
+      if (!isId(tab) || tabs.has(tab)) throw new Error('Invalid Smart app tab')
+      tabs.set(tab, id)
+    }
+  }
+  if (activeTab === null) return { ids, tabs }
+  if (!isId(activeTab)) throw new Error('Invalid active Smart app')
+  const activeId = tabs.get(activeTab)
+  if (!activeId) throw new Error('Invalid active Smart app')
+  return { ids, tabs, active: { id: activeId, tabId: activeTab } }
+}
+
 /** Each renderer retains an installation once, regardless of its tab count. */
 export class SmartAppWindows {
   private readonly windows = new Map<string, Set<number>>()
-  private readonly apps = new Map<number, Map<string, ReturnedAppPin | undefined>>()
-  // Only secondary pins from the initial detached-window snapshot can be
-  // present without ever participating in the running canvas.
-  private readonly unvisited = new Map<number, Map<string, string>>()
+  private readonly apps = new Map<number, Map<string, CanvasOwner>>()
+  private readonly restoringTabs = new Map<string, string>()
   // Development previews share a process, but are not canvas capture targets.
   private readonly previews = new Map<number, Map<string, Set<string>>>()
   private readonly previewWindows = new Map<string, Set<number>>()
@@ -47,6 +77,7 @@ export class SmartAppWindows {
     if (!this.restoringWindows) return false
     await restoreWindows()
     this.restoringWindows = false
+    this.restoringTabs.clear()
     return true
   }
 
@@ -142,14 +173,19 @@ export class SmartAppWindows {
 
   retainForLaunch(windowId: number, id: string, tabId?: string): 'owned' | 'acquired' | null {
     if (!this.canStart(windowId, id)) return null
-    const pins = this.unvisited.get(windowId)
-    if (tabId && pins?.get(tabId) === id) {
-      pins.delete(tabId)
-      if (!pins.size) this.unvisited.delete(windowId)
+    const owner = this.apps.get(windowId)?.get(id)
+    if (owner) {
+      if (tabId) owner.tabs.add(tabId)
+      return 'owned'
     }
-    if (this.windows.get(id)?.has(windowId)) return 'owned'
-    this.retain(windowId, id)
+    this.retain(windowId, id, tabId)
     return 'acquired'
+  }
+
+  forgetTabs(windowId: number, id: string, removed: unknown): void {
+    if (!Array.isArray(removed) || !removed.every(isId)) throw new Error('Invalid closed tabs')
+    const owner = this.apps.get(windowId)?.get(id)
+    if (owner) for (const tab of removed) owner.tabs.delete(tab)
   }
 
   abandonLaunch(windowId: number, id: string): void {
@@ -182,12 +218,9 @@ export class SmartAppWindows {
     const installationId = harnessAppInstallationIdFromPath(path)
     // A background pin is only a route unless a Core restart interrupted its owner.
     if (!installationId) return
-    if (active || this.pending.has(installationId)) return this.retain(windowId, installationId)
     const tabId = target.searchParams.get('workspaceTab')
-    if (!tabId) return
-    const pins = this.unvisited.get(windowId) ?? new Map<string, string>()
-    pins.set(tabId, installationId)
-    this.unvisited.set(windowId, pins)
+    if (active || (tabId && this.restoringTabs.get(tabId) === installationId))
+      this.retain(windowId, installationId, tabId ?? undefined)
   }
 
   returnPinned(
@@ -198,22 +231,26 @@ export class SmartAppWindows {
     const owned = this.apps.get(sourceId)
     if (!owned) return
     for (const [id, claim] of returnedApps) {
-      if (!owned.has(id)) continue
-      const pin = claim(this.apps.get(mainId)?.get(id), this.unvisited.get(sourceId))
-      if (pin) this.retain(mainId, id, pin)
+      const source = owned.get(id)
+      if (!source) continue
+      const pin = claim(this.apps.get(mainId)?.get(id)?.returned, source.tabs)
+      if (pin) this.retain(mainId, id).returned = pin
     }
   }
 
-  retain(windowId: number, installationId: string, pin?: ReturnedAppPin): void {
+  retain(windowId: number, installationId: string, tabId?: string): CanvasOwner {
     this.confirmStop(windowId, installationId)
     this.pending.delete(installationId)
     this.cleaning.delete(installationId)
     const owners = this.windows.get(installationId) ?? new Set<number>()
     owners.add(windowId)
     this.windows.set(installationId, owners)
-    const ids = this.apps.get(windowId) ?? new Map<string, ReturnedAppPin | undefined>()
-    ids.set(installationId, pin ?? ids.get(installationId))
+    const ids = this.apps.get(windowId) ?? new Map<string, CanvasOwner>()
+    const owner = ids.get(installationId) ?? { tabs: new Set<string>() }
+    if (tabId) owner.tabs.add(tabId)
+    ids.set(installationId, owner)
     this.apps.set(windowId, ids)
+    return owner
   }
 
   unused(installationId: string): boolean {
@@ -274,12 +311,17 @@ export class SmartAppWindows {
 
   // A reloaded renderer keeps its WebContents ID but may restore a different
   // set of tabs. Keep surviving leases throughout the handoff.
-  restore(windowId: number, ids: ReadonlySet<string>, activeId: string | null): string[] {
+  restore(windowId: number, snapshot: unknown, selected: unknown): string[] {
+    const { ids, tabs, active } = readWindowTabs(snapshot, selected)
     this.stopped.delete(windowId)
-    if (activeId && ids.has(activeId)) this.retain(windowId, activeId)
+    if (active) this.retain(windowId, active.id, active.tabId)
     const unused: string[] = []
-    for (const id of this.apps.get(windowId)?.keys() ?? []) {
-      if (!ids.has(id) && this.release(windowId, id, true)) unused.push(id)
+    for (const [id, owner] of this.apps.get(windowId) ?? []) {
+      if (ids.has(id)) {
+        for (const tab of owner.tabs) if (tabs.get(tab) !== id) owner.tabs.delete(tab)
+        if (owner.tabs.size || owner.returned?.isPinned()) continue
+      }
+      if (this.release(windowId, id, true)) unused.push(id)
     }
     for (const [id, views] of this.previews.get(windowId) ?? []) {
       for (const view of views) if (this.releasePreview(windowId, id, view)) unused.push(id)
@@ -291,7 +333,11 @@ export class SmartAppWindows {
     // A tab release can still be queued when a live pin arrives, even before
     // the receiving renderer has processed the saved preferences.
     const ids = this.apps.get(windowId)
-    if (!force && ids?.get(installationId)?.isPinned()) return false
+    const owner = ids?.get(installationId)
+    if (!force && owner?.returned?.isPinned()) {
+      owner.tabs.clear()
+      return false
+    }
     this.confirmStop(windowId, installationId)
     const owners = this.windows.get(installationId)
     if (!owners?.delete(windowId)) return false
@@ -303,7 +349,10 @@ export class SmartAppWindows {
   }
 
   close(windowId: number): string[] {
-    this.unvisited.delete(windowId)
-    return this.restore(windowId, new Set(), null)
+    if (this.restoringWindows) {
+      for (const [id, owner] of this.apps.get(windowId) ?? [])
+        for (const tab of owner.tabs) this.restoringTabs.set(tab, id)
+    }
+    return this.restore(windowId, [], null)
   }
 }

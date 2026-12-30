@@ -117,8 +117,8 @@ export class PreferencesStore {
       for (const [installationId, ids] of moved) {
         // Only live sources claim a handoff. Overlapping returns share one
         // lifetime until the last of their own pins leaves the main window.
-        returnedApps.set(installationId, (current, unvisited) => {
-          const live = unvisited ? ids.filter(id => unvisited.get(id) !== installationId) : ids
+        returnedApps.set(installationId, (current, liveTabs) => {
+          const live = ids.filter(id => liveTabs.has(id))
           if (!live.length) return
           const pin: ReturnedAppPin = current ?? {
             installationId,

@@ -18,6 +18,7 @@ import {
 import { registerAdditionalHarnessAppModels } from '@/features/harness-apps/harnessAppModelRoutes'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
+import { mountedHarnessAppTabId } from './synchronizeHarnessAppTabs'
 import { notifyHarnessAppInstallationsChanged } from './harnessAppInstallationsChanged'
 import { listLocalHarnessModelOptions } from '@/features/local-harness/localHarnessModels'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
@@ -76,7 +77,7 @@ export function createHarnessAppLaunchActor(installationId: string) {
         if (
           registered?.webUrl !== installation.webUrl &&
           windowState &&
-          !(await windowState('retain', installationId))
+          !(await windowState('retain', installationId, mountedHarnessAppTabId(installationId)))
         )
           return
         if (stopped()) return
@@ -103,7 +104,11 @@ export function createHarnessAppLaunchActor(installationId: string) {
         )
         return
       }
-      const ownership = await windowState?.('retain', installationId)
+      const ownership = await windowState?.(
+        'retain',
+        installationId,
+        mountedHarnessAppTabId(installationId)
+      )
       if (stopped() || (windowState && !ownership)) return
 
       const decisionApi = services.localDecisionRouterApi

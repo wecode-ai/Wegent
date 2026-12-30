@@ -37,7 +37,7 @@ describe('Smart app window ownership', () => {
     async mainFirst => {
       const windows = new SmartAppWindows()
       for (const id of [2, 4]) {
-        windows.restore(id, new Set(['pinned']), 'pinned')
+        windows.restore(id, [['pinned', ['one']]], 'one')
         windows.retainForLaunch(id, 'temporary')
         windows.beginRestore()
         expect(windows.takeUnused(windows.close(id))).toEqual([])
@@ -79,8 +79,15 @@ describe('Smart app window ownership', () => {
       windowLabel: 'workspace-pinned',
     }))
     for (const windowId of [2, 3]) {
-      windows.restore(windowId, new Set(['alpha', 'beta']), 'alpha')
-      windows.retainForLaunch(windowId, 'beta')
+      windows.restore(
+        windowId,
+        [
+          ['alpha', ['tab-0', 'tab-2']],
+          ['beta', ['tab-1']],
+        ],
+        'tab-0'
+      )
+      windows.retainForLaunch(windowId, 'beta', 'tab-1')
       windows.retainForLaunch(windowId, 'temporary')
       windows.beginRestore()
       expect(windows.takeUnused(windows.close(windowId))).toEqual([])
@@ -98,9 +105,17 @@ describe('Smart app window ownership', () => {
       expect(windows.takeUnused([])).toEqual(['temporary'])
       expect(windows.cleaned('temporary')).toBe(true)
       expect(windows.owners('stopped')).toBeUndefined()
-      expect(windows.restore(windowId + 1, new Set(['alpha', 'beta', 'stopped']), 'alpha')).toEqual(
-        []
-      )
+      expect(
+        windows.restore(
+          windowId + 1,
+          [
+            ['alpha', ['tab-0', 'tab-2']],
+            ['beta', ['tab-1']],
+            ['stopped', ['tab-3']],
+          ],
+          'tab-0'
+        )
+      ).toEqual([])
       expect(windows.owners('stopped')).toBeUndefined()
     }
     expect(windows.close(4)).toEqual(['alpha', 'beta'])
@@ -155,7 +170,7 @@ describe('Smart app window ownership', () => {
 
       // A reload or close can overtake the stop notification.
       windows.stopOwners('canvas')
-      expect(windows.restore(owner, new Set(['canvas']), 'canvas')).toEqual([])
+      expect(windows.restore(owner, [['canvas', ['selected']]], 'selected')).toEqual([])
       expect(windows.confirmStop(owner, 'canvas')).toBe(false)
       expect(windows.owners('canvas')).toEqual(new Set([owner]))
       windows.stopOwners('canvas')
@@ -195,9 +210,47 @@ describe('Smart app window ownership', () => {
       expect(windows.releasePreview(2, 'other', 'separate')).toBe(true)
       expect(windows.stopPreviews('canvas').size).toBe(0)
       windows.retainPreview(windowId, 'canvas', 'third')
-      windows.retain(1, 'canvas')
-      expect(windows.restore(windowId, new Set(windowId === 1 ? ['canvas'] : []), null)).toEqual([])
+      windows.retain(1, 'canvas', 'active')
+      expect(
+        windows.restore(windowId, windowId === 1 ? [['canvas', ['active']]] : [], null)
+      ).toEqual([])
       expect(windows.close(1)).toEqual(['canvas'])
+    }
+  })
+
+  test('rejects inconsistent tab identities before changing a live window', () => {
+    const windows = new SmartAppWindows()
+    windows.restore(1, [['canvas', ['first', 'second']]], 'first')
+    windows.retainForLaunch(1, 'canvas', 'second')
+    expect(() =>
+      windows.restore(
+        1,
+        [
+          ['other', ['tab']],
+          ['canvas', ['tab']],
+        ],
+        'tab'
+      )
+    ).toThrow()
+    expect(() => windows.restore(1, [['other', ['tab']]], 'missing')).toThrow()
+    expect(() => windows.forgetTabs(1, 'canvas', ['first', null])).toThrow()
+    expect(windows.owners('other')).toBeUndefined()
+    expect(windows.owners('canvas')).toEqual(new Set([1]))
+    windows.forgetTabs(1, 'canvas', ['second'])
+    expect(windows.restore(1, [['canvas', ['first', 'second']]], null)).toEqual([])
+    expect(windows.restore(1, [['canvas', ['second']]], null)).toEqual(['canvas'])
+  })
+
+  test('does not let a passive pin inherit a disappearing canvas on renderer reload', () => {
+    const windows = new SmartAppWindows()
+    for (const visited of [false, true, false, true]) {
+      windows.retainPreview(2, 'canvas', 'preview')
+      windows.retainForLaunch(1, 'canvas', 'ordinary')
+      if (visited) windows.retainForLaunch(1, 'canvas', 'pinned')
+      windows.restore(1, [['canvas', ['pinned']]], null)
+      expect(windows.exclusivePreview(2, 'canvas', 'preview')).toBe(!visited)
+      windows.close(1)
+      expect(windows.releasePreview(2, 'canvas', 'preview')).toBe(true)
     }
   })
 
@@ -217,7 +270,7 @@ describe('Smart app window ownership', () => {
       expect(windows.release(99, 'canvas')).toBe(false)
       expect(windows.release(main, 'canvas')).toBe(false)
       expect(windows.unused('canvas')).toBe(false)
-      expect(windows.restore(detached, new Set(['canvas']), 'canvas')).toEqual(['other'])
+      expect(windows.restore(detached, [['canvas', ['second']]], 'second')).toEqual(['other'])
       const returned = new Map(
         ['canvas', 'unrelated'].map(
           installationId =>

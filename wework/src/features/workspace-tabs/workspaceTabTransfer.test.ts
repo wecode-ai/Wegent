@@ -5,13 +5,16 @@ import { RoutingHarness } from './workspaceTabsTestHarness'
 import { fixedWorkspaceTabPreference } from './fixedWorkspaceTabs'
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 import { persistWorkspaceTabs, workspaceTabRoute, createWorkspaceRouteTab } from './workspaceTabs'
-import { useNamedWorkspaceTab } from './workspaceTabTitles'
+import { namedWorkspaceTab, useNamedWorkspaceTab } from './workspaceTabTitles'
 import { createWorkspaceTabsSession } from './workspaceTabsSession'
 import { labels } from './workspaceTabsTestLabels'
 import { SmartAppWindows } from '../../../electron/src/host/smart-app-windows'
 import { WorkspaceTabsProvider } from './WorkspaceTabsContext'
 import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
 import { useHarnessAppTabState } from '../harness-apps/harnessAppLaunchState'
+import { createHarnessAppLaunchActor } from '../harness-apps/harnessAppLaunchActor'
+import { harnessAppsApi } from '@/api/local/harnessApps'
+import { openWorkspaceTabWindow, WORKSPACE_TAB_RETURN_PREFIX } from './workspaceWindow'
 import {
   releaseUnusedRuntimes,
   runHarnessAppRuntimeOperation,
@@ -84,6 +87,86 @@ describe('workspace tab transfer state', () => {
     sessionStorage.clear()
   })
 
+  test('protects an acknowledged return from a queued close but stops before a normal reopen', async () => {
+    const main = 1
+    const windows = new SmartAppWindows()
+    windows.setMainReady(true)
+    const stopped: boolean[] = []
+    const stop = vi.spyOn(harnessAppsApi, 'stop').mockImplementation(async (id, mode) => {
+      stopped.push(mode === 'unused' && windows.cleaningUnused(id))
+    })
+    vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
+    vi.stubGlobal('weworkElectronLifecycle', {
+      restoreSmartAppWindows: async (apps: [string, string[]][], active: string | null) =>
+        windows.restore(main, apps, active),
+      smartAppWindow: async (action: string, id: string, tabId?: string) => {
+        if (action === 'retain') return windows.retainForLaunch(main, id, tabId)
+        if (action === 'release') return windows.release(main, id) && windows.claimCleanup(id)
+        if (action === 'cleaned') return windows.cleaned(id)
+        throw new Error('Unexpected window operation: ' + action)
+      },
+    })
+    const original = window.location.href
+    const contentRoute = '/app/harness-canvas'
+    const drain = () => runHarnessAppRuntimeOperation('canvas', async () => {})
+    let workspace!: WorkspaceTabsContextValue
+    const view = render(
+      createElement(RoutingHarness, {
+        restoreSessionTabs: false,
+        onContextValue: (value: WorkspaceTabsContextValue) => {
+          workspace = value
+        },
+      })
+    )
+    const open = () =>
+      act(() => {
+        workspace.openTab('auxiliary', { contentRoute })
+      })
+    const closeWhileBusy = async (reopen: () => void) => {
+      const gate = Promise.withResolvers<void>()
+      const busy = runHarnessAppRuntimeOperation('canvas', () => gate.promise)
+      try {
+        act(() => workspace.closeTab(workspace.activeTabId))
+        reopen()
+      } finally {
+        gate.resolve()
+        await busy
+        await drain()
+      }
+    }
+    try {
+      open()
+      await drain()
+      for (const source of [2, 3]) {
+        const previous = stopped.length
+        windows.retainForLaunch(source, 'canvas')
+        const incoming = createWorkspaceRouteTab('auxiliary', contentRoute, 'Returned')
+        const key = WORKSPACE_TAB_RETURN_PREFIX + incoming.id
+        const newValue = JSON.stringify(incoming)
+        await closeWhileBusy(() => {
+          localStorage.setItem(key, newValue)
+          act(() => {
+            window.dispatchEvent(new StorageEvent('storage', { key, newValue }))
+          })
+          expect(workspace.activeTabId).toBe(incoming.id)
+          expect(localStorage.getItem(key)).toBeNull()
+          expect(windows.close(source)).toEqual([])
+        })
+        expect(stopped).toHaveLength(previous)
+        expect(windows.owners('canvas')).toEqual(new Set([main]))
+        await closeWhileBusy(open)
+        expect(stopped.slice(previous)).toEqual([true])
+      }
+    } finally {
+      view.unmount()
+      await Promise.resolve()
+      await drain()
+      stop.mockRestore()
+      vi.unstubAllGlobals()
+      window.history.replaceState(null, '', original)
+    }
+  })
+
   test('reserves a returned pin only on an explicit transfer, even when preferences arrive first', async () => {
     const windows = new SmartAppWindows()
     const main = 1
@@ -92,12 +175,14 @@ describe('workspace tab transfer state', () => {
     const drain = () => runHarnessAppRuntimeOperation('canvas', async () => {})
     vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
     vi.stubGlobal('weworkElectronLifecycle', {
-      restoreSmartAppWindows: async (ids: string[], active: string | null) => {
+      restoreSmartAppWindows: async (apps: [string, string[]][], active: string | null) => {
         windows.setMainReady(true)
-        windows.restore(main, new Set(ids), active)
+        windows.restore(main, apps, active)
       },
-      smartAppWindow: async (action: string, id: string) => {
-        if (action === 'retain') return windows.retainForLaunch(main, id)
+      smartAppWindow: async (action: string, id: string, detail?: string | string[]) => {
+        if (action === 'forget-tabs') return windows.forgetTabs(main, id, detail)
+        if (action === 'retain' && typeof detail === 'string')
+          return windows.retainForLaunch(main, id, detail)
         if (action === 'release') return windows.release(main, id)
         throw new Error('Unexpected window operation: ' + action)
       },
@@ -180,20 +265,52 @@ describe('workspace tab transfer state', () => {
     const windows = new SmartAppWindows((_, id, previews) => notify(id, previews))
     const visits: string[] = []
     const original = window.location.href
+    const url = 'https://example.test/'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof globalThis.fetch>(async (_, init) => {
+        const { capability, params } = JSON.parse(String(init?.body))
+        if (capability !== 'smartApps.list' || params.installationId !== 'canvas')
+          throw new Error('Unexpected launch operation')
+        return Response.json({
+          ok: true,
+          result: [{ id: 'canvas', state: 'running', webUrl: url }],
+        })
+      })
+    )
+    const activate = async () => {
+      const actor = createHarnessAppLaunchActor('canvas')
+      try {
+        await act(async () => {
+          actor.observe({
+            services: { localHarnessModelApi: {} },
+            modelOptions: [],
+            projectChat: { isModelCatalogReady: true },
+            t: (key: string) => key,
+          } as Parameters<typeof actor.observe>[0])
+          await drain()
+        })
+      } finally {
+        actor.dispose()
+      }
+    }
     vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', {
       desktopHost: 'electron',
       desktopWindowLabel: 'workspace-example',
     })
     vi.stubGlobal('weworkElectronLifecycle', {
-      restoreSmartAppWindows: async (ids: string[], active: string | null) =>
-        windows.restore(2, new Set(ids), active),
+      restoreSmartAppWindows: async (apps: [string, string[]][], active: string | null) =>
+        windows.restore(2, apps, active),
       onSmartAppStopped: (listener: typeof notify) => {
         notify = listener
         return () => {}
       },
       smartAppWindow: async (action: string, id: string, tabId?: string) => {
         if (action === 'confirm-stop') return windows.confirmStop(2, id) ? 'stopped' : null
-        if (action === 'release') return windows.release(2, id)
+        if (action === 'release') {
+          windows.release(2, id)
+          return false
+        }
         if (action !== 'retain') throw new Error('Unexpected window operation: ' + action)
         if (tabId) visits.push(tabId)
         return windows.retainForLaunch(2, id, tabId)
@@ -227,7 +344,7 @@ describe('workspace tab transfer state', () => {
           result.current.tabs.selectTab(task.id)
         })
         await drain()
-        expect(visits).toHaveLength(cycle)
+        expect(visits).toHaveLength(2 * cycle - 1)
         expect(visits.at(-1)).toBe(pin.id)
         await act(async () => {
           windows.stopOwners('canvas')
@@ -243,10 +360,42 @@ describe('workspace tab transfer state', () => {
         expect(canvas.contentRoute).toBe(route)
         expect(result.current.state.launch).toBeNull()
         expect(result.current.session.getMountedTabs().ids).toEqual(new Set([task.id, canvas.id]))
+        await activate()
+        expect(result.current.state.installation?.webUrl).toBe(url)
+        await drain()
+        expect(visits.at(-1)).toBe(canvas.id)
+        expect(windows.owners('canvas')).toEqual(new Set([2]))
         act(() => {
           result.current.tabs.selectTab(task.id)
           result.current.tabs.closeTab(canvas.id)
         })
+      }
+      act(() => result.current.tabs.selectTab(pin.id))
+      await drain()
+      for (const resume of ['button', 'select']) {
+        const previous = visits.length
+        await act(async () => {
+          windows.stopOwners('canvas')
+          await drain()
+        })
+        expect(result.current.state.launch?.status).toBe('stopped')
+        windows.retainPreview(1, 'canvas', 'preview')
+        act(() => {
+          if (resume === 'button') result.current.state.launch?.retry()
+          else {
+            result.current.tabs.selectTab(task.id)
+            result.current.tabs.selectTab(pin.id)
+          }
+        })
+        await drain()
+        // A missing catalog must not reclaim a stopped pin before it can launch.
+        expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(true)
+        await activate()
+        expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(false)
+        expect(result.current.state.installation?.webUrl).toBe(url)
+        expect(visits.slice(previous)).toEqual([pin.id])
+        expect(result.current.state.launch).toBeNull()
+        expect(windows.owners('canvas')).toEqual(new Set([2]))
       }
     } finally {
       unmount()
@@ -257,7 +406,7 @@ describe('workspace tab transfer state', () => {
     }
   })
 
-  test('keeps the live title when pin settings arrive late, but not after a cold restore', () => {
+  test('keeps the live title when pin settings arrive late, but not after a cold restore', async () => {
     const pinned = createWorkspaceRouteTab('auxiliary', '/app/harness-example', 'Pinned', {
       id: 'canvas',
       fixed: true,
@@ -265,36 +414,83 @@ describe('workspace tab transfer state', () => {
     const pin = fixedWorkspaceTabPreference(pinned)
     const original = window.location.href
     let workspace!: WorkspaceTabsContextValue
-    const windowWith = (fixedTabs: (typeof pinned)[]) =>
+    const windowWith = (fixedTabs: (typeof pinned)[], restoreSessionTabs = true) =>
       createElement(RoutingHarness, {
         fixedTabs,
+        restoreSessionTabs,
         onContextValue: (value: WorkspaceTabsContextValue) => {
           workspace = value
         },
       })
+    const request = vi.fn<typeof globalThis.fetch>(async () => Response.json({ ok: true }))
+    vi.stubGlobal('fetch', request)
+    vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
+    vi.stubGlobal('weworkElectronLifecycle', {
+      restoreSmartAppWindows: async () => {},
+      smartAppWindow: async () => false,
+    })
+    window.history.replaceState(null, '', workspaceTabRoute(pinned))
     try {
-      for (const title of ['Sketch', 'Final']) {
-        const incoming = { ...pinned, title }
+      for (const { title, late } of [
+        { title: 'Sketch', late: true },
+        { title: 'Final', late: false },
+      ]) {
+        const main = render(windowWith([pinned], false))
+        expect(workspace.activeTab).toEqual(pinned)
+        act(() => workspace.updateTab(pinned.id, { title }))
+        const incoming = namedWorkspaceTab(workspace.activeTab)
+        expect(incoming.title).toBe(title)
+        expect(window.location.search).toContain('workspaceTabTitle=' + title)
         const moved = {
           ...fixedWorkspaceTabPreference(incoming, pin),
-          windowLabel: 'workspace-canvas',
+          windowLabel: 'context-test',
         }
         expect(moved.title).toBe('Pinned')
-        persistWorkspaceTabs('context-test', [incoming], pinned.id)
-        window.history.replaceState(null, '', workspaceTabRoute(incoming))
-        const detached = render(windowWith([]))
-        detached.rerender(windowWith([pinned]))
+        await openWorkspaceTabWindow(incoming, { label: moved.windowLabel })
+        const { capability, params } = JSON.parse(String(request.mock.lastCall?.[1]?.body))
+        expect(capability).toBe('window.openWorkspace')
+        main.unmount()
+        const reloaded = render(windowWith([pinned], false))
+        expect(workspace.activeTab).toEqual(pinned)
+        reloaded.unmount()
+
+        window.history.replaceState(null, '', params.route)
+        const detached = render(windowWith(late ? [] : [pinned]))
+        if (late) detached.rerender(windowWith([pinned]))
         expect(workspace.activeTab).toEqual(incoming)
         expect(fixedWorkspaceTabPreference(workspace.activeTab, moved)).toEqual(pin)
+        if (!late) {
+          act(() => workspace.updateTab(pinned.id, { title: 'Edited' }))
+          expect(window.location.search).toContain('workspaceTabTitle=Edited')
+        }
+        const returning = namedWorkspaceTab(workspace.activeTab)
         detached.unmount()
 
-        // On restart the host opens the configured route over the last window snapshot.
-        window.history.replaceState(null, '', workspaceTabRoute(pinned))
-        const restored = render(windowWith([pinned]))
+        // Reload the exact same entry after a move or a subsequent local rename.
+        const restored = render(windowWith([]))
+        restored.rerender(windowWith([pinned]))
         expect(workspace.activeTab).toEqual(pinned)
         restored.unmount()
+
+        const returned = render(windowWith(late ? [] : [pinned], false))
+        const key = WORKSPACE_TAB_RETURN_PREFIX + returning.id
+        const newValue = JSON.stringify(returning)
+        request.mockResolvedValueOnce(
+          Response.json({ ok: true, result: { fixedWorkspaceTabs: [moved] } })
+        )
+        localStorage.setItem(key, newValue)
+        await act(async () => {
+          window.dispatchEvent(new StorageEvent('storage', { key, newValue }))
+        })
+        expect(localStorage.getItem(key)).toBeNull()
+        returned.rerender(windowWith([pinned], false))
+        expect(workspace.activeTab).toEqual(returning)
+        returned.unmount()
       }
     } finally {
+      await Promise.resolve()
+      await runHarnessAppRuntimeOperation('example', async () => {})
+      vi.unstubAllGlobals()
       window.history.replaceState(null, '', original)
     }
   })

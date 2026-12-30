@@ -34,6 +34,7 @@ interface PersistedWorkspaceTabs {
   activeTabId: string
   tabs: WorkspaceTab[]
   focused?: boolean
+  transferTarget?: string
 }
 
 interface WorkspaceTabsState extends PersistedWorkspaceTabs {
@@ -44,6 +45,15 @@ interface WorkspaceTabsState extends PersistedWorkspaceTabs {
 }
 
 const EMPTY_FIXED_TABS: WorkspaceTab[] = []
+
+// Survives in-memory tab copies until the pin settings arrive, never a JSON snapshot.
+const LIVE_PIN_TRANSFER = Symbol('livePinTransfer')
+
+function receivedTab(tab: WorkspaceTab) {
+  return tab.fixed && tab.contentRoute.startsWith('/app/harness-')
+    ? { ...tab, [LIVE_PIN_TRANSFER]: tab.contentRoute }
+    : tab
+}
 
 type WorkspaceTabsAction =
   | { type: 'expandWindow' }
@@ -64,7 +74,6 @@ type WorkspaceTabsAction =
       type: 'syncFixed'
       tabs: WorkspaceTab[]
       previousTabs: WorkspaceTab[]
-      location: ReturnType<typeof parseWorkspaceLocation>
     }
   | {
       type: 'update'
@@ -146,7 +155,21 @@ function loadPersistedTabs(
         workspaceTabsStorage(scope).getItem(workspaceTabsStorageKey(scope)) ?? 'null'
       ) as PersistedWorkspaceTabs | null
       if (parsed && Array.isArray(parsed.tabs)) {
-        const tabs = parsed.tabs.filter(validTab).map(tab => normalizePersistedTab(tab, labels))
+        // Only the snapshot staged for a new window carries its label. The first
+        // committed projection replaces it with a normal session snapshot.
+        const transferred =
+          parsed.transferTarget === scope &&
+          parsed.tabs.length === 1 &&
+          parsed.activeTabId === location.tabId
+        const tabs = parsed.tabs.filter(validTab).map(tab => {
+          const normalized = normalizePersistedTab(tab, labels)
+          return transferred &&
+            tab.id === location.tabId &&
+            tab.contentRoute === location.contentRoute &&
+            tab.title === location.tabTitle
+            ? receivedTab(normalized)
+            : normalized
+        })
         if (tabs.length > 0) {
           const activeId = titles.restore(tabs) ?? parsed.activeTabId
           const requested = location.tabId
@@ -331,7 +354,7 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
     case 'receive':
       return {
         ...state,
-        tabs: [...state.tabs.filter(tab => tab.id !== action.tab.id), action.tab],
+        tabs: [...state.tabs.filter(tab => tab.id !== action.tab.id), receivedTab(action.tab)],
         activeTabId: action.tab.id,
       }
     case 'close':
@@ -408,13 +431,9 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
         if (current && tab.contentRoute.startsWith('/app/harness-')) {
           if (current.contentRoute !== tab.contentRoute || current.title === tab.title) return tab
           const previous = workspaceTabForId(action.previousTabs, tab.id)
-          // A live move carries the session title in the destination route. At
-          // startup the host supplies the pinned title, even over a stale snapshot.
           const keepTitle = previous
             ? previous.contentRoute === tab.contentRoute && previous.title === tab.title
-            : action.location.tabId === tab.id &&
-              action.location.contentRoute === tab.contentRoute &&
-              action.location.tabTitle === current.title
+            : LIVE_PIN_TRANSFER in current && current[LIVE_PIN_TRANSFER] === tab.contentRoute
           return keepTitle ? { ...tab, title: current.title } : tab
         }
         if (current) {
@@ -470,7 +489,7 @@ function persistSession(
     const activeTabId = tabs.some(tab => tab.id === state.activeTabId)
       ? state.activeTabId
       : (tabs[0]?.id ?? '')
-    persistWorkspaceTabs(storageScope, tabs, activeTabId, state.focused)
+    persistWorkspaceTabs(storageScope, tabs, activeTabId, { focused: state.focused })
     titles.saved()
   } catch {
     // Tabs remain usable in memory when persistence is unavailable.
@@ -493,7 +512,6 @@ function projectSession(
       type: 'syncFixed',
       tabs: fixedTabs,
       previousTabs: previous?.fixedTabs ?? EMPTY_FIXED_TABS,
-      location: parseWorkspaceLocation(pathname, search),
     })
   }
   if (

@@ -18,7 +18,7 @@ export interface ReturnedAppPin {
 
 export type ClaimReturnedPins = (
   current: ReturnedAppPin | undefined,
-  unvisited: ReadonlyMap<string, string> | undefined
+  liveTabs: ReadonlySet<string>
 ) => ReturnedAppPin | undefined
 
 function defaultContentRoute(kind: string): string | null {

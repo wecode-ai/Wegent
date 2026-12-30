@@ -2686,24 +2686,18 @@ function installIpc(): void {
         new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
       )
         throw new Error('Invalid Smart app window operation')
-      if (
-        action === 'restore' ||
-        action === 'release-tabs' ||
-        (action === 'unused' && label === 'main')
-      ) {
+      if (action === 'restore') {
+        const unused = smartAppWindows.restore(event.sender.id, installationId, detail)
+        if (label === 'main') smartAppWindows.setMainReady(true)
+        notifyUnusedSmartApps(unused)
+        return
+      }
+      if (action === 'release-tabs' || (action === 'unused' && label === 'main')) {
         if (
           !Array.isArray(installationId) ||
           !installationId.every(id => typeof id === 'string' && id.trim())
         )
           throw new Error('Invalid Smart app window snapshot')
-        if (action === 'restore') {
-          const ids = new Set<string>(installationId)
-          if (detail !== null && (typeof detail !== 'string' || !ids.has(detail)))
-            throw new Error('Invalid active Smart app')
-          if (label === 'main') smartAppWindows.setMainReady(true)
-          notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, ids, detail))
-          return
-        }
         const manager = smartApps
         if (!manager) throw new Error('Smart app manager is unavailable')
         if (label !== 'main') {
@@ -2742,6 +2736,8 @@ function installIpc(): void {
       }
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')
+      if (action === 'forget-tabs')
+        return smartAppWindows.forgetTabs(event.sender.id, installationId, detail)
       if (action === 'retain') {
         if (detail !== undefined && (typeof detail !== 'string' || !detail.trim()))
           throw new Error('Invalid Smart app tab')

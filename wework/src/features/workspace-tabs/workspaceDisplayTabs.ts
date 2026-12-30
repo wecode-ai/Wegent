@@ -82,7 +82,7 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
 interface AppTabs {
   tabIds: Set<string>
   retained: number
-  mounted: boolean
+  mountedTabId?: string
 }
 
 export type WorkspaceAppTabs = ReadonlyMap<string, AppTabs>
@@ -121,12 +121,12 @@ export function projectMountedTabs(
     if (!id) continue
     let app = apps.get(id)
     if (!app) {
-      app = { tabIds: new Set(), retained: 0, mounted: false }
+      app = { tabIds: new Set(), retained: 0 }
       apps.set(id, app)
     }
     app.tabIds.add(tab.id)
     if (previous?.apps.get(id)?.tabIds.has(tab.id)) app.retained++
-    if (visited) app.mounted = true
+    if (visited) app.mountedTabId = tab.id
   }
   const surfaces =
     !changed &&

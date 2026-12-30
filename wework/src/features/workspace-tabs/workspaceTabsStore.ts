@@ -20,9 +20,17 @@ export function createWorkspaceTabsStore<
     if (next === previous) return
     state = next
     const firstVisit = !mounted.surfaces.ids.has(next.activeTabId)
-    const changed = previous.tabs !== next.tabs || firstVisit
+    const changed = previous.tabs !== next.tabs
     if (changed) mounted = projectMountedTabs(next.tabs, next.activeTabId, mounted)
-    if (changed || received) {
+    else if (firstVisit) {
+      // The app index and native surfaces have not changed. Keep earlier
+      // React snapshots immutable while adding only the newly visited tab.
+      mounted.surfaces = {
+        ...mounted.surfaces,
+        ids: new Set(mounted.surfaces.ids).add(next.activeTabId),
+      }
+    }
+    if (changed || firstVisit || received) {
       apps?.update(
         mounted.apps,
         workspaceTabForId(next.tabs, next.activeTabId),
@@ -49,6 +57,7 @@ export function createWorkspaceTabsStore<
     releaseStoppedSiblings(installationId: string) {
       const app = mounted.apps.get(installationId)
       if (!apps || !app?.tabIds.has(state.activeTabId)) return
+      app.mountedTabId = state.activeTabId
       const { ids, nativeWorkbenchKinds } = mounted.surfaces
       let next: Set<string> | undefined
       for (const id of app.tabIds) {

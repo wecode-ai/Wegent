@@ -53,8 +53,8 @@ ipcRenderer.on(
 )
 
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
-  restoreSmartAppWindows: (ids: string[], activeId: string | null) =>
-    ipcRenderer.invoke('window:smart-app', 'restore', ids, activeId),
+  restoreSmartAppWindows: (apps: [string, string[]][], activeTab: string | null) =>
+    ipcRenderer.invoke('window:smart-app', 'restore', apps, activeTab),
   stopUnusedSmartApps: async (ids: string[], releaseTabs = false, onProgress?: CleanupProgress) => {
     const batch = ids.length > 1 && onProgress ? crypto.randomUUID() : undefined
     if (batch && onProgress) cleanups.set(batch, onProgress)
@@ -69,8 +69,8 @@ contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
       if (batch) cleanups.delete(batch)
     }
   },
-  smartAppWindow: (action: string, installationId: string, viewId?: string) =>
-    ipcRenderer.invoke('window:smart-app', action, installationId, viewId),
+  smartAppWindow: (action: string, installationId: string, detail?: string | string[]) =>
+    ipcRenderer.invoke('window:smart-app', action, installationId, detail),
   onSmartAppStopped: (listener: (id: string, previewIds: string[]) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, id: string, previewIds: string[]) =>
       listener(id, previewIds)
