@@ -524,6 +524,8 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
 })
 
 it('restores the bottom immediately after width changes even while streaming', () => {
+  const motion = { matches: false }
+  vi.stubGlobal('matchMedia', () => motion)
   let nextFrameId = 0
   const requestFrame = vi.fn((_callback: FrameRequestCallback) => ++nextFrameId)
   const cancelFrame = vi.fn()
@@ -617,6 +619,12 @@ it('restores the bottom immediately after width changes even while streaming', (
   expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount + 1)
   requestFrame.mock.calls[previousFrameCount][0](32)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 2960, behavior: 'smooth' })
+  // A preference change must apply to the next retarget without remounting.
+  motion.matches = true
+  scrollHeight += 100
+  notifyResize()
+  requestFrame.mock.lastCall?.[0](48)
+  expect(viewport.scrollTop).toBe(3060)
   releaseContent()
   dispose()
 })
