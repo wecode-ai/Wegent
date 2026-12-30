@@ -31,6 +31,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import { findRuntimeProvider, getRuntimeProviderByShell } from '@/providers'
 import { createStandInOpenedReceipt } from '@/telemetry/standInOpenedReceipt'
 import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
 import type { ModelSelectionConfig, RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
@@ -112,6 +113,7 @@ export function StandInConversation({
   services,
   scope,
   definition,
+  shellType,
   roleStopped,
   stoppedActions,
   readOnly: deviceReadOnly = false,
@@ -142,6 +144,8 @@ export function StandInConversation({
   services?: WorkbenchServices
   scope?: StandInConversationScope
   definition?: PersonalAssistantDefinition
+  /** Execution tool of the assistant that runs this conversation. */
+  shellType?: string
   readOnly?: boolean
   roleStopped?: boolean
   stoppedActions?: ReactNode
@@ -181,8 +185,11 @@ export function StandInConversation({
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
   const isPrimaryConversation = !scope && !roleId
-  const showModelSelector =
-    scope === 'collaboration' || isSharedConversation || (isPrimaryConversation && !settings?.model)
+  // Without a saved profile model the conversation owns its model. Resolve it from the assistant's
+  // device: the workbench catalog follows whichever project the main workspace has selected.
+  const showModelSelector = scope === 'collaboration' || isSharedConversation || !settings?.model
+  const ownsConversationModel =
+    showModelSelector && scope !== 'collaboration' && !isPrimaryConversation
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
@@ -264,7 +271,11 @@ export function StandInConversation({
     sameConversationActiveModelState
   )
   const persistedModelSelection = confirmedActiveModel?.selection ?? null
-  const hasComposerModel = showModelSelector || Boolean(settings?.model)
+  // Only the primary assistant can switch tools; the Executor rejects other tools' models here.
+  const boundRuntime =
+    ownsConversationModel && !isSharedConversation
+      ? (findRuntimeProvider(address?.runtime) ?? getRuntimeProviderByShell(shellType))?.id
+      : undefined
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
     {
@@ -274,16 +285,21 @@ export function StandInConversation({
       prompt: '',
       version: 0,
     },
-    active && !readOnly && hasComposerModel,
-    isSharedConversation
+    active && !readOnly,
+    ownsConversationModel
       ? { conversationKey: identityTaskId, selection: persistedModelSelection }
       : undefined,
     address || !showModelSelector
       ? (persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null)
-      : null
+      : null,
+    boundRuntime
   )
-  const baseConversationModelControls =
-    !showModelSelector && modelControls.unavailable
+  // The Executor resolves an untouched default itself, including an agent's fixed model.
+  const executorChoosesModel =
+    ownsConversationModel && !isSharedConversation && modelControls.usesDefaultModel
+  const baseConversationModelControls = executorChoosesModel
+    ? { ...modelControls, unavailable: false, loading: Boolean(address) && modelControls.loading }
+    : !showModelSelector && modelControls.unavailable
       ? {
           ...modelControls,
           unavailableReason: undefined,
@@ -299,6 +315,7 @@ export function StandInConversation({
             error: t('standIn.errors.model_unavailable'),
           }
         : modelControls
+  const sendsModel = showModelSelector && !executorChoosesModel
   const conversationModelControls = confirmedActiveModel
     ? { ...baseConversationModelControls, confirmedActiveModel }
     : baseConversationModelControls
@@ -534,10 +551,7 @@ export function StandInConversation({
         showModelSelector={showModelSelector}
         composerHeader={
           <>
-            {!showModelSelector &&
-            hasComposerModel &&
-            modelControls.unavailable &&
-            !modelControls.loading ? (
+            {!showModelSelector && modelControls.unavailable && !modelControls.loading ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -560,7 +574,7 @@ export function StandInConversation({
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }
         allowMessagesDuringApproval
-        modelControls={hasComposerModel ? conversationModelControls : undefined}
+        modelControls={conversationModelControls}
         expanded
         active={active}
         searchActive={searchActive}
@@ -599,8 +613,8 @@ export function StandInConversation({
           }
           try {
             const result = await api.conversation(userId, deviceId, message, roleId, {
-              ...(showModelSelector ? options.executionModel : {}),
-              ...(showModelSelector && modelControls.selectedIdentity
+              ...(sendsModel ? options.executionModel : {}),
+              ...(sendsModel && modelControls.selectedIdentity
                 ? { runnerModel: modelControls.selectedIdentity }
                 : {}),
               ...(scope ? { conversationScope: scope } : {}),

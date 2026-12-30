@@ -183,13 +183,13 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
       const sent = await send(inputOverride, options)
       if (!sent) {
         queueController?.cancelResumeAfterTurn()
-        return
+        return false
       }
       if (!queuedMessage) {
         setQueuedMessagesPaused(false)
-        return
+        return true
       }
-      return
+      return true
     }
 
     const submittedInput = (inputOverride ?? getInput()).trim()
@@ -207,6 +207,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     }
     setQueuedMessagesPaused(false)
     await sendQueuedMessage(combinedMessage)
+    return true
   }
 
   const clearQueuedMessages = () => {

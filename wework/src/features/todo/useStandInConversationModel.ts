@@ -45,11 +45,14 @@ export function useStandInConversationModel(
   settings: WorkspaceStandInSettings,
   active = true,
   persisted?: StandInConversationPersistedModel,
-  boundProvider: string | null = null
+  boundProvider: string | null = null,
+  boundRuntime?: RunnerModelIdentity['runtime']
 ): ConversationModelControls & {
   refreshModelCatalog(): void
   retryCatalog(): void
   selectedIdentity: RunnerModelIdentity | null
+  /** Nothing was remembered or chosen, so the shown model is only the catalog default. */
+  usesDefaultModel: boolean
 } {
   const persistedSelection = persisted?.selection
   const persistedModelName = persistedSelection?.modelName?.trim() || null
@@ -61,7 +64,8 @@ export function useStandInConversationModel(
     catalogSettings,
     active,
     undefined,
-    persistedSelection?.options?.providerInstanceId ?? boundProvider
+    persistedSelection?.options?.providerInstanceId ?? boundProvider,
+    boundRuntime
   )
   const catalogIndex = useMemo(() => selectionIndex(catalog.models), [catalog.models])
   const matchedPersistedModel = persistedModelName ? catalogIndex.find(persistedSelection) : null
@@ -139,6 +143,7 @@ export function useStandInConversationModel(
     findModel: catalogIndex.find,
     selectedModel: model,
     selectedIdentity,
+    usesDefaultModel: !selection && !persistedModelName && !settings.model,
     selectedModelOptions: options,
     loading,
     unavailable: !loading && !selectedIdentity,

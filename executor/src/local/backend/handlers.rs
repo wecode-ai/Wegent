@@ -235,6 +235,14 @@ where
                     if command_key == "task_artifact" {
                         return Some(json!(crate::artifact_workspace::command(payload).await));
                     }
+                    if command_key == "ls_skills" {
+                        return Some(json!(
+                            crate::local::local_skills::list_local_skills_in(
+                                crate::agents::wework_codex_home(),
+                            )
+                            .await
+                        ));
+                    }
                     if command_key == "git_clone" {
                         let args = payload["args"]
                             .as_array()
