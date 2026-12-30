@@ -226,6 +226,12 @@ export type ProjectDevicePluginApi = Pick<
 > & {
   /** Concurrent reads must separate different runtime instances of the same device. */
   getCacheScope(): string | number
+  /** A remote write remains bound to the exact device and skill returned by this read. */
+  readRemoteSkills?(): Promise<{
+    skills: StandaloneSkill[]
+    errors: Array<{ message: string }>
+    setEnabled(skill: StandaloneSkill, enabled: boolean): Promise<void>
+  }>
   /** Live device inventory without marketplace discovery or account rows. */
   readInstalledPlugins(): Promise<{
     items: InstalledPlugin[]

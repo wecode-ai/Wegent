@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { createRemoteProjectDevicePluginApi } from '@/providers/codex/plugins/projectDevicePlugins'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import {
   listStandaloneSkills,
@@ -36,6 +37,36 @@ describe('native capability management', () => {
       method: 'skills/list',
       params: { cwds: ['/project'], forceReload: false },
     })
+  })
+  test('binds skill changes to the selected executor and rejects plugin or expired rows', async () => {
+    const skill = {
+      name: 'report',
+      path: '/remote/skills/report/SKILL.md',
+      enabled: false,
+      scope: 'user',
+      description: 'daily report',
+    }
+    const plugin = { ...skill, path: '/remote/plugin/report/SKILL.md', pluginId: 'reports' }
+    const writes: unknown[] = []
+    const device = createRemoteProjectDevicePluginApi(
+      'remote',
+      async <T>(method: string, payload: Record<string, unknown>) => {
+        if (method !== 'runtime.codex.app_server.request') throw Error('unknown request')
+        if (payload.method === 'skills/list')
+          return { data: [{ skills: [skill, plugin], errors: [] }] } as T
+        if (payload.method !== 'skills/config/write') throw Error('unknown write')
+        writes.push(payload.params)
+        return { effectiveEnabled: true } as T
+      }
+    )
+    const inventory = await device.readRemoteSkills!()
+    expect(inventory.skills[0].enabled).toBe(false)
+    await expect(inventory.setEnabled({ ...skill }, true)).rejects.toThrow()
+    await expect(inventory.setEnabled(inventory.skills[1], true)).rejects.toThrow()
+    await inventory.setEnabled(inventory.skills[0], true)
+    device.invalidate!()
+    await expect(inventory.setEnabled(inventory.skills[0], false)).rejects.toThrow()
+    expect(writes).toEqual([{ path: skill.path, enabled: true }])
   })
   test('plugin-owned and built-in skills cannot be independently removed', () => {
     const skill: StandaloneSkill = {

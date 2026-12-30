@@ -1,5 +1,3 @@
-import { useMemo, useState } from 'react'
-import { Switch, TextField } from '@wegent/collaboration/controls'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   BookOpen,
@@ -30,7 +28,6 @@ import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import { needsSetup } from './skillCompatibility'
 import { CapabilityDialog } from './CapabilityDialog'
-import { PAGE_SIZE, SkillPager } from './SkillPager'
 import type { MarketRow } from './skillMarket'
 
 export type SkillAction =
@@ -328,68 +325,6 @@ export function SkillDetails({
           )}
         </footer>
       </div>
-    </CapabilityDialog>
-  )
-}
-
-export function ManageSkills({
-  rows,
-  busy,
-  act,
-  close,
-}: {
-  rows: MarketRow[]
-  busy: boolean
-  act: SkillCommand
-  close: () => void
-}) {
-  const { t } = useTranslation('capabilities')
-  const [query, setQuery] = useState('')
-  const [page, setPage] = useState(0)
-  const indexed = useMemo(() => rows.map(row => ({ row, text: row.title.toLowerCase() })), [rows])
-  const term = query.trim().toLowerCase()
-  const filtered = term
-    ? indexed.filter(entry => entry.text.includes(term)).map(entry => entry.row)
-    : rows
-  return (
-    <CapabilityDialog id="skills-manage-dialog" title={t('manage')} busy={busy} onClose={close}>
-      <TextField
-        className="w-full"
-        type="search"
-        data-testid="skills-manage-search"
-        placeholder={t('searchSkills')}
-        aria-label={t('searchSkills')}
-        value={query}
-        onChange={e => {
-          setPage(0)
-          setQuery(e.target.value)
-        }}
-      />
-      <div className="mt-3 max-h-[50vh] divide-y divide-border overflow-y-auto">
-        {!filtered.length && <p>{t('noSearchResults')}</p>}
-        {filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(
-          ({ skill, title, ...rest }, index) =>
-            skill && (
-              <div key={skill.path} className="flex items-center gap-3 py-3">
-                <SkillIcon row={{ skill, title, ...rest }} small />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate">{title}</p>
-                  <p className="truncate text-xs text-text-muted" title={skill.path}>
-                    {t(rest.kind)} · {skill.path}
-                  </p>
-                </div>
-                <Switch
-                  checked={skill.enabled}
-                  aria-label={t(skill.enabled ? 'disableSkill' : 'enableSkill', { name: title })}
-                  data-testid={'skill-toggle-' + index}
-                  disabled={busy}
-                  onCheckedChange={() => act('toggle', { skill, title, ...rest })}
-                />
-              </div>
-            )
-        )}
-      </div>
-      <SkillPager id="skills-manage" count={filtered.length} page={page} setPage={setPage} />
     </CapabilityDialog>
   )
 }

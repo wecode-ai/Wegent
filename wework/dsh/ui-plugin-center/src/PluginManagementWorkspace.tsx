@@ -6,7 +6,7 @@ import { createHttpClient } from '@/api/http'
 import { resolveRuntimeProviderExtension } from '@/providers'
 import { createPluginApi } from '@/api/plugins'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
-import { DesktopTopBar } from '@/components/layout/DesktopTopBar'
+import { ManagementLayout } from './ManagementLayout'
 import { getRuntimeConfig } from '@/config/runtime'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { WEWORK_PERSONAL_MARKETPLACE_ID } from '@/features/plugins/builtinPlugins'
@@ -269,228 +269,197 @@ function PluginManagementWorkspaceContent({
   ) : null
 
   return (
-    <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background text-text-primary">
-      <DesktopTopBar
-        testId="plugin-management-topbar"
-        className={[
-          'sticky top-0 z-30 shrink-0 border-b border-border/75 bg-background/95 backdrop-blur-xl',
-          sidebarCollapsed ? 'md:pl-6' : 'md:pl-7',
-        ].join(' ')}
-        left={
-          <>
-            {topBarLeftActions}
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="plugin-management-back-button"
-              className="plugin-route-back-button"
-              onClick={() => navigateTo('/plugins')}
-            >
-              ‹ {t('workbench.plugins_back_to_marketplace', '返回插件市场')}
-            </ControlButton>
-          </>
-        }
-      />
-
-      <div
-        data-testid="plugin-management-page-content"
-        className={[
-          'mx-auto flex w-full max-w-[1060px] flex-col px-5 pb-[68px] md:px-[26px]',
-          sidebarCollapsed ? 'md:pl-6' : 'md:pl-7',
-          'pt-[27px]',
-        ].join(' ')}
-      >
-        <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="heading-base tracking-tight text-text-primary">
-              {t('workbench.plugins_manage_plugins', '管理插件')}
-            </h1>
-            <p className="mt-1 text-sm leading-5 text-text-secondary">
-              {t('workbench.plugins_manage_plugins_description', '管理已安装插件。')}
-            </p>
-          </div>
-        </header>
-        <PluginManagementTabs
-          key={initialTab}
-          initialTab={desktopTabs ? initialTab : 'codex'}
-          onSelect={next => {
-            onCloseMcpShortcut?.()
-            setActiveTab(next)
-          }}
-          coreDsh={
-            desktopTabs && <CoreDshPluginManagementSection onCreatePlugin={onCreateWeworkPlugin} />
-          }
-          mcp={desktopTabs && <CustomMcpManagement onCloseShortcut={onCloseMcpShortcut} />}
-          marketplaces={
-            desktopTabs && (
-              <PluginMarketplaceManagement
-                api={localPluginApi}
-                checkingMarketplaces={checkingMarketplaces}
-                onCheck={checkGitMarketplace}
-                onSourcesLoaded={reconcileGitMarketplaceSources}
-                onRemoved={removeConfiguredMarketplaceFromInventory}
-                onReconcile={() => void refresh()}
-              />
-            )
-          }
-          codex={() => (
-            <PluginDeviceProvider>
-              <PluginManagementInventory installed={installedPlugins} loading={isLoadingPlugins}>
-                {visible =>
-                  isLoadingPlugins ? (
-                    <div className="py-10 text-sm text-text-secondary">
-                      {t('workbench.plugins_loading_plugins', '正在加载插件')}
-                    </div>
-                  ) : installedPlugins.length > 0 ? (
-                    <PluginManagementList testId="plugin-management-installed-list">
-                      {visible.map(plugin => {
-                        const marketplaceItem = plugin.raw.spec.pluginId
-                          ? marketplaceById.get(String(plugin.raw.spec.pluginId))
-                          : undefined
-                        const listing =
-                          marketplaceItem ??
-                          findMarketplaceItemForInstalled(plugin, marketplaceItems)
-                        const update = resolvePublishedPluginUpdate(
-                          plugin,
-                          findMarketplaceItemForInstalled(plugin, publishedMarketplaceItems)
-                        )
-                        const versionHint = findGitMarketplaceVersionHint(
-                          plugin.raw,
-                          gitMarketplaceVersions
-                        )
-                        const ownedMarketplace = findOwnedMarketplacePlugin(plugin)
-                        const packableCreated =
-                          listing && !marketplaceItemOwnsLocalCreatedPackage(listing)
-                            ? null
-                            : (findPackableCreatedPlugin(installedPlugins, [
-                                plugin.raw.spec.source.pluginKey,
-                                createdPluginSlug(plugin),
-                                plugin.name,
-                                ownedMarketplace?.name,
-                                ownedMarketplace?.displayName,
-                              ]) ?? (isPackableCreatedPlugin(plugin) ? plugin : null))
-                        const ownerActions = resolvePluginOwnerActions({
-                          isLocalCreated: Boolean(packableCreated),
-                          ownedListing: ownedMarketplace ?? listing,
-                        })
-                        return (
-                          <InstalledPluginRow
-                            key={plugin.id}
-                            plugin={plugin}
-                            marketplaceItem={marketplaceItem}
-                            accountToggle={isCloudManagedInstalledPlugin(plugin.raw)}
-                            accountUninstall={pluginUninstallScope(plugin.raw) === 'account'}
-                            availableUpdate={update ?? versionHint ?? undefined}
-                            updating={updatingPluginId === plugin.id}
-                            updateDisabled={updatingPluginId !== null || !currentDeviceId}
-                            onUpdate={
-                              update
-                                ? async () => {
-                                    const expectedCurrentReleaseId =
-                                      await preparePublishedPluginUpdate(update.id)
-                                    if (expectedCurrentReleaseId === null) return
-                                    setPendingUpdate({
-                                      id: plugin.id,
-                                      name: plugin.name,
-                                      releaseId: update.releaseId,
-                                      expectedCurrentReleaseId,
-                                      version: update.version,
-                                    })
-                                  }
-                                : undefined
-                            }
-                            onOpen={() => openInstalledPluginDetail(plugin)}
-                            onTry={() => tryPluginInChat(plugin.raw)}
-                            onPublish={
-                              ownerActions.showShareAction
-                                ? () => openOwnerPublicationDetail(plugin)
-                                : undefined
-                            }
-                            publishLabel={t('workbench.plugins_publish_to_marketplace', '发布')}
-                            onShare={
-                              ownerActions.canManageAccess
-                                ? () => openOwnerPublicationDetail(plugin)
-                                : undefined
-                            }
-                            shareLabel={t('workbench.plugins_manage_access', '管理权限')}
-                            onCopy={
-                              marketplaceItem?.accessRole === 'recipient' &&
-                              marketplaceItem.allowCopy
-                                ? async () => {
-                                    const copied = await copyMarketplacePlugin(marketplaceItem)
-                                    if (copied) openInstalledPluginDetail(copied)
-                                  }
-                                : undefined
-                            }
-                            onToggle={() => toggleInstalledPlugin(plugin.id)}
-                            onUninstall={() => requestUninstallPlugin(plugin.id, plugin.name)}
-                            isUninstalling={uninstallingPluginIds.has(plugin.id)}
-                          />
-                        )
-                      })}
-                    </PluginManagementList>
-                  ) : (
-                    <div
-                      data-testid="plugin-management-empty-state"
-                      className="rounded-[14px] border border-dashed border-border/35 bg-background px-[42px] py-[42px] text-center text-text-muted"
-                    >
-                      <strong className="mb-1.5 block font-medium text-text-primary">
-                        {t('workbench.plugins_no_installed_plugins', '还没有安装插件')}
-                      </strong>
-                      <p className="mb-3.5 text-sm leading-5">
-                        {t(
-                          'workbench.plugins_no_installed_plugins_hint',
-                          '安装后的插件会集中显示在这里。'
-                        )}
-                      </p>
-                      <ControlButton
-                        variant="unstyled"
-                        type="button"
-                        data-testid="plugin-management-browse-marketplace-button"
-                        className="inline-flex h-[31px] items-center rounded-lg bg-surface px-2.5 text-sm font-medium text-text-primary transition-colors hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/20"
-                        onClick={() => navigateTo('/plugins')}
-                      >
-                        {t('workbench.plugins_browse_marketplace', '浏览插件市场')}
-                      </ControlButton>
-                    </div>
-                  )
-                }
-              </PluginManagementInventory>
-            </PluginDeviceProvider>
+    <ManagementLayout
+      kind="plugin"
+      sidebarCollapsed={sidebarCollapsed}
+      topBarLeftActions={topBarLeftActions}
+      backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
+      title={t('workbench.plugins_manage_plugins', '管理插件')}
+      description={t('workbench.plugins_manage_plugins_description', '管理已安装插件。')}
+      onBack={() => navigateTo('/plugins')}
+      overlays={
+        <>
+          {pluginOperationNoticeOverlay}
+          {pendingUpdate && (
+            <ConfirmDialog
+              open
+              title={t('workbench.plugins_update_title_named', { name: pendingUpdate.name })}
+              description={t('workbench.plugin_device_update_confirm')}
+              cancelLabel={t('common.cancel', '取消')}
+              confirmLabel={t('workbench.plugins_update_target_version', {
+                version: pendingUpdate.version.replace(/^v/i, ''),
+              })}
+              confirmTestId="plugin-management-update-confirm"
+              dialogTestId="plugin-management-update-dialog"
+              onClose={() => setPendingUpdate(null)}
+              onConfirm={() => {
+                setPendingUpdate(null)
+                void updatePublishedPlugin(
+                  pendingUpdate.id,
+                  pendingUpdate.releaseId,
+                  pendingUpdate.expectedCurrentReleaseId
+                )
+              }}
+            />
           )}
-        />
-      </div>
-      {pluginOperationNoticeOverlay}
-      {pendingUpdate && (
-        <ConfirmDialog
-          open
-          title={t('workbench.plugins_update_title_named', { name: pendingUpdate.name })}
-          description={t('workbench.plugin_device_update_confirm')}
-          cancelLabel={t('common.cancel', '取消')}
-          confirmLabel={t('workbench.plugins_update_target_version', {
-            version: pendingUpdate.version.replace(/^v/i, ''),
-          })}
-          confirmTestId="plugin-management-update-confirm"
-          dialogTestId="plugin-management-update-dialog"
-          onClose={() => setPendingUpdate(null)}
-          onConfirm={() => {
-            setPendingUpdate(null)
-            void updatePublishedPlugin(
-              pendingUpdate.id,
-              pendingUpdate.releaseId,
-              pendingUpdate.expectedCurrentReleaseId
-            )
-          }}
-        />
-      )}
-      {pendingUninstall && (
-        <UninstallPluginDialog
-          pluginName={pendingUninstall.name}
-          scope={pendingUninstall.scope}
-          onCancel={() => setPendingUninstall(null)}
-          onConfirm={confirmUninstallPlugin}
-        />
-      )}
-    </main>
+          {pendingUninstall && (
+            <UninstallPluginDialog
+              pluginName={pendingUninstall.name}
+              scope={pendingUninstall.scope}
+              onCancel={() => setPendingUninstall(null)}
+              onConfirm={confirmUninstallPlugin}
+            />
+          )}
+        </>
+      }
+    >
+      <PluginManagementTabs
+        key={initialTab}
+        initialTab={desktopTabs ? initialTab : 'codex'}
+        onSelect={next => {
+          onCloseMcpShortcut?.()
+          setActiveTab(next)
+        }}
+        coreDsh={
+          desktopTabs && <CoreDshPluginManagementSection onCreatePlugin={onCreateWeworkPlugin} />
+        }
+        mcp={desktopTabs && <CustomMcpManagement onCloseShortcut={onCloseMcpShortcut} />}
+        marketplaces={
+          desktopTabs && (
+            <PluginMarketplaceManagement
+              api={localPluginApi}
+              checkingMarketplaces={checkingMarketplaces}
+              onCheck={checkGitMarketplace}
+              onSourcesLoaded={reconcileGitMarketplaceSources}
+              onRemoved={removeConfiguredMarketplaceFromInventory}
+              onReconcile={() => void refresh()}
+            />
+          )
+        }
+        codex={() => (
+          <PluginDeviceProvider>
+            <PluginManagementInventory installed={installedPlugins} loading={isLoadingPlugins}>
+              {visible =>
+                isLoadingPlugins ? (
+                  <div className="py-10 text-sm text-text-secondary">
+                    {t('workbench.plugins_loading_plugins', '正在加载插件')}
+                  </div>
+                ) : installedPlugins.length > 0 ? (
+                  <PluginManagementList testId="plugin-management-installed-list">
+                    {visible.map(plugin => {
+                      const marketplaceItem = plugin.raw.spec.pluginId
+                        ? marketplaceById.get(String(plugin.raw.spec.pluginId))
+                        : undefined
+                      const listing =
+                        marketplaceItem ?? findMarketplaceItemForInstalled(plugin, marketplaceItems)
+                      const update = resolvePublishedPluginUpdate(
+                        plugin,
+                        findMarketplaceItemForInstalled(plugin, publishedMarketplaceItems)
+                      )
+                      const versionHint = findGitMarketplaceVersionHint(
+                        plugin.raw,
+                        gitMarketplaceVersions
+                      )
+                      const ownedMarketplace = findOwnedMarketplacePlugin(plugin)
+                      const packableCreated =
+                        listing && !marketplaceItemOwnsLocalCreatedPackage(listing)
+                          ? null
+                          : (findPackableCreatedPlugin(installedPlugins, [
+                              plugin.raw.spec.source.pluginKey,
+                              createdPluginSlug(plugin),
+                              plugin.name,
+                              ownedMarketplace?.name,
+                              ownedMarketplace?.displayName,
+                            ]) ?? (isPackableCreatedPlugin(plugin) ? plugin : null))
+                      const ownerActions = resolvePluginOwnerActions({
+                        isLocalCreated: Boolean(packableCreated),
+                        ownedListing: ownedMarketplace ?? listing,
+                      })
+                      return (
+                        <InstalledPluginRow
+                          key={plugin.id}
+                          plugin={plugin}
+                          marketplaceItem={marketplaceItem}
+                          accountToggle={isCloudManagedInstalledPlugin(plugin.raw)}
+                          accountUninstall={pluginUninstallScope(plugin.raw) === 'account'}
+                          availableUpdate={update ?? versionHint ?? undefined}
+                          updating={updatingPluginId === plugin.id}
+                          updateDisabled={updatingPluginId !== null || !currentDeviceId}
+                          onUpdate={
+                            update
+                              ? async () => {
+                                  const expectedCurrentReleaseId =
+                                    await preparePublishedPluginUpdate(update.id)
+                                  if (expectedCurrentReleaseId === null) return
+                                  setPendingUpdate({
+                                    id: plugin.id,
+                                    name: plugin.name,
+                                    releaseId: update.releaseId,
+                                    expectedCurrentReleaseId,
+                                    version: update.version,
+                                  })
+                                }
+                              : undefined
+                          }
+                          onOpen={() => openInstalledPluginDetail(plugin)}
+                          onTry={() => tryPluginInChat(plugin.raw)}
+                          onPublish={
+                            ownerActions.showShareAction
+                              ? () => openOwnerPublicationDetail(plugin)
+                              : undefined
+                          }
+                          publishLabel={t('workbench.plugins_publish_to_marketplace', '发布')}
+                          onShare={
+                            ownerActions.canManageAccess
+                              ? () => openOwnerPublicationDetail(plugin)
+                              : undefined
+                          }
+                          shareLabel={t('workbench.plugins_manage_access', '管理权限')}
+                          onCopy={
+                            marketplaceItem?.accessRole === 'recipient' && marketplaceItem.allowCopy
+                              ? async () => {
+                                  const copied = await copyMarketplacePlugin(marketplaceItem)
+                                  if (copied) openInstalledPluginDetail(copied)
+                                }
+                              : undefined
+                          }
+                          onToggle={() => toggleInstalledPlugin(plugin.id)}
+                          onUninstall={() => requestUninstallPlugin(plugin.id, plugin.name)}
+                          isUninstalling={uninstallingPluginIds.has(plugin.id)}
+                        />
+                      )
+                    })}
+                  </PluginManagementList>
+                ) : (
+                  <div
+                    data-testid="plugin-management-empty-state"
+                    className="rounded-[14px] border border-dashed border-border/35 bg-background px-[42px] py-[42px] text-center text-text-muted"
+                  >
+                    <strong className="mb-1.5 block font-medium text-text-primary">
+                      {t('workbench.plugins_no_installed_plugins', '还没有安装插件')}
+                    </strong>
+                    <p className="mb-3.5 text-sm leading-5">
+                      {t(
+                        'workbench.plugins_no_installed_plugins_hint',
+                        '安装后的插件会集中显示在这里。'
+                      )}
+                    </p>
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      data-testid="plugin-management-browse-marketplace-button"
+                      className="inline-flex h-[31px] items-center rounded-lg bg-surface px-2.5 text-sm font-medium text-text-primary transition-colors hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/20"
+                      onClick={() => navigateTo('/plugins')}
+                    >
+                      {t('workbench.plugins_browse_marketplace', '浏览插件市场')}
+                    </ControlButton>
+                  </div>
+                )
+              }
+            </PluginManagementInventory>
+          </PluginDeviceProvider>
+        )}
+      />
+    </ManagementLayout>
   )
 }

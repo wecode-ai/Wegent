@@ -1,6 +1,6 @@
 import { TextField, SegmentedControl, Checkbox } from '@wegent/collaboration/controls'
 import { ActionMenu } from '@/components/common/ActionMenu'
-import { SkillIcon, SkillCard, SkillDetails, ManageSkills, type SkillCommand } from './SkillCards'
+import { SkillIcon, SkillCard, SkillDetails, type SkillCommand } from './SkillCards'
 import { SkillEditor, SkillShare } from './SkillEditor'
 import {
   localIndex,
@@ -47,6 +47,7 @@ import { queueStandaloneSkillTrial } from '@/features/plugins/pluginTrial'
 import { navigateTo } from '@/lib/navigation'
 import { forgetInstallation, originOf, rememberOrigin, type SkillOrigin } from './skillOrigin'
 
+import { sources, useSkillMarketNavigation, type MarketLocation } from './skillMarketNavigation'
 import { SkillInstallDialog } from './SkillInstallDialog'
 
 const EMPTY_SKILLS: StandaloneSkill[] = []
@@ -63,9 +64,17 @@ function createSkillInventoryResource(projectPath: string) {
   })
 }
 
-export function SkillsPanel() {
+export function SkillsPanel({ returning }: { returning?: boolean }) {
+  const navigation = useSkillMarketNavigation()
   const cloud = useSkillCloud()
-  return <SkillMarket key={cloud?.account ?? 'local'} cloud={cloud} />
+  return (
+    <SkillMarket
+      key={cloud?.account ?? 'local'}
+      cloud={cloud}
+      previous={returning ? navigation.previous : undefined}
+      manage={navigation.manage}
+    />
+  )
 }
 type Selection = {
   row: MarketRow
@@ -73,19 +82,25 @@ type Selection = {
   document?: SkillDocument
   access?: PluginAccessResponse
 }
-const sources = ['all', 'wegent', 'shared', 'created', 'imported'] as const
-function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
+function SkillMarket({
+  cloud,
+  previous,
+  manage,
+}: {
+  cloud: SkillCloud | null
+  previous?: MarketLocation
+  manage(location: MarketLocation): void
+}) {
   const { t } = useTranslation('capabilities')
-  const [projectPath, setProjectPath] = useState('')
-  const [filter, setFilter] = useState<(typeof sources)[number]>('all')
-  const [query, setQuery] = useState('')
+  const [projectPath, setProjectPath] = useState(previous?.projectPath ?? '')
+  const [filter, setFilter] = useState<(typeof sources)[number]>(previous?.filter ?? 'all')
+  const [query, setQuery] = useState(previous?.query ?? '')
   const [pending, setPending] = useState('')
   const [actionError, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [kind, setKind] = useState<'git' | 'local' | 'draft' | null>(null)
   const [selection, select] = useState<Selection | null>(null)
-  const [managing, manage] = useState(false)
-  const [hideSetup, setHideSetup] = useState(false)
+  const [hideSetup, setHideSetup] = useState(previous?.hideSetup ?? false)
   const [removing, setRemoving] = useState<StandaloneSkill | null>(null)
   const skillResource = useMemo(() => createSkillInventoryResource(projectPath), [projectPath])
   const [homeResource] = useState(() => createAsyncResource('capability-home', readCapabilityHome))
@@ -106,7 +121,14 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
     () => localIndex(skills, home, projectPath),
     [skills, home, projectPath]
   )
-  const market = useSkillMarket(cloud, inventory, home, projectPath, snapshot.data?.publications)
+  const market = useSkillMarket(
+    cloud,
+    inventory,
+    home,
+    projectPath,
+    snapshot.data?.publications,
+    previous
+  )
   const loading = !snapshot.settled && snapshot.status !== 'error'
   const error =
     actionError ||
@@ -118,7 +140,7 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
   const refresh = useCallback(async () => {
     await Promise.all([skillResource.reload(), homeResource.reload()])
   }, [skillResource, homeResource])
-  const [page, setPage] = useState(0)
+  const [page, setPage] = useState(previous?.page ?? 0)
   async function toggle(skill: StandaloneSkill) {
     setPending(skill.path)
     setError('')
@@ -162,7 +184,19 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
       setError(t('useFailed'))
     }
   }
-  const [marketQuery, setMarketQuery] = useState('')
+  const [marketQuery, setMarketQuery] = useState(previous?.marketQuery ?? '')
+  const openManagement = () =>
+    manage({
+      projectPath,
+      filter,
+      query,
+      hideSetup,
+      page,
+      view: market.view,
+      history: market.history,
+      keyword: market.keyword,
+      marketQuery,
+    })
   const index = useMemo(
     () =>
       market.items.map(row => ({
@@ -430,7 +464,7 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
             variant="outline"
             data-testid="skills-manage"
             disabled={busy}
-            onClick={() => manage(true)}
+            onClick={openManagement}
           >
             <SlidersHorizontal />
             {t('manage')}
@@ -461,7 +495,7 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
               size="sm"
               variant="ghost"
               data-testid="skills-more-installed"
-              onClick={() => manage(true)}
+              onClick={openManagement}
             >
               +{installed.length - 10}
             </Button>
@@ -620,9 +654,6 @@ function SkillMarket({ cloud }: { cloud: SkillCloud | null }) {
             {t('nextSource')}
           </Button>
         </div>
-      )}
-      {managing && (
-        <ManageSkills rows={installed} busy={busy} act={act} close={() => manage(false)} />
       )}
       {selection && (selection.mode === 'details' || selection.mode === 'config') && (
         <SkillDetails

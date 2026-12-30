@@ -161,5 +161,11 @@
   "previousSource": "Previous Wegent results",
   "nextSource": "Next Wegent results",
   "snapshotLimit": "Shared content exceeds 32 KB. Shorten the description or instructions.",
-  "useConfigured": "Setup complete, use skill"
+  "useConfigured": "Setup complete, use skill",
+  "backToMarket": "Back to skill marketplace",
+  "manageDescription": "Manage installed standalone skills by device. Changes apply to new tasks on the selected device.",
+  "stateFilter": "Filter skills by status",
+  "peerSkills": "This client only reports available skills. Enable or disable them on that device.",
+  "deviceEmpty": "No standalone skills on this device.",
+  "remoteSkill": "Device skill"
 }

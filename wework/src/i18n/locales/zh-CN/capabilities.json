@@ -161,5 +161,11 @@
   "previousSource": "上一批 Wegent 技能",
   "nextSource": "下一批 Wegent 技能",
   "snapshotLimit": "分享内容超过 32 KB，请精简描述或指令后再试。",
-  "useConfigured": "已配置，使用技能"
+  "useConfigured": "已配置，使用技能",
+  "backToMarket": "返回技能市场",
+  "manageDescription": "按设备管理已安装的独立技能。启用或停用后，对该设备的新任务生效。",
+  "stateFilter": "筛选技能状态",
+  "peerSkills": "此客户端只提供当前可用的技能。请在该设备上启用或停用技能。",
+  "deviceEmpty": "该设备上没有独立技能。",
+  "remoteSkill": "设备技能"
 }

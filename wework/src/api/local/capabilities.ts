@@ -1,3 +1,4 @@
+import { isPluginSkill } from '@/providers/skillOwnership'
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
 import { withTemporaryLocalFile } from './localAttachments'
@@ -56,9 +57,7 @@ export function readCapabilityHome() {
   return inventory().readHome()
 }
 
-export function isPluginSkill(skill: StandaloneSkill): boolean {
-  return Boolean(skill.pluginId) || skill.path.replaceAll('\\', '/').includes('/plugins/')
-}
+export { isPluginSkill }
 export function canRemoveSkill(
   skill: StandaloneSkill,
   home: string,

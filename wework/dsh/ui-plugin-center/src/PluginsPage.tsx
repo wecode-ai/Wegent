@@ -120,6 +120,7 @@ export function PluginsPage({ routeSearch = '' }: { routeSearch?: string }) {
             }
           >
             <PluginsWorkspace
+              initialSkills={new URLSearchParams(routeSearch).get('tab') === 'skills'}
               pluginReference={pluginReference}
               cloudMarketplaceAvailable={cloudMarketplaceAvailable}
               cloudApiBaseUrl={cloudConnection.apiBaseUrl || runtime.apiBaseUrl}

@@ -6,6 +6,9 @@ import type {
 } from '@/types/api'
 import type { createPluginApi } from '@/api/plugins'
 import { sharedSkill, verifyShare, publishSkill } from '@/api/skillSharing'
+import { SkillManagementList } from './SkillManagementWorkspace'
+import { createDeviceSkills } from './deviceSkills'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { localIndex } from './skillMarket'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
@@ -138,13 +141,12 @@ describe('Plugins capability workspace', () => {
       ],
       errors: [],
     })
-    render(
-      <CapabilityWorkspace>
-        <div>Existing marketplace</div>
-      </CapabilityWorkspace>
-    )
-    fireEvent.click(screen.getByTestId('capability-tab-skills'))
-    fireEvent.click(await screen.findByTestId('skills-manage'))
+    const resource = createDeviceSkills({} as WorkbenchServices, 'here', 'local', '')
+    const unsubscribe = resource.subscribe(() => {})
+    await waitFor(() => expect(resource.getSnapshot().status).toBe('ready'))
+    const data = resource.getSnapshot().data!
+    unsubscribe()
+    render(<SkillManagementList rows={data.rows} busy={false} toggle={vi.fn()} />)
     expect(await screen.findByTestId('skill-toggle-0')).toHaveAccessibleName(
       /Disable weekly-report|停用 weekly-report/
     )

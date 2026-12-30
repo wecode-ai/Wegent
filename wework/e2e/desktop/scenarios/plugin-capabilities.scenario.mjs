@@ -45,6 +45,9 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
       assert.equal(await readFile(join(installed, 'scripts/check.txt'), 'utf8'), 'complete package')
       await fill('skills-search', 'capability-e2e')
       await click('skills-manage')
+      await wait('skills-management-page-content')
+      await wait('skills-device-header')
+      await wait('skills-manage-search')
       await fill('skills-manage-search', 'capability-e2e')
       await wait('skill-toggle-0')
       await click('skill-toggle-0')
@@ -59,7 +62,14 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
         '[data-testid="skill-toggle-0"][aria-checked="true"]:not(:disabled)',
         { timeoutMs: 5000 }
       )
-      await click('skills-manage-dialog-close')
+      await click('skills-management-state-filter')
+      await click('skills-management-state-filter-option-disabled')
+      await wait('skills-management-page-content', '没有匹配')
+      await click('skills-management-state-filter')
+      await click('skills-management-state-filter-option-enabled')
+      await wait('skill-toggle-0')
+      await click('skills-management-back-button')
+      await wait('skills-panel', 'capability-e2e')
       await captureScreenshot(
         control,
         'standalone-skills.png',

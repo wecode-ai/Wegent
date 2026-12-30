@@ -17,6 +17,7 @@ import {
   localCompatibility,
   type PreviewCheck,
 } from './skillCompatibility'
+import type { MarketLocation } from './skillMarketNavigation'
 import { installation, originOf, type SkillOrigin } from './skillOrigin'
 
 export function useSkillCloud() {
@@ -216,11 +217,12 @@ export function useSkillMarket(
   inventory: Inventory,
   home: string,
   projectPath: string,
-  publications?: ReadonlyMap<string, SkillOrigin>
+  publications?: ReadonlyMap<string, SkillOrigin>,
+  previous?: MarketLocation
 ) {
-  const [view, setView] = useState<SkillSourceView>('available')
-  const [history, setHistory] = useState([''])
-  const [keyword, setKeyword] = useState('')
+  const [view, setView] = useState<SkillSourceView>(previous?.view ?? 'available')
+  const [history, setHistory] = useState(previous?.history ?? [''])
+  const [keyword, setKeyword] = useState(previous?.keyword ?? '')
   const [checks, setChecks] = useState(() => new Map<string, PreviewCheck>())
   const cursor = history.at(-1) ?? ''
   const resource = useMemo(

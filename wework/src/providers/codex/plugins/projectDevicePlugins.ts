@@ -33,6 +33,8 @@ import {
   resolveRemoteInstallPluginNames,
   isRetriablePluginInstallCandidateError,
 } from './localPluginApi'
+import { isPluginSkill } from '../../skillOwnership'
+import { createSkillInventory } from './skillInventory'
 import { remotePluginInstallation } from './pluginInstallation'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
 import i18n from '@/i18n'
@@ -179,6 +181,7 @@ export function createRemoteProjectDevicePluginApi(
     if (revision !== generation) throw new Error(i18n.t('common:workbench.project_runtime_changed'))
     if (!available) throw new Error(i18n.t('common:workbench.project_device_offline_settings'))
   }
+  const remoteSkills = createSkillInventory(request)
   const installedInventory = async () => {
     ensureSameRuntime(generation)
     if (support === 'unsupported') throw new ProjectPluginsUnsupportedError()
@@ -230,6 +233,28 @@ export function createRemoteProjectDevicePluginApi(
       setEnabled,
       () => generation
     ),
+    async readRemoteSkills() {
+      const revision = generation
+      const account = getPluginMarketplaceAccountEpoch()
+      const assertCurrent = () => {
+        ensureSameRuntime(revision)
+        if (account !== getPluginMarketplaceAccountEpoch())
+          throw new ExpiredPluginInventoryRequest()
+      }
+      assertCurrent()
+      const result = await remoteSkills.list(undefined, true)
+      assertCurrent()
+      const members = new WeakSet(result.skills)
+      return {
+        ...result,
+        async setEnabled(skill, enabled) {
+          assertCurrent()
+          if (!members.has(skill) || isPluginSkill(skill)) throw new ExpiredPluginInventoryRequest()
+          await remoteSkills.setEnabled(skill.path, enabled)
+          assertCurrent()
+        },
+      }
+    },
     observeDevice(device) {
       const revision = projectEditingDeviceRevision(device)
       if (revision === deviceRevision) return
