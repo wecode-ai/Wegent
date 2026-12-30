@@ -88,7 +88,7 @@ describe('conversation diagnostics', () => {
     expect(snapshot.complete).toBe(true)
     expect(snapshot.phases).toHaveLength(4)
     for (const phase of snapshot.phases) {
-      expect(Object.keys(phase.components)).toHaveLength(12)
+      expect(Object.keys(phase.components)).toHaveLength(16)
       expect(phase.components['message-list']).toEqual({
         renderCount: 500,
         presentationActiveRenderCount: 0,
