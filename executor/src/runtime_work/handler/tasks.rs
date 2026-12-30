@@ -1262,6 +1262,7 @@ impl RuntimeWorkRpcHandler {
             self.persist_initial_message_sequence(&local_task_id, batch)
                 .await?;
         }
+        let antigravity_acp = acp_turns::is_antigravity_acp_task(&link);
         let mut runtime_handle = runtime_handle_json(&link);
         {
             // Owner admissions publish under the queue lock and cancellation
@@ -1352,7 +1353,7 @@ impl RuntimeWorkRpcHandler {
         self.schedule_worktree_prune();
         let claude = is_claude_runtime(&runtime);
         let mut turn = SpawnTurnRequest::new(local_task_id.clone(), runtime.clone(), request);
-        if claude {
+        if claude || antigravity_acp {
             self.prepare_claude_goal(&local_task_id, &mut turn.request, &payload);
         } else if is_codex_runtime(&runtime) {
             turn.initial_thread_goal = initial_thread_goal_from_payload(&payload);
@@ -2953,6 +2954,11 @@ impl RuntimeWorkRpcHandler {
             if let Some(link) = existing_link.as_ref().filter(|_| !handoff_committed) {
                 restore_claude_launch_settings(&mut request, link, ClaudeContinuation::Send)?;
             }
+            self.prepare_claude_goal(&local_task_id, &mut request, &payload);
+        } else if existing_link
+            .as_ref()
+            .is_some_and(acp_turns::is_antigravity_acp_task)
+        {
             self.prepare_claude_goal(&local_task_id, &mut request, &payload);
         }
         if let Some((scope, generation)) = portable_scope {

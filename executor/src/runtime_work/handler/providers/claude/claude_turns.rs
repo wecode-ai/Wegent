@@ -340,6 +340,8 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let stored_goal = claude_goal_value(local_task_id, &goal, Some(objective.clone()));
+        let goal_identity =
+            crate::runtime_work::handler::control::connection_events::goal_identity(&stored_goal);
         self.store.update_task(local_task_id, |link| {
             // Only admission can give the replacement a running recovery record.
             link.goal_execution_status = None;
@@ -351,7 +353,22 @@ impl RuntimeWorkRpcHandler {
         request
             .extra
             .insert("claude_goal_invocation".to_owned(), Value::Bool(true));
-        request.prompt = Value::String(format!("/goal {objective}"));
+        request
+            .extra
+            .insert("claude_goal_identity".to_owned(), goal_identity);
+        let prompt = if objective
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/goal"))
+            && objective[5..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+        {
+            objective
+        } else {
+            format!("/goal {objective}")
+        };
+        request.prompt = Value::String(prompt);
     }
 
     pub(super) fn get_claude_goal(&self, link: &RuntimeTaskLink) -> Option<Value> {
@@ -403,12 +420,13 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn clear_claude_goal(&self, link: &RuntimeTaskLink) -> bool {
         let mut cleared = false;
-        self.store.update_task(&link.local_task_id, |stored| {
-            cleared = stored.runtime_handle.get("goal").is_some();
-            set_claude_goal_in_handle(&mut stored.runtime_handle, None);
-            stored.goal_status = None;
-            stored.updated_at = now_ms();
-        });
+        self.store
+            .update_task_without_snapshot(&link.local_task_id, |stored| {
+                cleared = stored.runtime_handle.get("goal").is_some();
+                set_claude_goal_in_handle(&mut stored.runtime_handle, None);
+                stored.goal_status = None;
+                stored.updated_at = now_ms();
+            });
         cleared
     }
 
@@ -1039,7 +1057,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let settle_goal = sink.runtime == "claude_code"
+        let settle_goal = matches!(sink.runtime, "claude_code" | "acp")
             && matches!(outcome, ExecutionOutcome::Completed { .. })
             && !super::personal_pipeline::is_pipeline_turn(request);
         let mut completed_goal = None;
@@ -1083,14 +1101,19 @@ impl RuntimeWorkRpcHandler {
                         );
                     }
                     if settle_goal {
-                        let current = launched_goal.as_ref().filter(|claim| {
-                            self.active_goal_turns
-                                .lock()
-                                .expect("active Goal turn map poisoned")
-                                .get(id)
-                                .is_some_and(|turn| claim.owns(turn))
-                        });
-                        completed_goal = complete_claude_goal(link, current, timestamp);
+                        if sink.runtime == "claude_code" {
+                            let current = launched_goal.as_ref().filter(|claim| {
+                                self.active_goal_turns
+                                    .lock()
+                                    .expect("active Goal turn map poisoned")
+                                    .get(id)
+                                    .is_some_and(|turn| claim.owns(turn))
+                            });
+                            completed_goal = complete_claude_goal(link, current, timestamp);
+                        } else if sink.runtime == "acp" && is_claude_goal_invocation(request) {
+                            completed_goal =
+                                complete_acp_goal(link, claude_goal_identity(request), timestamp);
+                        }
                     }
                 },
             )
@@ -1148,11 +1171,16 @@ impl RuntimeWorkRpcHandler {
             return true;
         }
         if let Some(goal) = completed_goal.filter(|_| recorded.is_some()) {
-            self.retire_claude_goal_turn(id, launched_goal.as_ref());
-            self.emit_claude_runtime_event(
+            if sink.runtime == "claude_code" {
+                self.retire_claude_goal_turn(id, launched_goal.as_ref());
+            }
+            super::super::events::emit_shell_response_event(
+                &self.event_tx,
+                &self.device_id,
+                sink.runtime,
+                "runtime.goal.updated",
                 id,
                 request,
-                "runtime.goal.updated",
                 json!({"thread_id": id, "turn_id": request.subtask_id, "goal": goal}),
             );
         }
@@ -1173,6 +1201,7 @@ impl RuntimeWorkRpcHandler {
         settled
     }
 
+    #[cfg(test)]
     fn emit_claude_runtime_event(
         &self,
         local_task_id: &str,
@@ -1298,6 +1327,31 @@ impl ClaudeGoalClaim {
     }
 }
 
+fn complete_acp_goal(
+    link: &mut RuntimeTaskLink,
+    expected_identity: Option<&Value>,
+    timestamp: i64,
+) -> Option<Value> {
+    let expected_identity = expected_identity?;
+    let current_goal = link.runtime_handle.get("goal")?;
+    if goal_identity(current_goal) != *expected_identity {
+        return None;
+    }
+    let goal = link
+        .runtime_handle
+        .get_mut("goal")
+        .and_then(Value::as_object_mut)?;
+    if goal.get("status").and_then(Value::as_str) != Some("active") {
+        return None;
+    }
+    goal.insert("status".to_owned(), Value::String("complete".to_owned()));
+    goal.insert("updatedAt".to_owned(), Value::Number(timestamp.into()));
+    link.goal_status = Some("complete".to_owned());
+    link.goal_execution_status = None;
+    link.updated_at = timestamp;
+    Some(Value::Object(goal.clone()))
+}
+
 fn complete_claude_goal(
     link: &mut RuntimeTaskLink,
     launched_goal: Option<&ClaudeGoalClaim>,
@@ -1372,6 +1426,10 @@ pub(super) fn is_claude_goal_invocation(request: &ExecutionRequest) -> bool {
         .get("claude_goal_invocation")
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+fn claude_goal_identity(request: &ExecutionRequest) -> Option<&Value> {
+    request.extra.get("claude_goal_identity")
 }
 
 fn is_claude_slash_command_prompt(request: &ExecutionRequest) -> bool {

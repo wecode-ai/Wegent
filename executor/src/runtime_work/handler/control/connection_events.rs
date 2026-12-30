@@ -426,6 +426,27 @@ impl RuntimeWorkRpcHandler {
         self.save_event_subscription_replacing(id, record, &[])
     }
 
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn save_event_subscription_for_test(
+        &self,
+        id: &str,
+        record: &Value,
+    ) -> Result<(), AppIpcError> {
+        self.save_event_subscription(id, record)
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn read_event_subscription_for_test(
+        &self,
+        id: &str,
+    ) -> Result<Value, AppIpcError> {
+        event_store::read(
+            &self.event_subscription_path(),
+            event_store::Scope::Row("operations", id),
+            |state| Ok(state["operations"][id].clone()),
+        )
+    }
+
     fn save_event_subscription_replacing(
         &self,
         id: &str,

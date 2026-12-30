@@ -1,5 +1,5 @@
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
-import { ChevronDown, ClipboardList, Clock3, CornerDownRight, Zap } from 'lucide-react'
+import { ChevronDown, ClipboardList, Clock3, CornerDownRight, Network, Zap } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { composerActionDensity, composerIconActionDensity } from '../controls/recipes'
 import { ActionMenu } from '../controls/ActionMenu'
@@ -71,6 +71,9 @@ export interface ComposerToolbarProps {
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
+  onClearSwarmMode?: () => void
   onSetGoal?: () => void
   onConfigureSupervisor?: () => void
   supervisorEnabled?: boolean
@@ -129,6 +132,9 @@ export function ComposerToolbar({
   planModeActive = false,
   onSetPlanMode,
   onClearPlanMode,
+  swarmModeActive = false,
+  onSetSwarmMode,
+  onClearSwarmMode,
   onSetGoal,
   onConfigureSupervisor,
   supervisorEnabled = false,
@@ -247,6 +253,7 @@ export function ComposerToolbar({
             onDraw={showAttachmentActions ? onDraw : undefined}
             showAttachmentActions={showAttachmentActions}
             onSetPlanMode={showExecutionTools && !planModeActive ? onSetPlanMode : undefined}
+            onSetSwarmMode={showExecutionTools && !swarmModeActive ? onSetSwarmMode : undefined}
             onSetGoal={showExecutionTools || !showAttachmentActions ? onSetGoal : undefined}
             onConfigureSupervisor={showExecutionTools ? onConfigureSupervisor : undefined}
             supervisorEnabled={showExecutionTools && supervisorEnabled}
@@ -276,6 +283,18 @@ export function ComposerToolbar({
                 cancelLabel={t('workbench.disable_plan_mode', '关闭计划模式')}
                 disabled={disabled}
                 onCancel={onClearPlanMode}
+                title={t('workbench.collaboration_mode', '运行模式')}
+              />
+            ) : swarmModeActive ? (
+              <ComposerModePill
+                translate={t}
+                label={t('workbench.swarm_mode', '蜂群模式')}
+                icon={Network}
+                testId="swarm-mode-pill"
+                cancelTestId="cancel-swarm-mode-button"
+                cancelLabel={t('workbench.disable_swarm_mode', '关闭蜂群模式')}
+                disabled={disabled}
+                onCancel={onClearSwarmMode}
                 title={t('workbench.collaboration_mode', '运行模式')}
               />
             ) : null}
