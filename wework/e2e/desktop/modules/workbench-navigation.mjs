@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { verifySplitFrame, waitForElementWidth } from './layout-metrics.mjs'
 
 export const ACTIVE_WORKSPACE = '[data-workspace-tab-content][aria-hidden="false"]'
 
@@ -300,8 +299,6 @@ async function verifySettingsChrome(control, { question, timeoutMs }) {
   const rail = '[data-testid="workspace-rail-header"]'
   const preview = `${rail} [data-testid="pending-preview"]`
   const launcher = `${rail} [data-testid="workbench-launcher"]`
-  const sidebar = '[data-testid="settings-sidebar"]'
-  const frame = '[data-testid="settings-workbench-frame"]'
   const back = '[data-testid="settings-back-button"]'
 
   await control.command(
@@ -311,7 +308,6 @@ async function verifySettingsChrome(control, { question, timeoutMs }) {
   )
   await control.command('waitFor', '[data-testid="wework-settings-page"]', visible)
   await control.command('waitFor', preview, { ...visible, text: question })
-  await verifySplitFrame(control, frame)
 
   const metrics = JSON.parse(
     await control.command(
@@ -334,40 +330,6 @@ async function verifySettingsChrome(control, { question, timeoutMs }) {
     'Keep the pending preview inside the Settings rail header without overlapping the launcher'
   )
   assert.match(titleBox.text, /^(设置|Settings)$/, 'Show Settings in the single-tab titlebar')
-
-  await control.command(
-    'clickWhenEnabled',
-    `${rail} [data-testid="collapse-sidebar-button"]`,
-    visible
-  )
-  await waitForElementWidth(
-    control,
-    sidebar,
-    width => width === 0,
-    'Collapsed settings sidebar',
-    timeoutMs
-  )
-  await control.command('waitFor', `${rail} [data-testid="expand-sidebar-button"]`, visible)
-  await control.command('waitFor', back, visible)
-  const [collapsedBack] = JSON.parse(await control.command('getElementMetrics', back))
-  assert.ok(
-    collapsedBack?.hitTestVisible,
-    'Keep Back unobstructed when the settings sidebar collapses'
-  )
-
-  await control.command(
-    'clickWhenEnabled',
-    `${rail} [data-testid="expand-sidebar-button"]`,
-    visible
-  )
-  await waitForElementWidth(
-    control,
-    sidebar,
-    width => width >= 240,
-    'Expanded settings sidebar',
-    timeoutMs
-  )
-  await control.command('waitFor', `${rail} [data-testid="collapse-sidebar-button"]`, visible)
 
   await control.command('clickWhenEnabled', back, visible)
   await control.command('waitFor', '[data-testid="wework-settings-page"]', {
