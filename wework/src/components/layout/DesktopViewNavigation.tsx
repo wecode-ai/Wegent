@@ -147,7 +147,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
       <div className="mx-1 flex min-h-8 items-center gap-1 pl-2 pr-0.5 [container-type:inline-size]">
         <span
           data-testid="workspace-rail-brand"
-          className="truncate text-lg font-semibold text-text-primary [@container(width<232px)]:text-base"
+          className="truncate text-heading-sm font-semibold text-text-primary [@container(width<232px)]:text-base"
         >
           {t('workbench.brand')}
         </span>
@@ -168,12 +168,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
         }}
         render={<div className="contents" />}
       >
-        {/* Reserve 2.5em for a three-digit badge beside each counted label, even at zero. */}
+        {/* Cap badge reservations so the first tab retains at least 14% at large text sizes. */}
         <TabsList
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className={`mx-1 grid grid-cols-[minmax(0,1fr)_repeat(2,minmax(4.5em,1fr))_minmax(5.5em,1fr)] items-center gap-0 ${viewText}`}
+          className={`mx-1 grid grid-cols-[minmax(0,1fr)_repeat(2,minmax(min(4.5em,25%),1fr))_minmax(min(5.5em,36%),1fr)] items-center gap-0 ${viewText}`}
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab
