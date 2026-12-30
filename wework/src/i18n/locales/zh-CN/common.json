@@ -4629,7 +4629,6 @@
     "cloud_todo_status_in_review": "待评审",
     "cloud_todo_status_completed": "已完成",
     "cloud_project_bind_failed": "关联项目空间失败",
-    "cloud_project_restore_failed": "已解除关联，未能恢复之前的本地 Issue。",
     "cloud_project_context_load_failed": "读取项目空间关联失败",
     "task_board_change": "更改看板关联",
     "task_board_association_title": "加入「{{name}}」",

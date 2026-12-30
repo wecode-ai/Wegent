@@ -229,7 +229,8 @@ impl LocalTaskStore {
             .map(|(item, ..)| item.id.clone())
             .collect::<Vec<_>>();
         let mut bindings_by_issue: HashMap<String, Vec<TaskBinding>> = HashMap::new();
-        for binding in Self::list_task_bindings_from(&connection, &ids)? {
+        // This page only contains local Issues. External numbers can overlap their IDs.
+        for binding in Self::list_task_bindings_from(&connection, &ids, false)? {
             if viewer_ids.contains(&binding.task_user_id) {
                 if let Some(issue_id) = binding.loop_item_id.clone() {
                     bindings_by_issue.entry(issue_id).or_default().push(binding);
