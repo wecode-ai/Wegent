@@ -4,10 +4,6 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   harnessAppDecisionScope,
   registerHarnessAppTab,
-  storeHarnessAppAdditionalProxyTokens,
-  storeHarnessAppContextToken,
-  storeHarnessAppDecisionToken,
-  storeHarnessAppProxyToken,
   unregisterHarnessAppTab,
 } from './harnessAppTabs'
 import { registerAdditionalHarnessAppModels } from './harnessAppModelRoutes'
@@ -48,13 +44,10 @@ export async function startHarnessAppDevelopmentRuntime({
   missingWebUrlMessage,
 }: StartHarnessAppDevelopmentRuntimeInput): Promise<HarnessAppInstallation> {
   return runHarnessAppRuntimeOperation(installation.id, async () => {
-    // A stop queued ahead of this operation can invalidate the caller's running
-    // snapshot. Reuse a runtime only if the host still reports it as running.
-    if (installation.state === 'running') {
-      const current = (await harnessAppsApi.list()).find(item => item.id === installation.id)
-      if (!current) throw new Error('The Smart app installation no longer exists')
-      installation = current
-    }
+    // A different window can start or stop the installation while we wait.
+    const [current] = await harnessAppsApi.list(installation.id)
+    if (!current) throw new Error('The Smart app installation no longer exists')
+    installation = current
     if (installation.state === 'running' && installation.webUrl) {
       registerHarnessAppTab(installation)
       return installation
@@ -92,6 +85,9 @@ export async function startHarnessAppDevelopmentRuntime({
           : null
       const running = await harnessAppsApi.start({
         installationId: installation.id,
+        proxyToken: launch?.proxyToken,
+        additionalProxyTokens,
+        decisionToken: decisionLaunch?.token,
         modelBaseUrl: launch?.baseUrl ?? null,
         ...(additionalModels.length ? { additionalModels } : {}),
         contextBaseUrl: launch?.context?.baseUrl ?? null,
@@ -101,18 +97,6 @@ export async function startHarnessAppDevelopmentRuntime({
       })
       started = true
       if (!running.webUrl) throw new Error(missingWebUrlMessage)
-      if (launch) {
-        await storeHarnessAppProxyToken(installation.id, launch.proxyToken)
-      }
-      if (additionalProxyTokens.length) {
-        await storeHarnessAppAdditionalProxyTokens(installation.id, additionalProxyTokens)
-      }
-      if (launch?.context) {
-        await storeHarnessAppContextToken(installation.id, launch.context.token)
-      }
-      if (decisionLaunch) {
-        await storeHarnessAppDecisionToken(installation.id, decisionLaunch.token)
-      }
       registerHarnessAppTab(running)
       return running
     } catch (error) {

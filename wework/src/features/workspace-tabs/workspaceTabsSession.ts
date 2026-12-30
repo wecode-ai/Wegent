@@ -141,18 +141,16 @@ function loadPersistedTabs(
         workspaceTabsStorage(scope).getItem(workspaceTabsStorageKey(scope)) ?? 'null'
       ) as PersistedWorkspaceTabs | null
       if (parsed && Array.isArray(parsed.tabs)) {
-        const tabs = parsed.tabs
-          .filter(validTab)
-          .map(tab => titles.restore(normalizePersistedTab(tab, labels)))
+        const tabs = parsed.tabs.filter(validTab).map(tab => normalizePersistedTab(tab, labels))
         if (tabs.length > 0) {
+          const activeId = titles.restore(tabs) ?? parsed.activeTabId
           const requested = location.tabId
             ? tabs.find(tab => tab.id === location.tabId)
             : tabs.find(tab => tab.contentRoute === location.contentRoute)
           return {
             tabs,
             focused: sessionWindow && parsed.focused === true,
-            activeTabId:
-              requested?.id ?? tabs.find(tab => tab.id === parsed.activeTabId)?.id ?? tabs[0].id,
+            activeTabId: requested?.id ?? workspaceTabForId(tabs, activeId)?.id ?? tabs[0].id,
             closedTabs: [],
           }
         }
@@ -175,7 +173,9 @@ function loadPersistedTabs(
   const kind = inferWorkspaceTabKind(pathname)
   const matchingDefault = defaultTabs.find(
     tab =>
-      tab.kind === kind && (kind !== 'auxiliary' || tab.contentRoute.split('?', 1)[0] === pathname)
+      tab.kind === kind &&
+      (kind !== 'auxiliary' || tab.contentRoute.split('?', 1)[0] === pathname) &&
+      (!pathname.startsWith('/app/harness-') || !location.tabId || tab.id === location.tabId)
   )
   const routeTab = createWorkspaceTab(kind, labels, {
     id: location.tabId ?? matchingDefault?.id,
@@ -190,10 +190,12 @@ function loadPersistedTabs(
 }
 
 function sessionRestorableTabs(tabs: WorkspaceTab[]): WorkspaceTab[] {
-  return tabs.filter(tab => {
+  const restorable: WorkspaceTab[] = []
+  for (const tab of tabs) {
     const pathname = tab.contentRoute.split('?', 1)[0]
-    return resolveDshRoute(pathname)?.restorePolicy !== 'none'
-  })
+    if (resolveDshRoute(pathname)?.restorePolicy !== 'none') restorable.push(namedWorkspaceTab(tab))
+  }
+  return restorable
 }
 
 function workspaceTabsReducer(
@@ -381,7 +383,9 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       if (!state.tabs.some(tab => tab.fixed)) {
         const availableBootstrapTabs = state.tabs.filter(tab => !tab.fixed && !fixedIds.has(tab.id))
         for (const fixedTab of action.tabs) {
-          if (currentById.has(fixedTab.id)) continue
+          // A different Smart app tab at the same URL owns a real canvas.
+          if (currentById.has(fixedTab.id) || fixedTab.contentRoute.startsWith('/app/harness-'))
+            continue
           const bootstrapTab = availableBootstrapTabs.find(
             tab =>
               !bootstrapReplacementById.has(tab.id) &&
@@ -559,8 +563,11 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
       titles
     ),
     workspaceTabsReducer,
-    state => {
-      persistSession(state, options, titles)
+    (state, previous) => {
+      if (state.tabs !== previous.tabs || state.focused !== previous.focused)
+        persistSession(state, options, titles)
+      else if (options.restoreSessionTabs !== false && state.activeTabId !== previous.activeTabId)
+        titles.select(state.activeTabId)
       publishSession()
     }
   )
@@ -659,7 +666,7 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
       titles.rename(tab, title, options.restoreSessionTabs ?? true),
     getSnapshot: store.getSnapshot,
     isObserved: store.isObserved,
-    observe: (requested: SessionOptions) => {
+    observe: (requested: SessionOptions, onStopped?: (id: string) => void) => {
       let base: WorkspaceTabsState | null = null
       let projection: ReturnType<typeof projectSession> | null = null
       const read = () => {
@@ -689,7 +696,7 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
           projection = { ...projected, navigationRoute: null }
           const unsubscribe = store.subscribe(listener)
           store.replaceState(projected.state)
-          store.activate()
+          store.activate(onStopped)
           // A state replacement already notifies both sets of subscribers.
           if (before === projected.state) {
             if (previous?.labels !== requested.labels)

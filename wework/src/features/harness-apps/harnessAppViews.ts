@@ -22,8 +22,7 @@ export function createHarnessAppViews() {
       subscribe(notify: () => void) {
         const group = groups.get(installationId) ?? createGroup(installationId)
         groups.set(installationId, group)
-        // Only the first main-window view gets the host's capture label. Moving the
-        // catalog provider must never relabel or reload a surviving page.
+        // Moving the catalog provider must never relabel or reload a surviving page.
         const browserLabel =
           group.views.size || getDesktopWindowLabel() !== 'main'
             ? `smart-app-view:${crypto.randomUUID()}`

@@ -1,5 +1,8 @@
 import { useStableEvent } from '@/features/workbench/useStableEvent'
-import { resumeHarnessAppTab } from '@/features/harness-apps/harnessAppLaunchState'
+import {
+  resumeHarnessAppTab,
+  stopHarnessAppTabs,
+} from '@/features/harness-apps/harnessAppLaunchState'
 import { useUnifiedWorkspace } from './useUnifiedWorkspace'
 import { workspaceDisplayTabs, workspaceTabForId } from './workspaceDisplayTabs'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
@@ -47,20 +50,55 @@ export function WorkspaceTabsProvider(props: WorkspaceTabsProviderProps) {
 function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderProps) {
   const { labels } = options
   const [store] = useState(() => createWorkspaceTabsSession(options))
+  const dispatch = store.dispatch
+  const unified = useUnifiedWorkspace()
+  const closeTabs = useCallback(
+    (matches: (tab: WorkspaceTab) => boolean, selectId?: string) => {
+      if (!store.isObserved()) return
+      const { tabs, activeTabId, lastMainTabId } = store.getSnapshot()
+      const selected = workspaceTabForId(tabs, selectId ?? activeTabId)
+      if (!selected) return
+      const closingIds = new Set<string>()
+      for (const tab of tabs) {
+        if (!tab.fixed && matches(tab)) closingIds.add(tab.id)
+      }
+      if (!closingIds.size && selected.id === activeTabId) return
+      let activeTab = selected
+      if (closingIds.has(selected.id)) {
+        const visible = unified ? workspaceDisplayTabs(tabs, activeTabId, lastMainTabId).tabs : tabs
+        const index = visible.indexOf(selected)
+        const retained = (tab: WorkspaceTab) => !closingIds.has(tab.id)
+        activeTab =
+          visible.find((tab, position) => position > index && retained(tab)) ??
+          visible.findLast(retained) ??
+          tabs.find(retained) ??
+          createWorkspaceTab('task', labels)
+      }
+      flushSync(() => dispatch({ type: 'closeTabs', activeTab, closingIds }))
+      dispatchWorkspaceTabsClosed([...closingIds])
+      if (activeTab.id !== activeTabId) navigateTo(workspaceTabRoute(activeTab))
+    },
+    [dispatch, labels, store, unified]
+  )
+  const onStopped = useStableEvent((id: string) => stopHarnessAppTabs(id, closeTabs))
   const observation = useMemo(
     () =>
-      store.observe({
-        pathname: options.pathname,
-        search: options.search,
-        storageScope: options.storageScope,
-        labels: options.labels,
-        fixedTabs: options.fixedTabs,
-        startupTabId: options.startupTabId,
-        startupTabKind: options.startupTabKind,
-        restoreSessionTabs: options.restoreSessionTabs,
-      }),
+      store.observe(
+        {
+          pathname: options.pathname,
+          search: options.search,
+          storageScope: options.storageScope,
+          labels: options.labels,
+          fixedTabs: options.fixedTabs,
+          startupTabId: options.startupTabId,
+          startupTabKind: options.startupTabKind,
+          restoreSessionTabs: options.restoreSessionTabs,
+        },
+        onStopped
+      ),
     [
       store,
+      onStopped,
       options.pathname,
       options.search,
       options.storageScope,
@@ -76,7 +114,6 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     observation.getSnapshot,
     observation.getSnapshot
   )
-  const dispatch = store.dispatch
   const expandWindow = useCallback(() => dispatch({ type: 'expandWindow' }), [dispatch])
   const activeTab = workspaceTabForId(state.tabs, state.activeTabId) ?? state.tabs[0]
 
@@ -182,7 +219,6 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     }
   )
 
-  const unified = useUnifiedWorkspace()
   const backdrop =
     unified && !state.focused && state.previousTabId
       ? workspaceTabForId(state.tabs, state.previousTabId)
@@ -220,34 +256,6 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
   const closeTab = useCallback((tabId: string) => removeTab('close', tabId), [removeTab])
   const detachTab = useCallback((tabId: string) => removeTab('detach', tabId), [removeTab])
 
-  const closeTabs = useCallback(
-    (matches: (tab: WorkspaceTab) => boolean, selectId?: string) => {
-      if (!store.isObserved()) return
-      const { tabs, activeTabId, lastMainTabId } = store.getSnapshot()
-      const selected = workspaceTabForId(tabs, selectId ?? activeTabId)
-      if (!selected) return
-      const closingIds = new Set<string>()
-      for (const tab of tabs) {
-        if (!tab.fixed && matches(tab)) closingIds.add(tab.id)
-      }
-      if (!closingIds.size && selected.id === activeTabId) return
-      let activeTab = selected
-      if (closingIds.has(selected.id)) {
-        const visible = unified ? workspaceDisplayTabs(tabs, activeTabId, lastMainTabId).tabs : tabs
-        const index = visible.indexOf(selected)
-        const retained = (tab: WorkspaceTab) => !closingIds.has(tab.id)
-        activeTab =
-          visible.find((tab, position) => position > index && retained(tab)) ??
-          visible.findLast(retained) ??
-          tabs.find(retained) ??
-          createWorkspaceTab('task', labels)
-      }
-      flushSync(() => dispatch({ type: 'closeTabs', activeTab, closingIds }))
-      dispatchWorkspaceTabsClosed([...closingIds])
-      if (activeTab.id !== activeTabId) navigateTo(workspaceTabRoute(activeTab))
-    },
-    [dispatch, labels, store, unified]
-  )
   const closeOtherTabs = useCallback(
     (tabId: string) => closeTabs(tab => tab.id !== tabId, tabId),
     [closeTabs]

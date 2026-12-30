@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
+import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
 export { harnessAppInstallationIdFromPath }
 
@@ -46,7 +47,10 @@ export function beginHarnessAppLaunch(installationId: string, retry: () => void)
 
 // Stopping an installation leaves pinned tabs in place. They must not start the
 // runtime again when a sibling closes or the model catalog refreshes.
-export function stopHarnessAppTabs(installationId: string): void {
+export function stopHarnessAppTabs(
+  installationId: string,
+  closeTabs: WorkspaceTabsContextValue['closeTabs']
+): void {
   const stopped: HarnessAppLaunchState = {
     status: 'stopped',
     error: null,
@@ -60,6 +64,9 @@ export function stopHarnessAppTabs(installationId: string): void {
     launch: listeners.has(installationId) ? stopped : null,
     installation: null,
   })
+  closeTabs(
+    tab => harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0]) === installationId
+  )
 }
 
 export function resumeHarnessAppTab(contentRoute: string): void {

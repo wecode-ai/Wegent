@@ -82,12 +82,11 @@ export interface HarnessAppSavedExport extends HarnessAppExport {
  * decision router route; the Electron host re-validates them and refuses to
  * inject them for an installation that was not granted the capability.
  */
-export interface SmartAppStartOptions {
+export interface SmartAppStartOptions extends HarnessAppRouteTokens {
   installationId: string
   modelBaseUrl?: string | null
   additionalModels?: Array<{ modelKey: string; displayName: string; baseUrl: string }>
   contextBaseUrl?: string | null
-  contextToken?: string | null
   decisionBaseUrl?: string | null
   decisionProtocolVersion?: number | null
 }
@@ -245,6 +244,9 @@ export const harnessAppsApi = {
       () =>
         invokeDesktopHost<HarnessAppInstallation>('smartApps.start', {
           installationId: options.installationId,
+          proxyToken: options.proxyToken,
+          additionalProxyTokens: options.additionalProxyTokens,
+          decisionToken: options.decisionToken,
           modelBaseUrl: options.modelBaseUrl ?? null,
           ...(options.additionalModels?.length
             ? { additionalModels: options.additionalModels }

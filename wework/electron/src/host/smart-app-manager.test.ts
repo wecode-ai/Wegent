@@ -41,7 +41,9 @@ afterEach(async () => {
 })
 
 describe('SmartAppManager', () => {
-  test('starts on an OS-assigned port and persists the runtime listening URL', async () => {
+  test('starts on an OS-assigned port and persists the runtime listening URL', async ({
+    onTestFinished,
+  }) => {
     const root = await mkdtemp(join(tmpdir(), 'wework-smart-app-dynamic-port-'))
     roots.push(root)
     const runtimes = new WorkbenchRuntimeManager()
@@ -66,12 +68,19 @@ describe('SmartAppManager', () => {
         version: '0.1.0-rc.8',
         sourceFingerprint: 'fixture',
       }))
+    const opening = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    onTestFinished(() => resume.resolve())
     const manager = createManager(
       root,
       undefined,
       {},
       {
-        open: input => runtimes.open(input),
+        open: async input => {
+          opening.resolve()
+          await resume.promise
+          return runtimes.open(input)
+        },
         close: id => runtimes.close(id),
         runningTabIds: () => new Set(runtimes.list().map(item => item.tabId)),
       }
@@ -80,12 +89,38 @@ describe('SmartAppManager', () => {
       const archivePath = await createSmartAppArchive(root, validManifest())
       const preview = await manager.preview(archivePath)
       const installation = await manager.install({ archivePath, expectedSha256: preview.sha256 })
-      const started = await manager.start({ installationId: installation.id })
+      const startup = manager.start({
+        installationId: installation.id,
+        modelBaseUrl: 'http://127.0.0.1:9000/v1/harness-router/default-model',
+        proxyToken: 'default-model',
+        additionalModels: [
+          {
+            modelKey: 'extra',
+            displayName: 'Extra',
+            baseUrl: 'http://127.0.0.1:9000/v1/harness-router/extra-model',
+          },
+        ],
+        additionalProxyTokens: ['extra-model'],
+      })
+      try {
+        await Promise.race([opening.promise, startup])
+        const expected = [{ id: installation.id, displayName: installation.manifest.displayName }]
+        await expect(manager.listSummaries()).resolves.toEqual(expected)
+        await expect(manager.listSummaries()).resolves.toEqual(expected)
+      } finally {
+        resume.resolve()
+      }
+      const started = await startup
 
       expect(launch).toHaveBeenCalledWith(expect.objectContaining({ port: 0 }))
       expect(Number(new URL(started.webUrl!).port)).toBeGreaterThan(0)
       expect(started.webUrl).toBe(runtimes.get(`smart-app:${installation.id}`)?.url)
       expect(await (await fetch(started.webUrl!)).text()).toBe('ready')
+      // No follow-up renderer message is required to own or release these routes.
+      await manager.start({ installationId: installation.id, proxyToken: 'stale-launch' })
+      expect(manager.takeProxyToken(installation.id)).toBe('default-model')
+      expect(manager.takeAdditionalProxyTokens(installation.id)).toEqual(['extra-model'])
+      expect(manager.takeAdditionalProxyTokens(installation.id)).toEqual([])
       expect(await manager.list()).toContainEqual(
         expect.objectContaining({
           id: installation.id,

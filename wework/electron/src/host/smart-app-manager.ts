@@ -179,7 +179,7 @@ export class SmartAppManager {
   private readonly decisionTokens = new Map<string, string>()
   private readonly verificationService: SmartAppVerificationService
   private operation = Promise.resolve()
-  private summaries?: readonly { id: string; displayName: string }[]
+  private summaries?: Promise<readonly { id: string; displayName: string }[]>
 
   constructor(private readonly options: SmartAppManagerOptions) {
     this.verificationService =
@@ -192,8 +192,11 @@ export class SmartAppManager {
 
   // Pickers need the last committed names, not runtime state or linked package validation.
   listSummaries() {
-    return this.serial(async () => {
-      this.summaries ??= (await this.readRegistry()).flatMap(entry => {
+    // Registry updates are atomic renames. Read the committed file independently
+    // of long-running launches, and share one read until the next commit.
+    if (this.summaries) return this.summaries
+    const read = this.readRegistry().then(entries =>
+      entries.flatMap(entry => {
         const id = entry?.id
         const displayName = entry?.manifest?.displayName
         if (
@@ -207,8 +210,12 @@ export class SmartAppManager {
         }
         return { id, displayName }
       })
-      return this.summaries
+    )
+    this.summaries = read
+    void read.catch(() => {
+      if (this.summaries === read) this.summaries = undefined
     })
+    return read
   }
 
   async list(installationId?: string): Promise<SmartAppInstallation[]> {
@@ -525,6 +532,9 @@ export class SmartAppManager {
 
   async start(input: {
     installationId: string
+    proxyToken?: string | null
+    additionalProxyTokens?: string[]
+    decisionToken?: string | null
     modelBaseUrl?: string | null
     additionalModels?: Array<{ modelKey: string; displayName: string; baseUrl: string }>
     contextBaseUrl?: string | null
@@ -556,6 +566,21 @@ export class SmartAppManager {
       if (runtimeHost.runningTabIds().has(id)) {
         return installation
       }
+      // Validate every handle before starting. A native close can destroy the
+      // requesting renderer before it receives the response, so the host must
+      // already own the registrations when the runtime becomes observable.
+      const proxy = input.proxyToken == null ? null : requiredText(input.proxyToken)
+      const additional = input.additionalProxyTokens?.map(requiredText) ?? []
+      const context = input.contextToken == null ? null : requiredText(input.contextToken)
+      const decision = input.decisionToken == null ? null : requiredText(input.decisionToken)
+      if (decision && !decisionRoute) throw new Error('Missing Smart app decision route')
+      if (additional.length && additional.length !== additionalModels.length)
+        throw new Error('Smart app model route count does not match')
+      if (proxy) this.storeProxyToken(installation.id, proxy)
+      if (additional.length) this.storeAdditionalProxyTokens(installation.id, additional)
+      if (context) this.storeContextToken(installation.id, context)
+      if (decision) this.storeDecisionToken(installation.id, decision)
+      let opened = false
       try {
         const prepared = await prepareWorkbenchDshLaunch({
           runtimeRoot: this.options.runtimeRoot,
@@ -581,6 +606,7 @@ export class SmartAppManager {
           environment: prepared.environment,
           logDirectory: this.options.logDirectory,
         })
+        opened = true
         installation.state = 'running'
         installation.webUrl = runtime.url
         installation.runtimeVersion = prepared.version
@@ -588,6 +614,7 @@ export class SmartAppManager {
         await this.writeRegistry(installations)
         return installation
       } catch (error) {
+        if (opened) await runtimeHost.close(id)
         installation.state = 'failed'
         installation.webUrl = null
         installation.error = error instanceof Error ? error.message : String(error)
@@ -602,7 +629,11 @@ export class SmartAppManager {
       await this.options.runtimeHost()?.close(tabId(installationId))
       const installations = await this.readRegistry()
       const installation = installations.find(item => item.id === installationId)
-      if (!installation) return
+      if (
+        !installation ||
+        (installation.state === 'installed' && !installation.webUrl && !installation.error)
+      )
+        return
       installation.state = 'installed'
       installation.webUrl = null
       installation.error = null

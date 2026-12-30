@@ -9,10 +9,6 @@ import {
   harnessAppDecisionScope,
   harnessAppKey,
   resolveRunningHarnessAppInstallation,
-  storeHarnessAppAdditionalProxyTokens,
-  storeHarnessAppContextToken,
-  storeHarnessAppDecisionToken,
-  storeHarnessAppProxyToken,
   unregisterHarnessAppTab,
 } from '@/features/harness-apps/harnessAppTabs'
 import { registerAdditionalHarnessAppModels } from '@/features/harness-apps/harnessAppModelRoutes'
@@ -146,32 +142,19 @@ export function createHarnessAppLaunchActor(installationId: string) {
         stage = 'start-runtime'
         const running = await harnessAppsApi.start({
           installationId,
+          proxyToken,
+          additionalProxyTokens,
+          decisionToken,
           modelBaseUrl: launch.baseUrl,
           ...(additionalModels.length ? { additionalModels } : {}),
           contextBaseUrl: launch.context?.baseUrl ?? null,
-          contextToken: launch.context?.token ?? null,
+          contextToken,
           decisionBaseUrl: decision?.baseUrl ?? null,
           decisionProtocolVersion: decision?.protocolVersion ?? null,
         })
         started = true
-        // Finish handing the started runtime to the host even if this window
-        // closed its view. Only the queued last-owner release may tear it down.
         if (!running.webUrl) {
           throw new Error(t('workbench.smart_apps_missing_web_url', '智能工作台没有返回可用地址'))
-        }
-        stage = 'store-default-proxy-token'
-        await storeHarnessAppProxyToken(installationId, launch.proxyToken)
-        if (additionalProxyTokens.length) {
-          stage = 'store-additional-proxy-tokens'
-          await storeHarnessAppAdditionalProxyTokens(installationId, additionalProxyTokens)
-        }
-        if (contextToken) {
-          stage = 'store-context-token'
-          await storeHarnessAppContextToken(installationId, contextToken)
-        }
-        if (decisionToken) {
-          stage = 'store-decision-token'
-          await storeHarnessAppDecisionToken(installationId, decisionToken)
         }
         if (closed) return
         stage = 'register-tab'

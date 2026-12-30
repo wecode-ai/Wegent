@@ -5,7 +5,7 @@ import { observeHarnessAppTabs } from '@/features/harness-apps/synchronizeHarnes
 export function createWorkspaceTabsStore<State extends { tabs: WorkspaceTab[] }, Action>(
   initialState: State,
   reducer: (state: State, action: Action) => State,
-  onChange?: (state: State) => void
+  onChange?: (state: State, previous: State) => void
 ) {
   let state = initialState
   let apps: ReturnType<typeof observeHarnessAppTabs>
@@ -15,13 +15,13 @@ export function createWorkspaceTabsStore<State extends { tabs: WorkspaceTab[] },
     if (next === previous) return
     state = next
     if (previous.tabs !== next.tabs) apps?.update(next.tabs)
-    onChange?.(next)
+    onChange?.(next, previous)
     listeners.forEach(listener => listener())
   }
   return {
-    activate() {
+    activate(onStopped?: (id: string) => void) {
       if (apps) return
-      apps = observeHarnessAppTabs()
+      apps = observeHarnessAppTabs(onStopped)
       apps?.update(state.tabs)
     },
     deactivate() {

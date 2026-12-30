@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { WORKBENCH_READY_TIMEOUT_MS, withTimeout } from './shared.mjs'
 import { waitForEmbeddedBrowserVisibility } from './embedded-browser-visibility.mjs'
+import { fetchLocalRuntimeJson } from './runtime-request.mjs'
 import { dshRequest, waitForDshValue, delay } from './harness-app-fixture.mjs'
 
 export async function harnessAppTabId(control, installationId) {
@@ -110,6 +111,21 @@ export async function verifyDetachedHarnessTab(control, installation, timeoutMs)
     'The main window did not finish releasing its Smart app tab'
   )
   assert.equal(await detached.command('getEmbeddedBrowserWindowValue', 'body', marker), id)
+  const capture = await fetchLocalRuntimeJson(
+    control,
+    new URL('/wework/electron-host/v1/invoke', installation.webUrl),
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        capability: 'dshCapture.ownerRect',
+        params: { x: 0, y: 0, width: 32, height: 32 },
+      }),
+      timeoutMs,
+    }
+  )
+  assert.equal(capture.ok, true, 'The detached canvas lost its owner capture')
+  assert.match(capture.result.dataUrl, /^data:image\/png;base64,/)
   const catalog = await dshRequest(control, installation.webUrl, 'session/modelCatalog', {})
   assert.ok(
     catalog.groups.some(group => group.id === 'wework-local'),

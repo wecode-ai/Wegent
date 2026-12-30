@@ -31,6 +31,26 @@ describe('resolveDshAppRoute', () => {
 })
 
 describe('Smart app window ownership', () => {
+  test.each([true, false])('defers cleanup through Core restart, main first %s', mainFirst => {
+    const windows = new SmartAppWindows()
+    for (const id of [2, 4]) {
+      windows.restore(id, new Set(['pinned', 'temporary']))
+      windows.beginRestore()
+      expect(windows.takeUnused(windows.close(id))).toEqual([])
+      if (mainFirst) windows.setMainReady(true)
+      expect(windows.takeUnused([])).toEqual([])
+      windows.retain(id + 1, 'pinned')
+      windows.finishRestore()
+      if (!mainFirst) {
+        expect(windows.takeUnused([])).toEqual([])
+        windows.setMainReady(true)
+      }
+      expect(windows.takeUnused([])).toEqual(['temporary'])
+      expect(windows.takeUnused([])).toEqual([])
+      expect(windows.close(id + 1)).toEqual(['pinned'])
+    }
+  })
+
   test('releases an installation only after its last owning window closes', () => {
     const windows = new SmartAppWindows()
     const main = 1

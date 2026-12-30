@@ -163,7 +163,7 @@ export function persistWorkspaceTabs(
     workspaceTabsStorageKey(scope),
     JSON.stringify({
       activeTabId,
-      tabs: tabs.map(namedWorkspaceTab),
+      tabs,
       focused: focused || undefined,
     })
   )

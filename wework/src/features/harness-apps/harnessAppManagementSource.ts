@@ -9,7 +9,7 @@ import {
   registerHarnessAppTab,
   unregisterHarnessAppTab,
 } from './harnessAppTabs'
-import { harnessAppInstallationIdFromPath, stopHarnessAppTabs } from './harnessAppLaunchState'
+import { stopHarnessAppTabs } from './harnessAppLaunchState'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import {
   isHarnessAppRuntimeOperationPending,
@@ -132,17 +132,14 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
       await runHarnessAppRuntimeOperation(installation.id, async () => {
         const retained = await operation?.()
         if (!operation) await harnessAppsApi.stop(installation.id)
-        stopHarnessAppTabs(installation.id)
-        workspaceTabs.closeTabs(tab => {
-          const path = new URL(tab.contentRoute, window.location.origin).pathname
-          return harnessAppInstallationIdFromPath(path) === installation.id
-        })
+        stopHarnessAppTabs(installation.id, workspaceTabs.closeTabs)
         await releaseHarnessAppRoutes(
           installation.id,
           services.localHarnessModelApi,
           services.localDecisionRouterApi,
           retained
         )
+        await window.weworkElectronLifecycle?.smartAppWindow?.('stopped', installation.id)
       })
       if (refresh) await onRefresh()
       return true

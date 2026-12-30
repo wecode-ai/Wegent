@@ -15,6 +15,45 @@ import {
 describe('workspace tab transfer state', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
+  })
+
+  test('keeps an active canvas when a pinned sibling returns at the same URL', () => {
+    const route = '/app/harness-example'
+    const current = createWorkspaceRouteTab('auxiliary', route, 'Current', { id: 'current' })
+    const pinned = createWorkspaceRouteTab('auxiliary', route, 'Pinned', {
+      id: 'pinned',
+      fixed: true,
+    })
+    let workspace!: WorkspaceTabsContextValue
+    const windowWith = (fixedTabs: (typeof pinned)[]) =>
+      createElement(RoutingHarness, {
+        restoreSessionTabs: false,
+        fixedTabs,
+        onContextValue: (value: WorkspaceTabsContextValue) => {
+          workspace = value
+        },
+      })
+    const original = window.location.href
+    window.history.replaceState(null, '', workspaceTabRoute(current))
+    const view = render(windowWith([pinned]))
+    try {
+      for (const title of ['Sketch', 'Final']) {
+        expect(workspace.tabs).toContainEqual(pinned)
+        view.rerender(windowWith([]))
+        act(() => workspace.detachTab!(pinned.id))
+        act(() => workspace.updateTab(current.id, { title }))
+        view.rerender(windowWith([pinned]))
+        expect(workspace.activeTabId).toBe(current.id)
+        expect(workspace.tabs.map(workspaceTabRoute)).toEqual([
+          workspaceTabRoute(pinned),
+          workspaceTabRoute({ ...current, title }),
+        ])
+      }
+    } finally {
+      view.unmount()
+      window.history.replaceState(null, '', original)
+    }
   })
 
   test('renames only one canvas without republishing a large window and restores it on reload', () => {

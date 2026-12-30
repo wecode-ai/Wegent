@@ -1132,6 +1132,7 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
   const clearWindowBrowserState = () => {
+    if (label === 'main') smartAppWindows.setMainReady(false)
     embeddedBrowser?.openTargets.clearWindow(label)
     embeddedBrowser?.clearViewportObserversForWindow(label)
     embeddedBrowser?.clearRightPanelShortcutForWindow(label)
@@ -1346,11 +1347,14 @@ function disposeCoreDshViews(): void {
 
 async function restartPrimaryCoreDsh(): Promise<void> {
   if (!desktopRuntime) throw new Error('Core desktop runtime is unavailable')
+  smartAppWindows.beginRestore()
   disposeCoreDshViews()
   await mainWindow?.webContents.loadURL('about:blank')
   await desktopRuntime.restartCoreDsh()
   await loadPrimaryDshView()
   await restoreFixedWorkspaceWindows()
+  smartAppWindows.finishRestore()
+  notifyUnusedSmartApps([])
 }
 
 function scheduleCoreDshRestart(): void {
@@ -1452,7 +1456,7 @@ async function openWorkspaceWindow(input: {
     const registered = workspaceWindows.get(input.label) === workspaceWindow
     if (registered) workspaceWindows.delete(input.label)
     if (registered && closedByUser) void returnWindowTabsToMain(input.label, contentsId)
-    else smartAppWindows.close(contentsId)
+    else notifyUnusedSmartApps(smartAppWindows.close(contentsId))
     menuCapabilities.delete(input.label)
     syncApplicationMenuCapabilities()
   })
@@ -1487,10 +1491,11 @@ async function returnWindowTabsToMain(windowLabel: string, contentsId: number): 
   }
 }
 
-function notifyUnusedSmartApps(unused: string[]): void {
-  if (unused.length && mainWindow && !mainWindow.isDestroyed() && !isShuttingDown()) {
+function notifyUnusedSmartApps(ids: string[]): void {
+  if (isShuttingDown()) return
+  const unused = smartAppWindows.takeUnused(ids)
+  if (unused.length && mainWindow && !mainWindow.isDestroyed())
     mainWindow.webContents.send('window:smart-apps-unused', unused)
-  }
 }
 
 /** Resolves the native window behind a renderer's desktop window label. */
@@ -2633,6 +2638,7 @@ function installIpc(): void {
         !installationId.every(id => typeof id === 'string' && id.trim())
       )
         throw new Error('Invalid Smart app window snapshot')
+      if (label === 'main') smartAppWindows.setMainReady(true)
       notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
       return
     }
@@ -2644,6 +2650,17 @@ function installIpc(): void {
     }
     if (action === 'release') return smartAppWindows.release(event.sender.id, installationId)
     if (action === 'unused' && label === 'main') return smartAppWindows.unused(installationId)
+    if (action === 'stopped' || action === 'confirm-stop') {
+      const owners = smartAppWindows.owners(installationId)
+      if (!owners || desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)) return false
+      if (action === 'confirm-stop') return owners.has(event.sender.id)
+      for (const owner of owners) {
+        if (owner === event.sender.id) continue
+        const target = webContents.fromId(owner)
+        if (target && !target.isDestroyed()) target.send('window:smart-app-stopped', installationId)
+      }
+      return true
+    }
     throw new Error('Unknown Smart app window operation')
   })
   ipcMain.handle('window:get-workbench-activity', event => {
@@ -3509,7 +3526,15 @@ async function configureDesktopRuntime(): Promise<void> {
     readWorkbenchMode: async () =>
       normalizeWorkbenchMode((await requiredPreferences().read()).workbenchMode),
     createWorkbenchHostPipe: tabId => {
-      const pipe = new HostPipeServer(createWorkbenchCapabilityRouter(embeddedBrowser, tabId))
+      const owner = tabId.startsWith('smart-app:')
+        ? () => {
+            const runtime = desktopRuntime?.workbenchRuntime(tabId)
+            const windows = smartAppWindows.owners(tabId.slice('smart-app:'.length))
+            if (!runtime || !windows || !embeddedBrowser) return null
+            return embeddedBrowser.smartAppCaptureLabel(tabId, runtime.url, windows)
+          }
+        : tabId
+      const pipe = new HostPipeServer(createWorkbenchCapabilityRouter(embeddedBrowser, owner))
       return { hostPipe: pipe, principal: WEWORK_WORKBENCH_PRINCIPAL }
     },
     onExecutorEvent: (event, payload) => {

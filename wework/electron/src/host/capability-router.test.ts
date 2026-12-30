@@ -6,8 +6,10 @@ import {
 } from './capability-router.js'
 
 describe('HostCapabilityRouter', () => {
-  test('exposes the decision route token capabilities separately from the model proxy', () => {
-    expect(HOST_CAPABILITIES).toContain('smartApps.storeDecisionToken')
+  test('accepts route handles only at launch and takes decision and proxy routes separately', () => {
+    expect(HOST_CAPABILITIES).toContain('smartApps.start')
+    expect(HOST_CAPABILITIES.filter(name => name.startsWith('smartApps.store'))).toEqual([])
+    expect(HOST_CAPABILITIES).toContain('smartApps.takeProxyToken')
     expect(HOST_CAPABILITIES).toContain('smartApps.takeDecisionToken')
   })
 

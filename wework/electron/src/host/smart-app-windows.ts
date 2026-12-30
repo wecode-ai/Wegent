@@ -5,6 +5,36 @@ import { harnessAppInstallationIdFromPath } from '../shared/smart-app-route.js'
 export class SmartAppWindows {
   private readonly windows = new Map<string, Set<number>>()
   private readonly apps = new Map<number, Set<string>>()
+  private readonly pending = new Set<string>()
+  private mainReady = false
+  private restoringWindows = false
+
+  // The primary renderer is the cleanup consumer. During a Core restart it
+  // can subscribe either before or after the pinned windows are recreated.
+  beginRestore(): void {
+    this.mainReady = false
+    this.restoringWindows = true
+  }
+
+  finishRestore(): void {
+    this.restoringWindows = false
+  }
+
+  setMainReady(ready: boolean): void {
+    this.mainReady = ready
+  }
+
+  takeUnused(ids: readonly string[]): string[] {
+    for (const id of ids) this.pending.add(id)
+    if (!this.mainReady || this.restoringWindows || !this.pending.size) return []
+    const unused = [...this.pending]
+    this.pending.clear()
+    return unused
+  }
+
+  owners(id: string): ReadonlySet<number> | undefined {
+    return this.windows.get(id)
+  }
 
   // loadURL can resolve before the destination's React session subscribes.
   reserve(windowId: number, target: URL): void {
@@ -25,6 +55,7 @@ export class SmartAppWindows {
   }
 
   retain(windowId: number, installationId: string): void {
+    this.pending.delete(installationId)
     const owners = this.windows.get(installationId) ?? new Set<number>()
     owners.add(windowId)
     this.windows.set(installationId, owners)

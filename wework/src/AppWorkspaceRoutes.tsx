@@ -118,6 +118,7 @@ function workspaceTabIframe(
 ): {
   appKey: string
   embeddedBrowserLabel?: string
+  embeddedBrowserOwner?: string
   embeddedWorkbench?: boolean
   src: string
   title: string
@@ -146,6 +147,7 @@ function workspaceTabIframe(
     ? {
         appKey: appId,
         embeddedBrowserLabel: browserLabel,
+        embeddedBrowserOwner: `smart-app:${harnessApp.id}`,
         src: harnessApp.webUrl,
         title: harnessApp.manifest.displayName,
       }
@@ -609,6 +611,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
                   appKey={renderedIframe.appKey}
                   edgeToEdge={Boolean(harnessAppInstallationId || renderedIframe.embeddedWorkbench)}
                   embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
+                  embeddedBrowserOwner={renderedIframe.embeddedBrowserOwner}
                   src={renderedIframe.src}
                   title={renderedIframe.title}
                   waitForContent={Boolean(harnessAppInstallationId)}

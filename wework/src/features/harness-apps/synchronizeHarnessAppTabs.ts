@@ -4,20 +4,16 @@ import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environm
 import { workspaceAppInstallations } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { notifyHarnessAppInstallationsChanged } from './harnessAppInstallationsChanged'
-import { getHarnessAppTabState, updateHarnessAppTabState } from './harnessAppLaunchState'
+import { updateHarnessAppTabState } from './harnessAppLaunchState'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
 
-function updateWindow(
-  installationId: string,
-  action: 'retain' | 'release' | 'unused',
-  stopped = false
-) {
+function updateWindow(installationId: string, action: 'retain' | 'release' | 'unused') {
   return runHarnessAppRuntimeOperation(installationId, async () => {
     const update = window.weworkElectronLifecycle?.smartAppWindow
     if (!update) throw new Error('Smart app window tracking is unavailable')
     const unused = await update(action, installationId)
-    if (action === 'retain' || !unused || stopped) return
+    if (action === 'retain' || !unused) return
     // Only the last window can take the host's shared route handles.
     const services = createLocalAppServices()
     try {
@@ -39,12 +35,21 @@ function updateWindow(
 let current: ReadonlySet<string> | undefined
 let owner: object | undefined
 
-export function observeHarnessAppTabs() {
+export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
   if (!isElectronRuntime()) return
   const label = getDesktopWindowLabel()
   if (label !== 'main' && !label.startsWith('workspace-')) return
   const session = {}
   owner = session
+  const unsubscribeStop = window.weworkElectronLifecycle?.onSmartAppStopped?.(id => {
+    // A delayed explicit stop must not close a newly started canvas.
+    void runHarnessAppRuntimeOperation(id, async () => {
+      const stopped = await window.weworkElectronLifecycle?.smartAppWindow?.('confirm-stop', id)
+      if (!stopped || owner !== session || !current?.has(id)) return
+      onStopped?.(id)
+      notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId: id })
+    }).catch(error => console.error('[Wework] Cannot synchronize stopped Smart app', error))
+  })
   const unsubscribe =
     label === 'main'
       ? window.weworkElectronLifecycle?.onSmartAppsUnused?.(ids => {
@@ -72,15 +77,15 @@ export function observeHarnessAppTabs() {
     }
     for (const id of current) {
       if (next.has(id)) continue
-      const stopped = getHarnessAppTabState(id).launch?.status === 'stopped'
       updateHarnessAppTabState(id, { installation: null, launch: null })
-      void updateWindow(id, 'release', stopped)
+      void updateWindow(id, 'release')
     }
     current = next
   }
   return {
     update: (tabs: WorkspaceTab[]) => synchronize(workspaceAppInstallations(tabs)),
     dispose() {
+      unsubscribeStop?.()
       unsubscribe?.()
       if (owner !== session) return
       synchronize(new Set())

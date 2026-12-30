@@ -14,6 +14,7 @@ interface AppIframeProps {
   appKey: string
   edgeToEdge?: boolean
   embeddedBrowserLabel?: string
+  embeddedBrowserOwner?: string
   src: string
   title: string
   waitForContent?: boolean
@@ -55,6 +56,7 @@ export function AppIframe({
   appKey,
   edgeToEdge = false,
   embeddedBrowserLabel,
+  embeddedBrowserOwner,
   src,
   title,
   waitForContent = false,
@@ -65,7 +67,10 @@ export function AppIframe({
   const electron = isElectronRuntime()
   const hostRef = useRef<HTMLDivElement>(null)
   const label = embeddedBrowserLabel ?? nativeLabel(appKey, workspaceTabId)
-  const source = useMemo(() => createAppIframeResource(native, label), [label, native])
+  const source = useMemo(
+    () => createAppIframeResource(native, label, embeddedBrowserOwner),
+    [label, native, embeddedBrowserOwner]
+  )
   const bindViewport = useCallback(
     (element: HTMLDivElement | null) => {
       hostRef.current = element

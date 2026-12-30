@@ -500,7 +500,9 @@ async function verifyCloseDuringTokenHandoff(
 ) {
   const ids = ['closing-handoff', 'closing-take', 'reopening-start']
   try {
-    await armHostResponse(gates, ids[0], 'smartApps.storeAdditionalProxyTokens')
+    // The host now retains all model routes in start, before returning the
+    // running installation. Hold its response before the renderer publishes it.
+    await armHostResponse(gates, ids[0], 'smartApps.start')
     await armHostResponse(gates, ids[1], 'smartApps.takeAdditionalProxyTokens')
     await selectOwnedAppsTab(control, ownedTabId, uiTimeoutMs)
     await control.command(

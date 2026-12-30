@@ -49,10 +49,6 @@ export function takeHarnessAppProxyToken(installationId: string): Promise<string
   return invokeDesktopHost<string | null>('smartApps.takeProxyToken', { installationId })
 }
 
-export function storeHarnessAppProxyToken(installationId: string, token: string): Promise<void> {
-  return invokeDesktopHost<void>('smartApps.storeProxyToken', { installationId, token })
-}
-
 export async function takeHarnessAppAdditionalProxyTokens(
   installationId: string
 ): Promise<string[]> {
@@ -63,27 +59,12 @@ export async function takeHarnessAppAdditionalProxyTokens(
   return Array.isArray(tokens) ? tokens : []
 }
 
-export function storeHarnessAppAdditionalProxyTokens(
-  installationId: string,
-  tokens: string[]
-): Promise<void> {
-  return invokeDesktopHost<void>('smartApps.storeAdditionalProxyTokens', { installationId, tokens })
-}
-
 export function takeHarnessAppContextToken(installationId: string): Promise<string | null> {
   return invokeDesktopHost<string | null>('smartApps.takeContextToken', { installationId })
 }
 
-export function storeHarnessAppContextToken(installationId: string, token: string): Promise<void> {
-  return invokeDesktopHost<void>('smartApps.storeContextToken', { installationId, token })
-}
-
 export function takeHarnessAppDecisionToken(installationId: string): Promise<string | null> {
   return invokeDesktopHost<string | null>('smartApps.takeDecisionToken', { installationId })
-}
-
-export function storeHarnessAppDecisionToken(installationId: string, token: string): Promise<void> {
-  return invokeDesktopHost<void>('smartApps.storeDecisionToken', { installationId, token })
 }
 
 /**
