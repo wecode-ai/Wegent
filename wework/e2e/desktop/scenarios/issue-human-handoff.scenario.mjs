@@ -169,6 +169,22 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       const button = scoped('issue-confirm-completion')
+      await control.command('waitFor', button, { visible: true, timeoutMs: uiTimeoutMs })
+      const [scroll] = JSON.parse(
+        await control.command('getElementMetrics', scoped('cloud-todo-detail-scroll'))
+      )
+      const [content] = JSON.parse(
+        await control.command('getElementMetrics', scoped('cloud-todo-detail-content'))
+      )
+      const [confirm] = JSON.parse(await control.command('getElementMetrics', button))
+      assert.ok(
+        Math.abs(content.right - confirm.right) <= 1,
+        'Align completion with the reading column'
+      )
+      assert.ok(
+        fullyVisible(confirm) && confirm.top >= scroll.bottom - 1,
+        'Review completion belongs below the discussion and must stay outside the scrolling content'
+      )
       await control.command('clickWhenEnabled', button, {
         text: '确认完成',
         visible: true,
