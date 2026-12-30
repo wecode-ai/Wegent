@@ -4,6 +4,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'wework'],
       apply(ctx) {
+        const cloudWork = { path: '/cloud-work', icon: 'cloud' }
         ctx.slots.inject('wework.settings.page', () =>
           ctx.wework.contributions.register(ctx, 'wework.settings.page', {
             id: 'connections',
@@ -35,9 +36,8 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('wework.route', () =>
           ctx.wework.contributions.register(ctx, 'wework.route', {
             id: 'cloud-work.root',
-            icon: 'cloud',
+            ...cloudWork,
             module: 'plugins/wework-ui-cloud-work.js',
-            path: '/cloud-work',
             restorePolicy: 'session',
             telemetryFeature: 'cloud_work',
             titleKey: 'workbench.workspace_tab_cloud',
@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('wework.sidebar.navigation', () =>
           ctx.wework.contributions.register(ctx, 'wework.sidebar.navigation', {
             id: 'cloud-work.navigation',
+            ...cloudWork,
             activeItem: 'cloud-work',
             placement: 'account',
             accountOrder: 10,
@@ -54,7 +55,6 @@ window.__ModuleLoader__.load({
             label: '云端工作',
             module: 'plugins/wework-ui-cloud-work-sidebar.js',
             order: 40,
-            path: '/cloud-work',
             surface: 'module',
           })
         )
