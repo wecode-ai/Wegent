@@ -60,7 +60,12 @@ type WorkspaceTabsAction =
   | { type: 'closeTabs'; activeTab: WorkspaceTab; closingIds: ReadonlySet<string> }
   | { type: 'restoreClosed'; restored: WorkspaceTab; originalTabId: string }
   | { type: 'move'; sourceId: string; targetId: string }
-  | { type: 'syncFixed'; tabs: WorkspaceTab[]; previousTabs: WorkspaceTab[] }
+  | {
+      type: 'syncFixed'
+      tabs: WorkspaceTab[]
+      previousTabs: WorkspaceTab[]
+      location: ReturnType<typeof parseWorkspaceLocation>
+    }
   | {
       type: 'update'
       tabId: string
@@ -401,12 +406,16 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       const syncedFixedTabs = action.tabs.map(tab => {
         const current = currentById.get(tab.id)
         if (current && tab.contentRoute.startsWith('/app/harness-')) {
-          // Keep a session rename only while the pinned app and its configured title are unchanged.
           if (current.contentRoute !== tab.contentRoute || current.title === tab.title) return tab
           const previous = workspaceTabForId(action.previousTabs, tab.id)
-          return previous?.contentRoute === tab.contentRoute && previous.title === tab.title
-            ? { ...tab, title: current.title }
-            : tab
+          // A live move carries the session title in the destination route. At
+          // startup the host supplies the pinned title, even over a stale snapshot.
+          const keepTitle = previous
+            ? previous.contentRoute === tab.contentRoute && previous.title === tab.title
+            : action.location.tabId === tab.id &&
+              action.location.contentRoute === tab.contentRoute &&
+              action.location.tabTitle === current.title
+          return keepTitle ? { ...tab, title: current.title } : tab
         }
         if (current) {
           return {
@@ -484,6 +493,7 @@ function projectSession(
       type: 'syncFixed',
       tabs: fixedTabs,
       previousTabs: previous?.fixedTabs ?? EMPTY_FIXED_TABS,
+      location: parseWorkspaceLocation(pathname, search),
     })
   }
   if (

@@ -15,8 +15,11 @@ function updateWindow(
   return runHarnessAppRuntimeOperation(installationId, async () => {
     const update = window.weworkElectronLifecycle?.smartAppWindow
     if (!update) throw new Error('Smart app window tracking is unavailable')
-    const unused = await update(action, installationId, previewId)
-    if (action === 'retain' || !unused) return
+    if (action === 'retain') {
+      await update(action, installationId)
+      return
+    }
+    if (!(await update(action, installationId, previewId))) return
     // The last tab may destroy its renderer immediately. The primary window
     // owns cleanup and acknowledges it only after both operations finish.
     await harnessAppsApi.stop(installationId, 'unused')
@@ -86,10 +89,11 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
     if (!current?.has(id)) return
     // A delayed explicit stop must not close a newly started canvas.
     void runHarnessAppRuntimeOperation(id, async () => {
-      const stopped = await window.weworkElectronLifecycle?.smartAppWindow?.('confirm-stop', id)
-      if (!stopped || owner !== session || !current?.has(id)) return
+      if (owner !== session || !current?.has(id)) return
+      const result = await window.weworkElectronLifecycle?.smartAppWindow?.('confirm-stop', id)
+      if (!result || owner !== session || !current?.has(id)) return
       onStopped?.(id)
-      notifyHarnessAppsStopped([id])
+      if (result === 'stopped') notifyHarnessAppsStopped([id])
     }).catch(error => console.error('[Wework] Cannot synchronize stopped Smart app', error))
   })
   const unsubscribe =

@@ -25,6 +25,7 @@ import { verifyDownloadedDshRuntimeCache } from './dsh-runtime-cache.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
 import { verifySmartAppMarketplaceIdentity } from './smart-app-marketplace-identity.mjs'
 import { prepareSmartAppCookieRegression } from './smart-app-cookie-lifecycle.mjs'
+import { movePinnedCanvas, verifyStoppedCanvasPreview } from './harness-app-tabs.mjs'
 import {
   verifyRunningSmartAppInstallRejected,
   verifyStoppedSmartAppInstallAllowed,
@@ -565,6 +566,7 @@ export async function verifyHarnessLifecycle(
     timeoutMs: 600_000,
   })
   await captureScreenshot(control, 'harness-apps-11-direct-add-opened.png', 'body')
+  const pinned = await movePinnedCanvas(control, INSTALLATION_ID, uiTimeoutMs)
   await openWorkbenchMenu(control, uiTimeoutMs)
   await control.command('click', '[data-testid="workspace-tab-add-smart-app"]')
   await control.command(
@@ -583,6 +585,7 @@ export async function verifyHarnessLifecycle(
     timeoutMs: 30_000,
   })
   await captureScreenshot(control, 'harness-apps-12-direct-add-stopped.png', 'body')
+  await verifyStoppedCanvasPreview(control, INSTALLATION_ID, pinned, uiTimeoutMs)
 
   const marketplaceSectionSelector = `${activeWorkspaceContentSelector} [data-testid="smart-apps-section-marketplace"]`
   await control.command('click', marketplaceSectionSelector)

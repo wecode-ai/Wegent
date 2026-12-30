@@ -10,14 +10,16 @@ declare global {
         onProgress?: (completed: string[], stopped: string[]) => void
       ): Promise<{ stopped: string[]; failed: string[] }>
       smartAppWindow?(
-        action:
-          | 'retain'
-          | 'release'
-          | 'cleaned'
-          | 'confirm-stop'
-          | 'can-start'
-          | 'retain-preview'
-          | 'release-preview',
+        action: 'confirm-stop',
+        installationId: string
+      ): Promise<'stopped' | 'restarted' | null>
+      smartAppWindow?(
+        action: 'retain',
+        installationId: string
+      ): Promise<'owned' | 'acquired' | null>
+      smartAppWindow?(action: 'abandon-launch', installationId: string): Promise<void>
+      smartAppWindow?(
+        action: 'release' | 'cleaned' | 'retain-preview' | 'release-preview',
         installationId: string,
         previewId?: string
       ): Promise<boolean>

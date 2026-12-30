@@ -1,4 +1,8 @@
-import { harnessAppsApi, hostOwnsStartRoutes } from '@/api/local/harnessApps'
+import {
+  harnessAppsApi,
+  hostOwnsStartRoutes,
+  UnconfirmedSmartAppStart,
+} from '@/api/local/harnessApps'
 import {
   beginHarnessAppLaunch,
   completeHarnessAppLaunch,
@@ -65,7 +69,17 @@ export function createHarnessAppLaunchActor(installationId: string) {
         failHarnessAppLaunch(installationId, t('workbench.smart_apps_deep_link_unavailable'))
         return
       }
+      // A preview may start before an old tab receives its stop notification.
+      // Reclaim the runtime before publishing a new URL, including on resume.
+      const windowState = window.weworkElectronLifecycle?.smartAppWindow
       if (installation.state === 'running' && installation.webUrl) {
+        if (
+          registered?.webUrl !== installation.webUrl &&
+          windowState &&
+          !(await windowState('retain', installationId))
+        )
+          return
+        if (stopped()) return
         completeHarnessAppLaunch(installation)
         notifyHarnessAppInstallationsChanged({
           type: 'updated',
@@ -74,9 +88,6 @@ export function createHarnessAppLaunchActor(installationId: string) {
         })
         return
       }
-      const windowState = window.weworkElectronLifecycle?.smartAppWindow
-      if (windowState && !(await windowState('can-start', installationId))) return
-      if (stopped()) return
       // A sibling may still be loading its catalog when the first tab closes.
       // Use only a ready catalog for the already accepted launch.
       const launchModelOptions = current?.projectChat.isModelCatalogReady
@@ -92,6 +103,8 @@ export function createHarnessAppLaunchActor(installationId: string) {
         )
         return
       }
+      const ownership = await windowState?.('retain', installationId)
+      if (stopped() || (windowState && !ownership)) return
 
       const decisionApi = services.localDecisionRouterApi
       const decisionGranted = installation.grantedCapabilities?.decisionModel === true
@@ -100,6 +113,7 @@ export function createHarnessAppLaunchActor(installationId: string) {
       let contextToken: string | null = null
       let decisionToken: string | null = null
       let started = false
+      let abandon = false
       let stage = 'default-model-route'
       const assertOpen = () => {
         if (closed) throw new Error('Smart app closed during launch')
@@ -168,6 +182,7 @@ export function createHarnessAppLaunchActor(installationId: string) {
           installation: running,
         })
       } catch (error) {
+        abandon = ownership === 'acquired' && !(error instanceof UnconfirmedSmartAppStart)
         console.warn(
           `[Wework] Smart app launch diagnostic ${JSON.stringify({
             installationId,
@@ -197,6 +212,9 @@ export function createHarnessAppLaunchActor(installationId: string) {
             )
           )
         }
+      } finally {
+        // Only roll back a new claim while we still hold this launch's Web Lock.
+        if (abandon && !closed) await windowState?.('abandon-launch', installationId)
       }
     })
       .catch(error => {

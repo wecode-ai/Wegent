@@ -127,6 +127,37 @@ describe('Smart app window ownership', () => {
     }
   })
 
+  test('only a resumed pinned tab can reclaim a preview runtime after stop', () => {
+    const windows = new SmartAppWindows()
+    for (const owner of [1, 2]) {
+      windows.retain(owner, 'canvas')
+      windows.stopOwners('canvas')
+      windows.retainPreview(1, 'canvas', 'preview')
+      expect(windows.retainForLaunch(owner, 'canvas')).toBeNull()
+      windows.abandonLaunch(owner, 'canvas')
+      expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(true)
+      expect(windows.confirmStop(owner, 'canvas')).toBe(true)
+      expect(windows.retainForLaunch(owner, 'canvas')).toBe('acquired')
+      windows.abandonLaunch(owner, 'canvas')
+      expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(true)
+      expect(windows.retainForLaunch(owner, 'canvas')).toBe('acquired')
+      expect(windows.retainForLaunch(owner, 'canvas')).toBe('owned')
+      expect(windows.confirmStop(owner, 'canvas')).toBe(false)
+      expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(false)
+      expect(windows.releasePreview(1, 'canvas', 'preview')).toBe(false)
+
+      // A reload or close can overtake the stop notification.
+      windows.stopOwners('canvas')
+      expect(windows.restore(owner, new Set(['canvas']))).toEqual([])
+      expect(windows.confirmStop(owner, 'canvas')).toBe(false)
+      expect(windows.owners('canvas')).toEqual(new Set([owner]))
+      windows.stopOwners('canvas')
+      expect(windows.release(owner, 'canvas')).toBe(false)
+      expect(windows.confirmStop(owner, 'canvas')).toBe(false)
+      expect(windows.unused('canvas')).toBe(true)
+    }
+  })
+
   test('keeps a shared runtime while previews or canvas tabs still own it', () => {
     const windows = new SmartAppWindows()
     for (const windowId of [1, 2]) {

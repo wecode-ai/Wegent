@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import { createElement } from 'react'
 import { act, render, renderHook } from '@testing-library/react'
 import { RoutingHarness } from './workspaceTabsTestHarness'
+import { fixedWorkspaceTabPreference } from './fixedWorkspaceTabs'
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 import { persistWorkspaceTabs, workspaceTabRoute, createWorkspaceRouteTab } from './workspaceTabs'
 import { useNamedWorkspaceTab } from './workspaceTabTitles'
@@ -75,6 +76,48 @@ describe('workspace tab transfer state', () => {
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
+  })
+
+  test('keeps the live title when pin settings arrive late, but not after a cold restore', () => {
+    const pinned = createWorkspaceRouteTab('auxiliary', '/app/harness-example', 'Pinned', {
+      id: 'canvas',
+      fixed: true,
+    })
+    const pin = fixedWorkspaceTabPreference(pinned)
+    const original = window.location.href
+    let workspace!: WorkspaceTabsContextValue
+    const windowWith = (fixedTabs: (typeof pinned)[]) =>
+      createElement(RoutingHarness, {
+        fixedTabs,
+        onContextValue: (value: WorkspaceTabsContextValue) => {
+          workspace = value
+        },
+      })
+    try {
+      for (const title of ['Sketch', 'Final']) {
+        const incoming = { ...pinned, title }
+        const moved = {
+          ...fixedWorkspaceTabPreference(incoming, pin),
+          windowLabel: 'workspace-canvas',
+        }
+        expect(moved.title).toBe('Pinned')
+        persistWorkspaceTabs('context-test', [incoming], pinned.id)
+        window.history.replaceState(null, '', workspaceTabRoute(incoming))
+        const detached = render(windowWith([]))
+        detached.rerender(windowWith([pinned]))
+        expect(workspace.activeTab).toEqual(incoming)
+        expect(fixedWorkspaceTabPreference(workspace.activeTab, moved)).toEqual(pin)
+        detached.unmount()
+
+        // On restart the host opens the configured route over the last window snapshot.
+        window.history.replaceState(null, '', workspaceTabRoute(pinned))
+        const restored = render(windowWith([pinned]))
+        expect(workspace.activeTab).toEqual(pinned)
+        restored.unmount()
+      }
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
   })
 
   test('keeps an active canvas when a pinned sibling returns at the same URL', () => {

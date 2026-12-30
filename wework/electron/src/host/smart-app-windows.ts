@@ -23,7 +23,11 @@ export class SmartAppWindows {
     const owners = this.windows.get(id)
     const previews = this.stopPreviews(id)
     for (const owner of new Set([...(owners ?? []), ...previews.keys()])) {
-      if (owners?.has(owner)) this.markStopped(owner, id)
+      // A pinned tab survives the stop, but it no longer owns a runtime.
+      if (owners?.has(owner)) {
+        this.release(owner, id)
+        this.markStopped(owner, id)
+      }
       this.notifyStopped?.(owner, id, previews.get(owner) ?? [])
     }
   }
@@ -132,6 +136,18 @@ export class SmartAppWindows {
     return !this.stopped.get(windowId)?.has(id)
   }
 
+  retainForLaunch(windowId: number, id: string): 'owned' | 'acquired' | null {
+    if (!this.canStart(windowId, id)) return null
+    if (this.windows.get(id)?.has(windowId)) return 'owned'
+    this.retain(windowId, id)
+    return 'acquired'
+  }
+
+  abandonLaunch(windowId: number, id: string): void {
+    // A concurrent explicit stop still needs its acknowledgement.
+    if (this.windows.get(id)?.has(windowId)) this.release(windowId, id)
+  }
+
   confirmStop(windowId: number, id: string): boolean {
     const ids = this.stopped.get(windowId)
     if (!ids?.delete(id)) return false
@@ -167,6 +183,7 @@ export class SmartAppWindows {
   }
 
   retain(windowId: number, installationId: string): void {
+    this.confirmStop(windowId, installationId)
     this.pending.delete(installationId)
     this.cleaning.delete(installationId)
     const owners = this.windows.get(installationId) ?? new Set<number>()
@@ -249,9 +266,9 @@ export class SmartAppWindows {
   }
 
   release(windowId: number, installationId: string): boolean {
+    this.confirmStop(windowId, installationId)
     const owners = this.windows.get(installationId)
     if (!owners?.delete(windowId)) return false
-    this.confirmStop(windowId, installationId)
     const ids = this.apps.get(windowId)
     ids?.delete(installationId)
     if (!ids?.size) this.apps.delete(windowId)

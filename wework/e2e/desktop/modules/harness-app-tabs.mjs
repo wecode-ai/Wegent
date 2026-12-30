@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { WORKBENCH_READY_TIMEOUT_MS, withTimeout } from './shared.mjs'
 import { waitForEmbeddedBrowserVisibility } from './embedded-browser-visibility.mjs'
 import { fetchLocalRuntimeJson } from './runtime-request.mjs'
-import { dshRequest, waitForDshValue, delay } from './harness-app-fixture.mjs'
+import { dshRequest, waitForDshValue, delay, openWorkbenchMenu } from './harness-app-fixture.mjs'
+import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 
 export async function harnessAppTabId(control, installationId) {
   const tabId = await control.command(
@@ -71,16 +72,15 @@ export async function visibleHarnessPage(control, installation, id, timeoutMs) {
   return { label, guest }
 }
 
-export async function verifyDetachedHarnessTab(control, installation, timeoutMs) {
-  const first = await harnessAppTabId(control, installation.id)
-  const mainPage = await visibleHarnessPage(control, installation, first, timeoutMs)
-  const id = await openAdditionalHarnessTab(control, installation.id, first)
-  const tab = `[data-testid="workspace-tab-select-${id}"]`
+async function renameCanvas(control, tab, title) {
   await control.command('contextMenu', tab)
   await control.command('clickWhenEnabled', '[data-testid="workspace-tab-rename"]')
-  await control.command('fill', '[data-testid="workspace-tab-title"]', { value: 'Separate canvas' })
+  await control.command('fill', '[data-testid="workspace-tab-title"]', { value: title })
   await control.command('clickWhenEnabled', '[data-testid="workspace-tab-save-name"]')
-  await control.command('waitFor', tab, { text: 'Separate canvas' })
+  await control.command('waitFor', tab, { text: title })
+}
+
+async function detachCanvas(control, tab, title, timeoutMs) {
   await control.command('contextMenu', tab)
   const count = control.readyCount
   await control.command('clickWhenEnabled', '[data-testid="workspace-tab-open-new-window"]')
@@ -90,10 +90,39 @@ export async function verifyDetachedHarnessTab(control, installation, timeoutMs)
     'The detached Smart app window did not connect'
   )
   assert.match(ready.windowLabel, /^workspace-/)
-  const detached = { command: (...args) => control.commandForWindow(ready.windowLabel, ...args) }
+  const detached = {
+    label: ready.windowLabel,
+    command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
+  }
   control.activateWindow('main')
   await waitForSelectorGone(control, tab, timeoutMs)
-  await detached.command('waitFor', tab, { text: 'Separate canvas', timeoutMs })
+  await detached.command('waitFor', tab, { text: title, timeoutMs })
+  return detached
+}
+
+async function returnCanvas(control, detached, tab, title, timeoutMs) {
+  await detached.command('contextMenu', tab)
+  await detached.command('clickWhenEnabled', '[data-testid="workspace-tab-return-to-main"]')
+  control.activateWindow('main')
+  await control.command('waitFor', tab, { text: title, timeoutMs })
+}
+
+async function waitForDetachedWindowClosed(control, timeoutMs) {
+  await waitForDshValue(
+    async () => JSON.parse(await control.command('getWindowFocusSnapshot', 'body')),
+    snapshot => snapshot.workspaceWindows.length === 0,
+    timeoutMs,
+    'Returning the canvas did not close its detached window'
+  )
+}
+
+export async function verifyDetachedHarnessTab(control, installation, timeoutMs) {
+  const first = await harnessAppTabId(control, installation.id)
+  const mainPage = await visibleHarnessPage(control, installation, first, timeoutMs)
+  const id = await openAdditionalHarnessTab(control, installation.id, first)
+  const tab = `[data-testid="workspace-tab-select-${id}"]`
+  await renameCanvas(control, tab, 'Separate canvas')
+  const detached = await detachCanvas(control, tab, 'Separate canvas', timeoutMs)
   const page = await visibleHarnessPage(detached, installation, id, timeoutMs)
   assert.notEqual(page.label, mainPage.label, 'The windows shared one browser guest')
   const marker = {
@@ -131,17 +160,129 @@ export async function verifyDetachedHarnessTab(control, installation, timeoutMs)
     catalog.groups.some(group => group.id === 'wework-local'),
     'The detached app lost its model'
   )
-  await detached.command('contextMenu', tab)
-  await detached.command('clickWhenEnabled', '[data-testid="workspace-tab-return-to-main"]')
-  control.activateWindow('main')
-  await control.command('waitFor', tab, { text: 'Separate canvas', timeoutMs })
+  await returnCanvas(control, detached, tab, 'Separate canvas', timeoutMs)
   await visibleHarnessPage(control, installation, id, timeoutMs)
-  await waitForDshValue(
-    async () => JSON.parse(await control.command('getWindowFocusSnapshot', 'body')),
-    snapshot => snapshot.workspaceWindows.length === 0,
+  await waitForDetachedWindowClosed(control, timeoutMs)
+}
+
+export async function movePinnedCanvas(control, installationId, timeoutMs) {
+  const first = await harnessAppTabId(control, installationId)
+  const id = await openAdditionalHarnessTab(control, installationId, first)
+  const tab = `[data-testid="workspace-tab-select-${id}"]`
+  const readPin = async () => {
+    const prefs = JSON.parse(await control.command('getAppPreferences', 'body'))
+    return prefs.fixedWorkspaceTabs.find(pin => pin.id === id)
+  }
+  await control.command('contextMenu', tab)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-pin"]')
+  await waitForSelectorGone(control, `[data-testid="workspace-tab-close-${id}"]`, timeoutMs)
+  const original = await readPin()
+  assert.equal(original?.kind, 'smart_app')
+  assert.equal(original.installationId, installationId)
+  await renameCanvas(control, tab, 'Session canvas')
+  const detached = await detachCanvas(control, tab, 'Session canvas', timeoutMs)
+  assert.deepEqual(await readPin(), { ...original, windowLabel: detached.label })
+  await renameCanvas(detached, tab, 'Returned canvas')
+  await returnCanvas(control, detached, tab, 'Returned canvas', timeoutMs)
+  await waitForDetachedWindowClosed(control, timeoutMs)
+  assert.deepEqual(await readPin(), original)
+  return { first, id, tab }
+}
+
+async function visiblePreview(control, installation, timeoutMs) {
+  const panel =
+    '[data-testid="smart-app-development-preview"] [data-testid="workspace-browser-panel"]'
+  await control.command('waitFor', panel, { visible: true, timeoutMs })
+  const label = await control.command('getAttribute', panel, {
+    value: 'data-embedded-browser-label',
+  })
+  assert.ok(label, 'The development preview did not mount its browser')
+  const page = await waitForEmbeddedBrowserVisibility(
+    control,
+    label,
+    true,
     timeoutMs,
-    'Returning the canvas did not close its detached window'
+    'The development preview did not finish loading'
   )
+  assert.equal(new URL(page.url).origin, new URL(installation.webUrl).origin)
+}
+
+const active = '[data-workspace-tab-content][aria-hidden="false"]'
+const reload = '[data-testid="smart-app-development-preview-reload"]'
+
+async function restartPreview(control, installationId, click, timeoutMs) {
+  const gates = runtimeTransportGates(control)
+  const where = [{ path: 'params.installationId', equals: installationId }]
+  const watch = (id, name) => gates.arm({ id, kind: 'response', name, where, hold: false })
+  try {
+    await watch('preview-open', 'smartApps.start')
+    await click(`[data-testid="smart-app-develop-${installationId}"]`)
+    const opened = await gates.wait('preview-open', undefined, 60_000)
+    await visiblePreview(control, opened.value.result, timeoutMs)
+    // A stopped pin must allow an actual runtime restart, not just a browser refresh.
+    await watch('preview-stop', 'smartApps.stop')
+    await watch('preview-restart', 'smartApps.start')
+    await click(reload)
+    const stopped = await gates.wait('preview-stop', undefined, 30_000)
+    assert.equal(stopped.value.params.mode, 'restart')
+    const restarted = await gates.wait('preview-restart', undefined, 60_000)
+    await visiblePreview(control, restarted.value.result, timeoutMs)
+
+    return restarted.value.result
+  } finally {
+    await gates.reset()
+  }
+}
+
+export async function verifyStoppedCanvasPreview(control, installationId, pinned, timeoutMs) {
+  await waitForSelectorGone(control, `[data-workspace-tab-content="${pinned.first}"]`, timeoutMs)
+  await control.command('waitFor', `${pinned.tab}[aria-selected="false"]`, { timeoutMs })
+  await control.command(
+    'waitFor',
+    `[data-workspace-tab-content="${pinned.id}"] [data-testid="harness-app-resume-${installationId}"]`,
+    { timeoutMs }
+  )
+  const click = selector =>
+    control.command('clickWhenEnabled', selector, { visible: true, timeoutMs })
+  const actions = `${active} [data-testid="smart-app-actions-${installationId}"]`
+  await click(actions)
+  const running = await restartPreview(control, installationId, click, timeoutMs)
+  const owner = await control.command('getAttribute', active, {
+    value: 'data-workspace-tab-content',
+  })
+  assert.ok(owner, 'The preview must belong to an active workspace tab')
+
+  // Selecting the retained tab joins the running preview and protects it again.
+  await click(pinned.tab)
+  await visibleHarnessPage(control, running, pinned.id, timeoutMs)
+  await click(`[data-testid="workspace-tab-strip"] [data-tab-id="${owner}"]`)
+  await click(reload)
+  await control.command('waitFor', '[data-testid="smart-app-development-preview"] header', {
+    text: '其他标签页也在使用此工作台',
+    visible: true,
+    timeoutMs,
+  })
+  await visiblePreview(control, running, timeoutMs)
+  await control.command('contextMenu', pinned.tab)
+  await click('[data-testid="workspace-tab-unpin"]')
+  await control.command('waitFor', `[data-testid="workspace-tab-close-${pinned.id}"]`, {
+    timeoutMs,
+  })
+  await openWorkbenchMenu(control, timeoutMs)
+  await click('[data-testid="workspace-tab-add-smart-app"]')
+  await click(`${active} [data-testid="smart-apps-section-owned"]`)
+  await control.command('waitFor', `${active} [data-testid="harness-app-open-${installationId}"]`, {
+    timeoutMs,
+  })
+  await click(actions)
+  await click(`[data-testid="smart-app-stop-menu-${installationId}"]`)
+  await control.command(
+    'waitFor',
+    `${active} [data-testid="harness-app-start-${installationId}"]`,
+    { timeoutMs: 30_000 }
+  )
+  await waitForSelectorGone(control, pinned.tab, timeoutMs)
+  await waitForSelectorGone(control, '[data-testid="smart-app-development-preview"]', timeoutMs)
 }
 
 export async function verifyIndependentHarnessTabs(control, installation, timeoutMs) {

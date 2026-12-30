@@ -132,7 +132,7 @@ export function WorkspaceTabContextMenu() {
         await saveFixedWorkspaceTabs(
           preferences.fixedWorkspaceTabs.map(tab =>
             tab.id === contextTab.id
-              ? { ...fixedWorkspaceTabPreference(contextTab), windowLabel: label }
+              ? { ...fixedWorkspaceTabPreference(contextTab, tab), windowLabel: label }
               : tab
           ),
           preferences.startupWorkspaceTabId

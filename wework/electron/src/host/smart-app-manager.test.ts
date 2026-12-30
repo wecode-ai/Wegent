@@ -290,6 +290,10 @@ describe('SmartAppManager', () => {
       resume.resolve()
       await Promise.all([first, other])
     }
+    // The pinned tab still exists, but the next preview can reload its own runtime.
+    windows.retainPreview(2, 'alpha', 'next')
+    expect(windows.exclusivePreview(2, 'alpha', 'next')).toBe(true)
+    expect(windows.releasePreview(2, 'alpha', 'next')).toBe(true)
   })
 
   test('reports finished window cleanups while another app still owns its routes', async () => {

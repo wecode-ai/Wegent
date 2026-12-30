@@ -138,7 +138,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
           await saveFixedWorkspaceTabs(
             preferences.fixedWorkspaceTabs.map(preference =>
               preference.id === receivedTab.id
-                ? fixedWorkspaceTabPreference(receivedTab)
+                ? fixedWorkspaceTabPreference(receivedTab, preference)
                 : preference
             ),
             preferences.startupWorkspaceTabId

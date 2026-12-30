@@ -2738,10 +2738,8 @@ function installIpc(): void {
       }
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')
-      if (action === 'retain') {
-        smartAppWindows.retain(event.sender.id, installationId)
-        return true
-      }
+      if (action === 'retain')
+        return smartAppWindows.retainForLaunch(event.sender.id, installationId)
       if (action === 'retain-preview' || action === 'release-preview') {
         const previewId = detail
         if (typeof previewId !== 'string' || !previewId.trim())
@@ -2766,13 +2764,16 @@ function installIpc(): void {
         return false
       }
       if (action === 'cleaned' && label === 'main') return smartAppWindows.cleaned(installationId)
-      if (action === 'can-start') return smartAppWindows.canStart(event.sender.id, installationId)
+      if (action === 'abandon-launch') {
+        if (desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)) return
+        return smartAppWindows.abandonLaunch(event.sender.id, installationId)
+      }
       if (action === 'confirm-stop') {
-        return (
-          smartAppWindows.confirmStop(event.sender.id, installationId) &&
-          !desktopRuntime.workbenchRuntime(`smart-app:${installationId}`) &&
-          smartAppWindows.owners(installationId)?.has(event.sender.id) === true
-        )
+        if (!smartAppWindows.confirmStop(event.sender.id, installationId)) return null
+        // A different window or preview may already be using a new runtime.
+        return desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)
+          ? 'restarted'
+          : 'stopped'
       }
       throw new Error('Unknown Smart app window operation')
     }
