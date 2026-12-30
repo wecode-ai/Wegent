@@ -26,7 +26,7 @@ export function useOpenPendingQueue() {
   }
 }
 
-export function usePendingReturn(active: boolean, backdropId?: string) {
+export function usePendingReturn(active: boolean, previousTabId?: string) {
   const tabs = useWorkspaceTabs()
   const { t } = useTranslation('common')
   const route = tabs.activeTab.contentRoute
@@ -37,7 +37,8 @@ export function usePendingReturn(active: boolean, backdropId?: string) {
   const lookup = (id?: string | null) =>
     id && id !== tabs.activeTabId ? workspaceTabForId(tabs.tabs, id) : undefined
   const firstOther = tabs.tabs[0]?.id === tabs.activeTabId ? tabs.tabs[1] : tabs.tabs[0]
-  const destination = lookup(backdropId) ?? lookup(originId) ?? firstOther
+  const previous = lookup(previousTabId) ?? lookup(originId)
+  const destination = previous ?? firstOther
   const returnName =
     destination?.contentRoute.split('?')[0] === '/stand-in'
       ? t('interactions.sources.stand_in')
@@ -45,5 +46,11 @@ export function usePendingReturn(active: boolean, backdropId?: string) {
   const returnToWork = useStableEvent(() => {
     if (active && destination) tabs.selectTab(destination.id)
   })
-  return { originId, returnName, returnToWork, focusedWindow: tabs.focusedWindow }
+  return {
+    originId,
+    onComplete: previous ? returnToWork : undefined,
+    returnName,
+    returnToWork,
+    focusedWindow: tabs.focusedWindow,
+  }
 }

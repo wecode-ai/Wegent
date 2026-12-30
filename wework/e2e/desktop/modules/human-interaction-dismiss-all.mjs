@@ -1,4 +1,4 @@
-import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { openInteractionInbox, reopenClearedInbox } from './pending-interactions-tab.mjs'
 import { openSidebarTools } from './sidebar-tools.mjs'
 import assert from 'node:assert/strict'
 import { selectedToolCall } from './model-tool-calls.mjs'
@@ -85,6 +85,7 @@ export async function verifyDismissAll(control, timeoutMs, taskId) {
   await openSidebarTools(control)
   await control.command('clickWhenEnabled', dismiss, { visible: true })
   await control.command('waitFor', dismiss, { visible: false })
+  await reopenClearedInbox(control)
   await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
     text: '0',
   })

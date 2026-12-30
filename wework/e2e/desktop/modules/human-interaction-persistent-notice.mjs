@@ -1,4 +1,4 @@
-import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { reopenClearedInbox } from './pending-interactions-tab.mjs'
 import { selectDesktopView } from './workbench-navigation.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
@@ -98,7 +98,7 @@ export function createPersistentInteractionNoticeCase(uiTimeoutMs) {
       const submit = `${ORIGINAL} [data-testid="request-user-input-submit-button"]:not(:disabled)`
       await control.command('waitFor', submit)
       await control.command('click', submit)
-      await openInteractionInbox(control)
+      await reopenClearedInbox(control)
       await control.command('waitFor', `${page} [data-testid="interactions-pending-count"]`, {
         text: '0',
       })
