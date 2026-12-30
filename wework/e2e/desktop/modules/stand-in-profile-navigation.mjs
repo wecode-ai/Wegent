@@ -1,4 +1,4 @@
-import { selectDesktopView } from './workbench-navigation.mjs'
+import { revealHeaderControl, selectDesktopView } from './workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 
@@ -13,6 +13,7 @@ export async function openStandInManualCreate(control) {
 
 export async function openStandInDetails(control) {
   const details = '[data-testid="stand-in-details-open"]'
+  await revealHeaderControl(control, details)
   await control.command('waitFor', details, { visible: true })
   if (
     (await control.command('getElementCount', '[data-testid="stand-in-details-popover"]')) === '0'
