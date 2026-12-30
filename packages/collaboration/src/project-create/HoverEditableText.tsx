@@ -94,6 +94,7 @@ export function HoverEditableText({
       )}
       <UiButton
         ref={focusEditButton}
+        className="collaboration-project-edit-button"
         type="button"
         aria-label={ariaLabel}
         onClick={() => setEditing(true)}

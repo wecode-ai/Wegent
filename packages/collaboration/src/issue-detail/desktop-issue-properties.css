@@ -173,7 +173,7 @@
 }
 
 .desktop-issue-tag-field:not(:focus-within)
-  :is([data-tag-edit-item='overflow'], [data-tag-edit-item] button),
+  :is([data-tag-edit-item='overflow'], [data-tag-edit-item] .tag-editor-remove),
 .desktop-issue-tag-field:focus-within .desktop-issue-tag-overflow {
   display: none;
 }
@@ -196,7 +196,7 @@
 
 .desktop-issue-tag-field
   .task-detail-tag-editor:not(:focus-within):has(> [data-tag-edit-item])
-  input {
+  .tag-editor-input {
   width: 1ch;
 
   &::placeholder {
@@ -204,7 +204,7 @@
   }
 }
 
-.desktop-issue-property-chip[data-empty] .desktop-issue-tag-field:not(:focus-within) input {
+.desktop-issue-property-chip[data-empty] .desktop-issue-tag-field:not(:focus-within) .tag-editor-input {
   position: var(--issue-empty-tag-position, static);
   inset: 0;
   width: var(--issue-empty-tag-input-width, auto);
@@ -212,9 +212,8 @@
   color: inherit;
 }
 
-.desktop-issue-property-chip[data-empty]
-  .desktop-issue-tag-field:not(:focus-within)
-  input::placeholder {
+/* The input is the only focus target in an empty tag field. */
+.desktop-issue-property-chip[data-empty] .tag-editor-input:not(:focus)::placeholder {
   color: var(--issue-empty-tag-placeholder, currentColor);
 }
 
