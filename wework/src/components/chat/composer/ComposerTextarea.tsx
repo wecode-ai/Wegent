@@ -71,22 +71,39 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
       commandsStore.readSnapshot,
       commandsStore.readSnapshot
     )
+    const handlesSwarmMode = Boolean(props.onSetSwarmMode || props.swarmModeActive)
+    const handlesGoalMode = Boolean(props.onSetGoal)
+    const handlesPlanMode = Boolean(props.onSetPlanMode || props.planModeActive)
     const contributedSlashCommands = useMemo(
       () => [
         ...contributions.contributedSlashCommands,
-        ...nativeCommands.map(command => ({
-          id: `runtime-command-${command.name}`,
-          testId: `runtime-command-${command.name}`,
-          title: `/${command.name}`,
-          description: command.description,
-          group: t('workbench.slash_command_group_runtime', '执行工具命令'),
-          searchAliases: [command.name],
-          requiresEmptyComposer: true,
-          insertText: `/${command.name} `,
-          Icon: Terminal,
-        })),
+        ...nativeCommands
+          .filter(
+            command =>
+              !(handlesSwarmMode && command.name === 'swarm') &&
+              !(handlesGoalMode && command.name === 'goal') &&
+              !(handlesPlanMode && command.name === 'plan')
+          )
+          .map(command => ({
+            id: `runtime-command-${command.name}`,
+            testId: `runtime-command-${command.name}`,
+            title: `/${command.name}`,
+            description: command.description,
+            group: t('workbench.slash_command_group_runtime', '执行工具命令'),
+            searchAliases: [command.name],
+            requiresEmptyComposer: true,
+            insertText: `/${command.name} `,
+            Icon: Terminal,
+          })),
       ],
-      [contributions.contributedSlashCommands, nativeCommands, t]
+      [
+        contributions.contributedSlashCommands,
+        handlesGoalMode,
+        handlesPlanMode,
+        handlesSwarmMode,
+        nativeCommands,
+        t,
+      ]
     )
     const editorServices = useMemo(() => getDesktopComposerEditorServices(), [])
     const { openDrawing, drawingDialog } = useComposerDrawing(props.onPasteFiles, props.disabled)

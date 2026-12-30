@@ -593,7 +593,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn get_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
         super::tasks::require_current_handoff_session(&link, &payload)?;
-        if is_claude_runtime(&link.runtime) {
+        if is_claude_runtime(&link.runtime) || acp_turns::is_antigravity_acp_task(&link) {
             let mut response = task_action_success(&link);
             response["goal"] = self.get_claude_goal(&link).unwrap_or(Value::Null);
             return Ok(response);
@@ -674,7 +674,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         }
-        if is_claude_runtime(&link.runtime) {
+        if is_claude_runtime(&link.runtime) || acp_turns::is_antigravity_acp_task(&link) {
             let goal = self.set_claude_goal(&link, &payload)?;
             self.sync_runtime_task_goal_status(
                 &link.local_task_id,
@@ -684,6 +684,12 @@ impl RuntimeWorkRpcHandler {
             let mut response = task_action_success(&link);
             response["goal"] = goal;
             return Ok(response);
+        }
+        if link.runtime == "acp" {
+            return Err(AppIpcError::new(
+                "goal_unsupported",
+                "Goals are not supported for this ACP execution tool",
+            ));
         }
         let Some(thread_id) = codex_thread_id_from_link(&link) else {
             return Ok(task_goal_missing_session(&link));
@@ -828,7 +834,7 @@ impl RuntimeWorkRpcHandler {
         super::tasks::require_current_handoff_session(&link, &payload)?;
         self.check_goal_session(&link)?;
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
-        if is_claude_runtime(&link.runtime) {
+        if is_claude_runtime(&link.runtime) || acp_turns::is_antigravity_acp_task(&link) {
             let cleared = self.clear_claude_goal(&link);
             if cleared {
                 self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
@@ -837,6 +843,11 @@ impl RuntimeWorkRpcHandler {
             self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
             let mut response = task_action_success(&link);
             response["cleared"] = Value::Bool(cleared);
+            return Ok(response);
+        }
+        if link.runtime == "acp" {
+            let mut response = task_action_success(&link);
+            response["cleared"] = Value::Bool(false);
             return Ok(response);
         }
         let Some(thread_id) = codex_thread_id_from_link(&link) else {

@@ -1,3 +1,4 @@
+import type { SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react'
 
 export const WorkspaceTabPortalOwnerContext = createContext<string | null>(null)
@@ -8,6 +9,14 @@ export function getWorkspaceTabPortalTargetId(baseId: string, ownerId: string | 
 
 export function useWorkspaceTabPortalTargetId(baseId: string) {
   return getWorkspaceTabPortalTargetId(baseId, useContext(WorkspaceTabPortalOwnerContext))
+}
+
+// A retained surface can present its header without resuming foreground work.
+export const BackdropHeaderContext = createContext<SidebarView | null>(null)
+
+export function useWorkbenchHeaderVisible(view: SidebarView, active: boolean) {
+  const backdrop = useContext(BackdropHeaderContext)
+  return active || backdrop === view
 }
 
 const portalTargets = new Map<string, HTMLElement>()

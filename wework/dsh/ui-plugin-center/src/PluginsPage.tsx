@@ -4,6 +4,7 @@ import { getRuntimeConfig } from '@/config/runtime'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { parsePluginDetailRoute } from '@/features/plugins/pluginNavigation'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
+import { useTranslation } from '@/hooks/useTranslation'
 import { lazy } from 'react'
 import { Suspense } from 'react'
 import type { ReactNode } from 'react'
@@ -22,6 +23,7 @@ function PluginsWorkspaceRouteFallback({
   topBarLeftActions?: ReactNode
   pluginDetail?: boolean
 }) {
+  const { t } = useTranslation('common')
   return (
     <main
       data-testid="plugins-route-loading"
@@ -49,11 +51,14 @@ function PluginsWorkspaceRouteFallback({
           </>
         ) : (
           <>
-            <section className="space-y-2">
-              <h1 className="heading-medium text-text-primary">插件市场</h1>
-              <p className="text-base leading-6 text-text-secondary">
-                发现并接入开发工具、企业数据和专业方法。
-              </p>
+            <section className="flex items-center gap-4">
+              <h1 className="heading-base text-text-primary">
+                {t('workbench.plugins_marketplace_title')}
+              </h1>
+              <div
+                aria-hidden
+                className="h-4 w-24 animate-pulse rounded-md bg-muted motion-reduce:animate-none"
+              />
             </section>
             <div className="h-11 w-full animate-pulse rounded-full bg-surface" />
             <div className="space-y-8 border-t border-border pt-8">

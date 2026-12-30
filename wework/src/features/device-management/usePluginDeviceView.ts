@@ -1,19 +1,17 @@
 import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
-import { createContext, useContext, useState, useMemo, useSyncExternalStore } from 'react'
+import { createContext, useContext, useMemo, useSyncExternalStore } from 'react'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
-import {
-  pluginMarketplaceCacheKey,
-  subscribePluginInventoryMutations,
-} from '@/features/plugins/pluginMarketplaceCache'
+import { subscribePluginInventoryMutations } from '@/features/plugins/pluginMarketplaceCache'
 import { queuePluginTrial } from '@/features/plugins/pluginTrial'
 import { navigateTo } from '@/lib/navigation'
 import { projectEditingDeviceRevision } from '@/lib/project-editing-capabilities'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
-import { usePluginDeviceSelection } from './usePluginDeviceSelection'
-import { createDeviceAccount } from './deviceAccountSource'
+import { useDeviceDirectoryRefresh, usePluginDeviceSelection } from './usePluginDeviceSelection'
+import { useDeviceAccountScope } from './deviceAccountSource'
+import type { Section } from './useDeviceSections'
 import { createDeviceInventory } from './deviceInventorySource'
 import {
   devicePluginIndex,
@@ -22,14 +20,13 @@ import {
   needsDeviceSync,
 } from './pluginDeviceStatus'
 
-export type Section = 'plugins' | 'auth' | 'skills' | 'sync'
 const empty: InstalledPlugin[] = []
 const idle = () => false
 
 function useResources() {
   const { services, state } = useWorkbench()
   const connection = useOptionalCloudConnection()
-  const { apiBaseUrl, token, isConnected } = connection
+  const { cacheKey, createAccount } = useDeviceAccountScope()
   const owner = resolveWorkbenchOwnership(connection, state.user).key
   const { device, target, access } = usePluginDeviceSelection()
   const { t } = useTranslation('common')
@@ -38,12 +35,8 @@ function useResources() {
   const revision = projectEditingDeviceRevision(device ?? null)
   const resources = useMemo(() => {
     if (!deviceId || !services || !(access === 'remote' || access === 'peer')) return
-    const cacheKey = pluginMarketplaceCacheKey(apiBaseUrl, token)
     const inventory = createDeviceInventory(services, deviceId, access, cacheKey, key => t(key))
-    const account =
-      isConnected && apiBaseUrl && token
-        ? createDeviceAccount(apiBaseUrl, token, deviceId, false)
-        : undefined
+    const account = createAccount?.(deviceId, access)
     const refresh = () => {
       inventory.refresh()
       void inventory.plugins.reload()
@@ -51,12 +44,7 @@ function useResources() {
     }
     // Account installs complete on the native controller. Recheck only the displayed device.
     const observe = (listener: () => void) => {
-      // The inventory rereads plugins on release. Refresh receipts at the same
-      // boundary, including any account changes committed while the device was busy.
-      const stop = inventory.observe(() => {
-        listener()
-        if (!inventory.busy()) void account?.receipts.reload()
-      })
+      const stop = inventory.observe(listener, account?.receipts)
       const unbind = subscribePluginInventoryMutations(cacheKey, () => {
         if (!inventory.busy()) refresh()
       })
@@ -73,14 +61,14 @@ function useResources() {
       refresh,
       observe,
     }
-  }, [services, owner, deviceId, device?.id, revision, access, apiBaseUrl, token, isConnected, t])
+  }, [services, owner, deviceId, device?.id, revision, access, cacheKey, createAccount, t])
   return { device: access === 'unavailable' ? target : device, remote, access, resources, owner }
 }
 
 export function useView(open: (section: Section) => void) {
   const { device, remote, access, resources, owner } = useResources()
   const { t } = useTranslation('common')
-  const { refreshDevices } = useWorkbench()
+  const { refresh, refreshing, failed } = useDeviceDirectoryRefresh(device)
   const inventory = resources?.inventory
   const receipts = resources?.account?.receipts
   const busy = useSyncExternalStore(
@@ -147,7 +135,9 @@ export function useView(open: (section: Section) => void) {
           ),
     [account, lookup, unavailable]
   )
-  const [retryFailed, setRetryFailed] = useState<string>()
+  const directoryUnavailable = remote && !resources
+  const directoryRefreshing = directoryUnavailable && refreshing
+  const retryFailed = directoryUnavailable && failed
   const value = useMemo(
     () => ({
       device,
@@ -162,16 +152,10 @@ export function useView(open: (section: Section) => void) {
       open,
       pending,
       receiptError: reports.status === 'error',
-      retryFailed: !resources && retryFailed === device?.device_id && !!retryFailed,
-      refreshing: listing.status === 'loading' || reports.status === 'loading',
-      refresh: () => {
-        if (resources) {
-          resources.refresh()
-          return
-        }
-        setRetryFailed(undefined)
-        void refreshDevices().catch(() => setRetryFailed(device?.device_id))
-      },
+      retryFailed,
+      refreshing:
+        directoryRefreshing || listing.status === 'loading' || reports.status === 'loading',
+      refresh: resources?.refresh ?? refresh,
       trial: (plugin: InstalledPlugin, prompt?: string) => {
         if (!resources || error || !plugin.spec.enabled || lookup(plugin).plugin !== plugin) return
         if (
@@ -199,8 +183,9 @@ export function useView(open: (section: Section) => void) {
       reports.status,
       listing.status,
       resources,
-      refreshDevices,
+      refresh,
       lookup,
+      directoryRefreshing,
       retryFailed,
     ]
   )

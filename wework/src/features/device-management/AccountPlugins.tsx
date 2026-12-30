@@ -1,69 +1,47 @@
-import { ActiveDeviceResources, createDeviceAccount } from './deviceAccountSource'
-import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import type { createDeviceAccount } from './deviceAccountSource'
+import { useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from 'react'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { ChevronDown } from 'lucide-react'
-import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { localPluginId } from '@/components/plugins/installedPluginMerge'
-import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { DeviceInfo } from '@/types/api'
 import { Inventory, PluginIdentity } from './Inventory'
 
+export interface SyncReview {
+  cancel?: () => void
+}
+
 interface Props {
-  initiallyExpanded?: boolean
+  reviewRef: Ref<SyncReview>
   device: DeviceInfo
-  access: 'local' | 'peer' | 'remote'
+  account: ReturnType<typeof createDeviceAccount>
   busy: boolean
   beginWrite(operation: 'reconcile'): (() => void) | null
 }
 
-export function AccountPlugins(props: Props) {
-  const { t } = useTranslation('common')
-  const { apiBaseUrl, token, isConnected } = useOptionalCloudConnection()
-  const [expanded, setExpanded] = useState(props.initiallyExpanded ?? false)
-  if (!apiBaseUrl || !token || !isConnected) return null
-  return (
-    <div className="border-t border-border pt-3">
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-expanded={expanded}
-        disabled={props.busy}
-        data-testid="device-account-plugins"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <ChevronDown aria-hidden className={expanded ? 'size-4' : 'size-4 -rotate-90'} />
-        {t('workbench.device_management_account')}
-      </Button>
-      {expanded && <SyncInventory {...props} apiBaseUrl={apiBaseUrl} token={token} />}
-    </div>
-  )
-}
-
-function SyncInventory({
+export function AccountPlugins({
   device,
-  access,
+  account: { receipts, sync },
   busy,
   beginWrite,
-  apiBaseUrl,
-  token,
-}: Props & { apiBaseUrl: string; token: string }) {
+  reviewRef,
+}: Props) {
   const { t } = useTranslation('common')
   const deviceId = device.device_id
-  const local = access === 'local'
-  const [confirm, setConfirm] = useState(false)
+  const [step, setStep] = useState<'list' | 'confirm' | 'cancelled'>('list')
+  const confirm = step === 'confirm'
+  const trigger = useRef<HTMLButtonElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  const cancelReview = () => setStep('cancelled')
+  useImperativeHandle(reviewRef, () => ({ cancel: confirm ? cancelReview : undefined }))
+  useFocusRequest(cancel, undefined, { enabled: confirm })
+  useFocusRequest(trigger, undefined, { enabled: step === 'cancelled' })
   const [result, setResult] = useState<'pending' | 'requested' | 'failed' | 'busy'>()
-  const active = useContext(ActiveDeviceResources)
-  const shared = active?.deviceId === deviceId ? active.account : undefined
-  const { receipts, sync } = useMemo(
-    () => shared ?? createDeviceAccount(apiBaseUrl, token, deviceId, local),
-    [shared, apiBaseUrl, token, deviceId, local]
-  )
   const { status } = useSyncExternalStore(receipts.subscribe, receipts.getSnapshot)
   const synchronize = async () => {
     if (busy || receipts.getSnapshot().status !== 'ready') return
     const release = beginWrite('reconcile')
-    setConfirm(false)
+    setStep('list')
     if (!release) return setResult('busy')
     setResult('pending')
     try {
@@ -84,12 +62,46 @@ function SyncInventory({
       setResult('failed')
     } finally {
       release()
-      if (!shared && receipts.hasSubscribers()) void receipts.reload()
     }
   }
   const action = t('workbench.device_management_sync')
+  const disabled = busy || status !== 'ready'
   return (
-    <div className="mt-2 space-y-2">
+    <div className="space-y-3">
+      {confirm ? (
+        <div
+          role="group"
+          aria-label={action}
+          className="space-y-3 rounded-xl border border-border p-4"
+        >
+          <p id="device-plugin-sync-confirm-description" className="break-words text-sm">
+            {t('workbench.device_management_sync_confirm', { name: device.name, id: deviceId })}
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              ref={cancel}
+              variant="outline"
+              size="sm"
+              data-testid="device-plugin-sync-confirm-cancel-button"
+              aria-describedby="device-plugin-sync-confirm-description"
+              onClick={cancelReview}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              size="sm"
+              data-testid="device-plugin-sync-confirm"
+              aria-describedby="device-plugin-sync-confirm-description"
+              disabled={disabled}
+              onClick={() => void synchronize()}
+            >
+              {t('workbench.device_management_sync_accept')}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <p className="text-sm text-text-secondary">{t('workbench.device_management_sync_hint')}</p>
+      )}
       {result && (
         <p role={result === 'failed' ? 'alert' : 'status'} className="text-sm text-text-secondary">
           {t(`workbench.device_management_sync_${result}`)}
@@ -101,15 +113,20 @@ function SyncInventory({
         testId="device-plugin-receipts"
         failure={t('workbench.device_management_receipts_failed')}
         empty={t('workbench.device_management_account_empty')}
-        busy={busy}
+        busy={busy || confirm}
         onRefresh={() => setResult(undefined)}
         actions={
           <Button
+            ref={trigger}
             variant="outline"
             size="sm"
             data-testid="device-plugin-sync"
-            disabled={busy || status !== 'ready'}
-            onClick={() => setConfirm(true)}
+            className={confirm ? 'hidden' : undefined}
+            disabled={disabled}
+            onClick={() => {
+              setResult(undefined)
+              setStep('confirm')
+            }}
           >
             {action}
           </Button>
@@ -125,21 +142,6 @@ function SyncInventory({
             </span>
           </div>
         )}
-      />
-      <ConfirmDialog
-        open={confirm}
-        title={action}
-        description={t('workbench.device_management_sync_confirm', {
-          name: device.name,
-          id: deviceId,
-        })}
-        cancelLabel={t('common.cancel')}
-        confirmTestId="device-plugin-sync-confirm"
-        confirmLabel={action}
-        confirmDisabled={busy || status !== 'ready'}
-        focusCancel
-        onClose={() => setConfirm(false)}
-        onConfirm={() => void synchronize()}
       />
     </div>
   )

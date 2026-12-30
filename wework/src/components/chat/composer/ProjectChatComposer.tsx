@@ -111,6 +111,9 @@ interface ProjectChatComposerProps {
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
+  onClearSwarmMode?: () => void
   onSetGoal?: () => void
   onSelectPersistentModel?: (model: UnifiedModel) => void
   onConfigureSupervisor?: () => void
@@ -215,6 +218,9 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       planModeActive = false,
       onSetPlanMode,
       onClearPlanMode,
+      swarmModeActive = false,
+      onSetSwarmMode,
+      onClearSwarmMode,
       onSetGoal,
       onSelectPersistentModel,
       onConfigureSupervisor,
@@ -368,6 +374,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           onDismissInputLeadingContext={onDismissInputLeadingContext}
           hasToolbarLeadingContext={Boolean(toolbarLeadingContext)}
           planModeActive={planModeActive}
+          swarmModeActive={swarmModeActive}
           goalDraftActive={goalDraftActive}
           collapseWhenIdle={collapseWhenIdle}
           alwaysShowComposerToolbar={alwaysShowComposerToolbar}
@@ -453,6 +460,8 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               selectedModelOptions={selectedModelOptions}
               planModeActive={planModeActive}
               onSetPlanMode={onSetPlanMode}
+              swarmModeActive={swarmModeActive}
+              onSetSwarmMode={onSetSwarmMode}
               onSetGoal={onSetGoal}
               onSelectPersistentModel={onSelectPersistentModel}
               onSelectModel={onSelectModel}
@@ -507,6 +516,9 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               planModeActive={!hideDraftEditor && planModeActive}
               onSetPlanMode={hideDraftEditor ? undefined : onSetPlanMode}
               onClearPlanMode={onClearPlanMode}
+              swarmModeActive={!hideDraftEditor && swarmModeActive}
+              onSetSwarmMode={hideDraftEditor ? undefined : onSetSwarmMode}
+              onClearSwarmMode={onClearSwarmMode}
               onSetGoal={hideDraftEditor ? undefined : onSetGoal}
               onConfigureSupervisor={onConfigureSupervisor}
               supervisorEnabled={supervisorEnabled}

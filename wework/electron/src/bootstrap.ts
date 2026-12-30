@@ -11,6 +11,13 @@ app.on('open-url', captureUrl)
 const forwardedArguments = (): string[] => [...process.argv.slice(1), ...pendingUrls]
 
 try {
+  let runtime: typeof import('./main.js') | undefined
+  if (process.platform === 'darwin' && process.defaultApp && process.env.WEWORK_DEV_LAUNCH_DIR) {
+    const { attachDevelopmentTerminal } = await import('./host/development-terminal.js')
+    attachDevelopmentTerminal(process.env.WEWORK_DEV_LAUNCH_DIR, () =>
+      runtime?.stopDevelopmentApp()
+    )
+  }
   const recovery = process.env.WEWORK_STARTUP_RECOVERY
   delete process.env.WEWORK_STARTUP_RECOVERY
   if (recovery) throw new Error(recovery)
@@ -19,7 +26,7 @@ try {
   if (await routeRelease(metadata, forwardedArguments, failStartup)) {
     app.removeListener('open-url', captureUrl)
     process.argv.push(...pendingUrls)
-    await import('./main.js')
+    runtime = await import('./main.js')
   }
 } catch (error) {
   failStartup(error)

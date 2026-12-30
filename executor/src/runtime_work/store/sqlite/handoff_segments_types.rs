@@ -145,6 +145,7 @@ pub(crate) fn clear_session_scoped_handle_keys(
         crate::runtime_work::conversation_sessions::SEGMENT_NATIVE_HOME,
         "lastTurnId",
         "lastRequestTurnId",
+        "managerContinuation",
         "supersededTranscriptTurnIds",
         crate::runtime_work::native_transcript::SUPERSEDED_TRANSCRIPT_RESTORES,
         "overloadRecoveryTurnIds",

@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from 'vitest'
 import {
   openWorkspacePage,
   openPrimaryWorkspaceView,
+  previousWorkspaceTabId,
   workspaceDisplayTabs,
 } from './workspaceDisplayTabs'
 import {
@@ -29,6 +30,21 @@ const labels = {
 }
 
 describe('workspaceTabs', () => {
+  test('retains the content tab across sidebar navigation until it closes or is replaced', () => {
+    const app = createWorkspaceTab('auxiliary', labels, { id: 'app', contentRoute: '/sites' })
+    const inbox = createWorkspaceTab('auxiliary', labels, {
+      id: 'inbox',
+      contentRoute: '/pending-interactions?interaction=42',
+    })
+    const tabs = [app, inbox]
+    const previousTabId = previousWorkspaceTabId({ activeTabId: app.id }, tabs, inbox.id)
+    expect(previousTabId).toBe(app.id)
+    const browsing = { activeTabId: inbox.id, previousTabId }
+    expect(previousWorkspaceTabId(browsing, tabs, inbox.id)).toBe(app.id)
+    expect(previousWorkspaceTabId(browsing, [inbox], inbox.id)).toBeUndefined()
+    expect(previousWorkspaceTabId(browsing, tabs, app.id)).toBeUndefined()
+  })
+
   test('keeps the main task and a separate page when returning from the assistant', () => {
     const route = '/runtime-tasks?deviceId=laptop&taskId=42'
     const task = createWorkspaceTab('task', labels, {

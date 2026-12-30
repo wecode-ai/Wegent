@@ -19,8 +19,8 @@ mod automation_journal;
 mod collaboration;
 mod delete;
 pub(crate) use collaboration::{
-    MANAGER_TURN_LIMIT, ReplyRoute, manager_resume_id, manager_round_turn, manager_session,
-    next_manager,
+    MANAGER_TURN_LIMIT, ReplyRoute, investigation_matches, manager_resume_id, manager_round_turn,
+    manager_session, next_manager,
 };
 mod external;
 mod mentions;

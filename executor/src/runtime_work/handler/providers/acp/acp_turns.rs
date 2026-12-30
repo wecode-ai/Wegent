@@ -42,6 +42,14 @@ pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
         && !task.runtime_handle[CLOUD_MODEL_KEY].is_null()
 }
 
+pub(super) fn is_antigravity_acp_task(task: &RuntimeTaskLink) -> bool {
+    task.runtime == "acp"
+        && matches!(
+            task.runtime_handle["providerInstanceId"].as_str(),
+            Some(antigravity::ANTIGRAVITY_ID | app_key::ID)
+        )
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn prepare_acp_shell(
         &self,
@@ -349,6 +357,9 @@ impl RuntimeWorkRpcHandler {
                         }
                         outcome => outcome,
                     };
+                    if matches!(outcome, ExecutionOutcome::Failed { .. }) {
+                        handler.event_goal_admission_failed(&id, &request);
+                    }
                     sink.settle_unsettled_subagent_blocks(&outcome);
                     let blocks = sink.finish_transcript();
                     handler
@@ -538,6 +549,14 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
+        let session_system_prompt = acp_session_system_prompt_append(
+            &request.system_prompt,
+            &request.prompt,
+            launch.is_antigravity(),
+        );
+        if let Some(append) = session_system_prompt.clone() {
+            launch.set_system_prompt_append(append);
+        }
         let initialize = async {
             let cached = protected_broker.is_none().then(|| lease.take(id)).flatten();
             let mut session = match cached.filter(|(session, _)| {
@@ -664,26 +683,16 @@ impl RuntimeWorkRpcHandler {
             _ = &mut cancel => return cancelled(),
             request = crate::agents::runtime_capabilities::runtime_attachment_prompt(request.clone()) => request,
         };
-        let text = prompt_text(&request.prompt);
-        let text = match &skills {
-            Some(skills) => format!("{}\n\n{text}", skills.context),
-            None => text,
-        };
-        let text = match crate::runtime_work::api_context::portable_handoff_context(&request.extra)
-        {
-            Some(handoff_context) => format!("{handoff_context}\n\n{text}"),
-            None => text,
-        };
-        let text = if request.system_prompt.is_empty() {
-            text
-        } else {
-            format!("{}\n\n{text}", request.system_prompt)
-        };
-        let text = if boundary_receipt.is_some() {
-            format!("{}\n\n{text}", crate::agents::SIDE_BOUNDARY_PROMPT)
-        } else {
-            text
-        };
+        let handoff_context =
+            crate::runtime_work::api_context::portable_handoff_context(&request.extra);
+        let text = compose_acp_prompt_text(
+            prompt_text(&request.prompt),
+            session_system_prompt.as_deref().unwrap_or(""),
+            session.system_prompt_appended(),
+            handoff_context,
+            skills.as_ref().map(|skills| skills.context.as_str()),
+            boundary_receipt.is_some(),
+        );
         let (control, actions) = mpsc::channel(16);
         let mut output = String::new();
         let mut output_offset = 0;
@@ -729,6 +738,14 @@ impl RuntimeWorkRpcHandler {
                     } else {
                         ExecutionOutcome::Failed { message }
                     };
+                }
+            }
+            if protected_broker.is_none() {
+                if let Err(message) = self.admit_claude_event_goal(id, &request).await {
+                    if message != crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN {
+                        self.event_goal_admission_failed(id, &request);
+                    }
+                    return ExecutionOutcome::Failed { message };
                 }
             }
         }
@@ -1162,16 +1179,117 @@ pub(super) fn unsupported_acp_policy() -> AppIpcError {
     )
 }
 
+fn is_plan_collaboration_mode(request: &ExecutionRequest) -> bool {
+    request
+        .extra
+        .get("collaborationMode")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| mode == "plan")
+}
+
 fn acp_approval_mode(
     personal_full_access: bool,
     request: &ExecutionRequest,
 ) -> wegent_acp_harness::ApprovalMode {
+    if is_plan_collaboration_mode(request) {
+        return wegent_acp_harness::ApprovalMode::Plan;
+    }
     if !personal_full_access {
         return wegent_acp_harness::ApprovalMode::Default;
     }
     match crate::agents::codex_full_access_command_approval(request) {
         Some("ai") => wegent_acp_harness::ApprovalMode::AutoReview,
         _ => wegent_acp_harness::ApprovalMode::WorkspaceEdits,
+    }
+}
+
+const ANTIGRAVITY_WEWORK_SWARM_PROMPT: &str = "\
+You are running inside Wework, which does not have the Antigravity CLI swarm board UI.\n\
+- Do not spawn `narrator` or `monitor` helper workers.\n\
+- Do not include CLI-only swarm board commands, shortcuts (such as `Run /swarm board` or `alt+s`), or `sidecar://` links in your reply.";
+
+fn has_swarm_slash_prefix(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let Some(prefix) = trimmed.get(..6) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case("/swarm")
+        && trimmed[6..].chars().next().is_none_or(char::is_whitespace)
+}
+
+fn is_swarm_slash_prompt(prompt: &Value) -> bool {
+    match prompt {
+        Value::String(text) => has_swarm_slash_prefix(text),
+        Value::Array(items) => {
+            let mut chars = items
+                .iter()
+                .filter_map(|item| {
+                    item.get("text")
+                        .or_else(|| item.get("content"))
+                        .and_then(Value::as_str)
+                })
+                .flat_map(str::chars)
+                .skip_while(|ch| ch.is_whitespace());
+            for expected in "/swarm".chars() {
+                if !chars
+                    .next()
+                    .is_some_and(|ch| ch.eq_ignore_ascii_case(&expected))
+                {
+                    return false;
+                }
+            }
+            chars.next().is_none_or(char::is_whitespace)
+        }
+        _ => false,
+    }
+}
+
+fn acp_session_system_prompt_append(
+    system_prompt: &str,
+    prompt: &Value,
+    antigravity: bool,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let trimmed = system_prompt.trim();
+    if !trimmed.is_empty() {
+        parts.push(trimmed);
+    }
+    if antigravity && is_swarm_slash_prompt(prompt) {
+        parts.push(ANTIGRAVITY_WEWORK_SWARM_PROMPT);
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+fn compose_acp_prompt_text(
+    user_text: String,
+    system_prompt: &str,
+    system_prompt_appended: bool,
+    handoff_context: Option<&str>,
+    skills_context: Option<&str>,
+    side_boundary: bool,
+) -> String {
+    let mut context_parts = Vec::new();
+    if side_boundary {
+        context_parts.push(crate::agents::SIDE_BOUNDARY_PROMPT);
+    }
+    if !system_prompt_appended && !system_prompt.is_empty() {
+        context_parts.push(system_prompt);
+    }
+    if let Some(handoff) = handoff_context.filter(|context| !context.is_empty()) {
+        context_parts.push(handoff);
+    }
+    if let Some(skills) = skills_context.filter(|context| !context.is_empty()) {
+        context_parts.push(skills);
+    }
+    if context_parts.is_empty() {
+        return user_text;
+    }
+    let context = context_parts.join("\n\n");
+    let trimmed_user = user_text.trim_start();
+    if trimmed_user.starts_with('/') {
+        format!("{trimmed_user}\n\n{context}")
+    } else {
+        format!("{context}\n\n{user_text}")
     }
 }
 

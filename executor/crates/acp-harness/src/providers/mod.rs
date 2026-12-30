@@ -18,6 +18,7 @@ pub enum ApprovalMode {
     Default,
     WorkspaceEdits,
     AutoReview,
+    Plan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
