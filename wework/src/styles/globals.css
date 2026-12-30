@@ -89,17 +89,18 @@
     --tw-ring-color: rgb(var(--color-focus));
   }
 
-  /* A borderless input and its leading icon share the wrapper's focus ring. */
+  /* The wrapper owns keyboard focus for the whole field, including its icon. */
   :where(html:not([data-input-modality='pointer']))
-    .keyboard\:focus-within\:ring-2:has(
-      > input[class~='border-0'].keyboard\:focus-visible\:ring-2:focus-visible
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2):has(
+      > input.outline-none:focus-visible
     ) {
     --tw-ring-color: rgb(var(--color-focus));
   }
 
   :where(html:not([data-input-modality='pointer']))
-    .keyboard\:focus-within\:ring-2
-    > input[class~='border-0'].keyboard\:focus-visible\:ring-2:focus-visible {
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2)
+    > input.outline-none:focus-visible {
+    --dsw-focus-ring-color: transparent;
     --tw-ring-color: transparent;
   }
 }
