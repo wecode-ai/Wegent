@@ -1,7 +1,7 @@
 import { dshRpcTimeoutMs, scheduleDshRequest, executorRequestPriority } from './backgroundRequests'
 import { createRequestId } from '@/lib/request-id'
 import { deliverRuntimeTransport, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
-import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { getRuntimeConfig } from '@/config/runtime'
 
 export interface DesktopHostErrorPayload {
   code: string
@@ -63,7 +63,7 @@ const HOST_PREPARATION_CAPABILITIES = new Set([
   'runtime.setCoreDshPluginEnabled',
   'runtime.uninstallCoreDshPlugin',
 ])
-let desktopHostEventAfter = loadDesktopHostEventCursor()
+let desktopHostEventAfter: number | null = null
 let disconnectDesktopHostEvents: (() => void) | null = null
 
 const SHORT_BACKGROUND_HOST_CAPABILITIES = new Set([
@@ -237,6 +237,11 @@ export function subscribeDesktopHostEvents(
 }
 
 export function readDesktopHostEventCursor(): number {
+  return desktopHostEventCursor()
+}
+
+function desktopHostEventCursor(): number {
+  desktopHostEventAfter ??= loadDesktopHostEventCursor()
   return desktopHostEventAfter
 }
 
@@ -249,7 +254,7 @@ function connectDesktopHostEvents(): () => void {
     if (closed) return
     const url = new URL('/wework/electron-host/v1/events', window.location.href)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-    url.searchParams.set('after', String(desktopHostEventAfter))
+    url.searchParams.set('after', String(desktopHostEventCursor()))
     const next = new WebSocket(url)
     socket = next
     next.onmessage = message => {
@@ -341,7 +346,10 @@ function loadDesktopHostEventCursor(): number {
     const parsed = Number(stored)
     if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed
   }
-  return getDesktopWindowLabel() === 'isolated-surface' ? ISOLATED_SURFACE_EVENT_CURSOR_START : 0
+  const runtime = getRuntimeConfig()
+  return runtime.desktopHost === 'electron' && runtime.desktopWindowLabel === 'isolated-surface'
+    ? ISOLATED_SURFACE_EVENT_CURSOR_START
+    : 0
 }
 
 function saveDesktopHostEventCursor(cursor: number): void {
