@@ -9,6 +9,7 @@ import {
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { switchWorkspaceView } from '@/features/workspace-tabs/switchWorkspaceView'
+import { preloadWorkspaceView } from '@/features/workspace-tabs/workspaceViewModules'
 import {
   AssignmentCountContext,
   useWorkspaceTabs,
@@ -75,6 +76,8 @@ function PendingViewTab({ tabId }: { tabId?: string }) {
   return (
     <TabsTab
       value="pending"
+      onPointerEnter={() => preloadWorkspaceView('pending')}
+      onFocus={() => preloadWorkspaceView('pending')}
       type="button"
       data-testid={`workspace-tab-select-${INTERACTIONS_TAB_ID}`}
       data-tab-kind="auxiliary"
@@ -134,7 +137,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
     { value: 'task', label: t('workbench.workspace_tab_task'), id: task?.id ?? 'fixed-task' },
     { value: 'assistant', label: t('workbench.assistant_view'), id: 'assistant' },
     { value: 'board', label: t('workbench.workspace_tab_board'), id: board?.id ?? 'fixed-board' },
-  ]
+  ] as const
   return (
     <div
       className="workspace-view-navigation flex shrink-0 flex-col gap-1 pt-0.5 md:gap-1.5"
@@ -175,6 +178,8 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
             <TabsTab
               key={value}
               value={value}
+              onPointerEnter={() => preloadWorkspaceView(value)}
+              onFocus={() => preloadWorkspaceView(value)}
               type="button"
               data-testid={
                 value === 'assistant' ? 'personal-stand-in-button' : `workspace-tab-select-${id}`

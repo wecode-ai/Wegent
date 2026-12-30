@@ -15,7 +15,11 @@ import type {
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
-import { readRegisteredDeviceNames } from '@/lib/workbench-device'
+import {
+  findWorkbenchDevice,
+  isWorkbenchDeviceOnline,
+  readRegisteredDeviceNames,
+} from '@/lib/workbench-device'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
 import type {
@@ -1086,7 +1090,12 @@ export function createWorkbenchDataRefreshSource(
     const user = readUser()
     const isCurrent = captureOwner()
     options?.unarchivedTasks?.forEach(archivedTasks.release)
-    const refreshDeviceList = options?.refreshDevices !== false
+    // A send may span device updates. Decide against the current inventory.
+    const policy = options?.refreshDevices
+    const refreshDeviceList =
+      typeof policy === 'object'
+        ? !isWorkbenchDeviceOnline(findWorkbenchDevice(state.devices, policy.unlessOnline))
+        : policy !== false
     const deviceRevision = refreshDeviceList ? ++deviceListRevision : deviceListRevision
     const ownsDeviceRead = () => isCurrent() && deviceRevision === deviceListRevision
     const reportsDeviceInventory = !transport.cloudBackgroundApi?.listDevices

@@ -12,8 +12,15 @@ export function useLocalHarnessCatalog(
   preferences: LocalHarnessPreference[],
   detect: boolean
 ) {
-  const executableOverridesKey = JSON.stringify(
-    Object.fromEntries(preferences.map(preference => [preference.id, preference.executablePath]))
+  // Keep the probe identity across picker visibility and unrelated preference changes.
+  const executableOverridesKey = useMemo(
+    () =>
+      JSON.stringify(
+        Object.fromEntries(
+          preferences.map(preference => [preference.id, preference.executablePath])
+        )
+      ),
+    [preferences]
   )
   const enabledLocalHarnesses = useMemo(
     () => (enabled ? preferences.filter(preference => preference.enabled) : []),

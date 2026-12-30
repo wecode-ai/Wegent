@@ -107,7 +107,7 @@ export type ArchiveRuntimeTaskResult = {
 export type RefreshWorkLists = (options?: {
   onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
-  refreshDevices?: boolean
+  refreshDevices?: boolean | { unlessOnline: string }
   unarchivedTasks?: RuntimeTaskAddress[]
 }) => Promise<void>
 
@@ -294,7 +294,7 @@ export interface WorkbenchContextValue {
     supportsModelProviderSwitch?: boolean
     selectedModelOptions: ModelOptions
     selectionRevision?: number
-    modelSelectionDiagnostics?: ModelSelectionDiagnostics
+    getModelSelectionDiagnostics?: () => ModelSelectionDiagnostics
     isModelCatalogReady: boolean
     isModelSelectionReady: boolean
     onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
@@ -602,14 +602,13 @@ export type WorkbenchPaneState = Pick<
   | 'projects'
   | 'devices'
   | 'runtimeWork'
-  | 'runtimeWorkLoad'
   | 'standaloneDeviceId'
   | 'standaloneWorkspacePath'
   | 'selectedDeviceWorkspaceId'
   | 'pendingProjectWorkspaceProjectId'
   | 'user'
   | 'error'
->
+> & { initialWorkLoadSettled: boolean }
 
 export type WorkbenchPaneContextValue = Omit<
   WorkbenchContextValue,

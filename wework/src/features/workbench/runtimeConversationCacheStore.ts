@@ -21,6 +21,7 @@ import type {
 import type {
   RuntimeConversationTurn,
   RuntimePaneQueuedMessage,
+  RuntimePaneTranscript,
   RuntimeSubagentStatus,
   WorkbenchMessage,
 } from '@/types/workbench'
@@ -54,6 +55,7 @@ export interface RuntimeConversationMetadata {
 export const turnsByConversation = new Map<string, RuntimeConversationTurn[]>()
 export const loadedTranscriptRangesByConversation = new Map<string, LoadedTranscriptRange[]>()
 interface TranscriptAuthority {
+  source: WeakRef<RuntimePaneTranscript>
   scope: string | undefined
   threadId: string | null
   turns: Map<string, string>
@@ -90,7 +92,7 @@ export function beginTerminalTranscriptRead(
 /** Record only an accepted native hydration, never a live stream projection. */
 export function recordRuntimeTranscriptAuthority(
   address: RuntimeTaskAddress,
-  turns: RuntimeConversationTurn[],
+  transcript: RuntimePaneTranscript,
   scope: string | undefined,
   threadId: string | null
 ): void {
@@ -99,10 +101,11 @@ export function recordRuntimeTranscriptAuthority(
     return
   const currentTurns = turnsByConversation.get(key) ?? []
   transcriptAuthorityByConversation.set(key, {
+    source: new WeakRef(transcript),
     scope,
     threadId,
     turns: new Map(
-      turns.flatMap(turn => {
+      transcript.turns.flatMap(turn => {
         const current = turn.id ? currentTurns[findHistoryTurn(currentTurns, turn.id)] : undefined
         return turn.id && !turn.contentTruncated && current?.status === turn.status
           ? [[turn.id, turn.status]]
@@ -110,6 +113,15 @@ export function recordRuntimeTranscriptAuthority(
       })
     ),
   })
+}
+
+// The weak reference doubles as a receipt that expires on replacement or eviction.
+export function committedRuntimeTranscriptSource(address: RuntimeTaskAddress) {
+  const key = runtimeConversationKey(address)
+  const receipt = transcriptAuthorityByConversation.get(key)
+  return receipt && receipt.threadId === threadIdsByConversation.get(key)
+    ? receipt.source
+    : undefined
 }
 
 export function hasRuntimeTranscriptAuthority(

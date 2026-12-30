@@ -112,13 +112,16 @@ export function useWorkbenchPluginApis(
   return { localPluginApi, cloudPluginApi }
 }
 export function useWorkbenchPaneState(state: WorkbenchState) {
+  // Preserve the pane snapshot across refreshes once startup has a result.
+  const initialWorkLoadSettled =
+    state.runtimeWork !== null || state.runtimeWorkLoad.phase === 'error'
   const paneState = useMemo(
     () => ({
       isBootstrapping: state.isBootstrapping,
       projects: state.projects,
       devices: state.devices,
       runtimeWork: state.runtimeWork,
-      runtimeWorkLoad: state.runtimeWorkLoad,
+      initialWorkLoadSettled,
       standaloneDeviceId: state.standaloneDeviceId,
       standaloneWorkspacePath: state.standaloneWorkspacePath,
       selectedDeviceWorkspaceId: state.selectedDeviceWorkspaceId,
@@ -133,7 +136,7 @@ export function useWorkbenchPaneState(state: WorkbenchState) {
       state.pendingProjectWorkspaceProjectId,
       state.projects,
       state.runtimeWork,
-      state.runtimeWorkLoad,
+      initialWorkLoadSettled,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
       state.standaloneWorkspacePath,

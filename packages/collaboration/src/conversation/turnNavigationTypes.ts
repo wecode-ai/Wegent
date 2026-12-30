@@ -15,6 +15,7 @@ export type NavigationMessage = Pick<
 export interface ConversationMessageTarget {
   messageId: string
   requestKey: string
+  onJumpToLatest?: () => void
 }
 
 export interface MessageTurnNavigationProps {

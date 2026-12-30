@@ -522,10 +522,12 @@ async fn pull_due(
                  AND loop_items.device_id = ? \
                  AND loop_items.status IN ('pending', 'executing', 'cancelled') \
                  AND loop_items.resource_type IN ('workspace_cleanup') \
+                 AND (loop_items.status = 'cancelled' OR loop_items.due_at IS NOT NULL) \
                  ORDER BY loop_items.updated_at ASC, loop_items.id ASC",
             (owner_user_id, runtime_device_id),
         )
         .await?;
+    // Include intents that became due while the query was running.
     let now = Utc::now().naive_utc();
     Ok(rows
         .iter()
@@ -720,17 +722,24 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_intents_skip_pending_work_that_is_not_due() {
+    fn cleanup_intents_require_a_due_time_and_include_the_boundary() {
         let now = NaiveDateTime::default();
-        let row = CleanupIntentRow {
+        let mut row = CleanupIntentRow {
             id: "cleanup-1".into(),
             loop_item_id: "issue-1".into(),
             status: "pending".into(),
             version: 3,
             metadata: json!({"runtime_task_ids": ["task-1", "", 7]}),
-            due_at: Some(now + chrono::Duration::seconds(30)),
+            due_at: None,
         };
-        assert!(cleanup_intent(&row, now).is_none());
+        for status in ["pending", "executing"] {
+            row.status = status.into();
+            row.due_at = None;
+            assert!(cleanup_intent(&row, now).is_none());
+            row.due_at = Some(now);
+            assert!(cleanup_intent(&row, now - chrono::Duration::seconds(1)).is_none());
+            assert_eq!(cleanup_intent(&row, now).unwrap()["action"], "release");
+        }
     }
 
     #[test]

@@ -9,11 +9,13 @@ import { cn } from '@/lib/utils'
 export function DesktopWorkbenchFrame({
   children,
   elevated = true,
+  transparent = false,
   frameless = false,
   testId = 'desktop-workbench-frame',
 }: {
   children: ReactNode
   elevated?: boolean
+  transparent?: boolean
   frameless?: boolean
   testId?: string
 }) {
@@ -32,7 +34,7 @@ export function DesktopWorkbenchFrame({
           : cn(
               'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
               elevated && 'desktop-workbench-frame',
-              background.imagePath && (background.inMain || background.inTopBar)
+              transparent || (background.imagePath && (background.inMain || background.inTopBar))
                 ? 'bg-transparent'
                 : 'bg-background'
             )

@@ -52,6 +52,7 @@ import {
 } from './desktopWorkbenchMainHelpers'
 
 interface Input {
+  renderAssistantContent?: DesktopWorkbenchPaneProps['renderAssistantContent']
   pane: DesktopWorkbenchPaneProps['pane']
   workbenchVisible: DesktopWorkbenchPaneProps['workbenchVisible']
   presentation: DesktopWorkbenchPaneProps['presentation']
@@ -60,6 +61,7 @@ interface Input {
   activeLocalHarnessSession: DesktopWorkbenchPaneProps['activeLocalHarnessSession']
 }
 export function useDesktopPaneContext({
+  renderAssistantContent,
   pane,
   workbenchVisible,
   presentation,
@@ -67,6 +69,8 @@ export function useDesktopPaneContext({
   initialWorkspaceState,
   activeLocalHarnessSession,
 }: Input) {
+  // A custom surface supplies its own content and does not mount the task composer.
+  const ownsConversation = renderAssistantContent === undefined
   const paneActive = useWorkbenchPaneActive()
   const showComposerProjectMenuAction = presentation === 'popout'
   const alwaysShowComposerToolbar = presentation === 'popout'
@@ -329,10 +333,7 @@ export function useDesktopPaneContext({
     projectChatOverride: usesSplitPaneModelCatalog ? paneProjectChat : undefined,
   })
   const startupSurfaceReady =
-    (state.runtimeWork !== null || state.runtimeWorkLoad.phase === 'error') &&
-    paneActive &&
-    paneVisible &&
-    workbenchVisible
+    state.initialWorkLoadSettled && paneActive && paneVisible && workbenchVisible
   const startupSurfaceSource = state.runtimeWork !== null ? 'task-list' : 'task-list-error'
   const refinePluginTrialPrompt = usePluginTrialPromptRefinement({
     source: currentRuntimeTask,
@@ -473,7 +474,7 @@ export function useDesktopPaneContext({
     todoBindingError,
     visibleCloudMentionCandidates,
   } = useWorkbenchCloudProjectContext({
-    active: paneActive && workbenchVisible,
+    active: ownsConversation && paneActive && workbenchVisible,
     currentRuntimeTask: currentProjectSpaceRuntimeTask,
     runtimeTaskCreationPending: paneSession.status.isCreatingTask,
     devices: state.devices,
@@ -597,7 +598,7 @@ export function useDesktopPaneContext({
       if (!currentRuntimeTask) {
         return {
           task: { state: 'new-conversation' },
-          modelSelection: projectChat.modelSelectionDiagnostics,
+          modelSelection: projectChat.getModelSelectionDiagnostics?.(),
           runtime: {
             status: paneSession.status,
             goal: paneSession.goal,
@@ -615,7 +616,7 @@ export function useDesktopPaneContext({
       }
       const { messages } = transcript
       return {
-        modelSelection: projectChat.modelSelectionDiagnostics,
+        modelSelection: projectChat.getModelSelectionDiagnostics?.(),
         task: {
           taskId: currentRuntimeTask.taskId ?? null,
           deviceId: currentRuntimeTask.deviceId ?? null,
@@ -657,6 +658,7 @@ export function useDesktopPaneContext({
     )
   }, [currentRuntimeTask, runtimeWork])
   return {
+    ownsConversation,
     paneActive,
     showComposerProjectMenuAction,
     alwaysShowComposerToolbar,

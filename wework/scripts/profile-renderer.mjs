@@ -64,6 +64,7 @@ import {
   cpuSnapshot,
   peakTenSecondCpuWindow,
   sampleInputThread,
+  summarizeInputScheduling,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -1661,13 +1662,21 @@ export function createDesktopScenario({
       const concurrentCpuSamples = { foreground: [], pending: [] }
       let componentRenderCaptureStarted = false
       let idleAnimations = null
-      const finishRecording = async () => {
+      const startRenderCapture = async () => {
+        await control.command('startComponentRenderDiagnosticCapture', 'body')
+        componentRenderCaptureStarted = true
+      }
+      const stopRenderCapture = async () => {
         const componentRenderDiagnostics = componentRenderCaptureStarted
           ? await evaluate(
               "globalThis[Symbol.for('wework:component-render-diagnostics')]?.stop() ?? null"
             )
           : null
         componentRenderCaptureStarted = false
+        return componentRenderDiagnostics
+      }
+      const finishRecording = async () => {
+        const componentRenderDiagnostics = await stopRenderCapture()
         const idleIpcMethods =
           capture && threadTiming && idleCpuWindow
             ? await readIdleIpcMethods(join(resultDir, 'executor.log'), {
@@ -1846,10 +1855,7 @@ export function createDesktopScenario({
           `Measure the native foreground presentation path: ${JSON.stringify(before)}`
         )
         if (capture) {
-          if (threadTiming) {
-            await control.command('startComponentRenderDiagnosticCapture', 'body')
-            componentRenderCaptureStarted = true
-          }
+          if (threadTiming) await startRenderCapture()
           await startPerformanceRecording(client, resultDir, target, {
             samplingIntervalUs: threadTiming ? 2000 : 100,
           })
@@ -2030,6 +2036,8 @@ export function createDesktopScenario({
           )
           readSingleTaskRendererMetrics = readRendererMetrics
           markSingleTask = mark
+          // Use the existing phase markers without enabling the sampling profiler.
+          if (!capture) await startRenderCapture()
           // Isolate the turn from the preceding idle profile's delayed V8 collection.
           // Finish setup before tracing input, delivery and settlement, including all in-turn GC.
           await prepareRendererHeap()
@@ -2108,6 +2116,10 @@ export function createDesktopScenario({
         probingTurnUpdates = false
         await singleTaskTrace?.stop()
         await singleTaskTrace?.cleanup()
+        const singleTaskRenders =
+          enforceBudgets && !capture
+            ? (await stopRenderCapture())?.phases.find(item => item.phase === 'single-task')
+            : undefined
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
           'The profiled task did not receive a started runtime.turn.updated snapshot'
@@ -2243,6 +2255,7 @@ export function createDesktopScenario({
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
             trace: singleTaskTrace?.result,
+            componentRenders: singleTaskRenders,
             inputThread: await inputThread?.completed,
           },
           concurrentCpuPercent,
@@ -2329,6 +2342,7 @@ export function createDesktopScenario({
             console.warn('[renderer-profile] Long turn update', {
               status,
               ...timing,
+              inputScheduling: summarizeInputScheduling(report.singleTaskWindow.inputThread, task),
               longestBefore: stall?.longestBefore,
               longestAfter: stall?.longestAfter,
               longestGc: stall?.longestGc,
@@ -2448,10 +2462,7 @@ export function createDesktopScenario({
               if (recording) await finishRecording()
             } finally {
               try {
-                if (componentRenderCaptureStarted)
-                  await evaluate(
-                    "globalThis[Symbol.for('wework:component-render-diagnostics')]?.stop()"
-                  )
+                if (componentRenderCaptureStarted) await stopRenderCapture()
               } finally {
                 try {
                   rendererNativeSample?.cancel()

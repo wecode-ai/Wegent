@@ -7,6 +7,8 @@ import * as transcriptBinding from '../../modules/wework-transcript'
 import { createPredictionCache, createReplyPredictions } from './replyPredictions'
 import { RuntimeStream } from './runtimeStream'
 import { RuntimeApi } from './runtimeApi'
+import { createCollaboration } from './collaboration'
+import { createIssueDiscussion } from './issueDiscussion'
 import { workspaceAttachmentRequest } from '@/domain/mobileFiles'
 import { TRANSCRIPT_ACK_TIMEOUT_MS } from './mobileTranscriptTransfer'
 import { loadMobileWorkspaceChanges } from './mobileWorkspaceGit'
@@ -115,6 +117,101 @@ describe('RuntimeStream', () => {
     expect(() => stream.projectChat()).toThrow('请先连接云端')
     stream.updateBackend(config, 8)
     expect(stream.projectChat()).not.toBe(chat)
+  })
+
+  it('resubmits only execution after runner selection and merges the run without a broadcast', async () => {
+    const stream = await createStream(config)
+    const api = new RuntimeApi(config, undefined, undefined, stream)
+    const service = createCollaboration(api.collaborationTransport(), null, 7, 'viewer')
+    const feed = createIssueDiscussion(service, api, { id: 'issue', project: null, projectId: 'p' })
+    const scope = { projectId: 'p', taskId: 'issue' }
+    const send = 'wework:project_chat:message:send'
+    const execute = 'wework:project_chat:comment:execute'
+    const saved = {
+      ...scope,
+      sequenceNumber: 1,
+      messageId: 'saved',
+      sender: { type: 'user', id: '7' },
+      metadata: {},
+      status: 'completed',
+      type: 'text',
+      content: '请处理',
+    }
+    const run = {
+      ...saved,
+      sequenceNumber: 2,
+      messageId: 'run',
+      triggerMessageId: 'saved',
+      sender: { type: 'agent', id: 'a' },
+      status: 'pending',
+      type: 'agent_status',
+    }
+    emit.mockImplementation((event, input, ack) => {
+      if (event === 'wework:project_chat:subscribe')
+        ack({ ok: true, result: { messages: [], latestSequence: 0, currentUserId: '7' } })
+      if (event === send) ack({ ok: true, result: saved })
+      if (event !== execute) return
+      if (input.runnerSelection) ack({ ok: true, result: [run] })
+      else
+        ack({
+          ok: false,
+          error: {
+            detail: {
+              runner_selection_request: {
+                runtime: 'codex',
+                execution_policy: { mode: 'user_select' },
+                model_policy: {
+                  mode: 'fixed',
+                  model: { runtime: 'codex', provider: 'local', model_id: 'model' },
+                },
+                environments: [{ id: 'new', models: [] }],
+                cloud_models: [],
+                cloud_only: false,
+                recovery_from_environment_id: 'old',
+              },
+            },
+          },
+        })
+    })
+    const stop = feed.subscribe(() => {})
+    const runners = feed.runners!
+    const close = runners.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(feed.getSnapshot().status).toBe('ready'))
+      const pending = feed.send('请处理', 'client')
+      await vi.waitFor(() => expect(runners.getSnapshot()).toBeDefined())
+      expect(feed.getSnapshot().data).toEqual([saved])
+      const choice = runners.getSnapshot()!
+      const selection = { execution_policy: { mode: 'fixed' as const, environment_id: 'new' } }
+      choice.resolve(selection)
+      runners.close(choice)
+      await pending
+      const trigger = { ...scope, triggerMessageId: 'saved', attachmentIds: [] }
+      expect(emit.mock.calls.filter(([event]) => event === send || event === execute)).toEqual([
+        [
+          send,
+          {
+            ...scope,
+            clientMessageId: 'client',
+            content: '请处理',
+            mentions: [],
+            replyToMessageId: null,
+            model: null,
+          },
+          expect.any(Function),
+        ],
+        [execute, trigger, expect.any(Function)],
+        [
+          execute,
+          { ...trigger, runnerSelection: { ...selection, recovery_from_environment_id: 'old' } },
+          expect.any(Function),
+        ],
+      ])
+      expect(feed.getSnapshot().data).toEqual([saved, run])
+    } finally {
+      close()
+      stop()
+    }
   })
 
   it('keeps phone RPC and events isolated from the remote socket', async () => {

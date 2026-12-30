@@ -894,13 +894,11 @@ export function createElectronCapabilityRouter(
       params.foreground === true
     )
   )
-  router.register('browser.setAgentControlPaused', params =>
-    browser.setAgentControlPaused(
-      stringParam(params, 'label'),
-      booleanParam(params, 'paused') ?? false,
-      booleanParam(params, 'cancelHandoff') === true
-    )
-  )
+  router.register('browser.setAgentControlPaused', params => {
+    const label = stringParam(params, 'label')
+    if (!booleanParam(params, 'paused')) return browser.resumeAgent(label)
+    browser.setAgentControlPaused(label, true, booleanParam(params, 'cancelHandoff') === true)
+  })
   router.register('browser.resolveAgentApproval', params =>
     browser.resolveAgentApproval(
       stringParam(params, 'label'),
@@ -3042,7 +3040,7 @@ function trayMenuStateParam(params: Record<string, unknown>): TrayMenuState {
     hasRunningTasks: requiredBooleanParam(state, 'hasRunningTasks'),
     showRunningStatus: requiredBooleanParam(state, 'showRunningStatus'),
     runningCount: requiredIntegerParam(state, 'runningCount'),
-    activeTaskIds: nullableStringArrayParam(state, 'activeTaskIds') ?? null,
+    runningRevision: requiredIntegerParam(state, 'runningRevision'),
     unreadCount: requiredIntegerParam(state, 'unreadCount'),
   }
 }

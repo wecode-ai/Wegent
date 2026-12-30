@@ -1,3 +1,4 @@
+import { reuseChangeRequestObservations } from './changeRequestObservations'
 import type { WorkbenchState } from '@/types/workbench'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
@@ -18,6 +19,7 @@ export {
   findRuntimeTaskWorkspace,
 } from '@wegent/chat-core/runtime-task-lookup'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
+import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
 import { normalizeRuntimeWorkspacePath, runtimeProjectToProject } from '@/lib/runtime-project'
 import {
   getRuntimeWorkProjectPositionIndex,
@@ -145,6 +147,19 @@ export function getRuntimeTaskWorkspacePath(
   return task.workspacePath || workspace.workspacePath
 }
 
+/** Workspace bindings and host aliases belong only to their original runtime. */
+export function workspaceOnDevice(
+  workspace: RuntimeDeviceWorkspace | null | undefined,
+  deviceId: string,
+  devices: DeviceInfo[]
+) {
+  if (!workspace || workspace.deviceId === deviceId || workspace.remoteHostId === deviceId)
+    return workspace
+  const aliases = getWorkbenchDeviceAliasIndex(devices)
+  const owner = aliases.get(workspace.deviceId)
+  return owner != null && aliases.get(deviceId) === owner ? workspace : null
+}
+
 function runtimeTaskAddressFromWorkspace(
   workspace: RuntimeDeviceWorkspace,
   task: RuntimeTaskSummary
@@ -225,6 +240,7 @@ export function updateRuntimeWorkTask(
 ): RuntimeWorkListResponse | null {
   if (!runtimeWork) return null
 
+  let observationsUnchanged = true
   let trayEntriesUnchanged = true
   const changed = new Set<string>()
   const next = replaceRuntimeTaskSummaries(runtimeWork, address, (task, workspace) => {
@@ -234,12 +250,17 @@ export function updateRuntimeWorkTask(
       changed.add(
         getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: updated.taskId })
       )
+    observationsUnchanged &&=
+      updated.taskId === task.taskId &&
+      updated.runtimeHandle?.connectionEventSubscriptions ===
+        task.runtimeHandle?.connectionEventSubscriptions
     trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
     return updated
   })
   reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
   reuseListedIssueIndex(runtimeWork, next, changed)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)
+  if (observationsUnchanged) reuseChangeRequestObservations(runtimeWork, next)
   if (trayEntriesUnchanged) reuseTrayTaskIndex(runtimeWork, next)
   return next
 }

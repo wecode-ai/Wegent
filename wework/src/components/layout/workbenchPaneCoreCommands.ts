@@ -106,6 +106,7 @@ export function createPaneCoreCommands(sessionOwner: PaneCommandContext) {
     reason: BrowserAnnotationCommand['reason'],
     contexts: CodeCommentContext[]
   ) => {
+    if (!contexts.length) return
     const { setCodeCommentContexts, setBrowserAnnotationCommand } = sessionOwner.actions
 
     // Native cleanup clears the entire page; retain an edited annotation batch.

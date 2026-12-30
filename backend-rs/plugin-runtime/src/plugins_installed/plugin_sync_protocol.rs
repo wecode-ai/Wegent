@@ -747,13 +747,7 @@ pub(super) fn payload_plugin_ids(payload: &Value) -> Vec<i64> {
     ids
 }
 
-/// `validate_ack`: only an explicit, generation-matching acknowledgement can
-/// materialize a versioned snapshot. Returns the source's error text.
-pub(crate) fn validate_plugin_ack<'a>(payload: &Value, response: &'a Value) -> Option<&'a str> {
-    let metadata = payload.get("plugin_sync")?;
-    if !response.get("success").is_some_and(Value::is_boolean) {
-        return Some("Device returned invalid plugin acknowledgement success");
-    }
+pub(super) fn versioned_rejection(response: &Value) -> Option<&str> {
     if response["success"] == false
         && ["plugin_sync", "scope", "plugins"]
             .iter()
@@ -762,6 +756,19 @@ pub(crate) fn validate_plugin_ack<'a>(payload: &Value, response: &'a Value) -> O
             .as_str()
             .filter(|error| !error.trim().is_empty())
     {
+        return Some(error);
+    }
+    None
+}
+
+/// `validate_ack`: only an explicit, generation-matching acknowledgement can
+/// materialize a versioned snapshot. Returns the source's error text.
+pub(crate) fn validate_plugin_ack<'a>(payload: &Value, response: &'a Value) -> Option<&'a str> {
+    let metadata = payload.get("plugin_sync")?;
+    if !response.get("success").is_some_and(Value::is_boolean) {
+        return Some("Device returned invalid plugin acknowledgement success");
+    }
+    if let Some(error) = versioned_rejection(response) {
         return Some(error);
     }
     let Some(acknowledgement) = response.get("plugin_sync").and_then(Value::as_object) else {

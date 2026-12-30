@@ -174,6 +174,113 @@ async fn desktop_session_identity_is_cached_for_the_verified_backend_and_bearer(
 }
 
 #[tokio::test]
+async fn device_pollers_share_denial_until_relogin_or_key_rotation() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = calls.clone();
+    let router = Router::new().route(
+        "/api/devices/runtime-owner",
+        get(move |headers: HeaderMap| {
+            let attempt = requests.fetch_add(1, Ordering::Relaxed);
+            async move {
+                let status = match headers["authorization"].to_str().unwrap() {
+                    "Bearer wg-rejected" => StatusCode::UNAUTHORIZED,
+                    "Bearer wg-replacement" if attempt == 1 => StatusCode::SERVICE_UNAVAILABLE,
+                    "Bearer wg-replacement" if attempt == 3 => StatusCode::UNAUTHORIZED,
+                    "Bearer wg-replacement" => StatusCode::OK,
+                    _ => panic!("unexpected credential"),
+                };
+                let body = if status == StatusCode::UNAUTHORIZED {
+                    axum::body::Body::from_stream(futures_util::stream::pending::<
+                        Result<String, std::io::Error>,
+                    >())
+                } else {
+                    axum::body::Body::from(r#"{"id":7}"#)
+                };
+                (status, body)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connection = ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "wg-rejected".into(),
+        ..Default::default()
+    };
+    let handler = RuntimeWorkRpcHandler::new("remote-device", "unused");
+    *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+
+    let (polls, reader, coordinator) = tokio::time::timeout(OWNER_VERIFICATION_TIMEOUT, async {
+        tokio::join!(
+            futures_util::future::join_all(
+                (0..8).map(|_| handler.connected_runtime_user(&connection))
+            ),
+            handler.connection_service_owner(),
+            handler.connection_service_owner(),
+        )
+    })
+    .await
+    .expect("a 401 must reject pollers without waiting for the response body");
+    for result in polls.into_iter().chain([reader, coordinator]) {
+        assert!(result.unwrap_err().message.contains("401"));
+    }
+    assert!(handler
+        .flush_assistant_shares()
+        .await
+        .unwrap_err()
+        .message
+        .contains("401"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let replacement = ConnectionConfig {
+        auth_token: "wg-replacement".into(),
+        ..connection
+    };
+    *handler.backend_connection.lock().unwrap() = Some(replacement.clone());
+    assert!(handler
+        .connection_service_owner()
+        .await
+        .unwrap_err()
+        .message
+        .contains("503"));
+    assert_eq!(handler.connection_service_owner().await.unwrap(), 7);
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+    // A previously valid key can be revoked. An explicit logout must also
+    // discard that denial when the same account connects again.
+    let bound = handler.require_runtime_connection().unwrap();
+    assert!(handler
+        .connected_runtime_user(&bound)
+        .await
+        .unwrap_err()
+        .message
+        .contains("401"));
+    assert!(handler
+        .connected_runtime_user(&replacement)
+        .await
+        .unwrap_err()
+        .message
+        .contains("401"));
+    assert!(handler.verified_grant_connection().await.is_err());
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    *handler.backend_connection.lock().unwrap() = None;
+    handler.backend_connection_changed();
+    *handler.backend_connection.lock().unwrap() = Some(bound);
+    handler.backend_connection_changed();
+    assert_eq!(
+        handler
+            .verified_grant_connection()
+            .await
+            .unwrap()
+            .unwrap()
+            .authenticated_user_id,
+        Some(7)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 5);
+    server.abort();
+}
+
+#[tokio::test]
 async fn runtime_owner_uses_the_credential_route_and_rejects_a_different_owner() {
     let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let deny_request = denied.clone();
