@@ -63,14 +63,17 @@ export function resolveSelectedWorkspaceProject({
   currentProject,
   currentProjectId,
   projects,
+  fallbackProjects,
 }: {
   currentProject: ProjectWithTasks | null | undefined
   currentProjectId: number | undefined
   projects: ProjectWithTasks[]
+  fallbackProjects: ProjectWithTasks[]
 }): ProjectWithTasks | null {
   if (currentProjectId == null) return null
   if (currentProject?.id === currentProjectId) return currentProject
-  return projects.find(project => project.id === currentProjectId) ?? null
+  const matches = (project: ProjectWithTasks) => project.id === currentProjectId
+  return projects.find(matches) ?? fallbackProjects.find(matches) ?? null
 }
 
 export function applySharedChangeRequestSnapshot(
