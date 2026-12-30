@@ -58,7 +58,44 @@ export interface RuntimeConversationMetadata {
   handoffSegments: RuntimeHandoffIndex
 }
 
-export const turnsByConversation = new Map<string, RuntimeConversationTurn[]>()
+// Stream subscribers repeatedly read the same conversation. Keep the most
+// recent entry in place instead of creating a Map tombstone on every access.
+class ConversationCache<T> extends Map<string, T> {
+  private newest?: string
+
+  override set(key: string, value: T) {
+    // Alias migration uses ordinary Map writes and preserves existing order.
+    if (!this.has(key)) this.newest = key
+    return super.set(key, value)
+  }
+
+  touch(key: string) {
+    const value = this.get(key)
+    if (value !== undefined && key !== this.newest) this.promote(key, value)
+    return value
+  }
+
+  private promote(key: string, value: T) {
+    if (key !== this.newest) {
+      super.delete(key)
+      this.newest = key
+    }
+    super.set(key, value)
+  }
+
+  put(key: string, value: T, onEvict?: (key: string) => void) {
+    if (typeof value === 'object' && value !== null) revisionByValue.set(value, nextRevision++)
+    this.promote(key, value)
+    while (this.size > MAX_CONVERSATION_CACHE_ENTRIES) {
+      const oldestKey = this.keys().next().value
+      if (oldestKey === undefined) return
+      onEvict?.(oldestKey)
+      this.delete(oldestKey)
+    }
+  }
+}
+
+export const turnsByConversation = new ConversationCache<RuntimeConversationTurn[]>()
 export const loadedTranscriptRangesByConversation = new Map<string, LoadedTranscriptRange[]>()
 interface TranscriptAuthority {
   source: WeakRef<RuntimePaneTranscript>
@@ -153,11 +190,11 @@ export function hasRuntimeTranscriptAuthority(
 
 export const threadIdsByConversation = new Map<string, string>()
 export const supersededTurnIdsByConversation = new Map<string, Set<string>>()
-export const projectedMessagesByConversation = new Map<
-  string,
-  { turns: RuntimeConversationTurn[]; messages: WorkbenchMessage[] }
->()
-export const metadataByConversation = new Map<string, RuntimeConversationMetadata>()
+export const projectedMessagesByConversation = new ConversationCache<{
+  turns: RuntimeConversationTurn[]
+  messages: WorkbenchMessage[]
+}>()
+export const metadataByConversation = new ConversationCache<RuntimeConversationMetadata>()
 export const messageStructureRevisionByConversation = new Map<string, number>()
 const listenersByConversation = new Map<string, Set<Subscription>>()
 const metadataListenersByConversation = new Map<
@@ -170,7 +207,7 @@ export const hydrationByConversation = new Map<
   string,
   { token: symbol; bufferedActions: RuntimePaneMessageAction[] }
 >()
-export const queuedMessagesByConversation = new Map<string, RuntimePaneQueuedMessage[]>()
+export const queuedMessagesByConversation = new ConversationCache<RuntimePaneQueuedMessage[]>()
 export const queuesWithSequenceFollowers = new WeakSet<RuntimePaneQueuedMessage[]>()
 
 function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
@@ -186,7 +223,7 @@ function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
   }
   return messages
 }
-export const queuedMessagesPausedByConversation = new Map<string, boolean>()
+export const queuedMessagesPausedByConversation = new ConversationCache<boolean>()
 const restoredQueuedMessageIds = new Set<string>()
 
 /** Bring back follow-ups that a reload or quit left unsent. The user resumes them explicitly. */
@@ -194,9 +231,9 @@ export function restoreRuntimeConversationQueues(): void {
   for (const [key, messages] of readPersistedRuntimeConversationQueues()) {
     if (queuedMessagesByConversation.has(key)) continue
     messages.forEach(message => restoredQueuedMessageIds.add(message.id))
-    cacheBoundedEntry(queuedMessagesByConversation, key, recordSequenceFollowers(messages))
+    queuedMessagesByConversation.put(key, recordSequenceFollowers(messages))
     if (messages.some(message => message.status === 'queued')) {
-      cacheBoundedEntry(queuedMessagesPausedByConversation, key, true)
+      queuedMessagesPausedByConversation.put(key, true)
     }
     notifyRuntimeConversation(key)
   }
@@ -610,7 +647,7 @@ export function cacheRuntimeConversationTurns(
     }
   }
   if (turnsByConversation.get(key) !== turns) projectedMessagesByConversation.delete(key)
-  cacheBoundedEntry(turnsByConversation, key, turns, evictedKey => {
+  turnsByConversation.put(key, turns, evictedKey => {
     projectedMessagesByConversation.delete(evictedKey)
     messageStructureRevisionByConversation.delete(evictedKey)
     loadedTranscriptRangesByConversation.delete(evictedKey)
@@ -636,11 +673,8 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
     scheduleTerminalConversationEviction(key)
   } else {
     cancelTerminalConversationEviction(key)
-    cacheBoundedEntry(
-      queuedMessagesByConversation,
-      key,
-      recordSequenceFollowers(messages),
-      evicted => persistRuntimeConversationQueue(evicted, [])
+    queuedMessagesByConversation.put(key, recordSequenceFollowers(messages), evicted =>
+      persistRuntimeConversationQueue(evicted, [])
     )
     persistFinishedUploads(messages)
   }
@@ -790,21 +824,4 @@ export function cancelTerminalConversationEviction(key: string): void {
   if (timer === undefined) return
   globalThis.clearTimeout(timer)
   terminalConversationEvictionTimers.delete(key)
-}
-
-export function cacheBoundedEntry<T>(
-  entries: Map<string, T>,
-  key: string,
-  value: T,
-  onEvict?: (key: string) => void
-): void {
-  if (typeof value === 'object' && value !== null) revisionByValue.set(value, nextRevision++)
-  entries.delete(key)
-  entries.set(key, value)
-  while (entries.size > MAX_CONVERSATION_CACHE_ENTRIES) {
-    const oldestKey = entries.keys().next().value
-    if (oldestKey === undefined) return
-    onEvict?.(oldestKey)
-    entries.delete(oldestKey)
-  }
 }
