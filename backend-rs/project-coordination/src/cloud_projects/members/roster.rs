@@ -356,7 +356,7 @@ pub async fn active_project_participant_ids_on(
 pub(crate) async fn active_participants_on(
     mysql: &mut impl MysqlExecutor,
     project_id: i64,
-    workspace_id: Option<i64>,
+    workspace: impl Into<super::WorkspaceRef>,
     membership_mode: &str,
     required_role: &str,
     selected: Option<&HashSet<i32>>,
@@ -364,15 +364,12 @@ pub(crate) async fn active_participants_on(
     if selected.is_some_and(HashSet::is_empty) {
         return Ok(HashSet::new());
     }
-    let Some(workspace) = workspace_kind_on(mysql, workspace_id).await? else {
+    let Some((id, owner)) = workspace.into().active(mysql).await? else {
         return Ok(HashSet::new());
     };
-    if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
-        return Ok(HashSet::new());
-    }
-    let roster_grants = grants_for(mysql, project_id, workspace.id, selected).await?;
+    let roster_grants = grants_for(mysql, project_id, id, selected).await?;
     let mut ids = participant_order_for_role(
-        workspace.user_id,
+        owner,
         &roster_grants,
         membership_mode == "inherit",
         required_role,

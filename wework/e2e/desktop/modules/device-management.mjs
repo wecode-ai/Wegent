@@ -13,8 +13,10 @@ import {
 
 const identity = testId('device-management-identity')
 const inventory = testId('device-plugins-inventory')
+const skillsInventory = testId('device-skills-inventory')
 const catalog = testId('device-auth-catalog')
 const failure = testId('device-auth-load-error')
+const dialogAlert = testId('device-management-dialog') + ' [role="alert"]'
 
 async function openDeviceConnections(control, deviceId) {
   await control.command('clickWhenEnabled', testId('cloud-work-select-' + deviceId))
@@ -46,15 +48,22 @@ export async function verifyDeviceManagementScope(control, { remote, local, offl
     0,
     'A missing connection host must not be presented as a successful catalog'
   )
+  await verifyDeviceSkillsLoaded(control)
+  await control.command('clickWhenEnabled', testId('device-management-tab-auth'))
   await selectDevice(control, local)
   await control.command('waitFor', catalog, { visible: true })
   await control.command('waitFor', failure, { visible: false })
   await selectDevice(control, offline)
   await control.command('waitFor', testId('device-management-offline'), { visible: true })
   assert.equal(
-    Number(await control.command('getElementCount', [inventory, catalog, failure].join(', '))),
+    Number(
+      await control.command(
+        'getElementCount',
+        [inventory, skillsInventory, catalog, failure].join(', ')
+      )
+    ),
     0,
-    'Switching to an offline device retained another device’s plugins or connections'
+    'Switching to an offline device retained another device’s plugins, skills or connections'
   )
   await closeDeviceManagement(control)
   await verifyMarketplaceScope(control, { remote, local, offline })
@@ -67,11 +76,13 @@ export async function verifyRemoteDeviceConnections(control, deviceId, runtimeLo
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await openDeviceConnections(control, deviceId)
   await expectRemoteCatalog(control, deviceId, runtimeLog, fromOffset)
+  await verifyRemoteAndCloudSkills(control, deviceId, fixture)
   await closeDeviceManagement(control)
 
   await openMarketplace(control, deviceId)
   const marketOffset = (await readFile(runtimeLog, 'utf8')).length
-  await control.command('clickWhenEnabled', testId('plugin-device-auth'))
+  await openMarketDeviceMenu(control)
+  await control.command('clickWhenEnabled', testId('plugin-device-auth'), { visible: true })
   await expectRemoteCatalog(control, deviceId, runtimeLog, marketOffset)
   await closeDeviceManagement(control)
   await verifyCloudPlugin(control, fixture)
@@ -93,6 +104,57 @@ async function expectRemoteCatalog(control, deviceId, runtimeLog, fromOffset) {
   await control.command('waitFor', failure, { visible: false })
 }
 
+async function verifyDeviceSkillsLoaded(control, expectedText) {
+  await control.command('clickWhenEnabled', testId('device-management-tab-skills'))
+  await control.command(
+    'waitFor',
+    skillsInventory + ' > div',
+    expectedText ? { text: expectedText, visible: true } : { visible: true }
+  )
+  assert.equal(
+    Number(await control.command('getElementCount', dialogAlert, { visible: true })),
+    0,
+    'Loading device Skills reported an error'
+  )
+  return JSON.parse(await control.command('snapshot', skillsInventory)).text
+}
+
+async function verifyRemoteAndCloudSkills(control, remoteDeviceId, fixture) {
+  const remoteSkillsText = await verifyDeviceSkillsLoaded(control, fixture.remoteSkillName)
+  assert.equal(
+    remoteSkillsText.includes(fixture.remoteSkillPath),
+    true,
+    'Remote device Skills did not read from the remote device Codex home'
+  )
+  assert.equal(
+    remoteSkillsText.includes(fixture.cloudSkillName),
+    false,
+    'Remote device Skills unexpectedly included another cloud device’s skill'
+  )
+  await selectDevice(control, CLOUD_DEVICE_ID)
+  await control.command('waitFor', skillsInventory + ' > div', {
+    text: fixture.cloudSkillName,
+    visible: true,
+  })
+  assert.equal(
+    Number(await control.command('getElementCount', dialogAlert, { visible: true })),
+    0,
+    'Loading Skills on an online cloud device reported an error'
+  )
+  const cloudSkillsText = JSON.parse(await control.command('snapshot', skillsInventory)).text
+  assert.equal(
+    cloudSkillsText.includes(fixture.cloudSkillPath),
+    true,
+    'Cloud device Skills did not read from the cloud device Codex home'
+  )
+  assert.equal(
+    cloudSkillsText.includes(fixture.remoteSkillName),
+    false,
+    'Cloud device Skills unexpectedly included another remote device’s skill'
+  )
+  await selectDevice(control, remoteDeviceId)
+}
+
 const marketSearch = testId('plugins-search-input')
 const forDevice = (id, device) => testId(id) + `[data-device-id="${device}"]`
 const deviceHeader = device => forDevice('plugin-device-header', device)
@@ -108,14 +170,24 @@ async function openMarketplace(control, device) {
   await control.command('waitFor', deviceHeader(device), { visible: true })
 }
 
-async function selectMarketDevice(control, device) {
+async function openMarketDeviceMenu(control) {
   await control.command('clickWhenEnabled', testId('plugin-device-select'))
+  await control.command('waitFor', testId('plugin-device-select-menu'), { visible: true })
+}
+
+async function chooseDeviceOption(control, device) {
   await control.command('clickWhenEnabled', testId('plugin-device-select-option-' + device))
   await control.command('waitFor', deviceHeader(device), { visible: true })
 }
 
+async function selectMarketDevice(control, device) {
+  await openMarketDeviceMenu(control)
+  await chooseDeviceOption(control, device)
+}
+
 async function openSyncConfirmation(control, remote) {
-  await control.command('clickWhenEnabled', testId('plugin-device-sync'))
+  await openMarketDeviceMenu(control)
+  await control.command('clickWhenEnabled', testId('plugin-device-sync'), { visible: true })
   await control.command('waitFor', identity, { text: remote, visible: true })
   await control.command('waitFor', testId('device-plugin-receipts'), { visible: true })
   await control.command('clickWhenEnabled', testId('device-plugin-sync'))
@@ -166,6 +238,7 @@ async function verifyMarketplaceScope(control, { remote, local, offline }) {
   await control.command('waitFor', deviceInventory(remote, 'ready'), { visible: true })
   await selectMarketDevice(control, offline)
   await control.command('waitFor', deviceHeader(offline), { text: '这台设备已离线', visible: true })
+  await openMarketDeviceMenu(control)
   const stale = [
     deviceInventory(remote, 'ready'),
     localStrip,
@@ -177,7 +250,7 @@ async function verifyMarketplaceScope(control, { remote, local, offline }) {
     0,
     'The offline marketplace exposed another device’s inventory or active controls'
   )
-  await selectMarketDevice(control, local)
+  await chooseDeviceOption(control, local)
   await control.command('waitFor', localStrip, { visible: true })
 }
 

@@ -116,6 +116,7 @@ import {
   EMBEDDED_BROWSER_ROUTE_PARTITION_PREFIX,
   EmbeddedBrowserManager,
 } from './host/embedded-browser-manager.js'
+import { BrowserPasswords } from './host/browser-passwords.js'
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
 import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
 import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
@@ -128,6 +129,9 @@ import {
   dshBrowserRequestHeaders,
 } from './runtime/dsh-browser-auth.js'
 import { ComputerUseService } from './host/computer-use-service.js'
+import { ComputerUseGuide } from './host/computer-use-guide.js'
+import { ComputerUsePanel } from './host/computer-use-panel.js'
+import { ComputerUsePreview } from './host/computer-use-preview.js'
 import { AppshotsService } from './host/appshots-service.js'
 import { restoreComputerUseAfterStartup } from './host/computer-use-startup.js'
 import { materializeBundledRuntimes } from './runtime/bundled-runtime-materializer.js'
@@ -1444,7 +1448,10 @@ async function openWorkspaceWindow(input: {
   })
   workspaceWindow.on('closed', () => {
     if (workspaceWindows.get(input.label) === workspaceWindow) {
-      if (closedByUser) void returnWindowTabsToMain(input.label)
+      if (closedByUser) {
+        void returnWindowTabsToMain(input.label)
+        void forgetWindowQueuedFollowUps(input.label)
+      }
       workspaceWindows.delete(input.label)
     }
     menuCapabilities.delete(input.label)
@@ -1468,6 +1475,20 @@ async function returnWindowTabsToMain(windowLabel: string): Promise<void> {
     if (updated) desktopHostEvents.publish('preferences.changed', updated)
   } catch (error) {
     console.error(`[workspace-window] failed to return pinned tabs from ${windowLabel}`, error)
+  }
+}
+
+/**
+ * A closed window's label is not used again, so its queued follow-ups could never be restored.
+ * The renderer owns the key format: see runtimeConversationQueuePersistence.ts.
+ */
+async function forgetWindowQueuedFollowUps(windowLabel: string): Promise<void> {
+  try {
+    await rendererStorage?.removeByPrefix(
+      `wework.queuedFollowUps.v1:${encodeURIComponent(windowLabel)}:`
+    )
+  } catch (error) {
+    console.error(`[workspace-window] failed to remove queued messages of ${windowLabel}`, error)
   }
 }
 
@@ -1929,7 +1950,9 @@ async function createWindow(
     event.preventDefault()
     void handleMainWindowCloseRequest()
   })
+  mainWindow.on('hide', () => computerUse?.closePermissionGuide())
   mainWindow.on('closed', () => {
+    computerUse?.closePermissionGuide()
     primaryDshLoaded = false
     primaryDshSecurityInstalled = false
     mainWindow = null
@@ -2918,6 +2941,11 @@ function requestApplicationShutdown(exit: () => void): void {
   void applicationShutdown.requestExit(exit)
 }
 
+/** The development terminal owns the final exit, including after a vetoed Quit. */
+export function stopDevelopmentApp(): Promise<void> {
+  return applicationShutdown.requestExit(() => undefined)
+}
+
 async function closeLocalStores(): Promise<void> {
   const results = await Promise.allSettled([preferences?.close(), rendererStorage?.close()])
   const failed = results.find(result => result.status === 'rejected')
@@ -3116,6 +3144,32 @@ async function configureDesktopRuntime(): Promise<void> {
     (label, next) =>
       next ? browserAnnotations?.moveLabel(label, next) : browserAnnotations?.closeLabel(label)
   )
+  const trustedPasswordWindow = (owner: Electron.WebContents) =>
+    !!desktopRuntime &&
+    !owner.isDestroyed() &&
+    dshWindowLabels.has(owner.id) &&
+    URL.canParse(owner.getURL()) &&
+    new URL(owner.getURL()).origin === new URL(desktopRuntime.coreDshUrl()).origin
+  new BrowserPasswords(
+    embeddedBrowser,
+    app.getPath('userData'),
+    async () => {
+      if (portableCredentialWrites || !rendererStorage) throw new Error('Account is changing')
+      const connection = (await readCloudConnection(rendererStorage)) as {
+        apiBaseUrl: string
+      } | null
+      if (!connection) return 'local'
+      return (await weworkSync.accountScope(connection.apiBaseUrl)).accountScope
+    },
+    trustedPasswordWindow,
+    event => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (trustedPasswordWindow(window.webContents))
+          window.webContents.send('browser-password:event', event)
+      }
+    },
+    async () => (await readNativeDialogCopy(nativeDialogLanguage)).browser_password_auth_reason
+  )
   const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
   installDevicePermissions(
     browserSession,
@@ -3283,11 +3337,19 @@ async function configureDesktopRuntime(): Promise<void> {
       logStartupStep('desktop-control-bridge', 'completed')
     })
   }
+  const computerUsePanel = new ComputerUsePanel(() => nativeDialogLanguage ?? app.getLocale())
+  const permissionGuide = new ComputerUseGuide(
+    () => nativeDialogLanguage ?? app.getLocale(),
+    undefined,
+    () => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) mainWindow.focus()
+    }
+  )
   computerUse = new ComputerUseService(
     environment.WEGENT_EXECUTOR_HOME?.trim() || join(app.getPath('home'), '.wework'),
     process.platform,
     90_000,
-    currentTool => {
+    (currentTool, paused, pendingApp) => {
       if (currentTool === 'list_windows' && process.env.VITE_WEWORK_E2E === 'true') {
         console.info(
           '[computer-use] Host window geometry ' +
@@ -3298,8 +3360,13 @@ async function configureDesktopRuntime(): Promise<void> {
             })
         )
       }
-      desktopHostEvents.publish('computerUse.changed', { currentTool })
-    }
+      desktopHostEvents.publish('computerUse.changed', { currentTool, paused, pendingApp })
+    },
+    new ComputerUsePreview(
+      computerUsePanel,
+      process.platform === 'linux' ? () => mainWindow : undefined
+    ),
+    permissionGuide
   )
   const runtimeRoot = environment.WEWORK_HARNESS_RUNTIME_ROOT?.trim()
   if (runtimeRoot) {
@@ -3627,6 +3694,10 @@ async function configureDesktopRuntime(): Promise<void> {
             target.setAlwaysOnTop(alwaysOnTop)
             return { alwaysOnTop: target.isAlwaysOnTop() }
           },
+          computerUsePanelWindow: kind =>
+            kind === 'guide'
+              ? permissionGuide.verificationWindow()
+              : computerUsePanel.verificationWindow(),
           processExplorerWindowSnapshot: () =>
             captureProcessExplorerWindowSnapshot(processExplorerWindow, process.pid),
           setProcessExplorerWindowSize: (width, height) => {
@@ -4592,6 +4663,7 @@ function requiredCloudCredentials(): CloudCredentialService {
 
 async function invalidatePortableAccount() {
   portableAccountEpoch++
+  embeddedBrowser?.passwordGuard?.reset()
   await desktopRuntime?.invalidatePortableAccount()
 }
 

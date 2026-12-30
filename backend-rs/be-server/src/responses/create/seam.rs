@@ -120,7 +120,7 @@ pub struct DispatchInput<'a> {
     /// The assistant subtask row's executor identity.
     pub executor_name: &'a str,
     pub executor_namespace: &'a str,
-    /// `enable_tools`: `enable_chat_bot or current/inherited KB refs`.
+    pub created_git_repository: Option<&'a Value>,
     pub enable_tools: bool,
     /// The request's `{"type": "skill"}` names (`tool_settings.preload_skills`),
     /// which `build_execution_request` hands to the Skill compiler as
@@ -224,6 +224,7 @@ pub async fn dispatch_create(
         input.preload_skills,
         input.generation,
         input.marketplace_execution,
+        input.created_git_repository,
     )
     .await
     {

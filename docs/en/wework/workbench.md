@@ -45,7 +45,9 @@ Process attribution and collection have the following limits:
 
 Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
+
+**Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 
@@ -87,7 +89,7 @@ To open another page, click **+** (Open new tab) in the top bar. Choose **Task**
 
 With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Tabs fit their labels. The tab strip starts in the same place when you switch tabs or collapse the sidebar. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
-The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
+The main window restores extra tabs in the order shown in **Settings → General → Fixed tabs** and displays the page selected under **Open on startup**. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
 Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other tabs** or a separate window. Manage fixed items and startup in General settings. Check unsent work and task state before closing other tabs; closing a page is not cancellation of a persistent goal.
 
@@ -133,7 +135,9 @@ Without any setup, new tasks select **My tasks** by default. Sending the first m
 
 On local boards, when a linked task finishes and moves to **In review**, its card shows an unread dot, a blue border, and a light blue background, with a muted blue surface in dark mode. Opening the item details marks it as read; returning to the board preserves its normal appearance. A subsequent run with a new result makes the card unread again.
 
-Every runtime task has at least one system-managed **My tasks** issue. A personal task can link to multiple Issues in local or cloud project spaces. Earlier local Issues retain their links and stop tracking this task’s runtime status. Task context prefers the current Issue and falls back to the system issue when no user link exists. The system issue remains linked and receives runtime status, task-title, and archive-state updates even after the extra project-space link is removed, so unlinking another board never removes the task from **My tasks**. Issues may also exist without a runtime task, which is why an ordinary project-space board is not itself a task inventory.
+Every runtime task has at least one system-managed **My tasks** issue. A personal task can link to multiple Issues in local or cloud project spaces. Earlier local Issues retain their links and stop tracking this task’s runtime status. Switching away from an Issue or unlinking it leaves its status unchanged. The system issue remains linked and receives runtime status, task-title, and archive-state updates even after the extra project-space link is removed, so unlinking another board never removes the task from **My tasks**. Issues may also exist without a runtime task, which is why an ordinary project-space board is not itself a task inventory.
+
+Unlinking the current Issue leaves the conversation without a selected Issue. If you lose the connection before the result arrives, reconnect with the same account and select **Retry**. Wework checks the current cloud selection without sending another unlink request.
 
 A newly created **My tasks** Issue contains only the runtime task's title and description projection and is not injected as independent project context into the first model request. After the user edits its title or description, or adds priority, relationships, participants, tags, workflow, dates, attachments, deliveries, or comments, Executor marks the Issue as containing additional context. Later turns carry the necessary Issue identifiers and read guidance through separate application context; AI reads current contents through authorized tools when needed. Runtime lifecycle status synchronization alone does not trigger additional content injection.
 
@@ -219,11 +223,13 @@ Automatic scrolling pauses when you hover over the strip, focus it or scroll man
 
 Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
 
-Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace stays visible on the right. The same applies to **Handled** records. Select **Context** or **View issue** to expand the content in the popover.
+Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace and its title stay visible on the right, and the same tab stays selected in the top bar. The same applies to **Handled** records. Select **Context** or **View issue** to expand the content in the popover.
+
+In **Pending → Projects**, each ordinary issue tells you whether to review a result, reply to a discussion or follow up. For **Review the result**, check the work and select **Confirm complete** at the top of the issue if satisfied. Request changes in the discussion if needed. **Completed** on an execution only means that run finished.
 
 To go to the source, select **View conversation** on a question card to return to a task or private chat with your assistant, or **View discussion** to open the issue thread. On other cards, select **Open in original view** (↗). If you only see **Context**, expand it first, then select ↗ beside the heading.
 
-Press **Esc** to close the popover and leave the item pending. Select the same row to reopen it. After a successful response, the next item opens automatically. Finish the queue to return to your previous work, or click the exposed workspace outside the popover to return earlier. If you expand the sidebar in a full-screen app and select **Pending**, the app stays in place. You can interact with it again when you return.
+Press **Esc** to close the popover and leave the item pending. Select the same row to reopen it. After a successful response, the next item opens automatically. After the last item is handled, you automatically return to the previous tab. Click the exposed workspace outside the popover to return earlier. If you expand the sidebar in a full-screen app and select **Pending**, the app stays in place. You can interact with it again when you return.
 
 In **Pending → Stand-in**, each entry shows the question before the task name. For issue questions that support private replies, your reply continues the original conversation with your assistant without automatically posting to the issue. Choosing an option sends your answer immediately. To write your own reply, select **Add a note** above the options when available, then type and send your reply below. Choose **View issue** to expand the issue description and discussion in the popover or **View conversation** to go to the conversation with your assistant.
 
@@ -384,6 +390,8 @@ In a local task, click **Open** in the title bar to open the folder with the dis
 Use **the arrow beside Open → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
 
 Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+
+When you switch tasks, the title bar reuses the app list if the last successful check was less than 30 seconds ago. If detection times out or fails, click **Refresh** beside the message. You can still use the apps from the last successful check. Once the check succeeds, the list updates and the message disappears.
 
 macOS presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, MacVim, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, BBEdit, Nova, Rex, Xcode, Terminal, iTerm2, Ghostty, Warp and Finder.
 

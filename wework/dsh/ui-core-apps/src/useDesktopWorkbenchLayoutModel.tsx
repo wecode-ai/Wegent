@@ -38,6 +38,7 @@ import {
   projectSpaceRouteTargetsDefaultWorkItems,
 } from '@/features/todo/projectSpaceRoute'
 import { useResizableSidebar } from '@/components/layout/useResizableSidebar'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import {
@@ -131,7 +132,7 @@ export function useDesktopWorkbenchLayoutModel({
   const workspaceTabs = useOptionalWorkspaceTabs()
   const ownedWorkspaceTab = workspaceTabs
     ? workspaceTabId
-      ? (workspaceTabs.tabs.find(tab => tab.id === workspaceTabId) ?? null)
+      ? (workspaceTabForId(workspaceTabs.tabs, workspaceTabId) ?? null)
       : workspaceTabs.activeTab
     : null
   const activePane = useMemo<WorkbenchPaneIdentity>(
@@ -169,6 +170,7 @@ export function useDesktopWorkbenchLayoutModel({
     [layoutState, ownershipKey, tabsSession, workspaceTabId]
   )
   const layoutObservation = layoutSession.observe({
+    archiveFailureNotice: () => t('workbench.archived_cleanup_notice'),
     routeActive,
     surfaceKind,
     ownedRoute:
@@ -192,7 +194,6 @@ export function useDesktopWorkbenchLayoutModel({
     layoutState.getSnapshot
   )
   const {
-    archivedCleanupError,
     currentPath,
     taskView,
     localHarnessSessions,
@@ -212,7 +213,6 @@ export function useDesktopWorkbenchLayoutModel({
     projectCreateRequest,
   } = layoutSnapshot
   const {
-    setArchivedCleanupError,
     setCurrentPath,
     setTaskView,
     setLocalHarnessSessions,
@@ -579,8 +579,6 @@ export function useDesktopWorkbenchLayoutModel({
   return {
     routeActive,
     t,
-    archivedCleanupError,
-    setArchivedCleanupError,
     onLogout,
     runtimeTaskLifecycle,
     state,

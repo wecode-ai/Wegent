@@ -21,7 +21,10 @@ import {
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { WorkspaceRailActions } from '@/features/workspace-tabs/WorkspaceRailActions'
 import { useDesktopSidebarToggleRequest } from '@/components/layout/useDesktopSidebarCollapsed'
-import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
+import {
+  INTERACTIONS_PATH,
+  useRuntimeInteractions,
+} from '@/features/notifications/RuntimeInteractionsContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import {
   Activity,
@@ -38,6 +41,7 @@ import {
 import { IssueDetailDraftProvider } from '@wegent/collaboration'
 import { PlugZap } from 'lucide-react'
 import { useAuth } from '@/features/auth/useAuth'
+import type { WorkbenchProviderProps } from '@/features/workbench/workbenchContextTypes'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
 import {
   ActiveTaskNavigationContext,
@@ -208,6 +212,24 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
         </code>
       </div>
     </div>
+  )
+}
+
+// The search and queue shell need the workbench even without a conversation.
+// Only load composer catalogs when a pending or historical detail can use them.
+function InteractionWorkbench(props: WorkbenchProviderProps) {
+  const interactions = useRuntimeInteractions()
+  const loadCatalogs = Boolean(
+    props.loadTaskComposerCatalogs &&
+    (interactions?.pending.length ||
+      interactions?.projectIssues?.items.length ||
+      interactions?.history.length ||
+      interactions?.replyDrafts.length)
+  )
+  // Draft edits do not change the catalog requirement.
+  return useMemo(
+    () => <WorkbenchProvider {...props} loadTaskComposerCatalogs={loadCatalogs} />,
+    [props, loadCatalogs]
   )
 }
 
@@ -734,7 +756,6 @@ export function AppRoutes({
     [openTabs, mountedTabs.ids, firstVisit]
   )
   const nextNativeWorkbenchKinds = mountedTabs.nativeWorkbenchKinds
-  const unified = useUnifiedWorkspace()
 
   if (path === '/login') {
     return <LoginPage />
@@ -804,12 +825,7 @@ export function AppRoutes({
   }
 
   if (!workspaceTabs) return null
-  const backdropId =
-    unified &&
-    !workspaceTabs.focusedWindow &&
-    workspaceTabs.activeTab.contentRoute.startsWith(INTERACTIONS_PATH)
-      ? mountedTabs.lastWorkspaceId
-      : undefined
+  const backdropId = workspaceTabs.backdrop?.id
   const cloudWebUrl = cloudConnection.webUrl
     ? buildCloudAppUrl(cloudConnection.webUrl, cloudConnection.token)
     : cloudConnection.webUrl
@@ -834,7 +850,7 @@ export function AppRoutes({
             tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
               <WorkspaceTabPortalOwner key={tab.id} ownerId={tab.id}>
                 <WorkspacePanel tab={tab} active={tab.id === workspaceTabs.activeTabId}>
-                  <WorkbenchProvider
+                  <InteractionWorkbench
                     lifecycleStore={lifecycleStore}
                     services={services}
                     user={user}
@@ -860,7 +876,11 @@ export function AppRoutes({
                   >
                     <IssueDetailDraftProvider scope={`${user.id}:${tab.id}`}>
                       <RuntimeInteractionsPage
-                        backdropId={backdropId}
+                        previousTabId={
+                          tab.id === workspaceTabs.activeTabId
+                            ? workspaceTabs.previousTabId
+                            : undefined
+                        }
                         active={tab.id === workspaceTabs.activeTabId}
                         selectedId={new URL(
                           tab.contentRoute,
@@ -868,7 +888,7 @@ export function AppRoutes({
                         ).searchParams.get('interaction')}
                       />
                     </IssueDetailDraftProvider>
-                  </WorkbenchProvider>
+                  </InteractionWorkbench>
                 </WorkspacePanel>
               </WorkspaceTabPortalOwner>
             ) : (

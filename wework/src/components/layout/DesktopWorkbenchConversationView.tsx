@@ -56,6 +56,8 @@ import { runtimeConversationTurnGuidanceIds } from '@wegent/chat-core/runtime-co
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
 
+const ignoreUnavailableAction = () => undefined
+
 const PendingInteractionView = memo(function PendingInteractionView({
   deviceId,
   taskId,
@@ -93,17 +95,15 @@ const PendingInteractionView = memo(function PendingInteractionView({
 
 export function DesktopWorkbenchConversationView({
   model,
+  showPageTopBar,
 }: {
   model: DesktopWorkbenchPaneRenderModel
+  showPageTopBar: boolean
 }) {
   const {
-    currentRuntimeTask,
-    activeDeviceId,
     activeNewChatRuntime,
-    composerWorkspaceTarget,
-    services,
-    t,
-    devices,
+    paneContext: { currentRuntimeTask, services, t, devices },
+    workspaceTargets: { activeDeviceId, composerWorkspaceTarget },
   } = model
   const requestedDeviceId = currentRuntimeTask?.deviceId ?? activeDeviceId
   const deviceId = findWorkbenchDevice(devices, requestedDeviceId)?.device_id ?? requestedDeviceId
@@ -123,15 +123,17 @@ export function DesktopWorkbenchConversationView({
   )
   return (
     <ComposerCatalogContext.Provider value={catalog}>
-      <DesktopWorkbenchConversationSurface model={model} />
+      <DesktopWorkbenchConversationSurface model={model} showPageTopBar={showPageTopBar} />
     </ComposerCatalogContext.Provider>
   )
 }
 
 function DesktopWorkbenchConversationSurface({
   model,
+  showPageTopBar,
 }: {
   model: DesktopWorkbenchPaneRenderModel
+  showPageTopBar: boolean
 }) {
   const issueShareRef = useRef<TaskIssueShareHandle>(null)
   const conversationFindSurfaceRef = useRef<HTMLDivElement>(null)
@@ -142,22 +144,7 @@ function DesktopWorkbenchConversationSurface({
     activeLocalHarnessSession,
     onLocalHarnessSessionClose,
     onLocalHarnessSessionExit,
-    paneActive,
-    showComposerProjectMenuAction,
-    alwaysShowComposerToolbar,
-    paneVisible,
-    experimentalFeaturesEnabled,
-    workspaceFileApi,
-    upgradingDevices,
-    upgradeDevice,
-    services,
-    t,
-    currentRuntimeTask,
-    currentProject,
-    currentRuntimeProjectWork,
-    paneModelChat,
     turnNavigationPortalTarget,
-    paneSession,
     setLocalHarnessModelKeys,
     localHarnessPreferences,
     centralHarnessStarting,
@@ -165,48 +152,14 @@ function DesktopWorkbenchConversationSurface({
     setCentralHarnessError,
     pendingSupervisorConfig,
     eventSubscriptionScope,
-    connectionEventSubscriptions,
     refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventCancellationUnsupported,
     activeDeviceUnavailable,
-    deviceApi,
-    runtimeTaskSummary,
-    cloudProjectMentionCandidates,
-    handleSelectCloudProject,
-    openIssueExecutionSource,
-    visibleCloudMentionCandidates,
-    issueExecutionReadOnly,
-    mcpAppConversationServices,
-    supervisor,
-    defaultEmbeddedBrowserLabel,
     supervisorFeatureAvailable,
-    connectorAuthCard,
     submitPaneInput,
-    resolveTaskSupervisorSuggestion,
-    isBootstrapping,
-    devices,
-    runtimeTaskWorkspacePath,
-    rightPanelExpanded,
     setRightPanelExpanded,
-    workbenchScrollRef,
-    workbenchScrollbarRef,
-    conversationSurfaceRef,
-    chatColumnWidth,
-    chatColumnMaxWidth,
-    chatViewportLockedWidth,
-    environmentInfoPanelSpacerActive,
-    openSupervisorDialog,
-    temporaryChatExpanded,
-    chatContentResizing,
-    activeDeviceId,
-    composerWorkspaceTarget,
-    conversationImageTarget,
-    selectedHarnessPreference,
-    harnessModelOptions,
-    selectedHarnessModel,
     activeNewChatRuntime,
-    activeNewChatLauncher,
     conversationToolLabel,
     selectedToolId,
     conversationTools,
@@ -221,10 +174,7 @@ function DesktopWorkbenchConversationSurface({
     requiresConversationToolSelection,
     showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
-    activeHarnessDisplayError,
-    submitWorkbenchInput,
     canLaunchParallelTasks,
-    workbenchTitle,
     pendingRequestUserInput,
     paneQueuedMessages,
     paneGuidanceMessages,
@@ -242,26 +192,84 @@ function DesktopWorkbenchConversationSurface({
     composerDisabled,
     inlineComposerDisabledReason,
     projectChatWithModelSelectorSignal,
-    projectWork,
     emptyProjectWork,
     popoutComposerPlaceholder,
     selectTaskSuggestion,
-    openSubagentConversation,
     projectSpaceContext,
     addSelectionToConversation,
-    askSelectionInSidebar,
-    focusComposerFromConversationClick,
-    openAssistantPlan,
-    openWorkspaceFileFromMessage,
-    openLocalSkillFile,
-    fileChangesDiffPreviewDisabledSubtaskId,
     pauseCurrentResponse,
     compactCurrentContext,
     setCurrentGoal,
     pauseCurrentGoal,
     resumeCurrentGoal,
     clearCurrentGoal,
-    showPageTopBar,
+    paneContext: {
+      paneActive,
+      showComposerProjectMenuAction,
+      alwaysShowComposerToolbar,
+      paneVisible,
+      experimentalFeaturesEnabled,
+      workspaceFileApi,
+      upgradingDevices,
+      upgradeDevice,
+      services,
+      t,
+      currentRuntimeTask,
+      currentProject,
+      currentRuntimeProjectWork,
+      paneModelChat,
+      paneSession,
+      connectionEventSubscriptions,
+      deviceApi,
+      runtimeTaskSummary,
+      cloudProjectMentionCandidates,
+      handleSelectCloudProject,
+      openIssueExecutionSource,
+      visibleCloudMentionCandidates,
+      issueExecutionReadOnly,
+      mcpAppConversationServices,
+      supervisor,
+      defaultEmbeddedBrowserLabel,
+      isBootstrapping,
+      devices,
+      runtimeTaskWorkspacePath,
+      workbenchTitle,
+      projectWork,
+    },
+    conversationActions: { connectorAuthCard, resolveTaskSupervisorSuggestion },
+    panelSnapshot: { rightPanelExpanded },
+    paneLayout: {
+      workbenchScrollRef,
+      workbenchScrollbarRef,
+      conversationSurfaceRef,
+      chatColumnWidth,
+      chatColumnMaxWidth,
+      chatViewportLockedWidth,
+      environmentInfoPanelSpacerActive,
+      openSupervisorDialog,
+      temporaryChatExpanded,
+      chatContentResizing,
+    },
+    workspaceTargets: { activeDeviceId, composerWorkspaceTarget, conversationImageTarget },
+    harnessActions: {
+      selectedHarnessPreference,
+      harnessModelOptions,
+      selectedHarnessModel,
+      activeNewChatLauncher,
+      activeHarnessDisplayError,
+      submitWorkbenchInput,
+    },
+    panelActions: {
+      openSubagentConversation,
+      askSelectionInSidebar,
+      focusComposerFromConversationClick,
+      openAssistantPlan,
+    },
+    fileActions: {
+      openWorkspaceFileFromMessage,
+      openLocalSkillFile,
+      fileChangesDiffPreviewDisabledSubtaskId,
+    },
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
@@ -435,6 +443,15 @@ function DesktopWorkbenchConversationSurface({
     setError: paneSession.setError,
   })
   const { draftStore, scopeKey, onDraftEdit } = paneSession
+  const submitNewChat = useStableEvent(parallelComposer.submit, scopeKey)
+  const editNewChatDraft = useCallback(() => {
+    onDraftEdit()
+    setCentralHarnessError(null)
+  }, [onDraftEdit, setCentralHarnessError])
+  const dismissNewChatError = useStableEvent(() => {
+    if (centralHarnessError) setCentralHarnessError(null)
+    else paneSession.clearError()
+  }, scopeKey)
   const handleFillSupervisorDraft = useCallback(
     (suggestion: { message: string }) => {
       if (!suggestion.message.trim()) return
@@ -862,7 +879,7 @@ function DesktopWorkbenchConversationSurface({
                                   />
                                 )}
                                 <BrowserMentionChatInput
-                                  browserStates={model.browserStates}
+                                  browserStates={model.panelSnapshot.browserStates}
                                   draftEditorReadyRef={model.bindDraftEditor}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
@@ -1023,7 +1040,7 @@ function DesktopWorkbenchConversationSurface({
                       className="mb-3"
                     />
                     <BrowserMentionChatInput
-                      browserStates={model.browserStates}
+                      browserStates={model.panelSnapshot.browserStates}
                       draftEditorReadyRef={model.bindDraftEditor}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
@@ -1032,14 +1049,11 @@ function DesktopWorkbenchConversationSurface({
                       draftStore={paneSession.draftStore}
                       draftScope={paneSession.scopeKey}
                       writeDraft={paneSession.setInputForScope}
-                      onDraftEdit={() => {
-                        paneSession.onDraftEdit()
-                        setCentralHarnessError(null)
-                      }}
+                      onDraftEdit={editNewChatDraft}
                       onSubmit={
                         selectedConversationToolUnavailable
-                          ? () => undefined
-                          : parallelComposer.submit
+                          ? ignoreUnavailableAction
+                          : submitNewChat
                       }
                       messageSequenceTarget={messageSequenceTarget}
                       disabled={
@@ -1061,10 +1075,7 @@ function DesktopWorkbenchConversationSurface({
                       onDismissError={
                         selectedConversationToolUnavailable && !requiresConversationToolSelection
                           ? undefined
-                          : () => {
-                              if (centralHarnessError) setCentralHarnessError(null)
-                              else paneSession.clearError()
-                            }
+                          : dismissNewChatError
                       }
                       disabledReason={inlineComposerDisabledReason}
                       placeholder={
@@ -1094,8 +1105,8 @@ function DesktopWorkbenchConversationSurface({
                             selectedModelOptions={{}}
                             disabled
                             emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
-                            onSelectModel={() => undefined}
-                            onSelectModelOption={() => undefined}
+                            onSelectModel={ignoreUnavailableAction}
+                            onSelectModelOption={ignoreUnavailableAction}
                           />
                         ) : (
                           harnessModelSelector

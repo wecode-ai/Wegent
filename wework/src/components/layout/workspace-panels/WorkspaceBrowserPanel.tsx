@@ -39,6 +39,8 @@ import {
   X,
 } from 'lucide-react'
 import { BrowserFindBar } from './browser-find/BrowserFindBar'
+import { BrowserPasswordPrompt } from '@/features/browser-tabs/BrowserPasswordPrompt'
+import { passwordPath } from '@/features/browser-tabs/browserPasswords'
 import { BrowserAddressBar } from './BrowserAddressBar'
 import { BrowserDownloads } from './BrowserDownloads'
 import { BrowserDeviceToolbar } from './BrowserDeviceToolbar'
@@ -432,6 +434,7 @@ function WorkspaceBrowserSession({
             }}
             onNavigate={submitAddress}
           />
+          {embeddedBrowserAvailable && <BrowserPasswordPrompt label={label} active={active} />}
           {browserDownloads}
           {embeddedBrowserAvailable && !internalExtensionPage && (
             <BrowserPinnedExtensions active={active} />
@@ -492,6 +495,11 @@ function WorkspaceBrowserSession({
                   label: t('workbench.browser_downloads'),
                   testId: 'workspace-browser-downloads-item',
                   onSelect: () => setDownloadsOpen(true),
+                },
+                {
+                  label: t('workbench.browser_password_title'),
+                  testId: 'workspace-browser-passwords-item',
+                  onSelect: () => navigateTo(passwordPath),
                 },
                 {
                   label: t('workbench.browser_history'),

@@ -36,6 +36,7 @@ for (const language of ['en', 'zh-CN']) {
   const copy = Object.fromEntries(
     Object.entries(workbench).filter(
       ([key]) =>
+        key === 'browser_password_auth_reason' ||
         key.startsWith('browser_ext_') ||
         key.startsWith('browser_perm_') ||
         key.startsWith('browser_device_request_') ||
@@ -44,12 +45,14 @@ for (const language of ['en', 'zh-CN']) {
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
         key.startsWith('cloud_identity_') ||
+        key.startsWith('computer_use_panel_') ||
         key.startsWith('component_cache_') ||
         key === 'close_dialog' ||
         key === 'feedback_submit' ||
         key === 'cancel'
     )
   )
+  copy.computer_use_panel_guide_locale = language
   await mkdir(resolve(root, 'dist/locales'), { recursive: true })
   await writeFile(resolve(root, `dist/locales/${language}.json`), JSON.stringify(copy))
 }
@@ -57,6 +60,15 @@ await cp(
   resolve(root, 'src/feedback-confirmation.html'),
   resolve(root, 'dist/feedback-confirmation.html')
 )
+// These isolated pages do not load the renderer stylesheet. Inline only the shared type scale.
+const desktopText = await readFile(resolve(root, '../src/styles/desktop-text.css'), 'utf8')
+for (const page of ['computer-use-panel.html', 'computer-use-guide.html']) {
+  const html = await readFile(resolve(root, 'src', page), 'utf8')
+  await writeFile(
+    resolve(root, 'dist', page),
+    html.replace('<style>', () => '<style>\n' + desktopText)
+  )
+}
 const annotationPreload = await rolldown({
   input: resolve(root, 'src/browser-annotation-preload.cts'),
   platform: 'node',

@@ -175,6 +175,16 @@ async fn workspace(
     Ok(id)
 }
 
+async fn project_key_exists(tx: &mut impl MysqlTransaction, key: &str) -> Result<bool, MysqlError> {
+    let found: Option<i64> = tx
+        .fetch_optional(
+            "SELECT 1 FROM loop_items WHERE resource_type='project' AND project_key=? LIMIT 1",
+            (key,),
+        )
+        .await?;
+    Ok(found.is_some())
+}
+
 async fn key(tx: &mut impl MysqlTransaction, name: &str) -> Result<String, MysqlError> {
     let mut prefix = name
         .chars()
@@ -187,13 +197,7 @@ async fn key(tx: &mut impl MysqlTransaction, name: &str) -> Result<String, Mysql
     }
     for _ in 0..10 {
         let key = format!("{prefix}{}", new_uuid()[..6].to_ascii_uppercase());
-        let exists: Option<i64> = tx
-            .fetch_optional(
-                "SELECT id FROM loop_items WHERE resource_type='project' AND project_key=? LIMIT 1",
-                (key.as_str(),),
-            )
-            .await?;
-        if exists.is_none() {
+        if !project_key_exists(tx, &key).await? {
             return Ok(key);
         }
     }

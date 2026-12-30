@@ -96,10 +96,7 @@ export function PhoneStandaloneModelEditorScreen({
     }
   }
   const synchronize = async () => {
-    if (runtime?.status.state === 'running') {
-      await phoneLocalModels.sync(runtime)
-      await onChanged()
-    }
+    if (runtime) await phoneLocalModels.applySavedChanges(runtime, onChanged)
   }
   const save = () =>
     act(async () => {

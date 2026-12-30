@@ -19,7 +19,6 @@ use crate::device_identity::{
     record_id_from_route, unambiguous_device_identity_ids,
 };
 use crate::project_chat_message::Message;
-use crate::sql_support::StatementArg;
 
 use super::execution_aggregate::{ERROR_LIMIT, ExecutionRow, TERMINAL_RUN_STATUSES};
 
@@ -276,6 +275,32 @@ fn execution_intent(row: &ExecutionRow) -> Value {
         .unwrap_or_else(|| Value::Object(Map::new()))
 }
 
+pub fn snapshot_roles(row: &ExecutionRow) -> (Option<String>, bool) {
+    let intent = execution_intent(row);
+    let context = &intent["origin_context"];
+    let trigger = (context["dispatch_role"] == "manager"
+        && context["comment_continue_task_id"].is_string())
+    .then(|| {
+        context["comment_trigger_message_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    (trigger, context["dispatch_role"] == "member")
+}
+
+pub(crate) fn collaboration_turns(row: &ExecutionRow) -> (Option<String>, Option<String>) {
+    let intent = execution_intent(row);
+    let context = &intent["origin_context"];
+    let manager = (context["dispatch_role"] == "manager"
+        && context["comment_continue_task_id"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty()))
+    .then(|| execution_runtime_turn_id(row));
+    let member = (context["dispatch_role"] == "member").then(|| execution_runtime_turn_id(row));
+    (manager, member)
+}
+
 pub fn is_collaboration_member(row: &ExecutionRow) -> bool {
     execution_intent(row)["origin_context"]["dispatch_role"] == "member"
 }
@@ -491,27 +516,9 @@ pub struct Projected {
 }
 
 enum ChatLookup<'a> {
-    Deferred(i64, &'a str),
+    Deferred(i64, &'a str, Option<&'a [String]>),
     Stream(ChatProjectionDevices<'a>, Option<i64>),
     Unavailable,
-}
-
-impl ChatProjectionDevices<'_> {
-    async fn streaming_id(
-        &self,
-        tx: &mut impl MysqlTransaction,
-        task: &str,
-    ) -> MysqlResult<Option<i64>> {
-        let args = self
-            .chat_ids
-            .iter()
-            .cloned()
-            .chain(std::iter::once(task.to_owned()))
-            .map(StatementArg::Str)
-            .collect::<Vec<_>>();
-        tx.fetch_optional(streaming_candidate_statement(self.chat_ids.len()), args)
-            .await
-    }
 }
 
 /// `project_runtime_event`: the streaming chat projection.
@@ -527,7 +534,7 @@ async fn project_runtime_event<T: MysqlTransaction>(
     let (mut devices, mut candidate_id) = match lookup {
         ChatLookup::Unavailable => return Ok(None),
         ChatLookup::Stream(devices, id) => (devices, id),
-        ChatLookup::Deferred(user_id, device_id) => {
+        ChatLookup::Deferred(user_id, device_id, missed_ids) => {
             let Some(mut devices) =
                 ChatProjectionDevices::resolve(transaction, user_id, device_id).await?
             else {
@@ -550,9 +557,12 @@ async fn project_runtime_event<T: MysqlTransaction>(
                     activity::Discovery::Absent => {}
                 }
             }
-            let id = devices
-                .streaming_id(transaction, &identity.runtime_task_id)
+            let (id, stable_miss) = devices
+                .streaming_candidate(transaction, &identity.runtime_task_id, missed_ids)
                 .await?;
+            if id.is_none() && stable_miss {
+                return Ok(None);
+            }
             (devices, id)
         }
     };
@@ -816,8 +826,8 @@ async fn project_in_transaction<T: MysqlTransaction>(
     let non_binding = non_binding_runtime_event(&event_name);
     // Thread, Goal and turn metadata cannot advance the execution aggregate
     // or acknowledge a human answer. Leave their chat recovery path intact.
-    let (ids, execution) = if non_binding {
-        (Vec::new(), None)
+    let (ids, execution, can_reuse) = if non_binding {
+        (Vec::new(), None, false)
     } else {
         let ids = owned_identity_ids(transaction, user_id, device_id).await?;
         let execution =
@@ -835,7 +845,8 @@ async fn project_in_transaction<T: MysqlTransaction>(
         {
             return Ok((None, lifecycle::Effects::default()));
         }
-        (ids, execution.filter(|_| !manager_plan))
+        let can_reuse = execution_lookup::can_reuse_miss(identity, execution.as_ref());
+        (ids, execution.filter(|_| !manager_plan), can_reuse)
     };
     // Tokens belong to the private task. Record progress on the execution, but
     // skip resolving, locking, writing and broadcasting a public card per token.
@@ -848,7 +859,9 @@ async fn project_in_transaction<T: MysqlTransaction>(
             )
         })
         .map(execution_intent);
-    let (chat, previous_version) = if decoded
+    let (chat, previous_version) = if can_reuse {
+        (ChatLookup::Deferred(user_id, device_id, Some(&ids)), None)
+    } else if decoded
         .as_ref()
         .is_some_and(|intent| activity_preview::is_dispatch(&intent["origin_context"]))
     {

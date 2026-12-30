@@ -1,4 +1,6 @@
 import { useCallback, useMemo, type ContextType, type ReactNode } from 'react'
+import { IssueDetailPromptContext } from '@wegent/collaboration'
+import type { PendingWorkRow } from './pendingWorkRows'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { ProjectIssueContextPanel } from '@/features/todo/ProjectIssueContextPanel'
 import { NotificationEntityContext } from './NotificationEntityContext'
@@ -18,6 +20,7 @@ export function NotificationEntitySurface({
   sourceMessageIds,
   onOriginalUrlChange,
   focusedRequest,
+  projectAction,
   issueHeaderActions,
 }: {
   url: string
@@ -27,6 +30,7 @@ export function NotificationEntitySurface({
   sourceMessageIds?: string[]
   onOriginalUrlChange?: (interactionId: string, url: string) => void
   focusedRequest?: RequestUserInputPayload | null
+  projectAction?: PendingWorkRow['projectAction']
   issueHeaderActions?: ReactNode
 }) {
   const { state } = useWorkbench()
@@ -97,19 +101,38 @@ export function NotificationEntitySurface({
     )
   }
   if (destination?.kind === 'board' && destination.itemId && state.user) {
+    const prompt = projectAction
+      ? {
+          projectId: destination.projectId,
+          issueId: destination.itemId,
+          title: t(`interactions.project_${projectAction}`),
+          hint: t(`interactions.project_${projectAction}_hint`),
+          transition:
+            projectAction === 'review'
+              ? {
+                  from: 'in_review',
+                  to: 'completed',
+                  label: t('todo.confirm_complete'),
+                  testId: 'issue-confirm-completion',
+                }
+              : undefined,
+        }
+      : null
     return (
       <NotificationEntityContext.Provider value={issueContext}>
-        <ProjectIssueContextPanel
-          key={url}
-          projectId={destination.projectId}
-          issueId={destination.itemId}
-          store={destination.projectStore ?? 'backend'}
-          commentId={destination.commentId}
-          url={url}
-          address={address}
-          active={active}
-          headerActions={issueHeaderActions}
-        />
+        <IssueDetailPromptContext.Provider value={prompt}>
+          <ProjectIssueContextPanel
+            key={url}
+            projectId={destination.projectId}
+            issueId={destination.itemId}
+            store={destination.projectStore ?? 'backend'}
+            commentId={destination.commentId}
+            url={url}
+            address={address}
+            active={active}
+            headerActions={issueHeaderActions}
+          />
+        </IssueDetailPromptContext.Provider>
       </NotificationEntityContext.Provider>
     )
   }

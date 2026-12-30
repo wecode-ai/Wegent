@@ -95,7 +95,6 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
-  resumeLocalIssue?(task: RuntimeTaskAddress): Promise<string | null>
   subscribeMyWorkChanges?(listener: () => void): () => void
   batchMyWorkChanges?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>
   adoptPersonalTeam?(
@@ -340,6 +339,7 @@ export interface WorkbenchServices {
       latestTurnId?: string | null
       signal?: AbortSignal
     }) => Promise<{ suggestion: string | null }>
+    learning?: ReplyPredictionLearningApi
   }
   textGenerationApi?: {
     generateText: (data: {
@@ -362,6 +362,112 @@ export interface WorkbenchServices {
     listDevices?: ReturnType<typeof createDeviceApi>['listDevices']
     listRuntimeWork?: ReturnType<typeof createRuntimeWorkApi>['listRuntimeWork']
   }
+}
+
+export interface ReplyPredictionLearningModelConfig {
+  modelName: string
+  modelType?: ModelSelectionConfig['modelType']
+  executionModelId?: string
+  executionModelType?: ModelSelectionConfig['modelType']
+  options?: ModelSelectionConfig['options']
+}
+
+export interface ReplyPredictionLearningSettings {
+  enabled: boolean
+  model: ReplyPredictionLearningModelConfig | null
+  intervalHours: number
+  updatedAt: string | null
+  version: number
+}
+
+export interface ReplyPredictionLearningError {
+  code: string
+  message: string
+  failedAt: string
+}
+
+export interface ReplyPredictionStyleProfile {
+  content: string
+  customInstructions: string
+  version: number
+  updatedAt: string | null
+  previous: {
+    content: string
+    version: number
+    updatedAt: string | null
+    roundId: string | null
+    iteration: number | null
+  } | null
+  lastEvaluatedAt: string | null
+  lastEvaluatedSampleAt: string | null
+  lastError?: ReplyPredictionLearningError | null
+}
+
+export interface ReplyPredictionLearningStats {
+  totalSamples: number
+  newSamplesSinceLastRun: number
+  newFeedbackSamplesSinceLastRun: number
+  acceptedExact: number
+  acceptedEdited: number
+  ignored: number
+}
+
+export interface ReplyPredictionLearningRound {
+  id: string
+  iteration: number
+  status: 'applied' | 'unchanged' | 'insufficient' | 'reverted'
+  baselineScore: number | null
+  candidateScore: number | null
+  sampleCount: number | null
+  checked: number | null
+  blockedBy: string | null
+  blockReason: string | null
+  reason: string | null
+  beforeProfile?: string
+  afterProfile?: string
+  evaluatedAt: string
+  undone?: boolean
+}
+
+export interface ReplyPredictionLearningRevision {
+  id: string
+  iteration: number | null
+  before: string
+  after: string
+  updatedAt: string | null
+}
+
+export interface ReplyPredictionLearningReport {
+  settings: ReplyPredictionLearningSettings
+  profile: ReplyPredictionStyleProfile
+  stats: ReplyPredictionLearningStats
+  iterations: number
+  latest: ReplyPredictionLearningRound | null
+  history: ReplyPredictionLearningRound[]
+  revision: ReplyPredictionLearningRevision | null
+  lastError?: ReplyPredictionLearningError | null
+}
+
+export interface ReplyPredictionLearningSavePatch {
+  enabled?: boolean
+  model?: ReplyPredictionLearningModelConfig | null
+  intervalHours?: number
+  customInstructions?: string
+  content?: string
+}
+
+export interface ReplyPredictionLearningApi {
+  get: () => Promise<ReplyPredictionLearningReport>
+  save: (patch: ReplyPredictionLearningSavePatch) => Promise<ReplyPredictionLearningReport>
+  run: (model?: ReplyPredictionLearningModelConfig | null) => Promise<{
+    status: 'started' | 'busy' | 'disabled' | 'insufficient'
+    report: ReplyPredictionLearningReport
+  }>
+  undo: () => Promise<ReplyPredictionLearningReport>
+  clear: (options?: {
+    clearSamples?: boolean
+    clearProfile?: boolean
+  }) => Promise<ReplyPredictionLearningReport>
 }
 
 interface CloudConnectionServicesSnapshot {

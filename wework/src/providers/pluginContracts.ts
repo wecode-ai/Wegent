@@ -224,8 +224,15 @@ export type ProjectDevicePluginApi = Pick<
   RuntimeLocalPluginApi,
   'readState' | 'installAvailablePlugin'
 > & {
+  /** Concurrent reads must separate different runtime instances of the same device. */
+  getCacheScope(): string | number
   /** Live device inventory without marketplace discovery or account rows. */
-  readInstalledPlugins(): Promise<{ items: InstalledPlugin[]; partial?: boolean }>
+  readInstalledPlugins(): Promise<{
+    items: InstalledPlugin[]
+    partial?: boolean
+    /** The same runtime and membership snapshot must still own these plugin objects. */
+    isCurrent(): boolean
+  }>
   /** Only native installations from this device's current inventory are writable. */
   setPluginEnabled(plugin: InstalledPlugin, enabled: boolean): Promise<void>
   observeDevice?: (device: DeviceInfo | null) => void

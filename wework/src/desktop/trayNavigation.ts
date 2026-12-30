@@ -4,7 +4,15 @@ import { navigateTo } from '@/lib/navigation'
 import { weworkTaskScheme } from '@/features/notifications/scheme'
 import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
-import { EMPTY_TRAY_MENU_TASK_GROUPS, type TrayMenuTaskGroups } from './trayMenuState'
+import type { RuntimeTaskReminderState } from '@/features/workbench/runtimeTaskReminders'
+import type { RuntimeWorkListResponse } from '@/types/api'
+import {
+  buildTrayMenuTaskGroups,
+  EMPTY_TRAY_MENU_TASK_GROUPS,
+  getTrayTaskIndex,
+  type TrayMenuTaskGroupOptions,
+  type TrayMenuTaskGroups,
+} from './trayMenuState'
 import { parseTrayTaskMenuId } from './trayTaskMenuId'
 import { dequal } from 'dequal'
 
@@ -20,6 +28,8 @@ let latestUsageTooltip: string | null = null
 let latestNotificationUnreadCount = 0
 let lastRequestedState: ReturnType<typeof getTrayMenuState> | null = null
 let trayStateInFlight = false
+let trayScope: string | undefined
+let traySources: readonly unknown[] | undefined
 
 function getTrayLanguage(language?: string): string {
   return language?.toLowerCase().startsWith('en') ? 'en' : 'zh-CN'
@@ -39,6 +49,44 @@ export function syncNotificationUnreadCount(count: number) {
   if (latestNotificationUnreadCount === count) return
   latestNotificationUnreadCount = count
   syncTrayMenuState()
+}
+
+export function syncTrayTasks(
+  scope: string,
+  runtimeWork: RuntimeWorkListResponse | null,
+  lifecycle: TrayMenuTaskGroupOptions['lifecycle'],
+  reminders: RuntimeTaskReminderState
+) {
+  // A tab still loading its inventory must not clear the same account's menu.
+  if (!runtimeWork && scope === trayScope) return
+  const index = getTrayTaskIndex(runtimeWork)
+  const { trayUnreadEnabled, trayRunningEnabled } = reminders.preferences
+  const sources = [
+    index,
+    lifecycle.runningRevision,
+    reminders.unreadTaskKeys,
+    reminders.unreadCount,
+    trayUnreadEnabled,
+    trayRunningEnabled,
+  ]
+  const previous = traySources
+  if (scope === trayScope && previous && sources.every((value, i) => value === previous[i])) return
+  trayScope = scope
+  traySources = sources
+  const groups = buildTrayMenuTaskGroups(index, {
+    reminders,
+    lifecycle,
+    showUnread: trayUnreadEnabled,
+    showRunning: trayRunningEnabled,
+  })
+  const english = (navigator.language || '').toLowerCase().startsWith('en')
+  const tooltip =
+    trayUnreadEnabled && reminders.unreadCount > 0
+      ? english
+        ? `${reminders.unreadCount} unread completed`
+        : `${reminders.unreadCount} 个未读完成任务`
+      : null
+  syncTrayMenuState(groups, undefined, { title: null, tooltip })
 }
 
 export function syncTrayMenuState(

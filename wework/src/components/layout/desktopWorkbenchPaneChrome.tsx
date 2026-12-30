@@ -8,7 +8,6 @@ import {
 } from '@/components/topnav/TitlebarActionsPortal'
 import { rightPanelTitlebarWidth } from '@/components/topnav/useRightPanelTitlebarRef'
 import { Tooltip } from '@/components/ui/tooltip'
-import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, ArrowLeftRight, X } from 'lucide-react'
@@ -49,74 +48,81 @@ export function createDesktopWorkbenchPaneChrome(
     onSidebarCollapsedChange,
     activeLocalHarnessSession,
     onLocalHarnessSessionClose,
-    experimentalFeaturesEnabled,
-    background,
-    forkCurrentRuntimeTask,
-    startNewChat,
-    t,
-    currentRuntimeTask,
-    currentProject,
-    currentRuntimeProjectWork,
-    paneKey,
-    runtimeTaskSummary,
-    currentRuntimeConversationSource,
-    workbenchTitle,
-    activeDeliveryItem,
-    boundCloudItem,
-    boundCloudProject,
-    boundProjectSpaceApi,
-    openDelivery,
-    issueExecutionReadOnly,
-    supervisor,
     supervisorFeatureAvailable,
-    runTaskSupervisorNow,
-    workspaceTarget,
-    canBrowseFiles,
-    selectFilesView,
-    environmentInfo,
-    conversationSummaryIsGitRepository,
-    refreshEnvironmentInfo,
-    commitEnvironmentChanges,
-    commitAndPushEnvironmentChanges,
-    pushEnvironmentChanges,
-    listEnvironmentBranches,
-    checkoutEnvironmentBranch,
-    createEnvironmentBranch,
-    devices,
-    rightPanelOpen,
-    rightPanelExpanded,
     subagentOverview,
     setForkDialogOpen,
-    isDesktop,
-    environmentInfoPanelElement,
-    environmentInfoDocked,
-    environmentInfoOpen,
-    environmentInfoPanelVisible,
-    setEnvironmentInfoOpen,
-    openSupervisorDialog,
-    paneTitleWidth,
-    rightPanelShellWidth,
-    rightPanelInnerWidth,
-    rightTitlebarActionsWidth,
-    rightPanelPresent,
-    rightPanelSlideOpen,
-    rightPanelMotionActive,
-    rightPanelTargetPx,
-    rightPanelLayoutExpanded,
-    bottomPanelOpen,
-    paneSession,
     currentRuntimeProvider,
     branchNameApi,
     generateBranchName,
-    runningBackgroundTerminals,
-    openBackgroundTerminal,
-    stopBackgroundTerminals,
-    openSubagentOverview,
-    openDefaultEnvironmentChangesReview,
-    openWorkspaceFileFromMessage,
-    toggleRightPanel,
-    toggleRightPanelExpanded,
-    toggleBottomPanel,
+    paneContext: {
+      experimentalFeaturesEnabled,
+      background,
+      forkCurrentRuntimeTask,
+      startNewChat,
+      t,
+      currentRuntimeTask,
+      currentProject,
+      currentRuntimeProjectWork,
+      paneKey,
+      runtimeTaskSummary,
+      currentRuntimeConversationSource,
+      workbenchTitle,
+      activeDeliveryItem,
+      boundCloudItem,
+      boundCloudProject,
+      boundProjectSpaceApi,
+      openDelivery,
+      issueExecutionReadOnly,
+      supervisor,
+      workspaceTarget,
+      environmentInfo,
+      conversationSummaryIsGitRepository,
+      refreshEnvironmentInfo,
+      commitEnvironmentChanges,
+      commitAndPushEnvironmentChanges,
+      pushEnvironmentChanges,
+      listEnvironmentBranches,
+      checkoutEnvironmentBranch,
+      createEnvironmentBranch,
+      devices,
+      paneSession,
+    },
+    conversationActions: { runTaskSupervisorNow },
+    paneLayout: {
+      canBrowseFiles,
+      isDesktop,
+      environmentInfoPanelElement,
+      environmentInfoDocked,
+      environmentInfoOpen,
+      environmentInfoPanelVisible,
+      setEnvironmentInfoOpen,
+      openSupervisorDialog,
+      paneTitleWidth,
+      rightPanelShellWidth,
+      rightPanelInnerWidth,
+      rightTitlebarActionsWidth,
+      rightPanelPresent,
+      rightPanelSlideOpen,
+      rightPanelMotionActive,
+      rightPanelTargetPx,
+      rightPanelLayoutExpanded,
+    },
+    fileActions: {
+      selectFilesView,
+      openDefaultEnvironmentChangesReview,
+      openWorkspaceFileFromMessage,
+    },
+    panelSnapshot: { rightPanelOpen, rightPanelExpanded },
+    workspaceTargets: { bottomPanelOpen },
+    panelActions: {
+      runningBackgroundTerminals,
+      openBackgroundTerminal,
+      stopBackgroundTerminals,
+      openSubagentOverview,
+      toggleRightPanel,
+      toggleRightPanelExpanded,
+      toggleBottomPanel,
+    },
   } = model
   const panelChromeActions = (
     <WorkspacePanelToggles
@@ -129,7 +135,7 @@ export function createDesktopWorkbenchPaneChrome(
       onToggleBottomPanel={toggleBottomPanel}
     />
   )
-  if (presentation === 'focused' && !model.splitMode) {
+  if (presentation === 'focused' && !model.paneContext.splitMode) {
     const title = runtimeTaskSummary?.title || workbenchTitle || t('workbench.workspace_tab_task')
     const showPanelControls = rightPanelOpen || bottomPanelOpen
     return {
@@ -185,9 +191,10 @@ export function createDesktopWorkbenchPaneChrome(
         ) : undefined
       }
       devices={devices}
-      onRetry={workspaceTarget ? model.retryEnvironmentInfo : undefined}
+      onRetry={workspaceTarget ? model.paneContext.retryEnvironmentInfo : undefined}
       onRefresh={
-        (model.runtimeTaskSummary?.handoffCount ?? 0) > 0 || model.handoffSegments.length > 0
+        (model.paneContext.runtimeTaskSummary?.handoffCount ?? 0) > 0 ||
+        model.handoffSegments.length > 0
           ? async () => {
               await Promise.all([refreshEnvironmentInfo?.(), model.refreshHandoffSegments()])
             }
@@ -241,26 +248,15 @@ export function createDesktopWorkbenchPaneChrome(
       {panelChromeActions}
     </>
   ) : null
-  const conversationToolbarExtensions = currentRuntimeTask ? (
-    <DshMenuActions
-      args={{
-        deviceId: currentRuntimeTask.deviceId,
-        taskId: currentRuntimeTask.taskId,
-        workspacePath: currentRuntimeConversationSource?.workspacePath,
-      }}
-      buttonClassName={PANE_HEADER_BUTTON_CLASS}
-      location="conversation.toolbar"
-    />
-  ) : null
   const workspaceToolbarExtensions = (
-    <>
-      {conversationToolbarExtensions}
-      <WorkspaceToolbarExtensions
-        currentProject={currentProject}
-        environmentInfo={environmentInfo}
-        workspaceTarget={workspaceTarget}
-      />
-    </>
+    <WorkspaceToolbarExtensions
+      currentProject={currentProject}
+      environmentInfo={environmentInfo}
+      workspaceTarget={workspaceTarget}
+      deviceId={currentRuntimeTask?.deviceId}
+      taskId={currentRuntimeTask?.taskId}
+      workspacePath={currentRuntimeConversationSource?.workspacePath}
+    />
   )
   const conversationHeaderTitle =
     currentRuntimeConversationSource && runtimeTaskSummary && !activeLocalHarnessSession ? (
@@ -537,5 +533,4 @@ export function createDesktopWorkbenchPaneChrome(
     paneHeaderActions,
   }
 }
-export type DesktopWorkbenchPaneRenderModel = ReturnType<typeof useDesktopWorkbenchPaneModel> &
-  ReturnType<typeof createDesktopWorkbenchPaneChrome>
+export type DesktopWorkbenchPaneRenderModel = ReturnType<typeof useDesktopWorkbenchPaneModel>

@@ -212,6 +212,11 @@ export function StandInComposerFields({
             models={models}
             menuAlign="start"
           />
+          {!draft.model && models.selectedModel && (
+            <p data-testid="stand-in-model-unsaved" className="text-xs text-text-secondary">
+              {t('standIn.model_unsaved')}
+            </p>
+          )}
         </div>
       </div>
       {protectedOpenCode && (

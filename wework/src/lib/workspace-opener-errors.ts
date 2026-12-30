@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next'
+import { operationErrorReason } from './operation-error'
 
 export function workspaceOpenerErrorMessage(
   error: unknown,
@@ -14,12 +15,8 @@ export function workspaceOpenerErrorMessage(
   return t(key, { name: openerLabel })
 }
 
-export function workspaceOpenerShortcutErrorMessage(
-  error: string | undefined,
-  t: TFunction
-): string | undefined {
-  if (!error) return undefined
-  return error === 'shortcut_discovery_failed'
-    ? t('workbench.workspace_openers_shortcut_discovery_failed')
-    : error
+export function workspaceOpenersLoadErrorMessage(error: unknown, t: TFunction): string {
+  return operationErrorReason(error) === 'timeout'
+    ? t('workbench.workspace_openers_load_timeout')
+    : t('workbench.workspace_openers_load_failed')
 }

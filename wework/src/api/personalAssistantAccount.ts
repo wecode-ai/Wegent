@@ -51,6 +51,7 @@ export interface PersonalAssistantDefinition {
   }
   bot: {
     spec?: {
+      shellRef?: { name: string }
       execution_policy?: { mode: string; environment_id?: string }
       model_policy?: { mode: string; model?: RunnerModelIdentity }
     }

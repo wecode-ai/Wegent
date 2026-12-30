@@ -2,6 +2,7 @@
 
 @import './content-themes.css';
 @import './wework-theme.css';
+@import './desktop-text.css';
 @import './dsh-voice-input.css';
 @import '../components/common/SteppedDotSpinner.css';
 
@@ -248,11 +249,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --font-size-ui: 14px;
   --font-size-code: 12px;
   --font-weight-ui: 445;
-  --text-xs: 12px;
-  --text-2xs: 10px;
-  --text-sm: 13px;
-  --text-base: 14px;
-  --text-md: 15px;
   --text-lg: 16px;
   --text-xl: 28px;
   --text-2xl: 36px;
@@ -261,7 +257,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --text-heading-sm: 18px;
   --text-heading-md: 20px;
   --text-heading-lg: 24px;
-  --text-market-title: 22px;
   --diffs-font-size: 12px;
   --appearance-contrast: 50;
   --radius: 0.5rem;
@@ -295,7 +290,9 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
 .workspace-view-underline {
   position: absolute;
   inset: auto 0 -2px;
+  width: 2em;
   height: 2px;
+  margin-inline: auto;
 }
 
 .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
@@ -314,25 +311,11 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   }
 
   .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
-    container-type: inline-size;
-    background: none;
-  }
-
-  /* Keep both snapshots the same size so the browser interpolates the transform
-     without laying out a different underline width on each animation frame. */
-  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline::before {
-    content: '';
-    display: block;
-    width: 1px;
-    height: 100%;
-    background: currentColor;
-    transform-origin: left;
-    transform: scaleX(calc(100cqw / 1px));
     view-transition-name: workspace-underline;
   }
 
   /* A retained backdrop also has a selected tab. Only the active rail owns the snapshot. */
-  [inert] .workspace-view-navigation .workspace-view-underline::before {
+  [inert] .workspace-view-navigation .workspace-view-underline {
     view-transition-name: none;
   }
 
@@ -1320,17 +1303,6 @@ button.plugin-operation-notice-dismiss svg {
 }
 
 /* Plugin market page: unlayered so Tailwind preflight cannot strip button backgrounds. */
-.plugin-market-title {
-  font-size: var(--text-market-title);
-  font-weight: 600;
-  letter-spacing: -0.012em;
-  line-height: 31px;
-}
-
-.plugin-market-header {
-  margin-bottom: 24px;
-}
-
 .plugin-market-body {
   container: plugin-market / inline-size;
   display: flex;
@@ -2568,13 +2540,37 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-/* Paint both divider segments from the content pane into the rail. */
-.workspace-split-header > .workspace-rail-expanded + *,
+/* Extend the rail color behind the rounded corner without moving the divider. */
+.workspace-split-header {
+  --workspace-corner-radius: 12px;
+}
+
+.workspace-split-header > .workspace-rail-expanded {
+  box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
+}
+
+.workspace-split-header > .workspace-rail-expanded + * {
+  border-top-left-radius: var(--workspace-corner-radius);
+  background-color: rgb(var(--color-bg-base));
+}
+
+/* Keep the stroke even around the curve and clip only the decoration, not the controls. */
+.workspace-split-header > .workspace-rail-expanded + *::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--workspace-corner-radius);
+  border-top-left-radius: inherit;
+  outline: 0.5px solid rgb(var(--color-text-primary) / 8%);
+  clip-path: inset(0 0 0 -1px);
+  pointer-events: none;
+}
+
 .workspace-split-header
   ~ [data-testid='app-route-host']
   :is(.desktop-workbench-frame, .web-workbench-main) {
   border-radius: 0;
-  box-shadow: -1px 0 rgb(var(--color-text-primary) / 12%);
+  box-shadow: -0.5px 0 rgb(var(--color-text-primary) / 8%);
 }
 
 /* The text travels within its native scroll range so manual input can take over anywhere. */

@@ -3334,15 +3334,6 @@ async fn handle_task_runtime_request(
                     .map_err(task_runtime_error)?,
             )
         }
-        "runtime_tasks.resume_local_issue" => {
-            let device = required_task_string(&params, "device_id")?;
-            let task = required_task_string(&params, "task_id")?;
-            let active = runtime
-                .stand_in_store()
-                .resume_local_issue(device, task)
-                .map_err(task_runtime_error)?;
-            Ok(json!({"projectId":active.map(|row| row.cloud_project_id)}))
-        }
         "runtime_tasks.unbind" => {
             let device_id = required_task_string(&params, "device_id")?;
             let runtime_task_id = required_task_string(&params, "task_id")?;

@@ -74,6 +74,7 @@ vi.mock('@/services/runtimeCache', () => ({
 vi.mock('@/services/runtimeApi', () => ({
   RuntimeApi: class {
     updateBackend() {}
+    captureBackendGuard = () => vi.fn()
     clearPluginCatalogs() {}
     listDevices = mocks.devices
     listModels = mocks.models

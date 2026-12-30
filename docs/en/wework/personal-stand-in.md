@@ -234,6 +234,8 @@ New messages enter the selected stand-in’s persistent conversation. When Codex
 
 ## Manual and conversational configuration
 
+In the desktop **Assistants** sidebar, hover over a personal assistant and click **Assistant details**, or right-click the row and choose **Assistant details**. The details popover opens in the upper right. Select **Manage assistant** there to change settings.
+
 Select **Execution environment** in the default assistant settings to open its page. View the device and choose the local project, workspace and model. Back returns to the main settings and keeps your draft. Saved settings apply to the default working directory and model for new work and to the model for new stand-in chat turns.
 
 Open **Assistant details → Manage assistant** to edit responsibilities and work sources for each assistant. If the default assistant's settings show **Private preferences**, describe how you'd like it to communicate with you. For example, ask it to reply in English, start with the takeaway, then list action items. After you select **Save settings**, the assistant uses these preferences only in private chats with you. For work from external sources such as DingTalk groups, it follows **Assistant responsibilities**. You can edit or clear preferences and save again at any time.
@@ -337,11 +339,11 @@ In **My assistants → select an assistant → Assistant details → Manage assi
 
 In **Collaboration → My work → Stand-in**, select **Chat** and use the composer’s model selector to switch models temporarily. Before the first message, the selection applies directly. Execution devices that support thread-based routing switch providers in the original session, preserving its identity, history and draft. Older devices may show a compatibility prompt and start a new session on the next message. Finish the active turn before switching. Temporary selections apply only to that chat.
 
-Assistant conversations use a tool and model on the selected execution device. When the default assistant has no saved model, choose the tool and model in the composer before sending the first message. If the tool cannot satisfy the task’s operation approval policy, choose an available tool in the execution settings.
+Assistant conversations use a tool and model on the selected execution device. When the default assistant has no saved model, choose the tool and model in the composer before sending the first message. If the tool cannot satisfy the task’s operation approval policy, choose an available tool in the execution settings. Conversations with other assistants and assistant teams also show the model selector when the assistant has no saved model. It lists only models of the tool that the assistant uses, and a selection applies only to that conversation. If you do not choose a model, the execution device decides the default.
 
 Archiving an assistant conversation and then messaging the assistant creates a separate conversation. You can restore and continue the old conversation with its original history and delegated tasks. The assistant entry continues to open the new conversation.
 
-If the current model is unavailable, select **Reload models** in the chat. When an older session’s provider cannot be read or is incompatible with the profile model, select **Continue in a new session**. After confirmation, your next message starts a new session in the same stand-in chat and preserves its history and draft.
+If the current model is unavailable, select **Reload models** in the chat. When an older session’s provider cannot be read or is incompatible with the profile model, select **Continue in a new session**. After confirmation, your next message starts a new session in the same stand-in chat and preserves its history and draft. If the chat shows a model selector, you can also choose another available model there.
 
 <a id="stand-in-task-permissions"></a>
 

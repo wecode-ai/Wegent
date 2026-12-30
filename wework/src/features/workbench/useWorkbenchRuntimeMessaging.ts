@@ -2223,7 +2223,14 @@ export function useWorkbenchRuntimeMessaging({
           }
         }
         lifecycleStore.sendRejected(optimisticAddress)
-        if (optimisticWorkspace && optimisticWorkspacePath && !options?.ephemeral) {
+        // The device never saw this task, so a retry must create it instead of following it up.
+        const failedBeforeDispatch = launchStage === 'attachments'
+        if (
+          optimisticWorkspace &&
+          optimisticWorkspacePath &&
+          !options?.ephemeral &&
+          !failedBeforeDispatch
+        ) {
           dispatch({
             type: 'runtime_task_optimistic_upserted',
             project: runtimeProject,

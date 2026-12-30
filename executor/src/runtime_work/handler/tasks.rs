@@ -1262,6 +1262,7 @@ impl RuntimeWorkRpcHandler {
             self.persist_initial_message_sequence(&local_task_id, batch)
                 .await?;
         }
+        let antigravity_acp = acp_turns::is_antigravity_acp_task(&link);
         let mut runtime_handle = runtime_handle_json(&link);
         {
             // Owner admissions publish under the queue lock and cancellation
@@ -1352,7 +1353,7 @@ impl RuntimeWorkRpcHandler {
         self.schedule_worktree_prune();
         let claude = is_claude_runtime(&runtime);
         let mut turn = SpawnTurnRequest::new(local_task_id.clone(), runtime.clone(), request);
-        if claude {
+        if claude || antigravity_acp {
             self.prepare_claude_goal(&local_task_id, &mut turn.request, &payload);
         } else if is_codex_runtime(&runtime) {
             turn.initial_thread_goal = initial_thread_goal_from_payload(&payload);
@@ -1495,7 +1496,19 @@ impl RuntimeWorkRpcHandler {
             if let Some(runtime_handle) = link.runtime_handle.as_object_mut() {
                 runtime_handle.insert("lastTurnId".to_owned(), Value::String(turn_id.to_owned()));
                 if subtask_id == turn_id {
-                    runtime_handle.remove("lastRequestTurnId");
+                    // A native goal continuation has no new user request. Keep
+                    // the opening request only while its native binding agrees.
+                    let opening = link
+                        .execution_state
+                        .as_ref()
+                        .and_then(|state| state.request_turn_id.as_deref());
+                    let retained = runtime_handle
+                        .get("lastRequestTurnId")
+                        .and_then(Value::as_str)
+                        .and_then(|id| runtime_handle.get("turnIdsBySubtask")?.get(id)?.as_str());
+                    if opening.is_none() || opening != retained {
+                        runtime_handle.remove("lastRequestTurnId");
+                    }
                 } else {
                     runtime_handle.insert("lastRequestTurnId".to_owned(), json!(subtask_id));
                 }
@@ -2101,6 +2114,8 @@ impl RuntimeWorkRpcHandler {
                 && context.stand_in_admission.is_none()
                 && context.handoff_retry.is_none();
         let question = self.unanswered_async_question_reply(&payload)?;
+        let is_direct_owner = matches!(context.owner_message, Some(OwnerMessage::Direct { .. }));
+        let prediction_followup = self.extract_followup_hint_if_pending(&payload, is_direct_owner);
         let dispatch = super::dispatch::boxed_rpc(|| {
             self.dispatch_message_with_activity_checks(payload, context)
         })
@@ -2195,6 +2210,13 @@ impl RuntimeWorkRpcHandler {
                     })
                 }),
         };
+        if result["accepted"] == true {
+            if let (Some(followup), Some(task_id)) =
+                (prediction_followup, result["taskId"].as_str())
+            {
+                self.observe_reply_prediction_followup(task_id, followup);
+            }
+        }
         if let Some((task_id, key)) = question {
             if result["accepted"] == true {
                 self.store.update_task(&task_id, |link| {
@@ -2953,6 +2975,11 @@ impl RuntimeWorkRpcHandler {
             if let Some(link) = existing_link.as_ref().filter(|_| !handoff_committed) {
                 restore_claude_launch_settings(&mut request, link, ClaudeContinuation::Send)?;
             }
+            self.prepare_claude_goal(&local_task_id, &mut request, &payload);
+        } else if existing_link
+            .as_ref()
+            .is_some_and(acp_turns::is_antigravity_acp_task)
+        {
             self.prepare_claude_goal(&local_task_id, &mut request, &payload);
         }
         if let Some((scope, generation)) = portable_scope {

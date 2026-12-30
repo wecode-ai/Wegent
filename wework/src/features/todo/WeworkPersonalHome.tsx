@@ -1,3 +1,4 @@
+import { useWorkbenchHeaderVisible } from '@/components/topnav/workspaceTabPortalOwnership'
 import { ActiveIssuePage } from './DesktopCollaborationShell'
 import { IndependentIssueDialog } from './IssueEditorViews'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
@@ -130,7 +131,8 @@ export function WeworkPersonalHome({
 }) {
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
-  const workbenchHeaderSlot = useMyWorkHeaderSlot(active && isDesktop)
+  const headerVisible = useWorkbenchHeaderVisible('board', active)
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(headerVisible && isDesktop)
   const panelId = useId()
   // Mount the project editor on demand, then keep local drafts and attachments across toggles.
   const [composerOpen, setComposerOpen] = useState<boolean>()
@@ -179,9 +181,11 @@ export function WeworkPersonalHome({
   const [activeTab, setActiveTab] = useState('stand-in')
   const viewport = useRef<HTMLDivElement>(null)
   const sidebar = useRef<HTMLElement>(null)
-  const desktopSidebarActive = active && isDesktop && !sidebarCollapsed
-  const setSidebarRef = useRightPanelTitlebarRef(sidebar, desktopSidebarActive)
-  const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop)
+  const sideHeaderVisible = headerVisible && isDesktop && !sidebarCollapsed
+  const setSidebarRef = useRightPanelTitlebarRef(sidebar, sideHeaderVisible)
+  const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop, {
+    ignoreZero: true,
+  })
   const setViewportRef = useCallback(
     (element: HTMLDivElement | null) => {
       viewport.current = element
@@ -222,7 +226,7 @@ export function WeworkPersonalHome({
     storageKey: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY,
     syncEventName: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT,
     expanded: sidebarExpanded,
-    enabled: desktopSidebarActive,
+    enabled: active && sideHeaderVisible,
     onCollapse: () => setSidebarCollapsed(true),
   })
   const isXlViewport = (typeof window !== 'undefined' ? window.innerWidth : viewportWidth) >= 1280
@@ -566,7 +570,7 @@ export function WeworkPersonalHome({
               {t('personalHome.backToIssues')}
             </ControlButton>
           )}
-          <WorkbenchSideHeaderPortal active={desktopSidebarActive}>
+          <WorkbenchSideHeaderPortal active={sideHeaderVisible}>
             <TabsRoot
               value={`${panelId}-${activeTab}-tab`}
               onValueChange={next => {

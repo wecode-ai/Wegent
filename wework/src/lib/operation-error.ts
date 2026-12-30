@@ -14,6 +14,7 @@ const reasonByCode = new Map([
   ['executor_disconnected', 'device'],
   ['protocol_mismatch', 'update'],
   ['background_queue_timeout', 'queue_timeout'],
+  ['host_timeout', 'timeout'],
   ['transport_timeout', 'timeout'],
   ['request_timeout', 'timeout'],
   ['runtime_rpc_timeout', 'timeout'],

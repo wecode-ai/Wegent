@@ -1,3 +1,4 @@
+import { passwordRequest } from '@/features/browser-tabs/browserPasswords'
 import { useState } from 'react'
 import { BrowserChoice } from '@/features/browser-tabs/BrowserChoice'
 import type { BrowserDataRange } from '@/features/browser-tabs/browserProfile'
@@ -25,6 +26,9 @@ export function ClearBrowserDataDialog({
   onConfirm: BrowserClearSelected
 }) {
   const { t } = useTranslation('common')
+  const [passwords, setPasswords] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [clearing, setClearing] = useState(false)
   const [range, setRange] = useState<BrowserDataRange>('all')
   const [selected, setSelected] = useState<EmbeddedBrowserDataKind[]>([
     'history',
@@ -37,17 +41,31 @@ export function ClearBrowserDataDialog({
     range === 'all' || timed.some(item => item === kind)
   const kinds = selected.filter(allowed)
 
+  const clearPasswords = passwords && range === 'all'
+  const pending = loading || clearing
+  async function clearSelected() {
+    if (clearPasswords) {
+      setClearing(true)
+      const reply = await passwordRequest({ action: 'clear' })
+      setClearing(false)
+      setFailed(!!reply.error)
+      if (reply.error) return
+      setPasswords(false)
+    }
+    if (kinds.length) onConfirm(kinds, range)
+    else onCancel()
+  }
   return (
     <div
       data-testid="browser-clear-data-dialog-backdrop"
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4"
       onClick={event => {
-        if (!loading && event.target === event.currentTarget) onCancel()
+        if (!pending && event.target === event.currentTarget) onCancel()
       }}
     >
       <DialogSurface
         onClose={() => {
-          if (!loading) onCancel()
+          if (!pending) onCancel()
         }}
         render={
           <div
@@ -74,7 +92,7 @@ export function ClearBrowserDataDialog({
             type="button"
             data-testid="browser-clear-data-dialog-close"
             aria-label={t('common.close', '关闭')}
-            disabled={loading}
+            disabled={pending}
             onClick={onCancel}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50"
           >
@@ -85,7 +103,7 @@ export function ClearBrowserDataDialog({
           {t('workbench.browser_range_label')}
           <BrowserChoice
             value={range}
-            disabled={loading}
+            disabled={pending}
             testId="browser-clear-range"
             label={t('workbench.browser_range_label')}
             options={(['hour', 'day', 'week', 'month', 'all'] as const).map(value => ({
@@ -103,7 +121,7 @@ export function ClearBrowserDataDialog({
             >
               <Checkbox
                 data-testid={'browser-clear-kind-' + kind}
-                disabled={loading || !allowed(kind)}
+                disabled={pending || !allowed(kind)}
                 checked={kinds.includes(kind)}
                 onCheckedChange={value =>
                   setSelected(current =>
@@ -114,6 +132,18 @@ export function ClearBrowserDataDialog({
               {t(`workbench.browser_data_${kind}`)}
             </label>
           ))}
+          {window.weworkBrowserPasswords && (
+            <label className="flex items-center gap-2 text-text-primary has-[:disabled]:text-text-muted">
+              <Checkbox
+                data-testid="browser-clear-kind-passwords"
+                disabled={pending || range !== 'all'}
+                checked={clearPasswords}
+                onCheckedChange={value => setPasswords(!!value)}
+              />
+              {t('workbench.browser_password_clear')}
+            </label>
+          )}
+          {failed && <p role="alert">{t('workbench.browser_password_failed')}</p>}
         </div>
         {range !== 'all' && (
           <p className="mt-3 text-xs text-text-secondary">{t('workbench.browser_range_hint')}</p>
@@ -124,7 +154,7 @@ export function ClearBrowserDataDialog({
             size="sm"
             type="button"
             data-testid="browser-clear-data-cancel"
-            disabled={loading}
+            disabled={pending}
             onClick={onCancel}
           >
             {t('common.cancel', '取消')}
@@ -132,12 +162,12 @@ export function ClearBrowserDataDialog({
           <ControlButton
             type="button"
             data-testid="browser-clear-data-confirm"
-            disabled={loading || !kinds.length}
-            onClick={() => onConfirm(kinds, range)}
+            disabled={pending || (!kinds.length && !clearPasswords)}
+            onClick={() => void clearSelected()}
             variant="destructive"
             size="sm"
           >
-            {loading ? (
+            {pending ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Trash2 className="h-4 w-4" />

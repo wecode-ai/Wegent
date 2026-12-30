@@ -42,8 +42,8 @@ export const WorkbenchLauncher = memo(function WorkbenchLauncher({
           ? SIDEBAR_HEADER_ICON_BUTTON_CLASS
           : cn(
               controlMenuTriggerDensity.dense,
-              'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-2 text-base font-medium whitespace-nowrap text-text-primary shadow-sm outline-none hover:bg-muted aria-expanded:border-text-secondary/50 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-              'max-md:px-1 max-md:text-sm [@container(width<252px)]:gap-1 [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
+              'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-base font-medium whitespace-nowrap text-text-secondary outline-none hover:bg-sidebar-hover hover:text-text-primary aria-expanded:bg-[rgb(var(--color-sidebar-active))] aria-expanded:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
+              'max-md:px-1 max-md:text-sm [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
             )
       }
     >

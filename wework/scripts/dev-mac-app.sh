@@ -186,6 +186,10 @@ resolve_macos_target() {
   esac
 }
 
+DEV_LAUNCH_DIR=""
+DEV_STDOUT_PID=""
+DEV_STDERR_PID=""
+
 cleanup() {
   if [ -n "$WEWORK_APP_WATCH_PID" ] && kill -0 "$WEWORK_APP_WATCH_PID" 2>/dev/null; then
     kill "$WEWORK_APP_WATCH_PID" 2>/dev/null || true
@@ -196,6 +200,13 @@ cleanup() {
   fi
   if [ -n "$EXECUTOR_BINARY_TEMP" ]; then
     rm -f "$EXECUTOR_BINARY_TEMP"
+  fi
+  if [ -n "$DEV_LAUNCH_DIR" ]; then
+    rm -f "$DEV_LAUNCH_DIR/running"
+    if [ -n "$DEV_STDOUT_PID" ]; then kill "$DEV_STDOUT_PID" 2>/dev/null || true; fi
+    if [ -n "$DEV_STDERR_PID" ]; then kill "$DEV_STDERR_PID" 2>/dev/null || true; fi
+    rm -f "$DEV_LAUNCH_DIR/stdout" "$DEV_LAUNCH_DIR/stderr" "$DEV_LAUNCH_DIR/exit"
+    rmdir "$DEV_LAUNCH_DIR"
   fi
 }
 
@@ -401,7 +412,10 @@ export WEWORK_CORE_PLUGINS_SHA256
 WEWORK_APP_WATCH_READY_FILE="$(mktemp "${TMPDIR:-/tmp}/wework-app-watch.XXXXXX")"
 rm -f "$WEWORK_APP_WATCH_READY_FILE"
 export WEWORK_APP_WATCH_READY_FILE
-node "$SCRIPT_DIR/dev-wework-app-watch.mjs" &
+# The hot-reload bundle is shared by launches from this checkout. The desktop
+# host injects its own control channel at runtime, never into shared assets.
+env -u VITE_WEWORK_DESKTOP_E2E_CONTROL_URL -u VITE_WEWORK_DESKTOP_E2E_CONTROL_TOKEN \
+  -u VITE_WEWORK_E2E node "$SCRIPT_DIR/dev-wework-app-watch.mjs" &
 WEWORK_APP_WATCH_PID="$!"
 
 while [ ! -s "$WEWORK_APP_WATCH_READY_FILE" ]; do
@@ -422,9 +436,54 @@ unset WEWORK_NODE_RUNTIME_KIND
 pnpm --dir electron run build
 SOURCE_ELECTRON_APP="$WEWORK_DIR/electron/node_modules/electron/dist/Electron.app"
 DEV_ELECTRON_APP="$(prepare_dev_electron_app "$SOURCE_ELECTRON_APP")"
-ELECTRON_BINARY="$DEV_ELECTRON_APP/Contents/MacOS/$WEWORK_DEV_EXECUTABLE_NAME"
+
+# LaunchServices gives this bundle its own macOS privacy identity. Direct exec
+# attributes screen recording to the terminal. launchd needs local FIFO paths.
+DEV_LAUNCH_DIR="$(mktemp -d /tmp/wework-dev.XXXXXXXX)"
+mkfifo "$DEV_LAUNCH_DIR/stdout" "$DEV_LAUNCH_DIR/stderr"
+touch "$DEV_LAUNCH_DIR/running" "$DEV_LAUNCH_DIR/exit"
+cat "$DEV_LAUNCH_DIR/stdout" &
+DEV_STDOUT_PID=$!
+cat "$DEV_LAUNCH_DIR/stderr" >&2 &
+DEV_STDERR_PID=$!
+set -- "$WEWORK_DIR/electron"
 if [ "${#ELECTRON_ARGS[@]}" -gt 0 ]; then
-  "$ELECTRON_BINARY" "$WEWORK_DIR/electron" "${ELECTRON_ARGS[@]}"
-else
-  "$ELECTRON_BINARY" "$WEWORK_DIR/electron"
+  set -- "$@" "${ELECTRON_ARGS[@]}"
 fi
+stop_dev_launch() {
+  if [ -f "$DEV_LAUNCH_DIR/running" ]; then
+    rm -f "$DEV_LAUNCH_DIR/running"
+    return
+  fi
+  # Electron may be paused before bootstrap. Stop waiting on our own open
+  # process only. A late bootstrap will see the missing directory and exit.
+  if [ -n "${launch_pid:-}" ]; then
+    kill -KILL "$launch_pid" 2>/dev/null || true
+    wait "$launch_pid" 2>/dev/null || true
+  fi
+  exit 130
+}
+launch_pid=""
+trap stop_dev_launch INT TERM HUP
+(
+  trap '' INT TERM HUP
+  export WEWORK_DEV_LAUNCH_DIR="$DEV_LAUNCH_DIR"
+  exec /usr/bin/open -nW --stdout "$DEV_LAUNCH_DIR/stdout" --stderr "$DEV_LAUNCH_DIR/stderr" \
+    "$DEV_ELECTRON_APP" --args "$@"
+) &
+launch_pid=$!
+while true; do
+  if wait "$launch_pid"; then
+    break
+  else
+    status=$?
+  fi
+  if [ "$status" -lt 128 ] || ! kill -0 "$launch_pid" 2>/dev/null; then exit "$status"; fi
+done
+trap - INT TERM HUP
+# open reports launch success even if Electron failed after starting.
+if [ ! -s "$DEV_LAUNCH_DIR/exit" ]; then
+  echo "Error: development app exited without reporting its status." >&2
+  exit 1
+fi
+exit "$(cat "$DEV_LAUNCH_DIR/exit")"

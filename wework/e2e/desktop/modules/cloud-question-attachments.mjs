@@ -8,6 +8,7 @@ import { clickWithNativeMouse } from './issue-conversation-drawers.mjs'
 import { ensurePlanMode } from './conversation-navigation.mjs'
 import { modelRequestTexts, readPreparedQuestionAttachmentPath } from './model-tool-output.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
+import { openInteractionInbox } from './pending-interactions-tab.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
@@ -225,8 +226,7 @@ async function verifySocketAnswer(control, timeoutMs) {
   assert.equal(await control.command('getValue', sideComposer), discussionDraft)
   await control.command('click', `${dialog} [data-testid="question-discussion-close"]`)
   await control.command('waitFor', dialog, { visible: false, timeoutMs })
-  await control.command('click', '[data-testid="workspace-tab-add"]')
-  await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
+  await openInteractionInbox(control)
   await control.command('waitFor', INTERACTION_ROW, { text: PROMPT, visible: true, timeoutMs })
   await control.command('click', INTERACTION_ROW, { text: PROMPT })
   const interactionId = await control.command(
@@ -258,13 +258,8 @@ async function verifySocketAnswer(control, timeoutMs) {
 
 async function verifyResolvedQuestionSource(control, interactionId, address, taskTitle, timeoutMs) {
   const row = INTERACTION_ROW + `[data-interaction-id=${JSON.stringify(interactionId)}]`
-  await control.command(
-    'clickWhenEnabled',
-    '[data-testid="workspace-tab-select-pending-interactions"]',
-    {
-      timeoutMs,
-    }
-  )
+  // Stay in the inbox when the last remote answer clears the sidebar queue.
+  await openInteractionInbox(control)
   await control.command('waitFor', INTERACTIONS + ' [data-testid="interactions-pending-count"]', {
     visible: true,
     timeoutMs,
