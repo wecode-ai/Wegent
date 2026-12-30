@@ -343,7 +343,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
 | 集成 → 外部系统 | 为管理员发布的应用添加或更换凭据、授权或断开连接，见[应用连接](./plugins-and-skills.md#app-connections) | `/settings/external-systems` |
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
-| 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
+| 集成 → 电脑操控     | [Mac 设置权限与授权引导、Windows 能力检测、主窗口授权卡片、已允许的应用、操作确认、后台操作、画中画与接管](./settings.md#computer-use-controls)；仅桌面 | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
 | 集成 → 浏览器       | 链接目标、下载记录、浏览历史、权限、书签、导入、扩展与后台休眠                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
