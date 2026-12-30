@@ -1,4 +1,3 @@
-import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useSubagentSummary } from './blocks/SubagentSummary'
 import { getProcessingAnchor, type OpenSubagent } from './blocks/subagentPresentation'
 import type {
@@ -19,10 +18,8 @@ import {
   createContext,
   Fragment,
   memo,
-  use,
   useMemo,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
@@ -78,6 +75,7 @@ interface AssistantMessageProps {
   showProcessingStatus?: boolean
   renderVisualization?: RenderMessageVisualization
   message: WorkbenchMessage
+  prose?: AssistantMarkdownProps['prose']
   textBatched?: boolean
   runtimeTurn?: RuntimeConversationTurn
   conversationKey?: string | number | null
@@ -205,28 +203,7 @@ export const BatchedAssistantMessageContext = createContext<{
   subscribe: (listener: () => void) => () => void
 } | null>(null)
 
-type ProseSource = {
-  subscribe: (listener: () => void) => () => void
-  getSnapshot: () => string | undefined
-}
-const noProse = () => undefined
-const StreamingProse = createContext<ProseSource | undefined>(undefined)
-const MemoAssistantMessage = memo(AssistantMessage)
-
-export function AssistantRow({ prose, ...props }: AssistantMessageProps & { prose?: ProseSource }) {
-  return (
-    <StreamingProse value={prose}>
-      <MemoAssistantMessage {...props} />
-    </StreamingProse>
-  )
-}
-
-function MessageMarkdown(props: AssistantMarkdownProps) {
-  const source = use(StreamingProse)
-  const read = source?.getSnapshot ?? noProse
-  const content = useSyncExternalStore(source?.subscribe ?? subscribeIdleResource, read, read)
-  return <AssistantMarkdown {...props} content={content ?? props.content} />
-}
+export const AssistantRow = memo(AssistantMessage)
 
 export function AssistantMessage(props: AssistantMessageProps) {
   recordComponentRenderDiagnostic('assistant-message')
@@ -253,6 +230,7 @@ function AssistantMessageContent({
   renderVisualization,
   showProcessingStatus = true,
   message,
+  prose,
   textBatched,
   runtimeTurn,
   conversationKey,
@@ -492,7 +470,8 @@ function AssistantMessageContent({
     : null
   const renderMessageContent = (content: string, isTail: boolean) => (
     <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
-      <MessageMarkdown
+      <AssistantMarkdown
+        prose={isTail ? prose : undefined}
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
         textBatched={isTail && textBatched}

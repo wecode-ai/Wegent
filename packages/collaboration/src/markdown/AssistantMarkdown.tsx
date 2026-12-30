@@ -61,7 +61,7 @@ import {
   StreamingListTail,
   StreamingMarkdownBlock,
 } from './streamingMarkdownBlocks'
-import { useBufferedStreamingText } from './useBufferedStreamingText'
+import { useBufferedStreamingText, type StreamingProseSource } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
   'inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-0.5 align-baseline',
@@ -109,6 +109,7 @@ function createHeadingRef(index: React.RefObject<Map<string, HTMLHeadingElement>
 export interface AssistantMarkdownProps {
   content: string
   isStreaming?: boolean
+  prose?: StreamingProseSource
   textBatched?: boolean
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
@@ -169,6 +170,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown(props: Assistan
 }, areAssistantMarkdownPropsEqual)
 
 function BufferedAssistantMarkdown({
+  prose,
   flushIntervalMs,
   textBatched,
   ...props
@@ -177,7 +179,8 @@ function BufferedAssistantMarkdown({
   const content = useBufferedStreamingText(
     props.content,
     Boolean(props.isStreaming && !textBatched),
-    flushIntervalMs
+    flushIntervalMs,
+    prose
   )
   return <AssistantMarkdownContent {...props} content={content} />
 }
@@ -573,6 +576,7 @@ function areAssistantMarkdownPropsEqual(
   next: AssistantMarkdownProps
 ): boolean {
   return (
+    previous.prose === next.prose &&
     previous.content === next.content &&
     previous.isStreaming === next.isStreaming &&
     previous.textBatched === next.textBatched &&
