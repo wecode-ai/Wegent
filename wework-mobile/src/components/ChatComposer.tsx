@@ -15,7 +15,16 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { Image, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native'
+import {
+  Image,
+  Keyboard,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text as NativeText,
+  TextInput,
+  View,
+} from 'react-native'
 import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
@@ -413,8 +422,6 @@ export function ChatComposer({
   }
   const changeMessage = (value: string) => {
     setReceipt('')
-    // Let Fabric lay out shorter drafts before it reports the next content size.
-    if (measureInput && value.length < message.length) setContentHeight(MIN_INPUT_HEIGHT)
     const next = predictionEdit(message, value, suggestion ?? undefined)
     if (next !== value) prediction?.accept?.()
     setMessage(next)
@@ -720,16 +727,6 @@ export function ChatComposer({
                 multiline
                 onBlur={() => setFocused(false)}
                 onChangeText={changeMessage}
-                onContentSizeChange={
-                  measureInput
-                    ? ({ nativeEvent: { contentSize } }) => {
-                        const height = Math.ceil(contentSize.height)
-                        setContentHeight(
-                          Math.max(MIN_INPUT_HEIGHT, Math.min(MAX_INPUT_HEIGHT, height))
-                        )
-                      }
-                    : undefined
-                }
                 onFocus={() => setFocused(true)}
                 accessibilityHint={suggestion ? '按空格采纳建议，采纳后可编辑' : undefined}
                 placeholder={suggestion ? '' : prediction?.pending ? '正在生成建议…' : placeholder}
@@ -747,6 +744,28 @@ export function ChatComposer({
                 testID={resolvedTestIDs.input}
                 value={message}
               />
+              {/* Measure independently of the editor's previous minimum height. */}
+              {measureInput ? (
+                <NativeText
+                  key={conversationKey}
+                  accessible={false}
+                  accessibilityElementsHidden
+                  numberOfLines={8}
+                  pointerEvents="none"
+                  testID="composer-draft-measure"
+                  style={[styles.input, styles.expandedInput, styles.draftMeasure]}
+                  onLayout={({ nativeEvent: { layout } }) =>
+                    setContentHeight(
+                      Math.max(
+                        MIN_INPUT_HEIGHT,
+                        Math.min(MAX_INPUT_HEIGHT, Math.ceil(layout.height))
+                      )
+                    )
+                  }
+                >
+                  {message.endsWith('\n') ? message + '\u200b' : message}
+                </NativeText>
+              ) : null}
               {suggestion ? (
                 <Text
                   pointerEvents="none"
@@ -914,6 +933,7 @@ const styles = StyleSheet.create({
   inputContainer: { flex: 1, justifyContent: 'center' },
   input: { width: '100%', ...conversationBody },
   predictionInput: { position: 'absolute', top: 0, height: '100%' },
+  draftMeasure: { position: 'absolute', top: 0, opacity: 0 },
   compactPrediction: { position: 'absolute', left: 4, right: 4 },
   expandedPrediction: { marginHorizontal: 9, marginVertical: 6, minHeight: 32 },
   compactInput: {

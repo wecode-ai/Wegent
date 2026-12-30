@@ -99,6 +99,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   StyleSheet: { create: (styles: unknown) => styles },
+  Text: 'NativeText',
   TextInput: 'TextInput',
   View: 'View',
 }))
@@ -229,8 +230,11 @@ describe('ChatComposer', () => {
       const props = await render({ replyPrediction: target(address, 'turn') })
       const input = () => element('chat-input').props
       const style = () => Object.assign({}, ...input().style)
-      const measure = (height: number) =>
-        act(() => input().onContentSizeChange?.({ nativeEvent: { contentSize: { height } } }))
+      const measure = (height: number) => {
+        const probe = element('composer-draft-measure').props
+        expect(probe.children).toBe(input().value)
+        return act(() => probe.onLayout({ nativeEvent: { layout: { height } } }))
+      }
       await act(() => element('composer-accept-prediction').props.onPress())
       expect(focus).toHaveBeenCalledOnce()
       expect(input().value).toBe(suggestion)
@@ -242,6 +246,8 @@ describe('ChatComposer', () => {
       await act(() => input().onFocus())
       expect(input().value).toBe(suggestion)
       await measure(58)
+      expect(style().minHeight).toBe(58)
+      await act(() => input().onChangeText(suggestion.slice(0, -1)))
       expect(style().minHeight).toBe(58)
       await act(() => input().onChangeText(suggestion.repeat(4)))
       await measure(180)
