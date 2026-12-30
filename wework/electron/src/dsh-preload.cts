@@ -69,8 +69,8 @@ contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
       if (batch) cleanups.delete(batch)
     }
   },
-  smartAppWindow: (action: string, installationId: string, previewId?: string) =>
-    ipcRenderer.invoke('window:smart-app', action, installationId, previewId),
+  smartAppWindow: (action: string, installationId: string, viewId?: string) =>
+    ipcRenderer.invoke('window:smart-app', action, installationId, viewId),
   onSmartAppStopped: (listener: (id: string, previewIds: string[]) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, id: string, previewIds: string[]) =>
       listener(id, previewIds)

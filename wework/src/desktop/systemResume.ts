@@ -15,7 +15,8 @@ declare global {
       ): Promise<'stopped' | 'restarted' | null>
       smartAppWindow?(
         action: 'retain',
-        installationId: string
+        installationId: string,
+        tabId?: string
       ): Promise<'owned' | 'acquired' | null>
       smartAppWindow?(action: 'abandon-launch', installationId: string): Promise<void>
       smartAppWindow?(

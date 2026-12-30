@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from '../runtime/local-json.js'
 import {
   fixedTabsReturnedFromWindow,
+  type ClaimReturnedPins,
   type ReturnedAppPin,
 } from './fixed-workspace-window-restore.js'
 
@@ -94,8 +95,7 @@ export class PreferencesStore {
    * The whole edit is queued at once, so closing the store still drains it.
    */
   async returnWindowTabs(windowLabel: string) {
-    const returnedApps = new Map<string, ReturnedAppPin>()
-    const movedTabs = new Map<string, ReturnedAppPin>()
+    const moved = new Map<string, string[]>()
     try {
       const preferences = await this.save<null>({}, undefined, async current => {
         // A concurrent close needs its own turn to transfer its live apps.
@@ -103,23 +103,33 @@ export class PreferencesStore {
         const fixedWorkspaceTabs = fixedTabsReturnedFromWindow(
           current.fixedWorkspaceTabs,
           new Set([windowLabel]),
-          (tabId, installationId, moved) => {
-            if (!moved || !tabId || !installationId) return
-            const pin: ReturnedAppPin = returnedApps.get(installationId) ?? {
-              installationId,
-              isPinned: () => this.pinned.has(pin),
-            }
-            returnedApps.set(installationId, pin)
-            movedTabs.set(tabId, pin)
+          (tabId, installationId, returned) => {
+            if (!returned || !tabId || !installationId) return
+            const ids = moved.get(installationId)
+            if (ids) ids.push(tabId)
+            else moved.set(installationId, [tabId])
           }
         )
         return fixedWorkspaceTabs && { fixedWorkspaceTabs }
       })
-      for (const [tabId, pin] of movedTabs) {
-        this.returnedTabs.set(tabId, pin)
-        this.pinned.add(pin)
+      if (!preferences) return null
+      const returnedApps = new Map<string, ClaimReturnedPins>()
+      for (const [installationId, ids] of moved) {
+        // Only live sources claim a handoff. Overlapping returns share one
+        // lifetime until the last of their own pins leaves the main window.
+        returnedApps.set(installationId, (current, unvisited) => {
+          const live = unvisited ? ids.filter(id => unvisited.get(id) !== installationId) : ids
+          if (!live.length) return
+          const pin: ReturnedAppPin = current ?? {
+            installationId,
+            isPinned: () => this.pinned.has(pin),
+          }
+          for (const id of live) this.returnedTabs.set(id, pin)
+          this.pinned.add(pin)
+          return pin
+        })
       }
-      return preferences && { preferences, returnedApps }
+      return { preferences, returnedApps }
     } catch (error) {
       // The saved tabs still name this window, so a runtime restart reopens it.
       this.closedWindows.delete(windowLabel)

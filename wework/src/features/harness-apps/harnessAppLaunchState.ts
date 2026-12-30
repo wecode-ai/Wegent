@@ -49,13 +49,15 @@ export function beginHarnessAppLaunch(installationId: string, retry: () => void)
 // runtime again when a sibling closes or the model catalog refreshes.
 export function stopHarnessAppTabs(
   installationId: string,
-  closeTabs: WorkspaceTabsContextValue['closeTabs']
+  closeTabs: WorkspaceTabsContextValue['closeTabs'],
+  beforeResume: () => void
 ): void {
   const stopped: HarnessAppLaunchState = {
     status: 'stopped',
     error: null,
     retry: () => {
       if (getHarnessAppTabState(installationId).launch === stopped) {
+        beforeResume()
         updateHarnessAppTabState(installationId, { launch: null, installation: null })
       }
     },

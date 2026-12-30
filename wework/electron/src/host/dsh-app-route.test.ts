@@ -220,7 +220,8 @@ describe('Smart app window ownership', () => {
       expect(windows.restore(detached, new Set(['canvas']), 'canvas')).toEqual(['other'])
       const returned = new Map(
         ['canvas', 'unrelated'].map(
-          installationId => [installationId, { installationId, isPinned: () => false }] as const
+          installationId =>
+            [installationId, () => ({ installationId, isPinned: () => false })] as const
         )
       )
       windows.returnPinned(detached, main, returned)

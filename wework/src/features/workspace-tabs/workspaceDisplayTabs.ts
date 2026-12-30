@@ -33,7 +33,6 @@ interface TabIndex {
   independent: Map<string, WorkspaceTab>
   main: Map<string, WorkspaceTab>
   extra: WorkspaceTab[]
-  installations: Set<string>
   launcher?: WorkspaceTab
 }
 
@@ -52,14 +51,9 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     independent: new Map(),
     main: new Map(),
     extra: [],
-    installations: new Set(),
   }
   for (const tab of tabs) {
     index.byId.set(tab.id, tab)
-    if (tab.contentRoute.startsWith('/app/harness-')) {
-      const id = harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0])
-      if (id) index.installations.add(id)
-    }
     if (!index.byRoute.has(tab.contentRoute)) index.byRoute.set(tab.contentRoute, tab)
     if (tab.kind !== 'task' && tab.kind !== 'board') continue
     // Some tool routes use a task provider without being a task view.
@@ -85,8 +79,63 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
   return index
 }
 
-export function workspaceAppInstallations(tabs: readonly WorkspaceTab[]): ReadonlySet<string> {
-  return indexTabs(tabs).installations
+interface AppTabs {
+  tabIds: Set<string>
+  retained: number
+  mounted: boolean
+}
+
+export type WorkspaceAppTabs = ReadonlyMap<string, AppTabs>
+
+interface MountedTabs {
+  ids: ReadonlySet<string>
+  nativeWorkbenchKinds: ReadonlyMap<string, MainKind>
+}
+
+interface MountedProjection {
+  surfaces: MountedTabs
+  apps: WorkspaceAppTabs
+}
+
+// A pin can be open before its first visit. Project runtime ownership and
+// mounted surfaces together so both use the same surviving tab identities.
+export function projectMountedTabs(
+  tabs: readonly WorkspaceTab[],
+  activeId: string,
+  previous?: MountedProjection
+): MountedProjection {
+  const ids = new Set<string>()
+  const nativeWorkbenchKinds = new Map<string, MainKind>()
+  const apps = new Map<string, AppTabs>()
+  const prior = previous?.surfaces
+  let changed = !prior?.ids.has(activeId)
+  for (const tab of tabs) {
+    const visited = tab.id === activeId || prior?.ids.has(tab.id)
+    if (visited) ids.add(tab.id)
+    const priorKind = prior?.nativeWorkbenchKinds.get(tab.id)
+    const kind = tab.kind === 'task' || tab.kind === 'board' ? tab.kind : priorKind
+    if (kind) nativeWorkbenchKinds.set(tab.id, kind)
+    if (kind !== priorKind) changed = true
+    if (!tab.contentRoute.startsWith('/app/harness-')) continue
+    const id = harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0])
+    if (!id) continue
+    let app = apps.get(id)
+    if (!app) {
+      app = { tabIds: new Set(), retained: 0, mounted: false }
+      apps.set(id, app)
+    }
+    app.tabIds.add(tab.id)
+    if (previous?.apps.get(id)?.tabIds.has(tab.id)) app.retained++
+    if (visited) app.mounted = true
+  }
+  const surfaces =
+    !changed &&
+    prior &&
+    ids.size === prior.ids.size &&
+    nativeWorkbenchKinds.size === prior.nativeWorkbenchKinds.size
+      ? prior
+      : { ids, nativeWorkbenchKinds }
+  return { surfaces, apps }
 }
 
 export function primaryWorkspaceTab(tabs: readonly WorkspaceTab[], kind: MainKind) {

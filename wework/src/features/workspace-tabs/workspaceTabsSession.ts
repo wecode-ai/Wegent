@@ -675,6 +675,8 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
     renameTab: (tab: WorkspaceTab, title: string) =>
       titles.rename(tab, title, options.restoreSessionTabs ?? true),
     getSnapshot: store.getSnapshot,
+    getMountedTabs: store.getMountedTabs,
+    releaseStoppedSiblings: store.releaseStoppedSiblings,
     isObserved: store.isObserved,
     observe: (requested: SessionOptions, onStopped?: (id: string) => void) => {
       let base: WorkspaceTabsState | null = null

@@ -80,7 +80,9 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     },
     [dispatch, labels, store, unified]
   )
-  const onStopped = useStableEvent((id: string) => stopHarnessAppTabs(id, closeTabs))
+  const onStopped = useStableEvent((id: string) =>
+    stopHarnessAppTabs(id, closeTabs, () => store.releaseStoppedSiblings(id))
+  )
   const observation = useMemo(
     () =>
       store.observe(
@@ -175,8 +177,8 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
       if (!tab) return
       const updated = { ...namedWorkspaceTab(tab), ...updates }
       flushSync(() => {
-        resumeHarnessAppTab(updated.contentRoute)
         dispatch({ type: 'select', tabId, updates })
+        resumeHarnessAppTab(updated.contentRoute)
         navigateTo(workspaceTabRoute(updated))
       })
     },
@@ -187,8 +189,8 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     (kind: WorkspaceTabKind, overrides: Partial<WorkspaceTab> = {}) => {
       const tab = createWorkspaceTab(kind, labels, overrides)
       flushSync(() => {
-        resumeHarnessAppTab(tab.contentRoute)
         dispatch({ type: 'open', tab })
+        resumeHarnessAppTab(tab.contentRoute)
         navigateTo(workspaceTabRoute(tab))
       })
       return tab
@@ -276,8 +278,8 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
       ? { ...namedWorkspaceTab(tab), id: `${tab.kind}-${crypto.randomUUID()}` }
       : tab
     flushSync(() => {
-      resumeHarnessAppTab(restored.contentRoute)
       dispatch({ type: 'restoreClosed', restored, originalTabId: tab.id })
+      resumeHarnessAppTab(restored.contentRoute)
       navigateTo(workspaceTabRoute(restored))
     })
   }, [dispatch, store])

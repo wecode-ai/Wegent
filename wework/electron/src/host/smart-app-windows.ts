@@ -1,11 +1,14 @@
 import { WEWORK_APP_PATH } from './dsh-app-route.js'
 import { harnessAppInstallationIdFromPath } from '../shared/smart-app-route.js'
-import type { ReturnedAppPin } from './fixed-workspace-window-restore.js'
+import type { ClaimReturnedPins, ReturnedAppPin } from './fixed-workspace-window-restore.js'
 
 /** Each renderer retains an installation once, regardless of its tab count. */
 export class SmartAppWindows {
   private readonly windows = new Map<string, Set<number>>()
   private readonly apps = new Map<number, Map<string, ReturnedAppPin | undefined>>()
+  // Only secondary pins from the initial detached-window snapshot can be
+  // present without ever participating in the running canvas.
+  private readonly unvisited = new Map<number, Map<string, string>>()
   // Development previews share a process, but are not canvas capture targets.
   private readonly previews = new Map<number, Map<string, Set<string>>>()
   private readonly previewWindows = new Map<string, Set<number>>()
@@ -137,8 +140,13 @@ export class SmartAppWindows {
     return !this.stopped.get(windowId)?.has(id)
   }
 
-  retainForLaunch(windowId: number, id: string): 'owned' | 'acquired' | null {
+  retainForLaunch(windowId: number, id: string, tabId?: string): 'owned' | 'acquired' | null {
     if (!this.canStart(windowId, id)) return null
+    const pins = this.unvisited.get(windowId)
+    if (tabId && pins?.get(tabId) === id) {
+      pins.delete(tabId)
+      if (!pins.size) this.unvisited.delete(windowId)
+    }
     if (this.windows.get(id)?.has(windowId)) return 'owned'
     this.retain(windowId, id)
     return 'acquired'
@@ -173,18 +181,27 @@ export class SmartAppWindows {
       : target.pathname
     const installationId = harnessAppInstallationIdFromPath(path)
     // A background pin is only a route unless a Core restart interrupted its owner.
-    if (installationId && (active || this.pending.has(installationId)))
-      this.retain(windowId, installationId)
+    if (!installationId) return
+    if (active || this.pending.has(installationId)) return this.retain(windowId, installationId)
+    const tabId = target.searchParams.get('workspaceTab')
+    if (!tabId) return
+    const pins = this.unvisited.get(windowId) ?? new Map<string, string>()
+    pins.set(tabId, installationId)
+    this.unvisited.set(windowId, pins)
   }
 
   returnPinned(
     sourceId: number,
     mainId: number,
-    returnedApps: ReadonlyMap<string, ReturnedAppPin>
+    returnedApps: ReadonlyMap<string, ClaimReturnedPins>
   ): void {
     const owned = this.apps.get(sourceId)
     if (!owned) return
-    for (const [id, pin] of returnedApps) if (owned.has(id)) this.retain(mainId, id, pin)
+    for (const [id, claim] of returnedApps) {
+      if (!owned.has(id)) continue
+      const pin = claim(this.apps.get(mainId)?.get(id), this.unvisited.get(sourceId))
+      if (pin) this.retain(mainId, id, pin)
+    }
   }
 
   retain(windowId: number, installationId: string, pin?: ReturnedAppPin): void {
@@ -195,7 +212,7 @@ export class SmartAppWindows {
     owners.add(windowId)
     this.windows.set(installationId, owners)
     const ids = this.apps.get(windowId) ?? new Map<string, ReturnedAppPin | undefined>()
-    ids.set(installationId, pin)
+    ids.set(installationId, pin ?? ids.get(installationId))
     this.apps.set(windowId, ids)
   }
 
@@ -286,6 +303,7 @@ export class SmartAppWindows {
   }
 
   close(windowId: number): string[] {
+    this.unvisited.delete(windowId)
     return this.restore(windowId, new Set(), null)
   }
 }

@@ -2742,8 +2742,11 @@ function installIpc(): void {
       }
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')
-      if (action === 'retain')
-        return smartAppWindows.retainForLaunch(event.sender.id, installationId)
+      if (action === 'retain') {
+        if (detail !== undefined && (typeof detail !== 'string' || !detail.trim()))
+          throw new Error('Invalid Smart app tab')
+        return smartAppWindows.retainForLaunch(event.sender.id, installationId, detail)
+      }
       if (action === 'retain-preview' || action === 'release-preview') {
         const previewId = detail
         if (typeof previewId !== 'string' || !previewId.trim())

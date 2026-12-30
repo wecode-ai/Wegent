@@ -1,13 +1,11 @@
 import { harnessAppsApi } from '@/api/local/harnessApps'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
-import {
-  workspaceAppInstallations,
-  workspaceTabForId,
-} from '@/features/workspace-tabs/workspaceDisplayTabs'
+import type { WorkspaceAppTabs } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import type { RightWorkspaceBrowserTab } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
 import { notifyHarnessAppsStopped } from './harnessAppInstallationsChanged'
 import {
+  getHarnessAppTabState,
   harnessAppInstallationIdFromPath,
   resumeHarnessAppTab,
   updateHarnessAppTabState,
@@ -17,16 +15,16 @@ import { releaseUnusedRuntimes, runHarnessAppRuntimeOperation } from './harnessA
 function updateWindow(
   installationId: string,
   action: 'retain' | 'release' | 'release-preview',
-  previewId?: string
+  viewId?: string
 ) {
   return runHarnessAppRuntimeOperation(installationId, async () => {
     const update = window.weworkElectronLifecycle?.smartAppWindow
     if (!update) throw new Error('Smart app window tracking is unavailable')
     if (action === 'retain') {
-      await update(action, installationId)
+      await update(action, installationId, viewId)
       return
     }
-    if (!(await update(action, installationId, previewId))) return
+    if (!(await update(action, installationId, viewId))) return
     // The last tab may destroy its renderer immediately. The primary window
     // owns cleanup and acknowledges it only after both operations finish.
     await harnessAppsApi.stop(installationId, 'unused')
@@ -59,7 +57,9 @@ function stopUnused(ids: string[], releaseTabs = false) {
     if (!stop) throw new Error('Smart app window tracking is unavailable')
     // Only an actual reopen cancels a queued release. A preference update
     // can put an unvisited pin at the same route while this lock is busy.
-    const targets = releaseTabs ? claimed.filter(id => !owner?.has(id)) : claimed
+    const targets = releaseTabs
+      ? claimed.filter(id => !current?.get(id)?.mounted || isStopped(id))
+      : claimed
     if (!targets.length) return
     const pending = new Set(targets)
     if (targets.length !== claimed.length) finish(claimed.filter(id => !pending.has(id)))
@@ -73,15 +73,19 @@ function stopUnused(ids: string[], releaseTabs = false) {
   }).catch(error => console.error('[Wework] Smart app cleanup failed', error))
 }
 
-/** The current renderer owns one set, even across account/session replacement. */
-let current: ReadonlySet<string> | undefined
-let owner: ReadonlySet<string> | undefined
+/** The current renderer owns one projection, even across account/session replacement. */
+let current: WorkspaceAppTabs | undefined
+let owner: object | undefined
+
+function isStopped(id: string) {
+  return getHarnessAppTabState(id).launch?.status === 'stopped'
+}
 
 export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
   if (!isElectronRuntime()) return
   const label = getDesktopWindowLabel()
   if (label !== 'main' && !label.startsWith('workspace-')) return
-  const session = new Set<string>()
+  const session = {}
   owner = session
   const unsubscribeStop = window.weworkElectronLifecycle?.onSmartAppStopped?.((id, previewIds) => {
     const groups = new Map<ClosePreviews, Map<string, RightWorkspaceBrowserTab>>()
@@ -108,10 +112,15 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
     label === 'main'
       ? window.weworkElectronLifecycle?.onSmartAppsUnused?.(ids => stopUnused(ids))
       : undefined
-  const synchronize = (next: ReadonlySet<string>, activeId: string | null, received = false) => {
+  const synchronize = (
+    next: WorkspaceAppTabs,
+    active?: WorkspaceTab,
+    entry?: 'receive' | 'visit'
+  ) => {
     if (owner !== session) return
-    if (activeId) session.add(activeId)
-    if (current === next && !received) return
+    const route = next.size ? active?.contentRoute : undefined
+    const activeId = route ? harnessAppInstallationIdFromPath(route.split(/[?#]/, 1)[0]) : null
+    if (entry === 'receive' && route) resumeHarnessAppTab(route)
     if (!current) {
       const restore = window.weworkElectronLifecycle?.restoreSmartAppWindows
       if (!restore) {
@@ -119,19 +128,26 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
         return
       }
       current = next
-      void restore([...next], activeId).catch(error => {
+      void restore([...next.keys()], activeId).catch(error => {
         console.error('[Wework] Smart app window restore failed', error)
       })
       return
     }
     // A passive pin is not a launch. An explicit transfer can arrive after
     // preferences already added the tab, but before the source releases it.
-    if (activeId && (received || !current.has(activeId))) void updateWindow(activeId, 'retain')
+    const pin = label !== 'main' && active?.fixed && entry ? active.id : undefined
+    if (activeId && (pin || entry === 'receive' || !current.has(activeId)))
+      void updateWindow(activeId, 'retain', pin)
+    if (current === next) return
     const removed: string[] = []
-    for (const id of current) {
-      if (next.has(id)) continue
-      session.delete(id)
-      updateHarnessAppTabState(id, { installation: null, launch: null })
+    for (const [id, app] of current) {
+      // A passive pin may own a handoff from another window. When its exact
+      // tab leaves, the host checks whether any such handoff is still live.
+      const remaining = next.get(id)
+      if (remaining?.retained === app.tabIds.size) continue
+      const stopped = remaining && isStopped(id)
+      if (remaining?.mounted && !stopped) continue
+      if (!stopped) updateHarnessAppTabState(id, { installation: null, launch: null })
       removed.push(id)
     }
     current = next
@@ -139,21 +155,12 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
     else if (removed.length) stopUnused(removed, true)
   }
   return {
-    update(tabs: WorkspaceTab[], activeTabId: string, received = false) {
-      const next = workspaceAppInstallations(tabs)
-      const route = next.size ? workspaceTabForId(tabs, activeTabId)?.contentRoute : undefined
-      if (received && route) resumeHarnessAppTab(route)
-      synchronize(
-        next,
-        route ? harnessAppInstallationIdFromPath(route.split(/[?#]/, 1)[0]) : null,
-        received
-      )
-    },
+    update: synchronize,
     dispose() {
       unsubscribeStop?.()
       unsubscribe?.()
       if (owner !== session) return
-      synchronize(new Set(), null)
+      synchronize(new Map())
       owner = undefined
     },
   }

@@ -16,6 +16,11 @@ export interface ReturnedAppPin {
   isPinned(): boolean
 }
 
+export type ClaimReturnedPins = (
+  current: ReturnedAppPin | undefined,
+  unvisited: ReadonlyMap<string, string> | undefined
+) => ReturnedAppPin | undefined
+
 function defaultContentRoute(kind: string): string | null {
   if (kind === 'task') return '/'
   if (kind === 'board') return '/todo'

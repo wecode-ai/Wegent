@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { fixedWorkspaceWindowDescriptors } from './fixed-workspace-window-restore.js'
 import { PreferencesStore } from './preferences-store.js'
 import { SmartAppWindows } from './smart-app-windows.js'
 
@@ -89,6 +90,13 @@ describe('PreferencesStore', () => {
       { id: 'task', kind: 'task' },
       app,
     ])
+
+    const windows = new SmartAppWindows()
+    windows.retainForLaunch(2, 'canvas')
+    windows.returnPinned(2, 1, first!.returnedApps)
+    windows.returnPinned(3, 1, second!.returnedApps)
+    expect(windows.close(2)).toEqual(['canvas'])
+    expect(windows.owners('other')).toBeUndefined()
   })
   test('protects a live return from earlier releases until its last pin leaves the main window', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
@@ -97,31 +105,77 @@ describe('PreferencesStore', () => {
     const windows = new SmartAppWindows()
     const pin = { id: 'existing', kind: 'smart_app', installationId: 'canvas' }
     const main = 1
+    windows.setMainReady(true)
     for (const source of [2, 3]) {
       const windowLabel = 'workspace-' + source
       const returned = { ...pin, id: 'returned' }
+      const other = { ...pin, id: 'second' }
+      const secondLabel = 'workspace-' + (source + 10)
       await store.update({
         fixedWorkspaceTabs: [
           pin,
           { ...returned, windowLabel },
           { ...returned, id: 'sibling', windowLabel },
+          { ...other, windowLabel: secondLabel },
         ],
       })
       windows.retainForLaunch(main, 'canvas')
       windows.retainForLaunch(source, 'canvas')
+      windows.retainForLaunch(source + 10, 'canvas')
       const result = await store.returnWindowTabs(windowLabel)
       windows.returnPinned(source, main, result!.returnedApps)
       expect(windows.close(source)).toEqual([])
+      const second = await store.returnWindowTabs(secondLabel)
+      windows.returnPinned(source + 10, main, second!.returnedApps)
+      expect(windows.close(source + 10)).toEqual([])
       expect(windows.release(main, 'canvas')).toBe(false)
-      await store.update({ fixedWorkspaceTabs: [pin, returned] })
+      // Either window's pin can be the last survivor of the delayed close.
+      await store.update({ fixedWorkspaceTabs: [pin, source === 2 ? returned : other] })
       vi.mocked(rename).mockRejectedValueOnce(new Error('Full'))
       await expect(store.update({ fixedWorkspaceTabs: [pin] })).rejects.toThrow('Full')
-      await windows.stopUnused(['canvas'], async () => {}, undefined, main)
+      const stop = vi.fn(async () => {})
+      await windows.stopUnused(['canvas'], stop, undefined, main)
+      expect(stop).not.toHaveBeenCalled()
       expect(windows.owners('canvas')).toEqual(new Set([main]))
       await store.update({ fixedWorkspaceTabs: [pin] })
       expect(windows.release(main, 'canvas')).toBe(true)
     }
   })
+  test.each([false, true])(
+    'only transfers a restored secondary pin after a visit (%s)',
+    async visited => {
+      const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+      roots.push(root)
+      const store = new PreferencesStore(root)
+      const windows = new SmartAppWindows()
+      const windowLabel = 'workspace-restored'
+      await store.update({
+        fixedWorkspaceTabs: [
+          { id: 'task', kind: 'task', windowLabel },
+          { id: 'dormant', kind: 'smart_app', installationId: 'canvas', windowLabel },
+        ],
+      })
+      const [descriptor] = fixedWorkspaceWindowDescriptors(await store.read())
+      windows.reserve(
+        2,
+        new URL(descriptor.route, 'https://example.test'),
+        descriptor.additionalRoutes
+      )
+      windows.restore(2, new Set(['canvas']), null)
+      windows.retainPreview(1, 'canvas', 'preview')
+      expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(true)
+      windows.retainForLaunch(2, 'canvas')
+      expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(false)
+      windows.retainForLaunch(2, 'canvas', visited ? 'dormant' : 'temporary')
+      const result = await store.returnWindowTabs(windowLabel)
+      windows.returnPinned(2, 1, result!.returnedApps)
+      windows.close(2)
+      expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(!visited)
+      await store.update({ fixedWorkspaceTabs: [] })
+      windows.release(1, 'canvas')
+      expect(windows.exclusivePreview(1, 'canvas', 'preview')).toBe(true)
+    }
+  )
   test('keeps tabs assigned to a window whose return could not be saved', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
     roots.push(root)

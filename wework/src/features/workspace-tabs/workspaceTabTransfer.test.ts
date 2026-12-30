@@ -9,6 +9,9 @@ import { useNamedWorkspaceTab } from './workspaceTabTitles'
 import { createWorkspaceTabsSession } from './workspaceTabsSession'
 import { labels } from './workspaceTabsTestLabels'
 import { SmartAppWindows } from '../../../electron/src/host/smart-app-windows'
+import { WorkspaceTabsProvider } from './WorkspaceTabsContext'
+import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
+import { useHarnessAppTabState } from '../harness-apps/harnessAppLaunchState'
 import {
   releaseUnusedRuntimes,
   runHarnessAppRuntimeOperation,
@@ -137,6 +140,19 @@ describe('workspace tab transfer state', () => {
         expect(session.getSnapshot().tabs).toContainEqual(pin)
         expect(exclusive()).toBe(true)
 
+        // A live transfer and a second canvas share a runtime. The passive
+        // pin must not hold it after the last visited canvas goes away.
+        const sibling = createWorkspaceRouteTab('auxiliary', pin.contentRoute, 'Sibling')
+        session.dispatch({ type: 'receive', tab: temporary })
+        session.dispatch({ type: 'open', tab: sibling })
+        session.dispatch({ type: 'select', tabId: task.id })
+        session.dispatch({ type: 'close', tabId: temporary.id, fallback: task })
+        await drain()
+        expect(exclusive()).toBe(false)
+        session.dispatch({ type: 'close', tabId: sibling.id, fallback: task })
+        await drain()
+        expect(exclusive()).toBe(true)
+
         windows.retainForLaunch(source, 'canvas')
         session.dispatch({ type: 'receive', tab: pin })
         await drain()
@@ -151,6 +167,93 @@ describe('workspace tab transfer state', () => {
       await Promise.resolve()
       await drain()
       vi.unstubAllGlobals()
+    }
+  })
+
+  test('restarts only the selected canvas after stopping fixed tabs in a separate window', async () => {
+    const route = '/app/harness-canvas'
+    const task = createWorkspaceRouteTab('task', '/', 'Task', { fixed: true })
+    const pin = createWorkspaceRouteTab('auxiliary', route, 'Pinned', { fixed: true })
+    const fixedTabs = [task, pin]
+    const drain = () => runHarnessAppRuntimeOperation('canvas', async () => {})
+    let notify!: (id: string, previews: string[]) => void
+    const windows = new SmartAppWindows((_, id, previews) => notify(id, previews))
+    const visits: string[] = []
+    const original = window.location.href
+    vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', {
+      desktopHost: 'electron',
+      desktopWindowLabel: 'workspace-example',
+    })
+    vi.stubGlobal('weworkElectronLifecycle', {
+      restoreSmartAppWindows: async (ids: string[], active: string | null) =>
+        windows.restore(2, new Set(ids), active),
+      onSmartAppStopped: (listener: typeof notify) => {
+        notify = listener
+        return () => {}
+      },
+      smartAppWindow: async (action: string, id: string, tabId?: string) => {
+        if (action === 'confirm-stop') return windows.confirmStop(2, id) ? 'stopped' : null
+        if (action === 'release') return windows.release(2, id)
+        if (action !== 'retain') throw new Error('Unexpected window operation: ' + action)
+        if (tabId) visits.push(tabId)
+        return windows.retainForLaunch(2, id, tabId)
+      },
+    })
+    const { result, unmount } = renderHook(
+      () => ({
+        tabs: useWorkspaceTabs(),
+        session: useWorkspaceTabsSession(),
+        state: useHarnessAppTabState('canvas'),
+      }),
+      {
+        wrapper: ({ children }) =>
+          createElement(WorkspaceTabsProvider, {
+            fixedTabs,
+            labels,
+            pathname: '/',
+            search: '',
+            storageScope: 'restart',
+            restoreSessionTabs: false,
+            children,
+          }),
+      }
+    )
+    try {
+      for (const cycle of [1, 2]) {
+        act(() => {
+          result.current.tabs.selectTab(pin.id)
+          result.current.tabs.selectTab(task.id)
+          result.current.tabs.selectTab(pin.id)
+          result.current.tabs.selectTab(task.id)
+        })
+        await drain()
+        expect(visits).toHaveLength(cycle)
+        expect(visits.at(-1)).toBe(pin.id)
+        await act(async () => {
+          windows.stopOwners('canvas')
+          await drain()
+        })
+        expect(result.current.state.launch?.status).toBe('stopped')
+        expect(result.current.session.getMountedTabs().ids.has(pin.id)).toBe(true)
+        act(() => {
+          if (cycle === 1) result.current.tabs.openTab('auxiliary', { contentRoute: route })
+          else result.current.tabs.restoreClosedTab()
+        })
+        const canvas = result.current.tabs.activeTab
+        expect(canvas.contentRoute).toBe(route)
+        expect(result.current.state.launch).toBeNull()
+        expect(result.current.session.getMountedTabs().ids).toEqual(new Set([task.id, canvas.id]))
+        act(() => {
+          result.current.tabs.selectTab(task.id)
+          result.current.tabs.closeTab(canvas.id)
+        })
+      }
+    } finally {
+      unmount()
+      await Promise.resolve()
+      await drain()
+      vi.unstubAllGlobals()
+      window.history.replaceState({}, '', original)
     }
   })
 
