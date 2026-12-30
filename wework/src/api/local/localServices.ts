@@ -1504,17 +1504,10 @@ async function resolveLocalRuntimeTaskWorkspace(
   }
 
   const hasWorkspaceIds = resolvedData.projectId != null || resolvedData.deviceWorkspaceId != null
-  // With only a project key the owner resolves its current root during creation.
-  // Worktrees still need a concrete source for the Git preflight.
-  if (
-    !hasWorkspaceIds &&
-    resolvedData.runtimeProjectKey &&
-    runtimeWorkspaceSource(resolvedData) !== 'git_worktree'
-  ) {
-    return resolvedData
-  }
+  // The owner resolves a key-only project before Git worktree planning.
+  if (!hasWorkspaceIds && resolvedData.runtimeProjectKey) return resolvedData
   let runtimeWork: RuntimeWorkListResponse | null = null
-  if (hasWorkspaceIds || resolvedData.runtimeProjectKey) {
+  if (hasWorkspaceIds) {
     const response = await requestWithLocalDevice<unknown, Record<string, never>>(
       'runtime.tasks.list',
       {},
@@ -1769,7 +1762,8 @@ async function createLocalRuntimeTaskPayload(
         projectPlugins: normalizedData.projectPlugins,
         cloudProjectId: normalizedData.cloudProjectId,
         origin: normalizedData.origin,
-        workspaceSource: runtimeWorkspace?.workspaceSource ?? 'local_path',
+        workspaceSource:
+          runtimeWorkspace?.workspaceSource ?? runtimeWorkspaceSource(normalizedData),
         branch: runtimeWorkspace?.branch,
         newSession: true,
         clientUserMessageId: normalizedData.clientUserMessageId,

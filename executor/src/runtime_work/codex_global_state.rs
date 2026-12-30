@@ -369,6 +369,13 @@ impl CodexGlobalProjectIndex {
         self.project_by_key_or_path(value)
     }
 
+    pub(crate) fn project_for_sidebar_key(&self, key: &str) -> Option<&CodexGlobalProject> {
+        self.project_for_key(key).or_else(|| {
+            key.strip_prefix("local:")
+                .and_then(|path| self.project_for_key(path))
+        })
+    }
+
     pub fn project_for_ui_id(
         &self,
         state_device_id: &str,
@@ -568,12 +575,7 @@ pub(crate) fn reorder_codex_global_project_thread(
 
 fn canonical_sidebar_project_key(index: &CodexGlobalProjectIndex, project_key: &str) -> String {
     index
-        .project_for_key(project_key)
-        .or_else(|| {
-            project_key
-                .strip_prefix("local:")
-                .and_then(|workspace_path| index.project_for_key(workspace_path))
-        })
+        .project_for_sidebar_key(project_key)
         .map(|project| project.key.clone())
         .unwrap_or_else(|| project_key.to_owned())
 }

@@ -3096,29 +3096,37 @@ describe('createLocalAppServices', () => {
     )
   })
 
-  test('lets the executor resolve a path-shaped project key when roots are unknown', async () => {
-    const request = vi.fn().mockResolvedValue({
-      accepted: true,
-      taskId: 'task-1',
-      workspacePath: '/srv/workspace/project',
-    })
-    const api = createRuntimeWorkApiFromIpc(request, async () => 'device-uuid')
-    const task = await api.createRuntimeTask({
-      schemaVersion: 2,
-      deviceId: 'local-device',
-      runtimeProjectKey: 'local:/srv/project',
-      runtime: 'codex',
-      message: 'hello',
-    })
+  test.each(['local_path', 'git_worktree'] as const)(
+    'lets the executor resolve a key-only %s request without reading the task catalog',
+    async source => {
+      const request = vi.fn().mockResolvedValue({
+        accepted: true,
+        taskId: 'task-1',
+        workspacePath: '/srv/workspace/project',
+      })
+      const api = createRuntimeWorkApiFromIpc(request, async () => 'device-uuid')
+      const task = await api.createRuntimeTask({
+        schemaVersion: 2,
+        deviceId: 'local-device',
+        runtimeProjectKey: 'local:/srv/project',
+        ...(source === 'git_worktree'
+          ? { execution: { workspace: { source, branch: 'main' } } }
+          : {}),
+        runtime: 'codex',
+        message: 'hello',
+      })
 
-    const taskCalls = request.mock.calls.filter(([method]) => method.startsWith('runtime.tasks.'))
-    expect(taskCalls.map(([method]) => method)).toEqual(['runtime.tasks.create'])
-    const payload = taskCalls[0][1]
-    expect(payload.workspacePath).toBeUndefined()
-    expect(payload.executionRequest.runtime_project_key).toBe('local:/srv/project')
-    expect(payload.executionRequest.project_workspace_path).toBeUndefined()
-    expect(task.workspacePath).toBe('/srv/workspace/project')
-  })
+      const taskCalls = request.mock.calls.filter(([method]) => method.startsWith('runtime.tasks.'))
+      expect(taskCalls.map(([method]) => method)).toEqual(['runtime.tasks.create'])
+      const payload = taskCalls[0][1]
+      expect(payload.workspacePath).toBeUndefined()
+      expect(payload.executionRequest.runtime_project_key).toBe('local:/srv/project')
+      expect(payload.executionRequest.workspace_source).toBe(source)
+      if (source === 'git_worktree') expect(payload.execution.workspace.branch).toBe('main')
+      expect(payload.executionRequest.project_workspace_path).toBeUndefined()
+      expect(task.workspacePath).toBe('/srv/workspace/project')
+    }
+  )
 
   test('resolves a backend project binding inside the Local Compiler', async () => {
     const request = vi.fn().mockImplementation(async (method: string) => {
