@@ -13,10 +13,13 @@ impl DecisionReply {
     pub(super) fn claim(&self, root: &mut Value, root_id: i64, status: &str) -> Result<(), Error> {
         let current = root["manager_reply_execution_id"] == self.execution;
         if self.comment <= root_id
-            || self.comment
+            || (self.comment
                 <= root["investigation_comment_id"]
                     .as_i64()
                     .unwrap_or_default()
+                && !(current
+                    && root["manager_answer"]["execution_id"] == self.execution
+                    && root["manager_answer"]["comment_id"] == self.comment))
             || (current && root["manager_reply_comment_id"] != self.comment)
             || (!current
                 && (status != "active"
@@ -86,14 +89,6 @@ impl DecisionReply {
         receipt: Option<&Value>,
     ) -> Result<(), Error> {
         if status != "active" || !root["pending_reply"].is_null() {
-            return Err(denied());
-        }
-        if receipt.is_none()
-            && self.comment
-                <= root["investigation_comment_id"]
-                    .as_i64()
-                    .unwrap_or_default()
-        {
             return Err(denied());
         }
         if receipt.is_none() && root.get("manager_answer").is_none() {
@@ -199,6 +194,24 @@ fn investigation_preserves_confirmation_and_rejects_stale_or_duplicate_turns() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn designated_answer_survives_investigation_once() {
+    let reply = DecisionReply {
+        execution: 4,
+        comment: 12,
+    };
+    let mut root = json!({"manager_reply_execution_id":4,"manager_reply_comment_id":12,"manager_answer":{"execution_id":4,"comment_id":12,"question":{"question_id":10,"thread":"q"}}});
+    reply
+        .admit_investigation(&mut root, 9, "inspect", None)
+        .unwrap();
+    reply.claim(&mut root, 9, "active").unwrap();
+    reply
+        .admit_plan(&mut root, 9, "active", "implement", None)
+        .unwrap();
+    reply.hand_back(&mut root, &mut json!({}));
+    assert!(reply.claim(&mut root, 9, "active").is_err());
 }
 
 #[test]

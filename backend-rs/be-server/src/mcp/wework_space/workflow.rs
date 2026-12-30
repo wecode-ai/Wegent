@@ -812,7 +812,12 @@ impl Manager {
             && meta["coordination_round_id"].as_str().is_some_and(|round| {
                 !round.is_empty()
                     && match self.reply() {
-                        Some(reply) => reply.comment > batch.id,
+                        Some(reply) => {
+                            reply.comment > batch.id
+                                || (meta["investigation_execution_id"].is_i64()
+                                    && meta["manager_reply_execution_id"] == reply.execution
+                                    && self.first == manager_round_turn(&self.dispatch, round))
+                        }
                         None => self.first == manager_round_turn(&self.dispatch, round),
                     }
             })

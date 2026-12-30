@@ -6,6 +6,30 @@ use super::*;
 
 mod custom_mcp_projection;
 
+// The native binding and terminal state are persisted in the same task record.
+// Queuing a new request can leave the preceding native turn visible.
+fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str> {
+    let handle = &task.runtime_handle;
+    let native = handle["turnIdsBySubtask"][request]
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let state = task.execution_state.as_ref()?;
+    if task.running
+        || handle["lastRequestTurnId"] != request
+        || handle["lastTurnId"] != native
+        || state.request_turn_id.as_deref() != Some(native)
+        || state.turn_id.is_some()
+    {
+        return None;
+    }
+    match state.execution_outcome.as_deref() {
+        Some("succeeded" | "completed") => Some("completed"),
+        Some("cancelled") => Some("cancelled"),
+        Some("failed") => Some("failed"),
+        _ => None,
+    }
+}
+
 pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
 pub(super) const COMPILED_CONTINUATION_ACCOUNT: &str = "compiledContinuationAccount";
 
@@ -979,7 +1003,7 @@ impl RuntimeWorkRpcHandler {
                 };
                 let manager = bound && origin["dispatchRole"] == "manager" && !task.running
                     && task.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(owner);
-                (snapshot, member, manager)
+                (snapshot, member, turn_id.filter(|_|manager).and_then(|id|manager_outcome(task,id)))
             }).map_err(|_| AppIpcError::new(
                 "runtime_unavailable",
                 "Could not read the requested task state",
@@ -989,7 +1013,8 @@ impl RuntimeWorkRpcHandler {
             snapshot["taskId"] = json!(task_id);
             snapshot["executionId"] = json!(execution_id);
             if let Some(turn_id) = turn_id.filter(|turn_id| {
-                (member || manager) && *turn_id == format!("{task_id}-execution-{execution_id}")
+                (member || manager.is_some())
+                    && *turn_id == format!("{task_id}-execution-{execution_id}")
             }) {
                 let unavailable = |_| {
                     AppIpcError::new(
@@ -997,16 +1022,9 @@ impl RuntimeWorkRpcHandler {
                         "Could not read the execution result",
                     )
                 };
-                if manager {
-                    if let Some(status @ ("completed" | "failed" | "cancelled")) = self
-                        .store
-                        .portable_turn_status(&task_id, turn_id)
-                        .map_err(unavailable)?
-                        .as_deref()
-                    {
-                        snapshot["executionOutcome"] =
-                            json!({"turnId":turn_id,"executionId":execution_id,"status":status});
-                    }
+                if let Some(status) = manager {
+                    snapshot["executionOutcome"] =
+                        json!({"turnId":turn_id,"executionId":execution_id,"status":status});
                 } else if let Some(content) = self
                     .store
                     .portable_turn(&task_id, turn_id)
@@ -1491,6 +1509,31 @@ mod outcome_tests {
         );
         drop(handler);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manager_receipt_requires_current_native_binding() {
+        use crate::runtime_work::lifecycle::{begin_native_request, settle_native_execution};
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "".into(),
+            "Issue".into(),
+            "codex",
+        );
+        task.runtime_handle = json!({"lastTurnId":"native","lastRequestTurnId":"req","turnIdsBySubtask":{"req":"native"}});
+        for (outcome, status) in [
+            ("succeeded", "completed"),
+            ("failed", "failed"),
+            ("cancelled", "cancelled"),
+        ] {
+            begin_native_request(&mut task);
+            let state = task.execution_state.as_mut().unwrap();
+            state.request_turn_id = Some("native".into());
+            state.latest_turn_id = Some("native".into());
+            settle_native_execution(&mut task, outcome);
+            assert_eq!(manager_outcome(&task, "req"), Some(status));
+            assert_eq!(manager_outcome(&task, "next"), None);
+        }
     }
 
     #[tokio::test]

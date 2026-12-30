@@ -339,11 +339,7 @@ async fn registered(
         origin,
     )
     .await?;
-    let reply = batch["investigation_execution_id"]
-        .is_null()
-        .then(|| batch["manager_reply_execution_id"].as_i64())
-        .flatten();
-    Ok(finished.then_some((id, reply)))
+    Ok(finished.then_some((id, batch["manager_reply_execution_id"].as_i64())))
 }
 
 pub(super) async fn online(

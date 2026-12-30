@@ -1500,21 +1500,6 @@ impl TaskDatabase {
         portable_sync_feed::contains(&self.connection, scope, receipt_id)
     }
 
-    pub(super) fn portable_turn_status(
-        &self,
-        task_id: &str,
-        turn_id: &str,
-    ) -> io::Result<Option<String>> {
-        self.connection
-            .query_row(
-                "SELECT status FROM runtime_work_portable_turns WHERE task_id=?1 AND turn_id=?2",
-                params![task_id, turn_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(io::Error::other)
-    }
-
     pub(super) fn portable_turn(&self, task_id: &str, turn_id: &str) -> io::Result<Option<Value>> {
         let row = self
             .connection

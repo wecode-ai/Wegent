@@ -221,6 +221,9 @@ mod tests {
             codex_runtime_permission_profile(&request),
             CODEX_READ_ONLY_PERMISSION_PROFILE
         );
+        let instructions = effective_instructions::native_instructions(&request, &config);
+        assert!(instructions.contains("sandboxed inspection"));
+        assert!(!instructions.contains("Do not execute actions"));
         let params = thread_start_params(&request, &config);
         assert_eq!(params["config"]["mcp_servers"], json!({}));
         assert_eq!(params["config"]["features.plugins"], false);

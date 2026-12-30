@@ -276,7 +276,21 @@ fn execution_intent(row: &ExecutionRow) -> Value {
         .unwrap_or_else(|| Value::Object(Map::new()))
 }
 
-pub fn collaboration_turns(row: &ExecutionRow) -> (Option<String>, Option<String>) {
+pub fn snapshot_roles(row: &ExecutionRow) -> (Option<String>, bool) {
+    let intent = execution_intent(row);
+    let context = &intent["origin_context"];
+    let trigger = (context["dispatch_role"] == "manager"
+        && context["comment_continue_task_id"].is_string())
+    .then(|| {
+        context["comment_trigger_message_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    (trigger, context["dispatch_role"] == "member")
+}
+
+pub(crate) fn collaboration_turns(row: &ExecutionRow) -> (Option<String>, Option<String>) {
     let intent = execution_intent(row);
     let context = &intent["origin_context"];
     let manager = (context["dispatch_role"] == "manager"

@@ -367,6 +367,29 @@ fn member(
         changed,
     })
 }
+
+fn resume_allowed(root: &Value, batch: &Value) -> bool {
+    if batch["investigation_execution_id"]
+        .as_i64()
+        .is_some_and(|id| id > 0)
+    {
+        return root["manager_reply_execution_id"] == batch["manager_reply_execution_id"];
+    }
+    !root["pending_reply"].is_object() && root["manager_reply_execution_id"].is_null()
+}
+
+#[test]
+fn only_investigation_may_resume_with_unchanged_confirmation() {
+    let waiting = json!({"pending_reply":{"question_id":3}});
+    let mut batch = json!({"investigation_execution_id":4});
+    assert!(!resume_allowed(&waiting, &json!({})));
+    assert!(resume_allowed(&waiting, &batch));
+    let answered = json!({"manager_reply_execution_id":5});
+    assert!(!resume_allowed(&answered, &batch));
+    batch["manager_reply_execution_id"] = json!(5);
+    assert!(resume_allowed(&answered, &batch));
+}
+
 async fn resume(
     tx: &mut Tx,
     board: &Board<'_>,
@@ -381,17 +404,20 @@ async fn resume(
         &[&issue.cloud_project_id, r.issue, r.dispatch],
     );
     let (Json(meta),):(Json<Value>,)=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' FOR UPDATE",(root,)).await.map_err(internal)?.ok_or_else(denied)?;
-    if meta["last_batch"] != batch
-        || meta["pending_reply"].is_object()
-        || !meta["manager_reply_execution_id"].is_null()
-    {
-        return Err(Error::detail(
+    let conflict = || {
+        Error::detail(
             StatusCode::CONFLICT,
             "Manager resume does not match a finished round",
-        ));
+        )
+    };
+    if meta["last_batch"] != batch {
+        return Err(conflict());
     }
     let batch = load_batch(tx, &issue.cloud_project_id, r.issue, batch).await?;
     let data = &batch.metadata;
+    if !resume_allowed(&meta, data) {
+        return Err(conflict());
+    }
     if batch.agent != run.agent_id
         || data["activity_type"] != "manager_assignment"
         || data["dispatch_id"] != r.dispatch

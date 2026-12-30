@@ -305,15 +305,47 @@ impl Manager {
         session: (&str, &str),
         decision: (&str, bool),
     ) -> Result<i64, FastApiError> {
-        if self.batch != Some(0) {
-            return Err(denied());
-        }
+        let batch_id = self.batch.filter(|id| *id >= 0).ok_or_else(denied)?;
         let (device, runtime) = session;
         let user = i64::from(board.actor.id);
         let (reply, trigger) = self
             .authorized_reply(tx, board.lookup, dispatch, issue, user, device)
             .await?;
-        if !valid_reply_turn(
+        if batch_id > 0 {
+            // A refreshed answer token names the exact finished investigation.
+            let parent = dispatch.context();
+            let dispatch_id = parent["dispatch_id"].as_str().ok_or_else(denied)?;
+            let key = coordination_key(
+                "issue_coordination",
+                &[
+                    &dispatch.cloud_project_id,
+                    &dispatch.loop_item_id,
+                    dispatch_id,
+                ],
+            );
+            let active:Option<(String,)> = tx.fetch_optional(
+                "SELECT b.metadata->>'$.coordination_round_id' FROM project_chat_messages b
+                 JOIN project_chat_messages r ON r.message_id=? AND r.message_type='coordination'
+                 WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.agent_id=?
+                 AND r.status='active' AND r.metadata->>'$.last_batch'=b.message_id
+                 AND r.metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+                 AND r.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                 AND b.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                 AND b.metadata->>'$.dispatch_id'=? AND b.metadata->>'$.activity_type'='manager_assignment'
+                 AND b.metadata->'$.investigation_execution_id' IS NOT NULL
+                 AND b.metadata->>'$.manager_runtime_task_id'=? FOR UPDATE",
+                (key,batch_id,dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),reply.agent_id.as_str(),reply.id,reply.id,reply.id,dispatch_id,runtime)
+            ).await.map_err(assignment_write_error)?;
+            let (round,) = active.ok_or_else(denied)?;
+            if decision.1
+                || round.is_empty()
+                || decision.0
+                    != crate::project_activity_comments::manager_round_turn(dispatch_id, &round)
+                || !matches!(reply.status.as_str(), "running" | "claimed" | "completed")
+            {
+                return Err(denied());
+            }
+        } else if !valid_reply_turn(
             &reply.status,
             &reply.runtime_task_id,
             reply.id,
