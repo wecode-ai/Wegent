@@ -1,10 +1,12 @@
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { promisify } from 'node:util'
+import { readConnectedApplicationPid } from './modules/inspect-before-start.mjs'
 import {
   ownedProcessTree,
   ownedProcessIdentityMatches,
   readNativeProcessIdentity,
+  registeredWindowsProcessTree,
 } from './process-identity.mjs'
 
 const PROCESS_STOP_TIMEOUT_MS = 10_000
@@ -659,7 +661,7 @@ export async function stopRecoveryProcess(
 
 export class InvalidOwnedProcessSnapshotError extends Error {}
 
-function ownedProcessIdentities(child, snapshot) {
+function validateSnapshotHeader(child, snapshot) {
   if (
     !Number.isSafeInteger(child?.pid) ||
     snapshot?.applicationPid !== child.pid ||
@@ -675,6 +677,47 @@ function ownedProcessIdentities(child, snapshot) {
       'An application crash requires its complete owned process snapshot'
     )
   }
+}
+
+// Capture ownership independently of the explorer's CPU and memory sampler.
+// One deadline covers registration, native enumeration and the live host check.
+export async function captureWindowsCrashSnapshot(child, control) {
+  const clientId = control.activeControlClientId
+  const deadlineAt = Date.now() + PROCESS_STOP_TIMEOUT_MS
+  const remaining = () => {
+    if (
+      !clientId ||
+      control.activeControlClientId !== clientId ||
+      child.exitCode !== null ||
+      child.signalCode !== null
+    ) {
+      throw new Error('The Windows application disconnected during crash capture')
+    }
+    const budget = deadlineAt - Date.now()
+    if (budget <= 0) throw new Error('Windows crash ownership capture timed out')
+    return budget
+  }
+  const registration = JSON.parse(
+    await control.command('getOwnedProcessSnapshot', 'body', {
+      value: JSON.stringify({ fresh: true, waitForSystemProcesses: false }),
+      timeoutMs: remaining(),
+      deadlineAt,
+    })
+  )
+  validateSnapshotHeader(child, registration)
+  const rows = await windowsProcessRows(undefined, remaining())
+  const tree = registeredWindowsProcessTree(registration, rows.values())
+  const connectedPid = await readConnectedApplicationPid(control, {
+    timeoutMs: remaining(),
+    deadlineAt,
+  })
+  remaining()
+  if (connectedPid !== child.pid) throw new Error('Windows crash capture switched applications')
+  return tree
+}
+
+function ownedProcessIdentities(child, snapshot) {
+  validateSnapshotHeader(child, snapshot)
   const parents = new Map()
   for (const record of snapshot.processes) {
     if (
@@ -696,10 +739,13 @@ function ownedProcessIdentities(child, snapshot) {
   }
   if (!parents.has(child.pid))
     throw new InvalidOwnedProcessSnapshotError('The crash snapshot is missing its application')
+  // Each ancestry path needs proof only up to an already verified ancestor.
+  const rooted = new Set([child.pid])
   for (const pid of parents.keys()) {
+    if (rooted.has(pid)) continue
     const visited = new Set()
     let current = pid
-    while (current !== child.pid) {
+    while (!rooted.has(current)) {
       if (!parents.has(current) || visited.has(current)) {
         throw new InvalidOwnedProcessSnapshotError(
           `Crash target ${pid} is outside the isolated application tree`
@@ -708,6 +754,7 @@ function ownedProcessIdentities(child, snapshot) {
       visited.add(current)
       current = parents.get(current)
     }
+    for (const verified of visited) rooted.add(verified)
   }
   const identities = new Map(snapshot.processes.map(record => [record.pid, { ...record }]))
   return [
@@ -726,7 +773,7 @@ export async function crashOwnedProcessTree(child, snapshot) {
   const identities = ownedProcessIdentities(child, snapshot)
   const targets = identities.map(target => target.pid)
   if (process.platform === 'win32') {
-    await stopWindowsProcessTree(child)
+    await stopWindowsProcessTree(child, { requireCrash: true })
     await waitForWindowsOwnedProcessExit(identities, PROCESS_STOP_TIMEOUT_MS)
     return
   } else {
@@ -772,8 +819,11 @@ export async function crashOwnedProcessTree(child, snapshot) {
   }
 }
 
-async function stopWindowsProcessTree(child) {
-  if (child.exitCode !== null || child.signalCode !== null || !Number.isInteger(child.pid)) return
+async function stopWindowsProcessTree(child, { requireCrash = false } = {}) {
+  if (child.exitCode !== null || child.signalCode !== null || !Number.isInteger(child.pid)) {
+    if (requireCrash) throw new Error('Windows application exited before crash injection')
+    return
+  }
   const killer = spawn('taskkill', windowsTaskkillArguments(child.pid), {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -785,14 +835,24 @@ async function stopWindowsProcessTree(child) {
     })
   }
   await new Promise((resolvePromise, reject) => {
-    killer.once('error', reject)
+    const timeout = setTimeout(() => {
+      reject(new Error(`Timed out terminating Windows application tree ${child.pid}`))
+      killer.kill()
+    }, PROCESS_STOP_TIMEOUT_MS)
+    killer.once('error', error => {
+      clearTimeout(timeout)
+      reject(error)
+    })
     killer.once('close', code => {
+      clearTimeout(timeout)
       console.log('[desktop-e2e] Windows process tree termination', {
         processId: child.pid,
         code,
         output: output.trim(),
       })
-      resolvePromise()
+      if (requireCrash && code !== 0) {
+        reject(new Error(`Windows crash injection for ${child.pid} failed with code ${code}`))
+      } else resolvePromise()
     })
   })
   await waitForProcessExit(child, PROCESS_STOP_TIMEOUT_MS)

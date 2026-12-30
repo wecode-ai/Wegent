@@ -2,9 +2,9 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 
 /** Read the connected host identity through the native snapshot shipped by historical packages. */
-export async function readConnectedApplicationPid(control) {
+export async function readConnectedApplicationPid(control, options) {
   const { applicationPid } = JSON.parse(
-    await control.command('getProcessExplorerWindowSnapshot', 'body')
+    await control.command('getProcessExplorerWindowSnapshot', 'body', options)
   )
   if (!Number.isSafeInteger(applicationPid) || applicationPid <= 0)
     throw new Error('The connected workbench has no valid application process ID')

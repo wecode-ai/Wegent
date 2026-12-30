@@ -145,6 +145,40 @@ export function ownedProcessIdentityMatches(expected, actual) {
   return expected.startedAt === actual.startedAt
 }
 
+// The native tree includes unregistered descendants. Conversely, a detached
+// service is visible only in the registration list and must block the crash.
+export function registeredWindowsProcessTree(registration, rows) {
+  const { applicationPid, capturedAt, processes } = registration
+  const root = processes.find(record => record.pid === applicationPid)
+  if (root?.source !== 'electron' || root.kind !== 'application') {
+    throw new Error('The Windows application is missing from Electron metrics')
+  }
+  const tree = ownedProcessTree(
+    { pid: applicationPid, startedAt: Math.floor(root.startedAt) },
+    rows,
+    capturedAt,
+    'win32'
+  )
+  const remaining = new Map(tree.processes.map(record => [record.pid, record]))
+  for (const record of processes) {
+    const native = remaining.get(record.pid)
+    if (!native || native.exited || record.exited || native.startedAt > capturedAt) {
+      throw new Error(`Missing, repeated or replaced Windows crash target ${record.pid}`)
+    }
+    remaining.delete(record.pid)
+    // Host-only registrations have no creation time until the native read.
+    if (record.source === 'host' && record.startedAt === null) continue
+    if (
+      (record.source !== 'electron' && record.source !== 'host') ||
+      !Number.isFinite(record.startedAt) ||
+      !ownedProcessIdentityMatches(record, { ...native, precisionMs: 1 })
+    ) {
+      throw new Error(`Windows crash target ${record.pid} changed identity`)
+    }
+  }
+  return tree
+}
+
 /** Enumerate the complete isolated application tree without any renderer action. */
 export function captureOwnedProcessSnapshot(
   applicationIdentity,

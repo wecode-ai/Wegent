@@ -1,7 +1,33 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { desktopCpuMetrics, readLinuxCpuCounters } from './desktop-cpu-benchmark.mjs'
-import { readNativeProcessIdentity } from './process-identity.mjs'
+import { readNativeProcessIdentity, registeredWindowsProcessTree } from './process-identity.mjs'
+
+test('Windows crash ownership includes native descendants and rejects detached or reused registrations', () => {
+  const registration = {
+    applicationPid: 1,
+    capturedAt: 500,
+    processes: [
+      { pid: 1, source: 'electron', kind: 'application', startedAt: 100.25 },
+      { pid: 2, source: 'electron', kind: 'window', startedAt: 200.75 },
+      { pid: 3, source: 'host', startedAt: null },
+    ],
+  }
+  const root = { pid: 1, parentPid: 9, startedAt: 100 }
+  const window = { pid: 2, parentPid: 1, startedAt: 200 }
+  const service = { pid: 3, parentPid: 1, startedAt: 300 }
+  const worker = { pid: 4, parentPid: 3, startedAt: 400 }
+  const capture = (...rows) => registeredWindowsProcessTree(registration, rows)
+  assert.deepEqual(capture(root, window, service, worker).processes, [
+    root,
+    window,
+    service,
+    worker,
+  ])
+  assert.throws(() => capture(root, window, { ...service, parentPid: 9 }), /crash target 3/)
+  assert.throws(() => capture(root, window, { ...service, startedAt: 501 }), /crash target 3/)
+  assert.throws(() => capture(root, { ...window, startedAt: 199 }, service), /changed identity/)
+})
 
 test('reads the exact Linux process instance and second-resolution start without a ps subprocess', () => {
   const pid = process.pid
