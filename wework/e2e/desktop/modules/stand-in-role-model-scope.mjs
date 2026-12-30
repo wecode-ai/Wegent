@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
+import { until } from './plugin-regression-fixture.mjs'
 import { PEER_PROVIDER_ID, prepareAcpProvider } from './remote-model-sync.mjs'
 import { findRuntimeWorkTask, waitForCompletedOwnerTask } from './runtime-task-evidence.mjs'
 import {
@@ -8,7 +9,8 @@ import {
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   fetchJson,
-  LOCAL_MODEL_CASES,
+  DEFAULT_MODEL_ID,
+  MODEL_PROVIDER_ID,
   selectE2EModel,
 } from './shared.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
@@ -23,13 +25,21 @@ export const REMOTE_TURN = {
   prompt: 'MAIN_WORKSPACE_ON_OTHER_DEVICE',
   reply: 'MAIN_WORKSPACE_ON_OTHER_DEVICE_CONFIRMED',
 }
-const CHOSEN_MODEL = LOCAL_MODEL_CASES.find(({ protocol }) => protocol === 'responses')
+// Custom models follow the user to every device. This Codex model stays on the role's device,
+// because the scenario hides it on the other one.
+const CHOSEN_MODEL = {
+  id: 'gpt-5.6-terra',
+  labels: ['GPT-5.6-Terra', 'GPT-5.6 Terra', 'GPT 5.6 Terra'],
+}
+export const REMOTE_MODEL_OVERRIDES = [{ slug: CHOSEN_MODEL.id, fields: { visibility: 'hide' } }]
 const testId = value => `[data-testid=${JSON.stringify(value)}]`
 const MENU = testId('model-selector-menu')
+const modelOption = id =>
+  `${MENU} ${testId(`model-option-${id}`)}[data-model-provider-id="${MODEL_PROVIDER_ID}"]`
 
 /** Replies to the role only when its turn runs on the model chosen in its conversation. */
 export function localRoleReply(body) {
-  if (body.model !== CHOSEN_MODEL.modelId) return null
+  if (body.model !== CHOSEN_MODEL.id) return null
   const input = JSON.stringify(body.input ?? [])
   return TURNS.find(({ prompt }) => input.includes(prompt))?.reply ?? null
 }
@@ -109,10 +119,16 @@ export function createLocalRoleModelScope({
         }),
       })
       assert.equal(provider.available, true, 'This device did not discover its other tool')
-      const catalog = await rpc('runtime.runner.catalog', {})
+      const catalog = await rpc('runtime.runner.catalog', { includeCodex: true })
       assert.ok(
         catalog.models.some(model => model.provider === PEER_PROVIDER_ID),
         'This device must offer models of a tool that the role cannot use'
+      )
+      assert.ok(
+        catalog.models.some(
+          model => model.runtime === 'codex' && model.model_id === CHOSEN_MODEL.id
+        ),
+        'This device must offer the model that the other device hides'
       )
       // The Executor reads the role's own settings from its device when a turn starts.
       const settings = await rpc('runtime.stand_in.personal.get', { userId: 1 })
@@ -167,14 +183,32 @@ export function createLocalRoleModelScope({
         `${ACTIVE_WORKBENCH_SELECTOR} ${testId('message-assistant')}`,
         { text: REMOTE_TURN.reply, timeoutMs: workbenchReadyTimeoutMs }
       )
+      // The main workspace lists the other device's models, so the role cannot borrow its catalog.
+      const closeMenu = await openModelMenu(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
+      await control.command('waitFor', modelOption(DEFAULT_MODEL_ID), { timeoutMs: uiTimeoutMs })
+      await until(
+        () => control.command('getElementCount', modelOption(CHOSEN_MODEL.id)),
+        count => count === '0',
+        'The main workspace still lists a model that only the role device has',
+        uiTimeoutMs
+      )
+      await closeMenu()
       await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
     },
 
     /** Starts on the assistant overview. */
     async chooseModelAndSend() {
       await openRole()
-      await selectE2EModel(control, CHOSEN_MODEL.optionIds, CHOSEN_MODEL.labels, STORY_CHAT)
+      await selectE2EModel(
+        control,
+        CHOSEN_MODEL.id,
+        CHOSEN_MODEL.labels,
+        STORY_CHAT,
+        MODEL_PROVIDER_ID
+      )
       const closeMenu = await openModelMenu(control, STORY_CHAT, uiTimeoutMs)
+      // The menu lists this device, which also has the other tool.
+      await control.command('waitFor', modelOption(CHOSEN_MODEL.id), { timeoutMs: uiTimeoutMs })
       assert.equal(
         await control.command(
           'getElementCount',

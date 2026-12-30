@@ -7,6 +7,8 @@ import {
   RuntimeTaskLifecycleProvider,
   RuntimeTaskLifecycleStore,
 } from '@/features/workbench/runtimeTaskLifecycle'
+import { WorkbenchContext } from '@/features/workbench/useWorkbench'
+import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskSummary } from '@/types/api'
 import { StandInConversation } from './StandInConversation'
@@ -28,6 +30,7 @@ const nativeModel = (modelId: string, runtime = 'codex', provider = 'openai') =>
   display_name: modelId,
 })
 
+/** The main workspace shows a task of another device, whose catalog has other models. */
 function renderRoleConversation(
   remembered: string | null,
   deviceModels: Array<string | ReturnType<typeof nativeModel>>,
@@ -43,33 +46,42 @@ function renderRoleConversation(
         modelSelection: { modelName: remembered, modelType: 'runtime', options: {} },
       } as unknown as RuntimeTaskSummary)
     : null
+  const catalog = vi.fn(async (deviceId: string) => ({
+    models: (deviceId === 'local' ? deviceModels : ['gpt-workspace-device']).map(model =>
+      typeof model === 'string' ? nativeModel(model) : model
+    ),
+    runtimes: ['codex', 'claude_code'],
+  }))
   const api = {
     readTask: async () => ({ task, conversationTaskId: 'role-chat' }),
     remoteRoleBranches: async () => ({ items: [] }),
-    catalog: async () => ({
-      models: deviceModels.map(model => (typeof model === 'string' ? nativeModel(model) : model)),
-      runtimes: ['codex', 'claude_code'],
-    }),
+    catalog,
     conversation,
   } as unknown as StandInExecutorApi
   const services = {
     standInApi: api,
     modelApi: { listModels: async () => ({ data: [] }) },
   } as unknown as WorkbenchServices
+  const workspace = {
+    state: { devices: [], currentRuntimeTask: { deviceId: 'peer', taskId: 'main-task' } },
+    services,
+  } as unknown as WorkbenchContextValue
   render(
-    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
-      <StandInConversation
-        api={api}
-        services={services}
-        userId={7}
-        deviceId="local"
-        roleId="tester"
-        settings={{}}
-        shellType={shellType}
-      />
-    </RuntimeTaskLifecycleProvider>
+    <WorkbenchContext.Provider value={workspace}>
+      <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+        <StandInConversation
+          api={api}
+          services={services}
+          userId={7}
+          deviceId="local"
+          roleId="tester"
+          settings={{}}
+          shellType={shellType}
+        />
+      </RuntimeTaskLifecycleProvider>
+    </WorkbenchContext.Provider>
   )
-  return { conversation }
+  return { conversation, catalog }
 }
 
 const sendFirstMessage = () =>
@@ -113,7 +125,7 @@ it.each([
   ['Codex', 'gpt-own'],
   ['ClaudeCode', 'claude-own'],
 ])('offers and sends only models of the %s tool that runs the role', async (shell, own) => {
-  const { conversation } = renderRoleConversation(
+  const { conversation, catalog } = renderRoleConversation(
     null,
     [
       nativeModel('gpt-own'),
@@ -125,6 +137,7 @@ it.each([
   await waitFor(() =>
     expect(panelProps().modelControls?.models.map(model => model.modelId)).toEqual([own])
   )
+  expect(new Set(catalog.mock.calls.map(([deviceId]) => deviceId))).toEqual(new Set(['local']))
 
   act(() => panelProps().modelControls!.setSelectedModel(panelProps().modelControls!.models[0]))
   await sendFirstMessage()

@@ -32,6 +32,7 @@ import { until } from '../modules/plugin-regression-fixture.mjs'
 import {
   createLocalRoleModelScope,
   localRoleReply,
+  REMOTE_MODEL_OVERRIDES,
   REMOTE_TURN,
 } from '../modules/stand-in-role-model-scope.mjs'
 import {
@@ -71,6 +72,7 @@ export function createDesktopScenario({
   return {
     requiresCloudEnvironment: true,
     remoteExecutorType: 'app',
+    cloudModelCatalogOverrides: REMOTE_MODEL_OVERRIDES,
     verifiesStandInAccountMigration: true,
     verifiesStandInOnboarding: true,
     setCloudEnvironment(environment) {
