@@ -133,10 +133,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     }
     return task
   }
-  const activeTokenMetricsTurn = (address: RuntimeTaskAddress) => {
-    const task = sharedTokenMetricTasks.get(runtimeConversationKey(address))
-    return task?.turnId ?? null
-  }
   /**
    * A tab that takes over an already started stream never sees the opening
    * start callback, so it has to take a reference on first contact. Otherwise
@@ -190,26 +186,22 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     },
     onAssistantOutputDelta: (address, turnId, output) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
+      if (adoptTokenMetricsTask(address)?.turnId === turnId)
         recordRuntimeTokenOutput({ address, turnId }, output)
     },
     onAssistantOutputObserved: (address, turnId) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
+      if (adoptTokenMetricsTask(address)?.turnId === turnId)
         recordRuntimeTokenOutputObserved({ address, turnId })
     },
     onAssistantGenerationStarted: (address, turnId) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
+      if (adoptTokenMetricsTask(address)?.turnId === turnId)
         startRuntimeTokenMetricsModelCall({ address, turnId })
     },
     onAssistantToolSettled: (address, turnId) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
+      if (adoptTokenMetricsTask(address)?.turnId === turnId)
         recordRuntimeTokenToolSettled({ address, turnId })
     },
     onAssistantResponseSize: (address, turnId, bytes) => {
@@ -254,16 +246,13 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       // well would let a delayed notification from an older turn relabel itself
       // with the active turn, so this path only keeps the baseline for the next
       // model call while no turn is active.
-      if (runtimeTokenMetricsCollectionEnabled()) {
-        const task = adoptTokenMetricsTask(address)
-        if (task && !activeTokenMetricsTurn(address)) task.baselineUsage = usage
-      }
+      const task = adoptTokenMetricsTask(address)
+      if (task && !task.turnId) task.baselineUsage = usage
       owner.operations.updateCanonicalRuntimeContextUsage(address, usage)
     },
     onAssistantUsageUpdated: (address, turnId, usage) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
+      if (adoptTokenMetricsTask(address)?.turnId === turnId)
         recordRuntimeTokenUsage({ address, turnId }, usage)
     },
     onSubagentActivity: (...args) => {

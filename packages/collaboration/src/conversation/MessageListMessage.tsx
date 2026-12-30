@@ -5,6 +5,7 @@ import {
   useMemo,
   useSyncExternalStore,
   type ComponentProps,
+  type ContextType,
   type Dispatch,
   type SetStateAction,
 } from 'react'
@@ -74,7 +75,56 @@ function plainProse(message: WorkbenchMessage) {
   return content.trim() && !content.includes('![') ? content : undefined
 }
 
+type MessageBatch = NonNullable<ContextType<typeof BatchedAssistantMessageContext>>
+type BatchSnapshot = ReturnType<MessageBatch['getSnapshot']>
 const emptyBatch = () => null
+
+// The row and Markdown read the same batch. Project a text append only once,
+// even when React checks both snapshots again before committing.
+function selectMessageBatch(
+  batch: MessageBatch,
+  row: WorkbenchMessage,
+  rowTurn: RuntimeConversationTurn | undefined
+) {
+  const initial = plainProse(row)
+  let previous: BatchSnapshot | undefined
+  let content: string | undefined
+  const read = (): BatchSnapshot | 'prose' | null => {
+    const snapshot = batch.getSnapshot()
+    const latest = snapshot.messages.at(-1)
+    if (latest?.id !== row.id) return null
+    if (!initial) return snapshot
+    if (latest === row) {
+      // Turn metadata can change before the first text append.
+      const turn = snapshot.turns.at(-1)
+      if (rowTurn && turn?.id === rowTurn.id && turn !== rowTurn) return snapshot
+    }
+    if (snapshot !== previous) {
+      previous = snapshot
+      content = latest === row ? initial : appendedProse(row, latest)
+    }
+    return content === undefined ? snapshot : 'prose'
+  }
+  return {
+    read,
+    prose: {
+      subscribe: batch.subscribe,
+      getSnapshot: () => (read() === 'prose' ? content : undefined),
+    },
+  }
+}
+
+function appendedProse(row: WorkbenchMessage, latest: WorkbenchMessage) {
+  if (
+    latest.runtimeStatus !== row.runtimeStatus ||
+    latest.fileChanges !== row.fileChanges ||
+    latest.source?.source !== row.source?.source ||
+    latest.runtimeDisplayItems?.[0]?.id !== row.runtimeDisplayItems?.[0]?.id ||
+    !latest.content.startsWith(row.content)
+  )
+    return
+  return plainProse(latest)
+}
 
 // Virtual coordinates change independently of message content. Keep scroll commits
 // outside the body while retaining React's default comparison of every input.
@@ -115,32 +165,19 @@ export const MessageListMessage = memo(function MessageListMessage({
   onForkMessage,
 }: MessageListMessageProps) {
   // Only the live row follows text deltas. Preserve any answers projected onto its tools.
-  const batch = isActiveTurn ? use(BatchedAssistantMessageContext) : null
-  const read = batch?.getSnapshot ?? emptyBatch
+  const batch = isActiveTurn && !isHistoricalTurn ? use(BatchedAssistantMessageContext) : null
+  const selection = useMemo(
+    () => (batch ? selectMessageBatch(batch, row, rowTurn) : undefined),
+    [batch, row, rowTurn]
+  )
+  const read = selection?.read ?? emptyBatch
   const snapshot = useSyncExternalStore(batch?.subscribe ?? subscribeIdleResource, read, read)
-  const tail = snapshot?.messages.at(-1)
-  const live = tail?.id === row.id ? tail : null
-  const turn = live && snapshot?.turns.at(-1)
-  const latest = live ?? row
-  const batched = Boolean(live) && !isHistoricalTurn
-  const retained = useMemo(() => (batched ? plainProse(row) : undefined), [batched, row])
-  const prose =
-    retained &&
-    latest !== row &&
-    latest.runtimeStatus === row.runtimeStatus &&
-    latest.fileChanges === row.fileChanges &&
-    latest.source?.source === row.source?.source &&
-    latest.runtimeDisplayItems?.[0]?.id === row.runtimeDisplayItems?.[0]?.id &&
-    latest.content.startsWith(row.content)
-      ? plainProse(latest)
-      : undefined
-  const message =
-    prose !== undefined
-      ? row
-      : latest.blocks === row.blocks
-        ? latest
-        : { ...latest, blocks: row.blocks }
-  const runtimeTurn = prose === undefined && rowTurn && turn?.id === rowTurn.id ? turn : rowTurn
+  const prose = snapshot === 'prose' ? selection?.prose : undefined
+  const live = snapshot && snapshot !== 'prose' ? snapshot : null
+  const latest = live?.messages.at(-1) ?? row
+  const message = latest.blocks === row.blocks ? latest : { ...latest, blocks: row.blocks }
+  const turn = live?.turns.at(-1)
+  const runtimeTurn = rowTurn && turn?.id === rowTurn.id ? turn : rowTurn
   const fork = useCallback(() => onForkMessage?.(message), [onForkMessage, message])
   return message.role === 'user' ? (
     <UserMessage
@@ -171,7 +208,7 @@ export const MessageListMessage = memo(function MessageListMessage({
   ) : (
     <AssistantRow
       prose={prose}
-      textBatched={Boolean(live)}
+      textBatched={Boolean(snapshot)}
       showProcessingStatus={showProcessingStatus}
       forceExpanded={forceExpanded}
       imageServices={userMessageServices.images}

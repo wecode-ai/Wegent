@@ -1,3 +1,4 @@
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useSubagentSummary } from './blocks/SubagentSummary'
 import { getProcessingAnchor, type OpenSubagent } from './blocks/subagentPresentation'
 import type {
@@ -14,7 +15,15 @@ import type {
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import { ChevronDown } from 'lucide-react'
-import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  Fragment,
+  memo,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -69,6 +78,7 @@ interface AssistantMessageProps {
   renderVisualization?: RenderMessageVisualization
   message: WorkbenchMessage
   textBatched?: boolean
+  prose?: ProseSource
   runtimeTurn?: RuntimeConversationTurn
   conversationKey?: string | number | null
   isActiveTurn?: boolean
@@ -195,19 +205,18 @@ export const BatchedAssistantMessageContext = createContext<{
   subscribe: (listener: () => void) => () => void
 } | null>(null)
 
-const StreamingProse = createContext<string | undefined>(undefined)
-const MemoAssistantMessage = memo(AssistantMessage)
-
-export function AssistantRow({ prose, ...props }: AssistantMessageProps & { prose?: string }) {
-  return (
-    <StreamingProse value={prose}>
-      <MemoAssistantMessage {...props} />
-    </StreamingProse>
-  )
+interface ProseSource {
+  subscribe: (listener: () => void) => () => void
+  getSnapshot: () => string | undefined
 }
 
-function MessageMarkdown(props: AssistantMarkdownProps) {
-  const content = use(StreamingProse)
+const emptyProse = () => undefined
+export const AssistantRow = memo(AssistantMessage)
+
+// Keep Markdown mounted when a text batch yields to search, tools or settlement.
+function MessageMarkdown({ prose, ...props }: AssistantMarkdownProps & { prose?: ProseSource }) {
+  const read = prose?.getSnapshot ?? emptyProse
+  const content = useSyncExternalStore(prose?.subscribe ?? subscribeIdleResource, read, read)
   return <AssistantMarkdown {...props} content={content ?? props.content} />
 }
 
@@ -237,6 +246,7 @@ function AssistantMessageContent({
   showProcessingStatus = true,
   message,
   textBatched,
+  prose,
   runtimeTurn,
   conversationKey,
   isActiveTurn = false,
@@ -479,6 +489,7 @@ function AssistantMessageContent({
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
         textBatched={isTail && textBatched}
+        prose={isTail ? prose : undefined}
         preserveLineBreaks={message.source?.source === 'assistant_message'}
         onOpenFile={onOpenWorkspaceFile}
         renderVisualization={renderMessageVisualization}
