@@ -108,8 +108,8 @@ function PendingViewTab({ tabId }: { tabId?: string }) {
   )
 }
 
-const viewClass =
-  'flex min-w-0 items-center justify-center gap-0.5 px-0 text-base hover:bg-sidebar-hover md:min-h-8 [@container(width<260px)]:text-sm'
+const viewText = 'text-base [@container(width<260px)]:text-sm'
+const viewClass = `flex min-w-0 items-center justify-center gap-0.5 px-0 hover:bg-sidebar-hover md:min-h-8 ${viewText}`
 
 export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
   const { t } = useTranslation('common')
@@ -173,7 +173,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="mx-1 grid grid-cols-[minmax(0,1fr)_repeat(2,minmax(4.5em,1fr))_minmax(5.5em,1fr)] items-center gap-0 text-base [container-type:inline-size] [@container(width<268px)]:text-sm"
+          className={`mx-1 grid grid-cols-[minmax(0,1fr)_repeat(2,minmax(4.5em,1fr))_minmax(5.5em,1fr)] items-center gap-0 ${viewText}`}
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab

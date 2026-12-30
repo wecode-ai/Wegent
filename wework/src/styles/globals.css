@@ -316,25 +316,11 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   }
 
   .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
-    container-type: inline-size;
-    background: none;
-  }
-
-  /* Keep both snapshots the same size so the browser interpolates the transform
-     without laying out a different underline width on each animation frame. */
-  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline::before {
-    content: '';
-    display: block;
-    width: 1px;
-    height: 100%;
-    background: currentColor;
-    transform-origin: left;
-    transform: scaleX(calc(100cqw / 1px));
     view-transition-name: workspace-underline;
   }
 
   /* A retained backdrop also has a selected tab. Only the active rail owns the snapshot. */
-  [inert] .workspace-view-navigation .workspace-view-underline::before {
+  [inert] .workspace-view-navigation .workspace-view-underline {
     view-transition-name: none;
   }
 
