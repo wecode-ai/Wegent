@@ -7,7 +7,7 @@
 mod authority_batch;
 use super::runner_eligibility::{IssueSource, RevocationChecks, check_execution};
 use crate::project_execution::{Execution, unset};
-pub(super) use authority_batch::{AuthorityBatch, DeviceChecks};
+pub(super) use authority_batch::{AuthorityBatch, DeviceChecks, SweepRows};
 use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction, MysqlTransactionService};
 use chrono::Utc;
 use futures_util::future::BoxFuture;
@@ -154,6 +154,8 @@ async fn sweep_on(
                 let rows: Vec<ExecutionRow> = tx
                     .fetch_all(scan_statement(&project_filter(&project, None)), ())
                     .await?;
+                let mut issues = SweepRows::default();
+                let mut agents = SweepRows::default();
                 for row in rows {
                     let execution = QueueExecution::from_row(&row);
                     let row = Execution::from(row);
@@ -164,7 +166,7 @@ async fn sweep_on(
                             &TransactionView::new(tx, pool),
                             redis,
                             &execution,
-                            IssueSource::Sweep(authority),
+                            IssueSource::Sweep(authority, &mut issues, &mut agents),
                             None,
                             None,
                             false,

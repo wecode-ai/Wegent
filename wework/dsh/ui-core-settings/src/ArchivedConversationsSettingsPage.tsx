@@ -37,6 +37,7 @@ import {
   type ArchivedSourceFilter,
 } from './ArchivedConversationsSettingsContent'
 import {
+  beginArchivedCleanup,
   clearArchivedCleanupFailures,
   getArchivedBulkDeleteProgress,
   getArchivedCleanupError,
@@ -318,6 +319,7 @@ function ArchivedConversationsSettingsContent({
         const address = archivedConversationAddress(item)
         const receipt = await api.unarchiveConversation(address)
         if (!receipt.accepted) throw new Error(receipt.error ?? '')
+        clearArchivedCleanupFailures([itemAddressKey(item)])
         resource.forgetArchive(item)
         unmarkRuntimeConversationArchived(address)
         if (!resource.isActive()) return
@@ -387,7 +389,7 @@ function ArchivedConversationsSettingsContent({
     if (pendingDelete.type !== 'single' && pendingDelete.items.length === 0) return
     if (pendingDelete.type !== 'single' && getArchivedBulkDeleteProgress()?.running) return
     setOperationError(null)
-    clearArchivedCleanupFailures(
+    beginArchivedCleanup(
       (pendingDelete.type === 'single' ? [pendingDelete.item] : pendingDelete.items).map(
         itemAddressKey
       )

@@ -4049,6 +4049,7 @@
     "archived_bulk_delete_progress_dismiss": "关闭",
     "archived_bulk_delete_failed": "删除已归档任务失败",
     "archived_bulk_delete_failed_detail": "删除已归档任务失败：{{message}}",
+    "archived_cleanup_notice": "部分已归档任务未能删除。请前往「设置」中的「已归档任务」查看详情并重试。",
     "archived_cleanup_partial_failed": "部分文件清理失败：{{message}}",
     "plugin_settings_title": "插件与连接器",
     "plugin_settings_subtitle": "管理本地插件、技能和在线连接器",

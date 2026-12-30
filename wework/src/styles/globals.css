@@ -2556,13 +2556,37 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-/* Paint both divider segments from the content pane into the rail. */
-.workspace-split-header > .workspace-rail-expanded + *,
+/* Extend the rail color behind the rounded corner without moving the divider. */
+.workspace-split-header {
+  --workspace-corner-radius: 12px;
+}
+
+.workspace-split-header > .workspace-rail-expanded {
+  box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
+}
+
+.workspace-split-header > .workspace-rail-expanded + * {
+  border-top-left-radius: var(--workspace-corner-radius);
+  background-color: rgb(var(--color-bg-base));
+}
+
+/* Keep the stroke even around the curve and clip only the decoration, not the controls. */
+.workspace-split-header > .workspace-rail-expanded + *::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--workspace-corner-radius);
+  border-top-left-radius: inherit;
+  outline: 0.5px solid rgb(var(--color-text-primary) / 8%);
+  clip-path: inset(0 0 0 -1px);
+  pointer-events: none;
+}
+
 .workspace-split-header
   ~ [data-testid='app-route-host']
   :is(.desktop-workbench-frame, .web-workbench-main) {
   border-radius: 0;
-  box-shadow: -1px 0 rgb(var(--color-text-primary) / 12%);
+  box-shadow: -0.5px 0 rgb(var(--color-text-primary) / 8%);
 }
 
 /* The text travels within its native scroll range so manual input can take over anywhere. */
