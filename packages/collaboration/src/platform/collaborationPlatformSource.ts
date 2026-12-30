@@ -85,6 +85,7 @@ export function createCollaborationPlatformSource(
     workspaceNavigationContext: null,
     navigationProjects: [],
     navigationIncomplete: false,
+    navigationPending: false,
     projectLists: {},
     projects: [],
     projectIssues: {},
@@ -203,6 +204,8 @@ export function createCollaborationPlatformSource(
         executionEnvironments: [],
         agentScope: marketResources ? current.agentScope : 'all',
         resources: marketResources ?? emptyResources,
+        navigationPending: !cachedRoot,
+        navigationIncomplete: false,
         loading: Boolean(market && !marketResources),
         refreshing: false,
         projectLists: { ...projectLists },
@@ -235,6 +238,8 @@ export function createCollaborationPlatformSource(
         ...current,
         workspace: null,
         workspaceNavigationContext: null,
+        navigationPending: force || navigation.status !== 'complete',
+        navigationIncomplete: false,
         projects: [project],
         projectLists: {},
         navigationProjects: mergeNavigationProjects([[project], current.navigationProjects]),
@@ -273,6 +278,7 @@ export function createCollaborationPlatformSource(
             navigation.status = collections.complete ? 'complete' : 'partial'
             setState(current => ({
               ...current,
+              navigationPending: false,
               navigationIncomplete: !collections.complete,
             }))
           })
@@ -280,6 +286,7 @@ export function createCollaborationPlatformSource(
             if (isCurrent())
               setState(current => ({
                 ...current,
+                navigationPending: false,
                 navigationIncomplete: true,
               }))
           })
@@ -290,6 +297,7 @@ export function createCollaborationPlatformSource(
       if (!isCurrent()) return
       setState(current => ({
         ...current,
+        navigationPending: false,
         navigationIncomplete: true,
         projectLists: {},
         loading: false,
@@ -301,6 +309,8 @@ export function createCollaborationPlatformSource(
       setState(current => ({
         ...current,
         projectLists: { ...projectLists },
+        navigationPending: true,
+        navigationIncomplete: false,
         workspace: workspaceId ? current.workspace : null,
         workspaceNavigationContext: workspaceId ? current.workspaceNavigationContext : null,
         loading: workspaceId
@@ -329,6 +339,7 @@ export function createCollaborationPlatformSource(
         projectRetries.size > 0 || (primaryNavigationSettled && !workspacesComplete)
       const listState = () => ({
         projectLists: { ...projectLists },
+        navigationPending: !primaryNavigationSettled || projectsLoading(projectLists),
         navigationIncomplete: navigationIncomplete(),
       })
       const saveNavigation = (
@@ -524,6 +535,7 @@ export function createCollaborationPlatformSource(
         navigation.status = 'partial'
         setState(current => ({
           ...current,
+          navigationPending: false,
           navigationIncomplete: true,
           ...(!market && { loading: false, error: loadFailedMessage }),
         }))
@@ -620,6 +632,7 @@ export function createCollaborationPlatformSource(
       navigation.status = complete ? 'complete' : 'partial'
       setState(current => ({
         ...current,
+        navigationPending: false,
         navigationIncomplete: !complete,
         navigationProjects,
         projects: navigationProjects.filter(project => project.workspace_id === workspaceId),
@@ -753,6 +766,7 @@ export function createCollaborationPlatformSource(
       if (!isCurrent()) return
       setState(current => ({
         ...current,
+        navigationPending: false,
         loading: false,
         error: loadFailedMessage,
       }))

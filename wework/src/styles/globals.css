@@ -770,6 +770,17 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
       @apply sidebar-section-heading mx-0 min-h-6;
     }
 
+    .collaboration-workspace-section-heading:has(
+      .collaboration-project-section-toggle[aria-expanded='false']
+    ) {
+      @apply mb-0;
+    }
+
+    :is(.collaboration-group-tree, .collaboration-workspace-section-heading)
+      + .collaboration-workspace-section-heading {
+      @apply mt-6;
+    }
+
     .collaboration-workspace-section-actions,
     .collaboration-workspace-toggle {
       @apply right-0.5;
