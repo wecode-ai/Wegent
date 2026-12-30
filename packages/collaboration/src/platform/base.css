@@ -1226,7 +1226,7 @@
 .collaboration-project-create-responsibility:hover
   .collaboration-project-create-hover-editable
   > button,
-.collaboration-project-create-hover-editable:focus-within > button,
+.collaboration-project-create-hover-editable:focus-within > .collaboration-project-edit-button,
 .collaboration-project-create-squad-formation
   > div.is-squad
   .collaboration-group-roster-item:hover
