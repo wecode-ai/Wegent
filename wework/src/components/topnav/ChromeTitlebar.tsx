@@ -290,12 +290,25 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       className={cn(
         'flex h-full shrink-0 items-center gap-1 overflow-hidden pr-1',
         // Below md, reserve room for the window controls and four 44px targets in either state.
-        multiple && 'max-md:min-w-[18.75rem]',
-        !sidebarCollapsed && 'workspace-rail-expanded bg-[rgb(var(--color-sidebar))]'
+        multiple && 'max-md:min-w-[18.75rem]'
       )}
       data-testid="workspace-rail-header"
+      data-sidebar-collapsed={sidebarCollapsed || undefined}
       style={{ width: reserveRail ? width : 'auto' }}
     >
+      {/* Animate the split independently of the space reserved for tabs and window controls. */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-0 -z-10"
+        style={{ width }}
+      >
+        <div
+          className={cn(
+            'workspace-rail-surface sidebar-slide relative h-full bg-[rgb(var(--color-sidebar))]',
+            sidebarCollapsed ? 'invisible w-0' : 'w-full'
+          )}
+        />
+      </div>
       {children}
       <DesktopWindowControls
         sidebarCollapsed={sidebarCollapsed}
