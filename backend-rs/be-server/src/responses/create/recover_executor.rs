@@ -141,50 +141,6 @@ pub(crate) fn payload_reports_missing(payload: &Value) -> bool {
         .is_some_and(|message| message.contains("No pod found for executor"))
 }
 
-/// A detached chat turn has lost its creation session. Re-read the assistant
-/// and its associations before choosing a device route, without provisioning
-/// a managed executor that the device will replace.
-pub(super) async fn verify_device_chat_binding(
-    mysql: &MysqlService,
-    task_store: &Arc<dyn TaskStore>,
-    request: &ExecutionRequest,
-) -> Result<()> {
-    if !shell_supports_recovery(&request_shell_type(request))
-        || has_fork_workspace_archive(request.fork_runtime.as_ref())
-    {
-        return Ok(());
-    }
-    let binding = read_subscription_binding(mysql, task_store, request)
-        .await?
-        .context("assistant disappeared before device binding")?;
-    ensure!(
-        binding.task_id == request.task_id,
-        "assistant changed tasks before device binding"
-    );
-    Ok(())
-}
-
-async fn read_subscription_binding(
-    mysql: &MysqlService,
-    task_store: &Arc<dyn TaskStore>,
-    request: &ExecutionRequest,
-) -> MysqlResult<Option<RecoverySubtask>> {
-    let tables = task_store.table_templates();
-    let routed = mysql.route(ByTaskId(request.subtask_id as u64));
-    let row: Option<MysqlRow> = routed
-        .fetch_optional(
-            subtask_by_id_statement(tables.subtasks).replacen(
-                '?',
-                &request.subtask_id.to_string(),
-                1,
-            ),
-            (),
-        )
-        .await?;
-    let Some(row) = row else { return Ok(None) };
-    Ok(Some(decode_binding(row)))
-}
-
 #[tracing::instrument(skip_all, fields(task_id = request.task_id, subtask_id = request.subtask_id))]
 pub(crate) async fn recover_executor_if_needed(
     mysql: &MysqlService,
