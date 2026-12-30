@@ -88,13 +88,13 @@
 }
 
 .header .createAgent {
-  background: #405ee7;
-  color: white;
+  background: rgb(var(--color-primary));
+  color: rgb(var(--color-primary-contrast));
   gap: 4px;
 }
 
 .header .createAgent:hover {
-  background: #354fc8;
+  background: rgb(var(--color-primary) / 90%);
 }
 
 .settingsLine .adjust {
@@ -140,7 +140,7 @@
   width: 21px;
   height: 21px;
   flex: none;
-  color: #5269d8;
+  color: rgb(var(--color-link));
 }
 .profile .branch {
   position: absolute;
@@ -149,10 +149,14 @@
   color: rgb(var(--color-text-muted));
 }
 .agent:nth-of-type(3n) .agentIcon {
-  color: #148c85;
+  color: color-mix(
+    in srgb,
+    rgb(var(--color-success)) 65%,
+    rgb(var(--color-link))
+  );
 }
 .agent:nth-of-type(3n + 1) .agentIcon {
-  color: #9761ca;
+  color: rgb(var(--color-reasoning-ultra-text));
 }
 .profile:has(.methods):not(:has(.dutyText[aria-expanded='true'])) .metadata {
   display: none;
