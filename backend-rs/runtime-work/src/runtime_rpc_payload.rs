@@ -193,26 +193,34 @@ pub(super) fn needs_account_runtime_proxy(
 ) -> bool {
     REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
         && RUNTIME_MODEL_CONFIG_METHODS.contains(&method)
-        && next_payload_has_model_configs(payload)
+        && has_runtime_model_configs(payload)
 }
 
-/// `if not model_configs`: whether any model configuration is addressable.
-fn next_payload_has_model_configs(payload: &Value) -> bool {
-    match payload {
-        Value::Array(items) => items.iter().any(next_payload_has_model_configs),
-        Value::Object(object) => object.iter().any(|(key, item)| {
-            if RUNTIME_MODEL_CONFIG_KEYS.contains(&key.as_str()) && item.is_object() {
-                return true;
-            }
-            next_payload_has_model_configs(item)
+/// Check whether a runtime call needs an account proxy lookup.
+pub fn has_runtime_model_configs(payload: &Value) -> bool {
+    contains_config("", payload)
+}
+
+fn fixed_member(field: &str, index: usize, item: &Value) -> bool {
+    field == "bot" && index != 0 && item["fixed_cloud_model"] == true
+}
+
+fn contains_config(field: &str, value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().enumerate().any(|(i, item)| {
+            (fixed_member(field, i, item) && item["agent_config"]["env"].is_object())
+                || contains_config("", item)
         }),
+        Value::Object(object) => {
+            RUNTIME_MODEL_CONFIG_KEYS.contains(&field)
+                || object.iter().any(|(key, item)| contains_config(key, item))
+        }
         _ => false,
     }
 }
 
-/// `_runtime_model_configs` over `_set_runtime_proxy`: apply the proxy to every
-/// `model_config`/`modelConfig` object without descending into it.
-pub(super) fn apply_runtime_proxy(method: &str, payload: &mut Value, proxy_url: &str) {
+/// Apply the caller's account policy independently to each provider connection.
+pub fn apply_runtime_proxy(method: &str, payload: &mut Value, proxy_url: &str) {
     if method == CREATE_FROM_INTENT
         && let Some(object) = payload.as_object_mut()
     {
@@ -222,35 +230,39 @@ pub(super) fn apply_runtime_proxy(method: &str, payload: &mut Value, proxy_url: 
             json!({"url": (!proxy_url.is_empty()).then_some(proxy_url)}),
         );
     }
-    walk_model_configs(payload, &mut |model_config| {
-        set_runtime_proxy(model_config, proxy_url)
-    });
+    apply_model_proxies("", payload, proxy_url);
 }
 
-fn walk_model_configs(value: &mut Value, apply: &mut impl FnMut(&mut Map<String, Value>)) {
+fn apply_model_proxies(field: &str, value: &mut Value, proxy_url: &str) {
     match value {
         Value::Array(items) => {
-            for item in items {
-                walk_model_configs(item, apply);
+            for (i, item) in items.iter_mut().enumerate() {
+                // The leader uses model_config. Only authorized fixed members
+                // have an independent provider route in their environment.
+                if fixed_member(field, i, item)
+                    && let Some(env) = item
+                        .get_mut("agent_config")
+                        .and_then(|config| config.get_mut("env"))
+                        .and_then(Value::as_object_mut)
+                {
+                    set_provider_proxy(env, proxy_url);
+                }
+                apply_model_proxies("", item, proxy_url);
             }
         }
+        Value::Object(config) if RUNTIME_MODEL_CONFIG_KEYS.contains(&field) => {
+            set_runtime_proxy(config, proxy_url);
+        }
         Value::Object(object) => {
-            for (key, item) in object.iter_mut() {
-                if RUNTIME_MODEL_CONFIG_KEYS.contains(&key.as_str())
-                    && let Value::Object(model_config) = item
-                {
-                    apply(model_config);
-                    continue;
-                }
-                walk_model_configs(item, apply);
+            for (key, item) in object {
+                apply_model_proxies(key, item, proxy_url);
             }
         }
         _ => {}
     }
 }
 
-/// `_set_runtime_proxy`.
-pub(super) fn set_runtime_proxy(model_config: &mut Map<String, Value>, proxy_url: &str) {
+fn set_provider_proxy(model_config: &mut Map<String, Value>, proxy_url: &str) -> bool {
     let proxy_url = if uses_backend_model_gateway(model_config) {
         ""
     } else {
@@ -264,6 +276,11 @@ pub(super) fn set_runtime_proxy(model_config: &mut Map<String, Value>, proxy_url
         model_config.insert("proxy".to_string(), json!({"url": proxy_url}));
     }
 
+    !proxy_url.is_empty()
+}
+
+pub(super) fn set_runtime_proxy(model_config: &mut Map<String, Value>, proxy_url: &str) {
+    let has_proxy = set_provider_proxy(model_config, proxy_url);
     let runtime_config = model_config
         .remove("runtimeConfig")
         .filter(Value::is_object)
@@ -281,11 +298,8 @@ pub(super) fn set_runtime_proxy(model_config: &mut Map<String, Value>, proxy_url
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    codex.insert("use_proxy".to_string(), Value::Bool(!proxy_url.is_empty()));
-    codex.insert(
-        "proxy_configured".to_string(),
-        Value::Bool(!proxy_url.is_empty()),
-    );
+    codex.insert("use_proxy".to_string(), Value::Bool(has_proxy));
+    codex.insert("proxy_configured".to_string(), Value::Bool(has_proxy));
     runtime_config.insert("codex".to_string(), Value::Object(codex));
     model_config.insert("runtime_config".to_string(), Value::Object(runtime_config));
 }
@@ -311,32 +325,20 @@ fn uses_backend_model_gateway(model_config: &Map<String, Value>) -> bool {
     else {
         return false;
     };
-    url_path(base_url).is_some_and(|path| path == MODEL_GATEWAY_PATH)
+    url_path(base_url) == MODEL_GATEWAY_PATH
         && headers.as_object().is_some_and(|headers| {
             headers
                 .keys()
-                .any(|key| key.to_lowercase() == "x-wegent-model-type")
+                .any(|key| key.eq_ignore_ascii_case("x-wegent-model-type"))
         })
 }
 
-/// `urlsplit(base_url).path.rstrip("/")`; `None` is the source's `ValueError`.
-pub(super) fn url_path(base_url: &str) -> Option<String> {
-    let after_scheme = match base_url.split_once("://") {
-        Some((_, rest)) => rest,
-        None => base_url,
-    };
-    // A URL without an authority (`//host/path`) keeps the source's split.
-    let path = match after_scheme.find('/') {
-        Some(index) => &after_scheme[index..],
-        None => return Some(String::new()),
-    };
-    let path = path.split(['?', '#']).next().unwrap_or(path);
-    let trimmed = path.trim_end_matches('/');
-    // `urlsplit` rejects a netloc that cannot be parsed; the relay only ever
-    // sees absolute model base URLs, so an empty result stays the root path.
-    Some(if trimmed.is_empty() {
-        String::new()
-    } else {
-        trimmed.to_string()
-    })
+/// Compare the path of the provider URL, never a URL in its query or fragment.
+pub(super) fn url_path(base_url: &str) -> &str {
+    let base = base_url.split(['?', '#']).next().unwrap_or_default();
+    let authority = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let authority = authority.strip_prefix("//").unwrap_or(authority);
+    authority
+        .find('/')
+        .map_or("", |i| authority[i..].trim_end_matches('/'))
 }

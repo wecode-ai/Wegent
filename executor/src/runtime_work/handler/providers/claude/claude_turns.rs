@@ -19,6 +19,9 @@ use crate::{
 
 use super::control::connection_events::goal_identity;
 use super::*;
+#[cfg(test)]
+use crate::agents::claude_model_proxy::apply_claude_proxy_environment;
+use crate::agents::claude_model_proxy::prepare_claude_model_proxy;
 pub(super) use protected_launch::{
     supports_protected_delegation, supports_protected_turn, PROTECTED_CLAUDE_SESSION,
 };
@@ -1490,52 +1493,6 @@ fn apply_claude_stand_in_policy_update(request: &mut ExecutionRequest) -> bool {
         _ => {}
     }
     true
-}
-
-fn prepare_claude_model_proxy(
-    request: &mut ExecutionRequest,
-) -> Result<Option<local_model_proxy::HarnessTurnRoute>, String> {
-    let Some(upstream) = local_model_proxy::upstream_from_model_config(&request.model_config)?
-    else {
-        return Ok(None);
-    };
-    let Some(model_config) = request.model_config.as_object_mut() else {
-        return Ok(None);
-    };
-    let proxy = local_model_proxy::HarnessTurnRoute::messages(upstream)
-        .map_err(|error| format!("Could not open Claude model proxy: {error}"))?;
-    model_config.insert(
-        "base_url".to_owned(),
-        Value::String(proxy.base_url().to_owned()),
-    );
-    model_config.insert(
-        "api_key".to_owned(),
-        Value::String(local_model_proxy::API_KEY.to_owned()),
-    );
-    apply_claude_proxy_environment(model_config, proxy.base_url());
-    Ok(Some(proxy))
-}
-
-fn apply_claude_proxy_environment(model_config: &mut serde_json::Map<String, Value>, url: &str) {
-    let env = model_config
-        .entry("env".to_owned())
-        .or_insert_with(|| Value::Object(Default::default()));
-    if !env.is_object() {
-        *env = Value::Object(Default::default());
-    }
-    let env = env
-        .as_object_mut()
-        .expect("Claude model environment should be an object");
-    for (key, value) in [
-        ("ANTHROPIC_API_KEY", local_model_proxy::API_KEY),
-        ("ANTHROPIC_AUTH_TOKEN", local_model_proxy::API_KEY),
-        ("ANTHROPIC_BASE_URL", url),
-        ("CLAUDE_CODE_USE_BEDROCK", "0"),
-        ("CLAUDE_CODE_USE_FOUNDRY", "0"),
-        ("CLAUDE_CODE_USE_VERTEX", "0"),
-    ] {
-        env.insert(key.to_owned(), Value::String(value.to_owned()));
-    }
 }
 
 fn prepare_claude_cloud_model_route(

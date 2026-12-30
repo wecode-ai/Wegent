@@ -142,6 +142,7 @@ mod memory_review;
 mod native_provider;
 mod native_roles;
 mod supervisor_review;
+#[cfg(test)]
 use native_roles::coordinate_role_overrides;
 pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
@@ -5308,6 +5309,7 @@ struct CodexLaunchConfig {
     model_provider: Option<String>,
     inference_model_provider: Option<String>,
     thread_model: Option<String>,
+    member_routes: local_model_proxy::MemberRoutes,
     auth_mode: Option<CodexAuthMode>,
     env: BTreeMap<String, String>,
     user_developer_instructions: String,
@@ -5470,7 +5472,11 @@ fn build_codex_launch_config_with_route_scope(
         .extend(codex_collaboration_config_overrides(request));
     launch_config
         .config_overrides
-        .extend(coordinate_role_overrides(request, &codex_home)?);
+        .extend(native_roles::compile_roles(
+            request,
+            &codex_home,
+            &mut launch_config.member_routes,
+        )?);
     launch_config
         .config_overrides
         .extend(codex_model_config_overrides(&request.model_config));
@@ -5608,11 +5614,12 @@ fn configure_codex_router(
             ("auth_present", (!upstream.api_key.is_empty()).to_string()),
         ],
     );
-    let local_token = local_model_proxy::register_codex_route(
+    let local_token = local_model_proxy::register_codex_team_route(
         task_id,
         upstream,
         vision_sidecar,
         gateway_credentials,
+        std::mem::take(&mut launch_config.member_routes),
     );
     if model_switched {
         local_model_proxy::mark_model_switch(&local_token);

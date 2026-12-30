@@ -1,5 +1,6 @@
 // GitHub protocol integration. Only GitHub responses and model inference are simulated.
 import assert from 'node:assert/strict'
+import { ExecutorRpcError } from './executor-rpc.mjs'
 import { createMergeProtocol } from './github-merge-protocol.mjs'
 import { findEventFact, PREEXISTING_CHECKS_TOPIC } from './conversation-event-model.mjs'
 import { readConversationEventReceipt, readMergeReceipts } from './conversation-event-receipt.mjs'
@@ -243,9 +244,25 @@ export async function createMergeStory(options, marker) {
 
     async function change(expected) {
       const round = first.deliveries.length
+      const subscription = address(first)
+      assert.equal(receipt(first, round - 1).status, 'armed')
       if (expected.review) github.addReview()
       else github.setStatus(expected)
-      await refresh(first)
+      // Automatic collection can activate this exact wait while the desktop
+      // resolves the RPC origin. A consumed wait cannot be refreshed again.
+      try {
+        await call('runtime.connections.observations.refresh', subscription)
+      } catch (error) {
+        if (
+          !(error instanceof ExecutorRpcError) ||
+          error.rpcCode !== 'invalid_event_subscription' ||
+          error.rpcMessage !== 'This observation is no longer active'
+        )
+          throw error
+        const consumed = receipt(first, round - 1)
+        assert.equal(consumed?.status, 'delivered')
+        assert.ok(consumed.operationId)
+      }
       return delivered(first, round, expected)
     }
     const changed = { ...initial, checkId: 'check-two' }

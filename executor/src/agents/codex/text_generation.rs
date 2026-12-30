@@ -271,5 +271,13 @@ mod tests {
             .contains("Unrelated workspace instructions"));
         let params = turn_start_params("thread", &request, &config, Vec::new());
         assert_eq!(params["environments"], json!([]));
+
+        let mut bot_turn = request;
+        bot_turn.bot = json!([{"system_prompt":"Reply with the configured marker."}]);
+        let params = thread_start_params(&bot_turn, &config);
+        let instructions = params["developerInstructions"].as_str().unwrap();
+        assert!(instructions.contains("Reply with the configured marker."));
+        assert!(instructions.contains("Do not execute actions or call tools."));
+        assert!(!instructions.contains("Unrelated workspace instructions"));
     }
 }
