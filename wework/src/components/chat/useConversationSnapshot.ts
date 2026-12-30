@@ -4,7 +4,7 @@ import { runtimeTurnTailRevisionKey } from '@wegent/chat-core/runtime-conversati
 import { hasStableAssistantPreview } from '@wegent/collaboration/conversation'
 import type { PaneTranscript } from '@/components/layout/workbenchPaneConversationPresentation'
 
-export type LiveTranscript = Pick<PaneTranscript, 'subscribe' | 'getSnapshot'>
+export type LiveTranscript = Pick<PaneTranscript, 'subscribe' | 'getSnapshot' | 'flushPending'>
 type Snapshot = ReturnType<LiveTranscript['getSnapshot']>
 
 const noTranscript = () => null
@@ -64,6 +64,11 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
     isPublished: (value: Snapshot) => value === list,
     subscribe(listener: () => void) {
       const flush = (atDeadline = false) => {
+        if (atDeadline) {
+          source.flushPending?.()
+          // A structural update can flush synchronously during publication.
+          if (timer === undefined) return
+        }
         const latest = source.getSnapshot()
         const tail = latest.messages.at(-1)
         const wasBatched = batched
