@@ -1,5 +1,8 @@
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
-import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
+import {
+  INTERACTIONS_PATH,
+  INTERACTIONS_TAB_ID,
+} from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export const DEFAULT_AVAILABLE_KINDS: WorkspaceTabKind[] = ['task', 'board', 'agent', 'auxiliary']
@@ -73,6 +76,18 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
 
 export function primaryWorkspaceTab(tabs: readonly WorkspaceTab[], kind: MainKind) {
   return indexTabs(tabs).primary[kind]
+}
+
+// Sidebar-only destinations keep the current content surface until it closes.
+export function workspaceBackdropId(
+  previous: { activeTabId: string; backdropId?: string },
+  tabs: readonly WorkspaceTab[],
+  activeTabId: string
+) {
+  const active = workspaceTabForId(tabs, activeTabId)
+  if (!active?.contentRoute.startsWith(INTERACTIONS_PATH)) return undefined
+  const id = previous.backdropId ?? previous.activeTabId
+  return id !== activeTabId && workspaceTabForId(tabs, id) ? id : undefined
 }
 
 export function isMainWorkspaceTab(tabs: readonly WorkspaceTab[], id: string) {

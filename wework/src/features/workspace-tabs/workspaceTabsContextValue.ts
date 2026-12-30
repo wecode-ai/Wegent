@@ -5,6 +5,7 @@ import type { createWorkspaceTabsSession } from './workspaceTabsSession'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export interface WorkspaceTabsContextValue {
+  backdrop?: WorkspaceTab
   display?: WorkspaceDisplayTabs
   previousTaskView?: WorkspaceTab
   tabs: WorkspaceTab[]

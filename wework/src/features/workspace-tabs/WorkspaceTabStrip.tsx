@@ -288,7 +288,8 @@ export function WorkspaceTabStrip({
   const agentAvailable = Boolean(cloud.isConnected && cloud.webUrl)
   const assignmentCount = useContext(AssignmentCountContext)
   const issueAssignmentCount = unified ? null : assignmentCount
-  const { activeTab, display, selectTab, closeTab, restoreClosedTab, moveTab } = useWorkspaceTabs()
+  const { activeTab, backdrop, display, selectTab, closeTab, restoreClosedTab, moveTab } =
+    useWorkspaceTabs()
   const [focusedTabId, setFocusedTabId] = useState<string | null>(null)
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null)
   const session = useWorkspaceTabsSession()
@@ -296,7 +297,7 @@ export function WorkspaceTabStrip({
     () => session.observeAvailableTabs(availableKinds),
     [session, availableKinds]
   )
-  const { tabs: allowedTabs, activeTabId: visibleActiveTabId } = useSyncExternalStore(
+  const { tabs: allowedTabs, activeTabId: availableActiveTabId } = useSyncExternalStore(
     availableTabs.subscribe,
     availableTabs.getSnapshot,
     availableTabs.getSnapshot
@@ -310,6 +311,8 @@ export function WorkspaceTabStrip({
     if (display && visibleTabs === display.tabs) return display.positions
     return new Map(visibleTabs.map((tab, index) => [tab.id, index]))
   }, [display, visibleTabs])
+  const visibleActiveTabId =
+    backdrop && positions.has(backdrop.id) ? backdrop.id : availableActiveTabId
   const rovingTabId =
     focusedTabId && positions.has(focusedTabId) ? focusedTabId : visibleActiveTabId
   const revealTabIndex = positions.get(rovingTabId) ?? -1
@@ -347,7 +350,7 @@ export function WorkspaceTabStrip({
       if (platform === 'win') event.stopPropagation()
       if (
         event.repeat ||
-        (platform !== 'linux' && requestWorkspaceClose(activeTab, visibleTabs.length))
+        (platform !== 'linux' && requestWorkspaceClose(backdrop ?? activeTab, visibleTabs.length))
       )
         return
       closeTab(visibleActiveTabId)

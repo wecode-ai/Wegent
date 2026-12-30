@@ -178,10 +178,14 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
   )
 
   const unified = useUnifiedWorkspace()
+  const backdrop =
+    unified && !state.focused && state.backdropId
+      ? workspaceTabForId(state.tabs, state.backdropId)
+      : undefined
+  const contentId = backdrop?.id ?? activeTab.id
   const display = useMemo(
-    () =>
-      unified ? workspaceDisplayTabs(state.tabs, activeTab.id, state.lastMainTabId) : undefined,
-    [unified, state.tabs, activeTab.id, state.lastMainTabId]
+    () => (unified ? workspaceDisplayTabs(state.tabs, contentId, state.lastMainTabId) : undefined),
+    [unified, state.tabs, contentId, state.lastMainTabId]
   )
   const removeTab = useCallback(
     (type: 'close' | 'detach', tabId: string) => {
@@ -262,6 +266,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
   const value = useMemo<WorkspaceTabsContextValue>(
     () => ({
       ...state,
+      backdrop,
       display,
       activeTabId: activeTab.id,
       activeTab,
@@ -278,6 +283,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     }),
     [
       activeTab,
+      backdrop,
       closeOtherTabs,
       closeTab,
       detachTab,

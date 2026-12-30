@@ -1,3 +1,4 @@
+import { BackdropHeaderContext } from '@/components/topnav/workspaceTabPortalOwnership'
 import {
   useCallback,
   useMemo,
@@ -332,7 +333,7 @@ export function DesktopWorkbenchLayoutView({
       onLogout={onLogout}
     />
   )
-  return (
+  const layout = (
     <div className="relative flex h-full overflow-hidden bg-transparent text-text-primary">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!routeWorkItemsOpen && <WorkbenchBackground />}
@@ -693,5 +694,14 @@ export function DesktopWorkbenchLayoutView({
         }}
       />
     </div>
+  )
+  const retained = ownedWorkspaceTab != null && ownedWorkspaceTab === workspaceTabs?.backdrop
+  const view = routeWorkItemsOpen ? 'board' : standInOpen ? 'assistant' : 'task'
+  return (
+    <BackdropHeaderContext.Provider
+      value={retained && !settingsOpen && !taskBoardOpen ? view : null}
+    >
+      {layout}
+    </BackdropHeaderContext.Provider>
   )
 }

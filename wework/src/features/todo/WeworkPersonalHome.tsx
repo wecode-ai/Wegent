@@ -1,3 +1,4 @@
+import { useWorkbenchHeaderVisible } from '@/components/topnav/workspaceTabPortalOwnership'
 import { ActiveIssuePage } from './DesktopCollaborationShell'
 import { IndependentIssueDialog } from './IssueEditorViews'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
@@ -130,7 +131,8 @@ export function WeworkPersonalHome({
 }) {
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
-  const workbenchHeaderSlot = useMyWorkHeaderSlot(active && isDesktop)
+  const headerVisible = useWorkbenchHeaderVisible('board', active)
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(headerVisible && isDesktop)
   const panelId = useId()
   // Mount the project editor on demand, then keep local drafts and attachments across toggles.
   const [composerOpen, setComposerOpen] = useState<boolean>()
@@ -568,7 +570,7 @@ export function WeworkPersonalHome({
               {t('personalHome.backToIssues')}
             </ControlButton>
           )}
-          <WorkbenchSideHeaderPortal active={desktopSidebarActive}>
+          <WorkbenchSideHeaderPortal active={headerVisible && isDesktop && !sidebarCollapsed}>
             <TabsRoot
               value={`${panelId}-${activeTab}-tab`}
               onValueChange={next => {

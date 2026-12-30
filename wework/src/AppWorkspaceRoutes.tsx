@@ -756,7 +756,6 @@ export function AppRoutes({
     [openTabs, mountedTabs.ids, firstVisit]
   )
   const nextNativeWorkbenchKinds = mountedTabs.nativeWorkbenchKinds
-  const unified = useUnifiedWorkspace()
 
   if (path === '/login') {
     return <LoginPage />
@@ -826,12 +825,7 @@ export function AppRoutes({
   }
 
   if (!workspaceTabs) return null
-  const backdropId =
-    unified &&
-    !workspaceTabs.focusedWindow &&
-    workspaceTabs.activeTab.contentRoute.startsWith(INTERACTIONS_PATH)
-      ? mountedTabs.lastWorkspaceId
-      : undefined
+  const backdropId = workspaceTabs.backdrop?.id
   const cloudWebUrl = cloudConnection.webUrl
     ? buildCloudAppUrl(cloudConnection.webUrl, cloudConnection.token)
     : cloudConnection.webUrl
