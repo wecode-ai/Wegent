@@ -113,8 +113,8 @@ function PendingViewTab({ tabId }: { tabId?: string }) {
   )
 }
 
-const viewClass =
-  'flex min-w-0 items-center justify-center gap-1 px-0.5 text-base hover:bg-sidebar-hover md:min-h-8 [@container(width<260px)]:gap-0.5 [@container(width<260px)]:px-0 [@container(width<260px)]:text-sm'
+const viewText = 'text-base [@container(width<260px)]:text-sm'
+const viewClass = `flex min-w-0 items-center justify-center gap-0.5 px-0 hover:bg-sidebar-hover md:min-h-8 ${viewText}`
 
 export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
   const { t } = useTranslation('common')
@@ -145,7 +145,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
   ] as const
   return (
     <div
-      className="workspace-view-navigation flex shrink-0 flex-col gap-1 pt-0.5 md:gap-1.5"
+      className="workspace-view-navigation flex shrink-0 flex-col gap-1 pt-0.5 md:gap-1.5 [container-type:inline-size]"
       ref={navigation}
       data-testid="desktop-view-navigation"
     >
@@ -173,11 +173,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
         }}
         render={<div className="contents" />}
       >
+        {/* Share space evenly across the three short labels and bound the longer Pending tab. */}
         <TabsList
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="mx-1 grid grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.25fr)] items-center gap-0 [container-type:inline-size]"
+          className={`mx-1 grid grid-cols-[repeat(3,minmax(0,1fr))_minmax(min(5.5em,30%),1fr)] items-center gap-0 ${viewText}`}
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab

@@ -2371,7 +2371,7 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
       let completedExecutionId: number | undefined
       let taskId: number | undefined
       try {
-        const { teamId, leader, worker } = await createClaudeCoordinateTeam(
+        const { teamId, leader, worker, follower } = await createClaudeCoordinateTeam(
           api,
           name,
           CLAUDE_SHELL_NAME,
@@ -2383,6 +2383,8 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
         const prompt = 'Delegate the verification for ' + name
         const assignment = 'Verify the calculation for ' + name
         const child = 'Verified by worker ' + name
+        const followerAssignment = 'Review the verification plan for ' + name
+        const followerReply = 'Reviewed by device-following Bot ' + name
         const final = 'Subscription verification complete ' + name
         const leaderTool = 'mcp__' + leader.serverId + '__' + leader.tool
         const workerTool = 'mcp__' + worker.serverId + '__' + worker.tool
@@ -2390,6 +2392,7 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
           { toolCalls: [{ toolName: workerTool, arguments: { code: '6 * 14' } }] },
           { responseContent: child },
         ])
+        await configureToolScenario(request, follower.prompt, [{ responseContent: followerReply }])
         await configureToolScenario(request, prompt, [
           {
             toolCalls: [
@@ -2415,6 +2418,19 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
                   description: 'Verify with the worker',
                   subagent_type: worker.agent,
                   prompt: assignment,
+                  run_in_background: false,
+                },
+              },
+            ],
+          },
+          {
+            toolCalls: [
+              {
+                toolName: 'Agent',
+                arguments: {
+                  description: 'Review with the device-following Bot',
+                  subagent_type: follower.agent,
+                  prompt: followerAssignment,
                   run_in_background: false,
                 },
               },
@@ -2477,7 +2493,9 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
           )
           .toBe('COMPLETED')
         completedExecutionId = executionId
-        const detail = await api.get('/api/tasks/' + taskId)
+        const detail = await api.get<{
+          subtasks: Array<{ role: string; result?: { value?: string } }>
+        }>('/api/tasks/' + taskId)
         expect(detail.data).toMatchObject({
           status: 'COMPLETED',
           subtasks: expect.arrayContaining([
@@ -2494,13 +2512,31 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
             }),
           ]),
         })
+        const reply = detail.data?.subtasks.find(subtask => subtask.role === 'ASSISTANT')?.result
+          ?.value
+        expect(reply).not.toMatch(/capability_mode|different Bot capability modes/)
         const bodies = (await loadCapturedModelRequests(request)).map(c => c.body)
         const parent = bodies.filter(body => JSON.stringify(body).includes(prompt))
         const member = bodies.filter(body => {
           const text = JSON.stringify(body)
           return text.includes(assignment) && text.includes(worker.prompt) && !text.includes(prompt)
         })
+        const followerRequests = bodies.filter(body => {
+          const text = JSON.stringify(body)
+          return (
+            text.includes(followerAssignment) &&
+            text.includes(follower.prompt) &&
+            !text.includes(prompt)
+          )
+        })
         expect(JSON.stringify(parent)).toContain(child)
+        expect(JSON.stringify(parent)).toContain(followerReply)
+        expect(followerRequests.length).toBeGreaterThan(0)
+        expect(
+          followerRequests
+            .flatMap(modelToolDefinitions)
+            .some(tool => [leader.serverId, worker.serverId].some(id => tool.name.includes(id)))
+        ).toBe(false)
         expect(JSON.stringify(parent)).toContain(leader.marker)
         expect(JSON.stringify(member)).toContain(worker.marker)
         expect(JSON.stringify(member)).not.toContain(leader.marker)
