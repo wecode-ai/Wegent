@@ -678,11 +678,12 @@ export function createDesktopScenario({
         'The interrupted reply must reopen as failed'
       )
       const conversationsDir = join(defaultProfileDir, 'antigravity-acp', 'conversations')
-      const listConversationDbs = async () =>
-        (await readdir(conversationsDir).catch(() => []))
-          .filter(name => name.endsWith('.db'))
-          .sort()
-      const conversationDbsBeforeResume = await listConversationDbs()
+      const brainDir = join(defaultProfileDir, 'antigravity-acp', 'brain')
+      const snapshotForkArtifacts = async () => ({
+        conversations: (await readdir(conversationsDir).catch(() => [])).sort(),
+        brain: (await readdir(brainDir).catch(() => [])).sort(),
+      })
+      const artifactsBeforeResume = await snapshotForkArtifacts()
       await sendTask(replyPrompt(reply))
       await control.command('waitFor', ASSISTANT, {
         text: reply,
@@ -699,9 +700,9 @@ export function createDesktopScenario({
       )
       assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
       assert.deepEqual(
-        await listConversationDbs(),
-        conversationDbsBeforeResume,
-        'Antigravity reply prediction must remove temporary forked conversation databases'
+        await snapshotForkArtifacts(),
+        artifactsBeforeResume,
+        'Antigravity reply prediction must remove temporary forked conversation and brain artifacts'
       )
       await assert.rejects(access(artifact), { code: 'ENOENT' })
       await capture('antigravity-03-native-session-resumed.png')

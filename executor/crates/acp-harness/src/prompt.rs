@@ -96,7 +96,7 @@ async fn receive(
                 }
             }
             _ = wait_for_cancel(cancel_deadline), if cancel_deadline.is_some() => {
-                session.close();
+                session.close_and_wait().await;
                 return Err(AcpError::Timeout("cancelling the agent prompt"));
             }
         }

@@ -299,6 +299,15 @@ pub struct AcpSession {
     ready: bool,
 }
 
+struct OpenedSession {
+    live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
+    initialization: Value,
+    metadata: Value,
+    models: Models,
+    modes: SessionModes,
+    session_id: String,
+}
+
 #[derive(Clone, Copy)]
 pub enum SessionStart<'a> {
     New,
@@ -326,9 +335,52 @@ impl AcpSession {
     }
 
     pub async fn open(launch: &Launch, start: SessionStart<'_>) -> Result<Self, AcpError> {
+        Self::open_with_session_observer(launch, start, |_| {}).await
+    }
+
+    pub async fn open_with_session_observer(
+        launch: &Launch,
+        start: SessionStart<'_>,
+        mut on_session_id: impl FnMut(&str),
+    ) -> Result<Self, AcpError> {
         let (mut transport, initialization) = initialize(launch).await?;
+        let setup = Self::open_initialized(
+            &mut transport,
+            launch,
+            start,
+            initialization,
+            &mut on_session_id,
+        )
+        .await;
+        match setup {
+            Ok(opened) => Ok(Self {
+                live_mcp: opened.live_mcp,
+                transport,
+                initialization: opened.initialization,
+                metadata: opened.metadata,
+                models: opened.models,
+                modes: opened.modes,
+                profile: launch.profile,
+                session_id: opened.session_id,
+                next_permission_id: 0,
+                ready: true,
+            }),
+            Err(error) => {
+                transport.close_and_wait().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn open_initialized(
+        transport: &mut Transport,
+        launch: &Launch,
+        start: SessionStart<'_>,
+        initialization: Value,
+        on_session_id: &mut impl FnMut(&str),
+    ) -> Result<OpenedSession, AcpError> {
         if launch.gemini_proxy {
-            providers::authenticate_gemini(&mut transport, &initialization).await?;
+            providers::authenticate_gemini(transport, &initialization).await?;
         }
         if launch
             .read_only
@@ -363,6 +415,10 @@ impl AcpSession {
             .to_str()
             .ok_or(AcpError::InvalidResponse("workspace path must be UTF-8"))?;
         let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
+        let fork_parent = match start {
+            SessionStart::Fork { parent, .. } => Some(parent),
+            _ => None,
+        };
         let method = match start {
             SessionStart::New => "session/new",
             SessionStart::Resume(id) => {
@@ -382,11 +438,21 @@ impl AcpSession {
             }
         };
         let mut updates = Value::Null;
-        let mut metadata = complete_request(&mut transport, method, params, |frame| {
+        let mut metadata = complete_request(transport, method, params, |frame| {
+            if let Some(id) = frame["sessionId"].as_str() {
+                if fork_parent.is_none_or(|parent| id != parent) {
+                    on_session_id(id);
+                }
+            }
             remember_setup_update(&mut updates, frame);
         })
         .await?;
         let returned = metadata.get("sessionId");
+        if let Some(id) = returned.and_then(Value::as_str) {
+            if fork_parent.is_none_or(|parent| id != parent) {
+                on_session_id(id);
+            }
+        }
         let session_id = match start {
             SessionStart::Resume(expected) => {
                 if returned.is_some_and(|actual| actual.as_str() != Some(expected)) {
@@ -410,19 +476,16 @@ impl AcpSession {
         apply_setup_updates(&mut metadata, updates, &session_id);
         let models = launch.profile.models(&metadata);
         let modes = SessionModes::from_metadata(&metadata);
-        Ok(Self {
-            live_mcp: resume_method(capabilities)
-                .is_none()
-                .then(|| launch.mcp_servers.clone()),
-            transport,
+        let live_mcp = resume_method(capabilities)
+            .is_none()
+            .then(|| launch.mcp_servers.clone());
+        Ok(OpenedSession {
+            live_mcp,
             initialization,
             metadata,
             models,
             modes,
-            profile: launch.profile,
             session_id,
-            next_permission_id: 0,
-            ready: true,
         })
     }
 
@@ -484,7 +547,7 @@ impl AcpSession {
         let response = match complete_request(&mut self.transport, method, params, |_| {}).await {
             Ok(response) => response,
             Err(error) => {
-                self.close();
+                self.close_and_wait().await;
                 return Err(error);
             }
         };
@@ -525,7 +588,7 @@ impl AcpSession {
                 Ok(())
             }
             Err(error) => {
-                self.close();
+                self.close_and_wait().await;
                 Err(error)
             }
         }
@@ -545,7 +608,7 @@ impl AcpSession {
         if result.is_ok() {
             self.ready = true;
         } else {
-            self.close();
+            self.close_and_wait().await;
         }
         result
     }
@@ -553,6 +616,11 @@ impl AcpSession {
     pub fn close(&mut self) {
         self.ready = false;
         self.transport.close();
+    }
+
+    pub async fn close_and_wait(&mut self) {
+        self.ready = false;
+        self.transport.close_and_wait().await;
     }
 
     fn refresh_config_options(&mut self, options: Value) {

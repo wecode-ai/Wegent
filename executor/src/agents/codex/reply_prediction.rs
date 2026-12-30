@@ -378,10 +378,6 @@ fn unwrap_single_markdown_fence(content: &str) -> &str {
     let Some(inner) = body.strip_suffix("```") else {
         return trimmed;
     };
-    // Only unwrap a single top-level fence; reject prose or multiple fenced blocks.
-    if inner.contains("```") {
-        return trimmed;
-    }
     inner.trim()
 }
 
@@ -470,6 +466,21 @@ mod tests {
             parse_prediction(r#"{"suggestion":null}"#).unwrap(),
             json!({"suggestion": null})
         );
+        let fenced_with_code = concat!(
+            "```json\n",
+            r#"{"suggestion":"Run ```rust\nfn main() {}\n``` next"}"#,
+            "\n```"
+        );
+        assert_eq!(
+            parse_prediction_text(fenced_with_code, true).unwrap(),
+            json!({"suggestion": "Run ```rust\nfn main() {}\n``` next"})
+        );
+        assert!(parse_prediction_text(fenced_with_code, false).is_err());
+        assert!(parse_prediction_text(
+            "```json\n{\"suggestion\":\"a\"}\n```\n```json\n{\"suggestion\":\"b\"}\n```",
+            true
+        )
+        .is_err());
         for value in ["请继续", "{}", r#"{"suggestion":42}"#] {
             assert!(parse_prediction(value).is_err());
         }

@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -20,6 +25,7 @@ use crate::runtime_work::handler::{
 };
 
 const PREDICTION_TIMEOUT: Duration = Duration::from_secs(30);
+const FORK_CANCEL_GRACE: Duration = Duration::from_secs(2);
 const CANCEL_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PREDICTION_OUTPUT_BYTES: usize = 64 * 1024;
 
@@ -102,7 +108,7 @@ pub(in crate::runtime_work::handler) fn extract_source(
 struct ForkCleanupGuard {
     gemini_home: Option<PathBuf>,
     parent_session_id: String,
-    fork_session_id: Option<String>,
+    fork_session_ids: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl ForkCleanupGuard {
@@ -110,30 +116,60 @@ impl ForkCleanupGuard {
         Self {
             gemini_home,
             parent_session_id,
-            fork_session_id: None,
+            fork_session_ids: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 
-    fn record_fork(&mut self, fork_session_id: String) {
-        self.fork_session_id = Some(fork_session_id);
+    fn observer(&self) -> impl FnMut(&str) {
+        let recorded = Arc::clone(&self.fork_session_ids);
+        let parent = self.parent_session_id.clone();
+        move |session_id: &str| {
+            let trimmed = session_id.trim();
+            if !trimmed.is_empty() && trimmed != parent {
+                if let Ok(mut ids) = recorded.lock() {
+                    ids.insert(trimmed.to_owned());
+                }
+            }
+        }
     }
 
-    fn take_pending(&mut self) -> Option<(PathBuf, String, String)> {
+    fn record_fork(&self, fork_session_id: String) {
+        let trimmed = fork_session_id.trim();
+        if !trimmed.is_empty() && trimmed != self.parent_session_id {
+            if let Ok(mut ids) = self.fork_session_ids.lock() {
+                ids.insert(trimmed.to_owned());
+            }
+        }
+    }
+
+    fn take_pending(&mut self) -> Option<(PathBuf, String, Vec<String>)> {
         let gemini_home = self.gemini_home.take()?;
-        let fork_session_id = self.fork_session_id.take()?;
-        Some((gemini_home, self.parent_session_id.clone(), fork_session_id))
+        let ids: Vec<String> = self
+            .fork_session_ids
+            .lock()
+            .ok()
+            .map(|mut set| std::mem::take(&mut *set).into_iter().collect())
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return None;
+        }
+        Some((gemini_home, self.parent_session_id.clone(), ids))
     }
 }
 
 impl Drop for ForkCleanupGuard {
     fn drop(&mut self) {
-        if let Some((gemini_home, parent_session_id, fork_session_id)) = self.take_pending() {
+        if let Some((gemini_home, parent_session_id, fork_session_ids)) = self.take_pending() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn_blocking(move || {
-                    cleanup_fork_artifacts(&gemini_home, &parent_session_id, &fork_session_id);
+                    for fork_session_id in fork_session_ids {
+                        cleanup_fork_artifacts(&gemini_home, &parent_session_id, &fork_session_id);
+                    }
                 });
             } else {
-                cleanup_fork_artifacts(&gemini_home, &parent_session_id, &fork_session_id);
+                for fork_session_id in fork_session_ids {
+                    cleanup_fork_artifacts(&gemini_home, &parent_session_id, &fork_session_id);
+                }
             }
         }
     }
@@ -280,16 +316,17 @@ impl RuntimeWorkRpcHandler {
         let gemini_home = launch.env.get("GEMINI_HOME").map(PathBuf::from);
         let active_lease = resolved.active_lease;
         let billing = resolved.billing;
-        let _app_proxy = if let Some(generation) = resolved.app_generation.as_deref() {
+        let _app_proxy = if resolved.app_generation.is_some() {
             match tokio::select! {
                 biased;
                 _ = &mut cancellation => return Ok(json!({"suggestion": null})),
                 _ = lease_revoked(&owner_lease, active_lease.as_ref()) => {
                     return Ok(json!({"suggestion": null}));
                 }
-                result = app_key::bind(&mut launch, Some(generation)) => result,
+                result = app_key::bind_for_prediction(&mut launch) => result,
             } {
-                Ok(route) => Some(route),
+                Ok(Some(route)) => Some(route),
+                Ok(None) => return Ok(json!({"suggestion": null})),
                 Err(error) => return Err(error),
             }
         } else {
@@ -310,6 +347,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
+        let deadline = tokio::time::Instant::now() + PREDICTION_TIMEOUT;
         let mut cleanup = ForkCleanupGuard::new(gemini_home, source.parent_session_id.clone());
         let outcome = self
             .run_antigravity_prediction_session(
@@ -319,13 +357,16 @@ impl RuntimeWorkRpcHandler {
                 &owner_lease,
                 active_lease.as_ref(),
                 &mut cancellation,
-                &mut cleanup,
+                &cleanup,
+                deadline,
             )
             .await;
-        // Session has been dropped (process group terminated) before deleting fork artifacts.
-        if let Some((home, parent, fork)) = cleanup.take_pending() {
+        // Session process group has terminated and been reaped before deleting fork artifacts.
+        if let Some((home, parent, forks)) = cleanup.take_pending() {
             let _ = tokio::task::spawn_blocking(move || {
-                cleanup_fork_artifacts(&home, &parent, &fork);
+                for fork in forks {
+                    cleanup_fork_artifacts(&home, &parent, &fork);
+                }
             })
             .await;
         }
@@ -373,30 +414,80 @@ impl RuntimeWorkRpcHandler {
         owner_lease: &AcpSessionLease<ParkedSession>,
         active_lease: Option<&AcpSessionLease<ParkedSession>>,
         cancellation: &mut oneshot::Receiver<()>,
-        cleanup: &mut ForkCleanupGuard,
+        cleanup: &ForkCleanupGuard,
+        deadline: tokio::time::Instant,
     ) -> PredictionTurnOutcome {
-        let is_current = |_cwd: &str| self.prediction_source_is_current(source);
-        let open = AcpSession::open(
-            launch,
-            SessionStart::Fork {
-                parent: &source.parent_session_id,
-                is_current: &is_current,
+        if !matches!(
+            cancellation.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) || *owner_lease.revocation().borrow()
+            || active_lease.is_some_and(|lease| *lease.revocation().borrow())
+            || !self.prediction_source_is_current(source)
+        {
+            return PredictionTurnOutcome::Aborted;
+        }
+        enum OpenStage {
+            Opened(Box<Result<AcpSession, AcpError>>),
+            Aborted,
+            TimedOut,
+        }
+        let open_stage = {
+            let open_cancelled = AtomicBool::new(false);
+            let is_current = |_cwd: &str| {
+                !open_cancelled.load(Ordering::Acquire) && self.prediction_source_is_current(source)
+            };
+            let open = AcpSession::open_with_session_observer(
+                launch,
+                SessionStart::Fork {
+                    parent: &source.parent_session_id,
+                    is_current: &is_current,
+                },
+                cleanup.observer(),
+            );
+            tokio::pin!(open);
+            tokio::select! {
+                biased;
+                _ = &mut *cancellation => {
+                    open_cancelled.store(true, Ordering::Release);
+                    // Allow a brief window for an in-flight session/fork reply to report its
+                    // fork session ID so its disk artifacts can be closed and deleted cleanly.
+                    if let Ok(Ok(mut session)) = tokio::time::timeout(FORK_CANCEL_GRACE, &mut open).await {
+                        cleanup.record_fork(session.session_id().to_owned());
+                        session.close_and_wait().await;
+                    }
+                    OpenStage::Aborted
+                }
+                _ = lease_revoked(owner_lease, active_lease) => {
+                    open_cancelled.store(true, Ordering::Release);
+                    if let Ok(Ok(mut session)) = tokio::time::timeout(FORK_CANCEL_GRACE, &mut open).await {
+                        cleanup.record_fork(session.session_id().to_owned());
+                        session.close_and_wait().await;
+                    }
+                    OpenStage::Aborted
+                }
+                result = tokio::time::timeout_at(deadline, &mut open) => match result {
+                    Ok(result) => OpenStage::Opened(Box::new(result)),
+                    Err(_) => OpenStage::TimedOut,
+                }
+            }
+        };
+        let mut session = match open_stage {
+            OpenStage::Opened(result) => match *result {
+                Ok(session) => session,
+                Err(AcpError::ForkSourceChanged | AcpError::ForkUnavailable) => {
+                    return PredictionTurnOutcome::Aborted;
+                }
+                Err(error) => {
+                    return PredictionTurnOutcome::Failed(crate::agents::redact_diagnostic_text(
+                        &error.to_string(),
+                    ));
+                }
             },
-        );
-        let mut session = match tokio::select! {
-            biased;
-            _ = &mut *cancellation => return PredictionTurnOutcome::Aborted,
-            _ = lease_revoked(owner_lease, active_lease) => return PredictionTurnOutcome::Aborted,
-            result = open => result,
-        } {
-            Ok(session) => session,
-            Err(AcpError::ForkSourceChanged | AcpError::ForkUnavailable) => {
+            OpenStage::Aborted => {
                 return PredictionTurnOutcome::Aborted;
             }
-            Err(error) => {
-                return PredictionTurnOutcome::Failed(crate::agents::redact_diagnostic_text(
-                    &error.to_string(),
-                ));
+            OpenStage::TimedOut => {
+                return PredictionTurnOutcome::Failed("Prediction timed out".into());
             }
         };
         cleanup.record_fork(session.session_id().to_owned());
@@ -407,44 +498,72 @@ impl RuntimeWorkRpcHandler {
             }
             session.configure_approval_mode(ApprovalMode::Default).await
         };
-        if let Err(error) = tokio::select! {
+        enum SetupStage<T> {
+            Ready(T),
+            Aborted,
+            TimedOut,
+        }
+        let configured = tokio::select! {
             biased;
-            _ = &mut *cancellation => {
-                session.close();
+            _ = &mut *cancellation => SetupStage::Aborted,
+            _ = lease_revoked(owner_lease, active_lease) => SetupStage::Aborted,
+            result = tokio::time::timeout_at(deadline, configure) => match result {
+                Ok(result) => SetupStage::Ready(result),
+                Err(_) => SetupStage::TimedOut,
+            }
+        };
+        match configured {
+            SetupStage::Ready(Ok(())) => {}
+            SetupStage::Aborted => {
+                session.close_and_wait().await;
                 return PredictionTurnOutcome::Aborted;
             }
-            _ = lease_revoked(owner_lease, active_lease) => {
-                session.close();
-                return PredictionTurnOutcome::Aborted;
+            SetupStage::TimedOut => {
+                session.close_and_wait().await;
+                return PredictionTurnOutcome::Failed("Prediction timed out".into());
             }
-            result = configure => result,
-        } {
-            session.close();
-            return PredictionTurnOutcome::Failed(crate::agents::redact_diagnostic_text(
-                &error.to_string(),
-            ));
+            SetupStage::Ready(Err(error)) => {
+                session.close_and_wait().await;
+                return PredictionTurnOutcome::Failed(crate::agents::redact_diagnostic_text(
+                    &error.to_string(),
+                ));
+            }
         }
 
         if let Some(billing) = billing {
-            let check = tokio::select! {
+            let checked = tokio::select! {
                 biased;
-                _ = &mut *cancellation => {
-                    session.close();
-                    return PredictionTurnOutcome::Aborted;
+                _ = &mut *cancellation => SetupStage::Aborted,
+                _ = lease_revoked(owner_lease, active_lease) => SetupStage::Aborted,
+                result = tokio::time::timeout_at(deadline, billing.check()) => match result {
+                    Ok(result) => SetupStage::Ready(result),
+                    Err(_) => SetupStage::TimedOut,
                 }
-                _ = lease_revoked(owner_lease, active_lease) => {
-                    session.close();
-                    return PredictionTurnOutcome::Aborted;
-                }
-                result = billing.check() => result,
             };
-            if let Err(message) = check {
-                session.close();
-                return PredictionTurnOutcome::Failed(message.into());
+            match checked {
+                SetupStage::Ready(Ok(())) => {}
+                SetupStage::Aborted => {
+                    session.close_and_wait().await;
+                    return PredictionTurnOutcome::Aborted;
+                }
+                SetupStage::TimedOut => {
+                    session.close_and_wait().await;
+                    return PredictionTurnOutcome::Failed("Prediction timed out".into());
+                }
+                SetupStage::Ready(Err(message)) => {
+                    session.close_and_wait().await;
+                    return PredictionTurnOutcome::Failed(message.into());
+                }
             }
         }
-        if !self.prediction_source_is_current(source) {
-            session.close();
+        if !matches!(
+            cancellation.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) || *owner_lease.revocation().borrow()
+            || active_lease.is_some_and(|lease| *lease.revocation().borrow())
+            || !self.prediction_source_is_current(source)
+        {
+            session.close_and_wait().await;
             return PredictionTurnOutcome::Aborted;
         }
 
@@ -506,7 +625,7 @@ impl RuntimeWorkRpcHandler {
                     let _ = tokio::time::timeout(CANCEL_WAIT_TIMEOUT, &mut prompt).await;
                     PromptPollResult::Aborted
                 }
-                result = tokio::time::timeout(PREDICTION_TIMEOUT, &mut prompt) => match result {
+                result = tokio::time::timeout_at(deadline, &mut prompt) => match result {
                     Err(_) => {
                         let _ = control.try_send(Control::Cancel);
                         let _ = tokio::time::timeout(CANCEL_WAIT_TIMEOUT, &mut prompt).await;
@@ -516,7 +635,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         };
-        session.close();
+        session.close_and_wait().await;
         match poll_result {
             PromptPollResult::Aborted => PredictionTurnOutcome::Aborted,
             PromptPollResult::TimedOut => {
@@ -588,330 +707,5 @@ async fn lease_revoked(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::runtime_work::handler::acp_providers::{AcpProvider, Discovery};
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use wegent_execution_contracts::ipc::RuntimeWorkHandler;
-
-    fn write_fake_agy(directory: &Path, mode: &str, fork_id: &str, log_path: &Path) -> PathBuf {
-        let script_path = directory.join("fake-agy");
-        let script = r#"#!/bin/sh
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> '__LOG__'
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"close":{},"fork":{}}}}}\n' "$id"
-      ;;
-    *'"method":"session/fork"'*)
-      mkdir -p "$GEMINI_HOME/antigravity-acp/conversations" "$GEMINI_HOME/antigravity-acp/brain/__FORK__/scratch"
-      printf 'db' > "$GEMINI_HOME/antigravity-acp/conversations/__FORK__.db"
-      printf 'wal' > "$GEMINI_HOME/antigravity-acp/conversations/__FORK__.db-wal"
-      printf 'shm' > "$GEMINI_HOME/antigravity-acp/conversations/__FORK__.db-shm"
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"__FORK__","models":{"currentModelId":"gemini-4-neon","availableModels":[{"modelId":"gemini-4-neon","name":"Neon"}]},"modes":{"currentModeId":"accept-edits","availableModes":[{"id":"default"},{"id":"accept-edits"}]}}}\n' "$id"
-      ;;
-    *'"method":"session/set_model"'*|*'"method":"session/set_mode"'*|*'"method":"session/set_config_option"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      ;;
-    *'"method":"session/prompt"'*)
-      if [ '__MODE__' = 'fenced' ]; then
-        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"__FORK__","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"```json\n{\"suggestion\":\"继续排查\"}\n```"}}}}'
-        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
-      elif [ '__MODE__' = 'tool_call' ]; then
-        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"__FORK__","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","name":"read_file"}}}\n'
-        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"__FORK__","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\"suggestion\":\"should-not-accept\"}"}}}}\n'
-        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
-      elif [ '__MODE__' = 'permission' ]; then
-        printf '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"__FORK__","toolCall":{"toolCallId":"tc-2","name":"run_command"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}\n'
-        while IFS= read -r next; do
-          printf '%s\n' "$next" >> '__LOG__'
-          case "$next" in
-            *'"method":"session/cancel"'*)
-              printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$id"
-              break
-              ;;
-          esac
-        done
-      elif [ '__MODE__' = 'hang' ]; then
-        while IFS= read -r next; do
-          printf '%s\n' "$next" >> '__LOG__'
-          case "$next" in
-            *'"method":"session/cancel"'*)
-              printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$id"
-              break
-              ;;
-          esac
-        done
-      fi
-      ;;
-  esac
-done
-"#
-        .replace("__LOG__", &log_path.to_string_lossy())
-        .replace("__FORK__", fork_id)
-        .replace("__MODE__", mode);
-        fs::write(&script_path, script).unwrap();
-        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
-        script_path
-    }
-
-    fn setup_antigravity_task(
-        handler: &RuntimeWorkRpcHandler,
-        executable: &Path,
-        workspace: &Path,
-        parent_session_id: &str,
-    ) -> AcpProvider {
-        let mut provider = AcpProvider::antigravity();
-        provider.executable = executable.to_string_lossy().into_owned();
-        handler
-            .persist_acp_provider(&provider, &Discovery::available_for_test(), None)
-            .unwrap();
-        let mut task = RuntimeTaskLink::new_pending_with_runtime(
-            "agy-task".into(),
-            workspace.to_string_lossy().into_owned(),
-            "Antigravity".into(),
-            "acp",
-        );
-        task.status = "done".into();
-        task.running = false;
-        task.runtime_handle = json!({
-            "providerInstanceId": ANTIGRAVITY_ID,
-            "providerRevision": provider.revision(),
-            "lastTurnId": "turn-1",
-            "executorSession": {
-                "sessionId": parent_session_id,
-                "modelId": "gemini-4-neon",
-            },
-        });
-        handler.upsert_local_task(task);
-        let parent_dir = antigravity_profile_root()
-            .join("default")
-            .join("antigravity-acp");
-        fs::create_dir_all(parent_dir.join("conversations")).unwrap();
-        fs::create_dir_all(parent_dir.join("brain").join(parent_session_id)).unwrap();
-        fs::write(
-            parent_dir
-                .join("conversations")
-                .join(format!("{parent_session_id}.db")),
-            "parent-db",
-        )
-        .unwrap();
-        provider
-    }
-
-    #[test]
-    fn antigravity_prediction_forks_parses_fenced_json_and_cleans_up_fork_artifacts() {
-        crate::test_env::run_with_executor_home(async {
-            let temp = tempfile::tempdir().unwrap();
-            let workspace = temp.path().join("workspace");
-            fs::create_dir_all(&workspace).unwrap();
-            let log = temp.path().join("calls.jsonl");
-            let parent_id = "11111111-1111-4111-8111-111111111111";
-            let fork_id = "22222222-2222-4222-8222-222222222222";
-            let fake_agy = write_fake_agy(temp.path(), "fenced", fork_id, &log);
-            let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-            setup_antigravity_task(&handler, &fake_agy, &workspace, parent_id);
-
-            let result = handler
-                .handle_runtime_rpc(json!({
-                    "method": "runtime.text.predict_reply",
-                    "payload": {
-                        "taskId": "agy-task",
-                        "requestId": "reply-prediction-1",
-                        "latestTurnId": "turn-1",
-                    }
-                }))
-                .await
-                .unwrap();
-            assert_eq!(result, json!({"suggestion": "继续排查"}));
-
-            let calls: Vec<Value> = fs::read_to_string(&log)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            let fork = calls
-                .iter()
-                .find(|c| c["method"] == "session/fork")
-                .unwrap();
-            assert_eq!(fork["params"]["sessionId"], parent_id);
-            assert_eq!(fork["params"]["mcpServers"], json!([]));
-            assert!(calls.iter().any(|c| {
-                c["method"] == "session/set_mode" && c["params"]["modeId"] == "default"
-            }));
-
-            let app_data = antigravity_profile_root()
-                .join("default")
-                .join("antigravity-acp");
-            for suffix in [".db", ".db-wal", ".db-shm"] {
-                assert!(
-                    !app_data
-                        .join("conversations")
-                        .join(format!("{fork_id}{suffix}"))
-                        .exists(),
-                    "fork artifact {suffix} must be removed"
-                );
-            }
-            assert!(!app_data.join("brain").join(fork_id).exists());
-            assert!(app_data
-                .join("conversations")
-                .join(format!("{parent_id}.db"))
-                .exists());
-            assert!(app_data.join("brain").join(parent_id).exists());
-            assert!(handler.active_text_generations.lock().unwrap().is_empty());
-            assert!(handler.active_task_predictions.lock().unwrap().is_empty());
-        });
-    }
-
-    #[test]
-    fn antigravity_prediction_aborts_fail_closed_on_tool_call_or_permission() {
-        for mode in ["tool_call", "permission"] {
-            crate::test_env::run_with_executor_home(async move {
-                let temp = tempfile::tempdir().unwrap();
-                let workspace = temp.path().join("workspace");
-                fs::create_dir_all(&workspace).unwrap();
-                let log = temp.path().join("calls.jsonl");
-                let parent_id = "11111111-1111-4111-8111-111111111111";
-                let fork_id = "33333333-3333-4333-8333-333333333333";
-                let fake_agy = write_fake_agy(temp.path(), mode, fork_id, &log);
-                let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-                setup_antigravity_task(&handler, &fake_agy, &workspace, parent_id);
-
-                let result = handler
-                    .handle_runtime_rpc(json!({
-                        "method": "runtime.text.predict_reply",
-                        "payload": {
-                            "taskId": "agy-task",
-                            "requestId": format!("reply-prediction-{mode}"),
-                            "latestTurnId": "turn-1",
-                        }
-                    }))
-                    .await
-                    .unwrap();
-                assert_eq!(result, json!({"suggestion": null}), "mode={mode}");
-
-                let app_data = antigravity_profile_root()
-                    .join("default")
-                    .join("antigravity-acp");
-                assert!(!app_data
-                    .join("conversations")
-                    .join(format!("{fork_id}.db"))
-                    .exists());
-                assert!(app_data
-                    .join("conversations")
-                    .join(format!("{parent_id}.db"))
-                    .exists());
-            });
-        }
-    }
-
-    #[test]
-    fn antigravity_prediction_cancels_when_parent_starts_new_turn_and_skips_ineligible_tasks() {
-        crate::test_env::run_with_executor_home(async {
-            let temp = tempfile::tempdir().unwrap();
-            let workspace = temp.path().join("workspace");
-            fs::create_dir_all(&workspace).unwrap();
-            let log = temp.path().join("calls.jsonl");
-            let parent_id = "11111111-1111-4111-8111-111111111111";
-            let fork_id = "44444444-4444-4444-8444-444444444444";
-            let fake_agy = write_fake_agy(temp.path(), "hang", fork_id, &log);
-            let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-            setup_antigravity_task(&handler, &fake_agy, &workspace, parent_id);
-
-            // Ineligible: managed catalog revision, opencode, failed status, mismatched turn.
-            for (task_id, instance, revision, status, turn_id) in [
-                (
-                    "managed-task",
-                    ANTIGRAVITY_ID,
-                    catalog::MANAGED_REVISION,
-                    "done",
-                    "turn-1",
-                ),
-                ("opencode-task", "acp-opencode", "rev", "done", "turn-1"),
-                ("failed-task", ANTIGRAVITY_ID, "rev", "failed", "turn-1"),
-                ("stale-turn-task", ANTIGRAVITY_ID, "rev", "done", "turn-0"),
-            ] {
-                let mut task = RuntimeTaskLink::new_pending_with_runtime(
-                    task_id.into(),
-                    workspace.to_string_lossy().into_owned(),
-                    "Skip".into(),
-                    "acp",
-                );
-                task.status = status.into();
-                task.running = false;
-                task.runtime_handle = json!({
-                    "providerInstanceId": instance,
-                    "providerRevision": revision,
-                    "lastTurnId": turn_id,
-                    "executorSession": {"sessionId": parent_id},
-                });
-                handler.upsert_local_task(task);
-                let res = handler
-                    .handle_runtime_rpc(json!({
-                        "method": "runtime.text.predict_reply",
-                        "payload": {
-                            "taskId": task_id,
-                            "requestId": format!("req-{task_id}"),
-                            "latestTurnId": "turn-1",
-                        }
-                    }))
-                    .await
-                    .unwrap();
-                assert_eq!(res, json!({"suggestion": null}), "{task_id}");
-            }
-
-            // In-flight prediction is cancelled immediately when a new turn starts on the parent.
-            let prediction = tokio::spawn({
-                let handler = handler.clone();
-                async move {
-                    handler
-                        .handle_runtime_rpc(json!({
-                            "method": "runtime.text.predict_reply",
-                            "payload": {
-                                "taskId": "agy-task",
-                                "requestId": "req-inflight",
-                                "latestTurnId": "turn-1",
-                            }
-                        }))
-                        .await
-                }
-            });
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    if log.exists()
-                        && fs::read_to_string(&log)
-                            .unwrap_or_default()
-                            .contains("\"method\":\"session/prompt\"")
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("prediction did not reach session/prompt");
-
-            let (cancel, _cancelled) = oneshot::channel();
-            let (_stop, stopped) = oneshot::channel();
-            let exec_id = handler.start_local_task_execution("agy-task".into(), cancel, stopped);
-            let cancelled_result = tokio::time::timeout(Duration::from_secs(5), prediction)
-                .await
-                .expect("prediction did not cancel after parent turn started")
-                .unwrap()
-                .unwrap();
-            assert_eq!(cancelled_result, json!({"suggestion": null}));
-            assert!(handler.finish_local_task_execution("agy-task", exec_id));
-            let app_data = antigravity_profile_root()
-                .join("default")
-                .join("antigravity-acp");
-            assert!(!app_data
-                .join("conversations")
-                .join(format!("{fork_id}.db"))
-                .exists());
-            assert!(handler.active_text_generations.lock().unwrap().is_empty());
-            assert!(handler.active_task_predictions.lock().unwrap().is_empty());
-        });
-    }
-}
+#[path = "reply_prediction_tests.rs"]
+mod tests;

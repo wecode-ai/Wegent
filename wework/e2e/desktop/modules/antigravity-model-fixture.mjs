@@ -125,8 +125,14 @@ export function createAntigravityModelFixture(workspacePath, toolChecks, scopedE
         )
       }
       const messages = body.messages ?? []
-      const lastUserMessage = [...messages].reverse().find(message => message.role === 'user')
-      if (lastUserMessage && promptText(lastUserMessage).includes(REPLY_PREDICTION_PROMPT)) {
+      const lastAssistantIndex = messages.findLastIndex(message => message.role === 'assistant')
+      const isPredictionPrompt = messages
+        .slice(lastAssistantIndex + 1)
+        .some(
+          message =>
+            message.role === 'user' && promptText(message).includes(REPLY_PREDICTION_PROMPT)
+        )
+      if (isPredictionPrompt) {
         const hasResumedReply = messages.some(
           message =>
             message.role === 'assistant' && /ANTIGRAVITY_RESUME_[a-f0-9]+/.test(promptText(message))

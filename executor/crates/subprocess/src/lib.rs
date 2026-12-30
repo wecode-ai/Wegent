@@ -241,7 +241,7 @@ impl Drop for TreeKillingChild {
 
 /// Owns a foreground child and terminates its group when the owner is cancelled.
 pub struct GroupedChild {
-    child: std::sync::Arc<tokio::process::Child>,
+    child: Option<std::sync::Arc<tokio::process::Child>>,
     tree: ProcessTreeGuard,
     #[cfg(unix)]
     exit_wait: Option<tokio::task::JoinHandle<std::io::Result<bool>>>,
@@ -256,7 +256,7 @@ impl GroupedChild {
         let child = command.spawn()?;
         tree.attach_child(&child)?;
         Ok(Self {
-            child: std::sync::Arc::new(child),
+            child: Some(std::sync::Arc::new(child)),
             tree,
             #[cfg(unix)]
             exit_wait: None,
@@ -264,15 +264,15 @@ impl GroupedChild {
     }
 
     pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
-        std::sync::Arc::get_mut(&mut self.child)?.stdin.take()
+        std::sync::Arc::get_mut(self.child.as_mut()?)?.stdin.take()
     }
 
     pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
-        std::sync::Arc::get_mut(&mut self.child)?.stdout.take()
+        std::sync::Arc::get_mut(self.child.as_mut()?)?.stdout.take()
     }
 
     pub fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
-        std::sync::Arc::get_mut(&mut self.child)?.stderr.take()
+        std::sync::Arc::get_mut(self.child.as_mut()?)?.stderr.take()
     }
 
     /// Drain the pipes before calling this so cancellation still owns the Unix group.
@@ -285,14 +285,43 @@ impl GroupedChild {
         self.wait_owned(true).await
     }
 
+    /// Terminate the child and its process group/job, then wait until handles are released.
+    pub async fn terminate_and_wait(&mut self) -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.tree.terminate();
+            if let Some(mut child) = self.child.take() {
+                if let Some(inner) = std::sync::Arc::get_mut(&mut child) {
+                    let _ = inner.wait().await;
+                }
+                drop(child);
+            }
+            self.tree.terminate_and_wait().await?;
+            Ok(())
+        }
+        #[cfg(unix)]
+        {
+            self.tree.terminate();
+            self.terminate_group();
+            if self.child.is_some() {
+                let _ = self.wait_owned(true).await?;
+                self.child = None;
+            }
+            Ok(())
+        }
+    }
+
     async fn wait_owned(&mut self, cleanup: bool) -> std::io::Result<std::process::ExitStatus> {
         #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
+        if let Some(pid) = self.child.as_ref().and_then(|child| child.id()) {
             if !self.wait_for_child_exit(pid).await? || cleanup {
                 self.terminate_group();
             }
         }
-        let child = std::sync::Arc::get_mut(&mut self.child)
+        let child = self
+            .child
+            .as_mut()
+            .and_then(std::sync::Arc::get_mut)
             .expect("the exit observer releases its ownership before reaping");
         let status = self.tree.wait_child(child).await?;
         if cleanup {
@@ -309,7 +338,11 @@ impl GroupedChild {
             if let Some(success) = child_exit_success(pid, libc::WNOHANG)? {
                 return Ok(success);
             }
-            let child = self.child.clone();
+            let child = self
+                .child
+                .as_ref()
+                .expect("owned child present during wait")
+                .clone();
             self.exit_wait = Some(tokio::task::spawn_blocking(move || {
                 let status = child_exit_success(pid, 0);
                 // Keep the PID reserved even if cancellation precedes this worker.
@@ -330,7 +363,8 @@ impl GroupedChild {
     fn terminate_group(&self) {
         if let Some(pid) = self
             .child
-            .id()
+            .as_ref()
+            .and_then(|child| child.id())
             .filter(|pid| child_exit_success(*pid, libc::WNOHANG).is_ok())
         {
             // We are the only waiter. Even an exited child keeps its PID until
@@ -484,7 +518,7 @@ mod grouped_child_tests {
                         unsafe {
                             libc::waitid(
                                 libc::P_PID,
-                                child.child.id().unwrap() as libc::id_t,
+                                child.child.as_ref().unwrap().id().unwrap() as libc::id_t,
                                 info.as_mut_ptr(),
                                 libc::WEXITED | libc::WNOWAIT,
                             )

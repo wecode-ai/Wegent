@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { writeCompletion } from '../modules/antigravity-model-fixture.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { testId } from '../modules/plugin-regression-fixture.mjs'
+import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { readRequestBody, REPLY_PREDICTION_PROMPT } from '../modules/response-protocol.mjs'
@@ -25,9 +25,14 @@ const toggle = mode => testId('antigravity-billing-' + mode)
 function billingModel() {
   let requestCount = 0
   let current
+  const turns = []
+  const unmatchedPredictions = []
   return {
     get requestCount() {
       return requestCount
+    },
+    get unmatchedPredictions() {
+      return unmatchedPredictions
     },
     beginTurn() {
       current = {
@@ -36,6 +41,7 @@ function billingModel() {
         requests: [],
         predictions: [],
       }
+      turns.push(current)
       return current
     },
     async handleHttp(request, response, url) {
@@ -43,17 +49,24 @@ function billingModel() {
       const app = url.pathname === '/v1beta/models/' + upstreamModel + ':streamGenerateContent'
       if (!app && url.pathname !== '/billing/v1/chat/completions') return false
       const body = await readRequestBody(request)
-      const lastEntry = app ? body.contents?.at(-1) : body.messages?.at(-1)
-      const latestTurnText = app
-        ? (lastEntry?.parts ?? []).map(part => part.text ?? '').join('\n')
-        : typeof lastEntry?.content === 'string'
-          ? lastEntry.content
-          : (lastEntry?.content ?? []).map(part => part.text ?? '').join('\n')
-      if (latestTurnText.includes(REPLY_PREDICTION_PROMPT)) {
+      const entries = app ? (body.contents ?? []) : (body.messages ?? [])
+      const assistantRole = app ? 'model' : 'assistant'
+      const lastAssistantIndex = entries.findLastIndex(entry => entry?.role === assistantRole)
+      const isPredictionPrompt = entries.slice(lastAssistantIndex + 1).some(entry => {
+        if (entry?.role !== 'user') return false
+        const text = app
+          ? (entry.parts ?? []).map(part => part.text ?? '').join('\n')
+          : typeof entry.content === 'string'
+            ? entry.content
+            : (entry.content ?? []).map(part => part.text ?? '').join('\n')
+        return text.includes(REPLY_PREDICTION_PROMPT)
+      })
+      if (isPredictionPrompt) {
         const history = JSON.stringify(app ? body.contents : body.messages)
-        if (current && history.includes(current.prompt)) {
-          current.predictions.push({ mode: app ? 'app' : 'subscription' })
-        }
+        const owner = turns.findLast(turn => history.includes(turn.prompt))
+        ;(owner ? owner.predictions : unmatchedPredictions).push({
+          mode: app ? 'app' : 'subscription',
+        })
         const predictionJson = JSON.stringify({ suggestion: null })
         if (!app) {
           writeCompletion(response, body, { content: predictionJson }, 'stop')
@@ -218,6 +231,21 @@ export function createDesktopScenario({
         if (previousReply)
           assert.ok(request.history.includes(previousReply), 'Missing previous assistant reply')
         await control.command('waitFor', testId('pause-response-button'), { visible: false })
+        await until(
+          () => turn.predictions.length,
+          count => count > 0,
+          `Expected reply prediction for ${mode} billing turn`,
+          modelResponseTimeoutMs
+        )
+        assert.ok(
+          turn.predictions.length >= 1,
+          `Expected at least one reply prediction for ${mode} billing turn`
+        )
+        assert.deepEqual(
+          model.unmatchedPredictions,
+          [],
+          'Unexpected reply prediction without matching billing turn'
+        )
         for (const entry of turn.requests) assert.equal(entry.mode, mode)
         for (const entry of turn.predictions) assert.equal(entry.mode, mode)
         previousReply = request.reply

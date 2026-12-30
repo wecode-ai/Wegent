@@ -428,24 +428,100 @@ pub(in crate::runtime_work::handler) async fn bind(
     })
 }
 
-async fn read_current_key(generation: Option<&str>) -> Result<(Vec<u8>, ReadVersion), AppIpcError> {
-    // Bound waits behind a native prompt separately. A cancelled blocking read
-    // holds the permit until macOS returns, but cannot change the catalog.
-    static ACCESS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let guard = tokio::time::timeout(Duration::from_secs(2), ACCESS.acquire())
-        .await
-        .map_err(|_| pending())?
-        .map_err(|_| pending())?;
-    let read = tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        let key = read_key();
-        let version = ReadVersion::observe(key.is_err())?;
-        Ok::<_, AppIpcError>((key, version))
+/// Bind App Key for a background reply prediction without ever starving foreground turns.
+/// Yields (`Ok(None)`) immediately if a Keychain read is already in flight or unavailable,
+/// and shares its in-flight read with any foreground turn that arrives concurrently.
+pub(in crate::runtime_work::handler) async fn bind_for_prediction(
+    launch: &mut Launch,
+) -> Result<Option<Binding>, AppIpcError> {
+    if !launch.is_antigravity() {
+        return Err(super::invalid_provider("Expected an Antigravity launcher"));
+    }
+    let Some((key, version)) = read_key_for_prediction().await? else {
+        return Ok(None);
+    };
+    let route = gemini_route(&key)?;
+    launch.use_gemini_proxy(route.base_url());
+    Ok(Some(Binding {
+        _route: route,
+        version,
+    }))
+}
+
+type SharedKeyOutcome = Result<(Result<Vec<u8>, &'static str>, ReadVersion), String>;
+type InFlightKeyReceiver = tokio::sync::watch::Receiver<Option<SharedKeyOutcome>>;
+static IN_FLIGHT_KEY_READ: Mutex<Option<InFlightKeyReceiver>> = Mutex::new(None);
+
+struct InFlightKeySlotGuard;
+
+impl Drop for InFlightKeySlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = IN_FLIGHT_KEY_READ.lock() {
+            *slot = None;
+        }
+    }
+}
+
+fn acquire_or_start_key_read(
+    yield_if_busy: bool,
+    reader: impl FnOnce() -> Result<Vec<u8>, &'static str> + Send + 'static,
+) -> Result<Option<InFlightKeyReceiver>, AppIpcError> {
+    let mut slot = IN_FLIGHT_KEY_READ.lock().map_err(store_error)?;
+    if let Some(existing) = slot.as_ref() {
+        if yield_if_busy {
+            return Ok(None);
+        }
+        return Ok(Some(existing.clone()));
+    }
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    *slot = Some(rx.clone());
+    drop(slot);
+    tokio::task::spawn_blocking(move || {
+        // Clear the slot before broadcasting so subsequent turns always read fresh Keychain state.
+        let outcome = {
+            let _clear = InFlightKeySlotGuard;
+            let key = reader();
+            match ReadVersion::observe(key.is_err()) {
+                Ok(version) => Ok((key, version)),
+                Err(error) => Err(error.message),
+            }
+        };
+        let _ = tx.send(Some(outcome));
     });
-    let (result, version) = tokio::time::timeout(KEYCHAIN_TIMEOUT, read)
+    Ok(Some(rx))
+}
+
+async fn await_shared_key_read(
+    mut rx: InFlightKeyReceiver,
+    timeout: Duration,
+) -> Result<(Result<Vec<u8>, &'static str>, ReadVersion), AppIpcError> {
+    let outcome = tokio::time::timeout(timeout, rx.wait_for(Option::is_some))
         .await
         .map_err(|_| pending())?
-        .map_err(store_error)??;
+        .map_err(|_| pending())?
+        .clone()
+        .ok_or_else(pending)?;
+    outcome.map_err(|message| AppIpcError::new("internal_error", message))
+}
+
+async fn read_key_for_prediction() -> Result<Option<(Vec<u8>, ReadVersion)>, AppIpcError> {
+    let Some(rx) = acquire_or_start_key_read(true, read_key)? else {
+        return Ok(None);
+    };
+    let (result, version) = match await_shared_key_read(rx, Duration::from_secs(5)).await {
+        Ok(outcome) => outcome,
+        Err(error) if error.code == "app_key_pending" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match result {
+        Ok(key) => Ok(Some((key, version))),
+        Err(_) => Ok(None),
+    }
+}
+
+async fn read_current_key(generation: Option<&str>) -> Result<(Vec<u8>, ReadVersion), AppIpcError> {
+    let rx = acquire_or_start_key_read(false, read_key)?.ok_or_else(pending)?;
+    let (result, version) = await_shared_key_read(rx, KEYCHAIN_TIMEOUT).await?;
     let key = match result {
         Ok(value) => value,
         Err(message) => {
