@@ -31,7 +31,10 @@ import {
   verifyDismissAll,
 } from '../modules/human-interaction-dismiss-all.mjs'
 import { verifyPendingPreview, verifyTaskNavigation } from '../modules/workbench-navigation.mjs'
-import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import {
+  reopenClearedInbox,
+  verifyPendingInteractionsTab,
+} from '../modules/pending-interactions-tab.mjs'
 import { writeIssueInteractionIdentities } from '../modules/human-interaction-identity-diagnostics.mjs'
 import { verifyInteractionTime } from '../modules/human-interaction-time.mjs'
 import {
@@ -648,6 +651,18 @@ export function createDesktopScenario({
       }
       await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
       assert.equal(await control.command('getValue', input), ANSWER)
+      const waitForOriginalTask = (taskId, message) =>
+        waitForSnapshot(
+          control,
+          value => {
+            const url = new URL(value.location)
+            return (
+              url.pathname.endsWith('/runtime-tasks') && url.searchParams.get('taskId') === taskId
+            )
+          },
+          message,
+          uiTimeoutMs
+        )
       await captureScreenshot(control, '06-draft-survives-reload.png')
       if (issueFixture) {
         const execution = issueDiagnostics.find(
@@ -659,17 +674,9 @@ export function createDesktopScenario({
         await control.command('scrollIntoView', executionAction)
         await control.command('waitFor', `${executionAction}:not(:disabled)`, { visible: true })
         await control.command('click', executionAction)
-        await waitForSnapshot(
-          control,
-          value => {
-            const url = new URL(value.location)
-            return (
-              url.pathname.endsWith('/runtime-tasks') &&
-              url.searchParams.get('taskId') === execution.runtimeAddress.taskId
-            )
-          },
-          'The execution action must navigate to its original task',
-          uiTimeoutMs
+        await waitForOriginalTask(
+          execution.runtimeAddress.taskId,
+          'The execution action must navigate to its original task'
         )
         await control.command('waitFor', `${ORIGINAL} [data-testid="message-assistant"]`, {
           text: CONTEXT,
@@ -718,6 +725,11 @@ export function createDesktopScenario({
           ANSWER,
           modelResponseTimeoutMs
         )
+        await waitForOriginalTask(
+          canonical.runtime_task_id,
+          'Clearing the inbox must return to the original execution'
+        )
+        await reopenClearedInbox(control)
         await writeIssueInteractionIdentities({
           control,
           canonical,
@@ -856,17 +868,9 @@ export function createDesktopScenario({
         return
       }
       await control.command('click', `${page} [data-testid="interaction-open-original"]`)
-      await waitForSnapshot(
-        control,
-        value => {
-          const url = new URL(value.location)
-          return (
-            url.pathname.endsWith('/runtime-tasks') &&
-            url.searchParams.get('taskId') === originalTaskId
-          )
-        },
-        'The container must navigate to its original task before reading the transcript',
-        uiTimeoutMs
+      await waitForOriginalTask(
+        originalTaskId,
+        'The container must navigate to its original task before reading the transcript'
       )
       await control.command('waitFor', `${ORIGINAL} [data-testid="message-assistant"]`, {
         text: COMPLETION,

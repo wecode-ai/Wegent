@@ -1,4 +1,4 @@
-import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { openInteractionInbox, reopenClearedInbox } from './pending-interactions-tab.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
@@ -135,7 +135,7 @@ async function archivePendingInteraction(
   await control.command('waitFor', `[data-testid="runtime-local-task-archive-toast-${taskId}"]`, {
     timeoutMs,
   })
-  await openInteractionInbox(control)
+  await reopenClearedInbox(control)
   // Archival changes the inventory signature and can already be refreshing this page.
   await control.command('clickWhenEnabled', `${PAGE} [data-testid="interactions-refresh"]`)
   await control.command('waitFor', `${PAGE} [data-testid="interactions-empty"]`, {

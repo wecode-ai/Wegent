@@ -6,7 +6,7 @@ const TAB =
 export async function verifyPendingInteractionsTab(
   control,
   expectedQuestionCount,
-  { openFromMenu = false, requireProjectCountKnown = false, expectedProjectCount } = {}
+  { openFromMenu = false, requireProjectCountKnown = false, expectedProjectCount, timeoutMs } = {}
 ) {
   assert.ok(Number.isInteger(expectedQuestionCount) && expectedQuestionCount >= 0)
   const questions = `${TAB}[data-pending-question-count="${expectedQuestionCount}"]`
@@ -19,6 +19,7 @@ export async function verifyPendingInteractionsTab(
   const metrics = JSON.parse(
     await control.command('getElementMetrics', `${readyTab}, ${readyTab} ${counter}`, {
       text: '待处理',
+      timeoutMs,
       value: JSON.stringify({
         includeText: true,
         waitForMatch: true,

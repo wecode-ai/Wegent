@@ -323,7 +323,10 @@ async function verifyOwnerQuestions(
   assert.equal(await control.command('getValueWhenReady', PRIVATE_INPUT, ready), ANSWER)
   await click(ACTION + ' [data-testid="interaction-reply-send"]')
   // The first answer can empty Pending before the resumed turn asks its next questions.
-  await verifyPendingInteractionsTab(control, 2, { openFromMenu: true })
+  await verifyPendingInteractionsTab(control, 2, {
+    openFromMenu: true,
+    timeoutMs: modelResponseTimeoutMs,
+  })
   await waitForRemoval(first)
   const manual = await select(DISMISS)
   await waitForLocalStandInTask(rpc, issue, modelResponseTimeoutMs)
