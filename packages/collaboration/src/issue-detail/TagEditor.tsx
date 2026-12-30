@@ -193,7 +193,7 @@ export function TagEditor({
                 onClick={() =>
                   onChange(tags.filter((candidate) => candidate !== tag))
                 }
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-text-secondary transition hover:bg-hover hover:text-text-primary md:h-6 md:w-6"
+                className="tag-editor-remove flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-text-secondary transition hover:bg-hover hover:text-text-primary md:h-6 md:w-6"
               >
                 <X className="h-2.5 w-2.5" />
               </ControlButton>
@@ -228,8 +228,8 @@ export function TagEditor({
             placeholder={placeholder}
             className={
               compact
-                ? 'min-h-11 w-20 min-w-0 rounded-md bg-transparent text-xs text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 md:min-h-8'
-                : cn(controlInput, 'min-w-16 flex-1')
+                ? 'tag-editor-input min-h-11 w-20 min-w-0 rounded-md bg-transparent text-xs text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 md:min-h-8'
+                : cn(controlInput, 'tag-editor-input min-w-16 flex-1')
             }
           />
         )}

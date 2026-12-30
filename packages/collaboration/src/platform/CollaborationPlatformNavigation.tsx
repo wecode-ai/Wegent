@@ -566,7 +566,7 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
                   onClick={() => setWorkspacesExpanded(expanded => !expanded)}
                 >
                   <span>{messages.collaborationSpaces}</span>
-                  <ChevronRight aria-hidden="true" />
+                  <ChevronRight className="collaboration-section-icon" aria-hidden="true" />
                 </ControlButton>
               )}
               <div className="collaboration-workspace-section-actions">{createWorkspaceButton}</div>

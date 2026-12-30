@@ -89,7 +89,7 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
             data-testid="pending-preview-text"
             className="pending-preview-scroll horizontal-scroll-fade min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap scrollbar-none"
           >
-            <span className="inline-block w-max">{question}</span>
+            <span className="pending-preview-content inline-block w-max">{question}</span>
           </span>
         </Button>
       </HoverCard>
