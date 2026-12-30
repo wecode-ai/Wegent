@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
+import { HostCapabilityError } from './capability-router.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -24,9 +25,20 @@ const pendingReads: {
   'default-icon': new Map(),
 }
 
-const fileOpenersScript = `
-ObjC.import('AppKit')
+// Ask Launch Services for all bundle IDs in one process, independent of Spotlight indexing.
+const applicationPathsScript = `
+function run(bundleIds) {
+  const workspace = $.NSWorkspace.sharedWorkspace
+  const paths = {}
+  for (const id of bundleIds) {
+    const url = workspace.URLForApplicationWithBundleIdentifier(id)
+    if (!url.isNil()) paths[id] = ObjC.unwrap(url.path)
+  }
+  return JSON.stringify(paths)
+}
+`
 
+const fileOpenersScript = `
 function applicationIcon(workspace, path) {
   const icon = workspace.iconForFile(path)
   const rect = $.NSMakeRect(0, 0, 16, 16)
@@ -106,12 +118,27 @@ async function queryMacFileOpeners<T>(
   if (!isAbsolute(path) || !(await stat(path)).isFile()) {
     throw new Error('The target must be an absolute path to a local file')
   }
-  const { stdout } = await execFileAsync(
-    '/usr/bin/osascript',
-    ['-l', 'JavaScript', '-e', fileOpenersScript, path, mode, ...selection],
-    { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 }
-  )
-  return JSON.parse(stdout) as T
+  return queryMacWorkspace<T>(fileOpenersScript, path, mode, ...selection)
+}
+
+export function macApplicationPaths(bundleIds: string[]): Promise<Record<string, string>> {
+  return queryMacWorkspace(applicationPathsScript, ...bundleIds)
+}
+
+async function queryMacWorkspace<T>(script: string, ...args: string[]): Promise<T> {
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/osascript',
+      ['-l', 'JavaScript', '-e', `ObjC.import('AppKit')\n${script}`, ...args],
+      { timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 }
+    )
+    return JSON.parse(stdout) as T
+  } catch (error) {
+    if (error instanceof Error && 'killed' in error && error.killed) {
+      throw new HostCapabilityError('host_timeout', 'macOS application lookup timed out')
+    }
+    throw error
+  }
 }
 
 export async function openMacFileWithApplication(

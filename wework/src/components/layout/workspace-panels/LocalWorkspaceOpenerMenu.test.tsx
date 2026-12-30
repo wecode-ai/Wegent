@@ -57,24 +57,28 @@ test('remote files stay accessible while the local app catalog is refreshing', a
   expect(onBrowseFiles).toHaveBeenCalledOnce()
 })
 
-test('concurrent workspace app refreshes share one host scan until it settles', async ({
-  onTestFinished,
-}) => {
-  onTestFinished(() => {
-    vi.restoreAllMocks()
-    vi.unstubAllGlobals()
-  })
-  vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
-  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
-  const apps = [{ id: 'vscode', category: 'ide', available: true }]
-  const fetch = vi.fn(async () => Response.json({ ok: true, result: apps }))
-  vi.stubGlobal('fetch', fetch)
+test.for([
+  { platform: 'Win32', initialRefresh: true },
+  { platform: 'MacIntel', initialRefresh: false },
+])(
+  'concurrent workspace app refreshes on $platform share one host scan until it settles',
+  async ({ platform, initialRefresh }, { onTestFinished }) => {
+    onTestFinished(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+    vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+    const apps = [{ id: 'vscode', category: 'ide', available: true }]
+    const fetch = vi.fn(async () => Response.json({ ok: true, result: apps }))
+    vi.stubGlobal('fetch', fetch)
 
-  const first = listLocalWorkspaceOpeners(true)
-  const concurrent = listLocalWorkspaceOpeners(true)
-  await expect(Promise.all([first, concurrent])).resolves.toEqual([apps, apps])
-  expect(fetch).toHaveBeenCalledOnce()
+    const first = listLocalWorkspaceOpeners(initialRefresh)
+    const concurrent = listLocalWorkspaceOpeners(true)
+    await expect(Promise.all([first, concurrent])).resolves.toEqual([apps, apps])
+    expect(fetch).toHaveBeenCalledOnce()
 
-  await listLocalWorkspaceOpeners(true)
-  expect(fetch).toHaveBeenCalledTimes(2)
-})
+    await listLocalWorkspaceOpeners(true)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  }
+)

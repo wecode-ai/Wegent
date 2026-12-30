@@ -29,10 +29,7 @@ import {
   useWorkspaceOpenerDisplayPreferences,
   visibleWorkspaceOpeners,
 } from '@/lib/workspace-opener-preferences'
-import {
-  workspaceOpenerErrorMessage,
-  workspaceOpenerShortcutErrorMessage,
-} from '@/lib/workspace-opener-errors'
+import { workspaceOpenerErrorMessage } from '@/lib/workspace-opener-errors'
 import { AttachmentPreviewContext } from '../AttachmentPreviewContext'
 import { ImageNavigationButtons } from './ImageNavigationButtons'
 import { ImageEditContext, useScopedImageEditor } from './ImageEditContext'
@@ -111,16 +108,10 @@ function ImagePreviewDialog({
       : null
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
   const [openWith, setOpenWith] = useState(false)
-  const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith))
+  const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith), t)
   const openers = openerSnapshot.data
   const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
-  const openerError =
-    openerSnapshot.status === 'error'
-      ? String(openerSnapshot.error)
-      : workspaceOpenerShortcutErrorMessage(
-          openers?.find(opener => opener.shortcutError)?.shortcutError,
-          t
-        )
+  const openerError = openerSnapshot.errorMessage
   const visibleOpeners = openers
     ? visibleWorkspaceOpeners(
         openers.filter(opener => opener.category === 'general' && opener.available),

@@ -1,6 +1,5 @@
 import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
 import { useTranslation } from '@/hooks/useTranslation'
-import { workspaceOpenerShortcutErrorMessage } from '@/lib/workspace-opener-errors'
 import { localWorkspaceOpenerLabel } from '@/lib/local-workspace-openers'
 import {
   orderWorkspaceOpeners,
@@ -21,7 +20,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 
 export function WorkspaceOpenersSettingsPage() {
   const { t } = useTranslation('common')
-  const snapshot = useLocalWorkspaceOpeners(true)
+  const snapshot = useLocalWorkspaceOpeners(true, t)
   const [refreshCompletedCount, setRefreshCompletedCount] = useState(0)
   const [pendingSave, setPendingSave] = useState<
     | { kind: 'preferences'; preferences: WorkspaceOpenerDisplayPreferences }
@@ -49,10 +48,6 @@ export function WorkspaceOpenersSettingsPage() {
   const hasLoadedCatalog = snapshot.data !== undefined
   const refreshPending = snapshot.status === 'loading'
   const initialLoading = !hasLoadedCatalog && (refreshPending || !snapshot.settled)
-  const shortcutError = workspaceOpenerShortcutErrorMessage(
-    snapshot.data?.find(opener => opener.shortcutError)?.shortcutError,
-    t
-  )
   const hasDisplayPreferences =
     displayPreferences.hidden.length > 0 || displayPreferences.displayOrder.length > 0
 
@@ -110,34 +105,28 @@ export function WorkspaceOpenersSettingsPage() {
     })
   }
 
-  const loadError =
-    snapshot.status === 'error' || shortcutError ? (
-      <SettingsGroup data-testid="workspace-openers-load-error">
-        <SettingsRow
-          label={
-            <span className="text-destructive">{t('workbench.workspace_openers_load_failed')}</span>
-          }
-          description={
-            shortcutError ? (
-              <Tooltip label={shortcutError ?? ''} onlyWhenTruncated="not-full">
-                <span className="text-xs text-destructive">{shortcutError}</span>
-              </Tooltip>
-            ) : undefined
-          }
+  const loadError = snapshot.errorMessage ? (
+    <SettingsGroup data-testid="workspace-openers-load-error">
+      <SettingsRow
+        label={
+          <Tooltip label={snapshot.errorMessage} onlyWhenTruncated="not-full">
+            <span className="text-destructive">{snapshot.errorMessage}</span>
+          </Tooltip>
+        }
+      >
+        <ControlButton
+          variant="secondary"
+          size="sm"
+          type="button"
+          data-testid="workspace-openers-load-error-retry"
+          disabled={refreshPending}
+          onClick={() => void refreshOpeners()}
         >
-          <ControlButton
-            variant="secondary"
-            size="sm"
-            type="button"
-            data-testid="workspace-openers-load-error-retry"
-            disabled={refreshPending}
-            onClick={() => void refreshOpeners()}
-          >
-            {t('workbench.retry')}
-          </ControlButton>
-        </SettingsRow>
-      </SettingsGroup>
-    ) : null
+          {t('workbench.retry')}
+        </ControlButton>
+      </SettingsRow>
+    </SettingsGroup>
+  ) : null
 
   const renderOpenerRow = (
     opener: (typeof ordered)[number],

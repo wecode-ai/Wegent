@@ -520,12 +520,13 @@ let workspaceOpenersRequest: {
 } | null = null
 
 export async function listLocalWorkspaceOpeners(
-  refreshWindowsShortcuts = false
+  refresh = false
 ): Promise<LocalWorkspaceOpenerAvailability[]> {
   if (!isLocalTerminalAvailable()) {
     return []
   }
 
+  const refreshWindowsShortcuts = refresh && getLocalRuntimePlatform()?.isWindows === true
   if (
     !workspaceOpenersRequest ||
     (refreshWindowsShortcuts && !workspaceOpenersRequest.refreshWindowsShortcuts)
