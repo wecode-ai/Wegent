@@ -292,7 +292,8 @@ function DesktopWorkbenchConversationSurface({
       (currentRuntimeTask ? currentRuntimeProvider : activeNewChatProvider)?.conversationPolicy
         .messageSequence.normalOnly
     ),
-    optimistic: runtimeTaskSummary?.optimistic === true,
+    // A standalone task can be opening before its first inventory row exists.
+    optimistic: paneSession.status.isCreatingTask || runtimeTaskSummary?.optimistic === true,
     deviceId: activeDeviceId,
     devices,
     services,
