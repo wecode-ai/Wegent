@@ -122,6 +122,92 @@ async fn indexed_blocks_preserve_reserved_ids_and_python_writer_positions() {
         expire.arg_encoded(&index).unwrap().arg_encoded(1).unwrap();
         let _: i64 = redis.command(expire).await.unwrap();
         assert!(session::get_block(redis, id, "_watermark_id").await.unwrap().is_some());
+
+        // Rebuilding a list larger than one scan chunk finds blocks across
+        // multiple bounded chunks and advances the watermark cleanly.
+        let blocks: Vec<_> = (0..600).map(|offset| format!(
+            r#"{{"id":"chunk-{offset}","type":"tool","tool_use_id":"chunk-{offset}","status":"pending"}}"#
+        )).collect();
+        redis.rpush(&list, blocks).await.unwrap();
+        let mut expire_large = brz_redis::cmd("PEXPIREAT");
+        expire_large
+            .arg_encoded(&index)
+            .unwrap()
+            .arg_encoded(1)
+            .unwrap();
+        let _: i64 = redis.command(expire_large).await.unwrap();
+        assert_eq!(
+            session::get_block(redis, id, "chunk-599")
+                .await
+                .unwrap()
+                .unwrap()["id"],
+            "chunk-599"
+        );
+        assert!(
+            session::get_block(redis, id, "does-not-exist")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // A direct position beyond the watermark must not mask a later duplicate.
+        let length = redis.rpush(&list, (r#"{"id":"suffix","status":"pending"}"#,
+            r#"{"id":"suffix","status":"done"}"#)).await.unwrap();
+        redis.hset(&index, "block:suffix", length - 2).await.unwrap();
+        assert_eq!(session::get_block(redis, id, "suffix").await.unwrap().unwrap()["status"], "done");
+
+        // Missing IDs and malformed rows still advance the cursor.
+        redis.rpush(&list, ("{", r#"{"type":"text"}"#)).await.unwrap();
+        assert!(session::get_block(redis, id, "missing").await.unwrap().is_none());
+        redis
+            .rpush(
+                &list,
+                (r#"{"id":"chunk-0","type":"tool","tool_use_id":"chunk-0","status":"done"}"#,),
+            )
+            .await
+            .unwrap();
+        let mut expire_dup = brz_redis::cmd("PEXPIREAT");
+        expire_dup
+            .arg_encoded(&index)
+            .unwrap()
+            .arg_encoded(1)
+            .unwrap();
+        let _: i64 = redis.command(expire_dup).await.unwrap();
+        assert_eq!(
+            session::get_block(redis, id, "chunk-0")
+                .await
+                .unwrap()
+                .unwrap()["status"],
+            "done"
+        );
+
+        // The shared preview and callback index counts malformed slots.
+        let actual: Option<i64> = redis.hget(&index, "block:chunk-0").await.unwrap();
+        assert_eq!(actual, Some(length + 2));
+
+        // Identified text append across an expired multi-chunk index retries
+        // cleanly and still marks the previous active text block done.
+        session::add_identified_text_content(redis, id, "part1", "late-text-1", Some(0))
+            .await
+            .unwrap();
+        let mut expire_text = brz_redis::cmd("PEXPIREAT");
+        expire_text
+            .arg_encoded(&index)
+            .unwrap()
+            .arg_encoded(1)
+            .unwrap();
+        let _: i64 = redis.command(expire_text).await.unwrap();
+        session::add_identified_text_content(redis, id, "part2", "late-text-2", Some(0))
+            .await
+            .unwrap();
+        assert_eq!(
+            session::get_block(redis, id, "late-text-1")
+                .await
+                .unwrap()
+                .unwrap()["status"],
+            "done"
+        );
+
         session::cleanup_streaming_state(redis, id, None).await.unwrap();
         let remaining: Option<String> = redis.hget(&index, "block:_watermark_id").await.unwrap();
         assert!(remaining.is_none(), "cleanup removes the index with the list");
