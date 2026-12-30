@@ -2,8 +2,10 @@ import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import {
   isDefaultWorkItemProject,
+  projectSpaceKey,
   type ProjectSpaceTaskContextApi,
 } from '@/features/todo/projectSpaceSelection'
+import type { useProjectSpaceProjects } from './useProjectSpaceProjects'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { type LocalWorkItem } from '@/features/todo/todoModel'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -220,4 +222,22 @@ export function runtimeContextAddress(address: RuntimeTaskAddress): RuntimeTaskA
     taskId: address.taskId,
     ...(address.projectSession ? { projectSession: address.projectSession } : {}),
   }
+}
+
+export function projectSpaceApiFor(
+  project: CloudProject,
+  services: UseWorkbenchCloudProjectContextOptions['services']
+) {
+  return project.project_store === 'local' || project.task_provider === 'dingtalk_aitable'
+    ? (services?.projectSpaceApis?.local ?? services?.deliveryApi)
+    : (services?.projectSpaceApis?.cloud ?? services?.deliveryApi)
+}
+
+export function findDefaultProject(
+  catalog: ReturnType<typeof useProjectSpaceProjects>,
+  reference: RuntimeProjectSpaceRef | null
+) {
+  return reference
+    ? (catalog.byKey.get(projectSpaceKey(reference)) ?? null)
+    : catalog.defaultProject
 }

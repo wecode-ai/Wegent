@@ -1,4 +1,9 @@
 import { expect, test, vi } from 'vitest'
+import { act } from '@testing-library/react'
+import { createCloudProjectTaskRuntimeApi } from '@/features/workbench/projectTaskTracking'
+import { ApiError } from '@/api/http'
+import { publishProjectSpaceTaskBindingChanged } from '@/features/todo/projectSpaceSelection'
+import { clearTaskProjectSelection } from '@/features/todo/projectTaskSelectionState'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
@@ -56,4 +61,96 @@ test.each([
     type: 'board_task',
     loopItemId: item.id,
   })
+})
+
+test('reactivating a task discards a missing project binding and can discover its replacement', async () => {
+  const task = { deviceId: 'device', taskId: 'reactivate' }
+  const project = { id: 'project', project_store: 'backend', name: 'Launch' }
+  let linked: string | null = 'A'
+  const read = vi.fn(async () => {
+    if (!linked) throw new ApiError('missing', 404)
+    return { project, issueId: linked }
+  })
+  const input = {
+    active: true,
+    paneKey: 'reactivate',
+    currentRuntimeTask: task,
+    t: (key: string) => key,
+    services: {
+      workspaceRuntimePort: {
+        bindTask: vi.fn().mockResolvedValue(undefined),
+        findCloudContextForTask: read,
+        findIssueForTask: async () => ({ id: linked, cloud_project_id: project.id }),
+      },
+    },
+  } as unknown as CloudProjectContextObservation
+  const registry = workbenchCloudProjectPendingBindings(undefined, input.services)
+  const source = createWorkbenchCloudProjectContextSource(input, registry)
+  const listen = () => source.subscribe(input, vi.fn())
+  let close = listen()
+  try {
+    await vi.waitFor(() => expect(source.prepareSubmission('first').origin?.loopItemId).toBe('A'))
+    close()
+    await Promise.resolve()
+    linked = null
+    close = listen()
+    await vi.waitFor(() => expect(source.getSnapshot().boundCloudProject).toBeNull())
+    expect(source.getSnapshot().deliveryItem).toBeNull()
+    expect(source.prepareSubmission('next')).toMatchObject({
+      origin: undefined,
+      additionalContext: undefined,
+    })
+    expect(read).toHaveBeenCalledTimes(2)
+
+    source.retryProjectSpaceContext()
+    await vi.waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+    linked = 'B'
+    source.retryProjectSpaceContext()
+    await vi.waitFor(() => expect(source.prepareSubmission('new').origin?.loopItemId).toBe('B'))
+    expect(source.getSnapshot().contextAvailabilityError).toBeNull()
+
+    // A successful write takes precedence over its immediate read-back.
+    const api = createCloudProjectTaskRuntimeApi(input.services!.workspaceRuntimePort!)
+    const select = async (id: string) => {
+      const item = { id, title: 'Report', cloud_project_id: project.id } as CloudLoopItem
+      await act(async () => {
+        await registry.bindExplicit(
+          {
+            paneKey: input.paneKey,
+            target: task,
+            project: project as CloudProject,
+            item,
+            description: '',
+          },
+          task,
+          api,
+          'Report'
+        )
+      })
+      expect(source.prepareSubmission('after write').origin?.loopItemId).toBe(id)
+    }
+    linked = null
+    await select('C')
+    linked = 'C'
+    await select('D')
+
+    // Another pane only sends the identity. Do not restore stale details on retry.
+    linked = 'D'
+    publishProjectSpaceTaskBindingChanged({
+      type: 'bound',
+      task,
+      project: { projectId: project.id, projectStore: 'backend' },
+      itemId: 'E',
+    })
+    await vi.waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+    source.retryProjectSpaceContext()
+    await vi.waitFor(() => expect(source.getSnapshot().contextAvailabilityError).toBeTruthy())
+    expect(source.getSnapshot().boundCloudItem).toBeNull()
+    linked = 'E'
+    source.retryProjectSpaceContext()
+    await vi.waitFor(() => expect(source.prepareSubmission('updated').origin?.loopItemId).toBe('E'))
+  } finally {
+    close()
+    clearTaskProjectSelection(task)
+  }
 })

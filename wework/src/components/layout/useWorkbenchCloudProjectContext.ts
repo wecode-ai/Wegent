@@ -15,10 +15,10 @@ import { workbenchCloudProjectPendingBindings } from './workbenchCloudProjectPen
 import {
   createWorkbenchCloudProjectContextSource,
   defaultWorkbenchCloudProject,
-  projectSpaceApiFor,
   type CloudProjectContextObservation,
 } from './workbenchCloudProjectContextSource'
 import {
+  projectSpaceApiFor,
   runtimeContextIdentity,
   runtimeTaskKey,
   type UseWorkbenchCloudProjectContextOptions,
