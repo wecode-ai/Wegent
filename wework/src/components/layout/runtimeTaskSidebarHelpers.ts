@@ -174,6 +174,34 @@ export function sortRuntimeTaskItems(items: RuntimeSidebarTaskItem[]) {
   )
 }
 
+// Persisted pin state is distinct from the presentation-level item.pinned flag.
+const byTaskPin = new WeakMap<
+  RuntimeSidebarTaskItem[],
+  ReturnType<typeof partitionRuntimeSidebarTaskItems>
+>()
+
+export function groupSidebarTasksByPin(items: RuntimeSidebarTaskItem[]) {
+  const cached = byTaskPin.get(items)
+  if (cached) return cached
+  const groups = partitionRuntimeSidebarTaskItems(items, item => item.task.pinned)
+  byTaskPin.set(items, groups)
+  return groups
+}
+
+export function regularSidebarTasks(
+  items: RuntimeSidebarTaskItem[],
+  collapsed: ReadonlySet<string>
+) {
+  const { unpinnedItems: regular } = groupSidebarTasksByPin(items)
+  if (!collapsed.size) return regular
+  return regular.filter(
+    ({ workspace, task }) =>
+      !collapsed.has(
+        getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId })
+      )
+  )
+}
+
 interface RuntimeSidebarVisibilityIndex {
   pinnedItems: RuntimeSidebarTaskItem[]
   unpinnedItems: RuntimeSidebarTaskItem[]
@@ -201,7 +229,10 @@ function runtimeSidebarVisibilityIndex(
 ): RuntimeSidebarVisibilityIndex {
   const cached = visibilityIndexes.get(items)
   if (cached) return cached
-  const { pinnedItems, unpinnedItems } = partitionRuntimeSidebarTaskItems(items)
+  const { pinnedItems, unpinnedItems } = partitionRuntimeSidebarTaskItems(
+    items,
+    item => item.pinned
+  )
   const unpinnedOrder = new Map<RuntimeSidebarTaskItem, number>()
   const byTaskId = new Map<string, RuntimeSidebarTaskItem[]>()
   const byLifecycleKey = new Map<string, RuntimeSidebarTaskItem[]>()
@@ -346,11 +377,14 @@ function isRuntimeChatPath(path: string) {
   return parts[0] === 'workspace' && parts[1] === 'chats'
 }
 
-function partitionRuntimeSidebarTaskItems(items: RuntimeSidebarTaskItem[]) {
+function partitionRuntimeSidebarTaskItems(
+  items: RuntimeSidebarTaskItem[],
+  isPinned: (item: RuntimeSidebarTaskItem) => boolean | undefined
+) {
   const pinnedItems: RuntimeSidebarTaskItem[] = []
   const unpinnedItems: RuntimeSidebarTaskItem[] = []
   for (const item of items) {
-    if (item.pinned) {
+    if (isPinned(item)) {
       pinnedItems.push(item)
     } else {
       unpinnedItems.push(item)
