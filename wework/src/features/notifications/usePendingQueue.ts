@@ -48,7 +48,7 @@ export function usePendingReturn(active: boolean, previousTabId?: string) {
   })
   return {
     originId,
-    returnTabId: previous?.id ?? null,
+    onComplete: previous ? returnToWork : undefined,
     returnName,
     returnToWork,
     focusedWindow: tabs.focusedWindow,

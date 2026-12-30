@@ -21,7 +21,7 @@ interface PageView {
   queue: PendingWorkQueue
   hasHandledWork: boolean
   originId: string | null
-  onComplete(): void
+  onComplete?(): void
   owner: string
   active: boolean
   selectedId?: string | null
@@ -169,7 +169,7 @@ export function createRuntimeInteractionsPageState(
           state = getSnapshot()
           if (
             !view.active ||
-            !view.originId ||
+            !view.onComplete ||
             state.history ||
             state.selected ||
             !previous?.active ||
@@ -210,7 +210,7 @@ export function createRuntimeInteractionsPageState(
                 !state.selected
               ) {
                 finishPending = false
-                view.onComplete()
+                view.onComplete?.()
               }
             })
           }

@@ -159,7 +159,7 @@ export function RuntimeInteractionsPage({
   const pendingQueue = usePendingWorkRows(interactions)
   const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
   const { t } = useTranslation('common')
-  const { originId, returnTabId, returnName, returnToWork, focusedWindow } = usePendingReturn(
+  const { originId, onComplete, returnName, returnToWork, focusedWindow } = usePendingReturn(
     active,
     previousTabId
   )
@@ -184,8 +184,8 @@ export function RuntimeInteractionsPage({
     interactions,
     queue: pendingQueue,
     hasHandledWork: handled.length > 0,
-    originId: returnTabId,
-    onComplete: returnToWork,
+    originId,
+    onComplete,
   })
   const {
     history,
