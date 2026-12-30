@@ -48,6 +48,27 @@ impl GlobalCapabilityStore {
         Ok(true)
     }
 
+    // Claude restoration can repoint the shared personal entry to its
+    // installed cache before a different version or checksum is requested.
+    fn is_installed_personal_claude_cache(
+        &self,
+        spec: &PluginSyncSpec,
+        entry: &Value,
+        linked: &Path,
+    ) -> bool {
+        spec.marketplace == PERSONAL_SHARED_PLUGIN_MARKETPLACE
+            && !self.codex_only_plugins
+            && entry["managed"] == true
+            && entry["runtime"]["claude_link"].as_str().map(Path::new) == Some(linked)
+            && entry["name"] == spec.name
+            && entry["marketplace"] == spec.marketplace
+            && entry["version"].as_str().is_some_and(|version| {
+                shared_packages::validate_component(version).is_ok()
+                    && self.plugin_runtime_link_for(spec, version, entry["checksum"].as_str())
+                        == linked
+            })
+    }
+
     pub(in crate::local::capabilities) fn validate_marketplace_occupancy(
         &self,
         spec: &PluginSyncSpec,
@@ -84,7 +105,8 @@ impl GlobalCapabilityStore {
                     // Uninstall retains versioned caches. A new install may replace
                     // the source only when this exact cache still belongs to its key.
                     let retained = self.shared_packages
-                        && linked.parent() == runtime.parent()
+                        && (linked.parent() == runtime.parent()
+                            || self.is_installed_personal_claude_cache(spec, entry, &linked))
                         && manifest
                             .get("plugin_runtime_owners")
                             .and_then(|owners| owners.get(linked.to_string_lossy().as_ref()))

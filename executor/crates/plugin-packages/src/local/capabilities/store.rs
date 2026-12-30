@@ -642,11 +642,20 @@ impl GlobalCapabilityStore {
     }
 
     pub(super) fn plugin_runtime_link(&self, spec: &PluginSyncSpec) -> PathBuf {
+        self.plugin_runtime_link_for(spec, &spec.version, spec.checksum.as_deref())
+    }
+
+    pub(super) fn plugin_runtime_link_for(
+        &self,
+        spec: &PluginSyncSpec,
+        version: &str,
+        checksum: Option<&str>,
+    ) -> PathBuf {
         self.plugins_dir
             .join("cache")
             .join(&spec.marketplace)
             .join(&spec.name)
-            .join(self.plugin_cache_version(spec))
+            .join(self.plugin_cache_version(version, checksum))
     }
 
     pub(super) fn plugin_codex_link(&self, spec: &PluginSyncSpec) -> PathBuf {
@@ -659,19 +668,15 @@ impl GlobalCapabilityStore {
             .join(&spec.version)
     }
 
-    fn plugin_cache_version(&self, spec: &PluginSyncSpec) -> String {
+    fn plugin_cache_version(&self, version: &str, checksum: Option<&str>) -> String {
         if self.shared_packages {
-            if let Some(hash) = spec
-                .checksum
-                .as_deref()
-                .and_then(|hash| hash.strip_prefix("sha256:"))
-            {
+            if let Some(hash) = checksum.and_then(|hash| hash.strip_prefix("sha256:")) {
                 if hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return format!("{}-{hash}", spec.version);
+                    return format!("{version}-{hash}");
                 }
             }
         }
-        spec.version.clone()
+        version.to_owned()
     }
 }
 

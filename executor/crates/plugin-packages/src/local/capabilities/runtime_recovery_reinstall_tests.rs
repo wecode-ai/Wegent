@@ -161,3 +161,60 @@ async fn reinstall_preserves_unowned_or_differently_owned_marketplace_sources() 
         assert_eq!(store.manifest.load().unwrap()["plugins"], expected_plugins);
     }
 }
+
+#[tokio::test]
+async fn versioned_upgrade_after_claude_restores_shared_personal_marketplace() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = store(temp.path(), false);
+    let handler = CapabilitySyncHandler::with_package_provider(
+        "",
+        store.clone(),
+        Packages(archive("demo")),
+        std::sync::Arc::new(crate::NoRunningSessions),
+    );
+    let mut request = payload("demo");
+    request["plugins"][0]["marketplace"] = json!("wework-personal");
+    request["plugin_sync"] = json!({"version":2,"generation":1,"complete":true});
+    let installed = handler.apply_sync(request.clone()).await.unwrap();
+    assert_eq!(installed["success"], true, "{installed}");
+    store.reconcile_managed_claude_plugins().unwrap();
+    let source = store.personal_marketplace_dir().join("plugins/demo");
+    let entry = &store.manifest.load().unwrap()["plugins"]["demo@wework-personal"];
+    let claude = Path::new(entry["runtime"]["claude_link"].as_str().unwrap());
+    assert_eq!(fs::read_link(&source).unwrap(), claude);
+    let handler = CapabilitySyncHandler::with_package_provider(
+        "",
+        store.clone(),
+        Packages(super::tests::archive_payload("demo", "updated capability")),
+        std::sync::Arc::new(crate::NoRunningSessions),
+    );
+    request["plugin_sync"]["generation"] = json!(2);
+    // The marketplace leaf is replaceable, but its cache must never be an alias.
+    let external = temp.path().join("external");
+    fs::rename(claude, &external).unwrap();
+    std::os::unix::fs::symlink(&external, claude).unwrap();
+    let rejected = handler.apply_sync(request.clone()).await.unwrap();
+    assert_eq!(rejected["success"], false, "{rejected}");
+    assert_eq!(fs::read_link(&source).unwrap(), claude);
+    assert_eq!(fs::read_link(claude).unwrap(), external);
+    assert_eq!(
+        fs::read_to_string(external.join("skills/demo/SKILL.md")).unwrap(),
+        "plugin capability"
+    );
+
+    fs::remove_file(claude).unwrap();
+    fs::rename(&external, claude).unwrap();
+    request["plugin_sync"]["generation"] = json!(3);
+    let upgraded = handler.apply_sync(request).await.unwrap();
+    assert_eq!(upgraded["success"], true, "{upgraded}");
+    assert_eq!(
+        fs::read_link(&source).unwrap(),
+        store
+            .codex_plugins_dir
+            .join("cache/wework-personal/demo/1.0")
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("skills/demo/SKILL.md")).unwrap(),
+        "updated capability"
+    );
+}
