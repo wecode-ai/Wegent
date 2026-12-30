@@ -423,7 +423,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             </>
           ) : null}
         </header>
-        <IssueDetailPrompt model={model} />
         {model.confirmation}
 
         <div
@@ -456,6 +455,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
           {twoColumn && !workspacePanel ? <IssueDetailExecutionRail model={viewModel} /> : null}
         </div>
 
+        <IssueDetailPrompt model={model} />
         {!twoColumn ? (
           <>
             {isCreate && extensions?.renderCreateOptions ? (
