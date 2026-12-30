@@ -14,7 +14,7 @@ const decode = value =>
     ? JSON.parse(gunzipSync(Buffer.from(value.payload, 'base64')).toString('utf8'))
     : value
 
-const PEER_PROVIDER_ID = 'antigravity'
+export const PEER_PROVIDER_ID = 'antigravity'
 const PEER_MODEL_PRIMARY = 'gemini-4-hydrogen-thinking-high'
 const PEER_MODEL_SECONDARY = 'gemini-4-carbon'
 const PEER_INITIAL_PROMPT = 'REMOTE_ANTIGRAVITY_INITIAL_TURN'
@@ -194,6 +194,23 @@ async function writeRemoteAcpLauncher(dir, { sessionsPath, tracePath }) {
   return launcherPath
 }
 
+/** Install the ACP test CLI into an Executor home whose isolated Antigravity profile is signed in. */
+export async function prepareAcpProvider(home, paths) {
+  const executable = await writeRemoteAcpLauncher(join(home, 'bin'), paths)
+  const profileDir = join(
+    home,
+    'runtime-work',
+    'antigravity-profiles',
+    'default',
+    'antigravity-acp'
+  )
+  await mkdir(profileDir, { recursive: true })
+  await writeFile(join(profileDir, 'authstore.enc'), 'wework-antigravity-e2e-signed-in', {
+    mode: 0o600,
+  })
+  return executable
+}
+
 function runGit(cwd, args) {
   execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
 }
@@ -233,7 +250,11 @@ async function openModelMenu(control, timeoutMs) {
 }
 
 async function closeModelMenu(control, trigger) {
-  if (Number(await control.command('getElementCount', testId('model-selector-menu'), { visible: true })) > 0) {
+  if (
+    Number(
+      await control.command('getElementCount', testId('model-selector-menu'), { visible: true })
+    ) > 0
+  ) {
     await control.command('press', trigger, { key: 'Escape' })
     await control.command('waitFor', testId('model-selector-menu'), { visible: false })
   }
@@ -323,25 +344,13 @@ export async function verifyRemoteAntigravityModelSync({
   assert.ok(peerContender?.executor && peerContender?.home, 'Peer App Executor handle is required')
   const { executor: peerExecutor, home: peerHome, logPath: peerLogPath } = peerContender
   const peerRoute = peer.execution_target_id
-  const peerBinDir = join(peerHome, 'bin')
   const peerSessionsPath = join(peerHome, 'peer-acp-sessions.json')
   const peerTracePath = join(peerHome, 'peer-acp-trace.jsonl')
 
-  const executable = await writeRemoteAcpLauncher(peerBinDir, {
+  // Mark Machine B's isolated Antigravity profile as signed-in while Machine A stays unsigned.
+  const executable = await prepareAcpProvider(peerHome, {
     sessionsPath: peerSessionsPath,
     tracePath: peerTracePath,
-  })
-  // Mark Machine B's isolated Antigravity profile as signed-in while Machine A stays unsigned.
-  const profileDir = join(
-    peerHome,
-    'runtime-work',
-    'antigravity-profiles',
-    'default',
-    'antigravity-acp'
-  )
-  await mkdir(profileDir, { recursive: true })
-  await writeFile(join(profileDir, 'authstore.enc'), 'wework-antigravity-e2e-signed-in', {
-    mode: 0o600,
   })
 
   const savedProvider = await requestLiveAppExecutor(
@@ -495,7 +504,11 @@ export async function verifyRemoteAntigravityModelSync({
       },
       peerRoute
     )
-    assert.equal(outsideReadAck.ok, false, 'runtime.workspace.read must stay inside the task workspace')
+    assert.equal(
+      outsideReadAck.ok,
+      false,
+      'runtime.workspace.read must stay inside the task workspace'
+    )
     assert.equal(outsideReadAck.error?.code, 'workspace_access_denied')
 
     // 3. On Machine A's real Electron UI (with NO local Antigravity login), open Machine B's conversation
@@ -522,7 +535,10 @@ export async function verifyRemoteAntigravityModelSync({
     const openedEnvPopover =
       Number(await control.command('getElementCount', envPopover, { visible: true })) === 0
     if (openedEnvPopover) {
-      await control.command('clickWhenEnabled', envButton, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', envButton, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
     }
     await control.command('waitFor', envPopover, {
       text: PEER_GIT_BRANCH,
@@ -541,14 +557,21 @@ export async function verifyRemoteAntigravityModelSync({
       `Peer App conversation Environment panel must not fail with remote_control_disabled: ${envText}`
     )
     if (openedEnvPopover) {
-      await control.command('clickWhenEnabled', envButton, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', envButton, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', envPopover, { visible: false, timeoutMs: uiTimeoutMs })
     }
 
     // 4. Open Machine A's ModelSelector: must show Machine B's Antigravity models (NOT empty state!)
     const trigger = await openModelMenu(control, uiTimeoutMs)
-    const primaryOption = testId(`model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_PRIMARY])}`)
-    const secondaryOption = testId(`model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_SECONDARY])}`)
+    const primaryOption = testId(
+      `model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_PRIMARY])}`
+    )
+    const secondaryOption = testId(
+      `model-option-acp:${JSON.stringify([PEER_PROVIDER_ID, PEER_MODEL_SECONDARY])}`
+    )
     const advancedToggle = testId('model-advanced-toggle')
     if (
       Number(await control.command('getElementCount', primaryOption, { visible: true })) === 0 &&

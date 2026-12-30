@@ -563,6 +563,8 @@ fn role_stop_preserves_a_late_async_question_after_queued_ci_cancellation() {
     verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::StopWithQuestion);
 }
 
+mod git_arguments;
+
 enum DeliveryAction {
     Run,
     CancelResume,
@@ -939,6 +941,9 @@ url = git@git.example:other/repo.git
                     "monitoredObjects":[{"entityKind":"change_request","number":number}]}).to_string()
             })
         };
+        if scoped && matches!(action, DeliveryAction::Run) {
+            git_arguments::discovery(&control, discover(1)).await;
+        }
         let resource =
             workbench_control::call(&control, "list_connection_event_resources", discover(1)).await;
         assert_eq!(resource["isError"], false, "{resource}");
@@ -946,15 +951,18 @@ url = git@git.example:other/repo.git
         assert_eq!(request["source"]["providerId"], provider);
         assert_eq!(request["source"]["name"], repo);
         if scoped {
+            if matches!(action, DeliveryAction::Run) {
+                git_arguments::subscription(&control, &request).await;
+            }
             let denied =
                 workbench_control::call(&control, "list_connection_event_resources", discover(2))
                     .await;
-            assert_eq!(denied["isError"], true, "{denied}");
+            git_arguments::denied(&denied);
             let mut other = request.clone();
             other["source"]["monitoredObjects"][0]["number"] = json!(2);
             let denied =
                 workbench_control::call(&control, "subscribe_connection_events", other).await;
-            assert_eq!(denied["isError"], true, "{denied}");
+            git_arguments::denied(&denied);
         }
         for (name, args) in [
             ("get_control_context", json!({})),
@@ -983,10 +991,8 @@ url = git@git.example:other/repo.git
         }
         let mut foreign = request.clone();
         foreign["source"]["name"] = json!("other/repo");
-        assert_eq!(
-            workbench_control::call(&control, "subscribe_connection_events", foreign).await
-                ["isError"],
-            true
+        git_arguments::denied(
+            &workbench_control::call(&control, "subscribe_connection_events", foreign).await,
         );
     }
     let sql = (delegated && !scoped).then(|| rusqlite::Connection::open(&database).unwrap());
