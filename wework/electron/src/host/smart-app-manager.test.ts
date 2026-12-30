@@ -42,6 +42,44 @@ afterEach(async () => {
 })
 
 describe('SmartAppManager', () => {
+  test('drains only unconfirmed routes after the last owner leaves, unless a view returns', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workbench-release-'))
+    roots.push(root)
+    const windows = new SmartAppWindows()
+    windows.setMainReady(true)
+    const interrupted = new Set(['unused', 'reclaimed'])
+    const attempts: string[] = []
+    const close = vi.fn()
+    const manager = createManager(
+      root,
+      undefined,
+      {},
+      {
+        open: vi.fn(),
+        close,
+        runtime: () => null,
+        unregister: async (_, token) => {
+          attempts.push(token)
+          if (token === 'reclaimed') windows.retainPreview(3, token, 'preview')
+          if (interrupted.delete(token)) throw new Error('Release interrupted')
+        },
+      },
+      windows
+    )
+    for (const id of ['unused', 'reclaimed']) {
+      windows.retain(2, id)
+      manager.storeProxyToken(id, id)
+    }
+    manager.storeAdditionalProxyTokens('unused', ['confirmed'])
+    const result = await windows.stopUnused(windows.takeUnused(windows.close(2)), id =>
+      manager.stop(id, 'unused')
+    )
+    expect(result).toEqual({ stopped: ['unused'], failed: ['reclaimed'] })
+    expect(attempts.sort()).toEqual(['confirmed', 'reclaimed', 'unused', 'unused'])
+    expect(close).toHaveBeenCalledTimes(2)
+    expect(windows.takeUnused([])).toEqual([])
+  })
+
   test('releases routes if the owning window closes before startup fails', async () => {
     const root = await mkdtemp(join(tmpdir(), 'workbench-start-'))
     roots.push(root)
@@ -101,6 +139,7 @@ describe('SmartAppManager', () => {
     const active = new Set<string>()
     const released: string[] = []
     let interrupted = false
+    let failures = 0
     const manager = createManager(
       root,
       undefined,
@@ -110,7 +149,10 @@ describe('SmartAppManager', () => {
         close: vi.fn().mockResolvedValue(undefined),
         runtime: () => null,
         unregister: async (_kind, token) => {
-          if (token === 'secondary' && interrupted) throw new Error('Interrupted')
+          if (token === 'secondary' && interrupted) {
+            failures++
+            throw new Error('Interrupted')
+          }
           if (!active.delete(token)) throw new Error('Duplicate release')
           released.push(token)
         },
@@ -145,6 +187,7 @@ describe('SmartAppManager', () => {
       expect(windows.cleaningUnused('canvas')).toBe(false)
     }
     expect(released).toHaveLength(10)
+    expect(failures).toBe(4)
   })
 
   test('rechecks queued cleanup when another window takes over a running app', async () => {

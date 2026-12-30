@@ -249,6 +249,8 @@ test.each([true, false])(
     }
     let pane = state
     let service = mount(pane)
+    const closes = () =>
+      vi.mocked(invokeDesktopHost).mock.calls.filter(([method]) => method === 'browser.closeMany')
     try {
       for (const label of ['other', 'original']) {
         const snapshot = pane.getSnapshot()
@@ -263,9 +265,15 @@ test.each([true, false])(
         service.adoptPreviews(input.loadSmartPreview)
         expect(pane.getSnapshot().browserStates[tab]?.developmentPreview).toEqual(preview)
         expect(update).not.toHaveBeenCalled()
+        expect(closes()).toEqual([])
       }
       service.disposePreviews()
       await released.promise
+      expect(closes()).toEqual(
+        attached
+          ? [['browser.closeMany', { targets: [{ label: tab, nativeLabel: 'guest-browser:2' }] }]]
+          : []
+      )
       expect(update).toHaveBeenCalledExactlyOnceWith(
         'release-preview',
         preview.installationId,

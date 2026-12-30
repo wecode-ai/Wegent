@@ -145,7 +145,7 @@ import {
   type PopoutWindowMode,
 } from './host/popout-window-layout.js'
 import {
-  createSingleFlight,
+  createPrimaryDshLifecycle,
   presentWindow,
   presentWorkbenchWindow,
   registerApplicationActivation,
@@ -433,7 +433,11 @@ let nativeDialogLanguage: string | undefined
 let lastFocusedWorkbenchWindow: BrowserWindow | null = null
 const menuCapabilities = new Map<string, ApplicationMenuCapabilityState>()
 let primaryDshLoaded = false
-let primaryDshSecurityInstalled = false
+const { load: loadPrimaryDshView, restart: restartPrimaryCoreDsh } = createPrimaryDshLifecycle(
+  loadPrimaryDshDocument,
+  runPrimaryCoreDshRestart
+)
+let primaryDshConfigured = false
 let desktopRuntime: DesktopRuntime | null = null
 let smartApps: SmartAppManager | null = null
 let embeddedBrowser: EmbeddedBrowserManager | null = null
@@ -893,7 +897,9 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
       : null
   const workspaceOpenRequest = normalizedWorkspaceOpenRequest(instanceData.workspaceOpenRequest)
   if (pluginDevelopmentInstance && command) {
-    void pluginDevelopmentChildRuntime?.handleCommand(command)
+    void pluginDevelopmentChildRuntime?.handleCommand(command).catch(error => {
+      console.error('[plugin-development] Command failed', error)
+    })
     return
   }
   if (workspaceOpenRequest) queueWorkspaceOpenRequest(workspaceOpenRequest)
@@ -1229,7 +1235,7 @@ function layoutPrimaryView(): void {
   embeddedBrowser?.layoutAll()
 }
 
-const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
+async function loadPrimaryDshDocument(): Promise<void> {
   if (!mainWindow || !desktopRuntime) return
   if (!desktopRuntime.state().ready) return
   if (primaryDshLoaded) return
@@ -1237,26 +1243,26 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
   rendererHealth.loading()
   const dshUrl = desktopRuntime.coreDshUrl()
   const contents = mainWindow.webContents
-  if (!primaryDshSecurityInstalled) {
+  if (!primaryDshConfigured) {
     secureDshContents(contents, () => desktopRuntime?.coreDshUrl() ?? dshUrl)
     registerDshWindowLabel(contents, 'main')
-    primaryDshSecurityInstalled = true
-  }
-  contents.on('unresponsive', () => rendererHealth.unresponsive())
-  contents.on('responsive', () => rendererHealth.responsive())
-  contents.once('render-process-gone', (_event, details) => {
-    primaryDshLoaded = false
-    if (isShuttingDown()) return
-    if (!rendererHealth.crashed(details.reason)) {
-      runtimeError = 'DSH renderer repeatedly crashed'
-      return
-    }
-    rendererHealth.recreating()
-    void loadPrimaryDshView().catch(error => {
-      runtimeError = error instanceof Error ? error.message : String(error)
-      rendererHealth.failed('renderer_recreation_failed')
+    contents.on('unresponsive', () => rendererHealth.unresponsive())
+    contents.on('responsive', () => rendererHealth.responsive())
+    contents.on('render-process-gone', (_event, details) => {
+      primaryDshLoaded = false
+      if (isShuttingDown()) return
+      if (!rendererHealth.crashed(details.reason)) {
+        runtimeError = 'DSH renderer repeatedly crashed'
+        return
+      }
+      rendererHealth.recreating()
+      void loadPrimaryDshView().catch(error => {
+        runtimeError = error instanceof Error ? error.message : String(error)
+        rendererHealth.failed('renderer_recreation_failed')
+      })
     })
-  })
+    primaryDshConfigured = true
+  }
   try {
     await rendererStorage
       ?.prepareOrigin(new URL(dshUrl).origin, {
@@ -1296,8 +1302,22 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
     })
     // A retry after a failed Core restart goes through this loader too.
     if (await smartAppWindows.finishRestore(restoreFixedWorkspaceWindows)) notifyUnusedSmartApps([])
+    // A crash during restoration joins this load. Recreate the lost document
+    // before reporting ready, within the renderer's existing crash budget.
+    if (isShuttingDown() || mainWindow?.webContents !== contents) return
+    const { state } = rendererHealth.snapshot()
+    if (state === 'recreating') return loadPrimaryDshDocument()
+    if (state === 'failed')
+      throw new Error(runtimeError ?? 'Core renderer failed during restoration')
     primaryDshLoaded = true
     runtimeError = null
+    if (lastStartupFailure?.source === 'core_dsh_restart') {
+      lastStartupFailure = null
+      runtimePhase = 'ready'
+      startStartupMaintenance('development status', () =>
+        pluginDevelopmentChildRuntime?.writeState('ready')
+      )
+    }
     rendererHealth.ready()
     logStartupStep('primary-renderer-load', 'completed')
     void presentStartupWindow('document-loaded').catch(error => {
@@ -1324,7 +1344,7 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
     startupTelemetry.fail('renderer_load')
     throw error
   }
-})
+}
 
 function disposeSystemDragWindow(): void {
   systemDragWindow?.destroy()
@@ -1355,30 +1375,32 @@ function disposeCoreDshViews(): void {
   primaryDshLoaded = false
 }
 
-async function restartPrimaryCoreDsh(): Promise<void> {
-  if (!desktopRuntime) throw new Error('Core desktop runtime is unavailable')
-  smartAppWindows.beginRestore()
-  disposeCoreDshViews()
-  await mainWindow?.webContents.loadURL('about:blank')
-  await desktopRuntime.restartCoreDsh()
-  await loadPrimaryDshView()
+async function runPrimaryCoreDshRestart(loadDocument: () => Promise<void>): Promise<void> {
+  if (isShuttingDown()) throw new Error('Core desktop runtime is shutting down')
+  try {
+    if (!desktopRuntime) throw new Error('Core desktop runtime is unavailable')
+    runtimePhase = 'initializing'
+    runtimeError = null
+    lastStartupFailure = null
+    rendererHealth.loading()
+    notifyRuntimeChanged()
+    smartAppWindows.beginRestore()
+    disposeCoreDshViews()
+    await mainWindow?.webContents.loadURL('about:blank')
+    await desktopRuntime.restartCoreDsh()
+    await loadDocument()
+    runtimePhase = lastStartupFailure ? 'failed' : 'ready'
+    notifyRuntimeChanged()
+  } catch (error) {
+    recordStartupFailure(error, 'core_dsh_restart')
+    rendererHealth.failed('core_dsh_restart_failed')
+    throw error
+  }
 }
 
 function scheduleCoreDshRestart(): void {
   setTimeout(() => {
-    void (async () => {
-      if (!desktopRuntime) throw new Error('Core desktop runtime is unavailable')
-      runtimePhase = 'initializing'
-      runtimeError = null
-      lastStartupFailure = null
-      rendererHealth.loading()
-      notifyRuntimeChanged()
-      await restartPrimaryCoreDsh()
-      runtimePhase = lastStartupFailure ? 'failed' : 'ready'
-      notifyRuntimeChanged()
-    })().catch(error => {
-      recordStartupFailure(error, 'core_dsh_restart')
-      rendererHealth.failed('core_dsh_restart_failed')
+    void restartPrimaryCoreDsh().catch(error => {
       console.error('[runtime] Core DSH restart failed', error)
     })
   }, 100)
@@ -1968,7 +1990,7 @@ async function createWindow(
   })
   mainWindow.on('closed', () => {
     primaryDshLoaded = false
-    primaryDshSecurityInstalled = false
+    primaryDshConfigured = false
     mainWindow = null
   })
   const mainShellLoading = mainWindow.loadFile(resolve(packageRoot, 'dist/shell/index.html'), {

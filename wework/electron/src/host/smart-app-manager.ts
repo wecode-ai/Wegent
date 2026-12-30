@@ -720,7 +720,7 @@ export class SmartAppManager {
         // waits for its own cleanup and receives its own error.
         results.set(
           id,
-          this.unregisterRoutes(id, host).then(
+          this.unregisterRoutes(id, host, mode).then(
             () => undefined,
             error => ({ error })
           )
@@ -912,15 +912,21 @@ export class SmartAppManager {
   }
 
   // Another stop or a new start must join the existing release for this app.
-  private unregisterRoutes(id: string, host: SmartAppRuntimeHost): Promise<void> {
+  private unregisterRoutes(
+    id: string,
+    host: SmartAppRuntimeHost,
+    mode?: SmartAppStopMode
+  ): Promise<void> {
     const pending = this.routeReleases.get(id)
     if (pending) return pending
-    const release = this.releaseRoutes(id, host).finally(() => this.routeReleases.delete(id))
+    const release = this.releaseRoutes(id, host, mode === 'unused').finally(() =>
+      this.routeReleases.delete(id)
+    )
     this.routeReleases.set(id, release)
     return release
   }
 
-  private async releaseRoutes(id: string, host: SmartAppRuntimeHost) {
+  private async releaseRoutes(id: string, host: SmartAppRuntimeHost, unused: boolean) {
     if (
       !this.proxyTokens.has(id) &&
       !this.contextTokens.has(id) &&
@@ -931,7 +937,19 @@ export class SmartAppManager {
     if (this.releaseSlots > 0) this.releaseSlots--
     else await new Promise<void>(resolve => this.releaseQueue.add(resolve))
     try {
-      await this.releaseRegisteredRoutes(id, host)
+      if (await this.releaseRegisteredRoutes(id, host)) return
+      // No renderer is left to request another release. Retry only the
+      // unconfirmed registrations once, before another launch can replace them.
+      if (
+        unused &&
+        this.options.windows.cleaningUnused(id) &&
+        (await this.releaseRegisteredRoutes(id, host))
+      )
+        return
+      throw new HostCapabilityError(
+        'smart_app_cleanup_failed',
+        'Could not release all Smart app routes'
+      )
     } finally {
       const next = this.releaseQueue.values().next().value
       if (next) {
@@ -963,11 +981,9 @@ export class SmartAppManager {
     const pending = additional.filter((_, index) => extra[index].status === 'rejected')
     if (pending.length) this.additionalProxyTokens.set(id, pending)
     else this.additionalProxyTokens.delete(id)
-    if (pending.length || [primary, context, decision].some(result => result.status === 'rejected'))
-      throw new HostCapabilityError(
-        'smart_app_cleanup_failed',
-        'Could not release all Smart app routes'
-      )
+    return (
+      !pending.length && [primary, context, decision].every(result => result.status === 'fulfilled')
+    )
   }
 
   storeProxyToken(installationId: string, token: string): void {
