@@ -5,14 +5,13 @@ import { SidebarSearchButton } from './SidebarSearchButton'
 import { SidebarTools } from './SidebarTools'
 import { SidebarToolContext } from './sidebarToolContext'
 import { StandInSidebar } from '@/features/todo/StandInSidebar'
-import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { SidebarTaskRenameProvider } from './SidebarTaskRename'
 import type { RuntimeSidebarDelegationGroup } from './runtimeSidebarDelegationTree'
 import { SidebarDeviceList } from './SidebarDeviceList'
 import { useSidebarDeviceLabels, useTaskDeviceActions } from './useSidebarDevices'
 import { getSidebarDeviceIndex, indexSidebarTasks, orderSidebarGroups } from './sidebarDeviceGroups'
 import { standaloneTaskTargets } from '@/lib/workbench-device'
-import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Activity, memo, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, Plus, UserRound } from 'lucide-react'
 import {
@@ -38,6 +37,7 @@ import { getRuntimeProjectSidebarStateKey } from '@/lib/runtime-project-state'
 import { SidebarWorklistsScroll } from './SidebarWorklistsScroll'
 
 import { DesktopSidebarAccount } from './DesktopSidebarAccount'
+import { useSidebarActivity } from './useSidebarActivity'
 import { DesktopSidebarFrame } from './DesktopSidebarFrame'
 import {
   DesktopSidebarHeader,
@@ -116,6 +116,8 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     onNewChat,
     onOpenStandIn,
     activeItem,
+    unified,
+    assistantVisible,
     sidebarWorklistsScrollRef,
     sidebarScrolled,
     paneDragOutsideSidebar,
@@ -211,7 +213,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     handleResizeStart,
   } = model
 
-  const unified = useUnifiedWorkspace()
+  const worklistMode = useSidebarActivity(!assistantVisible)
   const search = onOpenSearch && <SidebarSearchButton onClick={onOpenSearch} />
   const taskViewProps = {
     action: selectedTaskViewAction,
@@ -355,7 +357,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
           )}
           style={{ width: sidebarWidth }}
         >
-          {unified && activeItem === 'stand-in' ? (
+          {assistantVisible ? (
             !collapsed && <StandInSidebar searchAction={search} />
           ) : (
             <>
@@ -419,7 +421,10 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                   </nav>
                 </>
               )}
-
+            </>
+          )}
+          {worklistMode && (
+            <Activity mode={worklistMode}>
               <SidebarWorklistsScroll
                 viewportRef={sidebarWorklistsScrollRef}
                 scrollTopRef={worklistScrollTop}
@@ -447,7 +452,9 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                     }
                   )
                   if (scrollLocked) return
-                  setSidebarScrolled(viewport.scrollTop > 0)
+                  // Reading scrollTop during ref detachment forces layout midway through a route change.
+                  worklistScrollTop.current = viewport.scrollTop
+                  setSidebarScrolled(worklistScrollTop.current > 0)
                 }}
               >
                 {!unified && (
@@ -909,6 +916,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                                     const { workspace, task } = group.parent
                                     return (
                                       <RuntimeTaskRow
+                                        deferDetails={items.length > 40}
                                         nowMs={nowMs}
                                         workspace={workspace}
                                         devices={devices}
@@ -954,7 +962,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                   </>
                 )}
               </SidebarWorklistsScroll>
-            </>
+            </Activity>
           )}
 
           {installedReleaseNotes && (

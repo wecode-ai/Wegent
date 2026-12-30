@@ -45,7 +45,7 @@ Process attribution and collection have the following limits:
 
 Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Narrow sidebars replace labels with icons. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. Only positive counts appear, capped at **99+**. Switching views restores the last page you selected in each view without adding a top tab.
 
 **Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 

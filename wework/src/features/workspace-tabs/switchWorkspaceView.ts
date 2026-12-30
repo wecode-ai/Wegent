@@ -1,42 +1,83 @@
 import type { RefObject } from 'react'
+import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 
-// Skipping a browser transition does not cancel its pending update callback.
-let selection = 0
+const timing = { duration: 300, easing: 'cubic-bezier(0.32, 0, 0.2, 1)', id: 'workspace-indicator' }
+let interrupt: (() => number) | undefined
 
-export function switchWorkspaceView(navigation: RefObject<HTMLElement | null>, select: () => void) {
-  const request = ++selection
+export function switchWorkspaceView(
+  navigation: RefObject<HTMLElement | null>,
+  current: SidebarView | null,
+  next: SidebarView,
+  select: () => void
+) {
+  const source = navigation.current
+  const host = source?.closest<HTMLElement>('.workspace-route-host')
+  const strip = source?.querySelector<HTMLElement>('.workspace-view-strip')
+  const line = host?.querySelector<HTMLElement>(':scope > .workspace-view-indicator')
   if (
-    !document.startViewTransition ||
+    !source ||
+    !host ||
+    !strip ||
+    !current ||
+    !line?.animate ||
+    (current === next && !interrupt) ||
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   ) {
+    interrupt?.()
     select()
     return
   }
 
-  const origin = window.location.href
-  // A view can replace its loading sidebar before the snapshot completes.
-  // The originating panel owns the selection across that handoff.
-  const panel = navigation.current?.closest<HTMLElement>('[data-workspace-tab-content]')
-  // Limit style invalidation to the snapshot owner, including on rapid switches.
-  const host = navigation.current?.closest<HTMLElement>('.workspace-route-host')
-  if (host) host.dataset.workspaceOutgoing = String(request)
-  const transition = document.startViewTransition({
-    types: ['workspace-view'],
-    update() {
-      // Snapshot only the outgoing route. Capturing the destination as well
-      // takes its controls out of hit testing until the crossfade finishes.
-      if (host?.dataset.workspaceOutgoing === String(request)) delete host.dataset.workspaceOutgoing
-      const source = navigation.current ?? panel
-      if (
-        request !== selection ||
-        origin !== window.location.href ||
-        !source?.isConnected ||
-        source.closest('[inert]')
-      )
+  // Measure once before writing styles. The source tab may disappear during select().
+  const bounds = strip.getBoundingClientRect()
+  const origin = host.getBoundingClientRect()
+  const width = bounds.width / SIDEBAR_VIEWS.length
+  const from = interrupt?.() ?? SIDEBAR_VIEWS.indexOf(current)
+  const to = SIDEBAR_VIEWS.indexOf(next)
+  line.style.left = `${bounds.left - origin.left}px`
+  line.style.top = `${bounds.bottom - origin.top - 2}px`
+  line.style.width = `${width}px`
+  host.dataset.viewSliding = ''
+  const slide = line.animate(
+    [{ transform: `translateX(${from * 100}%)` }, { transform: `translateX(${to * 100}%)` }],
+    { ...timing, fill: 'both' }
+  )
+
+  const url = window.location.href
+  let selected = false
+  let timer: number | undefined
+  // Present the first frame before the router's synchronous React commit.
+  const frame = requestAnimationFrame(() => {
+    timer = window.setTimeout(() => {
+      if (!source.isConnected || source.closest('[inert]') || url !== window.location.href) {
+        stop()
         return
-      select()
-    },
+      }
+      try {
+        select()
+      } finally {
+        selected = true
+        if (slide.playState === 'finished') stop()
+      }
+      host.animate([{ opacity: 0.9 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' })
+    }, 0)
   })
-  // An interruption rejects ready, but navigation is independent of animation.
-  void transition.ready.catch(() => {})
+
+  const stop = () => {
+    const progress = slide.effect?.getComputedTiming().progress ?? 0
+    cancelAnimationFrame(frame)
+    clearTimeout(timer)
+    slide.onfinish = null
+    slide.cancel()
+    if (interrupt === stop) {
+      delete host.dataset.viewSliding
+      interrupt = undefined
+    }
+    return from + (to - from) * progress
+  }
+  interrupt = stop
+  // A busy renderer may finish the animation before the deferred click runs.
+  slide.onfinish = () => {
+    if (selected) stop()
+  }
 }

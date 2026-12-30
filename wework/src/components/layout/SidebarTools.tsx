@@ -210,7 +210,7 @@ const SidebarToolsMenu = memo(function SidebarToolsMenu({
         collisionPadding={8}
         className={cn(theme.className, controlPopup, 'w-56 p-1')}
       >
-        <nav>
+        <nav className="[--color-sidebar-hover:var(--color-muted)]">
           {menuActions}
           {actions}
         </nav>
