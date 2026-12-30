@@ -416,17 +416,29 @@ async fn unmanaged_plugin_cache_is_not_adopted_from_another_owner() {
                     .insert(path.to_string_lossy().into_owned(), json!(owner));
             }
             store.manifest.save(manifest).unwrap();
-            let result = handler.apply_sync(json!({"scope":"plugins", "plugins":[{"name":"demo",
-                "installed_plugin_id":1, "marketplace":"wegent", "version":"1.0", "download_path":"/package"}]})).await.unwrap();
-            assert_eq!(result["success"], false);
-            assert_eq!(
-                result["plugins"][0]["error_code"],
-                "PLUGIN_RUNTIME_METADATA_FAILED"
-            );
-            assert_eq!(
-                fs::read_to_string(path.join("personal.txt")).unwrap(),
-                "keep"
-            );
+            let mut payload = json!({"scope":"plugins", "plugins":[{"name":"demo",
+                "installed_plugin_id":1, "marketplace":"wegent", "version":"1.0", "download_path":"/package"}]});
+            for versioned in [false, true] {
+                if versioned {
+                    payload["plugin_sync"] = json!({"version":2, "generation":1, "complete":true});
+                }
+                let result = handler.apply_sync(payload.clone()).await.unwrap();
+                assert_eq!(result["success"], false);
+                assert_eq!(
+                    result["plugins"][0]["error_code"],
+                    "PLUGIN_RUNTIME_METADATA_FAILED"
+                );
+                assert_eq!(result["plugins"][0]["stage"], "runtime_metadata");
+                assert_eq!(result["plugins"][0]["retryable"], false);
+                assert_eq!(
+                    result["plugins"][0]["error"],
+                    "Plugin runtime destination is occupied by an unmanaged item"
+                );
+                assert_eq!(
+                    fs::read_to_string(path.join("personal.txt")).unwrap(),
+                    "keep"
+                );
+            }
         }
     }
 }
