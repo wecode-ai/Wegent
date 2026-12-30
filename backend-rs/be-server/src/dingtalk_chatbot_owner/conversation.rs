@@ -32,12 +32,14 @@ if not generation then
 else
     redis.call('expire', KEYS[2], ARGV[2])
 end
-return {generation, redis.call('get', KEYS[1]) or ''}
+local primary = redis.call('get', KEYS[1])
+local source = not primary and KEYS[3] and redis.call('get', KEYS[3])
+return {generation, primary or '', source or ''}
 ";
 
 const RESET_MAPPING: &str = "
-if KEYS[4] then redis.call('set', KEYS[4], ARGV[1]) end
-return redis.call('del', KEYS[1], KEYS[2], KEYS[3])
+if KEYS[5] then redis.call('set', KEYS[5], ARGV[1]) end
+return redis.call('del', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
 ";
 
 // Losing the primary alone does not invalidate a snapshot. Changing tasks
@@ -47,8 +49,8 @@ if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
 local current = redis.call('get', KEYS[1])
 if current and current ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
-if ARGV[2] ~= ARGV[3] then redis.call('del', KEYS[2], KEYS[3]) end
-if KEYS[4] then redis.call('set', KEYS[4], ARGV[3]) end
+if ARGV[2] ~= ARGV[3] then redis.call('del', KEYS[2], KEYS[3], KEYS[4]) end
+if KEYS[5] then redis.call('set', KEYS[5], ARGV[3]) end
 return 1
 ";
 
@@ -56,6 +58,12 @@ const STAGE_RECOVERY: &str = "
 if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[3], ARGV[3], 'EX', ARGV[4])
+-- Groups have no private mirror. Keep the lookup address for exactly as
+-- long as the staged receipt, independently of the old primary's TTL.
+if not KEYS[6] then
+    redis.call('set', KEYS[5], ARGV[5], 'EX', ARGV[4])
+    redis.call('del', KEYS[4])
+end
 return 1
 ";
 
@@ -63,8 +71,8 @@ const REPLACE_MAPPING: &str = "
 if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
-if KEYS[5] then redis.call('set', KEYS[5], ARGV[3]) end
-redis.call('del', KEYS[3], KEYS[4])
+if KEYS[6] then redis.call('set', KEYS[6], ARGV[3]) end
+redis.call('del', KEYS[3], KEYS[4], KEYS[5])
 return 1
 ";
 
@@ -106,6 +114,7 @@ pub(super) enum Candidate {
     New,
     Cached(i64),
     Mirrored(i64),
+    Pending(i64),
 }
 
 pub(super) struct Snapshot {
@@ -148,14 +157,14 @@ impl<'a> Conversation<'a> {
             });
         };
         let key = self.conversation_key(id);
+        let mut keys = vec![key.clone(), format!("{key}:generation")];
+        if self.is_group {
+            keys.push(format!("{key}:recovery-source"));
+        }
         let values: Vec<String> = redis
-            .eval(
-                READ_MAPPING,
-                [&key, &format!("{key}:generation")],
-                (lock_token(), CONVERSATION_TTL),
-            )
+            .eval(READ_MAPPING, keys, (lock_token(), CONVERSATION_TTL))
             .await?;
-        let [generation, previous] = <[String; 2]>::try_from(values)
+        let [generation, previous, source] = <[String; 3]>::try_from(values)
             .map_err(|_| anyhow::anyhow!("Invalid DingTalk mapping snapshot"))?;
         let cached = if previous.is_empty() {
             Value::Null
@@ -164,6 +173,8 @@ impl<'a> Conversation<'a> {
         };
         let candidate = if !cached.is_null() {
             Candidate::Cached(task_id(&cached).context("Invalid cached DingTalk task")?)
+        } else if !source.is_empty() {
+            Candidate::Pending(source.parse().context("Invalid DingTalk recovery source")?)
         } else if let Some(session_key) = self.session_key()
             && !python_truthy(&cache_value(redis, &self.no_restore_key(id)).await?)
         {
@@ -198,6 +209,7 @@ impl<'a> Conversation<'a> {
                 key.clone(),
                 format!("{key}:generation"),
                 format!("{key}:recovery-lease"),
+                format!("{key}:recovery-source"),
             ];
             if !self.is_group {
                 keys.push(self.no_restore_key(conversation_id));
@@ -251,7 +263,7 @@ impl<'a> Conversation<'a> {
         let key = self.conversation_key(conversation);
         let prior = match candidate {
             Candidate::New => bail!("Missing DingTalk recovery task"),
-            Candidate::Cached(id) | Candidate::Mirrored(id) => id,
+            Candidate::Cached(id) | Candidate::Mirrored(id) | Candidate::Pending(id) => id,
         };
         let lease_key = format!("{key}:recovery-lease");
         let token = lock_token();
@@ -262,6 +274,7 @@ impl<'a> Conversation<'a> {
             redis: redis.clone(),
             fence: (!self.is_group).then(|| self.no_restore_key(conversation)),
             pending_key: format!("{key}:recovery:{prior}"),
+            prior,
             key: key.clone(),
             ownership: Some((lease_key.clone(), token.clone())),
             previous: None,
@@ -270,13 +283,15 @@ impl<'a> Conversation<'a> {
             lease.ownership = None;
             bail!("DingTalk conversation recovery is in progress");
         }
-        lease.previous = primary_value(redis, &key).await?;
-        let unchanged = match (&lease.previous, candidate) {
-            (Some(raw), Candidate::Cached(id)) => {
-                task_id(&serde_json::from_slice(raw.as_ref())?) == Some(id)
+        let unchanged = if let Candidate::Cached(id) = candidate {
+            lease.previous = primary_value(redis, &key).await?;
+            match &lease.previous {
+                Some(raw) => task_id(&serde_json::from_slice(raw.as_ref())?) == Some(id),
+                None => false,
             }
-            (None, Candidate::Mirrored(_)) => self.snapshot(redis).await?.candidate == candidate,
-            _ => false,
+        } else {
+            let current = self.snapshot(redis).await?;
+            current.previous.is_empty() && current.candidate == candidate
         };
         ensure!(unchanged, "DingTalk conversation changed during recovery");
         Ok(lease)
@@ -322,7 +337,12 @@ impl<'a> Conversation<'a> {
         let key = self.conversation_key(conversation);
         let lease = format!("{key}:recovery-lease");
         let token = serde_json::to_string(&lock_token())?;
-        let mut keys = vec![key.clone(), lease, format!("{key}:generation")];
+        let mut keys = vec![
+            key.clone(),
+            lease,
+            format!("{key}:generation"),
+            format!("{key}:recovery-source"),
+        ];
         if !self.is_group {
             keys.push(self.no_restore_key(conversation));
         }
@@ -464,6 +484,7 @@ pub(super) struct RecoveryLease {
     redis: RedisService,
     key: String,
     pending_key: String,
+    prior: i64,
     fence: Option<String>,
     ownership: Option<(String, String)>,
     previous: Option<RedisBytes>,
@@ -474,14 +495,21 @@ impl RecoveryLease {
         let (lock, token) = self.ownership.as_ref().context("Inactive recovery lease")?;
         let previous = self.previous.as_ref().map_or(&[][..], |raw| raw.as_ref());
         let generation = format!("{}:generation", self.key);
-        let mut keys = vec![&self.key, lock, &self.pending_key, &generation];
+        let source = format!("{}:recovery-source", self.key);
+        let mut keys = vec![&self.key, lock, &self.pending_key, &generation, &source];
         keys.extend(self.fence.iter());
         let changed: i64 = self
             .redis
             .eval(
                 script,
                 keys,
-                (token.as_str(), previous, id.to_string(), CONVERSATION_TTL),
+                [
+                    token.as_str(),
+                    std::str::from_utf8(previous)?,
+                    &id.to_string(),
+                    &CONVERSATION_TTL.to_string(),
+                    &self.prior.to_string(),
+                ],
             )
             .await?;
         Ok(changed == 1)
@@ -657,6 +685,11 @@ pub(super) async fn resume(
     };
     let task_id = match candidate {
         Candidate::New => return Ok(resumed),
+        Candidate::Pending(id) => {
+            // The source only locates a receipt. Never resume it as a task.
+            resumed.stale_mapping = Some(id);
+            return Ok(resumed);
+        }
         Candidate::Cached(id) | Candidate::Mirrored(id) => id,
     };
     let owner = user_id.try_into()?;

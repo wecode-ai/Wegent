@@ -199,10 +199,28 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         let receipts = inbox.outstanding().await?;
         assert_eq!(receipts.len(), 1);
         runtime.run_card_action(group_channel, &inbox, &receipts[0]).await?;
+        // The expired primary cannot supply the old ID after a failed publication.
+        // Only the conversation-scoped address and the settled receipt remain.
+        let source = format!("{cache_key}:recovery-source");
+        redis.set_ex(source.as_str(), 600, stale_task.to_string()).await?;
+        redis.set_ex(pending.as_str(), 600, id.to_string()).await?;
+        redis.del(cache_key.as_str()).await?;
+        let expired = format!("{group}-expired");
+        assert!(matches!(callback(&expired, "after expiry").await?,
+            CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
+        assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(task));
+        assert_eq!(redis.get::<_, i64>(source.as_str()).await?, None);
+        assert_eq!(redis.get::<_, i64>(pending.as_str()).await?, None);
+        assert_user_turns(mysql, task, &["first message", "continued message", "after expiry"]).await?;
+        assert!(matches!(callback(&expired, "after expiry").await?,
+            CallbackOutcome::Acknowledge(ack) if ack.code == 200 && ack.response == "OK (duplicate)"));
+        let receipts = inbox.outstanding().await?;
+        assert_eq!(receipts.len(), 1);
+        runtime.run_card_action(group_channel, &inbox, &receipts[0]).await?;
         let normal = format!("{group}-normal");
         assert!(matches!(callback(&normal, "normal continuation").await?,
             CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
-        assert_user_turns(mysql, task, &["first message", "continued message", "normal continuation"]).await?;
+        assert_user_turns(mysql, task, &["first message", "continued message", "after expiry", "normal continuation"]).await?;
 
         redis.set_ex(cache_key.as_str(), 600, "8102").await?;
         let foreign = format!("{group}-foreign");

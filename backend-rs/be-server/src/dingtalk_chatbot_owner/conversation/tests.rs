@@ -342,12 +342,31 @@ async fn reset_invalidates_inflight_group_and_private_turns() -> Result<()> {
         chat.remember(&redis, 101, now, &empty, None).await?;
         let cached = chat.snapshot(&redis).await?;
         assert!(matches!(cached.candidate, Candidate::Cached(101)));
+        if is_group {
+            let lease = chat.claim_recovery(&redis, cached.candidate).await?;
+            lease.stage(123).await?;
+            redis.del(chat.conversation_key(id)).await?;
+            assert!(!lease.write(REPLACE_MAPPING, 102).await?);
+            lease.release().await;
+            let pending = chat.snapshot(&redis).await?;
+            assert!(matches!(pending.candidate, Candidate::Pending(101)));
+            let retry = chat.claim_recovery(&redis, pending.candidate).await?;
+            assert_eq!(
+                redis.get::<_, i64>(retry.pending_key.as_str()).await?,
+                Some(123)
+            );
+            retry.release().await;
+        }
         redis.del(chat.conversation_key(id)).await?;
         let mirrored = chat.snapshot(&redis).await?;
         if !is_group {
             assert!(matches!(mirrored.candidate, Candidate::Mirrored(101)));
         }
         chat.forget(&redis).await?;
+        assert!(matches!(
+            chat.snapshot(&redis).await?.candidate,
+            Candidate::New
+        ));
         for stale in [&empty, &cached, &mirrored] {
             chat.remember(&redis, 101, now, stale, None).await?;
             assert!(matches!(
