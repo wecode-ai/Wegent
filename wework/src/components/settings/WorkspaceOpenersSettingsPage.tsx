@@ -20,7 +20,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 
 export function WorkspaceOpenersSettingsPage() {
   const { t } = useTranslation('common')
-  const snapshot = useLocalWorkspaceOpeners(true, t)
+  const snapshot = useLocalWorkspaceOpeners(true, t, 'refresh')
   const [refreshCompletedCount, setRefreshCompletedCount] = useState(0)
   const [pendingSave, setPendingSave] = useState<
     | { kind: 'preferences'; preferences: WorkspaceOpenerDisplayPreferences }

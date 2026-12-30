@@ -6,6 +6,7 @@ import { listLocalWorkspaceOpeners } from '@/lib/local-terminal'
 import { operationErrorReason } from '@/lib/operation-error'
 import { workspaceOpenersLoadErrorMessage } from '@/lib/workspace-opener-errors'
 
+const refreshIntervalMs = 30_000
 let refreshWindowsShortcutsForNextLoad = false
 const resource = createAsyncResource(
   'local-workspace-openers',
@@ -13,10 +14,13 @@ const resource = createAsyncResource(
     const refreshWindowsShortcuts = refreshWindowsShortcutsForNextLoad
     refreshWindowsShortcutsForNextLoad = false
     const openers = await listLocalWorkspaceOpeners(refreshWindowsShortcuts)
-    return { openers, shortcutError: openers.find(opener => opener.shortcutError)?.shortcutError }
+    return {
+      openers,
+      checkedAt: Date.now(),
+      shortcutError: openers.find(opener => opener.shortcutError)?.shortcutError,
+    }
   },
   {
-    refreshOnSubscribe: true,
     failure: error => {
       console.warn(
         '[WorkspaceOpeners] App discovery failed',
@@ -27,18 +31,37 @@ const resource = createAsyncResource(
 )
 let lastFocusRefreshAt = 0
 
-export function useLocalWorkspaceOpeners(enabled: boolean, t: TFunction) {
+function subscribeAndRefresh(listener: () => void) {
+  const unsubscribe = resource.subscribe(listener)
+  if (resource.getSnapshot().status !== 'loading') void resource.reload()
+  return unsubscribe
+}
+
+// Switching tasks remounts the toolbar, but the installed apps belong to the device.
+function subscribeForDisplay(listener: () => void) {
+  const { data } = resource.getSnapshot()
+  return data && !data.shortcutError && Date.now() - data.checkedAt < refreshIntervalMs
+    ? resource.subscribe(listener)
+    : subscribeAndRefresh(listener)
+}
+
+export function useLocalWorkspaceOpeners(
+  enabled: boolean,
+  t: TFunction,
+  intent: 'display' | 'refresh' = 'display'
+) {
   const refresh = () => {
     refreshWindowsShortcutsForNextLoad = true
     return resource.reload()
   }
   useWindowEvent('focus', () => {
-    if (!enabled || Date.now() - lastFocusRefreshAt < 30_000) return
+    if (!enabled || Date.now() - lastFocusRefreshAt < refreshIntervalMs) return
     lastFocusRefreshAt = Date.now()
     void refresh()
   })
+  const subscribe = intent === 'refresh' ? subscribeAndRefresh : subscribeForDisplay
   const snapshot = useSyncExternalStore(
-    enabled ? resource.subscribe : subscribeIdleResource,
+    enabled ? subscribe : subscribeIdleResource,
     resource.getSnapshot,
     resource.getSnapshot
   )

@@ -108,7 +108,7 @@ function ImagePreviewDialog({
       : null
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
   const [openWith, setOpenWith] = useState(false)
-  const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith), t)
+  const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith), t, 'refresh')
   const openers = openerSnapshot.data
   const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
   const openerError = openerSnapshot.errorMessage

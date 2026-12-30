@@ -1,6 +1,7 @@
-import '@/i18n'
-import { listLocalWorkspaceOpeners } from '@/lib/local-terminal'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import i18n from '@/i18n'
+import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
+import * as localTerminal from '@/lib/local-terminal'
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 import { WorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
@@ -57,6 +58,44 @@ test('remote files stay accessible while the local app catalog is refreshing', a
   expect(onBrowseFiles).toHaveBeenCalledOnce()
 })
 
+test('task switches reuse a fresh catalog but a timed-out refresh stays retryable', async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const apps: localTerminal.LocalWorkspaceOpenerAvailability[] = [
+    { id: 'vscode', category: 'ide', available: true },
+  ]
+  const list = vi
+    .spyOn(localTerminal, 'listLocalWorkspaceOpeners')
+    .mockResolvedValueOnce(apps)
+    .mockRejectedValueOnce({ code: 'host_timeout' })
+    .mockResolvedValueOnce([])
+  const t = i18n.getFixedT('zh-CN', 'common')
+  const mount = () => renderHook(() => useLocalWorkspaceOpeners(true, t))
+  const first = mount()
+  await waitFor(() => expect(first.result.current.data).toEqual(apps))
+  first.unmount()
+  vi.setSystemTime(Date.now() + 29_999)
+  const next = mount()
+  expect(next.result.current.status).toBe('ready')
+  expect(list).toHaveBeenCalledOnce()
+  next.unmount()
+  vi.setSystemTime(Date.now() + 1)
+  const expired = mount()
+  await waitFor(() =>
+    expect(expired.result.current.errorMessage).toBe('检测可用应用超时，请重试。')
+  )
+  expect(expired.result.current.data).toEqual(apps)
+  const menu = renderHook(() => useLocalWorkspaceOpeners(true, t, 'refresh'))
+  await waitFor(() => expect(menu.result.current.status).toBe('ready'))
+  expect(expired.result.current.data).toEqual([])
+  expect(expired.result.current.errorMessage).toBeUndefined()
+})
+
 test.for([
   { platform: 'Win32', initialRefresh: true },
   { platform: 'MacIntel', initialRefresh: false },
@@ -73,12 +112,12 @@ test.for([
     const fetch = vi.fn(async () => Response.json({ ok: true, result: apps }))
     vi.stubGlobal('fetch', fetch)
 
-    const first = listLocalWorkspaceOpeners(initialRefresh)
-    const concurrent = listLocalWorkspaceOpeners(true)
+    const first = localTerminal.listLocalWorkspaceOpeners(initialRefresh)
+    const concurrent = localTerminal.listLocalWorkspaceOpeners(true)
     await expect(Promise.all([first, concurrent])).resolves.toEqual([apps, apps])
     expect(fetch).toHaveBeenCalledOnce()
 
-    await listLocalWorkspaceOpeners(true)
+    await localTerminal.listLocalWorkspaceOpeners(true)
     expect(fetch).toHaveBeenCalledTimes(2)
   }
 )
