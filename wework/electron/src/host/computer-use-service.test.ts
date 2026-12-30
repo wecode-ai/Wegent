@@ -4,37 +4,55 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ComputerUseService } from './computer-use-service.js'
+import { identifyExecutable } from './computer-use-app-access.js'
+import { ComputerUsePreview } from './computer-use-preview.js'
 import { restoreComputerUseAfterStartup } from './computer-use-startup.js'
 
 const mocks = vi.hoisted(() => ({
   callTool: vi.fn(),
   create: vi.fn(),
+  identity: vi.fn(),
+  verifyPreview: vi.fn(),
+  preview: vi.fn().mockResolvedValue(undefined),
   currentPermissions: vi.fn(),
+  requestPermissions: vi.fn(),
+  reveal: vi.fn(),
   listToolsJson: vi.fn(),
+  openExternal: vi.fn(),
   shutdown: vi.fn(),
+}))
+
+vi.mock('./computer-use-app-access.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./computer-use-app-access.js')>()),
+  ComputerUseAppResolver: class {
+    resolve = mocks.identity
+  },
 }))
 
 vi.mock('@trycua/cua-driver', () => ({
   currentMacOsPermissionStatus: mocks.currentPermissions,
 }))
 
-vi.mock('./computer-use-driver-process.js', () => ({
-  ComputerUseDriverProcess: { create: mocks.create },
+vi.mock('@trycua/cua-driver/electron', () => ({
+  requestMacOSPermissions: mocks.requestPermissions,
 }))
 
-vi.mock('@trycua/cua-driver/electron', () => ({
-  openMacOSScreenRecordingSettings: vi.fn(),
-  requestMacOSPermissions: vi.fn(),
+vi.mock('./computer-use-driver-process.js', () => ({
+  ComputerUseDriverProcess: { create: mocks.create, verifyPreview: mocks.verifyPreview },
+}))
+
+vi.mock('electron', () => ({
+  shell: { openExternal: mocks.openExternal, showItemInFolder: mocks.reveal },
 }))
 
 const directories: string[] = []
 const services: ComputerUseService[] = []
 
 /** Start a private HTTP bridge with an injectable deadline and automatic cleanup. */
-async function openBridge(timeoutMs = 90_000) {
+async function openBridge(timeoutMs = 90_000, preview?: ComputerUsePreview) {
   const executorHome = await mkdtemp(join(tmpdir(), 'wework-computer-use-cancellation-'))
   directories.push(executorHome)
-  const service = new ComputerUseService(executorHome, 'darwin', timeoutMs)
+  const service = new ComputerUseService(executorHome, 'darwin', timeoutMs, undefined, preview)
   services.push(service)
   await service.setEnabled(true)
   const runtime = JSON.parse(
@@ -56,6 +74,10 @@ async function openBridge(timeoutMs = 90_000) {
 describe('ComputerUseService', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubGlobal(
+      'process',
+      Object.assign(Object.create(process), { getSystemVersion: () => '27.3.1' })
+    )
     mocks.currentPermissions.mockReturnValue({ accessibility: true, screenRecording: true })
     mocks.listToolsJson.mockResolvedValue(
       JSON.stringify({
@@ -79,13 +101,72 @@ describe('ComputerUseService', () => {
     mocks.create.mockReturnValue({
       callTool: mocks.callTool,
       listToolsJson: mocks.listToolsJson,
+      preview: mocks.preview,
       shutdown: mocks.shutdown,
     })
   })
 
   afterEach(async () => {
+    vi.unstubAllGlobals()
     await Promise.all(services.splice(0).map(service => service.stop()))
     await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })))
+  })
+
+  test('takeover blocks the bridge until native settlement and explicit resume, including late panel frames', async () => {
+    const panel = { show: vi.fn(), close: vi.fn(), isOwnWindow: () => false }
+    const capture = Promise.withResolvers<{ image: string }>()
+    const finish = Promise.withResolvers<unknown>()
+    mocks.create.mockReturnValueOnce({
+      callTool: mocks.callTool,
+      preview: () => capture.promise,
+      shutdown: mocks.shutdown,
+    })
+    mocks.callTool.mockImplementationOnce((_name, _args, options) => {
+      options.onTarget({ pid: 5, window_id: 85 })
+      return finish.promise
+    })
+    const { service, call } = await openBridge(90_000, new ComputerUsePreview(panel))
+    const request = { action: 'callTool', name: 'click', arguments: { pid: 5, window_id: 85 } }
+    const pending = call(request)
+    await vi.waitFor(() => expect(panel.show).toHaveBeenCalled())
+    const takeOver = panel.show.mock.lastCall![0].onTakeOver
+    await expect(service.setBackgroundOnly(false)).rejects.toThrow('during')
+    takeOver()
+    await expect(pending.then(response => response.json())).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('outcome is unknown'),
+    })
+    const before = panel.show.mock.calls.length
+    capture.resolve({ image: 'expired' })
+    await expect(service.resume()).rejects.toThrow('stopping')
+    finish.resolve({ isError: false })
+    await vi.waitFor(async () =>
+      expect(await service.status()).toMatchObject({ paused: true, currentTool: null })
+    )
+    await expect(call(request).then(response => response.json())).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('paused'),
+    })
+    expect(panel.show).toHaveBeenCalledTimes(before)
+    expect(mocks.callTool).toHaveBeenCalledOnce()
+    await service.resume()
+    takeOver()
+    expect(await service.status()).toMatchObject({ paused: false })
+    for (const backgroundOnly of [false, true, false, true]) {
+      await service.setBackgroundOnly(backgroundOnly)
+      await service.setPreviewEnabled(!backgroundOnly)
+      await expect(call(request).then(response => response.json())).resolves.toMatchObject({
+        ok: true,
+      })
+      expect(mocks.callTool.mock.lastCall![2].backgroundOnly).toBe(backgroundOnly)
+    }
+    await service.setBackgroundOnly(false)
+    await service.setEnabled(false)
+    expect(await service.setEnabled(true)).toMatchObject({
+      paused: false,
+      backgroundOnly: true,
+      previewEnabled: true,
+    })
   })
 
   test('publishes CUA tools and calls them through the private bridge', async () => {
@@ -135,10 +216,12 @@ describe('ComputerUseService', () => {
     expect(mocks.shutdown).toHaveBeenCalledOnce()
   })
 
-  test('starts automatically after macOS permissions become available', async () => {
+  test('opens macOS control settings and starts only after permission is granted', async () => {
     const executorHome = await mkdtemp(join(tmpdir(), 'wework-computer-use-permissions-'))
     directories.push(executorHome)
     const service = new ComputerUseService(executorHome, 'darwin')
+    const main = { isFocused: vi.fn(() => true), isDestroyed: () => false }
+    await expect(service.requestPermissions(main)).rejects.toThrow('unavailable')
     mocks.currentPermissions.mockReturnValue({
       accessibility: false,
       screenRecording: true,
@@ -146,6 +229,25 @@ describe('ComputerUseService', () => {
 
     await expect(service.setEnabled(true)).resolves.toMatchObject({
       enabled: true,
+      running: false,
+    })
+    main.isFocused.mockReturnValueOnce(true).mockReturnValueOnce(false)
+    await expect(service.requestPermissions(main)).rejects.toThrow('focused')
+    expect(mocks.requestPermissions).not.toHaveBeenCalled()
+    mocks.requestPermissions.mockReturnValueOnce({ accessibility: true, screenRecording: true })
+    const request = service.requestPermissions(main)
+    await expect(service.requestPermissions(main)).rejects.toThrow('unavailable')
+    await request
+    expect(mocks.create).not.toHaveBeenCalled()
+    mocks.openExternal.mockRejectedValueOnce(new Error('System Settings unavailable'))
+    await expect(service.openAccessibilitySettings()).rejects.toThrow('System Settings unavailable')
+    await service.openAccessibilitySettings()
+    expect(mocks.openExternal).toHaveBeenLastCalledWith(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+    )
+    await expect(service.status()).resolves.toMatchObject({
+      accessibilityPermissionGranted: false,
+      screenRecordingPermissionGranted: true,
       running: false,
     })
     mocks.currentPermissions.mockReturnValue({
@@ -157,7 +259,92 @@ describe('ComputerUseService', () => {
       enabled: true,
       running: true,
     })
+    expect(mocks.requestPermissions).toHaveBeenCalledOnce()
     await service.stop()
+  })
+
+  test('reveals only the current macOS app bundle and exposes only its name', async () => {
+    const serviceFor = (executable: string, platform: NodeJS.Platform = 'darwin') => {
+      const original = process.execPath
+      try {
+        process.execPath = executable
+        return new ComputerUseService(tmpdir(), platform)
+      } finally {
+        process.execPath = original
+      }
+    }
+    const app = '/private/Test App.app'
+    const executable = app + '/Contents/MacOS/Test App'
+    const service = serviceFor(executable)
+    const main = { isFocused: () => true, isDestroyed: () => false }
+    const status = await service.status()
+    expect(status.permissionAppName).toBe('Test App.app')
+    expect(JSON.stringify(status)).not.toContain('/private/')
+    expect(() => service.revealPermissionApp({ ...main, isFocused: () => false })).toThrow(
+      'focused'
+    )
+    for (const other of [serviceFor('/bin/node'), serviceFor(executable, 'linux')]) {
+      expect((await other.status()).permissionAppName).toBeUndefined()
+      expect(() => other.revealPermissionApp(main)).toThrow('unavailable')
+    }
+    service.revealPermissionApp(main)
+    expect(mocks.reveal).toHaveBeenCalledExactlyOnceWith(app)
+  })
+
+  test('revalidates the focused host and cancels a preview check on disable', async () => {
+    const { service, call } = await openBridge()
+    const main = {
+      isFocused: vi.fn(() => true),
+      isDestroyed: () => false,
+      getMediaSourceId: vi.fn(() => 'window:46:0'),
+    }
+    main.isFocused.mockReturnValueOnce(false)
+    await expect(service.verifyPreview(main)).rejects.toThrow('focused')
+    mocks.currentPermissions.mockReturnValueOnce({ accessibility: true, screenRecording: false })
+    await expect(service.verifyPreview(main)).rejects.toThrow('permissions')
+    expect(mocks.verifyPreview).not.toHaveBeenCalled()
+    const done = Promise.withResolvers<void>()
+    mocks.verifyPreview.mockImplementationOnce(async (target, signal) => {
+      expect(target()).toEqual({ pid: process.pid, window_id: 46 })
+      main.getMediaSourceId.mockReturnValueOnce('window:47:0')
+      expect(target).toThrow('window changed')
+      await done.promise
+      expect(signal.aborted).toBe(true)
+    })
+    const active = service.verifyPreview(main)
+    await vi.waitFor(() => expect(mocks.verifyPreview).toHaveBeenCalledOnce())
+    await expect(service.verifyPreview(main)).rejects.toThrow('unavailable')
+    await expect(
+      call({ action: 'callTool', name: 'list_apps' }).then(r => r.json())
+    ).resolves.toMatchObject({ ok: false })
+    await service.setPreviewEnabled(false)
+    await service.setPreviewEnabled(true)
+    done.resolve()
+    await expect(active).rejects.toMatchObject({ name: 'AbortError' })
+    expect(mocks.preview).not.toHaveBeenCalled()
+    await expect(service.verifyPreview(main)).resolves.toBe('foreground-only')
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(
+      { pid: process.pid, window_id: 46 },
+      expect.any(AbortSignal)
+    )
+    mocks.preview.mockResolvedValueOnce({ image: 'private frame' })
+    await expect(service.verifyPreview(main)).resolves.toBe('ready')
+    const background = Promise.withResolvers<{ image: string }>()
+    mocks.preview.mockReturnValueOnce(background.promise)
+    const checking = service.verifyPreview(main)
+    await vi.waitFor(() => expect(mocks.preview).toHaveBeenCalledTimes(3))
+    const cancelled = expect(checking).rejects.toMatchObject({ name: 'AbortError' })
+    await service.setPreviewEnabled(false)
+    await cancelled
+    expect(mocks.preview.mock.lastCall?.[1].aborted).toBe(true)
+    await service.setPreviewEnabled(true)
+    await expect(service.verifyPreview(main)).rejects.toThrow('unavailable')
+    await expect(
+      call({ action: 'callTool', name: 'list_apps' }).then(r => r.json())
+    ).resolves.toMatchObject({ ok: false })
+    background.resolve({ image: 'expired' })
+    await background.promise
+    await expect(service.verifyPreview(main)).resolves.toBe('foreground-only')
   })
 
   test('removes a stale bridge record while waiting for macOS permissions', async () => {
@@ -511,5 +698,288 @@ describe('ComputerUseService', () => {
       running: false,
       error: null,
     })
+  })
+  test('scopes app decisions to focused, live requests and stops access on revocation', async () => {
+    const { service, call } = await openBridge()
+    const main = { isDestroyed: () => false, isFocused: () => true }
+    const unfocused = { ...main, isFocused: () => false }
+    const grant = { id: 'a'.repeat(64), name: 'Example', executable: join(tmpdir(), 'Example') }
+    const image = { ...grant, instance: 'process-1' }
+    mocks.identity.mockResolvedValue([image])
+    let delivered = 0
+    mocks.callTool.mockImplementation(async (name, _args, options) => {
+      const pids = name === 'get_desktop_state' ? [] : [32]
+      await options.authorize(name, pids)
+      if (pids.length) await options.authorize(name, pids)
+      delivered++
+      return { text: 'ok' }
+    })
+    const invoke = (name = 'get_window_state') =>
+      call({ action: 'callTool', name, arguments: { pid: 32, window_id: 91 } }).then(res =>
+        res.json()
+      )
+    const wait = async () =>
+      vi.waitFor(async () => {
+        const prompt = (await service.status()).pendingApp
+        expect(prompt).toBeDefined()
+        return prompt!.requestId
+      })
+    const before = invoke()
+    const stale = await wait()
+    expect(() => service.resolveApp(unfocused, stale, 'once')).toThrow('focused')
+    await service.stopCurrentAction()
+    expect(await before).toMatchObject({ ok: false })
+    await vi.waitFor(async () => expect((await service.status()).currentTool).toBeNull())
+    const desktop = invoke('get_desktop_state')
+    const broad = await wait()
+    expect(() => service.resolveApp(main, broad, 'always')).toThrow()
+    service.resolveApp(main, broad, 'deny')
+    expect(await desktop).toMatchObject({ ok: false })
+    const swapped = invoke()
+    const changed = await wait()
+    mocks.identity.mockResolvedValueOnce([{ ...image, instance: 'process-2' }])
+    service.resolveApp(main, changed, 'always')
+    expect(await swapped).toMatchObject({ ok: false, error: expect.stringContaining('changed') })
+    expect((await service.listApps()).apps).toEqual([])
+    expect(delivered).toBe(0)
+    for (const decision of ['once', 'always'] as const) {
+      const action = invoke()
+      const id = await wait()
+      expect(() => service.resolveApp(main, stale, 'always')).toThrow()
+      service.resolveApp(main, id, decision)
+      expect(() => service.resolveApp(main, id, 'always')).toThrow()
+      expect(await action).toMatchObject({ ok: true })
+      expect((await service.listApps()).apps).toEqual(decision === 'once' ? [] : [grant])
+    }
+    expect(await invoke()).toMatchObject({ ok: true })
+    await expect(service.revokeApp(unfocused, grant.id)).rejects.toThrow('focused')
+    expect((await service.listApps()).apps).toEqual([grant])
+    await service.revokeApp(main, grant.id)
+    expect((await service.listApps()).apps).toEqual([])
+    const last = invoke()
+    const next = await wait()
+    expect(next).not.toBe(stale)
+    await service.setEnabled(false)
+    expect(() => service.resolveApp(main, next, 'always')).toThrow()
+    expect(await last).toMatchObject({ ok: false })
+    expect(delivered).toBe(3)
+  })
+
+  test.runIf(process.platform === 'darwin')(
+    'binds a plain launch to its installed executable and keeps broad launches one-time',
+    async () => {
+      const { service, call } = await openBridge()
+      const main = { isDestroyed: () => false, isFocused: () => true }
+      const input = {
+        bundle_id: 'com.apple.Safari',
+        urls: ['https://example.com'],
+        session: 'probe',
+      }
+      const launch = (args: object) =>
+        call({ action: 'callTool', name: 'launch_app', arguments: args }).then(r => r.json())
+      const delivered: Record<string, unknown>[] = []
+      const prompt = async () =>
+        vi.waitFor(
+          async () => {
+            const pending = (await service.status()).pendingApp
+            expect(pending).toBeDefined()
+            return pending!
+          },
+          { timeout: 5000 }
+        )
+      mocks.callTool.mockImplementation(async (name, json, options) => {
+        await options.authorize(name, name === 'launch_app' ? [] : [32])
+        delivered.push(JSON.parse(json))
+        return { text: 'ok' }
+      })
+      for (const decision of ['once', 'always'] as const) {
+        const action = launch(input)
+        const pending = await prompt()
+        expect(pending).toMatchObject({ name: 'Safari', canRemember: true, tool: 'launch_app' })
+        service.resolveApp(main, pending.requestId, decision)
+        expect(await action).toMatchObject({ ok: true })
+        expect((await service.listApps()).apps).toHaveLength(decision === 'once' ? 0 : 1)
+      }
+      const [grant] = (await service.listApps()).apps
+      const identity = await identifyExecutable(grant.executable, 'darwin')
+      expect(identity).toEqual(grant)
+      mocks.identity.mockResolvedValue([{ ...identity, instance: '32:1' }])
+      expect(
+        await (
+          await call({
+            action: 'callTool',
+            name: 'get_window_state',
+            arguments: { pid: 32, window_id: 91 },
+          })
+        ).json()
+      ).toMatchObject({ ok: true })
+      for (const name of ['Safari', '/Applications/Safari.app']) {
+        expect(await launch({ name, urls: input.urls, session: input.session })).toMatchObject({
+          ok: true,
+        })
+        expect(delivered.at(-1)).toEqual({
+          name: grant.executable.split('/Contents/MacOS/')[0],
+          urls: ['https://example.com/'],
+          session: 'probe',
+        })
+      }
+      for (const extra of [
+        { additional_arguments: ['test'] },
+        { name: 'Safari' },
+        { urls: ['file:///tmp'] },
+        { urls: ['https://user@example.com'] },
+        { urls: Array(65).fill('https://example.com/') },
+        { urls: ['https://example.com/' + 'a'.repeat(32768)] },
+        { webkit_inspector_port: 1 },
+        { pid: 32 },
+      ]) {
+        const action = launch({ ...input, ...extra })
+        const pending = await prompt()
+        expect(pending.canRemember).toBe(false)
+        expect(() => service.resolveApp(main, pending.requestId, 'always')).toThrow()
+        service.resolveApp(main, pending.requestId, 'deny')
+        expect(await action).toMatchObject({ ok: false })
+      }
+      await service.revokeApp(main, grant.id)
+      const action = launch(input)
+      const pending = await prompt()
+      expect(pending.canRemember).toBe(true)
+      service.resolveApp(main, pending.requestId, 'deny')
+      expect(await action).toMatchObject({ ok: false })
+      expect(delivered).toHaveLength(5)
+    },
+    15_000
+  )
+
+  test('requires a fresh human decision for each sensitive step even after always allowing the app', async () => {
+    const { service, call } = await openBridge()
+    const main = { isDestroyed: () => false, isFocused: () => true }
+    const image = {
+      id: 'd'.repeat(64),
+      name: 'Example',
+      executable: join(tmpdir(), 'Example'),
+      instance: '32:1',
+    }
+    mocks.identity.mockResolvedValue([image])
+    let delivered = 0
+    mocks.callTool.mockImplementation(async (_name, _args, options) => {
+      await options.authorize('get_window_state', [32])
+      for (const risk of ['send', 'delete', 'payment']) {
+        await options.authorize('click', [32], risk)
+        delivered++
+      }
+      await options.authorize(
+        'run_steps',
+        [32],
+        [
+          { risk: 'send', pid: 32 },
+          { risk: 'delete', pid: 32 },
+          { risk: 'unverified', pid: 32 },
+        ]
+      )
+      delivered++
+      return { text: 'ok' }
+    })
+    const action = call({ action: 'callTool', name: 'run_script', arguments: {} }).then(r =>
+      r.json()
+    )
+    const decide = async (risk: string | undefined, decision: 'once' | 'always' | 'deny') => {
+      const pending = await vi.waitFor(async () => {
+        const prompt = (await service.status()).pendingApp
+        expect(prompt).toBeDefined()
+        expect(prompt?.risk).toBe(risk)
+        return prompt!
+      })
+      if (risk) {
+        expect(pending.name).toBe('Example')
+        expect(() => service.resolveApp(main, pending.requestId, 'always')).toThrow()
+      }
+      service.resolveApp(main, pending.requestId, decision)
+    }
+    await decide(undefined, 'always')
+    for (const risk of ['send', 'delete', 'payment']) await decide(risk, 'once')
+    await decide('send', 'once')
+    await decide('delete', 'once')
+    await decide('unverified', 'deny')
+    expect(await action).toMatchObject({ ok: false })
+    expect(delivered).toBe(3)
+    expect((await service.listApps()).apps).toHaveLength(1)
+  })
+
+  test('keeps a collapsed preview idle while a script waits for a different app and resumes', async () => {
+    const panel = { show: vi.fn(), close: vi.fn(), isOwnWindow: () => false }
+    const { service, call } = await openBridge(90_000, new ComputerUsePreview(panel))
+    const main = { isDestroyed: () => false, isFocused: () => true }
+    const first = { pid: 35, window_id: 41 },
+      second = { pid: 45, window_id: 52 }
+    const state = () => panel.show.mock.lastCall![0]
+    const resume = Promise.withResolvers<void>()
+    const approved = Promise.withResolvers<void>()
+    mocks.identity.mockImplementation(async ([pid]) => [
+      {
+        id: String(pid).repeat(32),
+        name: 'Example',
+        executable: join(tmpdir(), String(pid), 'Example'),
+        instance: String(pid),
+      },
+    ])
+    mocks.callTool.mockImplementationOnce(async (_name, _args, options) => {
+      await options.authorize('get_window_state', [first.pid])
+      options.onTarget(first)
+      state().onToggle()
+      await options.authorize('get_window_state', [second.pid])
+      options.onTarget(second)
+      approved.resolve()
+      await resume.promise
+      return { text: 'done' }
+    })
+    const result = call({ action: 'callTool', name: 'run_script' }).then(response =>
+      response.json()
+    )
+    try {
+      for (const target of [first, second]) {
+        const prompt = await vi.waitFor(async () => {
+          const pending = (await service.status()).pendingApp
+          expect(pending?.executable).toBe(join(tmpdir(), String(target.pid), 'Example'))
+          return pending!
+        })
+        if (target === second) {
+          expect(state().collapsed).toBe(true)
+          expect(state().image).toBeUndefined()
+        }
+        service.resolveApp(main, prompt.requestId, 'once')
+      }
+      await approved.promise
+      expect(state().collapsed).toBe(true)
+      expect(mocks.preview).toHaveBeenCalledTimes(1)
+      state().onToggle()
+      await vi.waitFor(() => expect(mocks.preview).toHaveBeenLastCalledWith(second))
+    } finally {
+      resume.resolve()
+    }
+    expect(await result).toMatchObject({ ok: true })
+  })
+
+  test('does not load the native helper on unsupported macOS versions', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'desktop-disabled-'))
+    directories.push(home)
+    const service = new ComputerUseService(
+      home,
+      'darwin',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => '12.7'
+    )
+    services.push(service)
+    expect(await service.restoreEnabled(true)).toMatchObject({
+      supported: false,
+      enabled: false,
+      running: false,
+      macPermissionMode: 'unsupported',
+    })
+    expect(mocks.currentPermissions).not.toHaveBeenCalled()
+    expect(mocks.create).not.toHaveBeenCalled()
   })
 })

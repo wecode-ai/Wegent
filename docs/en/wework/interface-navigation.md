@@ -343,7 +343,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 | Personal → About                | Application version and information                                                                          | `/settings/about`                       |
 | Integrations → External systems | Add or replace credentials, authorize, or disconnect apps published by an administrator. See [App connections](./plugins-and-skills.md#app-connections). | `/settings/external-systems` |
 | Integrations → Appshots         | Application snapshot configuration; desktop only                                                             | `/settings/appshots`                    |
-| Integrations → Computer use     | Computer-control configuration; desktop only                                                                 | `/settings/computer-use`                |
+| Integrations → Computer use     | [Set up permissions on Mac, Windows capabilities, the main window approval card, Allowed apps, Action approval, background input, preview and Take over](./settings.md#computer-use-controls); desktop only | `/settings/computer-use`                |
 | Integrations → Plugins          | Codex plugin runtime configuration. See [Plugins and Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
 | Integrations → Browser | Link targets, download history, browsing history, site permissions, bookmarks, imports, extensions and background suspension | `/settings/browser` |
 | Coding → Execution environments | Node.js and execution-environment configuration. See [Settings and data](./settings.md)                      | `/settings/execution-environments`      |

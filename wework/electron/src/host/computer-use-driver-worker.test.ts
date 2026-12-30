@@ -9,12 +9,13 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@trycua/cua-driver', () => ({ CuaDriver: { create: mocks.create } }))
 
+const originalPlatform = process.platform
 const originalSend = Object.getOwnPropertyDescriptor(process, 'send')
 const originalMessages = process.listeners('message')
 const originalDisconnects = process.listeners('disconnect')
 const catalog = JSON.stringify({
   tools: [
-    { name: 'verify_state', annotations: { readOnlyHint: true } },
+    { name: 'list_windows', annotations: { readOnlyHint: true } },
     { name: 'invoke_menu', annotations: { readOnlyHint: false } },
   ],
 })
@@ -22,6 +23,7 @@ beforeEach(() => {
   mocks.listToolsJson.mockResolvedValue(catalog)
 })
 afterEach(() => {
+  Object.defineProperty(process, 'platform', { value: originalPlatform })
   if (originalSend) Object.defineProperty(process, 'send', originalSend)
   else Reflect.deleteProperty(process, 'send')
   for (const listener of process.listeners('message')) {
@@ -65,7 +67,7 @@ test('cancels read-only native work without acknowledging abort as a successful 
     embedded: true,
     claudeCodeCompatibility: false,
   })
-  receive({ id: 2, method: 'callTool', name: 'verify_state', argumentsJson: '{"pid":123}' })
+  receive({ id: 2, method: 'callTool', name: 'list_windows', argumentsJson: '{"pid":123}' })
   receive({ id: 2, method: 'abort' })
   expect(signal?.aborted).toBe(true)
   await vi.waitFor(() =>
@@ -117,7 +119,7 @@ test('ignores unrelated and malformed IPC without entering the native dispatcher
     receive(message)
   expect(mocks.callTool).not.toHaveBeenCalled()
   expect(send).toHaveBeenCalledOnce()
-  receive({ id: 3, method: 'callTool', name: 'verify_state', argumentsJson: '{}' })
+  receive({ id: 3, method: 'callTool', name: 'list_windows', argumentsJson: '{}' })
   await vi.waitFor(() =>
     expect(send).toHaveBeenCalledWith(
       { id: 3, ok: true, result: { text: 'Observed' } },
@@ -167,6 +169,8 @@ test('forwards discovery cancellation to the SDK', async () => {
 test.each(['invoke_menu', 'unknown_write_tool'])(
   'keeps cancelled %s pending until native input work and cleanup finish',
   async name => {
+    // Exercise the native cleanup contract even on platforms without an app prompt.
+    Object.defineProperty(process, 'platform', { value: 'linux' })
     const send = vi.fn()
     Object.defineProperty(process, 'send', { configurable: true, value: send })
     let signal!: AbortSignal
@@ -208,5 +212,226 @@ test.each(['invoke_menu', 'unknown_write_tool'])(
     expect(mocks.callTool).toHaveBeenCalledOnce()
     receive({ id: 3, method: 'shutdown' })
     await vi.waitFor(() => expect(mocks.destroy).toHaveBeenCalledOnce())
+  }
+)
+
+test('keeps window input in the background across all batch forms and rejects foreground overrides before dispatch', async () => {
+  const send = vi.fn()
+  Object.defineProperty(process, 'send', { configurable: true, value: send })
+  const native = vi.fn().mockResolvedValue({ isError: false })
+  const actions = ['click', 'press_key', 'invoke_menu', 'run_steps']
+  const reads = ['get_window_state', 'get_desktop_state']
+  mocks.create.mockReturnValue({
+    callTool: native,
+    listToolsJson: async () =>
+      JSON.stringify({
+        tools: [
+          ...actions.map(name => ({
+            name,
+            inputSchema: {
+              properties: { delivery_mode: { type: 'string', enum: ['background', 'foreground'] } },
+            },
+          })),
+          ...reads.map(name => ({
+            name,
+            annotations: { readOnlyHint: true },
+            inputSchema: { properties: { screenshot_out_file: {}, include_screenshot: {} } },
+          })),
+        ],
+      }),
+    shutdown: mocks.shutdown,
+  })
+  await import('./computer-use-driver-worker.js')
+  const receive = process
+    .listeners('message')
+    .find(listener => !originalMessages.includes(listener))!
+  const rpc = async (request: Record<string, unknown>) => {
+    const reply = Promise.withResolvers<{ ok: boolean; error?: string; result?: string }>()
+    send.mockImplementation(message => {
+      if (message.event === 'authorize') {
+        receive({ id: message.id, method: 'decision', sequence: message.sequence, allowed: true })
+      } else reply.resolve(message)
+    })
+    receive(request)
+    return reply.promise
+  }
+  await rpc({ id: 1, method: 'start' })
+  let id = 1
+  const target = { pid: 123, window_id: 7 }
+  const run = (name: string, args: unknown, backgroundOnly = true) =>
+    rpc({ id: ++id, method: 'callTool', name, argumentsJson: JSON.stringify(args), backgroundOnly })
+  const foreground = { delivery_mode: 'foreground' }
+  const click = { x: 1, y: 2 }
+  const steps = [{ tool: 'click', args: click }, { tool: 'press_key', key: 'return' }, { click }]
+  const { result } = await rpc({ id: ++id, method: 'listTools' })
+  const { tools } = JSON.parse(result!)
+  const file = { screenshot_out_file: 'frame.png' }
+  for (const name of reads) {
+    const tool = tools.find((item: { name: string }) => item.name === name)
+    expect(tool.inputSchema.properties).toEqual({ include_screenshot: {} })
+    expect(await run(name, file, false)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('inline'),
+    })
+  }
+  for (const batch of [{ steps, observe: file }, { steps: [{ get_window_state: file }] }]) {
+    expect(await run('run_steps', { ...target, ...batch })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('inline'),
+    })
+  }
+  for (const [name, args] of [
+    ['bring_to_front', target],
+    ['click', { ...target, ...foreground }],
+    ['click', { scope: 'desktop', ...click }],
+    ['click', { element_token: 'invalid' }],
+    ['click', { pid: 0, element_token: 's00000001:1' }],
+    ['click', { target: { kind: 'desktop', display_id: 'primary' }, ...click }],
+    ['run_steps', { ...target, steps, foreground_fallback: true }],
+    ...[
+      { tool: 'click', args: foreground },
+      { tool: 'click', ...foreground },
+      { click: foreground },
+      { click: { scope: 'desktop' } },
+    ].map(step => ['run_steps', { ...target, steps: [...steps, step] }]),
+  ] as [string, unknown][]) {
+    expect(await run(name, args)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('background'),
+    })
+  }
+  expect(native).not.toHaveBeenCalled()
+  const check = (exists: boolean) =>
+    run('verify_state', { ...target, expect: [{ window: { exists } }] })
+  native.mockResolvedValueOnce({ isError: false, structuredJson: JSON.stringify(target) })
+  expect(await check(true)).toMatchObject({ ok: true, result: { isError: false } })
+  expect(native.mock.lastCall![0]).toBe('get_window_state')
+  expect(JSON.parse(native.mock.lastCall![1])).toMatchObject({
+    ...target,
+    session: 'wework-verify',
+    include_screenshot: false,
+    max_elements: 1,
+  })
+  native.mockResolvedValueOnce({ isError: true, errorCode: 'app_unresponsive' })
+  expect(await check(false)).toMatchObject({ ok: false })
+  native.mockResolvedValueOnce({
+    isError: false,
+    structuredJson: JSON.stringify({ ...target, window_id: 8 }),
+  })
+  expect(await check(true)).toMatchObject({ ok: false })
+  native.mockResolvedValueOnce({ isError: true, errorCode: 'window_not_found' })
+  expect(await check(false)).toMatchObject({ ok: true, result: { isError: false } })
+  expect(await run('run_steps', { ...target, steps })).toMatchObject({ ok: true })
+  expect(JSON.parse(native.mock.lastCall![1])).toEqual({
+    ...target,
+    steps,
+    delivery_mode: 'background',
+    foreground_fallback: false,
+  })
+  for (const strict of [true, false, true, false]) {
+    const args = { target: { kind: 'window', ...target }, ...click }
+    expect(await run('click', strict ? args : { ...args, ...foreground }, strict)).toMatchObject({
+      ok: true,
+    })
+    expect(JSON.parse(native.mock.lastCall![1])).toEqual({
+      ...args,
+      delivery_mode: strict ? 'background' : 'foreground',
+    })
+  }
+  await rpc({ id: ++id, method: 'shutdown' })
+})
+
+test.each(['darwin', 'win32'])(
+  'holds input and preview for the exact %s approval and cancels pending writes',
+  async platform => {
+    Object.defineProperty(process, 'platform', { value: platform })
+    const send = vi.fn()
+    Object.defineProperty(process, 'send', { configurable: true, value: send })
+    mocks.create.mockReturnValue({
+      callTool: mocks.callTool.mockResolvedValue({ isError: false }),
+      listToolsJson: async () =>
+        JSON.stringify({
+          tools: [
+            { name: 'start_recording' },
+            {
+              name: 'run_steps',
+              inputSchema: {
+                properties: { delivery_mode: { type: 'string', enum: ['background'] } },
+              },
+            },
+            {
+              name: 'click',
+              inputSchema: {
+                properties: { delivery_mode: { type: 'string', enum: ['background'] } },
+              },
+            },
+          ],
+        }),
+      shutdown: mocks.shutdown,
+    })
+    await import('./computer-use-driver-worker.js')
+    const receive = process
+      .listeners('message')
+      .find(listener => !originalMessages.includes(listener))!
+    receive({ id: 1, method: 'start' })
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+    const target = { pid: 22, window_id: 44 }
+    for (const [i, decision] of ['deny', 'cancel', 'allow'].entries()) {
+      const id = i + 2
+      send.mockClear()
+      receive({
+        id,
+        method: 'callTool',
+        name: 'click',
+        argumentsJson: JSON.stringify({ ...target, x: 1, y: 2 }),
+        preview: true,
+      })
+      expect(send.mock.calls[0][0]).toMatchObject({ event: 'authorize', tool: 'click', pids: [22] })
+      const { sequence } = send.mock.calls[0][0]
+      receive({ id, method: 'decision', sequence: sequence + 1, allowed: true })
+      expect(send).toHaveBeenCalledOnce()
+      expect(mocks.callTool).not.toHaveBeenCalled()
+      if (decision === 'cancel') receive({ id, method: 'abort' })
+      receive({ id, method: 'decision', sequence, allowed: decision !== 'deny' })
+      await vi.waitFor(() =>
+        expect(send.mock.lastCall![0]).toMatchObject({ id, ok: decision === 'allow' })
+      )
+      if (decision === 'allow') {
+        expect(send.mock.calls[1][0]).toEqual({ id, event: 'target', target })
+        expect(mocks.callTool).toHaveBeenCalledOnce()
+      } else {
+        expect(send).toHaveBeenCalledTimes(2)
+        expect(mocks.callTool).not.toHaveBeenCalled()
+      }
+    }
+    send.mockClear()
+    receive({ id: 5, method: 'listTools' })
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+    expect(
+      JSON.parse(send.mock.calls[0][0].result).tools.map((tool: { name: string }) => tool.name)
+    ).not.toContain('start_recording')
+    const token = { element_token: 's00000001:2' }
+    mocks.callTool.mockResolvedValueOnce({
+      isError: false,
+      structuredJson: JSON.stringify({ ...target, snapshot_id: 's00000001' }),
+    })
+    for (const [index, [name, args]] of (
+      [
+        ['get_window_state', target],
+        ['click', token],
+        ['run_steps', { steps: [{ click: token }] }],
+      ] as const
+    ).entries()) {
+      const id = 6 + index
+      send.mockClear()
+      receive({ id, method: 'callTool', name, argumentsJson: JSON.stringify(args), preview: true })
+      const event = send.mock.calls[0][0]
+      expect(event).toMatchObject({ event: 'authorize', pids: [target.pid] })
+      receive({ id, method: 'decision', sequence: event.sequence, allowed: true })
+      await vi.waitFor(() => expect(send.mock.lastCall![0]).toMatchObject({ id, ok: true }))
+      expect(send.mock.calls[1][0]).toEqual({ id, event: 'target', target })
+    }
+    receive({ id: 9, method: 'shutdown' })
+    await vi.waitFor(() => expect(mocks.shutdown).toHaveBeenCalledOnce())
   }
 )

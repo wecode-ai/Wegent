@@ -45,19 +45,24 @@ for (const language of ['en', 'zh-CN']) {
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
         key.startsWith('cloud_identity_') ||
+        key.startsWith('computer_use_panel_') ||
         key.startsWith('component_cache_') ||
         key === 'close_dialog' ||
         key === 'feedback_submit' ||
         key === 'cancel'
     )
   )
+  copy.computer_use_panel_guide_locale = language
   await mkdir(resolve(root, 'dist/locales'), { recursive: true })
   await writeFile(resolve(root, `dist/locales/${language}.json`), JSON.stringify(copy))
 }
-await cp(
-  resolve(root, 'src/feedback-confirmation.html'),
-  resolve(root, 'dist/feedback-confirmation.html')
-)
+for (const page of [
+  'feedback-confirmation.html',
+  'computer-use-panel.html',
+  'computer-use-guide.html',
+]) {
+  await cp(resolve(root, 'src', page), resolve(root, 'dist', page))
+}
 const annotationPreload = await rolldown({
   input: resolve(root, 'src/browser-annotation-preload.cts'),
   platform: 'node',

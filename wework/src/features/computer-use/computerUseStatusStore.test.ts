@@ -55,13 +55,34 @@ test('an action event remains visible while the initial status request stalls or
     const store = createComputerUseStatusStore()
     const unsubscribe = store.subscribe(vi.fn())
     await vi.advanceTimersByTimeAsync(0)
-    onEvent({ sequence: 1, type: 'computerUse.changed', payload: { currentTool: 'click' } })
+    onEvent({
+      sequence: 1,
+      type: 'computerUse.changed',
+      payload: { currentTool: 'click', paused: false },
+    })
     expect(store.getSnapshot()?.currentTool).toBe('click')
     finish({ currentTool: null } as Awaited<ReturnType<typeof getComputerUseStatus>>)
     await vi.advanceTimersByTimeAsync(0)
     expect(store.getSnapshot()?.currentTool).toBe('click')
-    onEvent({ sequence: 2, type: 'computerUse.changed', payload: { currentTool: null } })
+    onEvent({
+      sequence: 2,
+      type: 'computerUse.changed',
+      payload: { currentTool: 'click', paused: true },
+    })
+    expect(store.getSnapshot()).toEqual({ currentTool: 'click', paused: true })
+    onEvent({
+      sequence: 3,
+      type: 'computerUse.changed',
+      payload: { currentTool: null, paused: true },
+    })
     expect(store.getSnapshot()?.currentTool).toBeNull()
+    expect(store.getSnapshot()?.paused).toBe(true)
+    onEvent({
+      sequence: 4,
+      type: 'computerUse.changed',
+      payload: { currentTool: null, paused: false },
+    })
+    expect(store.getSnapshot()?.paused).toBe(false)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(getComputerUseStatus).toHaveBeenCalledOnce()
     unsubscribe()
@@ -85,14 +106,89 @@ test('a completed host event fences a delayed stop response even without view li
         finish = resolve
       })
   )
-  onEvent({ sequence: 1, type: 'computerUse.changed', payload: { currentTool: null } })
-  finish({ currentTool: 'click' } as Awaited<ReturnType<typeof getComputerUseStatus>>)
+  onEvent({
+    sequence: 1,
+    type: 'computerUse.changed',
+    payload: { currentTool: null, paused: true },
+  })
+  finish({ currentTool: 'click', paused: false } as Awaited<
+    ReturnType<typeof getComputerUseStatus>
+  >)
   await pending
   expect(store.getSnapshot()?.currentTool).toBeNull()
+  expect(store.getSnapshot()?.paused).toBe(true)
   expect(release).toHaveBeenCalledOnce()
 
   await store.updateFrom(
     async () => ({ currentTool: 'new-action' }) as Awaited<ReturnType<typeof getComputerUseStatus>>
   )
   expect(store.getSnapshot()?.currentTool).toBe('new-action')
+})
+
+test('keeps consecutive app requests distinct within a script and rejects late or malformed prompts', () => {
+  let onEvent!: (event: DesktopHostEvent) => void
+  vi.mocked(subscribeDesktopHostEvents).mockImplementation(handler => {
+    onEvent = handler
+    return () => {}
+  })
+  const store = createComputerUseStatusStore()
+  const unsubscribe = store.subscribe(vi.fn())
+  const publish = (sequence: number, pendingApp?: unknown) =>
+    onEvent({
+      sequence,
+      type: 'computerUse.changed',
+      payload: { currentTool: 'run_script', paused: false, pendingApp },
+    })
+  const app = {
+    requestId: 'one',
+    name: 'Editor',
+    executable: '/apps/Editor',
+    tool: 'click',
+    canRemember: true,
+  }
+  const desktop = {
+    requestId: 'two',
+    name: 'get_desktop_state',
+    tool: 'get_desktop_state',
+    canRemember: false,
+  }
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    publish(1, app)
+    expect(store.getSnapshot()?.pendingApp).toEqual(app)
+    publish(3, desktop)
+    publish(2)
+    expect(store.getSnapshot()?.pendingApp).toEqual(desktop)
+    publish(4, { ...desktop, canRemember: 'false' })
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
+    expect(error).toHaveBeenCalledOnce()
+    publish(5, { ...app, requestId: 'three' })
+    expect(store.getSnapshot()?.pendingApp?.name).toBe('Editor')
+    publish(6)
+    publish(3, desktop)
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
+    const action = {
+      ...app,
+      requestId: 'four',
+      identifier: '1234abcd',
+      canRemember: false,
+      risk: 'send',
+    }
+    publish(7, app)
+    publish(8, action)
+    expect(store.getSnapshot()?.pendingApp).toEqual(action)
+    publish(9, { ...action, canRemember: true })
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
+    publish(10, { ...action, risk: 'unknown' })
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
+    publish(11, { ...action, identifier: undefined })
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
+    publish(12, { ...action, risk: undefined })
+    expect(store.getSnapshot()?.pendingApp).toBeUndefined()
+    publish(13, { ...desktop, risk: 'payment' })
+    expect(store.getSnapshot()?.pendingApp?.risk).toBe('payment')
+  } finally {
+    unsubscribe()
+    error.mockRestore()
+  }
 })

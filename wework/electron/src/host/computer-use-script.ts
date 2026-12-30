@@ -1,0 +1,386 @@
+import type { ToolResult } from '@trycua/cua-driver'
+import type { QuickJSContext, QuickJSHandle } from 'quickjs-emscripten-core'
+import { readFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
+import { exactWindow, objectArgs } from './computer-use-delivery.js'
+
+const SCRIPT_BYTES = 64 * 1024
+const MESSAGE_BYTES = 2 * 1024 * 1024
+const CPU_MS = 2_000
+const MAX_CALLS = 500
+const MAX_MS = 90_000
+const TIME_LIMIT = 'Desktop script time limit exceeded'
+
+export const scriptTool = {
+  name: 'run_script',
+  description:
+    'Run an async JavaScript body in isolated QuickJS. Await each call in sequence and return JSON. ' +
+    'Use cua.listApps(), cua.listWindows({pid}), cua.getApp(nameOrBundleId | {pid,windowId}), ' +
+    'app.getState(options), app.query({role,name,text}), app.verify({window:{exists:true}}), ' +
+    'app.click(target), app.typeText(text,target?), ' +
+    'app.pressKey(key), app.scroll(target,direction,amount), app.setValue(target,value) or app.drag(from,to). ' +
+    'Targets are element tokens, [x,y] or {role,name,nth?}. Use explicit IDs for ambiguous windows. ' +
+    'No filesystem, network, clipboard, session changes or parallel actions.',
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  inputSchema: {
+    type: 'object',
+    required: ['script'],
+    additionalProperties: false,
+    properties: {
+      script: { type: 'string', minLength: 1, maxLength: SCRIPT_BYTES },
+      max_calls: { type: 'integer', minimum: 1, maximum: MAX_CALLS, default: 100 },
+      timeout_ms: { type: 'integer', minimum: 100, maximum: MAX_MS, default: 30_000 },
+    },
+  },
+}
+
+type Fields = Record<string, unknown>
+type Dispatch = (name: string, args: Fields, signal: AbortSignal) => Promise<ToolResult>
+
+// Never forward a guest-supplied tool name, target override, session, output path,
+// foreground escalation or held pointer across the isolate boundary unchecked.
+const allowed = new Map<string, Set<string>>([
+  ['list_apps', new Set<string>()],
+  ['list_windows', new Set(['app', 'on_screen_only', 'pid'])],
+  ['sleep', new Set(['ms'])],
+])
+const windowKeys = ['pid', 'window_id']
+const targetKeys = [...windowKeys, 'element_token', 'x', 'y', 'capture_id', 'ui_tree_revision']
+allowed.set(
+  'get_window_state',
+  new Set([
+    ...windowKeys,
+    'include_accessibility_tree',
+    'include_screenshot',
+    'max_depth',
+    'max_elements',
+    'max_image_dimension',
+    'query',
+    'since',
+    'timeout_ms',
+    'tree_format',
+    'verbose',
+    'region',
+    'screenshot_format',
+  ])
+)
+allowed.set('click', new Set([...targetKeys, 'button', 'modifier', 'count']))
+allowed.set('verify_state', new Set([...windowKeys, 'expect', 'timeout_ms', 'include_screenshot']))
+allowed.set('type_text', new Set([...targetKeys, 'text', 'delay_ms', 'literal']))
+allowed.set('press_key', new Set([...targetKeys, 'key', 'modifiers']))
+allowed.set('scroll', new Set([...targetKeys, 'direction', 'amount', 'by']))
+allowed.set('set_value', new Set([...windowKeys, 'element_token', 'value', 'ui_tree_revision']))
+allowed.set(
+  'drag',
+  new Set([...windowKeys, 'from_x', 'from_y', 'to_x', 'to_y', 'duration_ms', 'path', 'modifier'])
+)
+
+// Only the isolate sees this API. The host steps its event loop explicitly;
+// no native function, live object, module loader or timer is installed in it.
+const bootstrap = `
+program => {
+  let pending, result, concurrent = false
+  const call = (name, args = {}) => new Promise(resolve => {
+    if (pending) { concurrent = true; return }
+    pending = { name, args, resolve }
+  })
+  const listWindows = async options => {
+    const data = await call('list_windows', options)
+    return data.windows ?? data
+  }
+  const listApps = async () => {
+    const data = await call('list_apps')
+    return data.apps ?? data
+  }
+  const lower = text => String(text ?? '').toLowerCase()
+  const role = text => lower(text).replace(/^ax/, '')
+  const getApp = async which => {
+    const ref = typeof which === 'string' ? { app: which } : which
+    if (ref.app !== undefined && (typeof ref.app !== 'string' || !ref.app))
+      throw Error('Specify an app name or bundle ID')
+    const id = ref.windowId ?? ref.window_id
+    let appName, title
+    let pid = ref.pid, windowId = id
+    if (pid == null || id == null || ref.app || ref.title) {
+      if (!ref.app && !pid) throw Error('Specify an app or pid')
+      const windows = await listWindows({ app: ref.app, pid })
+      let matches = windows.filter(w => !w.kind && (pid == null || w.pid === pid) &&
+        (id == null || w.window_id === id) && (!ref.title || w.title === ref.title))
+      // list_windows matches substrings and only list_apps reports bundle IDs.
+      if (ref.app && matches.some(w => w.app_name !== ref.app)) {
+        const bundlePids = new Set((await listApps())
+          .filter(a => a.running === true && a.pid > 0 && a.bundle_id === ref.app)
+          .map(a => a.pid))
+        matches = matches.filter(w => w.app_name === ref.app || bundlePids.has(w.pid))
+      }
+      if (matches.length !== 1) throw Error('Specify a unique pid and windowId')
+      const w = matches[0]
+      pid = w.pid
+      windowId = w.window_id
+      appName = w.app_name
+      title = w.title
+    }
+    const send = (name, opts = {}) => call(name, { ...opts, pid, window_id: windowId })
+    let snapshot
+    const getState = async (opts = {}) => {
+      const state = await send('get_window_state', { include_screenshot: false, ...opts })
+      if (state.snapshot_id) snapshot = state.snapshot_id
+      return state
+    }
+    const query = async (selector = {}, forAction = false) => {
+      const view = await getState({ tree_format: 'elements' })
+      if (forAction && (view.truncated || view.observations_truncated ||
+          view.elements_complete === false || view.degraded ||
+          (view.returned_element_count != null && view.total_element_count != null &&
+            view.returned_element_count < view.total_element_count)))
+        throw Error('Incomplete control list')
+      const label = selector.name ?? selector.label
+      return [...(view.elements ?? []), ...(view.observations ?? [])].filter(row =>
+        (!selector.role || role(row.role) === role(selector.role)) &&
+        (label == null || lower(row.label) === lower(label)) &&
+        (selector.text == null || (lower(row.label) + ' ' + lower(row.value)).includes(lower(selector.text))))
+    }
+    const target = async t => {
+      if (t == null) return {}
+      if (typeof t === 'string') return { element_token: t }
+      if (typeof t === 'number' && snapshot) return { element_token: snapshot + ':' + t }
+      if (Array.isArray(t)) return { x: t[0], y: t[1] }
+      if (t.element_token || t.x != null) return t
+      if (!t.role && !t.name && !t.label && !t.text) throw Error('Invalid control target')
+      const matches = (await query(t, true)).filter(row => row.element_token)
+      if (t.nth == null && matches.length !== 1) throw Error('Specify a unique control')
+      const row = matches[t.nth ?? 0]
+      if (!row) throw Error('Control not found')
+      return { element_token: row.element_token }
+    }
+    const act = async (name, t, opts) => send(name, { ...opts, ...await target(t) })
+    const pressKey = (key, t, opts) => act('press_key', t,
+      { ...opts, key: Array.isArray(key) ? key.join('+') : key })
+    return {
+      pid, windowId, name: appName, title, getState, query, pressKey, hotkey: pressKey,
+      verify: (expect, opts) => send('verify_state', { ...opts, expect: Array.isArray(expect) ? expect : [expect] }),
+      click: (t, opts) => act('click', t, opts),
+      doubleClick: (t, opts) => act('click', t, { ...opts, count: 2 }),
+      rightClick: (t, opts) => act('click', t, { ...opts, button: 'right' }),
+      typeText: (text, t, opts) => act('type_text', t, { ...opts, text: String(text) }),
+      setValue: (t, value, opts) => act('set_value', t, { ...opts, value: String(value) }),
+      scroll: (t, direction = 'down', amount, opts) => act('scroll', t, { ...opts, direction, amount }),
+      drag: ([from_x, from_y], [to_x, to_y], opts) => send('drag', { ...opts, from_x, from_y, to_x, to_y }),
+    }
+  }
+  const cua = {
+    call, getApp, listWindows, listApps, sleep: ms => call('sleep', { ms }),
+  }
+  Promise.resolve().then(() => program(cua)).then(
+    value => { result = { ok: true, value: value ?? null } },
+    () => { result = { ok: false } }
+  )
+  return reply => {
+    if (reply !== undefined) {
+      const request = pending
+      pending = undefined
+      request.resolve(JSON.parse(reply))
+      return
+    }
+    if (concurrent || (pending && result)) throw Error('Await calls one at a time')
+    if (result) return JSON.stringify(result)
+    if (pending) return JSON.stringify({ name: pending.name, args: pending.args })
+    throw Error('Unresolved script')
+  }
+}
+`
+
+class ScriptError extends Error {}
+
+// The native driver no longer checks its previous script opt-outs. Honor both
+// switches and the user's config before creating a guest, even on a direct call.
+async function checkScriptPermission(signal: AbortSignal) {
+  const disabled = new ScriptError('Desktop scripts are disabled by Cua configuration')
+  const env = process.env
+  if (
+    /^(1|true|yes|on)$/i.test(env.CUA_DRIVER_DISABLE_RUN_SCRIPT?.trim() ?? '') ||
+    /^(0|false|no|off)$/i.test(env.CUA_DRIVER_EXPERIMENTAL_SCRIPT?.trim() ?? '')
+  )
+    throw disabled
+  const home = env.HOME ?? env.USERPROFILE
+  if (!home || !isAbsolute(home)) throw disabled
+  let config: unknown
+  try {
+    config = JSON.parse(
+      await readFile(join(home, '.cua-driver', 'config.json'), { encoding: 'utf8', signal })
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw disabled
+  }
+  if (
+    !objectArgs(config) ||
+    ('disable_run_script' in config && config.disable_run_script !== false) ||
+    ('experimental_script' in config && config.experimental_script !== true)
+  )
+    throw disabled
+}
+
+function take(result: ReturnType<QuickJSContext['evalCode']>): QuickJSHandle {
+  if (result.error) {
+    result.error.dispose()
+    throw new ScriptError('Invalid or stalled script. Await one desktop call at a time.')
+  }
+  return result.value
+}
+
+function read(vm: QuickJSContext, bridge: QuickJSHandle): Fields {
+  const jobs = vm.runtime.executePendingJobs(8192)
+  if (jobs.error) {
+    jobs.error.dispose()
+    throw new ScriptError('Desktop script execution failed')
+  }
+  if (jobs.value === 8192) throw new ScriptError('Desktop script job limit exceeded')
+  using output = take(vm.callFunction(bridge, vm.undefined))
+  if (vm.typeof(output) !== 'string') throw new ScriptError('Invalid desktop script result')
+  const json = vm.getString(output)
+  if (Buffer.byteLength(json) > MESSAGE_BYTES)
+    throw new ScriptError('Desktop script result too large')
+  return JSON.parse(json)
+}
+
+function integer(value: unknown, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)
+    throw new ScriptError('Invalid desktop script limit')
+  return value
+}
+
+function request(message: Fields): { name: string; args: Fields } {
+  const { name, args } = message
+  const keys = typeof name === 'string' && allowed.get(name)
+  if (
+    typeof name !== 'string' ||
+    !keys ||
+    !objectArgs(args) ||
+    Object.keys(args).some(key => !keys.has(key))
+  )
+    throw new ScriptError('Unsupported tool or argument in desktop script')
+  if (keys.has('window_id') && !exactWindow(args))
+    throw new ScriptError('Desktop script requires an exact window')
+  return { name, args }
+}
+
+function report(value: Fields, images: ToolResult['images'] = []): ToolResult {
+  const text = JSON.stringify(value)
+  return {
+    text,
+    structuredJson: text,
+    rawJson: text,
+    images,
+    isError: value.ok !== true,
+    degraded: false,
+  }
+}
+
+async function run(
+  script: string,
+  call: Dispatch,
+  signal: AbortSignal,
+  deadline: number,
+  limit: number
+) {
+  const [{ newQuickJSWASMModuleFromVariant }, { default: variant }] = await Promise.all([
+    import('quickjs-emscripten-core'),
+    import('@jitl/quickjs-singlefile-browser-release-sync'),
+  ])
+  const engine = await newQuickJSWASMModuleFromVariant(variant)
+  using vm = engine.newContext()
+  vm.runtime.setMemoryLimit(32 * 1024 * 1024)
+  vm.runtime.setMaxStackSize(512 * 1024)
+  let start = performance.now()
+  let budget = CPU_MS
+  const expired = () => performance.now() > Math.min(deadline, start + budget)
+  vm.runtime.setInterruptHandler(() => signal.aborted || expired())
+  using api = take(vm.evalCode(bootstrap, 'desktop.js', { type: 'global' }))
+  using program = take(
+    vm.evalCode('(async cua => {\n' + script + '\n})', 'script.js', { type: 'global' })
+  )
+  using bridge = take(vm.callFunction(api, vm.undefined, program))
+  const images: ToolResult['images'] = []
+  for (let step = 0; ; step++) {
+    signal.throwIfAborted()
+    const message = read(vm, bridge)
+    if (expired()) throw new ScriptError(TIME_LIMIT)
+    if (message.ok === true) return report({ ok: true, value: message.value }, images)
+    if (message.ok === false) throw new ScriptError('Desktop script rejected')
+    if (step >= limit) throw new ScriptError('Desktop script call limit exceeded')
+    const { name, args } = request(message)
+    budget -= performance.now() - start
+    // Give queued cancellation/deactivation IPC a turn before dispatching native input.
+    await setImmediate(undefined, { signal })
+    if (budget <= 0 || performance.now() >= deadline) throw new ScriptError(TIME_LIMIT)
+    signal.throwIfAborted()
+    let reply = 'null'
+    if (name === 'sleep') {
+      await delay(integer(args.ms, 0, deadline - performance.now()), undefined, { signal })
+    } else {
+      if ('timeout_ms' in args) integer(args.timeout_ms, 0, deadline - performance.now())
+      const result = await call(name, args, signal)
+      signal.throwIfAborted()
+      if (result.isError) return result
+      reply = result.structuredJson ?? JSON.stringify(result.text)
+      for (const image of result.images) {
+        images.push(image)
+        if (images.length > 2) images.shift()
+      }
+    }
+    signal.throwIfAborted()
+    if (Buffer.byteLength(reply) > MESSAGE_BYTES)
+      throw new ScriptError('Desktop response too large')
+    start = performance.now()
+    using response = vm.newString(reply)
+    take(vm.callFunction(bridge, vm.undefined, response)).dispose()
+  }
+}
+
+export async function runDesktopScript(
+  args: Fields,
+  call: Dispatch,
+  signal: AbortSignal
+): Promise<ToolResult> {
+  const timeout = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    signal.throwIfAborted()
+    const { script, max_calls = 100, timeout_ms = 30_000 } = args
+    if (
+      typeof script !== 'string' ||
+      !script ||
+      Buffer.byteLength(script) > SCRIPT_BYTES ||
+      Object.keys(args).some(key => !Object.hasOwn(scriptTool.inputSchema.properties, key))
+    )
+      throw new ScriptError('Invalid desktop script arguments')
+    const duration = integer(timeout_ms, 100, MAX_MS)
+    const deadline = performance.now() + duration
+    timer = setTimeout(() => timeout.abort(), duration)
+    const active = AbortSignal.any([signal, timeout.signal])
+    await checkScriptPermission(active)
+    return await run(script, call, active, deadline, integer(max_calls, 1, MAX_CALLS))
+  } catch (error) {
+    signal.throwIfAborted()
+    // Never echo script source, window data, or arbitrary host exceptions.
+    const detail = timeout.signal.aborted
+      ? TIME_LIMIT
+      : error instanceof ScriptError
+        ? error.message
+        : 'Desktop script failed'
+    return report({
+      ok: false,
+      detail,
+      note: 'Check the current window before repeating any action.',
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+}

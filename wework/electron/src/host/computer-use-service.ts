@@ -1,11 +1,30 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, posix } from 'node:path'
+import { shell, type BrowserWindow } from 'electron'
+import { macosApplication } from '../runtime/macos-installation-paths.js'
+import { ComputerUseConsent, type AppPrompt } from './computer-use-consent.js'
+import { prepareAppLaunch } from './computer-use-launch.js'
+import { macPermissionMode, type MacPermissionMode } from './computer-use-macos.js'
+import { verifyWindowsPreview } from './computer-use-windows.js'
 import { ComputerUseDriverProcess } from './computer-use-driver-process.js'
+import type { ComputerUseGuide } from './computer-use-guide.js'
+import type { ComputerUsePreview } from './computer-use-preview.js'
+import { hostWindowTarget, type DesktopWindow } from './computer-use-delivery.js'
+import {
+  openMacOsAccessibilitySettings,
+  openMacOsScreenRecordingSettings,
+  requestMacOsPermissions,
+} from './macos-permission-settings.js'
 
 const RUNTIME_FILE = 'computer-use-bridge.json'
 const MAX_BODY_BYTES = 8 * 1024 * 1024
+type HostWindow = Pick<BrowserWindow, 'isDestroyed' | 'isFocused'>
+
+function requireFocusedWindow(main: HostWindow) {
+  if (main.isDestroyed() || !main.isFocused()) throw new Error('The workbench must be focused')
+}
 
 interface PermissionStatus {
   accessibility: boolean
@@ -13,17 +32,27 @@ interface PermissionStatus {
 }
 
 export interface ComputerUseStatus {
+  isWindows?: boolean
+  macPermissionMode?: MacPermissionMode
+  pendingApp?: AppPrompt
+  accessRevision?: number
   supported: boolean
   requiresPermissions: boolean
+  permissionAppName?: string
   enabled: boolean
   running: boolean
   accessibilityPermissionGranted: boolean
   screenRecordingPermissionGranted: boolean
   currentTool: string | null
+  backgroundOnly: boolean
+  previewEnabled: boolean
+  paused: boolean
   error: string | null
 }
 
 export class ComputerUseService {
+  private readonly mode?: MacPermissionMode
+  private readonly consent?: ComputerUseConsent
   private driver: ComputerUseDriverProcess | null = null
   private driverFailed = false
   private server: Server | null = null
@@ -33,6 +62,15 @@ export class ComputerUseService {
   private readonly operationControllers = new Set<AbortController>()
   private error: string | null = null
   private enabled = false
+  private backgroundOnly = true
+  private previewEnabled = true
+  private readonly permissionApp?: string
+  private requestingPermissions = false
+  private previewCheck?: AbortController
+  private checkingDriver?: ComputerUseDriverProcess
+  private refreshPreview?: () => void
+  private paused = false
+  private controlEpoch = 0
   private initialized = false
   private operation = Promise.resolve()
   private nextOperationId = 0
@@ -42,8 +80,62 @@ export class ComputerUseService {
     private readonly executorHome: string,
     private readonly platform: NodeJS.Platform = process.platform,
     private readonly operationTimeoutMs = 90_000,
-    private readonly onStatusChanged: (currentTool: string | null) => void = () => {}
-  ) {}
+    private readonly notify: (
+      currentTool: string | null,
+      paused: boolean,
+      pendingApp?: AppPrompt
+    ) => void = () => {},
+    private readonly preview?: ComputerUsePreview,
+    private readonly guide?: Pick<ComputerUseGuide, 'open' | 'close'>,
+    systemVersion: () => string = () => process.getSystemVersion()
+  ) {
+    if (platform === 'darwin') {
+      try {
+        this.mode = macPermissionMode(systemVersion())
+      } catch (error) {
+        this.mode = 'unsupported'
+        this.error = errorMessage(error)
+      }
+    }
+    if (platform === 'darwin' || platform === 'win32') {
+      this.consent = new ComputerUseConsent(executorHome, platform, () =>
+        this.notify(this.currentTool, this.paused, this.consent?.pending)
+      )
+    }
+    if (platform === 'darwin' && posix.dirname(process.execPath).endsWith('.app/Contents/MacOS')) {
+      this.permissionApp = macosApplication(process.execPath)
+    }
+  }
+
+  private get supported() {
+    return this.mode !== 'unsupported' && isSupportedPlatform(this.platform)
+  }
+
+  listApps(after?: string) {
+    if (!this.consent) throw new Error('App access is unavailable')
+    return this.consent.list(after)
+  }
+
+  resolveApp(main: HostWindow, id: string, decision: 'once' | 'always' | 'deny') {
+    if (
+      !this.consent ||
+      !this.enabled ||
+      !this.currentActionController ||
+      this.currentActionController.signal.aborted
+    )
+      throw new Error('App access request expired')
+    if (decision !== 'deny') requireFocusedWindow(main)
+    this.consent.resolve(id, decision)
+  }
+
+  async revokeApp(main: HostWindow, id: string) {
+    if (!this.consent) throw new Error('App access is unavailable')
+    requireFocusedWindow(main)
+    this.currentActionController?.abort(new Error('App access revoked'))
+    this.preview?.close()
+    await this.consent.revoke(id)
+    return this.status()
+  }
 
   async status(): Promise<ComputerUseStatus> {
     return this.serial(async () => {
@@ -57,13 +149,21 @@ export class ComputerUseService {
   private async snapshot(): Promise<ComputerUseStatus> {
     const permissions = await this.permissions()
     return {
-      supported: isSupportedPlatform(this.platform),
+      supported: this.supported,
+      isWindows: this.platform === 'win32',
+      macPermissionMode: this.mode,
+      accessRevision: this.consent?.revision,
+      pendingApp: this.consent?.pending,
       requiresPermissions: this.platform === 'darwin',
+      ...(this.permissionApp ? { permissionAppName: basename(this.permissionApp) } : {}),
       enabled: this.enabled,
       running: Boolean(this.driver && this.server),
       accessibilityPermissionGranted: permissions.accessibility,
       screenRecordingPermissionGranted: permissions.screenRecording,
       currentTool: this.currentTool,
+      backgroundOnly: this.backgroundOnly,
+      previewEnabled: this.previewEnabled,
+      paused: this.paused,
       error: this.error,
     }
   }
@@ -85,31 +185,193 @@ export class ComputerUseService {
   }
 
   private async applyEnabled(enabled: boolean): Promise<ComputerUseStatus> {
-    this.enabled = enabled
-    this.onStatusChanged(this.currentTool)
-    if (enabled) await this.start()
+    this.enabled = enabled && this.supported
+    this.notify(this.currentTool, this.paused, this.enabled ? this.consent?.pending : undefined)
+    if (this.enabled) await this.start()
     else await this.stopInternal()
     return this.snapshot()
   }
 
-  async requestPermissions(): Promise<ComputerUseStatus> {
-    if (this.platform !== 'darwin') return this.status()
-    const { requestMacOSPermissions } = await import('@trycua/cua-driver/electron')
-    requestMacOSPermissions()
-    return this.enabled ? this.setEnabled(true) : this.snapshot()
+  closePermissionGuide(): void {
+    this.guide?.close()
+  }
+
+  async openAccessibilitySettings(): Promise<void> {
+    if (this.platform !== 'darwin' || !this.supported) return
+    if (this.guide && this.permissionApp)
+      return this.guide.open(this.permissionApp, 'accessibility', false)
+    await openMacOsAccessibilitySettings()
   }
 
   async openScreenRecordingSettings(): Promise<void> {
-    if (this.platform !== 'darwin') return
-    const { openMacOSScreenRecordingSettings } = await import('@trycua/cua-driver/electron')
-    await openMacOSScreenRecordingSettings()
+    if (this.platform !== 'darwin' || !this.supported) return
+    if (this.guide && this.permissionApp)
+      return this.guide.open(this.permissionApp, 'screenRecording', false)
+    await openMacOsScreenRecordingSettings()
+  }
+
+  revealPermissionApp(main: HostWindow): void {
+    requireFocusedWindow(main)
+    if (!this.permissionApp) throw new Error('The permission app is unavailable')
+    shell.showItemInFolder(this.permissionApp)
+  }
+
+  /** A status refresh must never prompt. Only a focused user request may call the native API. */
+  async requestPermissions(main: HostWindow): Promise<void> {
+    if (this.platform !== 'darwin' || !this.enabled || this.requestingPermissions)
+      throw new Error('Permission request unavailable')
+    requireFocusedWindow(main)
+    const epoch = this.controlEpoch
+    this.requestingPermissions = true
+    try {
+      this.closePermissionGuide()
+      const access = await requestMacOsPermissions(() => {
+        if (!this.enabled || epoch !== this.controlEpoch)
+          throw new Error('Computer use changed during permission request')
+        requireFocusedWindow(main)
+      })
+      if (!this.enabled || epoch !== this.controlEpoch || main.isDestroyed()) return
+      if (this.permissionApp && this.guide && (!access.accessibility || !access.screenRecording)) {
+        await this.guide.open(
+          this.permissionApp,
+          access.accessibility ? 'screenRecording' : 'accessibility',
+          true
+        )
+      }
+    } finally {
+      this.requestingPermissions = false
+    }
+  }
+
+  /** A foreground Settings gesture checks this host's own window only. */
+  async verifyPreview(
+    main: HostWindow & Pick<BrowserWindow, 'getMediaSourceId'>
+  ): Promise<'ready' | 'foreground-only' | 'windows-declared' | 'windows-undeclared'> {
+    const driver = this.driver
+    if (
+      (this.platform !== 'darwin' && this.platform !== 'win32') ||
+      !this.enabled ||
+      !driver ||
+      !this.previewEnabled ||
+      this.paused ||
+      this.currentActionController ||
+      this.previewCheck ||
+      this.checkingDriver === driver
+    )
+      throw new Error('Preview check unavailable')
+    requireFocusedWindow(main)
+    const initial = hostWindowTarget(main.getMediaSourceId())
+    if (!initial) throw new Error('Workbench window unavailable')
+    const check = new AbortController()
+    this.previewCheck = check
+    const signal = AbortSignal.any([check.signal, AbortSignal.timeout(15_000)])
+    const target = () => {
+      signal.throwIfAborted()
+      requireFocusedWindow(main)
+      if (
+        this.driver !== driver ||
+        hostWindowTarget(main.getMediaSourceId())?.window_id !== initial.window_id
+      )
+        throw new Error('Workbench window changed')
+      return initial
+    }
+    try {
+      const permissions = await this.permissions()
+      signal.throwIfAborted()
+      if (!permissions.accessibility || !permissions.screenRecording)
+        throw new Error('Computer use permissions are required')
+      if (this.platform === 'win32') {
+        return await verifyWindowsPreview(driver, signal, async () => {
+          const frame = await this.checkBackgroundPreview(driver, target(), signal)
+          target()
+          return Boolean(frame)
+        })
+      }
+      await ComputerUseDriverProcess.verifyPreview(target, signal)
+      // The consent worker can capture even when the ordinary no-prompt worker cannot.
+      const frame = await this.checkBackgroundPreview(driver, target(), signal)
+      target()
+      return frame ? 'ready' : 'foreground-only'
+    } finally {
+      this.previewCheck = undefined
+    }
+  }
+
+  /** A cancelled read may still be draining. Keep at most one per live worker. */
+  private async checkBackgroundPreview(
+    driver: ComputerUseDriverProcess,
+    target: DesktopWindow,
+    signal: AbortSignal
+  ) {
+    this.checkingDriver = driver
+    const capture = driver.preview(target, signal).finally(() => {
+      if (this.checkingDriver === driver) this.checkingDriver = undefined
+    })
+    try {
+      return await Promise.race([
+        capture,
+        new Promise<never>((_, reject) => {
+          signal.onabort = () => reject(signal.reason)
+        }),
+      ])
+    } finally {
+      signal.onabort = null
+    }
   }
 
   /** Cancel the action without clearing admission before its driver call settles. */
   async stopCurrentAction(): Promise<ComputerUseStatus> {
     this.currentActionController?.abort(new Error('Computer use action stopped by user'))
-    this.onStatusChanged(this.currentTool)
+    this.notify(this.currentTool, this.paused)
     return this.snapshot()
+  }
+
+  setBackgroundOnly(enabled: boolean): Promise<ComputerUseStatus> {
+    return this.serial(async () => {
+      if (!this.enabled || this.currentActionController)
+        throw new Error('Cannot switch delivery during a desktop action')
+      if (this.backgroundOnly !== enabled) this.controlEpoch++
+      this.backgroundOnly = enabled
+      return this.snapshot()
+    })
+  }
+
+  setPreviewEnabled(enabled: boolean): Promise<ComputerUseStatus> {
+    return this.serial(async () => {
+      if (!this.enabled) throw new Error('Computer use is disabled')
+      if (this.previewEnabled !== enabled) {
+        this.previewEnabled = enabled
+        if (!enabled) {
+          this.previewCheck?.abort()
+          this.preview?.close()
+        }
+        this.refreshPreview?.()
+      }
+      return this.snapshot()
+    })
+  }
+
+  private takeOver(): void {
+    this.previewCheck?.abort()
+    this.paused = true
+    this.closePermissionGuide()
+    this.controlEpoch++
+    this.preview?.close()
+    this.currentActionController?.abort(new Error('Computer use action stopped by user'))
+    this.notify(this.currentTool, true)
+  }
+
+  resume(): Promise<ComputerUseStatus> {
+    return this.serial(async () => {
+      if (!this.enabled || this.currentActionController)
+        throw new Error('Computer use is still stopping')
+      if (this.paused) {
+        this.controlEpoch++
+        this.paused = false
+        this.notify(null, false)
+      }
+      return this.snapshot()
+    })
   }
 
   stop(): Promise<void> {
@@ -125,7 +387,7 @@ export class ComputerUseService {
     let server: Server | null = null
     try {
       await rm(runtimePath, { force: true })
-      if (!isSupportedPlatform(this.platform)) {
+      if (!this.supported) {
         this.error = `Computer use is not supported on ${this.platform}`
         return
       }
@@ -184,7 +446,14 @@ export class ComputerUseService {
     this.server = null
     this.runtimePath = null
     this.currentTool = null
-    this.onStatusChanged(this.currentTool)
+    this.controlEpoch++
+    this.closePermissionGuide()
+    this.refreshPreview = undefined
+    this.previewCheck?.abort()
+    this.preview?.close()
+    this.backgroundOnly = this.previewEnabled = true
+    this.paused = false
+    this.notify(null, false)
     for (const controller of this.operationControllers) {
       controller.abort(new Error('Computer use service stopped'))
     }
@@ -197,6 +466,7 @@ export class ComputerUseService {
   }
 
   private async permissions(): Promise<PermissionStatus> {
+    if (this.mode === 'unsupported') return { accessibility: false, screenRecording: false }
     if (this.platform !== 'darwin') {
       const supported = isSupportedPlatform(this.platform)
       return { accessibility: supported, screenRecording: supported }
@@ -228,7 +498,10 @@ export class ComputerUseService {
     }
     let actionController: AbortController | null = null
     try {
+      const epoch = this.controlEpoch
       const body = await readJsonBody(request)
+      if (!this.enabled || this.driver !== driver || epoch !== this.controlEpoch)
+        throw new Error('Computer use control changed during request')
       if (body.action === 'listTools') {
         const catalog = JSON.parse(
           await this.runOperation('listTools', response, signal => driver.listToolsJson({ signal }))
@@ -240,11 +513,12 @@ export class ComputerUseService {
       if (body.action !== 'callTool' || typeof body.name !== 'string') {
         throw new Error('Invalid computer use action')
       }
-      if (this.currentActionController) {
+      if (this.paused) throw new Error('Computer use paused by user. Wait for the user to resume.')
+      if (this.currentActionController || this.previewCheck || this.checkingDriver === driver) {
         throw new Error('Another computer use action is already running')
       }
       this.currentTool = body.name
-      this.onStatusChanged(this.currentTool)
+      this.notify(this.currentTool, this.paused)
       this.error = null
       const controller = new AbortController()
       actionController = controller
@@ -252,8 +526,7 @@ export class ComputerUseService {
       const result = await this.runOperation(
         body.name,
         response,
-        signal =>
-          driver.callTool(body.name as string, JSON.stringify(body.arguments ?? {}), { signal }),
+        signal => this.callTool(driver, body.name as string, body.arguments ?? {}, signal),
         controller
       )
       if (
@@ -270,8 +543,71 @@ export class ComputerUseService {
       if (actionController && this.currentActionController === actionController) {
         this.currentActionController = null
         this.currentTool = null
-        this.onStatusChanged(this.currentTool)
+        this.notify(null, this.paused)
       }
+    }
+  }
+
+  private async callTool(
+    driver: ComputerUseDriverProcess,
+    name: string,
+    args: unknown,
+    signal: AbortSignal
+  ) {
+    const launch =
+      name === 'launch_app' && this.consent
+        ? await prepareAppLaunch(args, this.platform, signal)
+        : undefined
+    signal.throwIfAborted()
+    let action: ReturnType<ComputerUsePreview['begin']> | undefined
+    let latest: DesktopWindow | undefined
+    const close = () => {
+      if (this.driver === driver) this.preview?.close()
+    }
+    const onTarget = (target?: DesktopWindow) => {
+      latest = target
+      if (signal.aborted || !this.previewEnabled || this.driver !== driver || !this.preview) return
+      if (!target && !action) {
+        close()
+        return
+      }
+      action ??= this.preview.begin(
+        name,
+        window => driver.preview(window),
+        () => this.takeOver()
+      )
+      action.target(target)
+    }
+    const refresh = () => {
+      action = undefined
+      onTarget(latest)
+    }
+    const scope = new AbortController()
+    // Drop the previous frame while waiting, preserving the user's collapsed panel.
+    const authorize = this.consent?.forAction(
+      AbortSignal.any([signal, scope.signal]),
+      () => onTarget(),
+      launch
+    )
+    this.refreshPreview = refresh
+    signal.addEventListener('abort', close, { once: true })
+    try {
+      const result = await driver.callTool(name, JSON.stringify(launch?.args ?? args), {
+        signal,
+        authorize,
+        backgroundOnly: this.backgroundOnly,
+        onTarget: this.preview ? onTarget : undefined,
+      })
+      if (result.isError) close()
+      else action?.finish()
+      return result
+    } catch (error) {
+      close()
+      throw error
+    } finally {
+      scope.abort()
+      if (this.refreshPreview === refresh) this.refreshPreview = undefined
+      signal.removeEventListener('abort', close)
     }
   }
 
