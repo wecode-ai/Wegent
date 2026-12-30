@@ -179,7 +179,7 @@ async fn aborting_grouped_child_wait_kills_detached_descendants() {
     let fixture = DescendantFixture::new();
     let mut command = fixture.command("hold");
     let mut child = GroupedChild::spawn(&mut command).unwrap();
-    let pid = child.child.id().unwrap();
+    let pid = child.child.as_ref().unwrap().id().unwrap();
     let handle = tokio::spawn(async move { child.wait().await });
     let [session, grandchild] = fixture.wait_for_detached_descendants().await;
 
