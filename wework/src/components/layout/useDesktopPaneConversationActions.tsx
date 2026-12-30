@@ -96,6 +96,7 @@ export function useDesktopPaneConversationActions({
           ...options,
           onParallelTaskReady: cloudSubmission.onParallelTaskReady,
           onRuntimeTaskCreationAbandoned: cloudSubmission.onRuntimeTaskCreationAbandoned,
+          onRuntimeTaskSubmissionRestored: cloudSubmission.onRuntimeTaskSubmissionRestored,
           onParallelTasksReady: onParallelTasksReady
             ? addresses => onParallelTasksReady(sourcePaneKey, addresses)
             : undefined,

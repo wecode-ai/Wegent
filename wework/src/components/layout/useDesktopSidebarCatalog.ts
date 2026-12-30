@@ -18,6 +18,7 @@ import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
 
 import {
   getSidebarDeviceIndex,
+  isRuntimeWorkspaceOffline,
   groupSidebarProjects,
   type SidebarProject,
 } from './sidebarDeviceGroups'
@@ -35,7 +36,6 @@ import {
   pruneProjectIdSet,
   getProjectDeviceId,
   getSidebarDeviceState,
-  isRuntimeWorkspaceOffline,
   filterOfflineRuntimeProjectWorkspaces,
   isRuntimeTaskWaiting,
 } from './desktopSidebarHelpers'

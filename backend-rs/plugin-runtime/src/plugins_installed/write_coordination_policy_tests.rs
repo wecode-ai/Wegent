@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A stalled policy transaction must preserve the bootstrap fence.
 use super::*;
+use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value};
 use brz_mysql::{MysqlRouteKey, MysqlRouting, MysqlService};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct PolicyMysql {
     calls: AtomicUsize,
     stall_at: usize,
+}
+
+fn active_policy_row(revision: usize) -> Row {
+    vec![
+        ("id", Value::I64(42)),
+        (
+            "json",
+            Value::Text(serde_json::json!({"spec":{"revision":revision}}).to_string()),
+        ),
+        ("is_active", Value::I8(1)),
+    ]
 }
 
 #[tokio::test]
@@ -16,9 +28,40 @@ async fn policy_bootstrap_retains_the_original_installation_scope() {
         .await
         .unwrap()
         .for_installations(vec![41]);
-    let mut transaction = RevisionTransaction::default();
-    lease.ensure_policy_on(&mut transaction).await.unwrap();
-    assert_eq!(transaction.inserted_user, Some(23));
+    let inserted = AtomicBool::new(false);
+    let fixture = MysqlRows::start_results(move |sql| {
+        if sql.starts_with("INSERT ") {
+            inserted.store(true, Ordering::Relaxed);
+            return (vec![], vec![]);
+        }
+        let row = active_policy_row(0);
+        let rows = inserted
+            .load(Ordering::Relaxed)
+            .then(|| row.clone())
+            .into_iter()
+            .collect();
+        (row, rows)
+    })
+    .await;
+    let policy = fixture
+        .mysql
+        .with_transaction(async |tx| lease.ensure_policy_on(tx).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        policy,
+        PluginWriteRevision {
+            id: 42,
+            revision: 0
+        }
+    );
+    let insert = fixture
+        .requests()
+        .into_iter()
+        .find(|query| query.sql.starts_with("INSERT "))
+        .unwrap();
+    assert_eq!(insert.args, 1);
+    assert_eq!(insert.first_integer, Some(23));
     assert_eq!(lease.installation_ids(), Some([41].as_slice()));
     assert!(lease.owns_installation(41));
     assert!(!lease.owns_installation(42));
@@ -34,6 +77,43 @@ async fn policy_bootstrap_retains_the_original_installation_scope() {
     assert!(keys.contains(&"wegent:plugin-write:23:@account-policy".to_owned()));
     lease.release().await;
     assert!(redis.owners.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn active_policy_uses_one_initial_read_and_detects_a_concurrent_change() {
+    let revision = AtomicUsize::new(0);
+    let fixture = MysqlRows::start(move |sql| {
+        if sql.starts_with("UPDATE ") {
+            revision.store(1, Ordering::Relaxed);
+            return vec![];
+        }
+        let revision = revision.load(Ordering::Relaxed);
+        active_policy_row(revision)
+    })
+    .await;
+    let redis = LeaseRedis::default();
+    let mut lease = PluginWriteLease::acquire(Some(&redis), 23).await.unwrap();
+    let error = fixture
+        .mysql
+        .with_transaction(async |tx| {
+            let policy = lease.ensure_policy_on(tx).await?;
+            assert_eq!(fixture.queries().len(), 1);
+            assert_eq!(
+                policy,
+                PluginWriteRevision {
+                    id: 42,
+                    revision: 0
+                }
+            );
+            lease.validate_policy_revision(tx, policy).await
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        plugin_write_error_code(&error),
+        Some("plugin_write_conflict")
+    );
+    lease.release().await;
 }
 
 impl Mysql for PolicyMysql {

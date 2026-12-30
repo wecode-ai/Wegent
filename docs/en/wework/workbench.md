@@ -45,7 +45,9 @@ Process attribution and collection have the following limits:
 
 Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
+
+**Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 
@@ -384,6 +386,8 @@ In a local task, click **Open** in the title bar to open the folder with the dis
 Use **the arrow beside Open → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
 
 Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+
+When you switch tasks, the title bar reuses the app list if the last successful check was less than 30 seconds ago. If detection times out or fails, click **Refresh** beside the message. You can still use the apps from the last successful check. Once the check succeeds, the list updates and the message disappears.
 
 macOS presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, MacVim, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, BBEdit, Nova, Rex, Xcode, Terminal, iTerm2, Ghostty, Warp and Finder.
 

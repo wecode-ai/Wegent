@@ -34,7 +34,7 @@ export type ArtifactDevice = {
 }
 
 type ExecutorDeviceOptions = {
-  codeServer?: { port: number; password: string }
+  codeServer?: { port: number; password: string; webOrigin: string; proxyOrigin: string }
   nativeUserInputTimeoutMs?: number
 }
 
@@ -85,7 +85,7 @@ export async function startIdeDevice(
   request: APIRequestContext,
   token: string,
   testInfo: TestInfo,
-  codeServer: { port: number; password: string }
+  codeServer: NonNullable<ExecutorDeviceOptions['codeServer']>
 ): Promise<ArtifactDevice> {
   return startExecutorDevice(request, token, 'ClaudeCode', testInfo, { codeServer })
 }
@@ -153,6 +153,8 @@ async function startExecutorDevice(
         DEVICE_CODE_SERVER_ENABLED: 'true',
         DEVICE_CODE_SERVER_PORT: String(codeServer.port),
         CODE_SERVER_PASSWORD: codeServer.password,
+        DEVICE_IDE_PROXY_ORIGIN: codeServer.proxyOrigin,
+        DEVICE_IDE_WEB_ORIGIN: codeServer.webOrigin,
         RUNTIME_TRANSFER_HOST: process.env.E2E_TEST_CONTAINER_ADDRESS,
       }),
       // Registration's transport family is distinct from the Task's Bot Shell.
