@@ -329,24 +329,21 @@ mod tests {
 
     #[test]
     fn offline_sync_is_distinct_from_failed_routes_and_commands() {
-        let route = |code: &str| {
-            Err(CommandFailure::Rpc(RuntimeRpcError {
+        let route_outcome = |code: &str| {
+            sync_outcome(Err(CommandFailure::Rpc(RuntimeRpcError {
                 code: code.into(),
                 message: String::new(),
                 retryable: None,
                 details: None,
-            }))
+            })))
         };
-        assert_eq!(
-            sync_outcome(route("device_offline")),
-            RuntimeAuthSync::Offline
-        );
+        assert_eq!(route_outcome("device_offline"), RuntimeAuthSync::Offline);
         assert_eq!(
             sync_outcome(Err(CommandFailure::TransportClosed(String::new()))),
             RuntimeAuthSync::Failed("transport_closed")
         );
         assert!(matches!(
-            sync_outcome(route("runtime_route_missing")),
+            route_outcome("runtime_route_missing"),
             RuntimeAuthSync::Failed(_)
         ));
         assert!(matches!(
