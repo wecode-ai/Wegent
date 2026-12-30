@@ -460,6 +460,23 @@ impl RuntimeWorkRpcHandler {
             "runtime.text.predict_reply" => {
                 boxed_rpc(move || async move { self.predict_reply(payload).await })
             }
+            "runtime.reply_prediction.learning.get" => {
+                boxed_rpc(move || async move { self.get_reply_prediction_learning().await })
+            }
+            "runtime.reply_prediction.learning.save" => {
+                boxed_rpc(move || async move { self.save_reply_prediction_learning(payload).await })
+            }
+            "runtime.reply_prediction.learning.run" => {
+                boxed_rpc(move || async move { self.run_reply_prediction_learning(payload).await })
+            }
+            "runtime.reply_prediction.learning.undo" => {
+                boxed_rpc(move || async move { self.undo_reply_prediction_learning().await })
+            }
+            "runtime.reply_prediction.learning.clear" => {
+                boxed_rpc(
+                    move || async move { self.clear_reply_prediction_learning(payload).await },
+                )
+            }
             "runtime.text.cancel" => {
                 boxed_rpc(move || async move { self.cancel_text_generation(payload) })
             }

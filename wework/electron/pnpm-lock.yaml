@@ -5,18 +5,24 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@trycua/cua-driver@0.52.13': 1f161a52203b2bcd3207ec2f08bc914596e4abc7660028b035d0670b52368acd
+  '@trycua/cua-driver@0.88.0': 1f161a52203b2bcd3207ec2f08bc914596e4abc7660028b035d0670b52368acd
 
 importers:
 
   .:
     dependencies:
+      '@jitl/quickjs-singlefile-browser-release-sync':
+        specifier: 0.32.0
+        version: 0.32.0
       '@trycua/cua-driver':
-        specifier: 0.52.13
-        version: 0.52.13(patch_hash=1f161a52203b2bcd3207ec2f08bc914596e4abc7660028b035d0670b52368acd)
+        specifier: 0.88.0
+        version: 0.88.0(patch_hash=1f161a52203b2bcd3207ec2f08bc914596e4abc7660028b035d0670b52368acd)
       archiver:
         specifier: 8.0.0
         version: 8.0.0
+      quickjs-emscripten-core:
+        specifier: 0.32.0
+        version: 0.32.0
       semver:
         specifier: 7.8.5
         version: 7.8.5
@@ -71,23 +77,23 @@ importers:
         version: 4.1.7(@types/node@24.13.3)(vite@8.2.2(@types/node@24.13.3)(jiti@2.7.0)(yaml@2.9.0))
     optionalDependencies:
       '@trycua/cua-driver-darwin-arm64':
-        specifier: 0.52.13
-        version: 0.52.13
+        specifier: 0.88.0
+        version: 0.88.0
       '@trycua/cua-driver-darwin-x64':
-        specifier: 0.52.13
-        version: 0.52.13
+        specifier: 0.88.0
+        version: 0.88.0
       '@trycua/cua-driver-linux-arm64-gnu':
-        specifier: 0.52.13
-        version: 0.52.13
+        specifier: 0.88.0
+        version: 0.88.0
       '@trycua/cua-driver-linux-x64-gnu':
-        specifier: 0.52.13
-        version: 0.52.13
+        specifier: 0.88.0
+        version: 0.88.0
       '@trycua/cua-driver-win32-arm64-msvc':
-        specifier: 0.52.13
-        version: 0.52.13
+        specifier: 0.88.0
+        version: 0.88.0
       '@trycua/cua-driver-win32-x64-msvc':
-        specifier: 0.52.13
-        version: 0.52.13
+        specifier: 0.88.0
+        version: 0.88.0
 
 packages:
 
@@ -166,6 +172,12 @@ packages:
   '@isaacs/fs-minipass@4.0.1':
     resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
     engines: {node: '>=18.0.0'}
+
+  '@jitl/quickjs-ffi-types@0.32.0':
+    resolution: {integrity: sha512-v9T+GQpmk43VDJ7d72sf0Nexhk+ArvtUihW27dy7lqAl0zBObFKtSBBIm5RBjwIhE8VwsPPm9PNuvPvNqLWUEg==}
+
+  '@jitl/quickjs-singlefile-browser-release-sync@0.32.0':
+    resolution: {integrity: sha512-Hfdl7rh8dzxNWFRiYAYNbhn0RMF1/tO6SMH2mUW0aTibqwaAtqPRbi4WkwaIDlhNz8Z4dksJi1Zjl1R54Jsc/Q==}
 
   '@jridgewell/sourcemap-codec@1.5.5':
     resolution: {integrity: sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og==}
@@ -317,40 +329,40 @@ packages:
     resolution: {integrity: sha512-4BAffykYOgO+5nzBWYwE3W90sBgLJoUPRWWcL8wlyiM8IB8ipJz3UMJ9KXQd1RKQXpKp8Tutn80HZtWsu2u76w==}
     engines: {node: '>=10'}
 
-  '@trycua/cua-driver-darwin-arm64@0.52.13':
-    resolution: {integrity: sha512-fbsf6nH6fhqZSYgizkA4yRFQgcHcylDh97aL0EU8MkUS2mcBymLv13T5Gkl1iDxQSreDEaDc7rSgzSWFzV8EwQ==}
+  '@trycua/cua-driver-darwin-arm64@0.88.0':
+    resolution: {integrity: sha512-h4vr8SjKtzC8mrBVnb4gZAubOjh7lhHP4tOgiS2EER40NWx9SqW6X3pH4/K6vBz0KNI65dybBDKfM2QY4A45Sg==}
     cpu: [arm64]
     os: [darwin]
 
-  '@trycua/cua-driver-darwin-x64@0.52.13':
-    resolution: {integrity: sha512-jKsH+/DHLfwbYtbrfneNPiKivNe+pWMSZHwM6llA7kn0REAplUvGbGfDxYaHKrVDqoQorIeFhScINyQVfteyOA==}
+  '@trycua/cua-driver-darwin-x64@0.88.0':
+    resolution: {integrity: sha512-QQNL8yR9dlZE6Lt7takBmrBkRqsjtOQ2kF3lmh6lVz55lqc5G0eHMMcAb9lOJYMZzFsDpllTg65XuyEN45jE7w==}
     cpu: [x64]
     os: [darwin]
 
-  '@trycua/cua-driver-linux-arm64-gnu@0.52.13':
-    resolution: {integrity: sha512-UXETYNXcDvC1ZI4f0N+CV7EIKWwzmsiXVLTgLElp0MRkyWv+/Nq1ZglpImmR96qnLdTLsaZ+T/O+GHhgbGItzw==}
+  '@trycua/cua-driver-linux-arm64-gnu@0.88.0':
+    resolution: {integrity: sha512-m+HwlOfEgjMrwWcKIGmoTEN8Xoe3Rpw3ot+Mfn9G5LVNFVF8GpjCn7lsegVqs2i4MROgnZll37XnjJ1dNv7usw==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@trycua/cua-driver-linux-x64-gnu@0.52.13':
-    resolution: {integrity: sha512-FCRuG/1kXLE8K/Vjxpub+5Vq+8xoNGZ4F7oJ5BYrJJoG+ff+238QX/zKIffhqAdqvRcsTgFLe21ltryQg/1zxw==}
+  '@trycua/cua-driver-linux-x64-gnu@0.88.0':
+    resolution: {integrity: sha512-JWtS2OZaPYi8ppw1Lg4r7Usa5l9Dq58cMxKjfAELI+3Fo+3qqLl1C7x5HWQZdvu0NlsB697+QedFqRQhDRKMuA==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@trycua/cua-driver-win32-arm64-msvc@0.52.13':
-    resolution: {integrity: sha512-yStb4fqZ0cFVWMp3dE2/V+BE0l4mU7WYe/64eO3IwQL9WWzZyY1YRt2BKNeLoIR9I0F9LNsQVDPYNySJ8jrJ6A==}
+  '@trycua/cua-driver-win32-arm64-msvc@0.88.0':
+    resolution: {integrity: sha512-mOTMldo/NvXR3ijpa9Htrim8JT5mYzE/mxfpgE8ernLS2q7b4NCuoVqvAvnoKztyUCxKgLXn0y3lVLeV0ckj8w==}
     cpu: [arm64]
     os: [win32]
 
-  '@trycua/cua-driver-win32-x64-msvc@0.52.13':
-    resolution: {integrity: sha512-csbZHHOlP0qHT3FYQ+k5OGT9aMS7R8YQ1A2XsR1Cj20UhWcFyTtkcaItivZ2Gq4GP2xc9VLmO6cZ9N2uasDXlg==}
+  '@trycua/cua-driver-win32-x64-msvc@0.88.0':
+    resolution: {integrity: sha512-ZpcQnoDeI3BEjK/342rSJEA2SFR09kEGaviy4VPN8wHLjEpQBqN8gCjSjhdOJF7hGkgwaaWoqRTa2C6o9gJCnA==}
     cpu: [x64]
     os: [win32]
 
-  '@trycua/cua-driver@0.52.13':
-    resolution: {integrity: sha512-vQCtOyNKCH5JEatChgkA/tHaR50GMSJLGO9dan3CrNN0FxoXhhWjBxMvjnw1644dOs+T9ftKTgG/XdJNn9ul7A==}
+  '@trycua/cua-driver@0.88.0':
+    resolution: {integrity: sha512-KTMmpGxOzV9W9PbeBLx7S7pl7TYXfcY0xGp0u0U4QihncGkGTLGQveQq9V5nMY96lh5hM81ZeYZOd+bSc4RVRQ==}
 
   '@types/archiver@8.0.0':
     resolution: {integrity: sha512-YpXPbEuv9+eUIPPQWUPahj3cvs9isWRuF+J4z+KbdYVDO3rWorWQFxUVHnwPu2AgKwvgpki5F2VMX0Xx+mX45A==}
@@ -1437,6 +1449,9 @@ packages:
     resolution: {integrity: sha512-WuyALRjWPDGtt/wzJiadO5AXY+8hZ80hVpe6MyivgraREW751X3SbhRvG3eLKOYN+8VEvqLcf3wdnt44Z4S4SA==}
     engines: {node: '>=10'}
 
+  quickjs-emscripten-core@0.32.0:
+    resolution: {integrity: sha512-QFnPfjFey8EqknSrSxe1hZrf1/8z7/6s1QzGOmKo6++02r7QRRX7ZoyNaZh7JuVjWsVW87KnQrbZqnHkOAzUyg==}
+
   read-binary-file-arch@1.0.6:
     resolution: {integrity: sha512-BNg9EN3DD3GsDXX7Aa8O4p92sryjkmzYYgmgTAc6CA4uGLEDzFfxOxugu21akOxpcXHiEgsYkC6nPsQvLLLmEg==}
     hasBin: true
@@ -2032,6 +2047,12 @@ snapshots:
     dependencies:
       minipass: 7.1.3
 
+  '@jitl/quickjs-ffi-types@0.32.0': {}
+
+  '@jitl/quickjs-singlefile-browser-release-sync@0.32.0':
+    dependencies:
+      '@jitl/quickjs-ffi-types': 0.32.0
+
   '@jridgewell/sourcemap-codec@1.5.5': {}
 
   '@malept/cross-spawn-promise@2.0.0':
@@ -2132,35 +2153,35 @@ snapshots:
     dependencies:
       defer-to-connect: 2.0.1
 
-  '@trycua/cua-driver-darwin-arm64@0.52.13':
+  '@trycua/cua-driver-darwin-arm64@0.88.0':
     optional: true
 
-  '@trycua/cua-driver-darwin-x64@0.52.13':
+  '@trycua/cua-driver-darwin-x64@0.88.0':
     optional: true
 
-  '@trycua/cua-driver-linux-arm64-gnu@0.52.13':
+  '@trycua/cua-driver-linux-arm64-gnu@0.88.0':
     optional: true
 
-  '@trycua/cua-driver-linux-x64-gnu@0.52.13':
+  '@trycua/cua-driver-linux-x64-gnu@0.88.0':
     optional: true
 
-  '@trycua/cua-driver-win32-arm64-msvc@0.52.13':
+  '@trycua/cua-driver-win32-arm64-msvc@0.88.0':
     optional: true
 
-  '@trycua/cua-driver-win32-x64-msvc@0.52.13':
+  '@trycua/cua-driver-win32-x64-msvc@0.88.0':
     optional: true
 
-  '@trycua/cua-driver@0.52.13(patch_hash=1f161a52203b2bcd3207ec2f08bc914596e4abc7660028b035d0670b52368acd)':
+  '@trycua/cua-driver@0.88.0(patch_hash=1f161a52203b2bcd3207ec2f08bc914596e4abc7660028b035d0670b52368acd)':
     dependencies:
       '@ubjs/core': 0.31.0-3
       '@ubjs/node': 0.31.0-3
     optionalDependencies:
-      '@trycua/cua-driver-darwin-arm64': 0.52.13
-      '@trycua/cua-driver-darwin-x64': 0.52.13
-      '@trycua/cua-driver-linux-arm64-gnu': 0.52.13
-      '@trycua/cua-driver-linux-x64-gnu': 0.52.13
-      '@trycua/cua-driver-win32-arm64-msvc': 0.52.13
-      '@trycua/cua-driver-win32-x64-msvc': 0.52.13
+      '@trycua/cua-driver-darwin-arm64': 0.88.0
+      '@trycua/cua-driver-darwin-x64': 0.88.0
+      '@trycua/cua-driver-linux-arm64-gnu': 0.88.0
+      '@trycua/cua-driver-linux-x64-gnu': 0.88.0
+      '@trycua/cua-driver-win32-arm64-msvc': 0.88.0
+      '@trycua/cua-driver-win32-x64-msvc': 0.88.0
 
   '@types/archiver@8.0.0':
     dependencies:
@@ -3291,6 +3312,10 @@ snapshots:
   pvutils@1.2.0: {}
 
   quick-lru@5.1.1: {}
+
+  quickjs-emscripten-core@0.32.0:
+    dependencies:
+      '@jitl/quickjs-ffi-types': 0.32.0
 
   read-binary-file-arch@1.0.6:
     dependencies:
