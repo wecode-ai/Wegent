@@ -158,6 +158,7 @@ pub async fn build_execution_request(
     preload_skills: &[String],
     generation: Option<&Value>,
     marketplace_execution: bool,
+    created_git_repository: Option<&Value>,
 ) -> Result<ExecutionRequest, FastApiError> {
     authorize_pipeline_turn(
         state.resource_lookup(),
@@ -168,7 +169,14 @@ pub async fn build_execution_request(
         marketplace_execution,
     )
     .await?;
-    request::build_execution_request(state, input, preload_skills, generation).await
+    request::build_execution_request(
+        state,
+        input,
+        preload_skills,
+        generation,
+        created_git_repository,
+    )
+    .await
 }
 
 pub(crate) async fn prepare_chat_turn(
