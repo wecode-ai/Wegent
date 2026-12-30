@@ -32,12 +32,17 @@ do
   if [[ "$stand_in_path" == "wework/src/features/todo/StandInOverviewPage.tsx" ]]; then
     welcome_segment=",stand-in-welcome"
   fi
+  default_entry_segment=""
+  if [[ "$stand_in_path" == "wework/src/features/todo/StandInOverviewPage.tsx" ||
+    "$stand_in_path" == "wework/src/features/todo/useStandInModels.ts" ]]; then
+    default_entry_segment=",stand-in-cloud-default-entry"
+  fi
   assert_desktop_case "stand-in workspace changes select all stand-in checkpoints: $stand_in_path" \
     'wework_desktop_e2e=true
 wework_desktop_core_e2e=false
 wework_desktop_core_e2e_matrix={"include":[]}
 wework_desktop_cloud_e2e=true
-wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation,stand-in-assignment-notifications"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry,stand-in-controls,stand-in-permissions"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email,stand-in-personal-task'"$welcome_segment"'"}]}
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-git,stand-in-workspace"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation,stand-in-assignment-notifications"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-mcp,stand-in-cli'"$default_entry_segment"'"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry,stand-in-controls,stand-in-permissions"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email,stand-in-personal-task'"$welcome_segment"'"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$stand_in_path"
@@ -72,7 +77,7 @@ assert_desktop_case "stand-in conversation retains workspace, delegated delivery
 wework_desktop_core_e2e=true
 wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"dots-closed-loops"}]}
 wework_desktop_cloud_e2e=true
-wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-workspace,stand-in-git"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"cloud-model-recovery,stand-in-mcp,stand-in-cli"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-sessions"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email"}]}
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"stand-in-plugin-bridge,stand-in-action-confirmation,stand-in-workspace,stand-in-git"},{"id":"cloud-2","name":"Cloud / shard 2","segments":"stand-in,stand-in-identities,stand-in-alternate-source,stand-in-profile"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-list-confirmation"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"cloud-model-recovery,stand-in-mcp,stand-in-cli,stand-in-cloud-default-entry"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-sessions"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-connections"},{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/features/todo/StandInConversation.tsx"

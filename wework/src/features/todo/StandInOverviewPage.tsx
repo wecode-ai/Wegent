@@ -1420,6 +1420,7 @@ export function StandInOverviewPage({
                     : undefined
                 }
                 definition={activeConversationScope ? undefined : conversationDefinition}
+                shellType={conversationDefinition?.bot.spec?.shellRef?.name}
                 settings={
                   activeConversationDevice !== deviceId
                     ? undefined

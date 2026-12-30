@@ -6786,6 +6786,7 @@
       "leader_title": "{{group}} · {{leader}}"
     },
     "model_label": "模型",
+    "model_unsaved": "尚未指定模型，这里显示的是当前默认模型。",
     "device_label": "设备",
     "local_project": "本地项目",
     "workspace_label": "工作区",

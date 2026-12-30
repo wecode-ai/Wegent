@@ -29,6 +29,7 @@ import {
 } from '../modules/stand-in-instance-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
+import { createLocalRoleModelScope, localRoleReply } from '../modules/stand-in-role-model-scope.mjs'
 import {
   collectProtocolEvents,
   createDevtoolsClient,
@@ -46,7 +47,12 @@ const primaryTask = 'stand-in-chat-1-primary'
 const assistantConversation = '[data-testid="stand-in-conversation"]'
 const composer = assistantConversation + ' [data-testid="chat-message-input"]'
 
-export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({
+  executorHome,
+  resultDir,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+}) {
   let cloud
   let localDeviceId
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
@@ -72,7 +78,10 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       const input = JSON.stringify(body.input ?? [])
       const decision = recipientDecision(body, input)
       let events
-      if (decision) {
+      const roleReply = localRoleReply(body)
+      if (roleReply) {
+        events = [assistantMessage(roleReply)]
+      } else if (decision) {
         const prompt = JSON.stringify(body)
         assert.ok(!prompt.includes(referenceEvidence) && !prompt.includes(legacyPrompt))
         events = [assistantMessage(JSON.stringify(decision))]
@@ -254,18 +263,39 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       assert.notEqual(peerDevice, deviceId)
       assert.equal(peer.runtime_features?.remoteTaskAccess?.enabled, true)
       const entries = [
-        { roleId: '@primary', name: primary.team.metadata.displayName, prompt: legacyPrompt },
-        { roleId: 'reviewer', name: 'Review assistant', prompt: 'Review changes.' },
-        { roleId: 'triage', name: 'Triage assistant', prompt: 'Triage new work.' },
+        {
+          roleId: '@primary',
+          name: primary.team.metadata.displayName,
+          prompt: legacyPrompt,
+          executionDeviceId: peerDevice,
+        },
+        {
+          roleId: 'reviewer',
+          name: 'Review assistant',
+          prompt: 'Review changes.',
+          executionDeviceId: peerDevice,
+        },
+        {
+          roleId: 'triage',
+          name: 'Triage assistant',
+          prompt: 'Triage new work.',
+          executionDeviceId: deviceId,
+        },
       ]
+      const localRole = createLocalRoleModelScope({
+        control,
+        executorHome,
+        role: entries.find(entry => entry.roleId === 'triage'),
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
+      await localRole.prepare()
       await fetchJson(cloud.backendUrl + '/api/v1/personal-assistant', {
         method: 'PATCH',
         headers: { Authorization: 'Bearer ' + cloud.authToken, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           revision: assistant.revision,
-          desired: {
-            definitions: entries.map(entry => ({ ...entry, executionDeviceId: peerDevice })),
-          },
+          desired: { definitions: entries },
         }),
         signal: AbortSignal.timeout(uiTimeoutMs),
       })
@@ -284,6 +314,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           }
         )
       }
+      await localRole.chooseModelAndSend()
       const visibility = '[data-testid="stand-in-group-visibility"]'
       await control.command('clickWhenEnabled', '[data-testid="stand-in-overview-role-reviewer"]')
       await openStandInSettings(control)
@@ -291,6 +322,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       assert.equal(await control.command('getElementCount', visibility), '0')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
       await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', { visible: false })
+      await localRole.reopenAndSend()
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
@@ -458,7 +490,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         assert.equal(
           recovered.definitions.find(definition => definition.roleId === role.roleId).bot.spec
             .execution_policy.environment_id,
-          peerDevice,
+          role.executionDeviceId,
           'Recovery changes only the primary assistant execution device'
         )
       }
