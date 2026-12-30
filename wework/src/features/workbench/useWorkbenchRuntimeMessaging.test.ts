@@ -9,7 +9,7 @@ import { RuntimeConversationQueue } from '@wegent/collaboration/execution/runtim
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import type { Attachment, DeviceInfo, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
 import {
   applyRuntimeConversationAction,
@@ -39,6 +39,14 @@ import {
 import { initialWorkbenchState } from './workbenchReducer'
 import { subscribeBusinessEvents } from '@/telemetry/businessEvents'
 import { sanitizeAnalyticsProperties } from '@/telemetry/client'
+
+// Launch diagnostics span two animation frames. Let both callbacks run before
+// Vitest closes the worker's console channel, including for the last side chat.
+afterAll(async () => {
+  await new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  )
+})
 
 test('queues saved image comments in a temporary chat and restores them as attachment data', async () => {
   const image: Attachment = {
@@ -813,14 +821,14 @@ test('strips revoked blob preview URLs when restoring attachments after a failed
     local_path: '/tmp/draft.png',
     local_preview_url: 'blob:http://localhost/revoked-preview',
   }
-  const addExistingAttachmentForScope = vi.fn()
+  const mergeAttachmentsForScope = vi.fn()
   const resetAttachments = vi.fn()
   const context = {
     frame: {
       attachmentState: {
         captureAttachments: () => [imageAttachment],
       },
-      addExistingAttachmentForScope,
+      projectChat: { mergeAttachmentsForScope },
       codeCommentContexts: [],
       currentRuntimeTask: null,
       goalDraftActive: false,
@@ -851,10 +859,9 @@ test('strips revoked blob preview URLs when restoring attachments after a failed
 
   await expect(createPaneSubmissionCommands(context).send()).resolves.toBe(false)
   expect(resetAttachments).toHaveBeenCalledOnce()
-  expect(addExistingAttachmentForScope).toHaveBeenCalledWith('draft-scope', {
-    ...imageAttachment,
-    local_preview_url: '/tmp/draft.png',
-  })
+  expect(mergeAttachmentsForScope).toHaveBeenCalledWith('draft-scope', [
+    { ...imageAttachment, local_preview_url: '/tmp/draft.png' },
+  ])
 })
 
 test('strips revoked blob preview URLs when restoring side-chat attachments after a failed send', async () => {

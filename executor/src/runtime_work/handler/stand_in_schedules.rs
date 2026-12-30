@@ -73,16 +73,22 @@ struct AuthorizedStandInSchedule {
 impl RuntimeWorkRpcHandler {
     fn bound_scheduled_run(&self, schedule: &Value, task_id: &str) -> Option<AutomationRun> {
         let run = self.automation_store.get_run(schedule["runId"].as_str()?)?;
-        let binding = run.coordination.as_ref()?;
-        if run.automation_id != schedule["id"].as_str()?
-            || binding.user_id != schedule["userId"].as_i64()?
-            || binding.role_id != schedule["roleId"].as_str()?
-            || binding.automation_version != schedule["version"].as_u64()?
-            || binding.task_id != task_id
-        {
-            return None;
-        }
-        Some(run)
+        Self::matches_schedule_binding(&run, schedule, task_id).then_some(run)
+    }
+
+    pub(super) fn matches_schedule_binding(
+        run: &AutomationRun,
+        schedule: &Value,
+        task_id: &str,
+    ) -> bool {
+        run.coordination.as_ref().is_some_and(|binding| {
+            schedule["runId"] == run.id
+                && schedule["id"] == run.automation_id
+                && schedule["userId"].as_i64() == Some(binding.user_id)
+                && schedule["roleId"] == binding.role_id
+                && schedule["version"].as_u64() == Some(binding.automation_version)
+                && binding.task_id == task_id
+        })
     }
 
     pub(super) fn scheduled_read_automation(

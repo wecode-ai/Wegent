@@ -5,12 +5,20 @@ import {
   createCodexRolloutRecovery,
   ROLLOUT_CHAT_PROMPT,
 } from '../modules/codex-rollout-recovery.mjs'
-import { createSingleRootLocalProject, join, selectE2EModel } from '../modules/shared.mjs'
+import {
+  createSingleRootLocalProject,
+  DEFAULT_STEP_TIMEOUT_MS,
+  join,
+  selectE2EModel,
+} from '../modules/shared.mjs'
 import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
+import { runPrimaryTaskViewAction, selectTaskViewAction } from '../modules/sidebar-tools.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { waitForUnreadBadge } from '../modules/unread-badge.mjs'
 
 const ACTIVE_WORKSPACE_TAB_SELECTOR = '[data-workspace-tab-content][aria-hidden="false"]'
+const TASK_BADGE = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="workspace-tab-task-unread-count"]`
 const ACTIVE_WORKBENCH_SELECTOR =
   `${ACTIVE_WORKSPACE_TAB_SELECTOR} ` +
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -136,6 +144,51 @@ async function waitForRequestCount(requests, count, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(`Timed out waiting for ${count} notification isolation requests`)
+}
+
+async function expectUnreadCount(control, selector, count) {
+  if (!count) {
+    await control.command('waitFor', selector, { visible: false })
+    assert.equal(await control.command('getElementCount', selector), '0', selector)
+    return
+  }
+  const text = String(count)
+  assert.equal(await control.command('waitFor', selector, { visible: true, text }), text, selector)
+}
+
+async function verifyUnreadTaskDiscovery(control, projectId, tasks) {
+  const project = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="project-row-${projectId}"]`
+  const toggle = `${project} [data-testid="project-item-button"]`
+  const badge = `${project} [data-testid="project-unread-count-${projectId}"]`
+  await control.command('setExpanded', toggle, { value: 'false', visible: true })
+  await expectUnreadCount(control, badge, tasks.length)
+  await expectUnreadCount(control, TASK_BADGE, tasks.length)
+
+  await selectTaskViewAction(control, 'priority')
+  const list = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="runtime-priority-list"]`
+  for (const { taskId } of tasks) {
+    await control.command(
+      'waitFor',
+      `${list} [data-testid="runtime-local-task-unread-dot-${taskId}"]`,
+      {
+        visible: true,
+      }
+    )
+  }
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        `${list} [data-testid^="runtime-local-task-unread-dot-"]`
+      )
+    ),
+    tasks.length,
+    'Each unread task must appear exactly once in Priority'
+  )
+  await runPrimaryTaskViewAction(control)
+  await control.command('setExpanded', toggle, { value: 'true', visible: true })
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`, { visible: true })
+  await expectUnreadCount(control, badge, 0)
 }
 
 async function selectTask(control, sidebar, task, completion, timeoutMs) {
@@ -325,8 +378,14 @@ export function createDesktopScenario({
 
       await control.command('clickWhenEnabled', newConversationSelector, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
+      // Both tasks finish while the user is looking at Pending.
+      await selectDesktopView(control, 'auxiliary', DEFAULT_STEP_TIMEOUT_MS)
+      await expectUnreadCount(control, TASK_BADGE, 0)
       emitBurstAndCompletions()
       await waitForUnreadBadge(control, 2, burstSettleTimeoutMs)
+      await expectUnreadCount(control, TASK_BADGE, 2)
+      await selectDesktopView(control, 'task', DEFAULT_STEP_TIMEOUT_MS)
+      await expectUnreadCount(control, TASK_BADGE, 2)
 
       for (const enabled of [false, true]) {
         await control.command('click', '[data-testid="settings-button"]')
@@ -346,6 +405,7 @@ export function createDesktopScenario({
       await reloadMainWindow(control, 'The Codex notifications renderer did not reconnect')
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await waitForUnreadBadge(control, 2, uiTimeoutMs)
+      await verifyUnreadTaskDiscovery(control, createdProjectId, [quiet, noisy])
 
       const sidebar = `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="desktop-sidebar"]`
       let remainingUnread = 2
@@ -361,6 +421,7 @@ export function createDesktopScenario({
         )
         remainingUnread -= 1
         await waitForUnreadBadge(control, remainingUnread, uiTimeoutMs)
+        await expectUnreadCount(control, TASK_BADGE, remainingUnread)
       }
 
       await selectTask(control, sidebar, quiet, COMPLETIONS.quiet, uiTimeoutMs)

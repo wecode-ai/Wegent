@@ -985,7 +985,7 @@
     {
       "id": "unread",
       "module": "sidebar",
-      "text": "A dot beside a task that finished in the background means its reply is unread. Open the task to read it and clear the dot."
+      "text": "Task and collapsed projects show unread task counts. Click the arrow next to New task and choose Filter by priority to find tasks with unread dots."
     },
     {
       "id": "quota",
@@ -1336,6 +1336,11 @@
       "id": "manageBrowserPasswords",
       "module": "browser",
       "text": "In the built-in browser, open More → Password manager to search, edit or delete logins saved on this device."
+    },
+    {
+      "id": "chooseStartupPage",
+      "module": "settings",
+      "text": "In Settings → General, use Open on startup to choose the first page you see. Reordering fixed tabs keeps that choice."
     }
   ]
 }

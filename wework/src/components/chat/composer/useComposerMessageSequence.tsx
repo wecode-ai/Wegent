@@ -348,7 +348,14 @@ export function useComposerMessageSequence({
         createdAt: '',
         status: 'sending',
       })),
-      bind => target.submit(batch, prepare, bind, modelSnapshot),
+      (bind, retryTarget: ComposerMessageSequenceTarget = target) =>
+        // Submitting replaces the blank pane. A retry from there must use the pane that is shown now.
+        (retryTarget.scope === target.scope ? retryTarget : target).submit(
+          batch,
+          prepare,
+          bind,
+          modelSnapshot
+        ),
       t('workbench.message_sequence_submit_failed')
     )
     if (!start) return
@@ -444,7 +451,7 @@ export function useComposerMessageSequence({
         queuedMessages: readSequenceAdmissionMessages(draftOwner, scope),
         guidanceMessages: [],
         queuePaused: Boolean(admission.error),
-        onResumeQueue: target.pendingHandoff ? undefined : admission.retry,
+        onResumeQueue: target.pendingHandoff ? undefined : () => admission.retry(target),
         resumeQueueLabel: t('workbench.message_sequence_retry'),
         onCancelQueuedMessage: id => cancelSequenceAdmissionMessage(draftOwner, scope, id),
         canCancelQueuedMessage: id => admission.followers.has(id),

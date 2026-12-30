@@ -440,8 +440,7 @@ pub async fn exchange(
                 .await?;
                 let lease = lease_slot.insert(lease);
                 changed_targets = lease.installation_ids().unwrap_or_default().to_vec();
-                lease.ensure_policy_on(transaction).await?;
-                let policy = lease.read_revision(transaction).await?;
+                let policy = lease.ensure_policy_on(transaction).await?;
                 let revisions = lease.read_plugin_revisions(transaction).await?;
                 if let Some(request) = request {
                     let result = automation::reconcile_on(
