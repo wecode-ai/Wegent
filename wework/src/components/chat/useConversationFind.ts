@@ -27,6 +27,7 @@ import {
   recordConversationDiagnostic,
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
+import { useTranslation } from '@/hooks/useTranslation'
 import { getPlatform } from '@/lib/platform'
 import {
   CONVERSATION_FIND_OPENED_EVENT,
@@ -212,6 +213,7 @@ export function useConversationFind(
   const enabled = open && active && hasQuery
   const { onSearchTranscript, onEnsureSearchMatch } = props
   const indexReady = open && active && Boolean(completedRequest.query.trim()) && !loading
+  const { i18n } = useTranslation('common')
   const searchIndex = useMemo(() => {
     if (!indexReady) return []
     return measureSearch('search-index', { messageCount: messages.length }, () => {
@@ -234,10 +236,11 @@ export function useConversationFind(
             replyQuestions,
             ...source,
           }
-        })
+        }),
+        i18n.language
       )
     })
-  }, [indexReady, onSearchTranscript, messages, searchMessages])
+  }, [indexReady, onSearchTranscript, messages, searchMessages, i18n.language])
   const transcriptSource = useMemo(
     () =>
       createTranscriptSearchResource(conversationKey, completedRequest.query, onSearchTranscript),

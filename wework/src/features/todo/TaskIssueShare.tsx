@@ -17,6 +17,7 @@ import { TransientNotice } from '@/components/common/TransientNotice'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
+import i18n from '@/i18n'
 import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import { weworkIssueScheme, weworkPersonalIssueScheme } from '@/features/notifications/scheme'
 import { IndependentIssueDialog } from './IssueEditorViews'
@@ -52,7 +53,7 @@ function shareExcerpts(
     const content =
       message.role === 'assistant'
         ? getAssistantContentPresentation(message).content.trim()
-        : getUserMessageTextProjection(message.content).content.trim()
+        : getUserMessageTextProjection(message, i18n.t).content.trim()
     const itemId = message.runtimeItemId ?? message.runtimeDisplayItems?.[0]?.id
     const order = positions.get(`${message.turnId}:${itemId}`)
     return content ? [{ id: message.id, role: message.role, content, order }] : []

@@ -78,7 +78,10 @@ import {
   retainRuntimeQueuedMessage as retainQueuedMessage,
   sendRuntimeQueuedMessage,
 } from '@/features/workbench/runtimeQueuedMessageSender'
-import { RUNTIME_RETRY_CONTINUATION_PROMPT } from './runtimeRetry'
+import {
+  RUNTIME_RETRY_CONTINUATION_PREFIX,
+  RUNTIME_RETRY_CONTINUATION_PROMPT,
+} from '@wegent/collaboration/execution/retryRuntimeConversation'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { modelSelectionScopeFingerprint } from '@/features/workbench/modelSelectionDiagnostics'
 
@@ -414,7 +417,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     const { appendAcceptedMessage, connectorAuth, ...messageOptions } = options ?? {}
     const prefix = connectorAuth
       ? CONNECTOR_AUTH_CONTINUATION_PREFIX
-      : 'runtime-retry-continuation-'
+      : RUNTIME_RETRY_CONTINUATION_PREFIX
     const message: RuntimePaneQueuedMessage = {
       id: `${prefix}${crypto.randomUUID()}`,
       content: input,

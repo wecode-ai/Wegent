@@ -687,23 +687,20 @@ function AssistantMessageContent({
   const processingStartedAt = runtimeTurn
     ? runtimeTurn.startedAt
     : getProcessingSummaryStartMs(message, message.blocks ?? [], false)
-  const turnCompletedAt = runtimeTurn ? getMessageTimestampMs(runtimeTurn.completedAt) : undefined
-  const processingCompletedAt = runtimeTurn
-    ? isAssistantRunning
-      ? undefined
-      : turnCompletedAt
-    : isAssistantRunning
-      ? undefined
-      : (getMessageTimestampMs(message.completedAt) ??
-        lastProcessingBlock?.completedAt ??
-        lastProcessingBlock?.createdAt)
+  // A processing segment can precede guidance and have no end time of its own.
+  // Its last block's creation time is not a completion timestamp.
+  const processingCompletedAt = isAssistantRunning
+    ? undefined
+    : runtimeTurn
+      ? getMessageTimestampMs(runtimeTurn.completedAt)
+      : (getMessageTimestampMs(message.completedAt) ?? lastProcessingBlock?.completedAt)
   const hasTurnDuration =
     runtimeTurn?.durationMs !== undefined ||
     (processingStartedAt !== undefined &&
-      turnCompletedAt !== undefined &&
-      turnCompletedAt >= processingStartedAt)
+      processingCompletedAt !== undefined &&
+      processingCompletedAt >= processingStartedAt)
   const processingDurationLabel =
-    !isAssistantRunning && runtimeTurn && !hasTurnDuration ? (
+    !isAssistantRunning && !hasTurnDuration ? (
       <span>{t('processing_complete')}</span>
     ) : (
       <ProcessingDurationLabel
