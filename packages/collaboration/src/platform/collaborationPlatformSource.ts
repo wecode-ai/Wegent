@@ -36,7 +36,7 @@ export interface PlatformLocationObservation {
 }
 export interface PlatformNavigationCache {
   cache: { workspaces: CollaborationWorkspace[]; projects: CollaborationProject[] }
-  status: 'unsettled' | 'partial' | 'complete'
+  status: 'unsettled' | 'partial' | 'cloud-stale' | 'complete'
   pending: object | null
 }
 export interface PlatformMutationOwner {
@@ -180,13 +180,17 @@ export function createCollaborationPlatformSource(
     const market = rootView === 'agents' && atRoot && !teams ? api.resources : undefined
     // Only inbox and team directories collect extra data during the navigation read.
     const needsRootData = rootView === 'inbox' || rootView === 'teams'
-    const cachedRoot = atRoot && !force && navigation.status === 'complete' && !needsRootData
+    // A failed directory refresh invalidates only the cloud project partition.
+    const staleCloud = navigation.status === 'cloud-stale'
+    const cachedRoot =
+      atRoot && !force && !needsRootData && (navigation.status === 'complete' || staleCloud)
     if (!market) marketCatalog = undefined
     const marketResources = marketCatalog?.snapshot
     const projectLists: ProjectLists = {}
-    const refreshCloudProjects = cachedRoot && rootView === 'projects'
+    const refreshCloudProjects = cachedRoot && (rootView === 'projects' || staleCloud)
     if (refreshCloudProjects) {
       for (const source of sources) projectLists[source.projects.location ?? 'cloud'] = 'ready'
+      if (staleCloud) projectLists.cloud = 'loading'
     }
     if (atRoot && !cachedRoot) {
       for (const source of sources) projectLists[source.projects.location ?? 'cloud'] = 'loading'
@@ -444,7 +448,7 @@ export function createCollaborationPlatformSource(
               if (!isCurrent()) return
               projectLists[location] = 'error'
               projectRetries.set(location, loadProjects)
-              if (refreshCloudProjects) navigation.status = 'partial'
+              if (refreshCloudProjects) navigation.status = 'cloud-stale'
               setState(current => ({ ...current, ...listState() }))
               return
             }
@@ -616,7 +620,9 @@ export function createCollaborationPlatformSource(
       const canUseNavigationCache =
         !force &&
         (navigation.status === 'complete' ||
-          (navigation.status === 'partial' && targetCoveredByCache && !navigation.pending))
+          ((navigation.status === 'partial' || staleCloud) &&
+            targetCoveredByCache &&
+            !navigation.pending))
       const navigationCollections = canUseNavigationCache
         ? {
             ...cachedNavigation,
@@ -631,7 +637,7 @@ export function createCollaborationPlatformSource(
         workspaces,
         projects: navigationProjects,
       }
-      navigation.status = complete ? 'complete' : 'partial'
+      if (!canUseNavigationCache) navigation.status = complete ? 'complete' : 'partial'
       setState(current => ({
         ...current,
         navigationPending: false,
