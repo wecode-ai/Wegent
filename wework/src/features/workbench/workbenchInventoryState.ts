@@ -30,6 +30,7 @@ import {
   mergeRuntimeTaskHandles,
 } from './workbenchRuntimeHelpers'
 import {
+  acceptsRuntimeTaskSidebarState,
   normalizeRuntimeTaskSummary,
   mergeRuntimeTaskSnapshotMetadata,
   shouldReplaceRuntimeTaskProjection,
@@ -54,7 +55,7 @@ export function reuseSnapshot<T>(previous: T, next: T): T {
 
 // The local runtime identity is stored on a symbol, outside dequal's keys.
 // Check it at the leaves and preserve changed references up to the store.
-function sameRuntimeSource(previous: object, next: object) {
+export function sameRuntimeSource(previous: object, next: object) {
   return dequal(getLocalRuntimeSourceIdentity(previous), getLocalRuntimeSourceIdentity(next))
 }
 
@@ -321,13 +322,14 @@ function mergeRuntimeTaskListState(
   next: RuntimeTaskSummary
 ): RuntimeTaskSummary {
   const merged = mergeRuntimeTaskSnapshotMetadata(current, next)
-  // An older list can still carry the native thread from before the handoff.
-  const sameSegment = !merged.activeSegmentId || merged.activeSegmentId === next.activeSegmentId
+  if (!acceptsRuntimeTaskSidebarState(merged, next)) return merged
   return {
     ...merged,
-    ...(sameSegment && next.threadId ? { threadId: next.threadId } : {}),
+    ...(next.threadId ? { threadId: next.threadId } : {}),
     ...(next.pinned === undefined ? {} : { pinned: next.pinned }),
-    ...(next.pinnedOrder === undefined ? {} : { pinnedOrder: next.pinnedOrder }),
+    ...(next.pinned === false || next.pinnedOrder !== undefined
+      ? { pinnedOrder: next.pinned === false ? undefined : next.pinnedOrder }
+      : {}),
     ...(next.sidebarOrder === undefined ? {} : { sidebarOrder: next.sidebarOrder }),
   }
 }

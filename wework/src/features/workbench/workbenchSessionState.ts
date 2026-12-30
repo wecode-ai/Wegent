@@ -139,10 +139,13 @@ export function createWorkbenchSessionState(
       previous.user?.preferences === action.preferences
     )
       return
-    // The point snapshot and supervisor stream already publish executor facts to lifecycle.
+    // Point snapshots and supervisor updates already publish executor facts.
+    // Pin edits only change the sidebar and must not replay unrelated tasks.
     const inventoryOnly =
       action.type === 'runtime_task_snapshot_updated' ||
-      action.type === 'runtime_task_supervisor_updated'
+      action.type === 'runtime_task_supervisor_updated' ||
+      action.type === 'runtime_task_pin_changed' ||
+      action.type === 'runtime_task_pinned_updated'
     const previousPreferenceKey = inventoryOnly
       ? undefined
       : getProjectWorkPreferenceKey(preferenceScope())

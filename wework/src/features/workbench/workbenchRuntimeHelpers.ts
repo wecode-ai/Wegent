@@ -287,6 +287,24 @@ function runtimeWorkspaceMatchesTaskPinRequest(
   )
 }
 
+// Inventory arrays are immutable. Pin-only edits keep every thread at its position.
+const threadPositions = new WeakMap<RuntimeTaskSummary[], ReadonlyMap<string, readonly number[]>>()
+
+function pinPositions(tasks: RuntimeTaskSummary[]) {
+  const cached = threadPositions.get(tasks)
+  if (cached) return cached
+  const positions = new Map<string, number[]>()
+  for (const [index, task] of tasks.entries()) {
+    const id = getRuntimeTaskThreadId(task)
+    if (id === null) continue
+    const indexes = positions.get(id)
+    if (indexes) indexes.push(index)
+    else positions.set(id, [index])
+  }
+  threadPositions.set(tasks, positions)
+  return positions
+}
+
 export function findRuntimeTaskForPinRequest(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   request: RuntimeTaskPinRequest
@@ -304,15 +322,15 @@ export function findRuntimeTaskForPinRequest(
       ) {
         continue
       }
-      const task = workspace.tasks.find(item => getRuntimeTaskThreadId(item) === request.threadId)
-      if (task) return task
+      const index = pinPositions(workspace.tasks).get(request.threadId)?.[0]
+      if (index !== undefined) return workspace.tasks[index]
     }
   }
 
   for (const workspace of runtimeWork.chats) {
     if (!runtimeWorkspaceMatchesTaskPinRequest(workspace, request)) continue
-    const task = workspace.tasks.find(item => getRuntimeTaskThreadId(item) === request.threadId)
-    if (task) return task
+    const index = pinPositions(workspace.tasks).get(request.threadId)?.[0]
+    if (index !== undefined) return workspace.tasks[index]
   }
 
   return null
@@ -325,7 +343,12 @@ export function runtimeTaskPinPatch(pinned: boolean): Partial<RuntimeTaskSummary
 export function updateRuntimeWorkTaskPinned(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   request: RuntimeTaskPinRequest,
-  restoredOrder?: RuntimeTaskSummary['pinnedOrder']
+  restoredOrder?: RuntimeTaskSummary['pinnedOrder'],
+  onChanged?: (
+    previous: RuntimeDeviceWorkspace,
+    next: RuntimeDeviceWorkspace,
+    positions: readonly number[]
+  ) => void
 ): RuntimeWorkListResponse | null {
   if (!runtimeWork) return null
 
@@ -337,19 +360,21 @@ export function updateRuntimeWorkTaskPinned(
       return workspace
     }
 
-    const changedPositions: number[] = []
-    const tasks = workspace.tasks.map((task, index) => {
-      if (getRuntimeTaskThreadId(task) !== request.threadId) return task
-      changedPositions.push(index)
-      return normalizeRuntimeTaskSummary({
-        ...task,
+    const positions = pinPositions(workspace.tasks)
+    const changedPositions = positions.get(request.threadId)
+    if (!changedPositions) return workspace
+    const tasks = workspace.tasks.slice()
+    for (const index of changedPositions) {
+      tasks[index] = normalizeRuntimeTaskSummary({
+        ...tasks[index],
         ...runtimeTaskPinPatch(request.pinned),
         ...(request.pinned && restoredOrder !== undefined ? { pinnedOrder: restoredOrder } : {}),
       })
-    })
-    if (!changedPositions.length) return workspace
+    }
+    threadPositions.set(tasks, positions)
     const next = { ...workspace, tasks }
     reuseRuntimeSidebarWorkspaceInventory(workspace, next, changedPositions)
+    onChanged?.(workspace, next, changedPositions)
     return next
   }
 
@@ -365,6 +390,7 @@ export function updateRuntimeWorkTaskPinned(
   }
   reuseListedIssueIndex(runtimeWork, next)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)
+  reuseChangeRequestObservations(runtimeWork, next)
   return next
 }
 

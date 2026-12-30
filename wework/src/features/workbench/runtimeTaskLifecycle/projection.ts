@@ -228,6 +228,16 @@ function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): strin
   return fromHandle || null
 }
 
+/** A task can keep its id while handing off to another native thread. */
+export function acceptsRuntimeTaskSidebarState(
+  target: RuntimeTaskSummary,
+  source: RuntimeTaskSummary
+): boolean {
+  if (target.activeSegmentId && target.activeSegmentId !== source.activeSegmentId) return false
+  const thread = activeThreadIdOfSnapshot(target)
+  return !thread || thread === activeThreadIdOfSnapshot(source)
+}
+
 const closedSessionIndexCache = new WeakMap<readonly unknown[], ReadonlySet<string> | null>()
 
 function closedConversationThreadIds(

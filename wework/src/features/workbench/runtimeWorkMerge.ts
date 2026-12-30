@@ -19,6 +19,7 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import { createWorkbenchDeviceResolver, type WorkbenchDeviceResolver } from '@/lib/workbench-device'
 import {
+  acceptsRuntimeTaskSidebarState,
   normalizeRuntimeTaskSummary,
   mergeRuntimeTaskSnapshotMetadata,
   shouldReplaceRuntimeTaskProjection,
@@ -431,7 +432,11 @@ function preservePrimaryPinState(
   primaryTask: RuntimeTaskSummary,
   selectedTask: RuntimeTaskSummary
 ): RuntimeTaskSummary {
-  if (typeof primaryTask.pinned !== 'boolean') return selectedTask
+  if (
+    typeof primaryTask.pinned !== 'boolean' ||
+    !acceptsRuntimeTaskSidebarState(selectedTask, primaryTask)
+  )
+    return selectedTask
 
   // An optimistic pin keeps the selected snapshot's order until the executor confirms it.
   const pinnedOrder = primaryTask.pinned

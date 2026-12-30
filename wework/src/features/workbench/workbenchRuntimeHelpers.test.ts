@@ -318,6 +318,7 @@ describe('workbenchRuntimeHelpers', () => {
   })
 
   test('updates a project task pin through the project state device identity', () => {
+    const otherThread = vi.fn(() => 'other-thread')
     const runtimeWork: RuntimeWorkListResponse = {
       projects: [
         {
@@ -341,13 +342,22 @@ describe('workbenchRuntimeHelpers', () => {
                   pinned: false,
                   pinnedOrder: 4,
                 },
+                {
+                  taskId: 'task-2',
+                  get threadId() {
+                    return otherThread()
+                  },
+                  workspacePath: '/workspace/project',
+                  title: 'Other task',
+                  runtime: 'codex',
+                },
               ],
             },
           ],
         },
       ],
       chats: [],
-      totalTasks: 1,
+      totalTasks: 2,
     }
     const request = {
       deviceId: 'state-device',
@@ -356,11 +366,23 @@ describe('workbenchRuntimeHelpers', () => {
     }
 
     expect(findRuntimeTaskForPinRequest(runtimeWork, request)?.taskId).toBe('task-1')
-    expect(
-      updateRuntimeWorkTaskPinned(runtimeWork, request)?.projects[0].deviceWorkspaces[0].tasks[0]
-        .pinned
-    ).toBe(true)
+    const pinned = updateRuntimeWorkTaskPinned(runtimeWork, request)!
+    expect(pinned.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(true)
     expect(runtimeWork.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(false)
+    const unpinned = updateRuntimeWorkTaskPinned(pinned, { ...request, pinned: false })!
+    const restored = updateRuntimeWorkTaskPinned(unpinned, request, 4)!
+    expect(findRuntimeTaskForPinRequest(restored, request)?.pinnedOrder).toBe(4)
+    expect(otherThread).toHaveBeenCalledTimes(1)
+
+    const changed = updateRuntimeWorkTask(
+      restored,
+      { deviceId: 'runtime-device', taskId: 'task-1' },
+      { threadId: 'replacement' }
+    )
+    expect(findRuntimeTaskForPinRequest(changed, request)).toBeNull()
+    expect(
+      findRuntimeTaskForPinRequest(changed, { ...request, threadId: 'replacement' })?.taskId
+    ).toBe('task-1')
   })
 
   test('uses a persisted Codex task id as the pin thread fallback', () => {

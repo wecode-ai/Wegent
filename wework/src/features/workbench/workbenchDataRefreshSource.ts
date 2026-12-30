@@ -78,7 +78,13 @@ import {
 import type { RuntimeTaskLifecycleSnapshot } from './runtimeTaskLifecycle'
 import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 import { taskSnapshotReader } from './runtimeTaskLifecycle/projectTaskSnapshot'
-import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
+import {
+  acceptsRuntimeTaskSidebarState,
+  compareRuntimeTaskSnapshotFreshness,
+  normalizeRuntimeTaskSummary,
+} from './runtimeTaskLifecycle/projection'
+import { sameRuntimeSource } from './workbenchInventoryState'
+import { runtimeWorkspaceMatches } from './runtimeWorkspaceIndex'
 import type { RefreshWorkLists } from './workbenchContextTypes'
 import { RuntimeSupervisorSnapshots } from './runtimeSupervisorSnapshots'
 import {
@@ -115,16 +121,17 @@ const CLOUD_BACKGROUND_REQUEST_TIMEOUT_MS = 30_000
  */
 function createLocalRuntimeWorkProjection() {
   type Projection = { workspace: RuntimeDeviceWorkspace; current: RuntimeTaskSummary }
-  const byAddress = new Map<string, Projection[]>()
-  const byWorkspace = new Map<RuntimeDeviceWorkspace, Projection[]>()
+  let byAddress = new Map<string, Projection[]>()
+  let byWorkspace = new WeakMap<RuntimeDeviceWorkspace, Projection[]>()
   const changedWorkspaces = new Set<RuntimeDeviceWorkspace>()
   let inventory: RuntimeWorkListResponse | null = null
   let projected: RuntimeWorkListResponse | null = null
 
-  const replace = (work: RuntimeWorkListResponse | null) => {
+  const replace = (work: RuntimeWorkListResponse | null, fromList = false) => {
     inventory = projected = work
-    byAddress.clear()
-    byWorkspace.clear()
+    const previous = fromList && byAddress.size ? byAddress : null
+    byAddress = new Map()
+    byWorkspace = new WeakMap()
     changedWorkspaces.clear()
     const index = (workspace: RuntimeDeviceWorkspace) => {
       if (byWorkspace.has(workspace)) return
@@ -134,6 +141,19 @@ function createLocalRuntimeWorkProjection() {
         for (const deviceId of deviceIds) {
           if (deviceId == null) continue
           const key = getRuntimeTaskLifecycleKey({ deviceId, taskId: current.taskId })
+          // A list read can finish after a point read has already confirmed a handoff.
+          const prior = deviceId === workspace.deviceId ? previous?.get(key)?.[0] : undefined
+          if (
+            prior &&
+            !acceptsRuntimeTaskSidebarState(prior.current, current) &&
+            compareRuntimeTaskSnapshotFreshness(current, prior.current) < 0 &&
+            runtimeWorkspaceMatches(prior.workspace, workspace) &&
+            sameRuntimeSource(prior.workspace, workspace)
+          ) {
+            entry.current = prior.current
+            changedWorkspaces.add(workspace)
+            projected = null
+          }
           const entries = byAddress.get(key)
           if (entries) entries.push(entry)
           else byAddress.set(key, [entry])
@@ -153,7 +173,10 @@ function createLocalRuntimeWorkProjection() {
     if (projected || !inventory) return projected
     const projectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
       if (!changedWorkspaces.has(workspace)) return workspace
-      return { ...workspace, tasks: byWorkspace.get(workspace)!.map(({ current }) => current) }
+      const entries = byWorkspace.get(workspace)!
+      const next = { ...workspace, tasks: entries.map(({ current }) => current) }
+      byWorkspace.set(next, entries)
+      return next
     }
     projected = {
       ...inventory,
@@ -179,9 +202,20 @@ function createLocalRuntimeWorkProjection() {
     }
     projected = null
   }
+  const applyPin = (request: RuntimeTaskPinRequest, order?: RuntimeTaskSummary['pinnedOrder']) => {
+    projected = updateRuntimeWorkTaskPinned(get(), request, order, (before, after, indexes) => {
+      const entries = byWorkspace.get(before)!
+      for (const index of indexes) {
+        entries[index].current = after.tasks[index]
+        changedWorkspaces.add(entries[index].workspace)
+      }
+      byWorkspace.set(after, entries)
+    })
+  }
   return {
     replace,
     get,
+    applyPin,
     getInventory: () => inventory,
     apply,
     hasInventory: () => inventory !== null,
@@ -987,8 +1021,9 @@ export function createWorkbenchDataRefreshSource(
       })
       return
     }
-    const runtimeWork = applyRuntimeTaskOverrides(result.value, latest, supervisorRevision)
-    localRuntimeWork.replace(runtimeWork)
+    const listed = applyRuntimeTaskOverrides(result.value, latest, supervisorRevision)
+    localRuntimeWork.replace(listed, true)
+    const runtimeWork = localRuntimeWork.get() ?? listed
     reconcileLocalWorkWithPendingBootstrapDevices(runtimeWork)
     if (latest && !transport.cloudBackgroundApi?.listRuntimeWork)
       releaseConfirmedArchivedRuntimeTasks(runtimeWork)
@@ -1376,7 +1411,7 @@ export function createWorkbenchDataRefreshSource(
       baseOrder: task.pinnedOrder,
       requestId,
     })
-    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), request))
+    localRuntimeWork.applyPin(request)
 
     dispatch({ type: 'runtime_task_pin_changed', deviceId, threadId, pinned })
     return requestId
@@ -1396,9 +1431,7 @@ export function createWorkbenchDataRefreshSource(
 
     runtimeTaskPinOverrides.delete(key)
     const rollbackRequest = { ...override.request, pinned: override.base }
-    localRuntimeWork.replace(
-      updateRuntimeWorkTaskPinned(localRuntimeWork.get(), rollbackRequest, override.baseOrder)
-    )
+    localRuntimeWork.applyPin(rollbackRequest, override.baseOrder)
     dispatch({
       type: 'runtime_task_pinned_updated',
       request: rollbackRequest,
@@ -1483,7 +1516,10 @@ export function createWorkbenchDataRefreshSource(
           const listed = findRuntimeTask(readState().runtimeWork, address)
           const threadId = listed && getRuntimeTaskThreadId(listed)
           // A different native thread needs its own sidebar projection.
-          if (!threadId || threadId === getRuntimeTaskThreadId(task)) {
+          if (
+            (!listed || acceptsRuntimeTaskSidebarState(listed, task)) &&
+            (!threadId || threadId === getRuntimeTaskThreadId(task))
+          ) {
             return applyPointTaskOverrides(address, task, supervisorRequestRevision, 'turn')
           }
         }

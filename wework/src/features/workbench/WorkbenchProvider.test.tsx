@@ -16259,7 +16259,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       const work = automationTargetWork()
       const workspace = work.projects[0].deviceWorkspaces[0]
       const task = workspace.tasks[0]
-      workspace.tasks = [{ ...task, pinned: true, pinnedOrder: 2 }]
+      workspace.tasks = [{ ...task, snapshotRevision: '1', pinned: true, pinnedOrder: 2 }]
       const done = chatDoneEvent()
       const settled = {
         ...task,
@@ -16306,6 +16306,26 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(current()?.pinned).toBe(sameThread && !unpin)
       expect(current()?.pinnedOrder).toBe(sameThread && !unpin ? 2 : undefined)
       expect(getRuntimeTask).toHaveBeenCalledTimes(sameThread ? 0 : 1)
+      if (!sameThread) {
+        // A lagging list still returns the old thread. It must not reclaim the
+        // sidebar pin or prevent edits to the newly confirmed local thread.
+        await act(async () => {
+          await workbench.refreshWorkLists({ refreshDevices: false })
+        })
+        expect(current()).toMatchObject({ threadId, snapshotRevision: '4', pinned: false })
+        expect(current()?.pinnedOrder).toBeUndefined()
+        const edit = workbench.setRuntimeTaskPinned({
+          deviceId: workspace.deviceId,
+          threadId,
+          pinned: true,
+        })
+        await waitFor(() => expect(current()?.pinned).toBe(true))
+        await act(async () => {
+          gate.reject(new Error('pin failed'))
+          await expect(edit).rejects.toThrow('pin failed')
+        })
+        expect(current()).toMatchObject({ threadId, pinned: false })
+      }
       if (mutation) {
         await act(async () => {
           gate.reject(new Error('unpin failed'))
