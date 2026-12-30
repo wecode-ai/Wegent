@@ -22,6 +22,7 @@ on:
       - ".github/scripts/archive-frontend-e2e-build.sh"
       - ".github/scripts/restore-frontend-e2e-build.sh"
       - ".github/scripts/wework-windows-e2e-build-key.mjs"
+      - ".github/scripts/wework-desktop-mobile-inputs.txt"
       - ".github/scripts/archive-wework-core-e2e-build.sh"
       - ".github/scripts/restore-wework-core-e2e-build.sh"
       - ".github/scripts/wework-core-e2e-transport.mjs"

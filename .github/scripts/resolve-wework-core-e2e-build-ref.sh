@@ -11,6 +11,8 @@ repository_owner="${1,,}"
 desktop_image="$2"
 executor_image="$3"
 backend_rs_image="$4"
+mobile_inputs=.github/scripts/wework-desktop-mobile-inputs.txt
+mapfile -t mobile_modules < "$mobile_inputs"
 manifest="$(mktemp)"
 trap 'rm -f "$manifest"' EXIT
 
@@ -42,8 +44,8 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   pnpm-lock.yaml \
   pnpm-workspace.yaml \
   wework-mobile/package.json \
-  wework-mobile/src/domain \
-  wework-mobile/src/services \
+  "$mobile_inputs" \
+  "${mobile_modules[@]/%.ts/.*}" \
   ':(exclude,glob)wework-mobile/src/**/*.test.*' \
   ':(exclude,glob)wework-mobile/src/**/*.spec.*' \
   ':(exclude,glob)wework-mobile/src/**/__tests__/**' \

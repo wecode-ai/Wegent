@@ -2,6 +2,11 @@
 
 set -euo pipefail
 
+declare -A mobile_modules=()
+while IFS= read -r input; do
+  mobile_modules["${input%.*}"]=true
+done < "$(dirname "${BASH_SOURCE[0]}")/wework-desktop-mobile-inputs.txt"
+
 declare -A changed=(
   [docker]=false
   [executor_rust]=false
@@ -116,9 +121,14 @@ classify_path() {
       wework-mobile/src/__tests__/* | wework-mobile/src/*/__tests__/*)
       ;;
     wework/e2e/desktop/modules/mobile-local-payload-builders.mjs | \
-      wework-mobile/package.json | wework-mobile/src/domain/* | wework-mobile/src/services/*)
+      wework-mobile/package.json | .github/scripts/wework-desktop-mobile-inputs.txt)
       # Only Linux and Windows ship the mobile client bundle.
       changed[wework_client]=true
+      ;;
+    wework-mobile/src/*)
+      if [[ -n "${mobile_modules[${path%.*}]:-}" ]]; then
+        changed[wework_client]=true
+      fi
       ;;
     docs/en/wework/* | docs/zh/wework/* | \
       shared/data/builtin-connector-apps.json | shared/data/collaboration-team.sql)

@@ -116,7 +116,8 @@ done
 assert_warmup_case "Mobile and desktop changes retain all consumers" \
   "${client_only/wework_target=false/wework_target=true}" \
   wework-mobile/src/domain/chatReducer.ts wework/src/main.ts
-assert_warmup_case "Mobile tests do not rebuild desktop packages" "$warmup_all_false" \
+assert_warmup_case "Unbundled mobile changes do not rebuild desktop packages" "$warmup_all_false" \
+  wework-mobile/src/services/mobileTranscriptTransfer.ts \
   wework-mobile/src/components/ChatComposer.test.tsx wework-mobile/src/domain/chatReducer.test.ts \
   wework-mobile/src/hooks/mobileRuntimeTestFixtures.ts wework-mobile/src/testing/worktreeFixtures.ts
 assert_warmup_case "Wework runtime artifact downloader" \

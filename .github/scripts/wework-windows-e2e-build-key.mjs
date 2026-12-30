@@ -1,6 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 
@@ -14,6 +16,12 @@ export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
   // The packaged client imports this build config from the otherwise excluded test tree.
   const mobileConfig = 'wework/e2e/desktop/modules/mobile-local-payload-builders.mjs'
   digest.update(execFileSync('git', ['ls-files', '-s', '--', mobileConfig], { cwd }))
+  const mobileInputs = '.github/scripts/wework-desktop-mobile-inputs.txt'
+  // Include other extensions of the same module that could win resolution.
+  const mobileModules = readFileSync(join(cwd, mobileInputs), 'utf8')
+    .trimEnd()
+    .split(/\r?\n/)
+    .map(file => file.replace(/\.ts$/, '.*'))
   const manifest = spawn(
     'git',
     [
@@ -47,8 +55,8 @@ export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
       'shared/protocol',
       'shared/rust',
       'wework-mobile/package.json',
-      'wework-mobile/src/domain',
-      'wework-mobile/src/services',
+      mobileInputs,
+      ...mobileModules,
       ':(exclude,glob)wework-mobile/src/**/*.test.*',
       ':(exclude,glob)wework-mobile/src/**/*.spec.*',
       ':(exclude,glob)wework-mobile/src/**/__tests__/**',

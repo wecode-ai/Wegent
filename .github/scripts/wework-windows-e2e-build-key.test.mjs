@@ -87,12 +87,15 @@ test('Windows package reuse follows build inputs and toolchain, independently of
   const key = () => windowsBuildKey({ cwd, toolchain: 'windows-x64-node24-rust1-image1' })
   try {
     git('init', '-q')
+    const inputs = '.github/scripts/wework-desktop-mobile-inputs.txt'
+    write(inputs, readFileSync(new URL('./wework-desktop-mobile-inputs.txt', import.meta.url)))
     write('wework/src/main.ts', 'renderer')
     let before = await key()
     assert.equal(before.devDebug, '0')
     write('wework/e2e/scenarios.mjs', 'changed test assertions')
     write('wework-mobile/src/components/ChatComposer.test.tsx', 'mobile tests')
     write('wework-mobile/src/domain/chatReducer.test.ts', 'domain tests')
+    write('wework-mobile/src/services/mobileTranscriptTransfer.ts', 'not bundled')
     write('wework-mobile/src/hooks/mobileRuntimeTestFixtures.ts', 'test helper')
     write('wework-mobile/src/testing/worktreeFixtures.ts', 'test fixture')
     assert.deepEqual(await key(), before)
@@ -122,6 +125,8 @@ test('Windows package reuse follows build inputs and toolchain, independently of
       'packages/collaboration/src/index.ts',
       'wework-mobile/src/domain/chatReducer.ts',
       'wework-mobile/src/services/projectWorkPreferences.ts',
+      'wework-mobile/src/domain/runtimeTranscriptHydration.ts',
+      'wework-mobile/src/domain/runtimeTranscriptHydration.js',
       'wework/e2e/desktop/modules/mobile-local-payload-builders.mjs',
       'patches/dependency.patch',
       'pnpm-lock.yaml',
