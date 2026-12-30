@@ -38,6 +38,8 @@ export interface PendingTodoBinding {
   item: CloudLoopItem | null
   target: RuntimeTaskAddress | null
   description: string
+  /** The default project was joined without the user choosing it. */
+  automatic?: boolean
 }
 export interface PendingAutoJoinResolution {
   projectSpace: RuntimeProjectSpaceRef | null

@@ -19,7 +19,7 @@ import {
   ProjectSettingsRefreshFeedback,
 } from '../project-manage/useProjectSettingsRefresh'
 import { AgentInvitationPage } from './AgentInvitationPage'
-import { Plus, Search, UserRoundPlus, X } from 'lucide-react'
+import { Plus, UserRoundPlus, X } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -40,7 +40,6 @@ import { ProjectBindingFields, deferredBinding, type ProjectBinding } from './Pr
 import { ProjectAgentPicker } from './ProjectAgentPicker'
 import { ProjectLeaderSelect } from './ProjectLeaderSelect'
 import { ProjectAgentList } from './ProjectAgentList'
-import { IconButton } from '../controls/IconButton'
 import { AgentSearchField } from '../platform/AgentSearchField'
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { createProjectAgentConfigurationState } from './projectAgentConfigurationState'
@@ -92,7 +91,7 @@ export function ProjectAgentConfiguration({
   const testId = 'project-agent'
   const [binding, setBinding] = useState<{ key: string; value: ProjectBinding }>()
   const [review, setReview] = useState<number>()
-  const [search, setSearch] = useState<string>()
+  const [search, setSearch] = useState('')
   const workspaceId = project.workspace_id
   const projectId = project.id
   const projectStore = project.project_store
@@ -453,7 +452,9 @@ export function ProjectAgentConfiguration({
           <ExternalProjectAgentForm
             translate={translate}
             create={input => connection.createExternalAgent(project.id, input)}
-            checkConnection={agentId => connection.checkExternalAgentConnection(project.id, agentId)}
+            checkConnection={agentId =>
+              connection.checkExternalAgentConnection(project.id, agentId)
+            }
             onBack={() => setExternalComposerVersion(undefined)}
             onCreated={keepOpen => resource.finishProjectAgentCreation(composerVersion, !keepOpen)}
           />
@@ -564,88 +565,103 @@ export function ProjectAgentConfiguration({
     return subpage(page)
   }
 
+  const leader = (!loadError || agents.length > 0) &&
+    scope === 'project' &&
+    project.version != null &&
+    onProjectChanged &&
+    (agents.length > 0 || project.leader_agent_id) && (
+      <ProjectLeaderSelect
+        key={projectId}
+        agents={agents}
+        api={api}
+        canManage={canManage}
+        projectId={projectId}
+        version={project.version}
+        leaderId={project.leader_agent_id}
+        onProjectChanged={onProjectChanged}
+        translate={translate}
+      />
+    )
+  const header = (
+    <header className={styles.header}>
+      <div>
+        <div className={styles.titleRow}>
+          <h2
+            className={
+              scope === 'workspace' ? styles.title : 'text-base font-medium text-text-primary'
+            }
+          >
+            {scope === 'workspace'
+              ? translate('todo.workspace_agents', '分组智能体')
+              : translate('todo.project_agents', '智能体')}
+          </h2>
+          {!loading && !loadError ? <span className={styles.count}>{agents.length}</span> : null}
+        </div>
+        {scope === 'workspace' && (
+          <p className={styles.description}>
+            {translate(
+              'todo.workspace_agents_description',
+              '管理分组共享智能体，分组内项目可以直接复用。'
+            )}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {pages && (
+          <div className={styles.search} data-testid="project-agent-search-open">
+            <AgentSearchField
+              label={translate('todo.project_find_agent', '搜索智能体')}
+              clearLabel={closeLabel}
+              value={search}
+              onChange={setSearch}
+              testId={composerOpen ? 'project-agent-roster-search' : 'project-agent-search'}
+              clearTestId="project-agent-search-close"
+            />
+          </div>
+        )}
+        {canBrowseSources && (supportsExistingAgentSelection || supportsAgentCreation) ? (
+          <ControlButton
+            variant={pages && supportsExistingAgentSelection ? 'outline' : 'primary'}
+            size="sm"
+            className="shrink-0 gap-1"
+            data-testid="project-agent-add"
+            disabled={loading || loadError !== null}
+            onClick={resource.openComposer}
+            type="button"
+          >
+            {pages && supportsExistingAgentSelection ? (
+              <UserRoundPlus aria-hidden="true" />
+            ) : (
+              <Plus aria-hidden="true" />
+            )}
+            {inviteLabel}
+          </ControlButton>
+        ) : null}
+        {pages && supportsExistingAgentSelection && supportsAgentCreation && (
+          <ControlButton
+            variant="primary"
+            size="sm"
+            type="button"
+            className={styles.createAgent}
+            data-testid="project-agent-create"
+            disabled={loading || loadError !== null}
+            onClick={resource.createAgent}
+          >
+            <Plus aria-hidden="true" />
+            {translate('todo.create_agent', '新建智能体')}
+          </ControlButton>
+        )}
+      </div>
+    </header>
+  )
   return (
     <section className={styles.section} data-testid={`${testId}-config`}>
-      <header className={styles.header}>
-        <div>
-          <div className={styles.titleRow}>
-            <h2
-              className={
-                scope === 'workspace' ? styles.title : 'text-base font-medium text-text-primary'
-              }
-            >
-              {scope === 'workspace'
-                ? translate('todo.workspace_agents', '分组智能体')
-                : translate('todo.project_agents', '智能体')}
-            </h2>
-            {!loading && !loadError ? <span className={styles.count}>{agents.length}</span> : null}
-          </div>
-          {scope === 'workspace' && (
-            <p className={styles.description}>
-              {translate(
-                'todo.workspace_agents_description',
-                '管理分组共享智能体，分组内项目可以直接复用。'
-              )}
-            </p>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {pages &&
-            (search !== undefined ? (
-              <AgentSearchField
-                label={translate('todo.project_find_agent', '搜索智能体')}
-                clearLabel={closeLabel}
-                value={search}
-                onChange={setSearch}
-                onClose={() => setSearch(undefined)}
-                testId="project-agent-search"
-                clearTestId="project-agent-search-close"
-              />
-            ) : (
-              <IconButton
-                type="button"
-                density="compact"
-                data-testid="project-agent-search-open"
-                aria-label={translate('todo.project_find_agent', '搜索智能体')}
-                onClick={() => setSearch('')}
-              >
-                <Search aria-hidden="true" />
-              </IconButton>
-            ))}
-          {canBrowseSources && (supportsExistingAgentSelection || supportsAgentCreation) ? (
-            <ControlButton
-              variant={pages && supportsExistingAgentSelection ? 'outline' : 'primary'}
-              size="sm"
-              className="shrink-0 gap-1"
-              data-testid="project-agent-add"
-              disabled={loading || loadError !== null}
-              onClick={resource.openComposer}
-              type="button"
-            >
-              {pages && supportsExistingAgentSelection ? (
-                <UserRoundPlus aria-hidden="true" />
-              ) : (
-                <Plus aria-hidden="true" />
-              )}
-              {inviteLabel}
-            </ControlButton>
-          ) : null}
-          {pages && supportsExistingAgentSelection && supportsAgentCreation && (
-            <ControlButton
-              variant="primary"
-              size="sm"
-              type="button"
-              className="shrink-0 gap-1"
-              data-testid="project-agent-create"
-              disabled={loading || loadError !== null}
-              onClick={resource.createAgent}
-            >
-              <Plus aria-hidden="true" />
-              {translate('todo.create_agent', '新建智能体')}
-            </ControlButton>
-          )}
-        </div>
-      </header>
+      {!agents.length && (
+        <>
+          {leader}
+          {header}
+        </>
+      )}
       {loadError ? (
         <div role="alert" className={styles.error} data-testid={`${testId}-config-error`}>
           {loadError}
@@ -666,22 +682,6 @@ export function ProjectAgentConfiguration({
         </p>
       ) : !loadError || agents.length > 0 ? (
         <>
-          {scope === 'project' &&
-            project.version != null &&
-            onProjectChanged &&
-            (agents.length > 0 || project.leader_agent_id) && (
-              <ProjectLeaderSelect
-                key={projectId}
-                agents={agents}
-                api={api}
-                canManage={canManage}
-                projectId={projectId}
-                version={project.version}
-                leaderId={project.leader_agent_id}
-                onProjectChanged={onProjectChanged}
-                translate={translate}
-              />
-            )}
           {canManage && scope === 'project' && projectStore !== 'local' && !composerOpen && (
             <AgreementListView
               key={composerVersion}
@@ -694,6 +694,8 @@ export function ProjectAgentConfiguration({
             />
           )}
           <ProjectAgentList
+            leader={leader}
+            header={header}
             leaderId={project.leader_agent_id}
             groups={groups}
             localRoster={projectStore === 'local' ? project.collaboration_groups : undefined}
@@ -706,7 +708,7 @@ export function ProjectAgentConfiguration({
             agents={agents}
             canManage={canManage}
             host={host}
-            query={search ?? ''}
+            query={search}
             resource={resource}
             archivingId={archivingId}
             translate={translate}

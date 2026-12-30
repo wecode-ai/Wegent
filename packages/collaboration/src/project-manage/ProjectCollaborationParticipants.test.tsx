@@ -169,7 +169,9 @@ describe('CollaborationParticipantsTabs', () => {
     await act(async () => button('members').click())
     expect(button('members').getAttribute('aria-current')).toBe('page')
     const main = view.container.querySelector('main')!
-    expect(main.querySelector('h1')).toBeNull()
+    expect(Array.from(main.querySelectorAll('h1'), heading => heading.textContent)).toEqual([
+      '项目成员',
+    ])
     expect(main.querySelector('header [data-testid="project-agent-add"]')?.textContent).toBe(
       '邀请智能体'
     )
