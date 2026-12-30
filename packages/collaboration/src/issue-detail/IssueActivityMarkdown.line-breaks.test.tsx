@@ -92,13 +92,23 @@ it.each([
   if (content.includes('\n\n')) expect(container.querySelectorAll('p')).toHaveLength(2)
 })
 
-it('keeps streamed list rows mounted when inline Markdown arrives', async () => {
+it('retains plain paragraphs and list rows until inline Markdown arrives', async () => {
   const render = (content: string, sourceLineAnchors = false) =>
     act(async () =>
       root.render(
         <AssistantMarkdown content={content} isStreaming sourceLineAnchors={sourceLineAnchors} />
       )
     )
+
+  await render('First paragraph')
+  const original = container.querySelector('p')
+  const paragraphParses = parses.length
+  await render('First paragraph 中文追加')
+  expect(container.querySelector('p')?.textContent).toBe('First paragraph 中文追加')
+  expect(parses).toHaveLength(paragraphParses)
+  await render('First paragraph 中文追加 **continued**')
+  expect(container.querySelector('p')).toBe(original)
+  expect(container.querySelector('strong')?.textContent).toBe('continued')
 
   await render('- First item\n\n- Second item')
   const [first, second] = container.querySelectorAll('li')
@@ -496,22 +506,23 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     act(async () => vi.advanceTimersByTimeAsync(milliseconds))
 
   await render('')
-  await render('First text')
-  expect(container.textContent).toBe('First text')
+  // Include punctuation outside the plain grammar to exercise parser batching.
+  await render('First: text')
+  expect(container.textContent).toBe('First: text')
   const initialParseCount = parses.length
 
   await advance(100)
-  await render('First text with')
+  await render('First: text with')
   await advance(100)
-  await render('First text with two deltas')
-  expect(container.textContent).toBe('First text')
+  await render('First: text with two deltas')
+  expect(container.textContent).toBe('First: text')
   expect(parses).toHaveLength(initialParseCount)
 
   await advance(50)
-  expect(container.textContent).toBe('First text with two deltas')
-  expect(parses.slice(initialParseCount)).toEqual(['First text with two deltas'])
+  expect(container.textContent).toBe('First: text with two deltas')
+  expect(parses.slice(initialParseCount)).toEqual(['First: text with two deltas'])
 
-  await render('First text with two deltas and a pending tail')
+  await render('First: text with two deltas and a pending tail')
   await render('Rewritten text')
   expect(container.textContent).toBe('Rewritten text')
   const paragraph = container.querySelector('p')

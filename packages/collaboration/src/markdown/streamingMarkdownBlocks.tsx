@@ -10,6 +10,7 @@ import {
 import { isOversizedAtomicMarkdownChunk } from './assistantMarkdownWindowing'
 import {
   isPlainLine,
+  isPlainContinuation,
   isPlainMarkdownProse,
   plainProseLines,
   remarkPlainProse,
@@ -75,13 +76,13 @@ function extendList(
   return { first, rows, appended, nextIndex }
 }
 
-// Keep Streamdown's block boundaries while an already parsed plain list grows.
+// Keep Streamdown's block boundaries while a plain paragraph or list grows.
 // New rows update just that block. Literal appends update just its last item.
 export function createStreamingBlockParser(
   ListItem: ListItemComponent,
   skipBlankBlocks: boolean
 ) {
-  let base: { source: string; target: ListTarget; start: number } | undefined
+  let base: { source: string; target: ListTarget; start: number; list: boolean } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
   // Retain only the most recently closed list. Streamdown still determines
@@ -106,8 +107,10 @@ export function createStreamingBlockParser(
     const block = blocks.at(-1)
     base = undefined
     projected = undefined
+    const list = block?.startsWith('- ') ?? false
     if (
-      block?.startsWith('- ') &&
+      block &&
+      (list || !isOversizedAtomicMarkdownChunk(source)) &&
       !/\s$/.test(block) &&
       source.endsWith(block) &&
       isPlainMarkdownProse(block)
@@ -115,27 +118,33 @@ export function createStreamingBlockParser(
       base = {
         source,
         target: { index: blocks.length - 1, block },
-        start: source.lastIndexOf('- '),
+        list,
+        start: list ? source.lastIndexOf('- ') : source.length - block.length,
       }
     }
     return blocks
   }
 
   function project(source: string, streaming: boolean) {
+    // Bound prefix comparisons for uninterrupted prose, even without a heading
+    // where the windowing layer can split the source.
+    if (base && !base.list && isOversizedAtomicMarkdownChunk(source)) {
+      return { content: source, tail: undefined }
+    }
     // A rewrite can still share the parsed block even if it replaces a projected row.
     const tail = projected && source.startsWith(projected.source) ? projected : undefined
     if (streaming && base && !/\s$/.test(source) && (tail || source.startsWith(base.source))) {
       const { target, start } = base
       const block = tail?.layout.block ?? target.block
       const lastItem = tail?.lastItem ?? start
-      const text = source.slice(lastItem + 2)
-      if (isPlainLine(text)) {
-        // Only the last item needs a new value when the list structure stays the same.
+      const validated = tail?.source ?? base.source
+      if (isPlainContinuation(source.slice(validated.length))) {
+        const text = source.slice(lastItem + (base.list ? 2 : 0))
         const layout = tail?.layout ?? { target, block }
         projected = { source, layout, lastItem, text }
         return { content: base.source, tail: projected }
       }
-      const lines = plainProseLines(source.slice(lastItem))
+      const lines = base.list && plainProseLines(source.slice(lastItem))
       if (lines) {
         const next = source.slice(base.source.length - target.block.length)
         const extension = extendList(ListItem, block, next, lines, tail?.layout.extension)
@@ -169,7 +178,7 @@ export function createStreamingBlockParser(
 }
 
 // The parsed tail shows live text until an extension freezes its first value.
-const PlainListTail = createContext<string | true | undefined>(undefined)
+const PlainProseTail = createContext<string | true | undefined>(undefined)
 const PlainListExtension = createContext<ListExtension | undefined>(undefined)
 
 // Streamdown maps the blocks after parsing. Select the subscriber here so
@@ -185,11 +194,11 @@ export function StreamingMarkdownBlock(props: BlockProps) {
     ? tail
     : blocks?.closedFor(props.index, props.content)
   return (
-    <PlainListTail value={active && (active.extension?.first ?? true)}>
+    <PlainProseTail value={active && (active.extension?.first ?? true)}>
       <PlainListExtension value={active?.extension}>
         <AssistantMarkdownBlock {...props} content={active?.block ?? props.content} />
       </PlainListExtension>
-    </PlainListTail>
+    </PlainProseTail>
   )
 }
 
@@ -232,21 +241,21 @@ function listParagraphText(node: Element | undefined) {
   if (text.type === 'text') return text.value
 }
 
-function useListText(
+function useProseText(
   node: Element | undefined,
   children: ReactNode,
   appended?: ListItemProps['appended']
 ) {
   if (appended && children === undefined) return use(StreamingListText)
-  if (!node?.properties.dataPlainListTail || typeof children !== 'string') return children
-  const tail = use(PlainListTail)
+  if (!node?.properties.dataPlainProseTail || typeof children !== 'string') return children
+  const tail = use(PlainProseTail)
   return tail === true ? use(StreamingListText) : (tail ?? children)
 }
 
 function sameListText(previous: ListItemProps, next: ListItemProps) {
   if (previous.appended || next.appended)
     return previous.appended === next.appended && previous.children === next.children
-  if (previous.node?.properties.dataPlainListTail !== next.node?.properties.dataPlainListTail)
+  if (previous.node?.properties.dataPlainProseTail !== next.node?.properties.dataPlainProseTail)
     return false
   if (typeof previous.children === 'string') return previous.children === next.children
   const text = listParagraphText(previous.node)
@@ -268,13 +277,13 @@ export function createProseComponents(
         {...sourceLineData(node, sourceLineAnchors)}
         className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
       >
-        {useListText(node, children)}
+        {useProseText(node, children)}
       </p>
     )
   }
   const ListItem = memo(
     function MarkdownListItem({ children, node, appended }: ListItemProps) {
-      const text = useListText(node, children, appended)
+      const text = useProseText(node, children, appended)
       return (
         <li
           data-scroll-anchor
