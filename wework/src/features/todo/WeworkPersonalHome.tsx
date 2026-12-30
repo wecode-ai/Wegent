@@ -1,5 +1,5 @@
 import { ActiveIssuePage } from './DesktopCollaborationShell'
-import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IndependentIssueDialog } from './IssueEditorViews'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
 import {
   RIGHT_SPLIT_MAIN_MIN_WIDTH,
@@ -181,7 +181,9 @@ export function WeworkPersonalHome({
   const sidebar = useRef<HTMLElement>(null)
   const desktopSidebarActive = active && isDesktop && !sidebarCollapsed
   const setSidebarRef = useRightPanelTitlebarRef(sidebar, desktopSidebarActive)
-  const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop)
+  const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop, {
+    ignoreZero: true,
+  })
   const setViewportRef = useCallback(
     (element: HTMLDivElement | null) => {
       viewport.current = element

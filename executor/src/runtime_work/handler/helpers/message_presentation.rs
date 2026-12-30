@@ -130,17 +130,14 @@ fn apply_guidance_correction_presentation(runtime_handle: &mut Value, payload: &
     presentation["ensureVisible"] = json!(false);
 }
 
-#[cfg(test)]
 fn attach_user_message_presentations(messages: &mut Vec<Value>, presentations: Vec<Value>) {
-    let page_messages = messages.clone();
-    attach_user_message_presentations_for_page(
-        messages,
-        presentations,
-        &page_messages,
-        &[],
-        false,
-        false,
-    );
+    attach_user_message_presentations_for_page(messages, presentations, &[], &[], false, false);
+}
+
+fn presentation_client_id(row: &Value) -> Option<&str> {
+    ["clientUserMessageId", "client_user_message_id"]
+        .into_iter()
+        .find_map(|key| row[key].as_str().map(str::trim).filter(|id| !id.is_empty()))
 }
 
 fn native_page_user_presentations(mut presentations: Vec<Value>, thread: &Value) -> Vec<Value> {
@@ -165,12 +162,22 @@ fn native_page_user_presentations(mut presentations: Vec<Value>, thread: &Value)
     presentations
 }
 
+fn opening_prompt_turn_id(presentation: &Value) -> Option<&str> {
+    let turn = presentation["turnId"].as_str().filter(|id| !id.is_empty())?;
+    if bool_field(presentation, "guidance") == Some(true)
+        || bool_field(presentation, "runtimeGuidance") == Some(true)
+    {
+        return None;
+    }
+    Some(turn)
+}
+
 fn bind_native_user_presentations(messages: &mut [Value], presentations: &[Value]) {
     // Native items may omit clientId. Only an unambiguous one-to-one turn
     // binding can restore it, including when multiple prompts share the text.
     let mut turns = HashMap::new();
     for presentation in presentations {
-        let Some(turn) = presentation["turnId"].as_str().filter(|id| !id.is_empty()) else {
+        let Some(turn) = opening_prompt_turn_id(presentation) else {
             continue;
         };
         turns
@@ -208,35 +215,57 @@ fn attach_user_message_presentations_for_page(
     has_more_before: bool,
     has_more_after: bool,
 ) {
+    if presentations.is_empty() {
+        return;
+    }
+    let page = PresentationPage::new(
+        page_messages,
+        page_turn_ids,
+        has_more_before,
+        has_more_after,
+    );
+    apply_user_message_presentations(messages, presentations.iter(), page);
+}
+
+fn apply_user_message_presentations<'a>(
+    messages: &mut Vec<Value>,
+    presentations: impl Iterator<Item = &'a Value>,
+    page: Option<PresentationPage>,
+) {
+    let mut by_client = HashMap::new();
+    let mut prompts_by_turn = None;
+    for (index, message) in messages.iter().enumerate() {
+        if let Some(id) = presentation_client_id(message) {
+            by_client.entry(id.to_owned()).or_insert(index);
+        }
+    }
     for presentation in presentations {
-        let Some(client_user_message_id) = string_field(&presentation, "clientUserMessageId")
-            .or_else(|| string_field(&presentation, "client_user_message_id"))
-        else {
+        let Some(client_user_message_id) = presentation_client_id(presentation) else {
             continue;
         };
-        let message_index = messages.iter().position(|message| {
-            string_field(message, "clientUserMessageId")
-                .or_else(|| string_field(message, "client_user_message_id"))
-                .as_deref()
-                == Some(client_user_message_id.as_str())
-        });
-        if bool_field(&presentation, "suppressUserMessage") == Some(true) {
+        let message_index = by_client.get(client_user_message_id).copied();
+        if bool_field(presentation, "suppressUserMessage") == Some(true) {
             let suppressed_index = message_index.or_else(|| {
                 // The send identity can stay unbound when a turn exposes a
                 // single prompt and the presentation has not been rebound yet.
-                let turn_id = string_field(&presentation, "turnId")
-                    .or_else(|| string_field(&presentation, "turn_id"))?;
-                let mut candidates = messages.iter().enumerate().filter(|(_, message)| {
-                    string_field(message, "role").as_deref() == Some("user")
-                        && string_field(message, "turnId")
-                            .or_else(|| string_field(message, "turn_id"))
-                            .or_else(|| string_field(message, "subtaskId"))
-                            .or_else(|| string_field(message, "subtask_id"))
-                            .as_deref()
-                            == Some(turn_id.as_str())
+                let turn_id = string_field(presentation, "turnId")
+                    .or_else(|| string_field(presentation, "turn_id"))?;
+                let prompts = prompts_by_turn.get_or_insert_with(|| {
+                    let mut prompts = HashMap::new();
+                    for (index, message) in messages.iter().enumerate() {
+                        if string_field(message, "role").as_deref() != Some("user") {
+                            continue;
+                        }
+                        if let Some(turn) = transcript_message_turn_id(message) {
+                            prompts
+                                .entry(turn)
+                                .and_modify(|row| *row = None)
+                                .or_insert(Some(index));
+                        }
+                    }
+                    prompts
                 });
-                let first = candidates.next().map(|(index, _)| index)?;
-                candidates.next().is_none().then_some(first)
+                prompts.get(&turn_id).copied().flatten()
             });
             if let Some(index) = suppressed_index {
                 messages[index]["suppressedUserMessage"] = json!(true);
@@ -245,17 +274,11 @@ fn attach_user_message_presentations_for_page(
         }
         let message_index = match message_index {
             Some(index) => index,
-            None if bool_field(&presentation, "ensureVisible") == Some(true)
-                && presentation_belongs_to_transcript_page(
-                    &presentation,
-                    page_messages,
-                    page_turn_ids,
-                    has_more_before,
-                    has_more_after,
-                ) =>
+            None if bool_field(presentation, "ensureVisible") == Some(true)
+                && page.as_ref().is_none_or(|page| page.contains(presentation)) =>
             {
-                let content = raw_string_field(&presentation, "content").unwrap_or_default();
-                let created_at = timestamp_ms_field(&presentation, "createdAt");
+                let content = raw_string_field(presentation, "content").unwrap_or_default();
+                let created_at = timestamp_ms_field(presentation, "createdAt");
                 let attachments = normalized_attachments(
                     presentation.get("attachments"),
                     created_at.unwrap_or_default(),
@@ -263,18 +286,13 @@ fn attach_user_message_presentations_for_page(
                 if content.trim().is_empty() && attachments.is_empty() {
                     continue;
                 }
-                let turn_id = string_field(&presentation, "turnId")
-                    .or_else(|| string_field(&presentation, "turn_id"));
+                let turn_id = string_field(presentation, "turnId")
+                    .or_else(|| string_field(presentation, "turn_id"));
                 let index = turn_id
                     .as_deref()
                     .and_then(|turn_id| {
                         messages.iter().position(|message| {
-                            string_field(message, "turnId")
-                                .or_else(|| string_field(message, "turn_id"))
-                                .or_else(|| string_field(message, "subtaskId"))
-                                .or_else(|| string_field(message, "subtask_id"))
-                                .as_deref()
-                                == Some(turn_id)
+                            transcript_message_turn_id(message).as_deref() == Some(turn_id)
                         })
                     })
                     .or_else(|| {
@@ -289,12 +307,9 @@ fn attach_user_message_presentations_for_page(
                     })
                     .unwrap_or(messages.len());
                 let turn_id = turn_id.or_else(|| {
-                    messages[index..].iter().find_map(|message| {
-                        string_field(message, "turnId")
-                            .or_else(|| string_field(message, "turn_id"))
-                            .or_else(|| string_field(message, "subtaskId"))
-                            .or_else(|| string_field(message, "subtask_id"))
-                    })
+                    messages[index..]
+                        .iter()
+                        .find_map(transcript_message_turn_id)
                 });
                 let mut synthetic = json!({
                     "id": client_user_message_id,
@@ -313,21 +328,28 @@ fn attach_user_message_presentations_for_page(
                     synthetic["subtaskId"] = Value::String(turn_id);
                 }
                 messages.insert(index, synthetic);
+                prompts_by_turn = None;
+                for position in by_client.values_mut() {
+                    if *position >= index {
+                        *position += 1;
+                    }
+                }
+                by_client.insert(client_user_message_id.to_owned(), index);
                 index
             }
             None => continue,
         };
         let message = &mut messages[message_index];
         let content = raw_string_field(message, "content").unwrap_or_default();
-        let presentation_content = raw_string_field(&presentation, "content").unwrap_or_default();
-        let created_at = timestamp_ms_field(&presentation, "createdAt")
+        let presentation_content = raw_string_field(presentation, "content").unwrap_or_default();
+        let created_at = timestamp_ms_field(presentation, "createdAt")
             .or_else(|| timestamp_ms_field(message, "createdAt"))
             .unwrap_or_default();
         let attachments = normalized_attachments(presentation.get("attachments"), created_at);
         // Provider input is an execution projection, not the user's presentation.
         // Restore native references even when the host routes a plugin to CLI text.
         let restore_content = user_presentation_restores_content(
-            &presentation,
+            presentation,
             &presentation_content,
             !attachments.is_empty(),
         );
@@ -341,7 +363,7 @@ fn attach_user_message_presentations_for_page(
             if let Some(rows) = presentation.get("questionReplies") {
                 message.insert("questionReplies".to_owned(), rows.clone());
             }
-            if bool_field(&presentation, "runtimeGuidance") == Some(true) {
+            if bool_field(presentation, "runtimeGuidance") == Some(true) {
                 message.insert("runtimeGuidance".to_owned(), json!(true));
             }
             if restore_content {
@@ -364,6 +386,34 @@ fn attach_user_message_presentations_for_page(
     }
 }
 
+pub(super) fn navigation_presentation(row: &Value) -> Value {
+    let content = row["content"].as_str().unwrap_or_default();
+    let attachments = normalized_attachments(
+        row.get("attachments"),
+        timestamp_ms_field(row, "createdAt").unwrap_or_default(),
+    );
+    let mut preview = json!({
+        "content":truncate_navigation_preview(crate::runtime_work::transcript::visible_user_request_content(content)),
+        "restoreContent":user_presentation_restores_content(row,content,!attachments.is_empty()),
+    });
+    for key in [
+        "clientUserMessageId",
+        "client_user_message_id",
+        "turnId",
+        "turn_id",
+        "createdAt",
+        "suppressUserMessage",
+    ] {
+        if let Some(value) = row.get(key) {
+            preview[key] = value.clone();
+        }
+    }
+    if content.trim().is_empty() && !attachments.is_empty() {
+        preview["attachments"] = Value::Array(attachments.into_iter().take(1).collect());
+    }
+    preview
+}
+
 fn user_presentation_restores_content(
     presentation: &Value,
     content: &str,
@@ -382,46 +432,55 @@ fn user_presentation_restores_content(
             })
 }
 
-fn presentation_belongs_to_transcript_page(
-    presentation: &Value,
-    page_messages: &[Value],
-    page_turn_ids: &[String],
-    has_more_before: bool,
-    has_more_after: bool,
-) -> bool {
-    if !has_more_before && !has_more_after {
-        return true;
+// Freeze membership before inserting synthetic prompts. Older handoff segments
+// can have many unmatched presentations, each requiring just one lookup.
+struct PresentationPage {
+    turns: HashSet<String>,
+    timestamps: Option<std::ops::RangeInclusive<i64>>,
+}
+
+impl PresentationPage {
+    fn new(
+        messages: &[Value],
+        turns: &[String],
+        has_more_before: bool,
+        has_more_after: bool,
+    ) -> Option<Self> {
+        if !has_more_before && !has_more_after {
+            return None;
+        }
+        let mut turn_ids: HashSet<_> = turns.iter().cloned().collect();
+        let mut bounds: Option<(i64, i64)> = None;
+        for message in messages {
+            if let Some(turn) = transcript_message_turn_id(message) {
+                turn_ids.insert(turn);
+            }
+            if let Some(at) = timestamp_ms_field(message, "createdAt") {
+                let (start, end) = bounds.get_or_insert((at, at));
+                *start = (*start).min(at);
+                *end = (*end).max(at);
+            }
+        }
+        Some(Self {
+            turns: turn_ids,
+            timestamps: bounds.map(|(start, end)| {
+                let start = if has_more_before { start } else { i64::MIN };
+                let end = if has_more_after { end } else { i64::MAX };
+                start..=end
+            }),
+        })
     }
 
-    let presentation_turn_id =
-        string_field(presentation, "turnId").or_else(|| string_field(presentation, "turn_id"));
-    if let Some(presentation_turn_id) = presentation_turn_id {
-        return page_turn_ids.contains(&presentation_turn_id)
-            || page_messages.iter().any(|message| {
-                string_field(message, "turnId")
-                    .or_else(|| string_field(message, "turn_id"))
-                    .or_else(|| string_field(message, "subtaskId"))
-                    .or_else(|| string_field(message, "subtask_id"))
-                    .as_deref()
-                    == Some(presentation_turn_id.as_str())
-            });
+    fn contains(&self, presentation: &Value) -> bool {
+        if let Some(turn) =
+            string_field(presentation, "turnId").or_else(|| string_field(presentation, "turn_id"))
+        {
+            return self.turns.contains(&turn);
+        }
+        self.timestamps.as_ref().is_some_and(|range| {
+            timestamp_ms_field(presentation, "createdAt").is_some_and(|at| range.contains(&at))
+        })
     }
-
-    let Some(created_at) = timestamp_ms_field(presentation, "createdAt") else {
-        return false;
-    };
-    let mut page_timestamps = page_messages
-        .iter()
-        .filter_map(|message| timestamp_ms_field(message, "createdAt"));
-    let Some(first_timestamp) = page_timestamps.next() else {
-        return false;
-    };
-    let (page_start, page_end) = page_timestamps.fold(
-        (first_timestamp, first_timestamp),
-        |(minimum, maximum), timestamp| (minimum.min(timestamp), maximum.max(timestamp)),
-    );
-
-    (!has_more_before || created_at >= page_start) && (!has_more_after || created_at <= page_end)
 }
 
 fn local_presentation_reference_descriptors(content: &str) -> Vec<Value> {

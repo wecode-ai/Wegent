@@ -1,12 +1,14 @@
 import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/api'
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import { pickFresherRuntimeTaskSummary } from '@/features/workbench/runtimeTaskLifecycle/projection'
 
 interface PaneContextObservation {
   active: boolean
   current: RuntimeTaskAddress | null | undefined
   resolved: RuntimeTaskAddress | null | undefined
   runtimeWork: RuntimeWorkListResponse | null | undefined
+  subscribeTaskSummary(listener: () => void): () => void
   openTask(address: RuntimeTaskAddress): Promise<unknown>
 }
 
@@ -29,10 +31,9 @@ export function readDesktopPaneRuntimeTaskSummary(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   address: RuntimeTaskAddress | null | undefined
 ) {
-  return (
-    findRuntimeTask(runtimeWork, address) ??
-    store.selectTask(store.getSnapshot(), address)?.task ??
-    null
+  return pickFresherRuntimeTaskSummary(
+    findRuntimeTask(runtimeWork, address),
+    store.selectTask(store.getSnapshot(), address)?.task ?? null
   )
 }
 
@@ -41,13 +42,22 @@ function buildPaneContext(
   runtimeTaskSummary: ReturnType<typeof findRuntimeTask>,
   connectionEventSubscriptions: unknown
 ) {
+  const handoffOrRuntimeTransitioned = Boolean(
+    currentRuntimeTask &&
+    runtimeTaskSummary &&
+    (runtimeTaskSummary.runtime !== currentRuntimeTask.runtime ||
+      runtimeTaskSummary.threadId === null ||
+      (runtimeTaskSummary.handoffCount ?? 0) > 0)
+  )
   const currentRuntimeConversationSource: RuntimeTaskAddress | null =
     currentRuntimeTask && runtimeTaskSummary
       ? {
           ...currentRuntimeTask,
           runtime: runtimeTaskSummary.runtime,
           workspacePath: runtimeTaskSummary.workspacePath || currentRuntimeTask.workspacePath,
-          threadId: runtimeTaskSummary.threadId ?? currentRuntimeTask.threadId,
+          threadId: handoffOrRuntimeTransitioned
+            ? (runtimeTaskSummary.threadId ?? undefined)
+            : (runtimeTaskSummary.threadId ?? currentRuntimeTask.threadId),
           runtimeHandle: runtimeTaskSummary.runtimeHandle ?? currentRuntimeTask.runtimeHandle,
         }
       : currentRuntimeTask
@@ -61,12 +71,10 @@ function buildPaneContext(
 
 /** One pane/account owns its live execution context and bound-address navigation. */
 export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore) {
-  const listeners = new Set<() => void>()
-  let release: (() => void) | undefined
+  let subscribers = 0
   let committed: PaneContextObservation | undefined
   let generation = 0
   let attempted: { current: RuntimeTaskAddress; resolved: RuntimeTaskAddress } | undefined
-  const notify = () => listeners.forEach(listener => listener())
   const reconcile = (next: PaneContextObservation, wasActive: boolean) => {
     const { active, current, resolved } = next
     if (!active || !current || !resolved || hasResolvedExecutionAddress(current, resolved)) {
@@ -85,7 +93,7 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
     // openTask commits its selected address synchronously. Its runtime service retains
     // the existing generation, held-session and active-route fences for later reads.
     void next.openTask(resolved).catch(error => {
-      if (!listeners.size || ownerGeneration !== generation || committed !== next) return
+      if (!subscribers || ownerGeneration !== generation || committed !== next) return
       console.error('[Workbench] Failed to reconcile the pane execution address', error)
     })
   }
@@ -100,7 +108,7 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
         if (snapshot && lifecycleSnapshot === next) return snapshot
         lifecycleSnapshot = next
         const lifecycleTask = store.selectTask(next, current)?.task
-        const summary = listedTask ?? lifecycleTask ?? null
+        const summary = pickFresherRuntimeTaskSummary(listedTask, lifecycleTask ?? null)
         const eventTask = lifecycleTask ?? summary ?? current
         const subscriptions = eventTask?.runtimeHandle?.connectionEventSubscriptions
         if (
@@ -117,18 +125,17 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
         subscribe(listener: () => void) {
           const wasActive = committed?.active ?? false
           committed = input
-          listeners.add(listener)
-          if (!release) release = store.subscribe(notify)
+          subscribers += 1
+          const release = input.subscribeTaskSummary(listener)
           reconcile(input, wasActive)
           return () => {
-            listeners.delete(listener)
+            release()
+            subscribers -= 1
             queueMicrotask(() => {
-              if (listeners.size) return
+              if (subscribers) return
               generation += 1
               attempted = undefined
               committed = undefined
-              release?.()
-              release = undefined
             })
           }
         },

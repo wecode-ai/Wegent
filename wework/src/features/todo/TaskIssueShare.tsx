@@ -19,7 +19,7 @@ import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloud
 import { useTranslation } from '@/hooks/useTranslation'
 import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import { weworkIssueScheme, weworkPersonalIssueScheme } from '@/features/notifications/scheme'
-import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IndependentIssueDialog } from './IssueEditorViews'
 import { useAttachmentDownload } from '@/components/chat/AttachmentDownloadContext'
 import type { ReadWorkspaceFileChunk } from '@/lib/workspace-file-bytes'
 import { taskIssueConversationFiles } from './taskIssueConversationFiles'

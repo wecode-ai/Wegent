@@ -1252,8 +1252,15 @@ describe('createLocalAppServices', () => {
       materializeRuntimeTask,
     })
 
+    const initialSupervisor = {
+      mode: 'auto',
+      triggerMode: 'manual',
+      intervalSeconds: 60,
+      modelSelection: { modelName: 'review', modelType: 'public' },
+    } as const
     const createResponse = await services.runtimeWorkApi?.createRuntimeTask({
       wegentTeamId: 7,
+      initialSupervisor,
       deviceId: 'local-device',
       executionDeviceId: route,
       standaloneChatWorkspace: Boolean(route),
@@ -1266,6 +1273,8 @@ describe('createLocalAppServices', () => {
 
     const payload = request.mock.calls.find(([method]) => method === 'runtime.tasks.create')?.[1]
     expect(payload).not.toHaveProperty('wegentTeamId')
+    expect(payload.initialSupervisor).toEqual({ ...initialSupervisor, mode: 'v2_auto' })
+    expect(initialSupervisor.mode).toBe('auto')
     expect(materializeRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         schemaVersion: 3,

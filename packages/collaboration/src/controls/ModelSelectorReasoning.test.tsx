@@ -195,6 +195,31 @@ describe("Catalog reasoning and independent recommended presets", () => {
     expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('Ultra')
   })
 
+  it.each([
+    ['high', '高'],
+    ['ultra', 'Ultra'],
+    ['persistent', '持续'],
+  ])('shows %s on compact model triggers', (reasoning, label) => {
+    act(() =>
+      view.root.render(
+        <ModelSelector
+          translate={createCollaborationTranslator('zh-CN')}
+          isMobile={false}
+          models={[astra]}
+          selectedModel={astra}
+          selectedModelOptions={{ reasoning, modelSelection: 'model' }}
+          disabled={false}
+          persistentModeEnabled
+          showModelNameOnly
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    )
+    expect(element('model-selector-button').textContent).toBe(`gpt-6.3-astra ${label}`)
+  })
+
   it.each(['high', 'ultra'])(
     'pulls directly from %s and commits only after holding and releasing',
     reasoning => {

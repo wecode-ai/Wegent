@@ -68,8 +68,17 @@ export const claudeCodeModelPolicy: RuntimeProviderModelPolicy = {
     return false
   },
 
-  supportsSupervisorModel(): boolean {
-    return false
+  supportsSupervisorModel(model: UnifiedModel): boolean {
+    if (!model.name?.trim()) return false
+    const providerInstanceId = model.config?.providerInstanceId
+    if (
+      typeof providerInstanceId === 'string' &&
+      providerInstanceId.trim() &&
+      providerInstanceId.trim() !== 'claude_code'
+    ) {
+      return false
+    }
+    return true
   },
 
   resolveTextGenerationDecision(input: RuntimeTextGenerationInput): RuntimeTextGenerationDecision {

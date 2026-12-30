@@ -49,74 +49,81 @@ export function createDesktopWorkbenchPaneChrome(
     onSidebarCollapsedChange,
     activeLocalHarnessSession,
     onLocalHarnessSessionClose,
-    experimentalFeaturesEnabled,
-    background,
-    forkCurrentRuntimeTask,
-    startNewChat,
-    t,
-    currentRuntimeTask,
-    currentProject,
-    currentRuntimeProjectWork,
-    paneKey,
-    runtimeTaskSummary,
-    currentRuntimeConversationSource,
-    workbenchTitle,
-    activeDeliveryItem,
-    boundCloudItem,
-    boundCloudProject,
-    boundProjectSpaceApi,
-    openDelivery,
-    issueExecutionReadOnly,
-    supervisor,
     supervisorFeatureAvailable,
-    runTaskSupervisorNow,
-    workspaceTarget,
-    canBrowseFiles,
-    selectFilesView,
-    environmentInfo,
-    conversationSummaryIsGitRepository,
-    refreshEnvironmentInfo,
-    commitEnvironmentChanges,
-    commitAndPushEnvironmentChanges,
-    pushEnvironmentChanges,
-    listEnvironmentBranches,
-    checkoutEnvironmentBranch,
-    createEnvironmentBranch,
-    devices,
-    rightPanelOpen,
-    rightPanelExpanded,
     subagentOverview,
     setForkDialogOpen,
-    isDesktop,
-    environmentInfoPanelElement,
-    environmentInfoDocked,
-    environmentInfoOpen,
-    environmentInfoPanelVisible,
-    setEnvironmentInfoOpen,
-    openSupervisorDialog,
-    paneTitleWidth,
-    rightPanelShellWidth,
-    rightPanelInnerWidth,
-    rightTitlebarActionsWidth,
-    rightPanelPresent,
-    rightPanelSlideOpen,
-    rightPanelMotionActive,
-    rightPanelTargetPx,
-    rightPanelLayoutExpanded,
-    bottomPanelOpen,
-    paneSession,
     currentRuntimeProvider,
     branchNameApi,
     generateBranchName,
-    runningBackgroundTerminals,
-    openBackgroundTerminal,
-    stopBackgroundTerminals,
-    openSubagentOverview,
-    openDefaultEnvironmentChangesReview,
-    openWorkspaceFileFromMessage,
-    toggleRightPanel,
-    toggleRightPanelExpanded,
-    toggleBottomPanel,
+    paneContext: {
+      experimentalFeaturesEnabled,
+      background,
+      forkCurrentRuntimeTask,
+      startNewChat,
+      t,
+      currentRuntimeTask,
+      currentProject,
+      currentRuntimeProjectWork,
+      paneKey,
+      runtimeTaskSummary,
+      currentRuntimeConversationSource,
+      workbenchTitle,
+      activeDeliveryItem,
+      boundCloudItem,
+      boundCloudProject,
+      boundProjectSpaceApi,
+      openDelivery,
+      issueExecutionReadOnly,
+      supervisor,
+      workspaceTarget,
+      environmentInfo,
+      conversationSummaryIsGitRepository,
+      refreshEnvironmentInfo,
+      commitEnvironmentChanges,
+      commitAndPushEnvironmentChanges,
+      pushEnvironmentChanges,
+      listEnvironmentBranches,
+      checkoutEnvironmentBranch,
+      createEnvironmentBranch,
+      devices,
+      paneSession,
+    },
+    conversationActions: { runTaskSupervisorNow },
+    paneLayout: {
+      canBrowseFiles,
+      isDesktop,
+      environmentInfoPanelElement,
+      environmentInfoDocked,
+      environmentInfoOpen,
+      environmentInfoPanelVisible,
+      setEnvironmentInfoOpen,
+      openSupervisorDialog,
+      paneTitleWidth,
+      rightPanelShellWidth,
+      rightPanelInnerWidth,
+      rightTitlebarActionsWidth,
+      rightPanelPresent,
+      rightPanelSlideOpen,
+      rightPanelMotionActive,
+      rightPanelTargetPx,
+      rightPanelLayoutExpanded,
+    },
+    fileActions: {
+      selectFilesView,
+      openDefaultEnvironmentChangesReview,
+      openWorkspaceFileFromMessage,
+    },
+    panelSnapshot: { rightPanelOpen, rightPanelExpanded },
+    workspaceTargets: { bottomPanelOpen },
+    panelActions: {
+      runningBackgroundTerminals,
+      openBackgroundTerminal,
+      stopBackgroundTerminals,
+      openSubagentOverview,
+      toggleRightPanel,
+      toggleRightPanelExpanded,
+      toggleBottomPanel,
+    },
   } = model
   const panelChromeActions = (
     <WorkspacePanelToggles
@@ -129,7 +136,7 @@ export function createDesktopWorkbenchPaneChrome(
       onToggleBottomPanel={toggleBottomPanel}
     />
   )
-  if (presentation === 'focused' && !model.splitMode) {
+  if (presentation === 'focused' && !model.paneContext.splitMode) {
     const title = runtimeTaskSummary?.title || workbenchTitle || t('workbench.workspace_tab_task')
     const showPanelControls = rightPanelOpen || bottomPanelOpen
     return {
@@ -165,6 +172,9 @@ export function createDesktopWorkbenchPaneChrome(
       docked={environmentInfoDocked || environmentInfoPanelVisible}
       open={environmentInfoOpen || environmentInfoPanelVisible}
       onOpenChange={setEnvironmentInfoOpen}
+      handoffSegments={model.handoffSegments}
+      loadHandoffSegments={model.refreshHandoffSegments}
+      handoffTaskKey={JSON.stringify([currentRuntimeTask.deviceId, currentRuntimeTask.taskId])}
       footer={
         subagentOverview.total > 0 || runningBackgroundTerminals.length > 0 ? (
           <div className="flex flex-col gap-3">
@@ -182,7 +192,15 @@ export function createDesktopWorkbenchPaneChrome(
         ) : undefined
       }
       devices={devices}
-      onRefresh={refreshEnvironmentInfo}
+      onRetry={workspaceTarget ? model.paneContext.retryEnvironmentInfo : undefined}
+      onRefresh={
+        (model.paneContext.runtimeTaskSummary?.handoffCount ?? 0) > 0 ||
+        model.handoffSegments.length > 0
+          ? async () => {
+              await Promise.all([refreshEnvironmentInfo?.(), model.refreshHandoffSegments()])
+            }
+          : refreshEnvironmentInfo
+      }
       onCommitChanges={commitEnvironmentChanges}
       onCommitAndPushChanges={commitAndPushEnvironmentChanges}
       onPushChanges={pushEnvironmentChanges}
@@ -527,5 +545,4 @@ export function createDesktopWorkbenchPaneChrome(
     paneHeaderActions,
   }
 }
-export type DesktopWorkbenchPaneRenderModel = ReturnType<typeof useDesktopWorkbenchPaneModel> &
-  ReturnType<typeof createDesktopWorkbenchPaneChrome>
+export type DesktopWorkbenchPaneRenderModel = ReturnType<typeof useDesktopWorkbenchPaneModel>

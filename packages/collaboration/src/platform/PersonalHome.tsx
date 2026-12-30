@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import {
   Fragment,
+  useCallback,
   useId,
   useRef,
   useState,
@@ -184,7 +185,7 @@ export function PersonalHome({
   const region = useRef<HTMLElement>(null)
   const listPanel = useRef<HTMLDivElement>(null)
   const lastScrollTop = useRef(0)
-  const resetListPosition = () => {
+  const resetListPosition = useCallback(() => {
     const owner = region.current
     const panel = listPanel.current
     if (workbench && owner && panel && owner.scrollTop > 0) {
@@ -192,7 +193,21 @@ export function PersonalHome({
       const delta = panel.getBoundingClientRect().top - owner.getBoundingClientRect().top
       if (delta < 0) setPersonalHomeScrollTop(owner, owner.scrollTop + delta)
     }
-  }
+  }, [workbench])
+  const changeStatus = useCallback(
+    (value: MyWorkStatus) => {
+      resetListPosition()
+      setStatus(value)
+    },
+    [resetListPosition, setStatus]
+  )
+  const changeExclusion = useCallback(
+    (value: boolean) => {
+      resetListPosition()
+      setExcludeAssigned(value)
+    },
+    [resetListPosition]
+  )
   const [collapseState, setCollapseState] = useState<{
     defaultCollapsed: boolean
     overrides: PersonalHomeGroupOverrides
@@ -428,18 +443,12 @@ export function PersonalHome({
               loading={state.loading}
               scope={scope}
               status={status}
-              setStatus={value => {
-                resetListPosition()
-                setStatus(value)
-              }}
+              setStatus={changeStatus}
               order={order}
               setOrder={setOrder}
               allowArchived={allowArchived}
               excludeAssigned={excludeAssigned}
-              setExcludeAssigned={value => {
-                resetListPosition()
-                setExcludeAssigned(value)
-              }}
+              setExcludeAssigned={changeExclusion}
             />
             {reserveToggleAll ? (
               <ControlButton

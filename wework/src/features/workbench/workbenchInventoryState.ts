@@ -1,5 +1,8 @@
-import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
-import { taskAddressRuntimeField } from '@/providers'
+import {
+  findRuntimeProjectWorkByUiId,
+  findRuntimeTask,
+} from '@wegent/chat-core/runtime-task-lookup'
+import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
 import type {
   DeviceWorkspaceResponse,
@@ -12,6 +15,7 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type { WorkbenchState } from '@/types/workbench'
+import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
 import {
   normalizeRuntimeWorkspacePath,
   runtimeProjectToProject,
@@ -46,6 +50,12 @@ export function keepDevicesOnTransientEmpty(
 
 export function reuseSnapshot<T>(previous: T, next: T): T {
   return dequal(previous, next) ? previous : next
+}
+
+// The local runtime identity is stored on a symbol, outside dequal's keys.
+// Check it at the leaves and preserve changed references up to the store.
+function sameRuntimeSource(previous: object, next: object) {
+  return dequal(getLocalRuntimeSourceIdentity(previous), getLocalRuntimeSourceIdentity(next))
 }
 
 export function updateRuntimeWorkDeviceStatus(
@@ -96,12 +106,46 @@ export function mergeRuntimeWorkPreservingTaskOrder(
   const pendingChatTask = pendingTaskFilter(normalizedNext.chats)
   const chats = merge.workspaces(normalizedCurrent.chats, normalizedNext.chats, pendingChatTask)
   merge.preserveOptimistic(normalizedCurrent.chats, chats, pendingChatTask)
-  let totalTasks = countRuntimeTasks(chats)
-  for (const project of projects) {
-    project.totalTasks = countRuntimeTasks(project.deviceWorkspaces)
-    totalTasks += project.totalTasks
+  const chatSummary = summarizeMergedWorkspaces(normalizedCurrent.chats, chats)
+  let totalTasks = chatSummary.totalTasks
+  let sameProjects = projects.length === normalizedCurrent.projects.length
+  for (const [index, project] of projects.entries()) {
+    const previous = normalizedCurrent.projects[index]
+    const summary = summarizeMergedWorkspaces(previous?.deviceWorkspaces, project.deviceWorkspaces)
+    project.deviceWorkspaces = summary.workspaces
+    project.totalTasks = summary.totalTasks
+    totalTasks += summary.totalTasks
+    if (
+      previous?.deviceWorkspaces === project.deviceWorkspaces &&
+      sameRuntimeSource(previous.project, project.project)
+    )
+      projects[index] = reuseSnapshot(previous, project)
+    sameProjects &&= projects[index] === previous
   }
-  return reuseSnapshot(normalizedCurrent, { ...normalizedNext, projects, chats, totalTasks })
+  const merged = {
+    ...normalizedNext,
+    projects: sameProjects ? normalizedCurrent.projects : projects,
+    chats: chatSummary.workspaces,
+    totalTasks,
+  }
+  return sameProjects && merged.chats === normalizedCurrent.chats
+    ? reuseSnapshot(normalizedCurrent, merged)
+    : merged
+}
+
+// Only share the array after optimistic workspaces have been appended. The
+// sidebar caches task order and project status by this immutable snapshot.
+function summarizeMergedWorkspaces(
+  current: RuntimeDeviceWorkspace[] | undefined,
+  merged: RuntimeDeviceWorkspace[]
+) {
+  let totalTasks = 0
+  let unchanged = current?.length === merged.length
+  for (const [index, workspace] of merged.entries()) {
+    totalTasks += workspace.tasks.length
+    unchanged &&= current?.[index] === workspace
+  }
+  return { totalTasks, workspaces: unchanged && current ? current : merged }
 }
 
 function mergeProjects(
@@ -180,10 +224,11 @@ class WorkspaceMerge {
         index = indexTasks(previous, isPending)
         this.tasks.set(previous, index)
       }
-      return reuseSnapshot(previous, {
+      const merged = {
         ...workspace,
         tasks: mergeRuntimeTasks(previous.tasks, workspace.tasks, index),
-      })
+      }
+      return sameRuntimeSource(previous, workspace) ? reuseSnapshot(previous, merged) : merged
     })
   }
 
@@ -275,9 +320,12 @@ function mergeRuntimeTaskListState(
   current: RuntimeTaskSummary,
   next: RuntimeTaskSummary
 ): RuntimeTaskSummary {
+  const merged = mergeRuntimeTaskSnapshotMetadata(current, next)
+  // An older list can still carry the native thread from before the handoff.
+  const sameSegment = !merged.activeSegmentId || merged.activeSegmentId === next.activeSegmentId
   return {
-    ...mergeRuntimeTaskSnapshotMetadata(current, next),
-    ...(next.threadId ? { threadId: next.threadId } : {}),
+    ...merged,
+    ...(sameSegment && next.threadId ? { threadId: next.threadId } : {}),
     ...(next.pinned === undefined ? {} : { pinned: next.pinned }),
     ...(next.pinnedOrder === undefined ? {} : { pinnedOrder: next.pinnedOrder }),
     ...(next.sidebarOrder === undefined ? {} : { sidebarOrder: next.sidebarOrder }),
@@ -330,59 +378,33 @@ function optimisticWorkspaceOnly(
   return tasks.length > 0 ? { ...workspace, tasks } : null
 }
 
-function upsertRuntimeTask(
-  workspace: RuntimeDeviceWorkspace,
-  task: RuntimeTaskSummary
-): RuntimeDeviceWorkspace {
-  return {
-    ...workspace,
-    tasks: [task, ...workspace.tasks.filter(item => item.taskId !== task.taskId)],
-  }
-}
-
 function upsertRuntimeWorkspace(
   workspaces: RuntimeDeviceWorkspace[],
-  workspace: RuntimeDeviceWorkspace
+  workspace: RuntimeDeviceWorkspace,
+  task: RuntimeTaskSummary
 ): RuntimeDeviceWorkspace[] {
-  const task = workspace.tasks[0]
-  if (!task) return workspaces
-  const matchesDevice = (item: RuntimeDeviceWorkspace) => item.deviceId === workspace.deviceId
-  // Executor snapshots own task state and grouping, even if creation finishes later.
-  if (
-    workspaces.some(
-      item =>
-        matchesDevice(item) &&
-        item.tasks.some(
-          current =>
-            current.taskId === task.taskId && !shouldReplaceRuntimeTaskProjection(current, task)
-        )
-    )
-  ) {
-    return workspaces
+  // A task may move to a prepared worktree. Keep all other workspaces intact.
+  const next = workspaces.slice()
+  let placed = false
+  for (const [index, item] of workspaces.entries()) {
+    if (item.deviceId !== workspace.deviceId) continue
+    let found = false
+    for (const current of item.tasks) {
+      if (current.taskId !== task.taskId) continue
+      // A newer executor snapshot owns both task state and grouping.
+      if (!shouldReplaceRuntimeTaskProjection(current, task)) return workspaces
+      found = true
+    }
+    const tasks = found ? item.tasks.filter(row => row.taskId !== task.taskId) : item.tasks
+    if (!placed && runtimeWorkspaceMatches(item, workspace)) {
+      next[index] = { ...item, ...workspace, tasks: [task, ...tasks] }
+      placed = true
+    } else if (found) {
+      next[index] = { ...item, tasks }
+    }
   }
-  // A task can move from its source directory to a prepared worktree during creation.
-  const remainingWorkspaces = workspaces.map(item =>
-    matchesDevice(item)
-      ? { ...item, tasks: item.tasks.filter(current => current.taskId !== task.taskId) }
-      : item
-  )
-  const nextWorkspace = upsertRuntimeTask(workspace, task)
-  const existingIndex = remainingWorkspaces.findIndex(item =>
-    runtimeWorkspaceMatches(item, workspace)
-  )
-  if (existingIndex < 0) return [nextWorkspace, ...remainingWorkspaces]
-
-  return remainingWorkspaces.map((item, index) => {
-    if (index !== existingIndex) return item
-    return upsertRuntimeTask(
-      {
-        ...item,
-        ...workspace,
-        tasks: item.tasks,
-      },
-      task
-    )
-  })
+  if (!placed) next.unshift({ ...workspace, tasks: [task] })
+  return next
 }
 
 function countRuntimeTasks(workspaces: RuntimeDeviceWorkspace[]): number {
@@ -409,36 +431,33 @@ export function upsertOptimisticRuntimeTask(
     chats: [],
     totalTasks: 0,
   }
-  const workspaceWithTask = {
-    ...workspace,
-    tasks: [task],
-  }
-
   if (!project) {
-    const nextRuntimeWork = {
-      ...currentRuntimeWork,
-      chats: upsertRuntimeWorkspace(currentRuntimeWork.chats, workspaceWithTask),
-    }
+    const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspace, task)
+    if (chats === currentRuntimeWork.chats) return currentRuntimeWork
+    const nextRuntimeWork = { ...currentRuntimeWork, chats }
     return {
       ...nextRuntimeWork,
       totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
     }
   }
 
-  const projectId = project.id
   let matchedProject = false
-  const projects = currentRuntimeWork.projects.map(projectWork => {
-    if (runtimeProjectUiId(projectWork.project) !== projectId) return projectWork
+  let projects = currentRuntimeWork.projects
+  for (const [index, projectWork] of currentRuntimeWork.projects.entries()) {
+    if (runtimeProjectUiId(projectWork.project) !== project.id) continue
     matchedProject = true
-    const deviceWorkspaces = upsertRuntimeWorkspace(projectWork.deviceWorkspaces, workspaceWithTask)
-    return {
+    const deviceWorkspaces = upsertRuntimeWorkspace(projectWork.deviceWorkspaces, workspace, task)
+    if (deviceWorkspaces === projectWork.deviceWorkspaces) continue
+    if (projects === currentRuntimeWork.projects) projects = projects.slice()
+    projects[index] = {
       ...projectWork,
       deviceWorkspaces,
       totalTasks: countRuntimeTasks(deviceWorkspaces),
     }
-  })
-
+  }
+  if (matchedProject && projects === currentRuntimeWork.projects) return currentRuntimeWork
   if (!matchedProject) {
+    projects = projects.slice()
     projects.unshift({
       project: {
         key: `project:${project.id}`,
@@ -447,7 +466,7 @@ export function upsertOptimisticRuntimeTask(
         description: project.description,
         color: project.color,
       },
-      deviceWorkspaces: [workspaceWithTask],
+      deviceWorkspaces: [{ ...workspace, tasks: [task] }],
       totalTasks: 1,
     })
   }
@@ -497,39 +516,6 @@ export function removeOptimisticRuntimeTask(
   }
 }
 
-function findRuntimeTaskAddressByTaskId(
-  runtimeWork: RuntimeWorkListResponse | null | undefined,
-  taskId: string,
-  deviceId: string
-): RuntimeTaskAddress | null {
-  if (!runtimeWork) return null
-
-  let match: RuntimeTaskAddress | null = null
-  const workspaces = [
-    ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
-    ...runtimeWork.chats,
-  ]
-
-  for (const workspace of workspaces) {
-    if (workspace.deviceId !== deviceId) continue
-    const task = workspace.tasks.find(task => task.taskId === taskId)
-    if (!task) continue
-
-    const address = {
-      deviceId: workspace.deviceId,
-      taskId,
-      ...taskAddressRuntimeField(task.runtime),
-      ...(task.workspacePath ? { workspacePath: task.workspacePath } : {}),
-      ...(task.taskId ? { taskId: task.taskId } : {}),
-      ...(task.threadId ? { threadId: task.threadId } : {}),
-      ...(task.runtimeHandle ? { runtimeHandle: task.runtimeHandle } : {}),
-    }
-    match = address
-  }
-
-  return match
-}
-
 export function reconcileCurrentRuntimeTaskAddress(
   currentRuntimeTask: RuntimeTaskAddress | null,
   devices: DeviceInfo[],
@@ -539,26 +525,88 @@ export function reconcileCurrentRuntimeTaskAddress(
   const deviceId =
     findWorkbenchDevice(devices, currentRuntimeTask.deviceId)?.device_id ??
     currentRuntimeTask.deviceId
-  const hydratedTask = findRuntimeTaskAddressByTaskId(
-    runtimeWork,
-    currentRuntimeTask.taskId,
-    deviceId
-  )
+  const hydratedTask = findRuntimeTask(runtimeWork, { deviceId, taskId: currentRuntimeTask.taskId })
   if (!hydratedTask) return currentRuntimeTask
+  return reconcileRuntimeTaskAddress(currentRuntimeTask, hydratedTask, {
+    deviceId,
+    ...taskAddressRuntimeField(hydratedTask.runtime),
+  })
+}
+
+// Inventory may omit the default runtime. A live pane needs it explicitly so
+// command capabilities cannot fall back to the outgoing runtime in a stale list.
+export function reconcileRuntimeTaskAddress(
+  currentRuntimeTask: RuntimeTaskAddress,
+  hydratedTask: RuntimeTaskSummary,
+  destination: Pick<RuntimeTaskAddress, 'deviceId' | 'runtime'> = {
+    deviceId: currentRuntimeTask.deviceId,
+    runtime: hydratedTask.runtime,
+  }
+): RuntimeTaskAddress {
+  const currentRuntime =
+    currentRuntimeTask.runtime ??
+    currentRuntimeTask.runtimeHandle?.runtime ??
+    getDefaultRuntimeProvider().id
+  const runtimeSwitched = Boolean(hydratedTask.runtime && hydratedTask.runtime !== currentRuntime)
+  const currentProviderInstance =
+    typeof currentRuntimeTask.runtimeHandle?.providerInstanceId === 'string'
+      ? currentRuntimeTask.runtimeHandle.providerInstanceId
+      : null
+  const hydratedProviderInstance =
+    typeof hydratedTask.runtimeHandle?.providerInstanceId === 'string'
+      ? hydratedTask.runtimeHandle.providerInstanceId
+      : null
+  const instanceSwitched = Boolean(
+    currentProviderInstance &&
+    hydratedProviderInstance &&
+    currentProviderInstance !== hydratedProviderInstance
+  )
+  const segmentSwitched = Boolean(
+    (hydratedTask.handoffCount ?? 0) > 0 && !hydratedTask.threadId && currentRuntimeTask.threadId
+  )
+  const handoffSwitched = runtimeSwitched || instanceSwitched || segmentSwitched
   const runtimeHandle = mergeRuntimeTaskHandles(
     currentRuntimeTask.runtimeHandle,
     hydratedTask.runtimeHandle
   )
-  return reuseSnapshot(currentRuntimeTask, {
+  if (handoffSwitched && runtimeHandle) {
+    for (const staleKey of [
+      'runtime',
+      'executionRequest',
+      'execution_request',
+      'threadId',
+      'thread_id',
+      'sessionId',
+      'session_id',
+      'conversationId',
+      'conversation_id',
+      'threadPath',
+      'modelProviderRouting',
+      'providerInstanceId',
+      'providerRevision',
+      'executorSession',
+      'runtimePermissionProfile',
+      'claudePermissionMode',
+      'modelSelection',
+      'model_selection',
+    ]) {
+      if (!Object.hasOwn(hydratedTask.runtimeHandle ?? {}, staleKey)) {
+        delete runtimeHandle[staleKey]
+      }
+    }
+  }
+  const nextAddress: RuntimeTaskAddress = {
     ...currentRuntimeTask,
-    ...(!currentRuntimeTask.runtime && hydratedTask.runtime
-      ? { runtime: hydratedTask.runtime }
-      : {}),
-    deviceId,
-    workspacePath: hydratedTask.workspacePath,
+    ...destination,
+    workspacePath: hydratedTask.workspacePath || undefined,
     ...(hydratedTask.threadId ? { threadId: hydratedTask.threadId } : {}),
     ...(runtimeHandle ? { runtimeHandle } : {}),
-  })
+  }
+  if (runtimeSwitched && !destination.runtime) delete nextAddress.runtime
+  if (handoffSwitched && !hydratedTask.threadId) {
+    delete nextAddress.threadId
+  }
+  return reuseSnapshot(currentRuntimeTask, nextAddress)
 }
 
 export function resolveCurrentProjectAfterRefresh(

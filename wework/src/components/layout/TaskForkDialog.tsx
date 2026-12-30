@@ -31,8 +31,7 @@ interface TargetOption {
 }
 
 interface TaskForkDialogProps {
-  open: boolean
-  source: RuntimeTaskAddress | null
+  source: RuntimeTaskAddress
   runtimeWork: RuntimeWorkListResponse | null
   currentProject?: ProjectWithTasks | null
   devices?: DeviceInfo[]
@@ -97,7 +96,6 @@ function getDeviceLabel(device: DeviceInfo) {
 }
 
 export function TaskForkDialog({
-  open,
   source,
   runtimeWork,
   currentProject,
@@ -129,7 +127,7 @@ export function TaskForkDialog({
     () => sourceProjectWork?.deviceWorkspaces ?? [],
     [sourceProjectWork]
   )
-  const sourceDeviceId = source?.deviceId ?? null
+  const sourceDeviceId = source.deviceId
   const options = useMemo<TargetOption[]>(() => {
     const seen = new Set<string>()
     const nextOptions: TargetOption[] = []
@@ -145,7 +143,7 @@ export function TaskForkDialog({
 
       seen.add(key)
       const sameWorkspace =
-        source?.deviceId === target.deviceId && source.workspacePath === target.workspacePath
+        source.deviceId === target.deviceId && source.workspacePath === target.workspacePath
       const disabled = sameWorkspace || !workspace.available
       nextOptions.push({
         key,
@@ -188,8 +186,6 @@ export function TaskForkDialog({
     currentProject ?? (sourceProjectWork ? runtimeProjectToProject(sourceProjectWork) : null)
 
   const dialogRef = useRef<HTMLElement>(null)
-
-  if (!open || !source) return null
 
   const handleSubmit = async () => {
     if (submitting) return
@@ -243,7 +239,7 @@ export function TaskForkDialog({
           onClose={() => {
             if (!submitting) onOpenChange(false)
           }}
-          active={open && Boolean(source)}
+          active
           initialFocus={'[data-testid="task-fork-confirm-button"]:not([disabled])'}
           render={
             <section

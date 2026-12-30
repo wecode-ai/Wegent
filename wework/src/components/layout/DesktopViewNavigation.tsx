@@ -9,6 +9,7 @@ import {
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { switchWorkspaceView } from '@/features/workspace-tabs/switchWorkspaceView'
+import { preloadWorkspaceView } from '@/features/workspace-tabs/workspaceViewModules'
 import {
   AssignmentCountContext,
   useWorkspaceTabs,
@@ -18,6 +19,11 @@ import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
+import { WORKBENCH_LAUNCHER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import { SidebarTools } from './SidebarTools'
 
 interface Props {
@@ -70,6 +76,8 @@ function PendingViewTab({ tabId }: { tabId?: string }) {
   return (
     <TabsTab
       value="pending"
+      onPointerEnter={() => preloadWorkspaceView('pending')}
+      onFocus={() => preloadWorkspaceView('pending')}
       type="button"
       data-testid={`workspace-tab-select-${INTERACTIONS_TAB_ID}`}
       data-tab-kind="auxiliary"
@@ -106,6 +114,9 @@ const viewClass =
 export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
+  const launcherRef = usePortalTargetRef(
+    useWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID)
+  )
   const navigation = useRef<HTMLDivElement>(null)
   const openQueue = useOpenPendingQueue()
   const task = primaryWorkspaceTab(workspace.tabs, 'task')
@@ -126,22 +137,23 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
     { value: 'task', label: t('workbench.workspace_tab_task'), id: task?.id ?? 'fixed-task' },
     { value: 'assistant', label: t('workbench.assistant_view'), id: 'assistant' },
     { value: 'board', label: t('workbench.workspace_tab_board'), id: board?.id ?? 'fixed-board' },
-  ]
+  ] as const
   return (
     <div
       className="workspace-view-navigation flex shrink-0 flex-col gap-1 pt-0.5 md:gap-1.5"
       ref={navigation}
       data-testid="desktop-view-navigation"
     >
-      <div className="mx-1 flex min-h-8 items-center justify-between gap-2 pl-2 pr-0.5">
+      <div className="mx-1 flex min-h-8 items-center gap-1 pl-2 pr-0.5 [container-type:inline-size]">
         <span
           data-testid="workspace-rail-brand"
-          className="text-heading-sm font-semibold text-text-primary"
+          className="truncate text-heading-sm font-semibold text-text-primary [@container(width<232px)]:text-base"
         >
           {t('workbench.brand')}
         </span>
+        <span ref={launcherRef} className="contents" />
         <div
-          className="flex shrink-0 items-center gap-1"
+          className="ml-auto flex shrink-0 items-center gap-1"
           data-testid="desktop-sidebar-header-actions"
         >
           {searchAction}
@@ -166,6 +178,8 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
             <TabsTab
               key={value}
               value={value}
+              onPointerEnter={() => preloadWorkspaceView(value)}
+              onFocus={() => preloadWorkspaceView(value)}
               type="button"
               data-testid={
                 value === 'assistant' ? 'personal-stand-in-button' : `workspace-tab-select-${id}`

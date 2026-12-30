@@ -201,6 +201,131 @@ async fn only_verified_local_app_chat_creation_persists_personal_control() {
 }
 
 #[tokio::test]
+async fn handoff_requires_a_desktop_address_and_confirms_the_committed_segment() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = isolated_runtime_work_handler_for_device(root.path(), "desktop");
+    handler.store = RuntimeWorkStore::open_device(
+        root.path().join("index.json"),
+        &root.path().join("tasks.sqlite"),
+        true,
+    );
+    handler.turn_scheduler = Arc::new(Mutex::new(RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 0,
+            max_concurrent_stand_in_tasks: 0,
+            max_concurrent_agent_tasks: 0,
+        },
+        VecDeque::new(),
+    )));
+    handler.store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task".into(),
+        runtime: "claude_code".into(),
+        workspace_path: root.path().to_string_lossy().into_owned(),
+        runtime_handle: json!({
+            "messages":[{"id":"previous","role":"user","content":"Draft a plan","clientUserMessageId":"original"}],
+            "userMessagePresentations":[{"clientUserMessageId":"original","content":"Draft a plan"}]
+        }),
+        status: "done".into(),
+        ..Default::default()
+    });
+    let rpc = json!({"method":"runtime.tasks.send","payload":{
+        "address":{"deviceId":"desktop","runtime":"claude_code"},
+        "handoffTaskId":"task","handoffTarget":{"runtime":"codex"},
+        "message":"Continue","clientUserMessageId":"message",
+        "executionRequest":{"task_id":"task","subtask_id":"turn","prompt":"Continue","new_session":true}
+    }});
+    assert!(runtime_task_id(&rpc["payload"]).is_none());
+    assert_eq!(
+        handler
+            .handle_runtime_rpc(rpc.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "handoff_not_allowed"
+    );
+    let mut ambiguous = rpc.clone();
+    ambiguous["payload"]["address"]["task_id"] = json!("task");
+    assert_eq!(
+        handler
+            .handle_app_runtime_rpc(ambiguous, LocalEndpointRole::Owner)
+            .await
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
+    let scoped = json!({"accountScope":"a".repeat(64),"sendParams":rpc["payload"]});
+    assert_eq!(
+        handler.send_personal_scoped(scoped).await.unwrap_err().code,
+        "invalid_sync_continuation"
+    );
+    assert!(handler
+        .store
+        .active_handoff_segment("task")
+        .unwrap()
+        .is_none());
+    let receipt = handler
+        .handle_app_runtime_rpc(rpc.clone(), LocalEndpointRole::Owner)
+        .await
+        .unwrap();
+    let active = handler
+        .store
+        .active_handoff_segment("task")
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt["accepted"], true);
+    assert_eq!(receipt["runtime"], "codex");
+    assert_eq!(receipt["handoffSegmentId"], active.segment_id);
+    assert_eq!(receipt["status"], "queued");
+    let replay = handler
+        .handle_app_runtime_rpc(rpc.clone(), LocalEndpointRole::Owner)
+        .await
+        .unwrap();
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["segment"]["segmentId"], active.segment_id);
+    assert_eq!(handler.turn_scheduler.lock().unwrap().queued_turns.len(), 1);
+
+    // Exercise admission up to the native launch boundary, without starting
+    // a real provider. A second store must see both prompts exactly once.
+    let queued = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .force_start("task")
+        .unwrap();
+    let _launch = handler
+        .prepare_authorized_launch(queued, None, None, None)
+        .unwrap();
+    let started = handler
+        .handle_app_runtime_rpc(rpc, LocalEndpointRole::Owner)
+        .await
+        .unwrap();
+    assert_eq!(started["replayed"], true);
+    assert_ne!(started["status"], "queued");
+    assert!(started["queuePosition"].is_null());
+    let reader = RuntimeWorkStore::open_device(
+        root.path().join("index.json"),
+        &root.path().join("tasks.sqlite"),
+        true,
+    );
+    let stored = reader.get_task("task").unwrap();
+    assert_eq!(
+        stored.active_segment_id.as_deref(),
+        Some(active.segment_id.as_str())
+    );
+    let prompts = stored.runtime_handle["userMessagePresentations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["content"], "Draft a plan");
+    assert_eq!(prompts[1]["clientUserMessageId"], "message");
+    assert_eq!(prompts[1]["content"], "Continue");
+    assert_eq!(
+        handler.store.get_task("task").unwrap().runtime_handle["userMessagePresentations"],
+        stored.runtime_handle["userMessagePresentations"]
+    );
+}
+
+#[tokio::test]
 async fn control_continuation_requires_the_authenticated_socket_backend() {
     let mut handler = RuntimeWorkRpcHandler::new("control-scope", "unused");
     handler

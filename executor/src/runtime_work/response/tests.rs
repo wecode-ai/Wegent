@@ -736,7 +736,8 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         assert_eq!(internal.runtime_handle[field], link.runtime_handle[field]);
     }
     let ordinary = local_task_json(internal);
-    let mut ipc = link.task_list_summary();
+    let mut ipc =
+        link.task_list_summary(&crate::runtime_work::store::PresentationIndex::build(&link));
     let client = Value::Object(runtime_handle_list_summary_map(&link.runtime_handle));
     for handle in [
         &direct["runtimeHandle"],

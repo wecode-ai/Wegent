@@ -69,13 +69,17 @@ impl IndexedTasks {
         }
     }
 
-    pub(super) fn clear_attachment_source(&mut self, id: &str, source: usize) {
-        if let Some(index) = self.attachments.get_mut(id) {
-            index.clear_source(source);
-            if index.is_empty() {
-                self.attachments.remove(id);
-            }
+    pub(super) fn clear_attachment_source(
+        &mut self,
+        id: &str,
+        source: usize,
+    ) -> Option<attachment_index::SourceAttachmentIndex> {
+        let index = self.attachments.get_mut(id)?;
+        let retired = index.clear_source(source);
+        if index.is_empty() {
+            self.attachments.remove(id);
         }
+        Some(retired)
     }
 
     pub(super) fn sync_attachment_source(&mut self, id: &str, source: usize) {

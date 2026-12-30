@@ -389,18 +389,20 @@ export async function handleExecutorRpc(req, res, client, desktop) {
     observeRpcResponse(res, requestId, method, startedAt, diagnostic)
     if (req.aborted || res.destroyed) controller.abort()
     const cloudSync = desktop?.weworkSync
-    const execute = () =>
+    const execute = submitTaskInput =>
       client.request(method, body.params, undefined, requestId, {
         ...(isCancellableRuntimeRead(method) ? { signal: controller.signal } : {}),
-        ...(TASK_INPUT_METHODS.has(method)
-          ? { submitTaskInput: () => desktop.runtime.submitTaskInput(method, body.params) }
-          : {}),
+        submitTaskInput:
+          submitTaskInput ??
+          (TASK_INPUT_METHODS.has(method)
+            ? () => desktop.runtime.submitTaskInput(method, body.params)
+            : undefined),
       })
     const result =
       method === 'runtime.tasks.archive'
         ? await coalesceArchive(client, body.params, execute, diagnostic)
-        : method === 'runtime.tasks.send'
-          ? await sendWithPersonalAccount(body.params, cloudSync, execute)
+        : method === 'runtime.tasks.send' || method === 'runtime.tasks.supervisor.resolve'
+          ? await sendWithPersonalAccount(body.params, cloudSync, execute, method)
           : await createEnrolledPersonalTask(method, body.params, cloudSync, execute)
     console.info('[wework-executor-runtime] RPC request finished', {
       request_id: requestId,
@@ -488,16 +490,30 @@ export async function respondToPersonalApproval(params, cloudSync, execute) {
   }
 }
 
-export async function sendWithPersonalAccount(params, cloudSync, execute) {
-  if (params.requestUserInputResponse ?? params.request_user_input_response) {
+export async function sendWithPersonalAccount(
+  params,
+  cloudSync,
+  execute,
+  method = 'runtime.tasks.send'
+) {
+  const resolution = method === 'runtime.tasks.supervisor.resolve'
+  if (!resolution && (params.requestUserInputResponse ?? params.request_user_input_response)) {
     return respondToPersonalApproval(params, cloudSync, execute)
   }
   const runtime =
     params.address?.runtime ?? params.address?.runtimeHandle?.runtime ?? params.runtime
+  // A supervisor address may omit the runtime. The executor checks the enrolled task.
+  const eligible = resolution
+    ? (params.status === 'accept_and_send' ||
+        (params.status === 'accepted' && params.send === true)) &&
+      !params.address?.projectSession &&
+      !params.address?.issueExecution &&
+      (runtime == null || supportsPersonalMessageSync(runtime))
+    : supportsPersonalMessageSync(runtime) &&
+      isRecord(params.executionRequest ?? params.execution_request)
   if (
     !cloudSync?.sendPersonalMessage ||
-    !supportsPersonalMessageSync(runtime) ||
-    !isRecord(params.executionRequest ?? params.execution_request) ||
+    !eligible ||
     params.action ||
     params.ephemeral === true ||
     params.cloudProjectId ||
@@ -509,6 +525,12 @@ export async function sendWithPersonalAccount(params, cloudSync, execute) {
     return execute()
   }
   try {
+    if (resolution) {
+      // Preserve renderer authorization and request deduplication for this RPC.
+      return await execute(() =>
+        cloudSync.sendPersonalMessage({ sendParams: { supervisorResolution: params } })
+      )
+    }
     return await cloudSync.sendPersonalMessage({ sendParams: params })
   } catch (error) {
     // A pre-admission rejection leaves the original local send available.

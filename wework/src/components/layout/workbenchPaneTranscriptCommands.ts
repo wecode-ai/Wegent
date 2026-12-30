@@ -14,7 +14,7 @@ export function createPaneTranscriptCommands(sessionOwner: PaneCommandContext) {
   const reloadRuntimeTranscript = () => {
     const { setTranscriptError, setTranscriptReloadVersion } = sessionOwner.actions
 
-    sessionOwner.live.loadedRuntimeTranscriptKey = null
+    sessionOwner.live.loadedRuntimeTranscript = null
     setTranscriptError(null)
     setTranscriptReloadVersion(version => version + 1)
   }

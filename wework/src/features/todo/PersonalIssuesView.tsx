@@ -4,7 +4,7 @@ import { ActiveIssuePage } from './DesktopCollaborationShell'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useMyWorkHeaderSlot } from './useMyWorkHeaderSlot'
-import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IndependentIssueDialog } from './IssueEditorViews'
 import { useIndependentIssues } from './independentIssuesContext'
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
 import { subscribePersonalIssueChanges } from './personalIssueChanges'
@@ -32,7 +32,7 @@ export function PersonalIssuesView(
       workbenchHeaderSlot={workbenchHeaderSlot}
       independent={independent}
       language={i18n.language}
-      translate={(key, options) => t(key, options)}
+      translate={t}
       renderActivity={activity => <PersonalHomeIssueActivity {...activity} />}
       subscribeChanges={subscribePersonalIssueChanges}
       renderIssueDetail={

@@ -295,8 +295,15 @@ async fn scan_inner(
             Step::Cleanup(count, cancellations) => {
                 cleaned = count;
                 for (task, runner) in cancellations {
-                    if let Err(error) =
-                        super::execution::cancel_task(mysql, redis, task_store, task, runner).await
+                    if let Err(error) = super::execution::cancel_task(
+                        mysql,
+                        redis,
+                        task_store,
+                        background_jobs,
+                        task,
+                        runner,
+                    )
+                    .await
                     {
                         tracing::warn!(%error,"timed-out Code Wiki task cancellation failed");
                     }

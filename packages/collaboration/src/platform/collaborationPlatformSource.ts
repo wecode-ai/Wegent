@@ -113,6 +113,7 @@ export function createCollaborationPlatformSource(
   const setState = (value: SetStateAction<CollaborationPlatformState>) => {
     if (!listeners.size) return
     state = typeof value === 'function' ? value(state) : value
+    if (!state.loading && state.refreshing) state = { ...state, refreshing: false }
     if (navigation.status === 'complete') projectIndex.observe(state.navigationProjects)
     listeners.forEach(listener => listener())
   }
@@ -148,7 +149,7 @@ export function createCollaborationPlatformSource(
       }
     )
   }
-  const load = async (force = false) => {
+  const load = async (force = false, sameRoute = false) => {
     if (!listeners.size || !observation) return
     const { location, loadFailedMessage } = observation
     const revision = ++loadRevision
@@ -203,6 +204,7 @@ export function createCollaborationPlatformSource(
         agentScope: marketResources ? current.agentScope : 'all',
         resources: marketResources ?? emptyResources,
         loading: Boolean(market && !marketResources),
+        refreshing: false,
         projectLists: { ...projectLists },
         error: null,
       }))
@@ -304,6 +306,7 @@ export function createCollaborationPlatformSource(
         loading: workspaceId
           ? current.workspace?.id !== workspaceId
           : navigation.status !== 'complete',
+        refreshing: sameRoute && !current.error && (!current.loading || current.refreshing),
         error: null,
       }))
     if (!workspaceId) {
@@ -860,13 +863,15 @@ export function createCollaborationPlatformSource(
         route.projectId ? null : route.workspaceId,
         route.workspaceView,
         observation.loadFailedMessage,
-        observation.refreshKey,
       ]
       const force = observedRefresh !== next.refreshKey
       observedRefresh = next.refreshKey
-      if (!observedKeys || keys.some((value, index) => value !== observedKeys![index])) {
+      // A refresh invalidates the data, not the mounted page and its local edits.
+      const previous = observedKeys
+      const sameRoute = !!previous && keys.every((value, index) => value === previous[index])
+      if (force || !sameRoute) {
         observedKeys = keys
-        void load(force)
+        void load(force, sameRoute)
       } else if (returnedFromDelegation && marketCatalog) {
         refreshMarket()
       }

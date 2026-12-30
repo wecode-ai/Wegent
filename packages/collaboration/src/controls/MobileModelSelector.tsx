@@ -44,6 +44,7 @@ interface MobileModelSelectorProps {
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   handleSelectModel(model: UnifiedModel | null): void
   closeMenu(): void
+  menuContent(models: ReactNode): ReactNode
   catalogNotice?: ReactNode
   emptyState: ReactNode
 }
@@ -70,6 +71,7 @@ export function MobileModelSelector({
   onBlockedModelSelect,
   handleSelectModel,
   closeMenu,
+  menuContent,
   catalogNotice,
   emptyState,
 }: MobileModelSelectorProps) {
@@ -143,6 +145,7 @@ export function MobileModelSelector({
           </ControlButton>
         </div>
 
+        {menuContent(<>
         <div className="px-5">
           <label className="flex h-11 items-center gap-3 rounded-2xl bg-surface px-4 text-text-secondary">
             <Search className="h-5 w-5 shrink-0" />
@@ -313,6 +316,7 @@ export function MobileModelSelector({
             {t('workbench.use_current_model')}
           </ControlButton>
         </div>
+        </>)}
       </DialogSurface>
     </div>,
     document.body,

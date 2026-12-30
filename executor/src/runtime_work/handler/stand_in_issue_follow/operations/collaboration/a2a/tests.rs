@@ -1,14 +1,20 @@
 use super::*;
 
 fn member(id: u32) -> Value {
-    json!({"kind":"assistant","groupId":"42","userId":id.to_string(),"address":format!("addr-{id}"),
+    json!({"kind":"assistant","groupId":"42","userId":id.to_string(),"address":format!("addr-{id}")})
+}
+
+fn reviewer(id: u32) -> Value {
+    let mut target = member(id);
+    target["capability"] = json!({"kind":"publishedReferences",
         "start":"2026-01-01T08:00:00+08:00","end":"2026-02-01T00:00:00Z",
-        "source":{"repository":"org/repo"}})
+        "source":{"repository":"org/repo"}});
+    target
 }
 
 fn args() -> Value {
     json!({"requestId":"first-report","message":"Collect releases","contextId":"thread",
-        "targets":[member(8),member(9)]})
+        "targets":[reviewer(8),reviewer(9)]})
 }
 
 fn results() -> Value {
@@ -27,7 +33,7 @@ fn reply(request: &Value) -> Value {
 }
 
 #[test]
-fn directory_targets_preserve_membership_and_require_a_window_and_source() {
+fn member_addresses_are_complete_without_a_capability() {
     let page = |args: Value, items: Value| {
         directory_cards(&args, json!({"items":items,"nextCursor":"9"})).unwrap()
     };
@@ -40,21 +46,71 @@ fn directory_targets_preserve_membership_and_require_a_window_and_source() {
     assert_eq!(members["nextCursor"], "9");
     assert!(members["items"][1].get("target").is_none());
     let sources = page(
-        groups["actions"]["find_agents"].clone(),
+        members["directory"]["sharedKnowledgeBases"].clone(),
         json!([{"name":"Docs","knowledgeBaseId":11}]),
     );
     let mut target = members["items"][0]["target"].clone();
-    assert!(target_id(&target).is_err());
-    target["start"] = member(8)["start"].clone();
-    target["end"] = member(8)["end"].clone();
-    target["source"] = sources["items"][0]["source"].clone();
+    assert_eq!(target, member(8));
+    assert_eq!(
+        target_identity(&target).unwrap().address.identity(),
+        "assistant:8"
+    );
+    target["capability"] = reviewer(8)["capability"].clone();
+    target["capability"]["source"] = sources["items"][0]["source"].clone();
     assert_eq!(target["groupId"], "42");
-    assert_eq!(target_id(&target).unwrap(), "assistant:8");
+    assert_eq!(
+        target_identity(&target).unwrap().address.identity(),
+        "assistant:8"
+    );
     let agents = page(
         json!({}),
         json!([{"kind":"agent","name":"A","description":"A","teamId":3,"instanceId":"agent-3"}]),
     );
-    assert_eq!(target_id(&agents["items"][0]["target"]).unwrap(), "team:3");
+    assert_eq!(
+        target_identity(&agents["items"][0]["target"])
+            .unwrap()
+            .address
+            .identity(),
+        "team:3"
+    );
+}
+
+#[test]
+fn conversation_and_evidence_cannot_be_substituted_on_send_or_read() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+    let mut sent = args();
+    sent["targets"] = json!([member(8)]);
+    sent["message"] = json!([{"text":"Hello"},{"data":{"targets":[],"items":[]}}]);
+    let (request, receipt) = send_request(&sent, "mac", "chat").unwrap();
+    assert_eq!(
+        request["params"]["message"]["parts"],
+        json!([
+            {"text":"Hello"},{"data":{"targets":[],"items":[]}},
+            {"data":{"deviceId":"mac","targets":[member(8)]}}
+        ])
+    );
+    let mut response = reply(&request);
+    let result = json!({"kind":"assistant","name":"Alice","groupId":"42","userId":"8",
+        "address":"addr-8","answer":[{"text":"Hello!"},{"data":{"items":[]}}]});
+    let path = "/result/task/artifacts/0/parts/0/data/results";
+    *response.pointer_mut(path).unwrap() = json!([result]);
+    let task = task_response(&request, response.clone(), &receipt).unwrap();
+    assert!(task.get("evidenceScope").is_none());
+    scope::remember(&store, "chat", &task, &receipt).unwrap();
+    let saved = scope::require_receipt(&store, "chat", &task["id"]).unwrap();
+    let get = task_request("get_agent_task", &json!({"id":task["id"]})).unwrap();
+    response["id"] = get["id"].clone();
+    assert!(task_response(&get, response.clone(), &saved).is_ok());
+    sent["targets"] = json!([reviewer(8)]);
+    let evidence = validate_targets(&sent).unwrap();
+    assert!(task_response(&get, response.clone(), &evidence).is_err());
+    *response.pointer_mut(path).unwrap() = json!([results()[0]]);
+    assert!(task_response(&get, response.clone(), &saved).is_err());
+    assert!(task_response(&get, response, &evidence)
+        .unwrap()
+        .get("evidenceScope")
+        .is_some());
 }
 
 #[test]
@@ -126,22 +182,29 @@ fn only_one_bounded_batch_of_distinct_members_and_one_source_per_member_are_allo
     assert!(directory_path(&json!({"groupId":"042"})).is_err());
     assert!(directory_path(&json!({"groups":true,"groupId":"42"})).is_err());
     let mut valid = args();
-    valid["targets"][0]["source"] = json!({"knowledgeBaseId":1});
-    assert!(send_request(&valid, "mac", "chat").is_ok());
-    let members: Vec<_> = (1..=24).map(member).collect();
+    valid["targets"][0]["capability"]["source"] = json!({"knowledgeBaseId":1});
+    let (_, small_receipt) = send_request(&valid, "mac", "chat").unwrap();
+    let members: Vec<_> = (1..=24).map(reviewer).collect();
     let mut batch = valid.clone();
     batch["targets"] = json!(members);
-    assert!(send_request(&batch, "mac", "chat").is_ok());
+    let (_, batch_receipt) = send_request(&batch, "mac", "chat").unwrap();
+    assert_eq!(
+        serde_json::to_vec(&batch_receipt).unwrap().len(),
+        serde_json::to_vec(&small_receipt).unwrap().len(),
+        "Direct receipt size must be independent of batch size"
+    );
     batch["targets"].as_array_mut().unwrap().push(member(25));
     assert!(send_request(&batch, "mac", "chat").is_err());
     for (key, value) in [
         ("requestId", json!("")),
         ("targets", json!([])),
         ("targets", json!([member(8), member(8)])),
+        ("targets", json!([member(8), reviewer(8)])),
         ("deviceId", json!("other")),
         ("peers", json!([member(8)])),
         ("text", json!("extra")),
         ("message", json!(" ")),
+        ("message", json!([])),
     ] {
         let mut invalid = valid.clone();
         invalid[key] = value;
@@ -153,8 +216,19 @@ fn only_one_bounded_batch_of_distinct_members_and_one_source_per_member_are_allo
         ("address", Value::Null),
         ("text", json!("extra")),
         ("deviceId", json!("other")),
+        ("capability", Value::Null),
+        ("capability", json!({})),
+        ("source", json!({"knowledgeBaseId":1})),
+    ] {
+        let mut invalid = valid.clone();
+        invalid["targets"][0][key] = value;
+        assert!(send_request(&invalid, "mac", "chat").is_err(), "{key}");
+    }
+    for (key, value) in [
+        ("kind", json!("other")),
+        ("unrecognized", json!("extra")),
         ("end", json!("2026-02-01T00:00:00.001Z")),
-        ("end", valid["targets"][0]["start"].clone()),
+        ("end", valid["targets"][0]["capability"]["start"].clone()),
         ("start", json!("2026-01-02")),
         ("source", json!({"repository":"a/b","knowledgeBaseId":1})),
         ("source", json!({"knowledgeBaseId":0})),
@@ -164,7 +238,7 @@ fn only_one_bounded_batch_of_distinct_members_and_one_source_per_member_are_allo
         ("source", json!({"repository":"a/b","text":"extra"})),
     ] {
         let mut invalid = valid.clone();
-        invalid["targets"][0][key] = value;
+        invalid["targets"][0]["capability"][key] = value;
         assert!(send_request(&invalid, "mac", "chat").is_err(), "{key}");
     }
 }
@@ -176,11 +250,13 @@ fn one_agent_can_receive_only_distinct_authorized_peer_candidates() {
     let mut args = args();
     args["targets"] = json!([external]);
     assert!(send_request(&args, "mac", "chat").is_err());
+    args["message"] = json!([{"text":external["approvedText"]},{"data":{"secret":"unapproved"}}]);
+    assert!(send_request(&args, "mac", "chat").is_err());
     args["message"] = external["approvedText"].clone();
     assert!(send_request(&args, "mac", "chat").is_ok());
     args["targets"] = json!([agent]);
-    args["peers"] = json!([external, member(8)]);
-    let sent = send_request(&args, "mac", "chat").unwrap();
+    args["peers"] = json!([external, reviewer(8)]);
+    let (sent, receipt) = send_request(&args, "mac", "chat").unwrap();
     assert_eq!(
         sent["params"]["message"]["parts"][1]["data"]["peers"],
         args["peers"]
@@ -194,10 +270,18 @@ fn one_agent_can_receive_only_distinct_authorized_peer_candidates() {
         "kind":"agent","name":"Lead","teamId":11,"instanceId":"current",
         "answer":"Report","delegations":[results()[0]]
     }]);
-    assert!(task_response(&sent, response.clone(), &args).is_ok());
+    assert!(task_response(&sent, response.clone(), &receipt).is_ok());
+    let mut conversation = args.clone();
+    conversation["peers"][1] = member(8);
+    assert!(task_response(
+        &sent,
+        response.clone(),
+        &validate_targets(&conversation).unwrap()
+    )
+    .is_err());
     let mut required = args.clone();
     required["requireAllPeers"] = json!(true);
-    let required_request = send_request(&required, "mac", "chat").unwrap();
+    let (required_request, required) = send_request(&required, "mac", "chat").unwrap();
     assert_eq!(
         required_request["params"]["message"]["parts"][1]["data"]["requireAllPeers"],
         true
@@ -206,13 +290,16 @@ fn one_agent_can_receive_only_distinct_authorized_peer_candidates() {
     let peer_reply = json!({"kind":"external","name":"Release","projectId":"2555111228124673123","agentId":"release","answer":"Ready"});
     response.pointer_mut(path).unwrap()[0]["delegations"] = json!([peer_reply, results()[0]]);
     assert!(task_response(&sent, response.clone(), &required).is_ok());
+    response.pointer_mut(path).unwrap()[0]["delegations"] = json!([peer_reply, peer_reply]);
+    assert!(task_response(&sent, response.clone(), &required).is_err());
+    assert!(task_response(&sent, response.clone(), &receipt).is_err());
     response.pointer_mut(path).unwrap()[0]["delegations"] = json!([peer_reply]);
-    assert!(task_response(&sent, response.clone(), &args).is_ok());
+    assert!(task_response(&sent, response.clone(), &receipt).is_ok());
     response.pointer_mut(path).unwrap()[0]["delegations"][0]["projectId"] =
         json!("2555111228124673124");
-    assert!(task_response(&sent, response.clone(), &args).is_err());
+    assert!(task_response(&sent, response.clone(), &receipt).is_err());
     response.pointer_mut(path).unwrap()[0]["delegations"] = json!([results()[1]]);
-    assert!(task_response(&sent, response, &args).is_err());
+    assert!(task_response(&sent, response, &receipt).is_err());
     for peers in [
         json!([agent]),
         json!([external, external]),
@@ -227,20 +314,20 @@ fn one_agent_can_receive_only_distinct_authorized_peer_candidates() {
 #[test]
 fn evidence_is_bound_to_the_exact_request_and_ordered_members() {
     let args = args();
-    let request = send_request(&args, "mac", "chat").unwrap();
+    let (request, receipt) = send_request(&args, "mac", "chat").unwrap();
     let valid = reply(&request);
     let original = &request["params"]["message"]["messageId"];
-    let retry = send_request(&args, "mac", "chat").unwrap();
+    let (retry, _) = send_request(&args, "mac", "chat").unwrap();
     assert_ne!(retry["id"], request["id"]);
     assert_ne!(
-        send_request(&args, "mac", "different-chat").unwrap()["params"]["message"]["messageId"],
+        send_request(&args, "mac", "different-chat").unwrap().0["params"]["message"]["messageId"],
         *original
     );
     assert_eq!(retry["params"]["message"]["messageId"], *original);
     let mut next = args.clone();
     next["requestId"] = json!("second-report");
     assert_ne!(
-        send_request(&next, "mac", "chat").unwrap()["params"]["message"]["messageId"],
+        send_request(&next, "mac", "chat").unwrap().0["params"]["message"]["messageId"],
         *original
     );
     for (key, value) in [
@@ -277,17 +364,20 @@ fn evidence_is_bound_to_the_exact_request_and_ordered_members() {
     ] {
         let mut response = valid.clone();
         *response.pointer_mut(key).unwrap() = value;
-        assert!(task_response(&request, response, &args).is_err(), "{key}");
+        assert!(
+            task_response(&request, response, &receipt).is_err(),
+            "{key}"
+        );
     }
     let mut response = valid.clone();
     response["error"] = json!({});
-    assert!(task_response(&request, response, &args).is_err());
+    assert!(task_response(&request, response, &receipt).is_err());
     let mut response = valid;
     response["result"]["task"]["artifacts"][0]["parts"][0]["text"] = json!("extra");
-    assert!(task_response(&request, response, &args).is_err());
+    assert!(task_response(&request, response, &receipt).is_err());
     for name in ["get_agent_task", "cancel_agent_task"] {
         let get = task_request(name, &json!({"id":"other"})).unwrap();
-        assert!(task_response(&get, reply(&get), &args).is_err());
+        assert!(task_response(&get, reply(&get), &receipt).is_err());
         assert!(task_request(name, &json!({"id":"report","deviceId":"other"})).is_err());
     }
 }
@@ -460,6 +550,13 @@ async fn private_owner_can_read_under_review_until_the_assistant_is_disabled() {
             handler.backend_connection.lock().unwrap().as_ref().unwrap(),
         )
         .unwrap();
+    let saved = scope::require_receipt(&store, &scope, &pending["id"]).unwrap();
+    assert_eq!(saved.targets, validate_targets(&args()).unwrap().targets);
+    let mut changed = args();
+    changed["targets"][0] = member(8);
+    assert_ne!(saved.targets, validate_targets(&changed).unwrap().targets);
+    let encoded = json!(saved).to_string();
+    assert!(!encoded.contains("addr-8") && !encoded.contains("org/repo"));
     assert!(scope::pending_id(&store, "unrelated", &json!("first-report")).is_err());
     assert!(
         scope::remember_pending(&store, &scope, &json!("first-report"), &json!("other")).is_err()
@@ -474,15 +571,19 @@ async fn private_owner_can_read_under_review_until_the_assistant_is_disabled() {
     let required = json!({"targets":[{"kind":"agent","teamId":11,"instanceId":"current"}],
         "peers":[{"kind":"external","projectId":"4","agentId":"service","approvedText":"this turn only"}],
         "requireAllPeers":true});
-    scope::remember(&store, &scope, &joint, &required).unwrap();
-    let saved = scope::require_binding(&store, &scope, "id", &joint["id"]).unwrap();
-    assert_eq!(saved["requireAllPeers"], true);
-    assert_eq!(saved["contextId"], joint["contextId"]);
-    assert_eq!(
-        saved["peers"],
-        json!([{"kind":"external","projectId":"4","agentId":"service"}])
-    );
-    assert!(scope::require_binding(&store, "unrelated", "id", &joint["id"]).is_err());
+    let expected = validate_targets(&required).unwrap();
+    scope::remember(&store, &scope, &joint, &expected).unwrap();
+    let saved = scope::require_receipt(&store, &scope, &joint["id"]).unwrap();
+    assert!(saved.require_all_peers);
+    assert_eq!(saved.context_id.as_deref(), joint["contextId"].as_str());
+    assert_eq!(saved.peers, expected.peers);
+    assert_eq!(saved.peers.len(), 1);
+    let encoded = json!(saved).to_string();
+    assert!(!encoded.contains("this turn only") && !encoded.contains("service"));
+    let mut changed = required;
+    changed["peers"][0]["agentId"] = json!("unapproved");
+    assert_ne!(saved.peers, validate_targets(&changed).unwrap().peers);
+    assert!(scope::require_receipt(&store, "unrelated", &joint["id"]).is_err());
     let get = json!({"id":"report"});
     assert_eq!(
         call("get_agent_task", get.clone()).await.unwrap()["contextId"],

@@ -13,7 +13,7 @@ import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { InlineDesktopImagePreview } from '@/components/chat/image-preview/DesktopImagePreview'
 import { useScopedImageEditor } from '@/components/chat/image-preview/ImageEditContext'
 import { useSavedImageMarkup } from '@/components/chat/image-preview/savedImageMarkupStore'
-import { WorkspaceFilePreview } from './WorkspaceFilePreview'
+import { WorkspaceFilePreview } from './WorkspacePanelViews'
 import { workspaceFilePreviewKind } from './workspaceFileTypes'
 import { Tooltip } from '@/components/ui/tooltip'
 

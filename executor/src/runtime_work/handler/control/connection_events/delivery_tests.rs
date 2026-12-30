@@ -1282,6 +1282,26 @@ url = git@git.example:other/repo.git
                 .filter(|call| call["method"] == "turn/start")
                 .collect();
             if !starts.is_empty() && !handler.is_busy_local_task("caller") {
+                // ScheduledTurnGuard settles the command asynchronously after the
+                // local turn releases the task. Keep the same completion deadline.
+                if interrupt_receipt {
+                    while handler
+                        .command_journal
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|command| {
+                            command.turn.local_task_id == "caller"
+                                && matches!(
+                                    command.state,
+                                    command_journal::CommandState::Dispatching
+                                        | command_journal::CommandState::Started
+                                )
+                        })
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                }
                 break starts;
             }
             tokio::task::yield_now().await;

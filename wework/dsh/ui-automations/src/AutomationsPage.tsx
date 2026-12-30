@@ -1,5 +1,5 @@
 import { getDefaultRuntimeProvider, supportsRuntimeCapability } from '@/providers'
-import type { AutomationPageProps } from './contract'
+import { scheduleOwnerKey, type AutomationPageProps } from './contract'
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
@@ -17,6 +17,7 @@ import {
   type AutomationDraft,
 } from './automationDraft'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { WORKBENCH_AUTOMATIONS_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
 import { useIsMobile } from '@/hooks/useIsMobile'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -43,7 +44,13 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCallback, useImperativeHandle, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAutomationPageSource } from './automationPageSource'
 
-import { AutomationEmptyState, AutomationListPane, type StatusFilter } from './AutomationListPane'
+import { getScheduleCatalog, sameSchedule } from './scheduleDirectory'
+import {
+  AutomationEmptyState,
+  AutomationError,
+  AutomationListPane,
+  type StatusFilter,
+} from './AutomationListPane'
 import { useAutomationRunNavigation } from './useAutomationRunNavigation'
 
 const EMPTY_AUTOMATIONS: Automation[] = []
@@ -53,13 +60,12 @@ export function AutomationsPage({
   embedded = false,
   active = true,
   scheduleDirectory,
+  preferredScheduleOwner,
+  directoryIncomplete,
   standInOwner,
   standInDeviceId,
-  initialAutomationId,
   initialSchedule,
   scheduleOwnerName,
-  detailOnly = false,
-  onClose,
   onEditorChange,
   onNavigate,
   ref,
@@ -71,19 +77,14 @@ export function AutomationsPage({
 
   const isMobile = useIsMobile()
   const { state, services, projectChat, openRuntimeTask, refreshWorkLists } = useWorkbench()
-  const ownerUserId = standInOwner?.userId
-  const ownerRoleId = standInOwner?.roleId
-  const assistantSchedule = Boolean(
-    standInOwner && !detailOnly && (scheduleOwnerName || initialSchedule)
-  )
+  const assistantSchedule = Boolean(standInOwner && (scheduleOwnerName || initialSchedule))
   const automationApi = services.automationApi
   const ownerKey = JSON.stringify([
     state.user?.id,
-    ownerUserId,
+    standInOwner?.userId,
     scheduleDirectory?.userId,
-    ownerRoleId,
+    standInOwner?.roleId,
     standInDeviceId,
-    initialAutomationId,
   ])
   const localDevices = useMemo(
     () => state.devices.filter(device => !isCloudDevice(device) && !isRemoteDevice(device)),
@@ -129,16 +130,12 @@ export function AutomationsPage({
   function createOwner(schedule?: AutomationPageProps['initialSchedule']) {
     const source = createAutomationPageSource({
       api: automationApi,
-      userId: ownerUserId,
-      directoryUserId: scheduleDirectory?.userId,
-      roleId: ownerRoleId,
+      standInOwner,
+      directory: Boolean(scheduleDirectory),
       deviceId: standInDeviceId,
-      initialAutomationId,
     })
     if (schedule && standInOwner && standInDeviceId) {
-      source.resolveInitialSelection()
-      source.setDraft(createDraft({ prompt: schedule.prompt }))
-      source.setDirty(Boolean(schedule.prompt.trim()))
+      source.select(null, createDraft({ prompt: schedule.prompt }), Boolean(schedule.prompt.trim()))
     }
     return { api: automationApi, key: ownerKey, source }
   }
@@ -154,62 +151,57 @@ export function AutomationsPage({
     [source, onEditorChange]
   )
   const {
-    selectedAutomationId,
     editing,
     draft,
     saving,
     dirty,
     pendingNavigation,
-    runningId,
+    running,
     error: operationError,
     draftError,
-    dismissedReadErrors,
   } = useSyncExternalStore(subscribeDraft, source.getSnapshot, source.getSnapshot)
   const {
-    setSelectedAutomationId,
     setEditing,
-    setDraft,
     setSaving,
-    setDirty,
-    setPendingNavigation,
-    setRunningId,
+    setRunning,
     setError,
     setDraftError,
     requestLeave,
-    loadAutomations,
+    readSnapshot,
     loadRuns,
   } = source
+  const assistantDevices = scheduleDirectory?.deviceIds
+  const subscribeCatalog = useCallback(
+    (notify: () => void) => source.subscribeCatalog(notify, assistantDevices),
+    [source, assistantDevices]
+  )
   const catalog = useSyncExternalStore(
-    active ? source.subscribeCatalog : subscribeIdleResource,
+    active ? subscribeCatalog : subscribeIdleResource,
     source.catalog.getSnapshot,
     source.catalog.getSnapshot
   )
-  const scheduleTarget = useCallback(
-    (automation: Automation) => {
-      const request = automation.taskRequest
-      const identity = request?.standInOwner
-      if (
-        !request ||
-        !scheduleDirectory ||
-        !identity ||
-        identity.userId !== scheduleDirectory.userId ||
-        !request.deviceId
-      )
-        return
-      return scheduleDirectory.members.get(JSON.stringify([identity.roleId, request.deviceId]))
-    },
-    [scheduleDirectory]
+  const automations = catalog.data?.items ?? EMPTY_AUTOMATIONS
+  const directory =
+    scheduleDirectory &&
+    getScheduleCatalog(
+      scheduleDirectory,
+      automations,
+      state.devices,
+      t('standIn.workspace.schedule_independent')
+    )
+  const deviceNames = useMemo(
+    () => directory?.deviceNames(state.devices, t('standIn.current_device')),
+    [directory, state.devices, t]
   )
-  const automations = useMemo(() => {
-    const items = catalog.data ?? EMPTY_AUTOMATIONS
-    return scheduleDirectory
-      ? items.filter(item => !item.taskRequest?.standInCalendar || scheduleTarget(item))
-      : items
-  }, [catalog.data, scheduleDirectory, scheduleTarget])
+  const editingTarget = editing && deviceNames && directory?.targetFor(editing, deviceNames)
+  const ownerUnavailable = Boolean(editing && directory && !editingTarget && !saving)
   const executorKey = draft?.scheduleExecutor
   const creatingInDirectory = !!executorKey && !editing
-  const executor =
-    executorKey && executorKey !== 'task' ? scheduleDirectory?.members.get(executorKey) : undefined
+  const executor = editing?.taskRequest?.standInCalendar
+    ? editingTarget?.owner
+    : executorKey
+      ? scheduleDirectory?.members.get(executorKey)
+      : undefined
   const missingExecutor = creatingInDirectory && executorKey !== 'task' && !executor
   const calendarMode = Boolean(standInOwner || executor || missingExecutor)
   const scheduleExecutors = useMemo(() => {
@@ -224,7 +216,7 @@ export function AutomationsPage({
   }, [creatingInDirectory, scheduleDirectory, t])
   const loading =
     (catalog.status === 'idle' || catalog.status === 'loading') && catalog.data === undefined
-  const runRead = source.runsFor(selectedAutomationId)
+  const runRead = ownerUnavailable ? undefined : source.runsFor(editing)
   const subscribeRuns = useCallback(
     (notify: () => void) =>
       active && runRead ? runRead.subscribe(notify, refreshWorkLists) : subscribeIdleResource(),
@@ -236,73 +228,73 @@ export function AutomationsPage({
     getIdleResourceSnapshot
   )
   const runs = runSnapshot.data ?? EMPTY_AUTOMATION_RUNS
+  const [dismissedCatalog, dismissCatalog] = useState<WeakRef<typeof catalog>>()
+  const [dismissedRuns, dismissRuns] = useState<WeakRef<typeof runSnapshot>>()
   const listError = !automationApi
     ? t('todo.automations_unavailable', '当前运行环境不支持自动化')
-    : catalog.status === 'error' && !dismissedReadErrors.includes(catalog.error)
-      ? catalog.error instanceof Error
-        ? catalog.error.message
-        : t('todo.automations_load_failed', '自动化加载失败')
+    : catalog.status === 'error' || (catalog.status === 'ready' && catalog.data?.failed)
+      ? t('standIn.workspace.schedule_load_failed')
       : null
   const runsError =
-    runSnapshot.status === 'error' && !dismissedReadErrors.includes(runSnapshot.error)
+    runSnapshot.status === 'error' && runSnapshot !== dismissedRuns?.deref()
       ? runSnapshot.error instanceof Error
         ? runSnapshot.error.message
         : t('todo.automation_runs_load_failed', '运行记录加载失败')
       : null
-  const error = operationError ?? listError ?? runsError
+  const visibleListError = catalog !== dismissedCatalog?.deref() ? listError : null
+  const message = operationError ?? visibleListError ?? runsError
+  const error =
+    message && !(draft && directory) ? (
+      <AutomationError
+        error={message}
+        onClear={() => {
+          if (operationError) setError(null)
+          else if (visibleListError) dismissCatalog(new WeakRef(catalog))
+          else dismissRuns(new WeakRef(runSnapshot))
+        }}
+        onRetry={
+          !operationError && visibleListError && automationApi
+            ? () => void source.catalog.reload()
+            : undefined
+        }
+      />
+    ) : null
   const [query, setQuery] = useState('')
-  const [rowFocusRequest, setRowFocusRequest] = useState<{ id: string }>()
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [rowFocusRequest, setRowFocusRequest] = useState<Automation>()
   const locale = i18n.language
-  useDOMEvent(
-    'window',
-    WORKBENCH_AUTOMATIONS_CHANGED_EVENT,
-    () => {
-      void loadAutomations()
-    },
-    { enabled: active }
-  )
+  useDOMEvent('window', WORKBENCH_AUTOMATIONS_CHANGED_EVENT, () => void readSnapshot(), {
+    enabled: active,
+  })
 
   const cloudDevices = useMemo(
     () => state.devices.filter(device => isCloudDevice(device) || isRemoteDevice(device)),
     [state.devices]
   )
-  const filteredAutomations = useMemo(() => {
-    const normalized = query.trim().toLowerCase()
-    return automations.filter(automation => {
-      const matchesFilter =
-        statusFilter === 'all' ||
-        (statusFilter === 'active' ? automation.enabled : !automation.enabled)
-      const matchesQuery =
-        !normalized ||
-        `${automation.name} ${automation.description} ${automation.prompt}`
-          .toLowerCase()
-          .includes(normalized)
-      return matchesFilter && matchesQuery
-    })
-  }, [automations, query, statusFilter])
-
-  const openCreate = (template?: Partial<AutomationDraft>) =>
-    requestLeave(() => {
-      setRowFocusRequest(undefined)
-      const nextDraft = createDraft(template)
-      if (scheduleDirectory) nextDraft.scheduleExecutor = scheduleDirectory.preferred ?? 'task'
-      source.resolveInitialSelection()
-      setSelectedAutomationId(null)
-      setEditing(null)
-      setDraft(nextDraft)
-      setDirty((!assistantSchedule && !scheduleDirectory) || Boolean(template))
-    })
+  const openCreate = useStableEvent(
+    (template?: Partial<AutomationDraft>, group?: string) =>
+      requestLeave(() => {
+        setRowFocusRequest(undefined)
+        const nextDraft = createDraft(template)
+        if (scheduleDirectory) {
+          const key =
+            preferredScheduleOwner?.userId === scheduleDirectory.userId
+              ? scheduleOwnerKey(preferredScheduleOwner)
+              : undefined
+          nextDraft.scheduleExecutor =
+            group ?? (key && scheduleDirectory.members.has(key) ? key : 'task')
+        }
+        source.select(
+          null,
+          nextDraft,
+          (!assistantSchedule && !scheduleDirectory) || Boolean(template)
+        )
+      }),
+    source
+  )
 
   const openReviewTemplate = async () => {
     if (!standInOwner || !standInDeviceId || !services.standInApi) return
-    const existing = automations.find(
-      item => item.taskRequest?.standInCalendar?.template === 'weekly_review'
-    )
-    if (existing) {
-      selectAutomation(existing)
-      return
-    }
     const isCurrent = source.capture(true)
     try {
       const { reviewTemplate } = await services.standInApi.onboarding(
@@ -311,7 +303,11 @@ export function AutomationsPage({
         locale
       )
       if (!isCurrent()) return
-      const template = automationDraftFromAutomation({ ...reviewTemplate, source: 'local' })
+      const template = automationDraftFromAutomation({
+        ...reviewTemplate,
+        source: 'local',
+        sourceDeviceId: standInDeviceId,
+      })
       openCreate({
         name: template.name,
         prompt: template.prompt,
@@ -328,51 +324,36 @@ export function AutomationsPage({
     }
   }
 
-  const selectAutomation = (automation: Automation) =>
-    requestLeave(() => {
-      setRowFocusRequest(undefined)
-      source.resolveInitialSelection()
-      if (scheduleDirectory && automation.taskRequest?.standInCalendar) {
-        const target = scheduleTarget(automation)
-        if (target) scheduleDirectory.open(automation.id, target)
-        return
-      }
-      setSelectedAutomationId(automation.id)
-      setEditing(automation)
-      setDraft(automationDraftFromAutomation(automation))
-      setDirty(false)
-    })
+  const selectAutomation = useStableEvent(
+    (automation: Automation) =>
+      requestLeave(() => {
+        setRowFocusRequest(undefined)
+        source.select(automation)
+      }),
+    source
+  )
 
   const updateDraft = <K extends keyof AutomationDraft>(key: K, value: AutomationDraft[K]) => {
-    if (key === 'name' || key === 'prompt' || key === 'scheduleExecutor') setDraftError(null)
-    setDraft(current => (current ? { ...current, [key]: value } : current))
-    setDirty(true)
+    source.updateDraft({ [key]: value })
   }
 
-  const changeSource = (source: AutomationSource) => {
+  const changeSource = (nextSource: AutomationSource) => {
     if (!draft || editing) return
-    const devices = source === 'cloud' ? cloudDevices : localDevices
+    const devices = nextSource === 'cloud' ? cloudDevices : localDevices
     const deviceId = devices.find(canUseForProjectCreation)?.device_id ?? ''
-    setDraft(current =>
-      current
-        ? {
-            ...current,
-            source,
-            deviceId,
-            projectTarget: defaultProjectTargetForDevice(deviceId),
-            conversationMode: 'independent',
-          }
-        : current
-    )
-    setDirty(true)
+    source.updateDraft({
+      source: nextSource,
+      deviceId,
+      projectTarget: defaultProjectTargetForDevice(deviceId),
+      conversationMode: 'independent',
+    })
   }
 
   const changeModel = (model: (typeof projectChat.models)[number] | null) => {
     if (!draft) return
     const reasoningEffort = draft.modelOptions.reasoningEffort ?? 'medium'
     const modelFields = automationModelFields(model, model ? { reasoningEffort } : {})
-    setDraft(current => (current ? { ...current, ...modelFields } : current))
-    setDirty(true)
+    source.updateDraft(modelFields)
   }
 
   const buildMutation = (): AutomationMutation => {
@@ -386,11 +367,13 @@ export function AutomationsPage({
       return {
         id: editing?.id,
         version: editing?.version,
-        source: executor
-          ? target && (isCloudDevice(target) || isRemoteDevice(target))
-            ? 'cloud'
-            : 'local'
-          : draft.source,
+        source:
+          editing?.source ??
+          (executor
+            ? target && (isCloudDevice(target) || isRemoteDevice(target))
+              ? 'cloud'
+              : 'local'
+            : draft.source),
         name: draft.name.trim(),
         description: '',
         prompt: draft.prompt.trim(),
@@ -402,8 +385,14 @@ export function AutomationsPage({
         taskRequest: {
           schemaVersion: 2,
           standInOwner: editing?.taskRequest?.standInOwner ?? calendarOwner,
-          standInCalendar: draft.calendarTemplate ? { template: draft.calendarTemplate } : {},
-          deviceId: executor?.deviceId ?? standInDeviceId ?? draft.deviceId,
+          standInCalendar:
+            editing?.taskRequest?.standInCalendar ??
+            (draft.calendarTemplate ? { template: draft.calendarTemplate } : {}),
+          deviceId:
+            editing?.taskRequest?.deviceId ??
+            executor?.deviceId ??
+            standInDeviceId ??
+            draft.deviceId,
           runtime: getDefaultRuntimeProvider().id,
           message: draft.prompt.trim(),
           title: draft.name.trim(),
@@ -494,7 +483,7 @@ export function AutomationsPage({
   }
 
   const saveAutomation = async () => {
-    if (!automationApi || !draft) return
+    if (!automationApi || !draft || ownerUnavailable) return
     if (!draft.name.trim() || !draft.prompt.trim()) {
       setDraftError(t('todo.automation_name_prompt_required', '请填写名称和任务说明'))
       return
@@ -506,23 +495,13 @@ export function AutomationsPage({
     try {
       const mutation = buildMutation()
       const response = editing
-        ? await automationApi.updateAutomation(editing.id, mutation)
+        ? await automationApi.updateAutomation(editing, mutation)
         : await automationApi.createAutomation(mutation)
       if (!isCurrent()) return
-      setSelectedAutomationId(response.automation.id)
-      setEditing(response.automation)
-      setDraft(automationDraftFromAutomation(response.automation))
-      setDirty(false)
-      await loadAutomations()
+      await readSnapshot()
       if (!isCurrent()) return
-      if (detailOnly) {
-        onClose?.()
-      } else if (standInOwner || executor) {
-        if (editing) setRowFocusRequest({ id: response.automation.id })
-        setSelectedAutomationId(null)
-        setEditing(null)
-        setDraft(null)
-      }
+      if (calendarMode && editing) setRowFocusRequest(editing)
+      source.select(calendarMode ? null : response.automation)
       track('automation_action_completed', { action: editing ? 'update' : 'create' })
     } catch (saveError) {
       if (!isCurrent()) return
@@ -542,10 +521,10 @@ export function AutomationsPage({
     const isCurrent = source.capture(true)
     if (!isCurrent()) return
     try {
-      const response = await automationApi.toggleAutomation(automation.id, !automation.enabled)
+      const response = await automationApi.toggleAutomation(automation, !automation.enabled)
       if (!isCurrent()) return
       setEditing(response.automation)
-      await loadAutomations()
+      await readSnapshot()
       track('automation_action_completed', {
         action: response.automation.enabled ? 'enable' : 'disable',
       })
@@ -560,42 +539,36 @@ export function AutomationsPage({
     if (!automationApi) return
     const isCurrent = source.capture(true)
     if (!isCurrent()) return
-    setRunningId(automation.id)
+    setRunning(automation)
     try {
-      await automationApi.runAutomationNow(automation.id)
+      await automationApi.runAutomationNow(automation)
       if (!isCurrent()) return
-      await Promise.all([loadAutomations(), loadRuns(automation.id, refreshWorkLists)])
+      await Promise.all([readSnapshot(), loadRuns(automation, refreshWorkLists)])
       if (!isCurrent()) return
-      setSelectedAutomationId(automation.id)
       track('automation_action_completed', { action: 'run' })
     } catch (runError) {
       if (!isCurrent()) return
       track('operation_failed', { operation: 'automation_run' })
       setError(runError instanceof Error ? runError.message : String(runError))
     } finally {
-      setRunningId(null)
+      if (source.getSnapshot().running === automation) setRunning(null)
     }
   }
 
   const deleteAutomation = async (automation: Automation) => {
     if (!automationApi) return
-    const message = standInOwner
+    const message = calendarMode
       ? t('standIn.workspace.connection_schedule_delete', { name: automation.name })
       : t('todo.automation_delete_confirm', '删除这个自动化？')
-    if (!(await requestConfirmation(message))) return
     const isCurrent = source.capture(true)
-    if (!isCurrent()) return
+    if (!(await requestConfirmation(message)) || !isCurrent()) return
     try {
-      await automationApi.deleteAutomation(automation.id)
+      await automationApi.deleteAutomation(automation)
       if (!isCurrent()) return
-      setSelectedAutomationId(null)
-      setEditing(null)
-      setDraft(null)
-      setDirty(false)
+      source.select(null)
       const finishCurrent = source.capture(true)
-      await loadAutomations()
+      await readSnapshot()
       if (!finishCurrent()) return
-      if (detailOnly) onClose?.()
       track('automation_action_completed', { action: 'delete' })
     } catch (deleteError) {
       if (!isCurrent()) return
@@ -606,17 +579,8 @@ export function AutomationsPage({
 
   const closeDetail = () =>
     requestLeave(() => {
-      if (detailOnly) {
-        onClose?.()
-        return
-      }
-      if (standInOwner && editing) setRowFocusRequest({ id: editing.id })
-      source.resolveInitialSelection()
-      setDraftError(null)
-      setSelectedAutomationId(null)
-      setEditing(null)
-      setDraft(null)
-      setDirty(false)
+      if ((standInOwner || scheduleDirectory) && editing) setRowFocusRequest(editing)
+      source.select(null)
     })
   useImperativeHandle(ref, () => ({ requestLeave, returnToList: closeDetail }))
   const handleOpenRuntimeTask = async (address: RuntimeTaskAddress) => {
@@ -631,148 +595,132 @@ export function AutomationsPage({
     onNavigate,
     onError: setError,
   })
-  const hasWorkspace =
-    Boolean(scheduleDirectory) ||
-    automations.length > 0 ||
-    Boolean(draft) ||
-    catalog.status === 'error'
+  const hasWorkspace = Boolean(
+    scheduleDirectory || automations.length || draft || catalog.data?.pending
+  )
+  const canAddReview =
+    standInOwner?.roleId === '@primary' &&
+    Boolean(services.standInApi) &&
+    !draft &&
+    !loading &&
+    !listError &&
+    !error
+  const showReviewTemplate = useMemo(
+    () =>
+      canAddReview &&
+      !automations.some(item => item.taskRequest?.standInCalendar?.template === 'weekly_review'),
+    [automations, canAddReview]
+  )
+  const reviewTemplate = showReviewTemplate ? openReviewTemplate : undefined
 
-  const content =
-    detailOnly && !draft ? (
-      <div
-        data-testid="automation-detail-status"
-        className="p-4 text-sm text-text-secondary"
-        role={loading ? 'status' : 'alert'}
-      >
-        {loading ? t('standIn.loading') : error || t('todo.automation_not_found')}
-        {!loading && (
+  const content = hasWorkspace ? (
+    <>
+      {(!standInOwner || !draft) && (
+        <AutomationListPane
+          calendar={Boolean(standInOwner || scheduleDirectory)}
+          directory={directory}
+          deviceNames={deviceNames}
+          directoryIncomplete={directoryIncomplete}
+          automations={automations}
+          query={query}
+          status={statusFilter}
+          onFilterChange={setStatusFilter}
+          selected={editing}
+          rowFocusRequest={rowFocusRequest}
+          locale={locale}
+          loading={loading}
+          pending={catalog.data?.pending}
+          error={error}
+          detailOpen={Boolean(draft)}
+          mobileDetailOpen={isMobile && Boolean(draft)}
+          onQueryChange={setQuery}
+          onSelect={selectAutomation}
+          onCreate={openCreate}
+          onReviewTemplate={reviewTemplate}
+        />
+      )}
+      {ownerUnavailable ? (
+        <div
+          data-testid="automation-detail-status"
+          className="p-5 text-sm text-text-secondary"
+          role={directoryIncomplete ? 'status' : 'alert'}
+        >
+          {!directoryIncomplete && t('todo.automation_not_found')}
           <ControlButton
-            variant="unstyled"
-            type="button"
+            variant="ghost"
+            size="sm"
             data-testid="automation-detail-retry"
-            onClick={() => void loadAutomations()}
-            className="ml-2 min-h-8 underline"
+            onClick={closeDetail}
           >
-            {t('standIn.reload')}
+            {t('standIn.workspace.schedule_back_to_list')}
           </ControlButton>
-        )}
-      </div>
-    ) : hasWorkspace ? (
-      <>
-        {!detailOnly && !creatingInDirectory && (!standInOwner || !draft) && (
-          <AutomationListPane
-            calendar={Boolean(standInOwner || scheduleDirectory)}
-            suggestSchedules={Boolean(scheduleDirectory)}
-            automations={filteredAutomations}
-            allAutomations={automations}
-            query={query}
-            statusFilter={statusFilter}
-            selectedAutomationId={selectedAutomationId}
-            rowFocusRequest={rowFocusRequest}
-            locale={locale}
-            loading={loading}
-            error={error}
-            detailOpen={Boolean(draft)}
-            mobileDetailOpen={isMobile && Boolean(draft)}
-            onQueryChange={setQuery}
-            onFilterChange={setStatusFilter}
-            ownerLabel={
-              scheduleDirectory
-                ? item =>
-                    scheduleTarget(item)?.name ??
-                    t(
-                      item.taskRequest?.standInOwner
-                        ? 'standIn.workspace.schedule_unavailable'
-                        : 'standIn.workspace.schedule_custom_task'
-                    )
-                : undefined
-            }
-            onSelect={selectAutomation}
-            onCreate={openCreate}
-            onReviewTemplate={
-              standInOwner?.roleId === '@primary' &&
-              services.standInApi &&
-              !loading &&
-              !error &&
-              !automations.some(
-                item => item.taskRequest?.standInCalendar?.template === 'weekly_review'
-              )
-                ? () => void openReviewTemplate()
-                : undefined
-            }
-            onClearError={() => setError(null)}
-          />
-        )}
-        {draft ? (
-          <AutomationDetailWorkspace
-            dialogMode={detailOnly}
-            compact={calendarMode}
-            validationError={draftError || (detailOnly ? error : null)}
-            draft={draft}
-            calendarMode={calendarMode}
-            scheduleExecutors={scheduleExecutors}
-            scheduleOwnerName={standInOwner ? scheduleOwnerName : undefined}
-            scheduleError={
-              missingExecutor
-                ? t('standIn.workspace.schedule_no_owner')
-                : assistantSchedule
-                  ? listError
-                  : null
-            }
-            saveUnavailable={missingExecutor || !automationApi}
-            inheritStandIn={calendarMode || Boolean(editing?.taskRequest?.standInOwner)}
-            automation={editing}
-            runs={runs}
-            onOpenRun={openRun}
-            locale={locale}
-            devices={state.devices}
-            projects={state.runtimeWork?.projects ?? []}
-            models={projectChat.models}
-            currentRuntimeTask={state.currentRuntimeTask}
-            runtimeWork={state.runtimeWork}
-            localDeviceIds={localDevices.flatMap(getWorkbenchDeviceIds)}
-            cloudAvailable={cloudDevices.length > 0}
-            saving={saving}
-            dirty={dirty}
-            running={Boolean(editing && runningId === editing.id)}
-            onChange={updateDraft}
-            onModelChange={changeModel}
-            onSourceChange={changeSource}
-            onClose={closeDetail}
-            onSave={() => void saveAutomation()}
-            onRun={() => editing && void runNow(editing)}
-            onToggle={() => editing && void toggleAutomation(editing)}
-            onDelete={() => editing && void deleteAutomation(editing)}
-          />
-        ) : null}
-      </>
-    ) : (
-      <AutomationEmptyState
-        calendar={Boolean(standInOwner)}
-        assistantSchedule={assistantSchedule}
-        loading={loading}
-        error={error}
-        query={query}
-        onQueryChange={setQuery}
-        onCreate={openCreate}
-        onReviewTemplate={
-          standInOwner?.roleId === '@primary' && services.standInApi && !loading && !error
-            ? () => void openReviewTemplate()
-            : undefined
-        }
-        onClearError={() => setError(null)}
-      />
-    )
+        </div>
+      ) : draft ? (
+        <AutomationDetailWorkspace
+          compact={calendarMode}
+          inDirectory={Boolean(directory)}
+          validationError={
+            draftError || (directory || standInOwner ? (operationError ?? runsError) : null)
+          }
+          draft={draft}
+          calendarMode={calendarMode}
+          scheduleExecutors={scheduleExecutors}
+          scheduleOwnerName={executor?.name ?? scheduleOwnerName}
+          scheduleError={
+            missingExecutor
+              ? t('standIn.workspace.schedule_no_owner')
+              : assistantSchedule
+                ? listError
+                : null
+          }
+          saveUnavailable={missingExecutor || !automationApi}
+          inheritStandIn={calendarMode || Boolean(editing?.taskRequest?.standInOwner)}
+          automation={editing}
+          runs={runs}
+          onOpenRun={openRun}
+          locale={locale}
+          devices={state.devices}
+          projects={state.runtimeWork?.projects ?? []}
+          models={projectChat.models}
+          currentRuntimeTask={state.currentRuntimeTask}
+          runtimeWork={state.runtimeWork}
+          localDeviceIds={localDevices.flatMap(getWorkbenchDeviceIds)}
+          cloudAvailable={cloudDevices.length > 0}
+          saving={saving}
+          dirty={dirty}
+          running={Boolean(editing && sameSchedule(running, editing))}
+          onChange={updateDraft}
+          onModelChange={changeModel}
+          onSourceChange={changeSource}
+          onClose={closeDetail}
+          onSave={() => void saveAutomation()}
+          onRun={() => editing && void runNow(editing)}
+          onToggle={() => editing && void toggleAutomation(editing)}
+          onDelete={() => editing && void deleteAutomation(editing)}
+        />
+      ) : null}
+    </>
+  ) : (
+    <AutomationEmptyState
+      calendar={Boolean(standInOwner)}
+      assistantSchedule={assistantSchedule}
+      loading={loading}
+      error={error}
+      query={query}
+      onQueryChange={setQuery}
+      onCreate={openCreate}
+      onReviewTemplate={reviewTemplate}
+    />
+  )
   return (
     <>
-      {' '}
-      {requestDialogs}{' '}
+      {requestDialogs}
       <div
         className={`relative flex min-h-0 overflow-hidden bg-background text-text-primary ${standInOwner && !draft && (hasWorkspace || !assistantSchedule) ? 'shrink-0' : 'h-full flex-1'}`}
       >
         <ConfirmDialog
           open={pendingNavigation !== null}
-          onClose={() => setPendingNavigation(null)}
+          onClose={source.cancelNavigation}
           title={t('standIn.personal.discard_help')}
           description={t('standIn.personal.discard_description')}
           confirmLabel={t('standIn.personal.discard')}
@@ -780,15 +728,7 @@ export function AutomationsPage({
           confirmTestId="automation-discard"
           destructive
           cancelTestId="automation-keep-editing"
-          onConfirm={() => {
-            const action = pendingNavigation
-            setPendingNavigation(null)
-            setDraftError(null)
-            setDirty(false)
-            setDraft(editing ? automationDraftFromAutomation(editing) : null)
-            if (!editing) setSelectedAutomationId(null)
-            action?.()
-          }}
+          onConfirm={source.discardChanges}
         />
         {embedded ? (
           <main className="relative flex min-w-0 flex-1 overflow-hidden">{content}</main>

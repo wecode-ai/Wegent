@@ -7,8 +7,10 @@ use crate::runtime_work::{
 };
 use chrono::{DateTime, TimeDelta};
 use uuid::Uuid;
+use wegent_protocol::a2a::{valid_content, valid_text, Address};
 
 mod scope;
+use scope::Receipt;
 
 const ENDPOINT: &str = "/v1/collaboration-agents/a2a";
 const DIRECTORY: &str = "/v1/collaboration-agents/a2a/cards";
@@ -168,18 +170,11 @@ fn directory_cards(args: &Value, mut page: Value) -> Result<Value, AppIpcError> 
         } else if item["kind"] == "agent" {
             let target =
                 json!({"kind":"agent","teamId":item["teamId"],"instanceId":item["instanceId"]});
-            target_id(&target)?;
+            target_identity(&target)?;
             item["target"] = target;
         }
     }
     let mut actions = json!({});
-    if let Some(shared) = page.get("sharedSources") {
-        if let Some(cursor) = shared["nextCursor"].as_str() {
-            actions["find_agents"] = json!({"sources":true,"after":cursor});
-        }
-    } else if groups || group.is_some() {
-        actions["find_agents"] = json!({"sources":true});
-    }
     if !groups && !sources && group.is_none() {
         if let Some(owned) = page.get_mut("ownedGroups") {
             let items = owned["items"]
@@ -198,7 +193,7 @@ fn directory_cards(args: &Value, mut page: Value) -> Result<Value, AppIpcError> 
             actions["find_agents"] = json!({"groups":true});
         }
         page["scope"] = json!({
-            "directory":"Roles in items. For a named group, open its ownedGroups entry to resolve member targets and sources before sending.",
+            "directory":"Roles in items. For a named group, open its ownedGroups entry to resolve member targets.",
             "direct":"Only the addressed agents can respond. They have no directory access.",
             "coordinated":{"targets":"One lead agent","peers":"Required for the lead to contact anyone else, including group members.","groups":{"find_agents":{"groups":true}}}
         });
@@ -209,17 +204,16 @@ fn directory_cards(args: &Value, mut page: Value) -> Result<Value, AppIpcError> 
             "targets":"Direct recipients of the message. For coordinated work, only the lead agent.",
             "peers":"Authorized contributors for the lead. Group contributors use member targets.",
             "requireAllPeers":"true for requested participants. Only optional advisors may be omitted."});
-        if sources || group.is_some() {
-            actions["send_agent_message"]["assistantTargetRequired"] = json!({
-                "kind":"assistant","groupId":"decimal string","userId":"decimal string",
-                "address":"from member target",
+        if sources {
+            actions["send_agent_message"]["optionalMemberCapability"] = json!({
+                "kind":"publishedReferences",
                 "start":"RFC3339 inclusive","end":"RFC3339 exclusive, at most 31 days",
                 "source":{"oneOf":[{"knowledgeBaseId":"integer"},{"repository":"org/repo"}]}
             });
+            if let Some(calendar) = report_calendar(chrono::Local::now()) {
+                page["calendar"] = calendar;
+            }
         }
-    }
-    if let Some(calendar) = group.and_then(|_| report_calendar(chrono::Local::now())) {
-        page["calendar"] = calendar;
     }
     page["directory"] = json!({"tool":"find_agents","byRole":{},"groups":{"groups":true},
         "sharedKnowledgeBases":{"sources":true},"optionalFilter":"query"});
@@ -240,62 +234,89 @@ fn valid_source(source: &Value) -> bool {
                 }))
 }
 
+fn validate_capability(capability: &Value) -> Result<(), AppIpcError> {
+    if capability["kind"] != "publishedReferences"
+        || !capability
+            .as_object()
+            .is_some_and(|fields| fields.len() == 4)
+        || !valid_source(&capability["source"])
+    {
+        return Err(invalid("For publishedReferences specify start, end and a single source with a numeric knowledgeBaseId or repository 'org/repo'. Omit capability for conversation."));
+    }
+    let time = |field: &str| {
+        capability[field]
+            .as_str()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .ok_or_else(|| invalid("Specify RFC3339 start and end timestamps"))
+    };
+    let span = time("end")? - time("start")?;
+    if span <= TimeDelta::zero() || span > TimeDelta::days(31) {
+        return Err(invalid("Specify a nonempty window of at most 31 days"));
+    }
+    Ok(())
+}
+
 fn key(value: &Value) -> bool {
     value.as_str().is_some_and(receipts::valid_key)
 }
 
 fn text(value: &Value) -> bool {
-    value
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 16384)
+    value.as_str().is_some_and(valid_text)
 }
 
-fn target_id(target: &Value) -> Result<String, AppIpcError> {
-    let number = |field: &str| {
-        target[field]
-            .as_i64()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| invalid("Use an exact positive resource ID"))
-    };
-    let size = target.as_object().map(|fields| fields.len());
-    match (target["kind"].as_str(), size) {
-        (Some("agent"), Some(3)) if key(&target["instanceId"]) => {
-            Ok(format!("team:{}", number("teamId")?))
-        }
-        (Some("external"), Some(4)) if key(&target["agentId"]) && text(&target["approvedText"]) => {
-            Ok(format!(
-                "external:{}:{}",
-                positive_id(&target["projectId"])?,
-                target["agentId"]
-            ))
-        }
-        (Some("assistant"), _) => {
-            if size != Some(7) || !key(&target["address"]) || !valid_source(&target["source"]) {
-                return Err(invalid("An assistant needs exactly kind='assistant', groupId and userId (decimal strings), address, RFC3339 start and end, and source. Use source={knowledgeBaseId:42} with the actual positive integer ID or source={repository:'org/repo'}, never an empty source."));
-            }
-            positive_id(&target["groupId"])?;
-            let user = positive_id(&target["userId"])?
-                .parse::<i32>()
-                .map_err(|_| invalid("Invalid assistant user ID"))?;
-            let time = |field: &str| {
-                target[field]
-                    .as_str()
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .ok_or_else(|| invalid("Specify RFC3339 start and end timestamps"))
-            };
-            let span = time("end")? - time("start")?;
-            if span <= TimeDelta::zero() || span > TimeDelta::days(31) {
-                return Err(invalid("Specify a nonempty window of at most 31 days"));
-            }
-            Ok(format!("assistant:{user}"))
-        }
-        (Some("agent"), _) => Err(invalid("An agent needs exactly kind, teamId (positive integer) and instanceId (directory string)")),
-        (Some("external"), _) => Err(invalid("An external service needs exactly kind, projectId (positive decimal string), agentId and approvedText (approved strings)")),
-        _ => Err(invalid("Set kind to agent, assistant or external on every target and peer")),
+fn address(value: &Value) -> Option<Address<'_>> {
+    let token = |field: &str| value[field].as_str().filter(|id| receipts::valid_key(id));
+    match value["kind"].as_str()? {
+        "agent" => Some(Address::Agent {
+            team_id: value["teamId"].as_i64().filter(|&id| id > 0)?,
+            instance_id: token("instanceId")?,
+        }),
+        "assistant" => Some(Address::Assistant {
+            group_id: positive_id(&value["groupId"]).ok()?,
+            user_id: positive_id(&value["userId"])
+                .ok()
+                .filter(|id| id.parse::<i32>().is_ok())?,
+            address: token("address")?,
+        }),
+        "external" => Some(Address::External {
+            project_id: positive_id(&value["projectId"]).ok()?,
+            agent_id: token("agentId")?,
+        }),
+        _ => None,
     }
 }
 
-fn validate_targets(args: &Value) -> Result<(), AppIpcError> {
+// Only these fields are common to the request and its public reply.
+#[derive(serde::Serialize)]
+struct ReplyIdentity<'a> {
+    address: Address<'a>,
+    capability: Option<&'a str>,
+}
+
+fn target_identity(target: &Value) -> Result<ReplyIdentity<'_>, AppIpcError> {
+    let size = target.as_object().map(|fields| fields.len());
+    let recipient = address(target).ok_or_else(|| invalid("Invalid A2A address"))?;
+    match recipient {
+        Address::Agent { .. } if size == Some(3) => {}
+        Address::External { .. } if size == Some(4) && text(&target["approvedText"]) => {}
+        Address::Assistant { .. } => {
+            let capability = target.get("capability");
+            if size != Some(4 + usize::from(capability.is_some())) {
+                return Err(invalid("Use only the member directory target and an optional capability."));
+            }
+            if let Some(capability) = capability {
+                validate_capability(capability)?;
+            }
+        }
+        _ => return Err(invalid("Use the exact target from find_agents or the approved external target with projectId, agentId and approvedText.")),
+    }
+    Ok(ReplyIdentity {
+        address: recipient,
+        capability: target["capability"]["kind"].as_str(),
+    })
+}
+
+fn validate_targets(args: &Value) -> Result<Receipt, AppIpcError> {
     let targets = args["targets"]
         .as_array()
         .filter(|targets| (1..=24).contains(&targets.len()))
@@ -327,19 +348,34 @@ fn validate_targets(args: &Value) -> Result<(), AppIpcError> {
         ));
     }
     let mut seen = BTreeSet::new();
-    for target in targets.iter().chain(peers) {
-        if !seen.insert(target_id(target)?) {
+    let mut direct = Vec::with_capacity(targets.len());
+    let mut candidates = BTreeSet::new();
+    for (index, target) in targets.iter().chain(peers).enumerate() {
+        let recipient = target_identity(target)?;
+        if !seen.insert(recipient.address.identity()) {
             return Err(invalid("Use distinct agent targets and peers"));
         }
+        if index < targets.len() {
+            direct.push(recipient);
+        } else {
+            candidates.insert(scope::digest(json!(recipient)));
+        }
     }
-    Ok(())
+    Ok(Receipt {
+        targets: scope::digest(json!(direct)),
+        peers: candidates,
+        require_all_peers: args["requireAllPeers"] == true,
+        context_id: args["contextId"].as_str().map(str::to_owned),
+    })
 }
 
 fn rpc(method: &str, params: Value) -> Value {
-    json!({"jsonrpc":"2.0","id":Uuid::new_v4(),"method":method,"params":params})
+    let mut request = json!({"jsonrpc":"2.0","id":Uuid::new_v4(),"method":method});
+    request["params"] = params;
+    request
 }
 
-fn send_request(args: &Value, device: &str, scope: &str) -> Result<Value, AppIpcError> {
+fn send_request(args: &Value, device: &str, scope: &str) -> Result<(Value, Receipt), AppIpcError> {
     if !args.as_object().is_some_and(|fields| {
         fields.keys().all(|field| {
             matches!(
@@ -348,27 +384,32 @@ fn send_request(args: &Value, device: &str, scope: &str) -> Result<Value, AppIpc
             )
         })
     }) || !key(&args["requestId"])
-        || !text(&args["message"])
+        || !valid_content(&args["message"])
         || args.get("contextId").is_some_and(|id| !key(id))
     {
         return Err(invalid(
             "Specify a unique requestId, message, targets and optional contextId and peers",
         ));
     }
-    validate_targets(args)?;
-    let mut route = json!({"deviceId":device,"targets":args["targets"]});
+    let receipt = validate_targets(args)?;
+    let mut route = json!({"data":{"deviceId":device,"targets":args["targets"]}});
     if let Some(peers) = args.get("peers") {
-        route["peers"] = peers.clone();
+        route["data"]["peers"] = peers.clone();
         if args["requireAllPeers"] == true {
-            route["requireAllPeers"] = json!(true);
+            route["data"]["requireAllPeers"] = json!(true);
         }
     }
-    let mut message = json!({"role":"ROLE_USER","messageId":scope::message_id(scope,&args["requestId"]),
-        "parts":[{"text":args["message"]},{"data":route}]});
+    let mut parts = match &args["message"] {
+        Value::Array(parts) => parts.clone(),
+        text => vec![json!({"text":text})],
+    };
+    parts.push(route);
+    let mut params = json!({"message":{"role":"ROLE_USER","messageId":scope::message_id(scope,&args["requestId"])}});
+    params["message"]["parts"] = Value::Array(parts);
     if let Some(id) = args.get("contextId") {
-        message["contextId"] = id.clone();
+        params["message"]["contextId"] = id.clone();
     }
-    Ok(rpc("SendMessage", json!({"message":message})))
+    Ok((rpc("SendMessage", params), receipt))
 }
 
 fn task_request(name: &str, args: &Value) -> Result<Value, AppIpcError> {
@@ -383,50 +424,38 @@ fn task_request(name: &str, args: &Value) -> Result<Value, AppIpcError> {
     Ok(rpc(method, args.clone()))
 }
 
-fn valid_result(result: &Value, expected: Option<&Value>) -> bool {
-    let exact = |field: &str| expected.is_none_or(|target| target[field] == result[field]);
-    let Some(fields) = result.as_object() else {
-        return false;
-    };
-    if !result["name"].is_string() || !exact("kind") {
-        return false;
-    }
-    match result["kind"].as_str() {
-        Some("assistant") => {
-            fields.len() == 7
-                && positive_id(&result["groupId"]).is_ok()
-                && exact("groupId")
-                && positive_id(&result["userId"]).is_ok()
-                && exact("userId")
-                && key(&result["address"])
-                && exact("address")
+fn reply_identity(result: &Value) -> Option<ReplyIdentity<'_>> {
+    let fields = result.as_object()?;
+    result["name"].as_str()?;
+    let recipient = address(result)?;
+    let count = match recipient {
+        Address::Assistant { .. } if fields.contains_key("items") => {
+            return (fields.len() == 7
                 && result["items"].is_array()
-                && result["truncated"].is_boolean()
+                && result["truncated"].is_boolean())
+            .then_some(ReplyIdentity {
+                address: recipient,
+                capability: Some("publishedReferences"),
+            });
         }
-        Some("agent") => {
-            fields.len() == 5 + usize::from(fields.contains_key("delegations"))
-                && text(&result["answer"])
-                && result["teamId"].as_i64().is_some_and(|id| id > 0)
-                && exact("teamId")
-                && key(&result["instanceId"])
-                && exact("instanceId")
+        Address::Assistant { .. } => 6,
+        Address::Agent { .. } => 5 + usize::from(fields.contains_key("delegations")),
+        Address::External { .. } => {
+            return (fields.len() == 5 && text(&result["answer"])).then_some(ReplyIdentity {
+                address: recipient,
+                capability: None,
+            });
         }
-        Some("external") => {
-            fields.len() == 5
-                && text(&result["answer"])
-                && positive_id(&result["projectId"]).is_ok()
-                && exact("projectId")
-                && key(&result["agentId"])
-                && exact("agentId")
-        }
-        _ => false,
-    }
+    };
+    (fields.len() == count && valid_content(&result["answer"])).then_some(ReplyIdentity {
+        address: recipient,
+        capability: None,
+    })
 }
 
-fn valid_delegations(result: &Value, sent: &Value) -> bool {
-    let required = sent["requireAllPeers"] == true;
+fn valid_delegations(result: &Value, sent: &Receipt) -> bool {
     let Some(delegations) = result.get("delegations") else {
-        return !required;
+        return !sent.require_all_peers;
     };
     let Some(replies) = delegations
         .as_array()
@@ -434,37 +463,21 @@ fn valid_delegations(result: &Value, sent: &Value) -> bool {
     else {
         return false;
     };
-    if required
-        && sent["peers"]
-            .as_array()
-            .is_none_or(|peers| peers.len() != replies.len())
-    {
+    if sent.require_all_peers && sent.peers.len() != replies.len() {
         return false;
     }
     let mut seen = BTreeSet::new();
     replies.iter().all(|reply| {
-        if reply.get("delegations").is_some() || !valid_result(reply, None) {
+        let Some(identity) = reply_identity(reply) else {
             return false;
-        }
-        let identity = match reply["kind"].as_str() {
-            Some("assistant") => ("assistant", reply["userId"].as_str().unwrap(), "", 0),
-            Some("agent") => ("agent", "", "", reply["teamId"].as_i64().unwrap()),
-            _ => (
-                "external",
-                reply["agentId"].as_str().unwrap(),
-                reply["projectId"].as_str().unwrap(),
-                0,
-            ),
         };
-        seen.insert(identity)
-            && (sent.get("targets").is_none()
-                || sent["peers"]
-                    .as_array()
-                    .is_some_and(|peers| peers.iter().any(|peer| valid_result(reply, Some(peer)))))
+        reply.get("delegations").is_none()
+            && sent.peers.contains(&scope::digest(json!(identity)))
+            && seen.insert(identity.address)
     })
 }
 
-fn completed_artifact(task: &Value, sent: &Value) -> bool {
+fn completed_artifact(task: &Value, sent: &Receipt) -> bool {
     let Some([artifact]) = task["artifacts"].as_array().map(Vec::as_slice) else {
         return false;
     };
@@ -474,20 +487,33 @@ fn completed_artifact(task: &Value, sent: &Value) -> bool {
     let Some(results) = part["data"]["results"].as_array() else {
         return false;
     };
-    let targets = sent["targets"].as_array();
-    key(&artifact["artifactId"])
-        && part.as_object().is_some_and(|fields| fields.len() == 1)
-        && part["data"]
+    if !key(&artifact["artifactId"])
+        || !part.as_object().is_some_and(|fields| fields.len() == 1)
+        || !part["data"]
             .as_object()
             .is_some_and(|fields| fields.len() == 1)
-        && (1..=24).contains(&results.len())
-        && targets.is_none_or(|list| list.len() == results.len())
-        && results.iter().enumerate().all(|(i, result)| {
-            valid_result(result, targets.map(|list| &list[i])) && valid_delegations(result, sent)
-        })
+        || !(1..=24).contains(&results.len())
+    {
+        return false;
+    }
+    let mut direct = Vec::with_capacity(results.len());
+    for result in results {
+        let Some(identity) = reply_identity(result) else {
+            return false;
+        };
+        if !valid_delegations(result, sent) {
+            return false;
+        }
+        direct.push(identity);
+    }
+    scope::digest(json!(direct)) == sent.targets
 }
 
-fn task_response(request: &Value, mut response: Value, sent: &Value) -> Result<Value, AppIpcError> {
+fn task_response(
+    request: &Value,
+    mut response: Value,
+    sent: &Receipt,
+) -> Result<Value, AppIpcError> {
     let task = &response["result"]["task"];
     let status = &task["status"];
     let valid = match status["state"].as_str() {
@@ -515,13 +541,13 @@ fn task_response(request: &Value, mut response: Value, sent: &Value) -> Result<V
             .get("id")
             .is_some_and(|id| *id != task["id"])
         || sent
-            .get("contextId")
-            .is_some_and(|id| *id != task["contextId"])
+            .context_id
+            .as_deref()
+            .is_some_and(|id| task["contextId"] != id)
         || status.get("message").is_some_and(|message| {
             message["role"] != "ROLE_AGENT"
-                || !message["parts"].as_array().is_some_and(
-                    |parts| matches!(parts.as_slice(), [part] if part["text"].is_string()),
-                )
+                || !message["parts"].is_array()
+                || !valid_content(&message["parts"])
         })
     {
         return Err(invalid("Missing or mismatched A2A task"));
@@ -532,9 +558,9 @@ fn task_response(request: &Value, mut response: Value, sent: &Value) -> Result<V
         .as_array()
         .is_some_and(|results| {
             results.iter().any(|r| {
-                r["kind"] == "assistant"
+                r.get("items").is_some()
                     || r["delegations"].as_array().is_some_and(|replies| {
-                        replies.iter().any(|reply| reply["kind"] == "assistant")
+                        replies.iter().any(|reply| reply.get("items").is_some())
                     })
             })
         })
@@ -564,7 +590,7 @@ fn read_unavailable() -> AppIpcError {
 async fn submit(
     connection: &ConnectionConfig,
     request: &Value,
-    sent: &Value,
+    sent: &Receipt,
 ) -> Result<Value, AppIpcError> {
     let response =
         RuntimeWorkRpcHandler::runtime_request_builder(connection, Method::POST, ENDPOINT)?
@@ -588,11 +614,11 @@ async fn submit(
     // opaque 404: neither recipient existence nor the mismatch is disclosed.
     if response.status().as_u16() == 404
         && request["method"] == "SendMessage"
-        && sent.get("contextId").is_some()
+        && sent.context_id.is_some()
     {
         return Err(AppIpcError::new(
             "not_found",
-            "Recipient or context unavailable. A context is valid only for unchanged targets and peers. A different authorized route requires a new requestId without contextId.",
+            "Recipient or context unavailable. A context is valid only for unchanged targets, capabilities and peers. A different authorized route requires a new requestId without contextId.",
         ));
     }
     if request["method"] == "GetTask" && matches!(response.status().as_u16(), 502..=504) {
@@ -616,7 +642,7 @@ impl RuntimeWorkRpcHandler {
         authorize: impl Fn() -> F,
         connection: &ConnectionConfig,
         name: &str,
-        args: &Value,
+        sent: &Receipt,
         mut result: Value,
     ) -> Result<Value, AppIpcError> {
         // Only refresh the accepted task. Never repeat delivery on a slow recipient.
@@ -624,10 +650,7 @@ impl RuntimeWorkRpcHandler {
         // synthesis. Await the shared task here: returning a working receipt
         // after one short read window can end the caller's turn before any
         // real replies arrive. Reauthorize on each bounded, spaced read.
-        let coordinated = name == "send_agent_message"
-            && args["peers"]
-                .as_array()
-                .is_some_and(|peers| !peers.is_empty());
+        let coordinated = name == "send_agent_message" && !sent.peers.is_empty();
         // The backend starts the coordination clock only after accepting
         // the message. Allow for the submission timeout, while bounding
         // the total even if local authorization was unusually slow.
@@ -666,7 +689,7 @@ impl RuntimeWorkRpcHandler {
                 tokio::time::sleep_until(at).await;
                 authorize().await?;
                 let request = rpc("GetTask", json!({"id":result["id"]}));
-                submit(connection, &request, args).await
+                submit(connection, &request, sent).await
             };
             let Ok(updated) = tokio::time::timeout_at(deadline, refresh).await else {
                 break;
@@ -703,17 +726,15 @@ impl RuntimeWorkRpcHandler {
             return directory_cards(args, page);
         }
         let scope = self.agent_scope(identity, connection)?;
-        let receipt;
-        let mut sent = args;
-        let mut result = if name == "send_agent_message" {
-            let request = send_request(args, &self.device_id, &scope)?;
+        let (mut result, sent) = if name == "send_agent_message" {
+            let (request, sent) = send_request(args, &self.device_id, &scope)?;
             if let Some(id) = args.get("contextId") {
                 scope::require_binding(store, &scope, "contextId", id)?;
             }
             self.require_external_approval(identity, command, args)?;
-            let task = submit(connection, &request, args).await?;
-            scope::remember(store, &scope, &task, args)?;
-            task
+            let task = submit(connection, &request, &sent).await?;
+            scope::remember(store, &scope, &task, &sent)?;
+            (task, sent)
         } else {
             let request = if name == "get_agent_task"
                 && key(&args["requestId"])
@@ -724,16 +745,13 @@ impl RuntimeWorkRpcHandler {
             } else {
                 task_request(name, args)?
             };
-            receipt = scope::require_binding(store, &scope, "id", &request["params"]["id"])?;
-            if receipt.is_object() {
-                sent = &receipt;
-            }
-            let task = submit(connection, &request, sent).await?;
+            let sent = scope::require_receipt(store, &scope, &request["params"]["id"])?;
+            let task = submit(connection, &request, &sent).await?;
             scope::require_binding(store, &scope, "contextId", &task["contextId"])?;
-            task
+            (task, sent)
         };
         if matches!(name, "send_agent_message" | "get_agent_task") {
-            result = Self::refresh_accepted_task(start, authorize, connection, name, sent, result)
+            result = Self::refresh_accepted_task(start, authorize, connection, name, &sent, result)
                 .await?;
         }
         authorize().await?;
@@ -760,9 +778,9 @@ impl RuntimeWorkRpcHandler {
                 });
                 let mut follow_up = json!({
                     "contextId":result["contextId"],
-                    "routing":"This context is bound to unchanged targets, peers and participation mode. A different authorized route has no contextId. Each new message needs a new requestId. External approvals do not carry over."
+                    "routing":"This context is bound to unchanged targets, capabilities, peers and participation mode. A different authorized route has no contextId. Each new message needs a new requestId. External approvals do not carry over."
                 });
-                if sent["requireAllPeers"] == true {
+                if sent.require_all_peers {
                     follow_up["requireAllPeers"] = json!(true);
                 }
                 if direct_only {

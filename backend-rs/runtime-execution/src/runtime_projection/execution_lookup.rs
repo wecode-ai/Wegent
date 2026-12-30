@@ -3,7 +3,10 @@
 
 //! Bound execution lookups shared by streaming and terminal observations.
 
-use super::{ExecutionRow, execution_conversation_task_id};
+use super::{
+    ChatProjectionDevices, ExecutionRow, execution_conversation_task_id,
+    streaming_candidate_statement,
+};
 use crate::execution_aggregate::CAPACITY_STATUSES;
 use crate::sql_support::StatementArg;
 use brz_mysql::{MysqlResult, MysqlTransaction};
@@ -269,4 +272,55 @@ pub async fn execution_for_runtime<T: MysqlTransaction>(
     Ok(rows
         .into_iter()
         .find(|row| execution_matches_runtime_task(row, task_id)))
+}
+
+// Check the unfiltered SQL result: a collation-only match can be rejected later.
+// Creation and completion may settle a reply or restore an activity before recovery.
+pub(super) fn can_reuse_miss(
+    identity: &super::RuntimeIdentity<'_>,
+    first: Option<&ExecutionRow>,
+) -> bool {
+    first.is_none()
+        && !super::non_binding_runtime_event(identity.event_name)
+        && !identity.runtime_task_id.ends_with("-manager-initial")
+        && !matches!(
+            identity.event_name,
+            "response.created" | "response.completed"
+        )
+        && identity.transaction_options().isolation_level.is_none()
+}
+
+impl ChatProjectionDevices<'_> {
+    pub(super) async fn streaming_candidate(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        task: &str,
+        missed_ids: Option<&[String]>,
+    ) -> MysqlResult<(Option<i64>, bool)> {
+        let args = self
+            .chat_ids
+            .iter()
+            .cloned()
+            .chain(std::iter::once(task.to_owned()))
+            .map(StatementArg::Str)
+            .collect::<Vec<_>>();
+        let sql = streaming_candidate_statement(self.chat_ids.len());
+        // Only record routes have already revalidated ownership and all aliases.
+        if missed_ids.is_none() || self.owner_ids.as_deref() != missed_ids {
+            return Ok((tx.fetch_optional(sql, args).await?, false));
+        }
+        // project() starts a root transaction. With no per-transaction override
+        // it inherits this session's isolation. The scalar subquery returns the
+        // isolation even on a miss, without an extra database round trip.
+        let candidate: Option<(Option<i64>, String)> = tx
+            .fetch_optional(
+                format!("SELECT ({sql}) AS candidate_id, @@session.transaction_isolation AS session_isolation"),
+                args,
+            )
+            .await?;
+        Ok(match candidate {
+            Some((id, isolation)) => (id, isolation == "REPEATABLE-READ"),
+            None => (None, false),
+        })
+    }
 }

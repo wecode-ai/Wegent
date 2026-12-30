@@ -71,6 +71,33 @@ test('passive MCP App discovery uses background capacity', () => {
   ).toBe('foreground')
 })
 
+test('a queue deadline expires before dispatch and cannot run later when capacity returns', async () => {
+  const locks = createTestWebLocks()
+  const hold = deferred()
+  const active = [0, 1].map(() =>
+    scheduleDshRequest('background', () => hold.promise, undefined, locks)
+  )
+  const dispatch = vi.fn(async () => 'ready')
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+  try {
+    const queued = scheduleDshRequest('background', dispatch, undefined, locks)
+    const cause = new DOMException('arbitrary browser wording', 'TimeoutError')
+    deadline.abort(cause)
+    await expect(queued).rejects.toMatchObject({
+      name: 'TimeoutError',
+      code: 'background_queue_timeout',
+      cause,
+    })
+  } finally {
+    timeout.mockRestore()
+    hold.resolve()
+    await Promise.all(active)
+  }
+  await expect(scheduleDshRequest('background', dispatch, undefined, locks)).resolves.toBe('ready')
+  expect(dispatch).toHaveBeenCalledOnce()
+})
+
 test('queued cancellation never dispatches and failures release capacity', async () => {
   const locks = createTestWebLocks()
   const hold = deferred()
