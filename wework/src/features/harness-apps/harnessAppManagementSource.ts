@@ -1,20 +1,16 @@
-import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
+import {
+  harnessAppsApi,
+  isSmartAppCleanupFailure,
+  type HarnessAppInstallation,
+} from '@/api/local/harnessApps'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getSmartAppErrorMessage, type SmartAppTranslate } from '@/lib/smart-app-error-message'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
-import {
-  harnessAppRoute,
-  openHarnessAppTab,
-  registerHarnessAppTab,
-  unregisterHarnessAppTab,
-} from './harnessAppTabs'
+import { openHarnessAppTab } from './harnessAppTabs'
 import { stopHarnessAppTabs } from './harnessAppLaunchState'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
-import {
-  isHarnessAppRuntimeOperationPending,
-  runHarnessAppRuntimeOperation,
-} from './harnessAppRuntimeOperations'
+import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
 
 export interface HarnessAppManagementOptions {
   installations: HarnessAppInstallation[]
@@ -58,7 +54,6 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
   }
   const listeners = new Set<() => void>()
   let generation = 0
-  let registered = false
   let deferredBusy = false
   let deferredError = false
   const emit = () => listeners.forEach(listener => listener())
@@ -96,26 +91,12 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
       return
     }
     onError(null)
-    // A retained management page may have republished its old running
-    // snapshot before refreshing. Do not mount that stopped runtime's URL
-    // while the new launcher is still registering and handing off routes.
-    // An existing tab or operation owns its registration even if this
-    // management snapshot has not received the running update yet.
-    if (
-      installation.state !== 'running' &&
-      !isHarnessAppRuntimeOperationPending(installation.id) &&
-      !workspaceTabs.tabs.some(tab => tab.contentRoute === harnessAppRoute(installation.id))
-    ) {
-      unregisterHarnessAppTab(installation.id)
-    }
+    // Only the launch actor can publish a URL after checking the live runtime.
     openHarnessAppTab(workspaceTabs, installation)
   }
   const open = (installation: HarnessAppInstallation) => {
     const { workspaceTabs } = input
     if (!installation.webUrl) return
-    if (!isHarnessAppRuntimeOperationPending(installation.id)) {
-      registerHarnessAppTab(installation)
-    }
     openHarnessAppTab(workspaceTabs, installation)
   }
   const stop = async (
@@ -130,8 +111,20 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     onError(null)
     try {
       await runHarnessAppRuntimeOperation(installation.id, async () => {
-        const retained = await operation?.()
-        if (!operation) await harnessAppsApi.stop(installation.id)
+        let retained
+        try {
+          retained = await operation?.()
+          if (!operation) await harnessAppsApi.stop(installation.id)
+        } catch (error) {
+          // A stopped process cannot serve its old pages, even if route cleanup failed.
+          if (
+            (!operation || isSmartAppCleanupFailure(error)) &&
+            (await window.weworkElectronLifecycle?.smartAppWindow?.('stopped', installation.id))
+          ) {
+            stopHarnessAppTabs(installation.id, workspaceTabs.closeTabs)
+          }
+          throw error
+        }
         stopHarnessAppTabs(installation.id, workspaceTabs.closeTabs)
         await window.weworkElectronLifecycle?.smartAppWindow?.('stopped', installation.id)
         if (retained)
@@ -198,7 +191,6 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
         deferredBusy = snapshot.busyInstallationId !== null
         deferredError = snapshot.error !== null
         snapshot = { ...snapshot, busyInstallationId: null, error: null }
-        registered = false
       }
       input = next
       if (deferredBusy) {
@@ -221,24 +213,8 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
         }
         emit()
       }
-      if (!registered || catalogChanged) {
-        // The lifecycle owner completes token handoff before a tab may use a running URL.
-        snapshot.installations
-          .filter(
-            installation =>
-              installation.state === 'running' &&
-              installation.webUrl &&
-              !isHarnessAppRuntimeOperationPending(installation.id)
-          )
-          .forEach(registerHarnessAppTab)
-        registered = true
-      }
       return () => {
         listeners.delete(notify)
-        queueMicrotask(() => {
-          if (listeners.size) return
-          registered = false
-        })
       }
     },
     changeModel,

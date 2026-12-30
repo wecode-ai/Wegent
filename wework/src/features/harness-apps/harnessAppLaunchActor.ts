@@ -1,4 +1,4 @@
-import { harnessAppsApi, UnconfirmedSmartAppStart } from '@/api/local/harnessApps'
+import { harnessAppsApi, hostOwnsStartRoutes } from '@/api/local/harnessApps'
 import {
   beginHarnessAppLaunch,
   completeHarnessAppLaunch,
@@ -176,7 +176,7 @@ export function createHarnessAppLaunchActor(installationId: string) {
             errorName: error instanceof Error ? error.name : 'unknown',
           })}`
         )
-        if (error instanceof UnconfirmedSmartAppStart) throw error
+        if (hostOwnsStartRoutes(error)) throw error
         if (started) {
           await harnessAppsApi.stop(installationId)
           unregisterHarnessAppTab(installationId)

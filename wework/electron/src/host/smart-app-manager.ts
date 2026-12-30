@@ -7,6 +7,7 @@ import type {
   WorkbenchRuntimeLaunch,
   WorkbenchRuntimeSnapshot,
 } from '../runtime/workbench-runtime.js'
+import { HostCapabilityError } from './capability-router.js'
 import { cloudFetch } from './cloud-http.js'
 import {
   materializeManifestPackages,
@@ -592,6 +593,10 @@ export class SmartAppManager {
       if (decision && !decisionRoute) throw new Error('Missing Smart app decision route')
       if (additional.length && additional.length !== additionalModels.length)
         throw new Error('Smart app model route count does not match')
+      if (proxy) this.storeProxyToken(installation.id, proxy)
+      if (additional.length) this.storeAdditionalProxyTokens(installation.id, additional)
+      if (context) this.storeContextToken(installation.id, context)
+      if (decision) this.storeDecisionToken(installation.id, decision)
       let opened = false
       try {
         const prepared = await prepareWorkbenchDshLaunch({
@@ -624,10 +629,6 @@ export class SmartAppManager {
         installation.runtimeVersion = prepared.version
         installation.error = null
         await this.writeRegistry(installations)
-        if (proxy) this.storeProxyToken(installation.id, proxy)
-        if (additional.length) this.storeAdditionalProxyTokens(installation.id, additional)
-        if (context) this.storeContextToken(installation.id, context)
-        if (decision) this.storeDecisionToken(installation.id, decision)
         if (input.startupId)
           this.startups.set(installation.id, {
             id: input.startupId,
@@ -636,12 +637,21 @@ export class SmartAppManager {
           })
         return installation
       } catch (error) {
-        if (opened) await runtimeHost.close(id)
-        installation.state = 'failed'
-        installation.webUrl = null
-        installation.error = error instanceof Error ? error.message : String(error)
-        await this.writeRegistry(installations)
-        throw error
+        const message = error instanceof Error ? error.message : String(error)
+        try {
+          if (opened) await runtimeHost.close(id)
+          installation.state = 'failed'
+          installation.webUrl = null
+          installation.error = message
+          await this.unregisterRoutes(installation.id, runtimeHost)
+          await this.writeRegistry(installations)
+        } catch (cleanup) {
+          throw new HostCapabilityError(
+            'smart_app_start_failed',
+            message + ' (' + String(cleanup) + ')'
+          )
+        }
+        throw new HostCapabilityError('smart_app_start_failed', message)
       }
     })
   }
@@ -679,25 +689,26 @@ export class SmartAppManager {
 
   private async closeApps(ids: Set<string>) {
     const failures = new Map<string, unknown>()
+    const closed = new Set<string>()
     // Seal the batch before starting I/O. Later arrivals form the next batch.
     if (this.pendingStops?.ids === ids) this.pendingStops = undefined
     for (const id of ids) {
       try {
         const host = this.requiredRuntimeHost()
         await host.close(tabId(id))
+        closed.add(id)
         this.startups.delete(id)
         await this.unregisterRoutes(id, host)
       } catch (error) {
         failures.set(id, error)
       }
     }
-    if (failures.size === ids.size) return failures
+    if (!closed.size) return failures
     const installations = await this.readRegistry()
     let changed = false
     for (const installation of installations) {
       if (
-        !ids.has(installation.id) ||
-        failures.has(installation.id) ||
+        !closed.has(installation.id) ||
         (installation.state === 'installed' && !installation.webUrl && !installation.error)
       )
         continue
@@ -895,7 +906,10 @@ export class SmartAppManager {
     if (pending.length) this.additionalProxyTokens.set(id, pending)
     else this.additionalProxyTokens.delete(id)
     if (pending.length || [primary, context, decision].some(result => result.status === 'rejected'))
-      throw new Error('Could not release all Smart app routes')
+      throw new HostCapabilityError(
+        'smart_app_cleanup_failed',
+        'Could not release all Smart app routes'
+      )
   }
 
   storeProxyToken(installationId: string, token: string): void {

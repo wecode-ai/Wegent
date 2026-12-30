@@ -42,6 +42,57 @@ afterEach(async () => {
 })
 
 describe('SmartAppManager', () => {
+  test('releases routes if the owning window closes before startup fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workbench-start-'))
+    roots.push(root)
+    const preparing = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const prepare = vi
+      .spyOn(workbenchDshRuntime, 'prepareWorkbenchDshLaunch')
+      .mockImplementationOnce(async () => {
+        preparing.resolve()
+        await resume.promise
+        throw new Error('Preparation failed')
+      })
+    const windows = new SmartAppWindows()
+    const active = new Set(['primary'])
+    const manager = createManager(
+      root,
+      undefined,
+      {},
+      {
+        open: vi.fn(),
+        close: vi.fn(),
+        runtime: () => null,
+        unregister: async (_kind, token) => {
+          if (!active.delete(token)) throw new Error('Duplicate release')
+        },
+      }
+    )
+    try {
+      const archivePath = await createSmartAppArchive(root, validManifest())
+      const preview = await manager.preview(archivePath)
+      const { id } = await manager.install({ archivePath, expectedSha256: preview.sha256 })
+      windows.setMainReady(true)
+      windows.retain(2, id)
+      const start = manager.start({ installationId: id, proxyToken: 'primary' })
+      await Promise.race([preparing.promise, start])
+      const cleanup = windows.stopUnused(windows.takeUnused(windows.close(2)), key =>
+        manager.stop(key)
+      )
+      resume.resolve()
+      await expect(start).rejects.toMatchObject({
+        code: 'smart_app_start_failed',
+        message: 'Preparation failed',
+      })
+      expect(await cleanup).toEqual({ stopped: [id], failed: [] })
+      expect(active.size).toBe(0)
+    } finally {
+      resume.resolve()
+      prepare.mockRestore()
+    }
+  })
+
   test('keeps only unconfirmed routes when the cleanup renderer is replaced', async () => {
     const root = await mkdtemp(join(tmpdir(), 'workbench-release-'))
     roots.push(root)

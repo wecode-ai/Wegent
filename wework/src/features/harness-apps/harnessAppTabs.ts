@@ -11,18 +11,6 @@ export function harnessAppRoute(installationId: string): string {
   return `/app/${encodeURIComponent(harnessAppKey(installationId))}`
 }
 
-export function registerHarnessAppTab(installation: HarnessAppInstallation): string {
-  const key = harnessAppKey(installation.id)
-  if (!installation.webUrl) throw new Error('Harness app is not running')
-  const { launch } = getHarnessAppTabState(installation.id)
-  if (launch?.status === 'stopped') return key
-  updateHarnessAppTabState(installation.id, {
-    installation,
-    launch: installation.state === 'running' && launch?.status === 'failed' ? null : launch,
-  })
-  return key
-}
-
 export function unregisterHarnessAppTab(installationId: string): void {
   updateHarnessAppTabState(installationId, { installation: null })
 }

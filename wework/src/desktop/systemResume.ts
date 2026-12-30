@@ -4,7 +4,10 @@ declare global {
   interface Window {
     weworkElectronLifecycle?: {
       restoreSmartAppWindows?(ids: string[]): Promise<void>
-      stopUnusedSmartApps?(ids: string[]): Promise<{ stopped: string[]; failed: string[] }>
+      stopUnusedSmartApps?(
+        ids: string[],
+        releaseTabs?: boolean
+      ): Promise<{ stopped: string[]; failed: string[] }>
       smartAppWindow?(
         action:
           | 'retain'

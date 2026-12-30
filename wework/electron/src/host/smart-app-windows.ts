@@ -48,7 +48,11 @@ export class SmartAppWindows {
   }
 
   claimCleanup(id: string): boolean {
-    if (!this.mainReady || this.restoringWindows || !this.unused(id)) return false
+    if (!this.unused(id)) return false
+    if (!this.mainReady || this.restoringWindows) {
+      this.pending.add(id)
+      return false
+    }
     this.cleaning.add(id)
     return true
   }

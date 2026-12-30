@@ -1,10 +1,25 @@
 import { observeOperation } from '@/telemetry/observeOperation'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
-import { DesktopHostTransportError, invokeDesktopHost } from '@/api/dsh/desktopHost'
+import {
+  DesktopHostError,
+  DesktopHostTransportError,
+  invokeDesktopHost,
+} from '@/api/dsh/desktopHost'
 
 // The runtime may already be using its routes. Only a confirmed failed start
 // or last-owner cleanup can release them.
 export class UnconfirmedSmartAppStart extends Error {}
+
+export function hostOwnsStartRoutes(error: unknown) {
+  return (
+    error instanceof UnconfirmedSmartAppStart ||
+    (error instanceof DesktopHostError && error.code === 'smart_app_start_failed')
+  )
+}
+
+export function isSmartAppCleanupFailure(error: unknown) {
+  return error instanceof DesktopHostError && error.code === 'smart_app_cleanup_failed'
+}
 
 async function recoverStart(error: unknown, installationId: string, startupId: string) {
   if (!(error instanceof DesktopHostTransportError)) throw error

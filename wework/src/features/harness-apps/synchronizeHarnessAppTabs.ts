@@ -37,6 +37,21 @@ export function releaseHarnessAppPreview(preview: { installationId: string; view
   return updateWindow(preview.installationId, 'release-preview', preview.viewId)
 }
 
+// Native window closure and closing several tabs share a single host transaction.
+function stopUnused(ids: string[], releaseTabs = false) {
+  void releaseUnusedRuntimes(ids, async claimed => {
+    const stop = window.weworkElectronLifecycle?.stopUnusedSmartApps
+    if (!stop) throw new Error('Smart app window tracking is unavailable')
+    // A busy launch can finish after the same tab has already reopened.
+    const targets = releaseTabs ? claimed.filter(id => !current?.has(id)) : claimed
+    if (!targets.length) return
+    const { stopped, failed } = await stop(targets, releaseTabs)
+    for (const installationId of stopped)
+      notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
+    if (failed.length) throw new Error(`Failed to stop ${failed.length} unused Smart apps`)
+  }).catch(error => console.error('[Wework] Smart app cleanup failed', error))
+}
+
 /** The current renderer owns one set, even across account/session replacement. */
 let current: ReadonlySet<string> | undefined
 let owner: object | undefined
@@ -64,18 +79,7 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
   })
   const unsubscribe =
     label === 'main'
-      ? window.weworkElectronLifecycle?.onSmartAppsUnused?.(ids => {
-          // A native window close can destroy its renderer without a tab action.
-          // Recheck under the same lock in case another window has since opened.
-          void releaseUnusedRuntimes(ids, async claimed => {
-            const stop = window.weworkElectronLifecycle?.stopUnusedSmartApps
-            if (!stop) throw new Error('Smart app window tracking is unavailable')
-            const { stopped, failed } = await stop(claimed)
-            for (const installationId of stopped)
-              notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
-            if (failed.length) throw new Error(`Failed to stop ${failed.length} unused Smart apps`)
-          }).catch(error => console.error('[Wework] Smart app cleanup failed', error))
-        })
+      ? window.weworkElectronLifecycle?.onSmartAppsUnused?.(ids => stopUnused(ids))
       : undefined
   const synchronize = (next: ReadonlySet<string>) => {
     if (owner !== session || current === next) return
@@ -94,12 +98,15 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
     for (const id of next) {
       if (!current.has(id)) void updateWindow(id, 'retain')
     }
+    const removed: string[] = []
     for (const id of current) {
       if (next.has(id)) continue
       updateHarnessAppTabState(id, { installation: null, launch: null })
-      void updateWindow(id, 'release')
+      removed.push(id)
     }
     current = next
+    if (removed.length === 1) void updateWindow(removed[0], 'release')
+    else if (removed.length) stopUnused(removed, true)
   }
   return {
     update: (tabs: WorkspaceTab[]) => synchronize(workspaceAppInstallations(tabs)),

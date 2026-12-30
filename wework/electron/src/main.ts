@@ -2634,20 +2634,32 @@ function installIpc(): void {
         new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
       )
         throw new Error('Invalid Smart app window operation')
-      if (action === 'restore' || (action === 'unused' && label === 'main')) {
+      if (
+        action === 'restore' ||
+        action === 'release-tabs' ||
+        (action === 'unused' && label === 'main')
+      ) {
         if (
           !Array.isArray(installationId) ||
           !installationId.every(id => typeof id === 'string' && id.trim())
         )
           throw new Error('Invalid Smart app window snapshot')
-        if (action === 'unused') {
-          const manager = smartApps
-          if (!manager) throw new Error('Smart app manager is unavailable')
-          return smartAppWindows.stopUnused(installationId, id => manager.stop(id))
+        if (action === 'restore') {
+          if (label === 'main') smartAppWindows.setMainReady(true)
+          notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
+          return
         }
-        if (label === 'main') smartAppWindows.setMainReady(true)
-        notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
-        return
+        const manager = smartApps
+        if (!manager) throw new Error('Smart app manager is unavailable')
+        if (action === 'unused')
+          return smartAppWindows.stopUnused(installationId, id => manager.stop(id))
+        const unused = installationId.filter(id => smartAppWindows.release(event.sender.id, id))
+        if (label !== 'main') {
+          notifyUnusedSmartApps(unused)
+          return { stopped: [], failed: [] }
+        }
+        const claimed = unused.filter(id => smartAppWindows.claimCleanup(id))
+        return smartAppWindows.stopUnused(claimed, id => manager.stop(id))
       }
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')

@@ -1,9 +1,4 @@
-const operations = new Map<string, Promise<void>>()
 const lockName = (installationId: string) => `wework.smart-app.runtime:${installationId}`
-
-export function isHarnessAppRuntimeOperationPending(installationId: string): boolean {
-  return operations.has(installationId)
-}
 
 /**
  * Launch, token handoff and stop are one installation-owned lifecycle.
@@ -14,22 +9,7 @@ export function runHarnessAppRuntimeOperation<Result>(
   operation: () => Promise<Result>
 ): Promise<Result> {
   // The host and its model routes are shared by same-origin workbench windows.
-  // Keep local pending state for synchronous reopen checks, and serialize the
-  // entire handoff (not just the host's start/stop calls) across renderers.
-  const result = navigator.locks.request(lockName(installationId), operation)
-  return track(installationId, result)
-}
-
-function track<Result>(installationId: string, result: Promise<Result>) {
-  const settled = result.then(
-    () => undefined,
-    () => undefined
-  )
-  operations.set(installationId, settled)
-  void settled.then(() => {
-    if (operations.get(installationId) === settled) operations.delete(installationId)
-  })
-  return result
+  return navigator.locks.request(lockName(installationId), operation)
 }
 
 /** Reserve idle runtimes as a batch. A busy launch keeps its own queue and
@@ -51,7 +31,7 @@ export async function releaseUnusedRuntimes(
           resolve(Boolean(lock))
           return lock ? done : undefined
         })
-        jobs.push(track(id, hold.catch(reject)))
+        jobs.push(hold.catch(reject))
       })
   )
   try {

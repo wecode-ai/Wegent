@@ -45,7 +45,8 @@ contextBridge.exposeInMainWorld('weworkElectronClipboard', {
 
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
   restoreSmartAppWindows: (ids: string[]) => ipcRenderer.invoke('window:smart-app', 'restore', ids),
-  stopUnusedSmartApps: (ids: string[]) => ipcRenderer.invoke('window:smart-app', 'unused', ids),
+  stopUnusedSmartApps: (ids: string[], releaseTabs = false) =>
+    ipcRenderer.invoke('window:smart-app', releaseTabs ? 'release-tabs' : 'unused', ids),
   smartAppWindow: (action: string, installationId: string, previewId?: string) =>
     ipcRenderer.invoke('window:smart-app', action, installationId, previewId),
   onSmartAppStopped: (listener: (id: string, previewIds: string[]) => void) => {

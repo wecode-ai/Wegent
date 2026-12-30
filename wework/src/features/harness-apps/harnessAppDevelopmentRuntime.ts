@@ -1,7 +1,7 @@
 import {
   harnessAppsApi,
   type HarnessAppInstallation,
-  UnconfirmedSmartAppStart,
+  hostOwnsStartRoutes,
 } from '@/api/local/harnessApps'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -123,7 +123,7 @@ export async function startHarnessAppDevelopmentRuntime({
       if (!running.webUrl) throw new Error(missingWebUrlMessage)
       return running
     } catch (error) {
-      if (error instanceof UnconfirmedSmartAppStart) throw error
+      if (hostOwnsStartRoutes(error)) throw error
       if (started) {
         await harnessAppsApi.stop(installation.id)
       } else

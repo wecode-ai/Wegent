@@ -1,8 +1,8 @@
 import type { HarnessAppRouteTokens } from '@/api/local/harnessApps'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
-// Only an uncommitted launch or a verified uninstall hands its routes to the
-// renderer. Once start succeeds, stopping and releasing belong to the host.
+// The renderer releases only registrations the host did not accept, or those
+// returned by a verified uninstall. The host also handles failed launches.
 export async function releaseHarnessAppRoutes(
   model: WorkbenchServices['localHarnessModelApi'],
   decision: WorkbenchServices['localDecisionRouterApi'],
