@@ -1,3 +1,6 @@
+import { PendingReadBatch, sourceWork } from './pendingReads'
+import { LinkedPending, restoreFailedLinks } from './linkedPending'
+import { PendingProjection, createTimeMerge } from './pendingProjection'
 import type { PendingEntry } from '@/domain/pendingWork'
 import { requestUserInputResponseText } from '../../../packages/chat-core/src/runtime-user-input'
 import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
@@ -22,7 +25,6 @@ import {
   PendingCommentPersistedError,
   answerPendingProject,
   enrichPendingRuntime,
-  mergePendingProjects,
   readPendingProjects,
   revalidatePendingProject,
 } from './pendingProjects'
@@ -53,7 +55,16 @@ type Snapshot = {
   errors: unknown[]
   loading: boolean
 }
-type Batch = { rows: PendingEntry[]; raw?: PendingEntry[]; errors: unknown[] }
+type TaskFailures = Map<string, { item: ConversationItem; error: unknown }>
+function failureCauses(failures: TaskFailures) {
+  return [...new Set(Array.from(failures.values(), failure => failure.error))]
+}
+type Batch = {
+  taskErrors?: TaskFailures
+  rows: PendingEntry[]
+  raw?: PendingEntry[]
+  errors: unknown[]
+}
 const cached = (row: PendingEntry): PendingEntry => ({
   ...row,
   cached: true,
@@ -72,33 +83,64 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
   const owner = (row: PendingEntry) => (phoneOwned(row) ? local : cloud)
   const listeners = new Set<() => void>()
   const runtimeBatches = new Map<string, Batch>()
+  const mergePending = createTimeMerge()
+  const mergeHistory = createTimeMerge(true)
+  const recheck = new Set<string>()
+  const loaded = new Set<Store>()
+  const deferredCache = new Set<Store>()
+  const linked = new Map<string, Batch>()
+  const checking = new Map<string, LinkedPending>()
+  const hasChecks = () => Array.from(checking.values()).some(check => check.busy)
   const projectBatches = new Map<Store, Batch>()
   const revoked = new Set<string>()
   let devices = new Map<string, DeviceInfo>()
   let current: PendingRuntime
+  let localReady = false
+  const available = (store: Store) => (store === 'local' ? localReady : current.cloudConnected)
   let snapshot: Snapshot = { pending: [], history: [], busy: false, errors: [], loading: true }
-  let byId = new Map<string, PendingEntry>()
+  const phoneView = new PendingProjection('local', local, service.userId)
+  const cloudView = new PendingProjection('backend', cloud, service.userId)
+  const pendingById = (id: string) => phoneView.byId.get(id) ?? cloudView.byId.get(id)
+  const pastById = (id: string) => phoneView.history.get(id) ?? cloudView.history.get(id)
   let lifetime: AbortController
-  let loading: Promise<void> | undefined
-  let ready: Promise<void>
+  const reading = new Map<Store, PendingReadBatch>()
+  const ready = new Map<Store, Promise<void>>()
+  const rowStore = (row: PendingEntry): Store => (phoneOwned(row) ? 'local' : 'backend')
+  const deviceStore = (id: string): Store => (isPhoneLocalDeviceId(id) ? 'local' : 'backend')
   let alarm: ReturnType<typeof setTimeout> | undefined
   const activity = pendingIssueActivity()
-  let history = new Map<string, PendingEntry>()
-  const projectItems = new Set<string>()
+
   const changedActivity = new Set<string>()
   const notifications = new Map<string, PendingIssue>()
   let notifyTimer: ReturnType<typeof setTimeout> | undefined
-  let partialTimer: ReturnType<typeof setTimeout> | undefined
-  const conversations = new Map<string, ConversationItem>()
-  const changedTasks = new Map<string, ConversationItem>()
+
+  const work = { local: sourceWork(), backend: sourceWork() }
+  const markDirty = (id: string, force = false) => {
+    const dirty = work[deviceStore(id)].dirty
+    if (force || !dirty.has(id)) dirty.set(id, force)
+  }
+  const markChanged = (item: ConversationItem) =>
+    work[deviceStore(item.address.deviceId)].changedTasks.set(runtimeTaskKey(item.address), item)
   const stale = new Set<string>()
-  let sending: { controller: AbortController; device?: string } | undefined
+  const sending = new Map<Store, { controller: AbortController; device?: string }>()
+  const isBusy = (row: PendingEntry) => sending.has(rowStore(row))
+  function beginOperation(row: PendingEntry, device?: string) {
+    const controller = new AbortController()
+    sending.set(rowStore(row), { controller, device })
+    publish({ busy: true })
+    return controller
+  }
+  function endOperation(row: PendingEntry, controller: AbortController) {
+    if (sending.get(rowStore(row))?.controller !== controller) return
+    sending.delete(rowStore(row))
+    publish({ busy: sending.size > 0 })
+  }
   let stopProjects: (() => void) | undefined
   let subscriptionError: unknown
   let initialized = false
-  let reading = false
+
   let visible = false
-  const dirty = new Set<string>()
+
   const invalidateProjects = new Set<Store>()
   const publish = (diff: Partial<Snapshot>) => {
     snapshot = { ...snapshot, ...diff }
@@ -109,56 +151,97 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       if (!lifetime.signal.aborted) storageError(error)
     })
   const getDraft = (row: PendingEntry) => owner(row)?.getDraft(row) ?? ''
-  function project() {
-    const runtime = [...runtimeBatches.values()].flatMap(b => b.rows)
-    const projects = [...projectBatches.values()].flatMap(b => b.rows)
-    projectItems.clear()
+  let pruneCloud = false
+  function finishCloudDiscovery() {
+    if (!pruneCloud || !cloud || hasChecks() || reading.size) return
+    pruneCloud = false
+    if (!current.cloudConnected || projectBatches.get('backend')?.errors.length) return
+    if (phone && (!localReady || ![...devices.keys()].some(isPhoneLocalDeviceId))) return
+    for (const id of devices.keys()) {
+      if (
+        !allowed(id) ||
+        !runtimeBatches.get(id)?.raw ||
+        runtimeBatches.get(id)?.errors.length ||
+        linked.get(id)?.errors.length
+      )
+        return
+    }
+    const live = new Set<string>()
+    for (const b of [projectBatches.get('backend'), ...runtimeBatches.values(), ...linked.values()])
+      for (const row of b?.rows ?? []) if (owner(row) === cloud) live.add(reminderKey(row))
+    return cloud.prune(live)
+  }
+  function project(force?: Store | 'both') {
+    const archived = finishCloudDiscovery()
+    let phoneChanged = force === 'both' || force === 'local'
+    let cloudChanged = archived || force === 'both' || force === 'backend'
+    for (const key of changedActivity) {
+      phoneChanged ||= phoneView.items.has(key)
+      cloudChanged ||= cloudView.items.has(key)
+    }
     changedActivity.clear()
-    for (const row of projects)
-      if (row.issue && row.projectItem && !row.hasPendingIssueInput)
-        projectItems.add(projectIssueKey(row.issue))
-    conversations.clear()
-    for (const row of runtime) {
-      if (row.conversation && !row.cached && row.answeredAt == null)
-        conversations.set(runtimeTaskKey(row.conversation.address), row.conversation)
-    }
-    const all = mergePendingProjects(runtime, projects, service.userId, activity.running)
-    const settled = all.filter(r => r.answeredAt != null)
-    if (settled.length) {
-      for (const a of archives) a.archive(settled.filter(row => owner(row) === a))
-      void save()
-    }
-    byId = new Map()
-    let next = Infinity
-    for (const row of all) {
-      const a = owner(row)
-      if (!a || row.answeredAt != null || expired(row) || a.handled.has(reminderKey(row))) continue
-      a.reconcile(row)
-      byId.set(row.id, row)
-      const deadline = row.block?.renderPayload.expiresAtUnixMs
-      if (deadline) next = Math.min(next, deadline)
-    }
+    const savedPhone = phoneView.update(
+      runtimeBatches.values(),
+      projectBatches.get('local')?.rows,
+      activity.running,
+      phoneChanged
+    )
+    const savedCloud = cloudView.update(
+      runtimeBatches.values(),
+      projectBatches.get('backend')?.rows,
+      activity.running,
+      cloudChanged,
+      linked.values()
+    )
+    if (savedPhone || savedCloud) void save()
+    const next = Math.min(phoneView.deadline, cloudView.deadline)
     clearTimeout(alarm)
     if (Number.isFinite(next))
-      alarm = setTimeout(project, Math.min(2147483647, Math.max(1, next - Date.now())))
-    history = new Map<string, PendingEntry>()
-    for (const a of archives) {
-      for (const row of a.history) if (!byId.has(row.id)) history.set(row.id, row)
-      for (const [id, { row }] of a.drafts)
-        if (!byId.has(id) && !history.has(id) && row.answeredAt != null) history.set(id, row)
-    }
-    const errors = [...runtimeBatches.values(), ...projectBatches.values()].flatMap(b => b.errors)
+      alarm = setTimeout(() => project(), Math.min(2147483647, Math.max(1, next - Date.now())))
+    const errors = [
+      ...runtimeBatches.values(),
+      ...linked.values(),
+      ...projectBatches.values(),
+    ].flatMap(b => b.errors)
     if (subscriptionError) errors.push(subscriptionError)
     publish({
-      pending: [...byId.values()].sort((a, b) => b.timestamp - a.timestamp),
-      history: [...history.values()].sort((a, b) => b.answeredAt! - a.answeredAt!),
+      pending: mergePending(phoneView.pending, cloudView.pending),
+      history: mergeHistory(phoneView.past, cloudView.past),
       errors,
-      loading: reading,
+      loading: reading.size > 0 || hasChecks(),
     })
   }
-  function rememberCache() {
-    const rows = [...runtimeBatches.values()].flatMap(b => b.rows)
-    for (const a of archives) a.updateCache(rows.filter(row => owner(row) === a))
+  function restoreDevice(id: string) {
+    const phoneId = isPhoneLocalDeviceId(id)
+    const rows = (phoneId ? local : cloud)?.takeDevice(id)
+    const issues = phoneId ? cloud?.takeDevice(id) : undefined
+    if (rows && !runtimeBatches.has(id)) runtimeBatches.set(id, { rows, errors: [] })
+    const batch = runtimeBatches.get(id)
+    if (issues && batch?.raw) {
+      if (restoreFailedLinks(batch, issues)) {
+        rememberCache('local')
+        checkLinked(id, batch.raw)
+      }
+      if (!linked.has(id)) deferredCache.add('backend')
+    } else if (issues && !linked.has(id)) {
+      linked.set(id, { rows: issues, errors: [] })
+    }
+    return !!(rows || issues)
+  }
+  function rememberCache(store: Store) {
+    const archive = store === 'local' ? local : cloud
+    if (!archive) return
+    if (!loaded.has(store)) {
+      deferredCache.add(store)
+      return
+    }
+    const rows: PendingEntry[] = []
+    for (const [id, batch] of runtimeBatches) {
+      if (deviceStore(id) !== store) continue
+      for (const row of batch.rows) if (owner(row) === archive) rows.push(row)
+    }
+    if (store === 'backend') for (const batch of linked.values()) rows.push(...batch.rows)
+    archive.updateCache(rows)
   }
   function allowed(device: string) {
     const d = devices.get(device)
@@ -166,53 +249,117 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       !!d &&
       !revoked.has(device) &&
       d.status !== 'offline' &&
-      (isPhoneLocalDeviceId(device) ? phone?.ownsDevice(device) : current.cloudConnected)
+      (isPhoneLocalDeviceId(device)
+        ? localReady && phone?.ownsDevice(device)
+        : current.cloudConnected)
     )
+  }
+  function stopCheck(id: string) {
+    checking.get(id)?.stop()
+    checking.delete(id)
+  }
+  // A cloud issue executed on the phone must never hold the phone reader open.
+  function checkLinked(id: string, raw: PendingEntry[], changed?: Set<string>) {
+    if (!cloud || !isPhoneLocalDeviceId(id)) return
+    const rows = raw.filter(row => !phoneOwned(row))
+    if (!rows.length && !linked.has(id)) return
+    let checks = checking.get(id)
+    if (!checks) {
+      let cachedRows: PendingEntry[] | undefined
+      const source = new LinkedPending(service, () => {
+        const previous = linked.get(id)?.rows
+        const batch = source.snapshot()
+        linked.set(id, { rows: batch.rows, errors: batch.errors })
+        if (previous && batch.slots) cloudView.unlock(previous, batch.rows, batch.slots)
+        if (!batch.slots || cachedRows !== previous) rememberCache('backend')
+        cachedRows = batch.rows
+        project()
+      })
+      checking.set(id, source)
+      checks = source
+    }
+    if (checks.update(rows, ready.get('backend'), current.cloudConnected, changed)) {
+      if (checks.empty) {
+        stopCheck(id)
+        linked.delete(id)
+        recheck.delete(id)
+      } else linked.set(id, checks.snapshot())
+      if (changed || !checks.busy) rememberCache('backend')
+    }
+  }
+  function deviceRows(id: string, rows: PendingEntry[]) {
+    return isPhoneLocalDeviceId(id) ? rows.filter(phoneOwned) : rows
   }
   async function readDevice(id: string, signal: AbortSignal, force: boolean) {
     const batch = runtimeBatches.get(id)
-    const previous = batch?.raw ?? batch?.rows ?? []
-    const errors: unknown[] = []
-    const onError = (error: unknown) => {
-      errors.push(error)
-    }
+    const previous = batch?.raw ?? [...(batch?.rows ?? []), ...(linked.get(id)?.rows ?? [])]
+    const taskErrors: TaskFailures = new Map()
     try {
       const rows = await readPendingRuntime(current.api, id, signal, {
         previous,
         force,
-        onError,
+        onError: (error, item) => taskErrors.set(item.address.taskId, { item, error }),
         deviceName: devices.get(id)?.name,
         viewerIds: [0, service.userId],
       })
       if (signal.aborted || !allowed(id)) return
-      const enriched = await enrichPendingRuntime(service, rows, signal, onError)
-      if (!signal.aborted && allowed(id))
-        runtimeBatches.set(id, { rows: enriched, raw: rows, errors })
+      const enriched = await enrichPendingRuntime(
+        service,
+        deviceRows(id, rows),
+        signal,
+        (error, failed) => {
+          for (const row of failed ?? [])
+            if (row.conversation)
+              taskErrors.set(row.conversation.address.taskId, { item: row.conversation, error })
+        }
+      )
+      if (!signal.aborted && allowed(id)) {
+        const next = { rows: enriched, raw: rows, errors: failureCauses(taskErrors), taskErrors }
+        if (isPhoneLocalDeviceId(id)) restoreFailedLinks(next, linked.get(id)?.rows)
+        runtimeBatches.set(id, next)
+        checkLinked(id, next.raw)
+      }
     } catch (error) {
-      if (!signal.aborted && allowed(id))
-        runtimeBatches.set(id, { rows: (batch?.rows ?? previous).map(cached), errors: [error] })
+      if (!signal.aborted && allowed(id)) {
+        stopCheck(id)
+        const prior = linked.get(id)
+        if (prior) linked.set(id, { rows: prior.rows.map(cached), errors: [] })
+        runtimeBatches.set(id, {
+          rows: (batch?.rows ?? []).map(cached),
+          raw: batch?.raw?.map(cached),
+          errors: [error],
+        })
+      }
     }
   }
   async function readTasks(id: string, items: ConversationItem[], signal: AbortSignal) {
     const batch = runtimeBatches.get(id)
-    if (!batch) return
+    if (!batch?.raw || !batch.taskErrors) return readDevice(id, signal, false)
     const ids = new Set(items.map(item => item.address.taskId))
-    const keep = (row: PendingEntry) =>
-      !row.conversation || !ids.has(row.conversation.address.taskId)
-    const raw = (batch.raw ?? batch.rows).filter(keep)
-    const rows = batch.rows.filter(keep)
-    const errors = [...batch.errors]
+    function merge(current: PendingEntry[], updates: PendingEntry[]) {
+      const next = current.filter(
+        row => !row.conversation || !ids.has(row.conversation.address.taskId)
+      )
+      for (const row of updates) next.push(row)
+      return next
+    }
+    const raw: PendingEntry[] = []
+    const rows: PendingEntry[] = []
+    const taskErrors = new Map(batch.taskErrors)
+    for (const key of ids) taskErrors.delete(key)
     const failed = new Set<string>()
     for (const item of items) {
       if (signal.aborted || !allowed(id)) return
       try {
         const entries = await readPendingConversation(current.api, item, signal)
-        const enriched = await enrichPendingRuntime(service, entries, signal, e => errors.push(e))
+        const enriched = await enrichPendingRuntime(service, deviceRows(id, entries), signal, e =>
+          taskErrors.set(item.address.taskId, { item, error: e })
+        )
         raw.push(...entries)
         rows.push(...enriched)
       } catch (error) {
         if (signal.aborted || !allowed(id)) return
-        errors.push(error)
+        taskErrors.set(item.address.taskId, { item, error })
         failed.add(item.address.taskId)
       }
     }
@@ -224,14 +371,27 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
           raw.push(summary)
         }
       }
-    if (!signal.aborted && allowed(id) && runtimeBatches.get(id) === batch)
-      runtimeBatches.set(id, { raw, rows, errors })
+    if (!signal.aborted && allowed(id) && runtimeBatches.get(id) === batch) {
+      // Another task's cached question can be restored while these reads are in flight.
+      if (failed.size && isPhoneLocalDeviceId(id))
+        for (const row of batch.raw)
+          if (!phoneOwned(row) && row.conversation && failed.has(row.conversation.address.taskId))
+            raw.push(cached(row))
+      runtimeBatches.set(id, {
+        raw: merge(batch.raw, raw),
+        rows: merge(batch.rows, rows),
+        taskErrors,
+        errors: failureCauses(taskErrors),
+      })
+      checkLinked(id, raw, ids)
+    }
   }
   async function readStore(
     store: Store,
     signal: AbortSignal,
     changes?: ReadonlyMap<string, PendingIssue>
   ) {
+    if (signal.aborted || !available(store)) return
     const previous = projectBatches.get(store)?.rows ?? []
     const errors: unknown[] = []
     try {
@@ -245,124 +405,163 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
         },
         changes
       )
-      if (!signal.aborted) projectBatches.set(store, { rows, errors })
+      if (!signal.aborted && available(store)) projectBatches.set(store, { rows, errors })
     } catch (error) {
-      if (!signal.aborted)
+      if (!signal.aborted && available(store))
         projectBatches.set(store, { rows: previous.map(cached), errors: [error] })
     }
   }
   function retryFailed() {
-    for (const [id, b] of runtimeBatches) if (b.errors.length) dirty.add(id)
+    let started = false
+    for (const [id, batch] of runtimeBatches) {
+      if (!batch.errors.length) continue
+      if (!batch.taskErrors?.size || !batch.raw) {
+        markDirty(id)
+        continue
+      }
+      for (const { item } of batch.taskErrors.values()) markChanged(item)
+    }
+    if (current.cloudConnected) {
+      for (const [id, batch] of linked) {
+        if (
+          batch.errors.length &&
+          allowed(id) &&
+          !work.local.dirty.has(id) &&
+          checking.get(id)?.retryFailed()
+        ) {
+          batch.errors = []
+          started = true
+        }
+      }
+    }
     for (const [store, b] of projectBatches) if (b.errors.length) invalidateProjects.add(store)
     if (subscriptionError) {
       subscribeProjects()
-      project()
+      started = true
     }
+    if (started) project()
     refresh(false)
   }
   function refresh(force = true) {
     if (lifetime.signal.aborted) return
     if (force) {
-      for (const k of devices.keys()) dirty.add(k)
+      for (const k of devices.keys()) markDirty(k, true)
       if (local) invalidateProjects.add('local')
       if (cloud) invalidateProjects.add('backend')
     }
+    for (const id of recheck) {
+      const batch = runtimeBatches.get(id)
+      if (
+        allowed(id) &&
+        current.cloudConnected &&
+        batch?.raw &&
+        batch.taskErrors &&
+        !work.local.dirty.has(id)
+      )
+        checkLinked(id, batch.raw)
+    }
+    recheck.clear()
+    if (local) refreshSource('local', local)
+    if (cloud) refreshSource('backend', cloud)
+  }
+  function refreshSource(store: Store, archive: PendingArchive) {
+    if (reading.has(store) || sending.has(store)) return
+    const source = work[store]
+    const { dirty, changedTasks } = source
     if (
-      loading ||
-      snapshot.busy ||
-      (!dirty.size &&
-        !invalidateProjects.size &&
-        !changedTasks.size &&
-        (!notifications.size || notifyTimer != null))
+      !dirty.size &&
+      !changedTasks.size &&
+      !invalidateProjects.has(store) &&
+      (store === 'local' || !notifications.size || notifyTimer != null)
     )
       return
-    const signal = lifetime.signal
     const targets = new Map<string, ConversationItem[]>()
-    for (const item of changedTasks.values()) {
+    for (const [key, item] of changedTasks) {
       const { deviceId } = item.address
+      changedTasks.delete(key)
       if (dirty.has(deviceId) || !allowed(deviceId)) continue
       let list = targets.get(deviceId)
       if (!list) targets.set(deviceId, (list = []))
       list.push(item)
     }
-    changedTasks.clear()
-    const ids = [...dirty, ...targets.keys()].filter(allowed)
+    const ids = [...targets.keys()]
+    if (dirty.size) source.dirty = new Map()
+    for (const id of dirty.keys()) if (allowed(id)) ids.push(id)
     for (const id of ids) stale.delete(id)
-    const stores = [...invalidateProjects]
+    const full = invalidateProjects.delete(store)
+    const notified = store === 'backend' && notifications.size > 0 && (full || notifyTimer == null)
+    const stores = (full || notified) && available(store) ? [store] : []
     const backend = projectBatches.get('backend')
     const changes =
-      !force &&
-      !invalidateProjects.has('backend') &&
-      backend &&
-      !backend.errors.length &&
-      notifications.size
-        ? new Map(notifications)
-        : undefined
-    if (notifications.size && !invalidateProjects.has('backend')) stores.push('backend')
-    notifications.clear()
-    clearTimeout(notifyTimer)
-    notifyTimer = undefined
-    dirty.clear()
-    invalidateProjects.clear()
-    reading = true
+      notified && !full && backend && !backend.errors.length ? new Map(notifications) : undefined
+    if (notified) {
+      notifications.clear()
+      clearTimeout(notifyTimer)
+      notifyTimer = undefined
+    }
+    if (!ids.length && !stores.length) return
+    const controller = new PendingReadBatch()
+    const { signal } = controller
+    let archived = false
+    reading.set(store, controller)
     publish({ loading: true })
-    loading = ready
+    void (ready.get(store) ?? Promise.resolve())
       .then(async () => {
         if (signal.aborted) return
-        let index = 0
         let published = false
         function showReady(batch?: Batch) {
           if (signal.aborted || ids.length + stores.length < 2 || !batch?.rows.length) return
           if (!published) {
             published = true
             project()
-          } else if (!partialTimer) {
-            partialTimer = setTimeout(() => {
-              partialTimer = undefined
+          } else if (!source.partialTimer) {
+            source.partialTimer = setTimeout(() => {
+              source.partialTimer = undefined
               if (!signal.aborted) project()
             }, 50)
           }
         }
-        const read = async () => {
-          while (index < ids.length && !signal.aborted) {
-            const id = ids[index++]!
-            if (!allowed(id)) continue
-            const items = targets.get(id)
-            if (items) await readTasks(id, items, signal)
-            else await readDevice(id, signal, force)
-            showReady(runtimeBatches.get(id))
-          }
-        }
         await Promise.all([
           ...stores.map(async store => {
-            await readStore(store, signal, store === 'backend' ? changes : undefined)
-            showReady(projectBatches.get(store))
+            await readStore(store, controller.projects.signal, changes)
+            if (!controller.projects.signal.aborted) showReady(projectBatches.get(store))
           }),
-          ...Array.from({ length: Math.min(ids.length, 4) }, read),
+          controller.read(ids, async (id, deviceSignal) => {
+            if (!allowed(id)) return
+            const items = targets.get(id)
+            if (items) await readTasks(id, items, deviceSignal)
+            else await readDevice(id, deviceSignal, dirty.get(id) === true)
+            if (!deviceSignal.aborted) showReady(runtimeBatches.get(id))
+          }),
         ])
         if (signal.aborted) return
-        if (ids.length) rememberCache()
+        if (ids.length) rememberCache(store)
         if (
+          controller.complete &&
           !changes &&
           !targets.size &&
-          ids.length === devices.size &&
-          stores.length === archives.length &&
-          [...runtimeBatches.values(), ...projectBatches.values()].every(b => !b.errors.length)
+          stores.length &&
+          available(store) &&
+          ids.length === [...devices.keys()].filter(id => deviceStore(id) === store).length &&
+          !projectBatches.get(store)?.errors.length &&
+          ids.every(id => !runtimeBatches.get(id)?.errors.length)
         ) {
-          const live = new Set<string>()
-          for (const b of [...runtimeBatches.values(), ...projectBatches.values()]) {
-            for (const row of b.rows) live.add(reminderKey(row))
+          if (store === 'backend') pruneCloud = true
+          else {
+            const live = new Set<string>()
+            for (const b of [projectBatches.get(store), ...ids.map(id => runtimeBatches.get(id))])
+              for (const row of b?.rows ?? [])
+                if (owner(row) === archive) live.add(reminderKey(row))
+            archived = archive.prune(live)
           }
-          for (const a of archives) a.prune(live)
         }
       })
       .finally(() => {
         if (signal.aborted) return
-        clearTimeout(partialTimer)
-        partialTimer = undefined
-        loading = undefined
-        reading = false
-        project()
+        clearTimeout(source.partialTimer)
+        source.partialTimer = undefined
+        reading.delete(store)
+        project(archived ? store : undefined)
         if (visible) refresh(false)
       })
   }
@@ -407,46 +606,89 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     const entering = active && !visible
     visible = active
     let changed = false
+    const wasReady = localReady
+    localReady = phone?.status.state === 'running'
     if (!initialized || old.cloudConnected !== runtime.cloudConnected) subscribeProjects()
+    for (const store of ['local', 'backend'] as const) {
+      if (store === 'local' ? !local : !cloud) continue
+      if (
+        initialized &&
+        (store === 'local'
+          ? wasReady === localReady
+          : old.cloudConnected === runtime.cloudConnected)
+      )
+        continue
+      if (available(store)) invalidateProjects.add(store)
+      else {
+        clearTimeout(work[store].partialTimer)
+        work[store].partialTimer = undefined
+        reading.get(store)?.abort()
+        if (reading.delete(store)) changed = true
+        const batch = projectBatches.get(store)
+        if (batch) {
+          projectBatches.set(store, { rows: batch.rows.map(cached), errors: [] })
+          changed = true
+        }
+      }
+    }
     if (
       !initialized ||
+      wasReady !== localReady ||
       old.devices !== runtime.devices ||
       old.cloudConnected !== runtime.cloudConnected
     ) {
       const previous = devices
       devices = new Map(runtime.devices.map(d => [d.device_id, d]))
+      for (const [id, batch] of linked) {
+        if (allowed(id) && current.cloudConnected) {
+          if (!old.cloudConnected) recheck.add(id)
+          continue
+        }
+        if (allowed(id)) checking.get(id)?.pause()
+        else stopCheck(id)
+        if (!devices.has(id)) {
+          cloud?.hideDevice(id, batch.rows)
+          linked.delete(id)
+        } else linked.set(id, { rows: batch.rows.map(cached), errors: [] })
+        changed = true
+      }
       for (const [id, batch] of runtimeBatches) {
         if (allowed(id)) continue
-        if (!devices.has(id) && current.cloudConnected) runtimeBatches.delete(id)
-        else runtimeBatches.set(id, { rows: batch.rows.map(cached), errors: [] })
+        if (!devices.has(id)) {
+          const archive = isPhoneLocalDeviceId(id) ? local : cloud
+          archive?.hideDevice(id, batch.rows)
+          runtimeBatches.delete(id)
+        } else runtimeBatches.set(id, { rows: batch.rows.map(cached), errors: [] })
         changed = true
       }
       for (const [id, d] of devices) {
+        if (d.status === 'offline' && previous.get(id)?.status !== 'offline')
+          reading.get(deviceStore(id))?.revoke(id)
+        if (!previous.has(id) && !revoked.has(id) && restoreDevice(id)) changed = true
         if (
           (!initialized ||
+            (!wasReady && localReady && isPhoneLocalDeviceId(id)) ||
             !previous.has(id) ||
             previous.get(id)?.status !== d.status ||
             (!old.cloudConnected && runtime.cloudConnected && !isPhoneLocalDeviceId(id))) &&
           d.status !== 'offline'
         ) {
           revoked.delete(id)
-          dirty.add(id)
+          markDirty(id)
         }
       }
     }
-    if (sending?.device && !allowed(sending.device)) sending.controller.abort()
-    if (active || opened) {
-      if (activity.sync(runtime.issueTasks, runtime.taskRunningByKey) || changedActivity.size)
-        changed = true
+    for (const [store, operation] of sending) {
+      if (!available(store) || (operation.device && !allowed(operation.device)))
+        operation.controller.abort()
     }
-    if (changed) project()
-    if (!initialized) {
-      initialized = true
-      if (local) invalidateProjects.add('local')
-      if (cloud) invalidateProjects.add('backend')
-    }
+    const reindexed =
+      (active || opened) && activity.sync(runtime.issueTasks, runtime.taskRunningByKey)
+    if (changed || reindexed || ((active || opened) && changedActivity.size))
+      project(reindexed ? 'both' : undefined)
+    initialized = true
     if (opened || entering) {
-      for (const id of stale) dirty.add(id)
+      for (const id of stale) markDirty(id)
       clearTimeout(notifyTimer)
       notifyTimer = undefined
     }
@@ -457,29 +699,31 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     lifetime = new AbortController()
     const signal = lifetime.signal
     devices = new Map(runtime.devices.map(d => [d.device_id, d]))
-    ready = Promise.all(
-      archives.map(async a => {
-        try {
-          await a.load()
-        } catch (error) {
-          if (!signal.aborted) report(error, '未能读取待办记录')
-        }
-        if (signal.aborted) return
-        for (const row of a.cache) {
-          const id = row.conversation?.address.deviceId
-          if (!id || !devices.has(id) || revoked.has(id) || owner(row) !== a) continue
-          let batch = runtimeBatches.get(id)
-          if (!batch) runtimeBatches.set(id, (batch = { rows: [], errors: [] }))
-          batch.rows.push(row)
-        }
-      })
-    ).then(() => {
-      if (!signal.aborted) project()
-    })
+    if (!archives.length) project()
+    for (const a of archives) {
+      const store = a === local ? 'local' : 'backend'
+      ready.set(
+        store,
+        (async () => {
+          try {
+            await a.load()
+          } catch (error) {
+            if (!signal.aborted) report(error, '未能读取待办记录')
+          }
+          if (signal.aborted) return
+          a.stageDevices(row => owner(row) === a, revoked)
+          for (const id of devices.keys()) restoreDevice(id)
+          loaded.add(store)
+          if (deferredCache.delete(store)) rememberCache(store)
+        })().then(() => {
+          if (!signal.aborted) project(store)
+        })
+      )
+    }
     // Apply accepted changes by key, then publish once when configure receives the snapshot.
     const stopRunning = runtime.pendingSignals.subscribeRunning((key, running) => {
       const affected = activity.update(key, running)
-      if (!affected || !projectItems.has(affected)) return
+      if (!affected || (!phoneView.items.has(affected) && !cloudView.items.has(affected))) return
       // Each transition flips visibility. Pairs cancel before the next render (e.g. rejected sends).
       if (!changedActivity.delete(affected)) changedActivity.add(affected)
     })
@@ -487,14 +731,17 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       const device = address.deviceId
       if (!devices.has(device) || revoked.has(device)) return
       const key = runtimeTaskKey(address)
-      const item = conversations.get(key)
-      if (item) changedTasks.set(key, item)
-      else if (event === 'question') dirty.add(device)
+      const item =
+        phoneView.conversations.get(key) ??
+        cloudView.conversations.get(key) ??
+        checking.get(device)?.conversations.get(key)
+      if (item) markChanged(item)
+      else if (event === 'question') markDirty(device)
       else if (event === 'changed') stale.add(device)
-      const accepted = id && byId.get(id)
+      const accepted = id && pendingById(id)
       if (accepted && !accepted.sharedRequest) {
         owner(accepted)?.archive([accepted])
-        project()
+        project(rowStore(accepted))
         void save()
       }
       if (visible && (item || event === 'question')) refresh(false)
@@ -508,27 +755,46 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     )
     const stop = runtime.subscribeRevocations(ids => {
       for (const id of ids) {
-        if (sending?.device === id) sending.controller.abort()
+        for (const operation of sending.values())
+          if (operation.device === id) operation.controller.abort()
+        reading.get(deviceStore(id))?.revoke(id)
         revoked.add(id)
+        for (const a of archives) a.takeDevice(id)
+        recheck.delete(id)
+        stopCheck(id)
+        linked.delete(id)
         runtimeBatches.delete(id)
       }
-      rememberCache()
+      const stores = new Set(Array.from(ids, deviceStore))
+      if (stores.has('local')) stores.add('backend')
+      for (const store of stores) rememberCache(store)
       project()
     })
     return () => {
       lifetime.abort()
-      sending?.controller.abort()
+      pruneCloud = false
+      for (const id of checking.keys()) stopCheck(id)
+      for (const operation of sending.values()) operation.controller.abort()
+      sending.clear()
+      for (const controller of reading.values()) controller.abort()
       stopProjects?.()
       stopIssues()
       stopRunning()
       off()
       stop()
       clearTimeout(alarm)
-      clearTimeout(partialTimer)
+      for (const source of Object.values(work)) {
+        clearTimeout(source.partialTimer)
+        source.partialTimer = undefined
+        source.changedTasks.clear()
+        source.dirty.clear()
+      }
       clearTimeout(notifyTimer)
       notifyTimer = undefined
-      partialTimer = undefined
-      loading = undefined
+      reading.clear()
+      ready.clear()
+      loaded.clear()
+      recheck.clear()
       void save()
     }
   }
@@ -537,15 +803,15 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     refresh(false)
   }
   async function dismiss(rows: PendingEntry[]) {
-    if (lifetime.signal.aborted || snapshot.busy) return false
-    const targets = rows.filter(row => byId.get(row.id) === row)
+    if (lifetime.signal.aborted || rows.some(isBusy)) return false
+    const targets = rows.filter(row => pendingById(row.id) === row)
     if (!targets.length) return false
     for (const a of archives)
       a.archive(
         targets.filter(row => owner(row) === a),
         true
       )
-    project()
+    project(targets.length === 1 ? rowStore(targets[0]) : 'both')
     void save()
     return true
   }
@@ -554,21 +820,22 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     const session = lifetime
     if (
       session.signal.aborted ||
-      snapshot.busy ||
+      isBusy(row) ||
       !issue ||
       !request ||
       row.cached ||
       request.status !== 'pending' ||
       request.can_assign === false ||
-      byId.get(row.id) !== row
+      pendingById(row.id) !== row
     )
       return false
     const release = current.pendingSignals.acquire(row.id)
     if (!release) return false
-    publish({ busy: true })
+    const controller = beginOperation(row)
+    const { signal } = controller
     try {
-      const page = await service.pending.list(issue, session.signal)
-      throwIfAborted(session.signal)
+      const page = await service.pending.list(issue, signal)
+      throwIfAborted(signal)
       const latest = indexQuestions(issue, page)(row)
       if (
         isTerminalIssueStatus(page.issue?.status) ||
@@ -581,8 +848,9 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
         latest.recipient_user_id !== request.recipient_user_id
       )
         throw new Error('问题已处理或发生变化，请重新选择')
-      await service.assignPending(issue, latest, person, session.signal)
-      if (session.signal.aborted) return false
+      await service.assignPending(issue, latest, person, signal)
+      if (signal.aborted) return false
+      reading.get(issue.store)?.projects.abort()
       if (person.id !== service.userId)
         owner(row)?.reconcile({
           ...row,
@@ -594,12 +862,12 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       project()
       return true
     } catch (error) {
-      if (!session.signal.aborted) report(error, '未能指派问题')
+      if (!signal.aborted) report(error, '未能指派问题')
       return false
     } finally {
       release()
       if (!session.signal.aborted) {
-        publish({ busy: false })
+        endOperation(row, controller)
         updateIssue(issue.store)
       }
     }
@@ -608,20 +876,21 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     const session = lifetime
     if (
       session.signal.aborted ||
-      snapshot.busy ||
+      isBusy(row) ||
       row.cached ||
       !row.replyTarget ||
-      byId.get(row.id) !== row ||
+      pendingById(row.id) !== row ||
       expired(row)
     )
       return false
     const address = row.conversation?.address
     const release = current.pendingSignals.acquire(row.id)
     if (!release) return false
-    const controller = new AbortController()
+    const controller = beginOperation(
+      row,
+      row.replyTarget === 'shared' ? undefined : address?.deviceId
+    )
     const { signal } = controller
-    sending = { controller, device: row.replyTarget === 'shared' ? undefined : address?.deviceId }
-    publish({ busy: true })
     try {
       const { api } = current
       const a = owner(row)!
@@ -647,6 +916,7 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
         if (!signal.aborted) apply({ type: 'user-input-response', response })
       }
       if (signal.aborted) return false
+      if (row.issue) reading.get(row.issue.store)?.projects.abort()
       a.draft(row, '')
       if (shared && row.sharedRequest && row.issue) {
         const batch = projectBatches.get(row.issue.store)
@@ -665,8 +935,8 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
         a.archive([{ ...row, answer }])
       }
       if (row.issue) invalidateProjects.add(row.issue.store)
-      if (address && row.conversation) changedTasks.set(runtimeTaskKey(address), row.conversation)
-      project()
+      if (address && row.conversation) markChanged(row.conversation)
+      project(rowStore(row))
       void save()
       return true
     } catch (error) {
@@ -675,15 +945,14 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
           if (typeof value === 'string' && !getDraft(row)) owner(row)?.draft(row, value)
           report(error, '已发到讨论，AI 尚未接收')
         } else report(error, getDraft(row) ? '回复未确认，已保留草稿' : '回复未确认')
-        if (address && row.conversation) changedTasks.set(runtimeTaskKey(address), row.conversation)
+        if (address && row.conversation) markChanged(row.conversation)
         if (row.issue) invalidateProjects.add(row.issue.store)
       }
       return false
     } finally {
       release()
-      if (sending?.controller === controller) sending = undefined
       if (!session.signal.aborted) {
-        publish({ busy: false })
+        endOperation(row, controller)
         refresh(false)
       }
     }
@@ -697,23 +966,24 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
     reply,
     dismiss,
     getDraft,
+    isBusy,
     retryFailed,
     find(id: string, past: boolean) {
-      return (!past ? byId.get(id) : undefined) ?? history.get(id)
+      return (!past ? pendingById(id) : undefined) ?? pastById(id)
     },
     hasDraft(id: string) {
-      const row = byId.get(id) ?? history.get(id)
+      const row = pendingById(id) ?? pastById(id)
       return !!row && !!getDraft(row)
     },
     setDraft(row: PendingEntry, text: string) {
       if (lifetime.signal.aborted) return
-      const live = byId.get(row.id) ?? history.get(row.id)
+      const live = pendingById(row.id) ?? pastById(row.id)
       if (!live || draftRecipient(live) !== draftRecipient(row) || (text && !live.replyTarget))
         return
       const a = owner(row)
       const changed = !!getDraft(row) !== !!text
       a?.draft(row, text)
-      if (changed && row.answeredAt != null) project()
+      if (changed && row.answeredAt != null) project(rowStore(row))
       else if (changed) publish({})
     },
     subscribe(fn: () => void) {

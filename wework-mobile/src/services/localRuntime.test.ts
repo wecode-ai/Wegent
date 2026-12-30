@@ -669,6 +669,30 @@ describe('phone-local PC protocol adapter', () => {
     expect(native.requestAsync).toHaveBeenCalledOnce()
   })
 
+  it('publishes independent models before a slow account lookup resolves', async () => {
+    const { local, runtime } = await setup()
+    const account = deferred<Awaited<ReturnType<typeof runtime.readAccounts>>>()
+    vi.spyOn(runtime, 'readAccounts').mockReturnValue(account.promise)
+    const custom = { provider: 'custom', model_id: 'local-model:a' }
+    const models = [custom, { provider: 'openai', model_id: 'official' }]
+    vi.spyOn(runtime, 'request').mockResolvedValue({ models })
+    const initial = await local.listModels()
+    expect(initial.models).toEqual([custom])
+    account.resolve({ accounts: [], activeAccountId: 'active' })
+    expect((await initial.accountModels)?.models).toEqual(models)
+  })
+
+  it('retains custom models when account discovery fails and hides unverified account models', async () => {
+    const { local, runtime } = await setup()
+    vi.spyOn(runtime, 'readAccounts').mockRejectedValue(new Error('accounts unavailable'))
+    const custom = { provider: 'custom', model_id: 'local-model:a' }
+    vi.spyOn(runtime, 'request').mockResolvedValue({ models: [custom, { provider: 'openai' }] })
+    expect(await local.listModels()).toEqual({
+      models: [custom],
+      catalog_error: 'accounts unavailable',
+    })
+  })
+
   it('rejects a cloud model submission if Backend identity changes while model synchronization is pending', async () => {
     const { runtime, native } = await setup()
     const gate = deferred<void>()
@@ -690,6 +714,84 @@ describe('phone-local PC protocol adapter', () => {
     gate.resolve()
     await rejected
     expect(native.requestAsync).not.toHaveBeenCalled()
+  })
+
+  it('continues phone drafts after an account mismatch and retries cloud drafts only as the owner', async () => {
+    const { api, native, setToken } = await setup()
+    const registry = new FollowUpRegistry()
+    const queue = new FollowUpQueue(
+      {
+        api,
+        lifecycle: new RuntimeTaskLifecycleProjection(),
+        captureReceipt: () => vi.fn(),
+        publish: vi.fn(),
+      },
+      registry,
+      { deviceId, taskId: 'task', workspacePath: '/root/project' }
+    )
+    registry.backendIdentity = 'owner'
+    await queue.submit(
+      'queue',
+      pendingMessage('one', 'cloud', [], {
+        modelName: 'company-model',
+        modelType: 'public',
+        options: {
+          permissionMode: 'full-access',
+          weworkCloudModelNamespace: 'default',
+          weworkCloudModelResourceUserId: '0',
+        },
+      })
+    )
+    await queue.submit(
+      'queue',
+      pendingMessage('two', 'local', [], {
+        modelName: create.modelId,
+        modelType: create.modelType,
+        options: create.modelOptions,
+      })
+    )
+    await queue.submit(
+      'queue',
+      pendingMessage('three', 'later', [], {
+        modelName: 'company-model',
+        modelType: 'public',
+        options: {},
+      })
+    )
+    registry.backendIdentity = 'different'
+    setToken('different')
+    const snapshots: string[][] = []
+    const unsubscribe = queue.subscribe(() =>
+      snapshots.push(queue.getSnapshot().map(row => row.status))
+    )
+    queue.observe(false)
+    await vi.waitFor(() =>
+      expect(queue.getSnapshot()).toMatchObject([
+        { id: 'one', status: 'failed' },
+        { id: 'three', status: 'failed' },
+      ])
+    )
+    unsubscribe()
+    expect(snapshots[0]).toEqual(['failed', 'queued', 'failed'])
+    queue.cancel('three')
+    expect(native.requestAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ params: expect.objectContaining({ message: 'local' }) })
+    )
+    registry.backendIdentity = 'owner'
+    setToken('renewed')
+    queue.observe(false)
+    await queue.expedite('one', 'queue')
+    expect(queue.getSnapshot()).toEqual([])
+    expect(native.requestAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          message: 'cloud',
+          executionRequest: expect.objectContaining({
+            model_config: expect.objectContaining({ api_key: 'renewed' }),
+          }),
+        }),
+      })
+    )
   })
 
   it('keeps local model submissions independent of Backend logout and the cloud identity', async () => {
