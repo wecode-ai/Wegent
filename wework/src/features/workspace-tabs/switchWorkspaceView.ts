@@ -43,13 +43,16 @@ export function switchWorkspaceView(
     { ...timing, fill: 'both' }
   )
 
+  // The loaded sidebar can replace the loading view before the deferred selection.
+  const panel = source.closest('[data-workspace-tab-content]')
   const url = window.location.href
   let selected = false
   let timer: number | undefined
   // Present the first frame before the router's synchronous React commit.
   const frame = requestAnimationFrame(() => {
     timer = window.setTimeout(() => {
-      if (!source.isConnected || source.closest('[inert]') || url !== window.location.href) {
+      const owner = navigation.current ?? panel
+      if (!owner?.isConnected || owner.closest('[inert]') || url !== window.location.href) {
         stop()
         return
       }
