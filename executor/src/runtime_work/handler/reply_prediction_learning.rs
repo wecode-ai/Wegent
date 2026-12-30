@@ -4,7 +4,9 @@ use super::reply_prediction_learning_distill::MANUAL_MIN_SAMPLES;
 use super::*;
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
-use wegent_local_task_store::store::reply_prediction_learning::DEFAULT_LEARNING_INTERVAL_HOURS;
+use wegent_local_task_store::store::reply_prediction_learning::{
+    ReplyPredictionLearningStateToken, DEFAULT_LEARNING_INTERVAL_HOURS,
+};
 
 const PENDING_PREDICTION_CAPACITY: usize = 200;
 const PENDING_PREDICTION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -19,6 +21,22 @@ const SCHEDULED_MIN_NEW_FEEDBACK: i64 = 4;
 const SCHEDULED_FAILURE_BACKOFF_SECONDS: [u64; 3] = [15 * 60, 60 * 60, 6 * 60 * 60];
 
 #[derive(Clone, Debug)]
+pub(super) struct EffectiveReplyPredictionStyle {
+    pub(super) guidance: String,
+    pub(super) profile_version: i64,
+    pub(super) sample_epoch: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PendingFollowupAction {
+    Sample {
+        actual_text: String,
+        accepted_hint: Option<bool>,
+    },
+    InvalidateOnly,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct PendingReplyPrediction {
     pub(super) seq: u64,
     pub(super) expected_turn_id: Option<String>,
@@ -26,6 +44,7 @@ pub(super) struct PendingReplyPrediction {
     pub(super) assistant_tail: String,
     pub(super) task_kind: String,
     pub(super) style_version: i64,
+    pub(super) sample_epoch: i64,
     pub(super) predicted_at: Instant,
 }
 
@@ -78,22 +97,38 @@ impl PendingReplyPredictions {
 
 /// Compact in-memory projection of learning settings/profile so hot paths and
 /// 30-second scheduler ticks do zero SQLite I/O when disabled or not due.
+/// Monotonic `(settings_version, sample_epoch, profile_version)` rejects stale snapshots.
 #[derive(Default, Clone)]
 pub(super) struct ReplyPredictionLearningCache {
     pub(super) loaded: bool,
+    pub(super) settings_version: i64,
+    pub(super) sample_epoch: i64,
     pub(super) enabled: bool,
     pub(super) interval_hours: i64,
     pub(super) last_evaluated_at: Option<DateTime<Utc>>,
     pub(super) last_evaluated_sample_at: Option<String>,
     pub(super) style_guidance: String,
     pub(super) profile_version: i64,
+    pub(super) samples_written_seq: u64,
+    pub(super) last_below_threshold_seq: Option<u64>,
     pub(super) consecutive_failures: u32,
     pub(super) next_scheduled_attempt_at: Option<Instant>,
 }
 
 impl ReplyPredictionLearningCache {
-    pub(super) fn update_from(&mut self, settings: &Value, profile: &Value) {
+    pub(super) fn update_from(&mut self, settings: &Value, profile: &Value) -> bool {
+        let token = ReplyPredictionLearningStateToken::from_snapshot(settings, profile);
+        if self.loaded
+            && (token.settings_version < self.settings_version
+                || token.sample_epoch < self.sample_epoch
+                || token.profile_version < self.profile_version)
+        {
+            return false;
+        }
         self.loaded = true;
+        self.settings_version = token.settings_version;
+        self.sample_epoch = token.sample_epoch;
+        self.last_below_threshold_seq = None;
         self.enabled = settings["enabled"].as_bool().unwrap_or(false);
         self.interval_hours = settings["intervalHours"]
             .as_i64()
@@ -107,7 +142,7 @@ impl ReplyPredictionLearningCache {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        self.profile_version = profile["version"].as_i64().unwrap_or(0);
+        self.profile_version = token.profile_version;
         let custom = profile["customInstructions"]
             .as_str()
             .unwrap_or_default()
@@ -121,6 +156,7 @@ impl ReplyPredictionLearningCache {
             sections.push(format!("Observed reply style habits:\n{learned}"));
         }
         self.style_guidance = sections.join("\n\n");
+        true
     }
 
     pub(super) fn reset_failure_backoff(&mut self) {
@@ -210,23 +246,73 @@ pub(super) fn classify_prediction_outcome(
     "ignored"
 }
 
+fn extract_assistant_message_text(message: &Value) -> Option<&str> {
+    if message["role"].as_str() != Some("assistant") {
+        return None;
+    }
+    if let Some(text) = message["content"]
+        .as_str()
+        .or_else(|| message["text"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return Some(text);
+    }
+    message["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find_map(|block| {
+            if matches!(block["type"].as_str(), Some("text" | "output_text")) {
+                block["content"]
+                    .as_str()
+                    .or_else(|| block["text"].as_str())
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+            } else {
+                None
+            }
+        })
+}
+
+fn copy_tail_from_messages(messages: &[Value]) -> Option<String> {
+    for message in messages.iter().rev() {
+        if let Some(text) = extract_assistant_message_text(message) {
+            return Some(truncate_tail_chars(text, RAW_ASSISTANT_TAIL_WINDOW_CHARS));
+        }
+    }
+    None
+}
+
 /// Copies only a bounded suffix window in O(window) while holding the index lock;
 /// regex redaction runs later outside the lock.
+/// Checks settled native `completedTranscriptMessages` first (normal Codex turns clear `messages`),
+/// then platform-history `messages`, then matching `transcriptSnapshotMessages`.
 pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String {
-    let Some(messages) = source.runtime_handle["messages"].as_array() else {
-        return String::new();
-    };
-    for message in messages.iter().rev() {
-        if message["role"].as_str() != Some("assistant") {
-            continue;
+    let thread_id = source.thread_id.as_deref();
+    if let Some(tid) = thread_id {
+        if source.runtime_handle["completedTranscriptThreadId"].as_str() == Some(tid) {
+            if let Some(messages) = source.runtime_handle["completedTranscriptMessages"].as_array()
+            {
+                if let Some(tail) = copy_tail_from_messages(messages) {
+                    return tail;
+                }
+            }
         }
-        let text = message["content"]
-            .as_str()
-            .or_else(|| message["text"].as_str())
-            .unwrap_or_default()
-            .trim();
-        if !text.is_empty() {
-            return truncate_tail_chars(text, RAW_ASSISTANT_TAIL_WINDOW_CHARS);
+    }
+    if let Some(messages) = source.runtime_handle["messages"].as_array() {
+        if let Some(tail) = copy_tail_from_messages(messages) {
+            return tail;
+        }
+    }
+    if let Some(tid) = thread_id {
+        if source.runtime_handle["transcriptSnapshotThreadId"].as_str() == Some(tid) {
+            if let Some(messages) = source.runtime_handle["transcriptSnapshotMessages"].as_array() {
+                if let Some(tail) = copy_tail_from_messages(messages) {
+                    return tail;
+                }
+            }
         }
     }
     String::new()
@@ -292,8 +378,7 @@ impl RuntimeWorkRpcHandler {
 
     fn update_learning_cache_from_report(&self, report: &Value, reset_backoff: bool) {
         if let Ok(mut cache) = self.reply_prediction_learning_cache.lock() {
-            cache.update_from(&report["settings"], &report["profile"]);
-            if reset_backoff {
+            if cache.update_from(&report["settings"], &report["profile"]) && reset_backoff {
                 cache.reset_failure_backoff();
             }
         }
@@ -323,18 +408,23 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn effective_reply_prediction_style_guidance(
         &self,
-    ) -> Option<(String, i64, bool)> {
+    ) -> Option<EffectiveReplyPredictionStyle> {
         let cache = self.ensure_learning_cache_loaded().await;
         if !cache.enabled {
             return None;
         }
-        Some((cache.style_guidance, cache.profile_version, true))
+        Some(EffectiveReplyPredictionStyle {
+            guidance: cache.style_guidance,
+            profile_version: cache.profile_version,
+            sample_epoch: cache.sample_epoch,
+        })
     }
 
     pub(super) fn has_pending_reply_predictions(&self) -> bool {
         self.pending_reply_prediction_count.load(Ordering::Relaxed) > 0
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_pending_reply_prediction(
         &self,
         local_task_id: &str,
@@ -343,14 +433,16 @@ impl RuntimeWorkRpcHandler {
         raw_assistant_tail_window: String,
         task_kind: String,
         style_version: i64,
+        sample_epoch: i64,
     ) {
         let trimmed = suggestion.trim();
         if trimmed.is_empty() {
             return;
         }
         let assistant_tail = finalize_assistant_tail(&raw_assistant_tail_window);
+        let suggestion_window = truncate_head_chars(trimmed, MAX_PREDICTED_CHARS * 4);
         let redacted_suggestion = truncate_head_chars(
-            &super::diagnostics_logs::redact_diagnostic_text(trimmed),
+            &super::diagnostics_logs::redact_diagnostic_text(&suggestion_window),
             MAX_PREDICTED_CHARS,
         );
         let Ok(mut pending) = self.pending_reply_predictions.lock() else {
@@ -365,6 +457,7 @@ impl RuntimeWorkRpcHandler {
                 assistant_tail,
                 task_kind,
                 style_version,
+                sample_epoch,
                 predicted_at: Instant::now(),
             },
         );
@@ -376,7 +469,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
         is_direct_owner: bool,
-    ) -> Option<(String, Option<bool>)> {
+    ) -> Option<PendingFollowupAction> {
         if !is_direct_owner || !self.has_pending_reply_predictions() {
             return None;
         }
@@ -388,17 +481,21 @@ impl RuntimeWorkRpcHandler {
                 payload
                     .pointer("/executionRequest/prompt")
                     .and_then(Value::as_str)
-            })?;
-        let text = extract_user_message_text(raw)?;
+            });
+        let Some(actual_text) = raw.and_then(extract_user_message_text) else {
+            return Some(PendingFollowupAction::InvalidateOnly);
+        };
         let accepted_hint = payload.get("predictionAccepted").and_then(Value::as_bool);
-        Some((text, accepted_hint))
+        Some(PendingFollowupAction::Sample {
+            actual_text,
+            accepted_hint,
+        })
     }
 
     pub(super) fn observe_reply_prediction_followup(
         &self,
         local_task_id: &str,
-        actual_text: String,
-        accepted_hint: Option<bool>,
+        action: PendingFollowupAction,
     ) {
         let pending = {
             let Ok(mut map) = self.pending_reply_predictions.lock() else {
@@ -412,32 +509,31 @@ impl RuntimeWorkRpcHandler {
         let Some(pending) = pending else {
             return;
         };
+        let PendingFollowupAction::Sample {
+            actual_text,
+            accepted_hint,
+        } = action
+        else {
+            return;
+        };
         let task_id = local_task_id.to_owned();
         let handler = self.clone();
-        // Run regex redaction, similarity scoring, and SQLite write off the send hot path.
+        // Run regex redaction, similarity scoring, and epoch-fenced SQLite write off the send hot path.
         let persist = move || {
-            let enabled = handler
+            let cache_state = handler
                 .reply_prediction_learning_cache
                 .lock()
                 .ok()
                 .filter(|c| c.loaded)
-                .map(|c| c.enabled);
-            if enabled == Some(false) {
-                return;
+                .map(|c| (c.enabled, c.sample_epoch));
+            if let Some((enabled, live_epoch)) = cache_state {
+                if !enabled || live_epoch != pending.sample_epoch {
+                    return;
+                }
             }
             let Ok(store) = handler.open_learning_store() else {
                 return;
             };
-            if enabled.is_none() {
-                let db_enabled = store
-                    .reply_prediction_learning_settings()
-                    .ok()
-                    .and_then(|s| s["enabled"].as_bool())
-                    .unwrap_or(false);
-                if !db_enabled {
-                    return;
-                }
-            }
             let actual = truncate_head_chars(
                 &super::diagnostics_logs::redact_diagnostic_text(&actual_text),
                 MAX_ACTUAL_CHARS,
@@ -453,11 +549,20 @@ impl RuntimeWorkRpcHandler {
                 "outcome": outcome,
                 "styleVersion": pending.style_version,
             });
-            if let Err(error) = store.record_reply_prediction_sample(&sample) {
-                log_executor_event(
-                    "reply prediction sample capture failed",
-                    &[("error", error.to_string())],
-                );
+            match store.record_reply_prediction_sample_if_current(&sample, pending.sample_epoch) {
+                Ok(Some(_)) => {
+                    if let Ok(mut cache) = handler.reply_prediction_learning_cache.lock() {
+                        cache.samples_written_seq = cache.samples_written_seq.wrapping_add(1);
+                        cache.last_below_threshold_seq = None;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log_executor_event(
+                        "reply prediction sample capture failed",
+                        &[("error", error.to_string())],
+                    );
+                }
             }
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -472,24 +577,21 @@ impl RuntimeWorkRpcHandler {
         round: Value,
         apply_profile_content: Option<String>,
         newest_sample_at: Option<String>,
+        expected_state: ReplyPredictionLearningStateToken,
     ) -> Result<(), AppIpcError> {
         let updated = self
             .run_learning_store_blocking(move |store| {
-                let enabled = store
-                    .reply_prediction_learning_settings()
-                    .ok()
-                    .and_then(|s| s["enabled"].as_bool())
-                    .unwrap_or(false);
-                if !enabled {
-                    return Ok(None);
-                }
-                store
-                    .record_reply_prediction_learning_round(
+                let committed = store
+                    .record_reply_prediction_learning_round_if_current(
                         &round,
                         apply_profile_content.as_deref(),
                         newest_sample_at.as_deref(),
+                        expected_state,
                     )
                     .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                if committed.is_none() {
+                    return Ok(None);
+                }
                 let snapshot = store
                     .reply_prediction_learning_cache_snapshot()
                     .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
@@ -498,11 +600,44 @@ impl RuntimeWorkRpcHandler {
             .await?;
         if let Some((settings, profile)) = updated {
             if let Ok(mut cache) = self.reply_prediction_learning_cache.lock() {
-                cache.update_from(&settings, &profile);
-                cache.reset_failure_backoff();
+                if cache.update_from(&settings, &profile) {
+                    cache.reset_failure_backoff();
+                }
             }
         }
         Ok(())
+    }
+
+    pub(super) async fn record_learning_failure(
+        &self,
+        error: &AppIpcError,
+        expected_state: ReplyPredictionLearningStateToken,
+    ) {
+        let code = error.code.clone();
+        let message = error.message.clone();
+        let updated = self
+            .run_learning_store_blocking(move |store| {
+                let recorded = store
+                    .record_reply_prediction_learning_failure_if_current(
+                        &code,
+                        &message,
+                        expected_state,
+                    )
+                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                if !recorded {
+                    return Ok(None);
+                }
+                let snapshot = store
+                    .reply_prediction_learning_cache_snapshot()
+                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                Ok(Some(snapshot))
+            })
+            .await;
+        if let Ok(Some((settings, profile))) = updated {
+            if let Ok(mut cache) = self.reply_prediction_learning_cache.lock() {
+                cache.update_from(&settings, &profile);
+            }
+        }
     }
 
     pub(super) async fn get_reply_prediction_learning(&self) -> Result<Value, AppIpcError> {
@@ -521,19 +656,6 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        if let Some(model_config) = payload.get("modelConfig") {
-            if let Ok(mut cached) = self.reply_prediction_learning_model_config.lock() {
-                *cached = if model_config.is_object() {
-                    Some(model_config.clone())
-                } else {
-                    None
-                };
-            }
-        } else if payload.get("model").is_some_and(Value::is_null) {
-            if let Ok(mut cached) = self.reply_prediction_learning_model_config.lock() {
-                *cached = None;
-            }
-        }
         let disabling = payload.get("enabled").and_then(Value::as_bool) == Some(false);
         let report = self
             .run_learning_store_blocking(move |store| {
@@ -614,11 +736,6 @@ impl RuntimeWorkRpcHandler {
         if total < MANUAL_MIN_SAMPLES {
             return Ok(json!({"status": "insufficient", "report": report}));
         }
-        if let Some(model_config) = payload.get("modelConfig").filter(|v| v.is_object()) {
-            if let Ok(mut cached) = self.reply_prediction_learning_model_config.lock() {
-                *cached = Some(model_config.clone());
-            }
-        }
         let gate = self.task_send_gate("reply-prediction-learning");
         let Ok(guard) = gate.try_lock_owned() else {
             return Ok(json!({"status": "busy", "report": report}));
@@ -659,6 +776,10 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
         }
+        if cache.last_below_threshold_seq == Some(cache.samples_written_seq) {
+            return;
+        }
+        let observed_seq = cache.samples_written_seq;
         let watermark = cache.last_evaluated_sample_at.clone();
         let counts = self
             .run_learning_store_blocking(move |store| {
@@ -671,6 +792,11 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         if new_samples < SCHEDULED_MIN_NEW_SAMPLES || new_feedback < SCHEDULED_MIN_NEW_FEEDBACK {
+            if let Ok(mut c) = self.reply_prediction_learning_cache.lock() {
+                if c.samples_written_seq == observed_seq {
+                    c.last_below_threshold_seq = Some(observed_seq);
+                }
+            }
             return;
         }
         let gate = self.task_send_gate("reply-prediction-learning");
@@ -703,6 +829,103 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_link(thread_id: Option<&str>, runtime_handle: Value) -> RuntimeTaskLink {
+        RuntimeTaskLink {
+            local_task_id: "task-test".into(),
+            runtime: "codex".into(),
+            thread_id: thread_id.map(str::to_owned),
+            status: "idle".into(),
+            running: false,
+            updated_at: 0,
+            runtime_handle,
+            ..RuntimeTaskLink::default()
+        }
+    }
+
+    #[test]
+    fn reads_assistant_tail_from_completed_transcript_messages_when_messages_cleared() {
+        let link = test_link(
+            Some("thread-1"),
+            json!({
+                "completedTranscriptThreadId": "thread-1",
+                "completedTranscriptMessages": [
+                    {"role": "user", "content": "修一下 bug"},
+                    {"role": "assistant", "content": "已修复完成，要跑测试吗？"}
+                ]
+            }),
+        );
+        assert_eq!(
+            copy_raw_assistant_tail_window(&link),
+            "已修复完成，要跑测试吗？"
+        );
+
+        // Stale transcript from another thread must be ignored.
+        let mismatched = test_link(
+            Some("thread-2"),
+            json!({
+                "completedTranscriptThreadId": "thread-1",
+                "completedTranscriptMessages": [
+                    {"role": "assistant", "content": "stale thread text"}
+                ]
+            }),
+        );
+        assert_eq!(copy_raw_assistant_tail_window(&mismatched), "");
+
+        // Falls back to platform `messages` and `transcriptSnapshotMessages` when present.
+        let snapshot = test_link(
+            Some("thread-3"),
+            json!({
+                "transcriptSnapshotThreadId": "thread-3",
+                "transcriptSnapshotMessages": [
+                    {"role": "assistant", "blocks": [{"type": "text", "content": "快照尾段内容"}]}
+                ]
+            }),
+        );
+        assert_eq!(copy_raw_assistant_tail_window(&snapshot), "快照尾段内容");
+    }
+
+    #[test]
+    fn stale_cache_snapshot_cannot_overwrite_newer_disable_or_clear() {
+        let mut cache = ReplyPredictionLearningCache::default();
+        let enabled_v1 =
+            json!({"enabled": true, "intervalHours": 6, "version": 1, "sampleEpoch": 0});
+        let disabled_v2 =
+            json!({"enabled": false, "intervalHours": 6, "version": 2, "sampleEpoch": 0});
+        let profile_v0 = json!({"content": "concise", "customInstructions": "", "version": 0});
+
+        assert!(cache.update_from(&enabled_v1, &profile_v0));
+        assert!(cache.enabled);
+        assert!(cache.update_from(&disabled_v2, &profile_v0));
+        assert!(!cache.enabled);
+        // Out-of-order stale `get` response must be rejected.
+        assert!(!cache.update_from(&enabled_v1, &profile_v0));
+        assert!(!cache.enabled);
+        assert_eq!(cache.settings_version, 2);
+    }
+
+    #[test]
+    fn excluded_long_reply_invalidates_pending_prediction() {
+        let mut pending = PendingReplyPredictions::default();
+        pending.record(
+            "task-1".into(),
+            PendingReplyPrediction {
+                seq: 0,
+                expected_turn_id: Some("turn-1".into()),
+                suggestion: "继续".into(),
+                assistant_tail: "完成".into(),
+                task_kind: "code".into(),
+                style_version: 1,
+                sample_epoch: 0,
+                predicted_at: Instant::now(),
+            },
+        );
+        // Long pasted log yields InvalidateOnly; consuming pending prevents later mismatch.
+        let long_paste = "x".repeat(MAX_ACTUAL_CHARS + 20);
+        assert!(extract_user_message_text(&long_paste).is_none());
+        assert!(pending.take_fresh("task-1").is_some());
+        assert!(pending.take_fresh("task-1").is_none());
+    }
 
     #[test]
     fn classifies_exact_edited_and_ignored_outcomes() {
@@ -752,6 +975,7 @@ mod tests {
                     assistant_tail: String::new(),
                     task_kind: "code".into(),
                     style_version: 0,
+                    sample_epoch: 0,
                     predicted_at: Instant::now(),
                 },
             );

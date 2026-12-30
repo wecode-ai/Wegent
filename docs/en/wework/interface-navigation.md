@@ -321,6 +321,7 @@ Model selection during template import: [Collaboration templates and configurati
 | History search, multi-delete, date groups and retry                               | [Browsing history](./browser.md#browser-history-controls)                            |
 | Bell, mark all read, notification channels and IM target                          | [Notification center](./workbench.md#notification-controls)                          |
 | Process resource usage, filtering, launch details and pinning                     | [Process Explorer](./troubleshooting.md#process-explorer-controls)                   |
+| Predict next reply, learn my reply style, cadence and style report                | [Reply suggestions](./user-guide/reply-suggestions.md)                               |
 
 ## Settings quick reference
 
@@ -330,7 +331,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 
 | Group → page                    | What to find / visibility                                                                                    | Internal route                          |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
-| Personal → General              | Language, feature mode, experimental features, startup, task execution, diagnostic detail sharing, storage cleanup                      | `/settings`                             |
+| Personal → General              | Language, feature mode, experimental features, startup, task execution, AI assistance (predict next reply and [Learn my reply style](./user-guide/reply-suggestions.md)), diagnostic detail sharing, storage cleanup | `/settings`                             |
 | Personal → Cloud connection     | Wegent sign-in, connections, devices, [device identity recovery](./devices.md#cloud-device-identity) and [Personal default environment](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | Personal → Appearance           | Theme, subagent avatars, desktop Theme packs menu (import, export, templates), background                                                                       | `/settings/appearance`                  |
 | Personal → Context              | Personality and task context preferences                                                                     | `/settings/personal/context`            |

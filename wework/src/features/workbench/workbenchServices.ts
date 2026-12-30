@@ -380,6 +380,12 @@ export interface ReplyPredictionLearningSettings {
   version: number
 }
 
+export interface ReplyPredictionLearningError {
+  code: string
+  message: string
+  failedAt: string
+}
+
 export interface ReplyPredictionStyleProfile {
   content: string
   customInstructions: string
@@ -394,6 +400,7 @@ export interface ReplyPredictionStyleProfile {
   } | null
   lastEvaluatedAt: string | null
   lastEvaluatedSampleAt: string | null
+  lastError?: ReplyPredictionLearningError | null
 }
 
 export interface ReplyPredictionLearningStats {
@@ -438,6 +445,7 @@ export interface ReplyPredictionLearningReport {
   latest: ReplyPredictionLearningRound | null
   history: ReplyPredictionLearningRound[]
   revision: ReplyPredictionLearningRevision | null
+  lastError?: ReplyPredictionLearningError | null
 }
 
 export interface ReplyPredictionLearningSavePatch {

@@ -218,7 +218,7 @@ impl RuntimeWorkRpcHandler {
         };
         let style_prompt = style_guidance
             .as_ref()
-            .map(|(text, _, _)| text.as_str())
+            .map(|style| style.guidance.as_str())
             .filter(|text| !text.is_empty());
         let client = self
             .codex_app_server
@@ -235,7 +235,7 @@ impl RuntimeWorkRpcHandler {
             )
             .await
             .map_err(|error| AppIpcError::new("model_request_failed", error))?;
-        if let Some((_, style_version, true)) = style_guidance {
+        if let Some(style) = style_guidance {
             if let Some(suggestion) = response["suggestion"].as_str() {
                 self.record_pending_reply_prediction(
                     &local_task_id,
@@ -243,7 +243,8 @@ impl RuntimeWorkRpcHandler {
                     suggestion,
                     raw_assistant_tail,
                     task_kind,
-                    style_version,
+                    style.profile_version,
+                    style.sample_epoch,
                 );
             }
         }

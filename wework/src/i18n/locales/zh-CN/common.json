@@ -250,6 +250,15 @@
     "reply_prediction_learning_load_failed": "无法读取回复风格学习状态",
     "reply_prediction_learning_save_failed": "无法保存回复风格学习设置",
     "reply_prediction_learning_run_failed": "启动回复风格学习失败",
+    "reply_prediction_learning_last_error": "上次学习失败：{{message}}",
+    "reply_prediction_learning_retry": "重试",
+    "reply_prediction_learning_block_reason": {
+      "no_change": "现有风格已覆盖近期样本",
+      "regression": "候选风格在留出样本上有退步，未应用",
+      "tie": "候选风格未明显优于当前风格，保持不变",
+      "insufficient": "可对照的留出样本不足，保持不变",
+      "insufficient_holdout": "样本数不足以划分留出集，暂未应用"
+    },
     "reply_prediction_learning_status": {
       "applied": "已应用",
       "unchanged": "未变更",
@@ -260,7 +269,7 @@
       "started": "已在后台开始学习，稍后刷新查看结果。",
       "busy": "已有学习任务正在运行。",
       "disabled": "请先开启“学习我的回复风格”。",
-      "insufficient": "至少需要积累 4 条预测对比样本后才能开始学习。"
+      "insufficient": "至少需要积累 6 条预测对比样本（含留出评测集）后才能开始学习。"
     },
     "gitlab_cli_login_title": "GitLab · {{host}}",
     "gitlab_cli_login": "登录 GitLab",

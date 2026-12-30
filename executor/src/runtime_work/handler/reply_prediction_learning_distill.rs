@@ -1,9 +1,15 @@
-//! Offline style distillation, balanced train/holdout sampling, and dual-order A/B judging.
+//! Offline style distillation, balanced train/holdout sampling, authoritative model
+//! resolution across restarts, and dual-order A/B blind judging.
+use super::text_generation::cloud_text_model_reference;
 use super::*;
 use std::collections::VecDeque;
-use wegent_local_task_store::store::reply_prediction_learning::REPLY_PREDICTION_PROFILE_MAX_CHARS;
+use wegent_local_task_store::store::reply_prediction_learning::{
+    ReplyPredictionLearningStateToken, REPLY_PREDICTION_PROFILE_MAX_CHARS,
+};
 
-pub(super) const MANUAL_MIN_SAMPLES: usize = 4;
+/// At least 6 samples are required so balanced splitting always retains a >=2 holdout set.
+pub(super) const MANUAL_MIN_SAMPLES: usize = 6;
+const MIN_HOLDOUT_SAMPLES: usize = 2;
 const MAX_TRAIN_SAMPLES: usize = 14;
 const MAX_HOLDOUT_SAMPLES: usize = 6;
 
@@ -38,7 +44,7 @@ const JUDGE_STYLE_PROMPT: &str = concat!(
     "Return ONLY one JSON object matching: {\"winner\": \"A\" | \"B\" | \"tie\" | \"insufficient\", \"reason\": string}."
 );
 
-fn parse_json_object(raw: &str) -> Result<Value, AppIpcError> {
+fn parse_json_object(raw: &str, required_string_fields: &[&str]) -> Result<Value, AppIpcError> {
     let trimmed = raw.trim();
     let stripped = trimmed
         .strip_prefix("```json")
@@ -46,7 +52,7 @@ fn parse_json_object(raw: &str) -> Result<Value, AppIpcError> {
         .and_then(|rest| rest.strip_suffix("```"))
         .map(str::trim)
         .unwrap_or(trimmed);
-    serde_json::from_str::<Value>(stripped)
+    let parsed = serde_json::from_str::<Value>(stripped)
         .ok()
         .filter(Value::is_object)
         .ok_or_else(|| {
@@ -54,7 +60,18 @@ fn parse_json_object(raw: &str) -> Result<Value, AppIpcError> {
                 "invalid_model_response",
                 "Reply prediction style learning returned invalid JSON",
             )
-        })
+        })?;
+    for field in required_string_fields {
+        if !parsed.get(*field).is_some_and(Value::is_string) {
+            return Err(AppIpcError::new(
+                "invalid_model_response",
+                format!(
+                    "Reply prediction style learning response is missing required field '{field}'"
+                ),
+            ));
+        }
+    }
+    Ok(parsed)
 }
 
 pub(super) fn split_train_and_holdout(samples: &[Value]) -> (Vec<Value>, Vec<Value>) {
@@ -85,8 +102,8 @@ pub(super) fn split_train_and_holdout(samples: &[Value]) -> (Vec<Value>, Vec<Val
             }
         }
     }
-    let holdout_target = if balanced.len() >= 6 {
-        (balanced.len() / 3).clamp(2, MAX_HOLDOUT_SAMPLES)
+    let holdout_target = if balanced.len() >= MANUAL_MIN_SAMPLES {
+        (balanced.len() / 3).clamp(MIN_HOLDOUT_SAMPLES, MAX_HOLDOUT_SAMPLES)
     } else {
         0
     };
@@ -182,7 +199,166 @@ fn score_preferences(outcomes: &[StylePreference]) -> (Option<f64>, Option<f64>,
     )
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum LearningModelTarget {
+    LocalInterface {
+        local_model_id: String,
+        generation: uuid::Uuid,
+        config: Value,
+    },
+    Cloud {
+        model_ref: Value,
+    },
+    RequestConfig {
+        config: Value,
+    },
+    DefaultCodex,
+}
+
+fn apply_saved_reasoning(config: &mut Value, options: &Value) {
+    if let Some(effort) = options["reasoning"]
+        .as_str()
+        .or_else(|| options["reasoningEffort"].as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        config["reasoning"] = json!({ "effort": effort });
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    /// Resolves the persisted `settings.model` authoritatively on every run (including scheduled
+    /// runs after restart). Fails closed if the user pinned a model that is now unavailable.
+    pub(super) fn resolve_learning_model_target(
+        &self,
+        saved_model: &Value,
+        explicit_model_config: Option<Value>,
+    ) -> Result<LearningModelTarget, AppIpcError> {
+        let Some(model_obj) = saved_model.as_object() else {
+            if let Some(config) = explicit_model_config.filter(Value::is_object) {
+                return Ok(LearningModelTarget::RequestConfig { config });
+            }
+            if let Some(config) = self.default_local_interface_config() {
+                return Ok(LearningModelTarget::RequestConfig { config });
+            }
+            return Ok(LearningModelTarget::DefaultCodex);
+        };
+
+        let model_name = model_obj
+            .get("modelName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let execution_id = model_obj
+            .get("executionModelId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(model_name);
+        if execution_id.is_empty() {
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "Saved reply style learning model is missing an identifier",
+            ));
+        }
+        let effective_type = model_obj
+            .get("executionModelType")
+            .and_then(Value::as_str)
+            .or_else(|| model_obj.get("modelType").and_then(Value::as_str));
+        let options = model_obj.get("options").unwrap_or(&Value::Null);
+
+        if let Some(cloud_type @ ("public" | "user" | "group")) = effective_type {
+            let namespace = options["weworkCloudModelNamespace"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let owner_id = options["weworkCloudModelResourceUserId"]
+                .as_u64()
+                .or_else(|| {
+                    options["weworkCloudModelResourceUserId"]
+                        .as_str()
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                });
+            if let (Some(namespace), Some(owner_id)) = (namespace, owner_id) {
+                return Ok(LearningModelTarget::Cloud {
+                    model_ref: json!({
+                        "name": execution_id,
+                        "type": cloud_type,
+                        "namespace": namespace,
+                        "resource_user_id": owner_id,
+                    }),
+                });
+            }
+            if let Some(reference) = explicit_model_config
+                .as_ref()
+                .and_then(cloud_text_model_reference)
+                .filter(|r| r["name"] == execution_id && r["type"] == cloud_type)
+            {
+                return Ok(LearningModelTarget::Cloud {
+                    model_ref: reference,
+                });
+            }
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "Saved cloud learning model metadata is incomplete",
+            ));
+        }
+
+        if execution_id.starts_with("local-model:") {
+            if let Ok((mut config, generation)) =
+                self.local_runner_model_registration_by_id(execution_id)
+            {
+                if config["wework_model_kind"] != "model-interface" {
+                    return Err(AppIpcError::new(
+                        "model_unavailable",
+                        "The selected local learning model has no text API",
+                    ));
+                }
+                apply_saved_reasoning(&mut config, options);
+                return Ok(LearningModelTarget::LocalInterface {
+                    local_model_id: execution_id.to_owned(),
+                    generation,
+                    config,
+                });
+            }
+            if let Some(mut config) = explicit_model_config.filter(|c| {
+                c["wework_local_model_id"].as_str() == Some(execution_id)
+                    && c["wework_model_kind"] == "model-interface"
+            }) {
+                apply_saved_reasoning(&mut config, options);
+                return Ok(LearningModelTarget::RequestConfig { config });
+            }
+            return Err(AppIpcError::new(
+                "RUNNER_MODEL_UNAVAILABLE",
+                "The selected local learning model is unavailable on this device",
+            ));
+        }
+
+        let native_id = options["nativeModelId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(execution_id);
+        if let Some(config) = explicit_model_config.filter(|c| {
+            c.is_object()
+                && c["wework_model_kind"].is_null()
+                && matches!(c["model_id"].as_str(), Some(id) if id == native_id || id == execution_id)
+        }) {
+            return Ok(LearningModelTarget::RequestConfig { config });
+        }
+        let mut config = json!({ "model_id": native_id });
+        if let Some(provider) = options["runnerModelProvider"]
+            .as_str()
+            .or_else(|| options["codexProviderId"].as_str())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            config["model_provider"] = json!(provider);
+        }
+        apply_saved_reasoning(&mut config, options);
+        Ok(LearningModelTarget::RequestConfig { config })
+    }
+
     fn learning_execution_request(
         &self,
         model_config: Option<Value>,
@@ -196,13 +372,7 @@ impl RuntimeWorkRpcHandler {
         request.system_prompt = system_prompt.to_owned();
         request.prompt = json!(prompt);
         request.extra.insert("output_schema".into(), schema);
-        let resolved_config = model_config.or_else(|| {
-            self.reply_prediction_learning_model_config
-                .lock()
-                .ok()
-                .and_then(|cached| cached.clone())
-        });
-        if let Some(config) = resolved_config {
+        if let Some(config) = model_config {
             request.model_config = config;
         }
         self.apply_backend_connection(&mut request);
@@ -211,29 +381,70 @@ impl RuntimeWorkRpcHandler {
 
     async fn generate_learning_json(
         &self,
-        model_config: &Option<Value>,
+        target: &LearningModelTarget,
         instruction: &str,
         input: Value,
         schema: Value,
+        required_string_fields: &[&str],
     ) -> Result<Value, AppIpcError> {
         let prompt = format!(
             "{instruction}\nReturn exactly one JSON object matching this schema. Do not include markdown fences or surrounding prose. Schema: {schema}\n\n{input}"
         );
-        let request = self.learning_execution_request(
-            model_config.clone(),
-            "You are a concise, strict JSON-only analyzer.",
-            prompt,
-            schema,
-        );
-        let content = self.generate_text_for_request(request, false).await?;
-        parse_json_object(&content)
+        let content = match target {
+            LearningModelTarget::LocalInterface {
+                local_model_id,
+                generation,
+                config,
+            } => {
+                self.check_local_runner_model_generation_by_id(local_model_id, *generation)?;
+                let request = self.learning_execution_request(
+                    Some(config.clone()),
+                    "You are a concise, strict JSON-only analyzer.",
+                    prompt,
+                    schema,
+                );
+                let output = self.generate_text_for_request(request, false).await?;
+                self.check_local_runner_model_generation_by_id(local_model_id, *generation)?;
+                output
+            }
+            LearningModelTarget::Cloud { model_ref } => {
+                self.complete_cloud_text(
+                    model_ref.clone(),
+                    "You are a concise, strict JSON-only analyzer.",
+                    &json!(prompt),
+                    "wework-reply-prediction-learning",
+                    Duration::from_secs(60),
+                )
+                .await?
+            }
+            LearningModelTarget::RequestConfig { config } => {
+                let request = self.learning_execution_request(
+                    Some(config.clone()),
+                    "You are a concise, strict JSON-only analyzer.",
+                    prompt,
+                    schema,
+                );
+                self.generate_text_for_request(request, false).await?
+            }
+            LearningModelTarget::DefaultCodex => {
+                let request = self.learning_execution_request(
+                    None,
+                    "You are a concise, strict JSON-only analyzer.",
+                    prompt,
+                    schema,
+                );
+                self.generate_text_for_request(request, false).await?
+            }
+        };
+        parse_json_object(&content, required_string_fields)
     }
 
     pub(super) async fn execute_reply_prediction_distillation(
         &self,
         explicit_model_config: Option<Value>,
     ) -> Result<(), AppIpcError> {
-        // Load inputs in one short blocking pass so no SQLite connection is pinned across LLM awaits.
+        // Load inputs and state token in one short blocking pass so no SQLite connection
+        // is pinned across LLM awaits.
         let loaded = self
             .run_learning_store_blocking(|store| {
                 let (settings, profile) = store
@@ -242,23 +453,70 @@ impl RuntimeWorkRpcHandler {
                 if settings["enabled"].as_bool() != Some(true) {
                     return Ok(None);
                 }
+                let state_token =
+                    ReplyPredictionLearningStateToken::from_snapshot(&settings, &profile);
                 let samples = store
                     .list_reply_prediction_samples(120)
                     .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
-                Ok(Some((profile, samples)))
+                Ok(Some((settings, profile, samples, state_token)))
             })
             .await?;
-        let Some((profile, samples)) = loaded else {
+        let Some((settings, profile, samples, state_token)) = loaded else {
             return Ok(());
         };
         if samples.len() < MANUAL_MIN_SAMPLES {
             return Ok(());
         }
+        let result = self
+            .run_distillation_pipeline(
+                &settings,
+                &profile,
+                &samples,
+                state_token,
+                explicit_model_config,
+            )
+            .await;
+        if let Err(error) = &result {
+            self.record_learning_failure(error, state_token).await;
+        }
+        result
+    }
+
+    async fn run_distillation_pipeline(
+        &self,
+        settings: &Value,
+        profile: &Value,
+        samples: &[Value],
+        state_token: ReplyPredictionLearningStateToken,
+        explicit_model_config: Option<Value>,
+    ) -> Result<(), AppIpcError> {
+        let model_target =
+            self.resolve_learning_model_target(&settings["model"], explicit_model_config)?;
         let newest_sample_at = samples
             .first()
             .and_then(|s| s["createdAt"].as_str())
             .map(str::to_owned);
-        let (train, holdout) = split_train_and_holdout(&samples);
+        let (train, holdout) = split_train_and_holdout(samples);
+        if holdout.len() < MIN_HOLDOUT_SAMPLES {
+            return self
+                .commit_learning_round(
+                    json!({
+                        "status": "insufficient",
+                        "baselineScore": Value::Null,
+                        "candidateScore": Value::Null,
+                        "sampleCount": samples.len(),
+                        "checked": 0,
+                        "blockedBy": "insufficient_holdout",
+                        "blockReason": Value::Null,
+                        "reason": Value::Null,
+                    }),
+                    None,
+                    None,
+                    state_token,
+                )
+                .await;
+        }
+
         let baseline = profile["content"]
             .as_str()
             .unwrap_or_default()
@@ -292,10 +550,11 @@ impl RuntimeWorkRpcHandler {
         });
         let proposed = self
             .generate_learning_json(
-                &explicit_model_config,
+                &model_target,
                 PROPOSE_STYLE_PROMPT,
                 propose_input,
                 propose_schema,
+                &["profile", "reason"],
             )
             .await?;
         let candidate = super::reply_prediction_learning::truncate_head_chars(
@@ -318,28 +577,12 @@ impl RuntimeWorkRpcHandler {
                         "sampleCount": holdout.len(),
                         "checked": 0,
                         "blockedBy": "no_change",
-                        "blockReason": if reason.is_empty() { "现有风格已覆盖近期样本" } else { &reason },
+                        "blockReason": if reason.is_empty() { Value::Null } else { json!(reason) },
                         "reason": reason,
                     }),
                     None,
                     newest_sample_at,
-                )
-                .await;
-        }
-
-        if holdout.len() < 2 {
-            return self
-                .commit_learning_round(
-                    json!({
-                        "status": "applied",
-                        "baselineScore": Value::Null,
-                        "candidateScore": Value::Null,
-                        "sampleCount": train.len(),
-                        "checked": 0,
-                        "reason": reason,
-                    }),
-                    Some(candidate),
-                    newest_sample_at,
+                    state_token,
                 )
                 .await;
         }
@@ -368,7 +611,7 @@ impl RuntimeWorkRpcHandler {
             // Baseline and candidate replays are independent; execute concurrently.
             let (base_json, cand_json) = tokio::try_join!(
                 self.generate_learning_json(
-                    &explicit_model_config,
+                    &model_target,
                     REPLAY_STYLE_PROMPT,
                     json!({
                         "styleProfile": baseline,
@@ -377,9 +620,10 @@ impl RuntimeWorkRpcHandler {
                         "assistantTail": case["assistantTail"],
                     }),
                     replay_schema.clone(),
+                    &["prediction"],
                 ),
                 self.generate_learning_json(
-                    &explicit_model_config,
+                    &model_target,
                     REPLAY_STYLE_PROMPT,
                     json!({
                         "styleProfile": candidate,
@@ -388,6 +632,7 @@ impl RuntimeWorkRpcHandler {
                         "assistantTail": case["assistantTail"],
                     }),
                     replay_schema.clone(),
+                    &["prediction"],
                 ),
             )?;
             let base_reply = base_json["prediction"]
@@ -413,7 +658,7 @@ impl RuntimeWorkRpcHandler {
                 };
                 let judged = self
                     .generate_learning_json(
-                        &explicit_model_config,
+                        &model_target,
                         JUDGE_STYLE_PROMPT,
                         json!({
                             "assistantTail": case["assistantTail"],
@@ -422,6 +667,7 @@ impl RuntimeWorkRpcHandler {
                             "B": b,
                         }),
                         judge_schema.clone(),
+                        &["winner", "reason"],
                     )
                     .await?;
                 let verdict = StylePreference::from_winner(
@@ -461,7 +707,7 @@ impl RuntimeWorkRpcHandler {
                 };
                 let judged = self
                     .generate_learning_json(
-                        &explicit_model_config,
+                        &model_target,
                         JUDGE_STYLE_PROMPT,
                         json!({
                             "assistantTail": case["assistantTail"],
@@ -470,6 +716,7 @@ impl RuntimeWorkRpcHandler {
                             "B": b,
                         }),
                         judge_schema.clone(),
+                        &["winner", "reason"],
                     )
                     .await?;
                 let second = StylePreference::from_winner(
@@ -512,6 +759,7 @@ impl RuntimeWorkRpcHandler {
             }),
             apply,
             newest_sample_at,
+            state_token,
         )
         .await
     }
@@ -520,6 +768,21 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_json_object_requires_declared_string_fields() {
+        assert!(parse_json_object("{}", &["profile", "reason"]).is_err());
+        assert!(parse_json_object(
+            r#"{"profile": 123, "reason": "ok"}"#,
+            &["profile", "reason"]
+        )
+        .is_err());
+        assert!(parse_json_object(
+            r#"{"profile": "short", "reason": "ok"}"#,
+            &["profile", "reason"]
+        )
+        .is_ok());
+    }
 
     #[test]
     fn splits_train_and_holdout_balanced_across_tasks() {
@@ -531,12 +794,16 @@ mod tests {
             samples.push(json!({"taskId": format!("other-{i}"), "id": format!("o-{i}"), "outcome": "accepted_edited"}));
         }
         let (train, holdout) = split_train_and_holdout(&samples);
-        assert!(holdout.len() >= 2 && holdout.len() <= MAX_HOLDOUT_SAMPLES);
+        assert!(holdout.len() >= MIN_HOLDOUT_SAMPLES && holdout.len() <= MAX_HOLDOUT_SAMPLES);
         assert!(!train.is_empty());
         assert!(
             train.iter().any(|s| s["taskId"] != "chatty")
                 || holdout.iter().any(|s| s["taskId"] != "chatty")
         );
+
+        // Fewer than MANUAL_MIN_SAMPLES produces an empty holdout and must never apply blindly.
+        let (_, small_holdout) = split_train_and_holdout(&samples[..5]);
+        assert!(small_holdout.len() < MIN_HOLDOUT_SAMPLES);
     }
 
     #[test]
@@ -553,5 +820,109 @@ mod tests {
             StylePreference::CandidateBetter.confirmed_by(StylePreference::BaselineBetter),
             StylePreference::BaselineBetter
         );
+    }
+
+    #[test]
+    fn resolves_saved_local_cloud_and_runtime_models_without_explicit_config() {
+        let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
+        handler
+            .replace_local_runner_models(json!({
+                "models": [{
+                    "runtime": "codex",
+                    "model_id": "local-model:m1",
+                    "local_model_id": "local-model:m1",
+                    "provider": "local-m1",
+                    "is_default": false,
+                    "modelConfig": {
+                        "model_id": "upstream-m1",
+                        "model_provider": "local-m1",
+                        "wework_model_kind": "model-interface",
+                        "upstream_api_format": "openai-responses",
+                        "base_url": "http://127.0.0.1:9999/v1",
+                        "api_key": "fresh-live-key"
+                    }
+                }]
+            }))
+            .unwrap();
+
+        let local_saved = json!({
+            "modelName": "local-model:m1",
+            "modelType": "runtime",
+            "executionModelId": "local-model:m1",
+            "executionModelType": "runtime"
+        });
+        match handler
+            .resolve_learning_model_target(&local_saved, None)
+            .unwrap()
+        {
+            LearningModelTarget::LocalInterface {
+                local_model_id,
+                config,
+                ..
+            } => {
+                assert_eq!(local_model_id, "local-model:m1");
+                assert_eq!(config["api_key"], "fresh-live-key");
+            }
+            other => panic!("expected LocalInterface, got {other:?}"),
+        }
+
+        // Missing saved local model must fail closed instead of falling back to default.
+        let missing_local = json!({
+            "modelName": "local-model:deleted",
+            "modelType": "runtime",
+            "executionModelId": "local-model:deleted",
+            "executionModelType": "runtime"
+        });
+        let err = handler
+            .resolve_learning_model_target(&missing_local, None)
+            .unwrap_err();
+        assert_eq!(err.code, "RUNNER_MODEL_UNAVAILABLE");
+
+        // Saved cloud model resolves to stateless Cloud target across restarts.
+        let cloud_saved = json!({
+            "modelName": "cloud-gpt",
+            "modelType": "public",
+            "executionModelId": "cloud-gpt",
+            "executionModelType": "public",
+            "options": {
+                "weworkCloudModelNamespace": "default",
+                "weworkCloudModelResourceUserId": "42"
+            }
+        });
+        match handler
+            .resolve_learning_model_target(&cloud_saved, None)
+            .unwrap()
+        {
+            LearningModelTarget::Cloud { model_ref } => {
+                assert_eq!(model_ref["name"], "cloud-gpt");
+                assert_eq!(model_ref["type"], "public");
+                assert_eq!(model_ref["namespace"], "default");
+                assert_eq!(model_ref["resource_user_id"], 42);
+            }
+            other => panic!("expected Cloud, got {other:?}"),
+        }
+
+        // Saved runtime Codex model resolves model_id, provider, and reasoning effort.
+        let runtime_saved = json!({
+            "modelName": "gpt-5.4",
+            "modelType": "runtime",
+            "executionModelId": "gpt-5.4",
+            "executionModelType": "runtime",
+            "options": {
+                "runnerModelProvider": "codex-official",
+                "reasoning": "low"
+            }
+        });
+        match handler
+            .resolve_learning_model_target(&runtime_saved, None)
+            .unwrap()
+        {
+            LearningModelTarget::RequestConfig { config } => {
+                assert_eq!(config["model_id"], "gpt-5.4");
+                assert_eq!(config["model_provider"], "codex-official");
+                assert_eq!(config["reasoning"]["effort"], "low");
+            }
+            other => panic!("expected RequestConfig, got {other:?}"),
+        }
     }
 }

@@ -18,6 +18,24 @@ pub const REPLY_PREDICTION_CUSTOM_INSTRUCTIONS_MAX_CHARS: usize = 500;
 pub const MIN_LEARNING_INTERVAL_HOURS: i64 = 1;
 pub const MAX_LEARNING_INTERVAL_HOURS: i64 = 720;
 pub const DEFAULT_LEARNING_INTERVAL_HOURS: i64 = 6;
+const MAX_LAST_ERROR_MESSAGE_CHARS: usize = 240;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplyPredictionLearningStateToken {
+    pub settings_version: i64,
+    pub sample_epoch: i64,
+    pub profile_version: i64,
+}
+
+impl ReplyPredictionLearningStateToken {
+    pub fn from_snapshot(settings: &Value, profile: &Value) -> Self {
+        Self {
+            settings_version: settings["version"].as_i64().unwrap_or(0),
+            sample_epoch: settings["sampleEpoch"].as_i64().unwrap_or(0),
+            profile_version: profile["version"].as_i64().unwrap_or(0),
+        }
+    }
+}
 
 fn is_valid_interval_hours(hours: i64) -> bool {
     (MIN_LEARNING_INTERVAL_HOURS..=MAX_LEARNING_INTERVAL_HOURS).contains(&hours)
@@ -38,6 +56,7 @@ fn default_settings_value() -> Value {
         "intervalHours": DEFAULT_LEARNING_INTERVAL_HOURS,
         "updatedAt": Value::Null,
         "version": 0,
+        "sampleEpoch": 0,
     })
 }
 
@@ -50,6 +69,7 @@ fn default_profile_value() -> Value {
         "previous": Value::Null,
         "lastEvaluatedAt": Value::Null,
         "lastEvaluatedSampleAt": Value::Null,
+        "lastError": Value::Null,
     })
 }
 
@@ -156,12 +176,14 @@ fn read_settings_from(db: &Connection) -> Result<Value, TaskRuntimeError> {
     } else {
         Value::Null
     };
+    let sample_epoch = stored["sampleEpoch"].as_i64().unwrap_or(0);
     Ok(json!({
         "enabled": enabled,
         "model": model,
         "intervalHours": interval_hours,
         "updatedAt": updated_at,
         "version": version,
+        "sampleEpoch": sample_epoch,
     }))
 }
 
@@ -179,6 +201,7 @@ fn read_profile_from(db: &Connection) -> Result<Value, TaskRuntimeError> {
         "previous": stored.get("previous").cloned().unwrap_or(Value::Null),
         "lastEvaluatedAt": stored.get("lastEvaluatedAt").cloned().unwrap_or(Value::Null),
         "lastEvaluatedSampleAt": stored.get("lastEvaluatedSampleAt").cloned().unwrap_or(Value::Null),
+        "lastError": stored.get("lastError").cloned().unwrap_or(Value::Null),
     }))
 }
 
@@ -271,6 +294,7 @@ fn build_report_from(
         })
         .unwrap_or(Value::Null);
 
+    let last_error = profile.get("lastError").cloned().unwrap_or(Value::Null);
     Ok(json!({
         "settings": settings,
         "profile": profile,
@@ -286,6 +310,7 @@ fn build_report_from(
         "latest": latest,
         "history": history,
         "revision": revision,
+        "lastError": last_error,
     }))
 }
 
@@ -359,12 +384,14 @@ impl LocalTaskStore {
         if let Some(value) = patch.get("model") {
             model = normalize_model_selection(value)?;
         }
+        let sample_epoch = current["sampleEpoch"].as_i64().unwrap_or(0);
         let next_version = current["version"].as_i64().unwrap_or(0) + 1;
         let now = Utc::now().to_rfc3339();
         let next = json!({
             "enabled": enabled,
             "model": model,
             "intervalHours": interval_hours,
+            "sampleEpoch": sample_epoch,
         });
         upsert_singleton(&tx, SETTINGS_ID, SETTINGS_TYPE, &next, next_version, &now)?;
         let next_settings = json!({
@@ -373,63 +400,75 @@ impl LocalTaskStore {
             "intervalHours": interval_hours,
             "updatedAt": now,
             "version": next_version,
+            "sampleEpoch": sample_epoch,
         });
 
-        let next_profile =
-            if patch.get("customInstructions").is_some() || patch.get("content").is_some() {
-                let current_profile = read_profile_from(&tx)?;
-                let next_content = match patch.get("content") {
-                    Some(v) => {
-                        let s = v
-                            .as_str()
-                            .ok_or_else(|| invalid("content must be a string"))?;
-                        truncate_chars(s, REPLY_PREDICTION_PROFILE_MAX_CHARS)
-                    }
-                    None => current_profile["content"]
+        let disabling = patch.get("enabled").and_then(Value::as_bool) == Some(false);
+        let current_profile = read_profile_from(&tx)?;
+        let clearing_error = disabling && !current_profile["lastError"].is_null();
+        let next_profile = if patch.get("customInstructions").is_some()
+            || patch.get("content").is_some()
+            || clearing_error
+        {
+            let next_content = match patch.get("content") {
+                Some(v) => {
+                    let s = v
                         .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                };
-                let next_custom = match patch.get("customInstructions") {
-                    Some(v) => {
-                        let s = v
-                            .as_str()
-                            .ok_or_else(|| invalid("customInstructions must be a string"))?;
-                        truncate_chars(s, REPLY_PREDICTION_CUSTOM_INSTRUCTIONS_MAX_CHARS)
-                    }
-                    None => current_profile["customInstructions"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                };
-                let profile_version = current_profile["version"].as_i64().unwrap_or(0) + 1;
-                let profile_payload = json!({
-                    "content": next_content,
-                    "customInstructions": next_custom,
-                    "previous": current_profile["previous"],
-                    "lastEvaluatedAt": current_profile["lastEvaluatedAt"],
-                    "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
-                });
-                upsert_singleton(
-                    &tx,
-                    PROFILE_ID,
-                    PROFILE_TYPE,
-                    &profile_payload,
-                    profile_version,
-                    &now,
-                )?;
-                json!({
-                    "content": next_content,
-                    "customInstructions": next_custom,
-                    "version": profile_version,
-                    "updatedAt": now,
-                    "previous": current_profile["previous"],
-                    "lastEvaluatedAt": current_profile["lastEvaluatedAt"],
-                    "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
-                })
-            } else {
-                read_profile_from(&tx)?
+                        .ok_or_else(|| invalid("content must be a string"))?;
+                    truncate_chars(s, REPLY_PREDICTION_PROFILE_MAX_CHARS)
+                }
+                None => current_profile["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
             };
+            let next_custom = match patch.get("customInstructions") {
+                Some(v) => {
+                    let s = v
+                        .as_str()
+                        .ok_or_else(|| invalid("customInstructions must be a string"))?;
+                    truncate_chars(s, REPLY_PREDICTION_CUSTOM_INSTRUCTIONS_MAX_CHARS)
+                }
+                None => current_profile["customInstructions"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            };
+            let next_last_error = if disabling {
+                Value::Null
+            } else {
+                current_profile["lastError"].clone()
+            };
+            let profile_version = current_profile["version"].as_i64().unwrap_or(0) + 1;
+            let profile_payload = json!({
+                "content": next_content,
+                "customInstructions": next_custom,
+                "previous": current_profile["previous"],
+                "lastEvaluatedAt": current_profile["lastEvaluatedAt"],
+                "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
+                "lastError": next_last_error,
+            });
+            upsert_singleton(
+                &tx,
+                PROFILE_ID,
+                PROFILE_TYPE,
+                &profile_payload,
+                profile_version,
+                &now,
+            )?;
+            json!({
+                "content": next_content,
+                "customInstructions": next_custom,
+                "version": profile_version,
+                "updatedAt": now,
+                "previous": current_profile["previous"],
+                "lastEvaluatedAt": current_profile["lastEvaluatedAt"],
+                "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
+                "lastError": next_last_error,
+            })
+        } else {
+            current_profile
+        };
         tx.commit()?;
         build_report_from(&connection, next_settings, next_profile)
     }
@@ -443,6 +482,25 @@ impl LocalTaskStore {
         &self,
         sample: &Value,
     ) -> Result<String, TaskRuntimeError> {
+        self.insert_reply_prediction_sample_guarded(sample, None)?
+            .ok_or_else(|| invalid("Sample write unexpectedly fenced"))
+    }
+
+    /// Atomically checks that learning is still enabled and the sample epoch has not advanced
+    /// (e.g. via Clear data) before persisting a queued sample.
+    pub fn record_reply_prediction_sample_if_current(
+        &self,
+        sample: &Value,
+        expected_sample_epoch: i64,
+    ) -> Result<Option<String>, TaskRuntimeError> {
+        self.insert_reply_prediction_sample_guarded(sample, Some(expected_sample_epoch))
+    }
+
+    fn insert_reply_prediction_sample_guarded(
+        &self,
+        sample: &Value,
+        expected_sample_epoch: Option<i64>,
+    ) -> Result<Option<String>, TaskRuntimeError> {
         let outcome = sample["outcome"]
             .as_str()
             .filter(|o| matches!(*o, "accepted_exact" | "accepted_edited" | "ignored"))
@@ -462,6 +520,14 @@ impl LocalTaskStore {
         let serialized = serde_json::to_string(&stored).map_err(|e| invalid(e.to_string()))?;
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected_epoch) = expected_sample_epoch {
+            let settings = read_settings_from(&tx)?;
+            if settings["enabled"].as_bool() != Some(true)
+                || settings["sampleEpoch"].as_i64().unwrap_or(0) != expected_epoch
+            {
+                return Ok(None);
+            }
+        }
         {
             let mut insert_stmt = tx.prepare_cached(
                 "INSERT INTO loop_items (id, resource_type, task_id, status, metadata, version, created_at, updated_at)
@@ -471,7 +537,7 @@ impl LocalTaskStore {
         }
         trim_resource_type(&tx, SAMPLE_TYPE, REPLY_PREDICTION_SAMPLE_CAPACITY)?;
         tx.commit()?;
-        Ok(id)
+        Ok(Some(id))
     }
 
     pub fn list_reply_prediction_samples(
@@ -501,9 +567,52 @@ impl LocalTaskStore {
         apply_profile_content: Option<&str>,
         newest_sample_at: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
+        self.record_reply_prediction_learning_round_guarded(
+            round,
+            apply_profile_content,
+            newest_sample_at,
+            None,
+        )?
+        .ok_or_else(|| invalid("Learning round unexpectedly fenced"))
+    }
+
+    /// Commits a distillation round only if settings/profile/sample epoch match the snapshot
+    /// loaded at distillation start and learning is still enabled.
+    pub fn record_reply_prediction_learning_round_if_current(
+        &self,
+        round: &Value,
+        apply_profile_content: Option<&str>,
+        newest_sample_at: Option<&str>,
+        expected: ReplyPredictionLearningStateToken,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        self.record_reply_prediction_learning_round_guarded(
+            round,
+            apply_profile_content,
+            newest_sample_at,
+            Some(expected),
+        )
+    }
+
+    fn record_reply_prediction_learning_round_guarded(
+        &self,
+        round: &Value,
+        apply_profile_content: Option<&str>,
+        newest_sample_at: Option<&str>,
+        expected: Option<ReplyPredictionLearningStateToken>,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current_settings = read_settings_from(&tx)?;
         let current_profile = read_profile_from(&tx)?;
+        if let Some(expected_token) = expected {
+            let live = ReplyPredictionLearningStateToken::from_snapshot(
+                &current_settings,
+                &current_profile,
+            );
+            if current_settings["enabled"].as_bool() != Some(true) || live != expected_token {
+                return Ok(None);
+            }
+        }
         let iteration: i64 = {
             let mut stmt = tx.prepare_cached(
                 "SELECT COALESCE(MAX(sequence_number), 0) + 1 FROM loop_items WHERE resource_type = ?1",
@@ -542,11 +651,7 @@ impl LocalTaskStore {
         trim_resource_type(&tx, ROUND_TYPE, ROUND_CAPACITY)?;
 
         let current_version = current_profile["version"].as_i64().unwrap_or(0);
-        let next_profile_version = if applied_content.is_some() {
-            current_version + 1
-        } else {
-            current_version.max(1)
-        };
+        let next_profile_version = current_version + 1;
         let next_content = applied_content.unwrap_or_else(|| before_content.clone());
         let next_previous = if apply_profile_content.is_some() {
             json!({
@@ -568,6 +673,7 @@ impl LocalTaskStore {
             "previous": next_previous,
             "lastEvaluatedAt": now,
             "lastEvaluatedSampleAt": next_sample_at,
+            "lastError": Value::Null,
         });
         upsert_singleton(
             &tx,
@@ -578,7 +684,51 @@ impl LocalTaskStore {
             &now,
         )?;
         tx.commit()?;
-        Ok(stored_round)
+        Ok(Some(stored_round))
+    }
+
+    /// Persists an asynchronous distillation failure for UI visibility without advancing
+    /// the sample watermark or modifying the style profile content.
+    pub fn record_reply_prediction_learning_failure_if_current(
+        &self,
+        code: &str,
+        message: &str,
+        expected: ReplyPredictionLearningStateToken,
+    ) -> Result<bool, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current_settings = read_settings_from(&tx)?;
+        let current_profile = read_profile_from(&tx)?;
+        let live =
+            ReplyPredictionLearningStateToken::from_snapshot(&current_settings, &current_profile);
+        if current_settings["enabled"].as_bool() != Some(true) || live != expected {
+            return Ok(false);
+        }
+        let now = Utc::now().to_rfc3339();
+        let next_version = current_profile["version"].as_i64().unwrap_or(0) + 1;
+        let last_error = json!({
+            "code": truncate_chars(code, 64),
+            "message": truncate_chars(message, MAX_LAST_ERROR_MESSAGE_CHARS),
+            "failedAt": now,
+        });
+        let profile_payload = json!({
+            "content": current_profile["content"],
+            "customInstructions": current_profile["customInstructions"],
+            "previous": current_profile["previous"],
+            "lastEvaluatedAt": current_profile["lastEvaluatedAt"],
+            "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
+            "lastError": last_error,
+        });
+        upsert_singleton(
+            &tx,
+            PROFILE_ID,
+            PROFILE_TYPE,
+            &profile_payload,
+            next_version,
+            &now,
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn undo_reply_prediction_style_revision(&self) -> Result<Value, TaskRuntimeError> {
@@ -606,6 +756,7 @@ impl LocalTaskStore {
             "previous": Value::Null,
             "lastEvaluatedAt": current_profile["lastEvaluatedAt"],
             "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
+            "lastError": current_profile["lastError"],
         });
         upsert_singleton(
             &tx,
@@ -646,6 +797,7 @@ impl LocalTaskStore {
             "previous": Value::Null,
             "lastEvaluatedAt": current_profile["lastEvaluatedAt"],
             "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
+            "lastError": current_profile["lastError"],
         });
         tx.commit()?;
         build_report_from(&connection, current_settings, next_profile)
@@ -668,6 +820,36 @@ impl LocalTaskStore {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current_settings = read_settings_from(&tx)?;
+        let now = Utc::now().to_rfc3339();
+        let next_settings_version = current_settings["version"].as_i64().unwrap_or(0) + 1;
+        let current_epoch = current_settings["sampleEpoch"].as_i64().unwrap_or(0);
+        let next_sample_epoch = if clear_samples {
+            current_epoch + 1
+        } else {
+            current_epoch
+        };
+        let settings_payload = json!({
+            "enabled": current_settings["enabled"],
+            "model": current_settings["model"],
+            "intervalHours": current_settings["intervalHours"],
+            "sampleEpoch": next_sample_epoch,
+        });
+        upsert_singleton(
+            &tx,
+            SETTINGS_ID,
+            SETTINGS_TYPE,
+            &settings_payload,
+            next_settings_version,
+            &now,
+        )?;
+        let next_settings = json!({
+            "enabled": current_settings["enabled"],
+            "model": current_settings["model"],
+            "intervalHours": current_settings["intervalHours"],
+            "updatedAt": now,
+            "version": next_settings_version,
+            "sampleEpoch": next_sample_epoch,
+        });
         if clear_samples {
             tx.execute(
                 "DELETE FROM loop_items WHERE resource_type = ?1",
@@ -676,7 +858,6 @@ impl LocalTaskStore {
         }
         let next_profile = if clear_profile {
             let current = read_profile_from(&tx)?;
-            let now = Utc::now().to_rfc3339();
             let next_version = current["version"].as_i64().unwrap_or(0) + 1;
             let payload = json!({
                 "content": "",
@@ -684,6 +865,7 @@ impl LocalTaskStore {
                 "previous": Value::Null,
                 "lastEvaluatedAt": Value::Null,
                 "lastEvaluatedSampleAt": Value::Null,
+                "lastError": Value::Null,
             });
             upsert_singleton(&tx, PROFILE_ID, PROFILE_TYPE, &payload, next_version, &now)?;
             tx.execute(
@@ -698,12 +880,37 @@ impl LocalTaskStore {
                 "previous": Value::Null,
                 "lastEvaluatedAt": Value::Null,
                 "lastEvaluatedSampleAt": Value::Null,
+                "lastError": Value::Null,
             })
         } else {
-            read_profile_from(&tx)?
+            let current = read_profile_from(&tx)?;
+            if !current["lastError"].is_null() {
+                let next_version = current["version"].as_i64().unwrap_or(0) + 1;
+                let payload = json!({
+                    "content": current["content"],
+                    "customInstructions": current["customInstructions"],
+                    "previous": current["previous"],
+                    "lastEvaluatedAt": current["lastEvaluatedAt"],
+                    "lastEvaluatedSampleAt": current["lastEvaluatedSampleAt"],
+                    "lastError": Value::Null,
+                });
+                upsert_singleton(&tx, PROFILE_ID, PROFILE_TYPE, &payload, next_version, &now)?;
+                json!({
+                    "content": current["content"],
+                    "customInstructions": current["customInstructions"],
+                    "version": next_version,
+                    "updatedAt": now,
+                    "previous": current["previous"],
+                    "lastEvaluatedAt": current["lastEvaluatedAt"],
+                    "lastEvaluatedSampleAt": current["lastEvaluatedSampleAt"],
+                    "lastError": Value::Null,
+                })
+            } else {
+                current
+            }
         };
         tx.commit()?;
-        build_report_from(&connection, current_settings, next_profile)
+        build_report_from(&connection, next_settings, next_profile)
     }
 
     pub fn reply_prediction_learning_report(&self) -> Result<Value, TaskRuntimeError> {
@@ -860,5 +1067,85 @@ mod tests {
         let report = store.reply_prediction_learning_report().unwrap();
         assert_eq!(report["stats"]["totalSamples"], 0);
         assert_eq!(report["iterations"], 0);
+    }
+
+    #[test]
+    fn fences_stale_sample_writes_and_inflight_distillation_after_clear_or_edit() {
+        let (_dir, store) = temp_store();
+        let enabled = store
+            .save_reply_prediction_learning_and_report(&json!({"enabled": true}))
+            .unwrap();
+        let epoch_0 = enabled["settings"]["sampleEpoch"].as_i64().unwrap();
+        let token_before_clear = ReplyPredictionLearningStateToken::from_snapshot(
+            &enabled["settings"],
+            &enabled["profile"],
+        );
+
+        // Sample matching live epoch succeeds.
+        let sample = json!({
+            "taskId": "task-1",
+            "turnId": "turn-1",
+            "taskKind": "code",
+            "assistantTail": "已完成修改",
+            "predicted": "继续",
+            "actual": "跑下测试",
+            "outcome": "ignored",
+            "styleVersion": 0,
+        });
+        assert!(store
+            .record_reply_prediction_sample_if_current(&sample, epoch_0)
+            .unwrap()
+            .is_some());
+
+        // Clear bumps settings.version and sampleEpoch; stale sample & in-flight round must be rejected.
+        let cleared = store
+            .clear_reply_prediction_learning_and_report(true, true)
+            .unwrap();
+        assert_eq!(cleared["stats"]["totalSamples"], 0);
+        assert!(cleared["settings"]["sampleEpoch"].as_i64().unwrap() > epoch_0);
+        assert!(store
+            .record_reply_prediction_sample_if_current(&sample, epoch_0)
+            .unwrap()
+            .is_none());
+        assert!(store
+            .record_reply_prediction_learning_round_if_current(
+                &json!({"status": "applied", "sampleCount": 6, "checked": 2}),
+                Some("stale style"),
+                None,
+                token_before_clear,
+            )
+            .unwrap()
+            .is_none());
+        let after_fenced = store.reply_prediction_learning_report().unwrap();
+        assert_eq!(after_fenced["stats"]["totalSamples"], 0);
+        assert_eq!(after_fenced["iterations"], 0);
+        assert_eq!(after_fenced["profile"]["content"], "");
+
+        // Failure recording exposes lastError without advancing watermark and clears on disable.
+        let live_token = ReplyPredictionLearningStateToken::from_snapshot(
+            &after_fenced["settings"],
+            &after_fenced["profile"],
+        );
+        assert!(store
+            .record_reply_prediction_learning_failure_if_current(
+                "model_request_failed",
+                "HTTP 500 upstream error",
+                live_token,
+            )
+            .unwrap());
+        let with_error = store.reply_prediction_learning_report().unwrap();
+        assert_eq!(with_error["lastError"]["code"], "model_request_failed");
+        assert!(with_error["profile"]["lastEvaluatedSampleAt"].is_null());
+
+        let disabled = store
+            .save_reply_prediction_learning_and_report(&json!({"enabled": false}))
+            .unwrap();
+        assert!(disabled["lastError"].is_null());
+        // Queued sample after disable is rejected even with matching epoch.
+        let live_epoch = disabled["settings"]["sampleEpoch"].as_i64().unwrap();
+        assert!(store
+            .record_reply_prediction_sample_if_current(&sample, live_epoch)
+            .unwrap()
+            .is_none());
     }
 }

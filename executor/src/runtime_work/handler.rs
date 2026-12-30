@@ -689,7 +689,6 @@ pub struct RuntimeWorkRpcHandler {
     pending_reply_prediction_count: Arc<AtomicUsize>,
     reply_prediction_learning_cache:
         Arc<Mutex<reply_prediction_learning::ReplyPredictionLearningCache>>,
-    reply_prediction_learning_model_config: Arc<Mutex<Option<Value>>>,
     training_preflights: Arc<Mutex<HashMap<String, stand_in_training_progress::TrainingPreflight>>>,
     active_codex_transcript_items: Arc<Mutex<HashMap<String, ActiveCodexTranscriptItems>>>,
     codex_transcript_navigation_cache: Arc<Mutex<HashMap<String, CachedCodexTranscriptNavigation>>>,
@@ -1448,7 +1447,6 @@ impl RuntimeWorkRpcHandler {
             reply_prediction_learning_cache: Arc::new(Mutex::new(
                 reply_prediction_learning::ReplyPredictionLearningCache::default(),
             )),
-            reply_prediction_learning_model_config: Arc::new(Mutex::new(None)),
             training_preflights: Default::default(),
             active_codex_transcript_items: Arc::new(Mutex::new(HashMap::new())),
             codex_transcript_navigation_cache: Arc::new(Mutex::new(HashMap::new())),

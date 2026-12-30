@@ -250,6 +250,15 @@
     "reply_prediction_learning_load_failed": "Could not load reply style learning status",
     "reply_prediction_learning_save_failed": "Could not save reply style learning settings",
     "reply_prediction_learning_run_failed": "Could not start reply style learning",
+    "reply_prediction_learning_last_error": "Last learning run failed: {{message}}",
+    "reply_prediction_learning_retry": "Retry",
+    "reply_prediction_learning_block_reason": {
+      "no_change": "Current style already covers recent samples",
+      "regression": "Candidate regressed on holdout samples and was not applied",
+      "tie": "Candidate did not outperform current style",
+      "insufficient": "Not enough comparable holdout samples",
+      "insufficient_holdout": "Not enough samples for holdout evaluation yet"
+    },
     "reply_prediction_learning_status": {
       "applied": "Applied",
       "unchanged": "Unchanged",
@@ -260,7 +269,7 @@
       "started": "Learning started in the background. Refresh shortly to check results.",
       "busy": "A learning run is already in progress.",
       "disabled": "Enable Learn my reply style first.",
-      "insufficient": "Collect at least 4 paired prediction samples before running."
+      "insufficient": "Collect at least 6 paired prediction samples (for holdout evaluation) before running."
     },
     "gitlab_cli_login_title": "GitLab · {{host}}",
     "gitlab_cli_login": "Sign in to GitLab",

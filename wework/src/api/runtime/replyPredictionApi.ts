@@ -69,16 +69,9 @@ export function createReplyPredictionApi(
       get() {
         return request<ReplyPredictionLearningReport>('runtime.reply_prediction.learning.get', {})
       },
-      async save(patch: ReplyPredictionLearningSavePatch) {
-        const modelConfig =
-          patch.model !== undefined
-            ? patch.model === null
-              ? null
-              : await resolveModelConfig(toModelSelection(patch.model))
-            : undefined
+      save(patch: ReplyPredictionLearningSavePatch) {
         return request<ReplyPredictionLearningReport>('runtime.reply_prediction.learning.save', {
           ...patch,
-          ...(modelConfig !== undefined ? { modelConfig } : {}),
         })
       },
       async run(model?: ReplyPredictionLearningModelConfig | null) {

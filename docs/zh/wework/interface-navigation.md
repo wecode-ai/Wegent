@@ -320,6 +320,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 历史搜索、多选删除、日期折叠、重试                   | [浏览历史操作](./browser.md#browser-history-controls)           |
 | 通知铃铛、全部已读、通知渠道、IM 接收目标            | [通知中心](./workbench.md#notification-controls)                |
 | 进程资源占用、筛选、启动详情与置顶                   | [进程查看器](./troubleshooting.md#process-explorer-controls)    |
+| 预测下一条回复、学习我的回复风格、学习周期与风格报告 | [自动回复建议](./user-guide/reply-suggestions.md)               |
 
 ## 设置入口速查
 
@@ -329,7 +330,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 | 分组 → 页面         | 查找什么 / 显示条件                                                                   | 内部路由                                |
 | ------------------- | ------------------------------------------------------------------------------------- | --------------------------------------- |
-| 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、上报诊断细节、存储清理                              | `/settings`                             |
+| 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、AI 辅助（预测下一条回复与[学习我的回复风格](./user-guide/reply-suggestions.md)）、上报诊断细节、存储清理 | `/settings`                             |
 | 个人 → 云端连接     | Wegent 登录、连接与设备、[恢复设备身份](./devices.md#cloud-device-identity)及[个人默认执行环境](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | 个人 → 外观         | 主题、子智能体头像切换、桌面端「主题包」菜单（导入、导出与模板）、背景                                                                        | `/settings/appearance`                  |
 | 个人 → 上下文       | 个性与任务上下文偏好                                                                  | `/settings/personal/context`            |

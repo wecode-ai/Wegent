@@ -67,7 +67,8 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
   )
   const [overrideReport, setOverrideReport] = useState<ReplyPredictionLearningReport | null>(null)
   const report = overrideReport ?? snapshot.data ?? null
-  const loading = !report && snapshot.status !== 'error'
+  const initialLoadFailed = !report && snapshot.status === 'error'
+  const loading = !report && !initialLoadFailed
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -113,12 +114,18 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
       ? `${savedModel.modelType ?? 'runtime'}:${savedModel.modelName}`
       : DEFAULT_MODEL_VALUE
 
-  const applyReport = (next: ReplyPredictionLearningReport) => {
-    setOverrideReport(next)
-    setCustomDraft(null)
-    setProfileDraft(null)
-    setCustomIntervalDraft(null)
-  }
+  const applyReport = useCallback(
+    (
+      next: ReplyPredictionLearningReport,
+      clearDrafts?: { custom?: boolean; profile?: boolean; interval?: boolean }
+    ) => {
+      setOverrideReport(next)
+      if (clearDrafts?.custom) setCustomDraft(null)
+      if (clearDrafts?.profile) setProfileDraft(null)
+      if (clearDrafts?.interval) setCustomIntervalDraft(null)
+    },
+    []
+  )
 
   const refresh = async () => {
     setBusy(true)
@@ -139,14 +146,18 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
       setError(null)
       setNotice(null)
       try {
-        applyReport(await learningApi.save(patch))
+        applyReport(await learningApi.save(patch), {
+          custom: patch.customInstructions !== undefined,
+          profile: patch.content !== undefined,
+          interval: patch.intervalHours !== undefined,
+        })
       } catch {
         setError(t('workbench.reply_prediction_learning_save_failed'))
       } finally {
         setBusy(false)
       }
     },
-    [learningApi, t]
+    [applyReport, learningApi, t]
   )
 
   const commitCustomInterval = () => {
@@ -182,7 +193,7 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
     setError(null)
     setNotice(null)
     try {
-      applyReport(await learningApi.undo())
+      applyReport(await learningApi.undo(), { profile: true })
     } catch {
       setError(t('workbench.reply_prediction_learning_save_failed'))
     } finally {
@@ -195,7 +206,9 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
     setError(null)
     setNotice(null)
     try {
-      applyReport(await learningApi.clear({ clearSamples: true, clearProfile: true }))
+      applyReport(await learningApi.clear({ clearSamples: true, clearProfile: true }), {
+        profile: true,
+      })
     } catch {
       setError(t('workbench.reply_prediction_learning_save_failed'))
     } finally {
@@ -259,6 +272,16 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
     [language]
   )
   const latest = report?.latest ?? null
+  const lastError = report?.lastError ?? report?.profile.lastError ?? null
+  const latestExplanation = latest
+    ? latest.blockReason ||
+      latest.reason ||
+      (latest.blockedBy
+        ? t(`workbench.reply_prediction_learning_block_reason.${latest.blockedBy}`, {
+            defaultValue: '',
+          })
+        : '')
+    : ''
   const scoreChange =
     latest?.baselineScore != null && latest?.candidateScore != null
       ? latest.candidateScore - latest.baselineScore
@@ -278,12 +301,34 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
           </div>
           <SettingsSwitch
             checked={enabled}
-            disabled={disabled || loading || busy}
+            disabled={disabled || loading || initialLoadFailed || busy}
             onCheckedChange={next => void save({ enabled: next })}
             aria-label={t('workbench.reply_prediction_learning_enable')}
             data-testid="reply-prediction-learning-enabled"
           />
         </div>
+
+        {initialLoadFailed && (
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+            <span
+              role="alert"
+              className="text-destructive wework:text-red-500"
+              data-testid="reply-prediction-learning-error"
+            >
+              {error ?? t('workbench.reply_prediction_learning_load_failed')}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || busy}
+              data-testid="reply-prediction-learning-retry"
+              onClick={() => void refresh()}
+            >
+              {t('workbench.reply_prediction_learning_retry')}
+            </Button>
+          </div>
+        )}
 
         {enabled && (
           <>
@@ -485,8 +530,8 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
                           {dateFmt.format(new Date(latest.evaluatedAt))}
                         </time>
                       </p>
-                      {(latest.reason || latest.blockReason) && (
-                        <p className="text-text-secondary">{latest.blockReason || latest.reason}</p>
+                      {latestExplanation && (
+                        <p className="text-text-secondary">{latestExplanation}</p>
                       )}
                     </div>
                     {latest.baselineScore != null && latest.candidateScore != null && (
@@ -614,13 +659,24 @@ const ReplyPredictionLearningBody = memo(function ReplyPredictionLearningBody({
             {notice}
           </p>
         )}
-        {error && (
+        {!initialLoadFailed && error && (
           <p
             role="alert"
             className="px-3.5 py-2 text-xs text-destructive wework:text-red-500"
             data-testid="reply-prediction-learning-error"
           >
             {error}
+          </p>
+        )}
+        {!initialLoadFailed && !error && lastError && (
+          <p
+            role="alert"
+            className="px-3.5 py-2 text-xs text-destructive wework:text-red-500"
+            data-testid="reply-prediction-learning-last-error"
+          >
+            {t('workbench.reply_prediction_learning_last_error', {
+              message: lastError.message,
+            })}
           </p>
         )}
       </div>
