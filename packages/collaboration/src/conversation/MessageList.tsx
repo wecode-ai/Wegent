@@ -649,6 +649,8 @@ export const MessageList = memo(function MessageList({
         const isHistoricalTurn = Boolean(
           message.turnId && latestNativeTurnId && message.turnId !== latestNativeTurnId
         )
+        const isActiveTurn =
+          message.role === 'assistant' && message.status === 'streaming' && !isHistoricalTurn
         const article = (
           <article
             className={cn(
@@ -665,6 +667,9 @@ export const MessageList = memo(function MessageList({
                 ? animatedUserMessage.ref
                 : undefined
             }
+            data-live-reply={
+              isActiveTurn && index === streamingVirtualMessageIndex ? '' : undefined
+            }
             data-message-id={message.id}
             data-testid={`message-${message.role}`}
           >
@@ -677,9 +682,7 @@ export const MessageList = memo(function MessageList({
               }
               forceExpanded={searchMessageId === message.id}
               // Waiting for the next assistant must not keep a completed turn's process open.
-              isActiveTurn={
-                message.role === 'assistant' && message.status === 'streaming' && !isHistoricalTurn
-              }
+              isActiveTurn={isActiveTurn}
               isHistoricalTurn={isHistoricalTurn}
               userMessageServices={userMessageServices}
               renderVisualization={renderVisualization}

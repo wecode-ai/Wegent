@@ -735,7 +735,15 @@ function DesktopWorkbenchConversationSurface({
                 externalScrollInteractionRef={workbenchScrollbarRef}
                 turnNavigationPortalTarget={turnNavigationPortalTarget}
                 scrollerClassName="h-auto flex-1 overflow-visible"
-                contentClassName={rightPanelExpanded ? 'invisible' : undefined}
+                contentClassName={cn(
+                  rightPanelExpanded && 'invisible',
+                  // Isolate the changing reply without promoting the entire scroll history.
+                  paneIsBusy &&
+                    paneVisible &&
+                    workbenchVisible &&
+                    !rightPanelExpanded &&
+                    '[&_[data-live-reply]]:will-change-[opacity]'
+                )}
                 messageListClassName={cn(DESKTOP_MESSAGE_LIST_CLASS, 'transition-none')}
                 layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelSpacerActive}`}
                 renderGapAfterMessage={renderHandoffGapAfterMessage}
