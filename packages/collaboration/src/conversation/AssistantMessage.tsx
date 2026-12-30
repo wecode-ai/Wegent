@@ -1,3 +1,4 @@
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useSubagentSummary } from './blocks/SubagentSummary'
 import { getProcessingAnchor, type OpenSubagent } from './blocks/subagentPresentation'
 import type {
@@ -14,7 +15,16 @@ import type {
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import { ChevronDown } from 'lucide-react'
-import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  Fragment,
+  memo,
+  use,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -195,10 +205,15 @@ export const BatchedAssistantMessageContext = createContext<{
   subscribe: (listener: () => void) => () => void
 } | null>(null)
 
-const StreamingProse = createContext<string | undefined>(undefined)
+type ProseSource = {
+  subscribe: (listener: () => void) => () => void
+  getSnapshot: () => string | undefined
+}
+const noProse = () => undefined
+const StreamingProse = createContext<ProseSource | undefined>(undefined)
 const MemoAssistantMessage = memo(AssistantMessage)
 
-export function AssistantRow({ prose, ...props }: AssistantMessageProps & { prose?: string }) {
+export function AssistantRow({ prose, ...props }: AssistantMessageProps & { prose?: ProseSource }) {
   return (
     <StreamingProse value={prose}>
       <MemoAssistantMessage {...props} />
@@ -207,7 +222,9 @@ export function AssistantRow({ prose, ...props }: AssistantMessageProps & { pros
 }
 
 function MessageMarkdown(props: AssistantMarkdownProps) {
-  const content = use(StreamingProse)
+  const source = use(StreamingProse)
+  const read = source?.getSnapshot ?? noProse
+  const content = useSyncExternalStore(source?.subscribe ?? subscribeIdleResource, read, read)
   return <AssistantMarkdown {...props} content={content ?? props.content} />
 }
 

@@ -5,6 +5,7 @@ import {
   useMemo,
   useSyncExternalStore,
   type ComponentProps,
+  type ContextType,
   type Dispatch,
   type SetStateAction,
 } from 'react'
@@ -74,7 +75,46 @@ function plainProse(message: WorkbenchMessage) {
   return content.trim() && !content.includes('![') ? content : undefined
 }
 
+type Batch = NonNullable<ContextType<typeof BatchedAssistantMessageContext>>
 const emptyBatch = () => null
+
+// Share the projection between the row and its Markdown leaf. A structural
+// change returns the complete snapshot so the row resumes normal rendering.
+function selectReply(batch: Batch, row: WorkbenchMessage) {
+  const retained = plainProse(row)
+  if (!retained) return { read: batch.getSnapshot, prose: undefined }
+  let previous: ReturnType<Batch['getSnapshot']> | undefined
+  let content: string | undefined
+  const read = () => {
+    const snapshot = batch.getSnapshot()
+    if (previous !== snapshot) {
+      const latest = snapshot.messages.at(-1)
+      content =
+        latest === row
+          ? retained
+          : latest?.id === row.id &&
+              latest.runtimeStatus === row.runtimeStatus &&
+              latest.fileChanges === row.fileChanges &&
+              latest.source?.source === row.source?.source &&
+              latest.runtimeDisplayItems?.[0]?.id === row.runtimeDisplayItems?.[0]?.id &&
+              latest.content.startsWith(row.content)
+            ? plainProse(latest)
+            : undefined
+      previous = snapshot
+    }
+    return content === undefined ? snapshot : null
+  }
+  return {
+    read,
+    prose: {
+      subscribe: batch.subscribe,
+      getSnapshot: () => {
+        read()
+        return content
+      },
+    },
+  }
+}
 
 // Virtual coordinates change independently of message content. Keep scroll commits
 // outside the body while retaining React's default comparison of every input.
@@ -116,31 +156,19 @@ export const MessageListMessage = memo(function MessageListMessage({
 }: MessageListMessageProps) {
   // Only the live row follows text deltas. Preserve any answers projected onto its tools.
   const batch = isActiveTurn ? use(BatchedAssistantMessageContext) : null
-  const read = batch?.getSnapshot ?? emptyBatch
+  const selection = useMemo(
+    () => (batch && !isHistoricalTurn ? selectReply(batch, row) : undefined),
+    [batch, row, isHistoricalTurn]
+  )
+  const read = selection?.read ?? batch?.getSnapshot ?? emptyBatch
   const snapshot = useSyncExternalStore(batch?.subscribe ?? subscribeIdleResource, read, read)
   const tail = snapshot?.messages.at(-1)
   const live = tail?.id === row.id ? tail : null
   const turn = live && snapshot?.turns.at(-1)
   const latest = live ?? row
-  const batched = Boolean(live) && !isHistoricalTurn
-  const retained = useMemo(() => (batched ? plainProse(row) : undefined), [batched, row])
-  const prose =
-    retained &&
-    latest !== row &&
-    latest.runtimeStatus === row.runtimeStatus &&
-    latest.fileChanges === row.fileChanges &&
-    latest.source?.source === row.source?.source &&
-    latest.runtimeDisplayItems?.[0]?.id === row.runtimeDisplayItems?.[0]?.id &&
-    latest.content.startsWith(row.content)
-      ? plainProse(latest)
-      : undefined
-  const message =
-    prose !== undefined
-      ? row
-      : latest.blocks === row.blocks
-        ? latest
-        : { ...latest, blocks: row.blocks }
-  const runtimeTurn = prose === undefined && rowTurn && turn?.id === rowTurn.id ? turn : rowTurn
+  const prose = snapshot ? undefined : selection?.prose
+  const message = latest.blocks === row.blocks ? latest : { ...latest, blocks: row.blocks }
+  const runtimeTurn = rowTurn && turn?.id === rowTurn.id ? turn : rowTurn
   const fork = useCallback(() => onForkMessage?.(message), [onForkMessage, message])
   return message.role === 'user' ? (
     <UserMessage
@@ -171,7 +199,7 @@ export const MessageListMessage = memo(function MessageListMessage({
   ) : (
     <AssistantRow
       prose={prose}
-      textBatched={Boolean(live)}
+      textBatched={Boolean(live || prose)}
       showProcessingStatus={showProcessingStatus}
       forceExpanded={forceExpanded}
       imageServices={userMessageServices.images}
