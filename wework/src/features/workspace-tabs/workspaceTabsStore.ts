@@ -1,11 +1,41 @@
 import type { WorkspaceTab } from './workspaceTabs'
 import { projectMountedTabs, workspaceTabForId } from './workspaceDisplayTabs'
+import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
 import { observeHarnessAppTabs } from '@/features/harness-apps/synchronizeHarnessAppTabs'
+
+interface TabAction {
+  type: string
+  tabId?: string
+  closingIds?: ReadonlySet<string>
+}
+
+// A close already identifies every removed tab. Resolve only those routes
+// against the previous snapshot, including when the selected tab also changes.
+function closedAppTabs(tabs: WorkspaceTab[], action?: TabAction) {
+  const closing =
+    action?.type === 'closeTabs'
+      ? action.closingIds
+      : (action?.type === 'close' || action?.type === 'detach') && action.tabId
+        ? [action.tabId]
+        : undefined
+  if (!closing) return
+  const apps = new Map<string, string[]>()
+  for (const tabId of closing) {
+    const route = workspaceTabForId(tabs, tabId)?.contentRoute
+    if (!route?.startsWith('/app/harness-')) continue
+    const id = harnessAppInstallationIdFromPath(route.split(/[?#]/, 1)[0])
+    if (!id) continue
+    const ids = apps.get(id)
+    if (ids) ids.push(tabId)
+    else apps.set(id, [tabId])
+  }
+  return apps
+}
 
 /** A provider session owns its window's tab transitions independently of React visibility. */
 export function createWorkspaceTabsStore<
   State extends { tabs: WorkspaceTab[]; activeTabId: string },
-  Action extends { type: string },
+  Action extends TabAction,
 >(
   initialState: State,
   reducer: (state: State, action: Action) => State,
@@ -15,7 +45,7 @@ export function createWorkspaceTabsStore<
   let mounted = projectMountedTabs(state.tabs, state.activeTabId)
   let apps: ReturnType<typeof observeHarnessAppTabs>
   const listeners = new Set<() => void>()
-  const replaceState = (next: State, received = false) => {
+  const replaceState = (next: State, action?: Action) => {
     const previous = state
     if (next === previous) return
     state = next
@@ -30,11 +60,12 @@ export function createWorkspaceTabsStore<
         ids: new Set(mounted.surfaces.ids).add(next.activeTabId),
       }
     }
-    if (changed || firstVisit || received) {
+    if (changed || firstVisit || action?.type === 'receive') {
       apps?.update(
         mounted.apps,
         workspaceTabForId(next.tabs, next.activeTabId),
-        received ? 'receive' : firstVisit ? 'visit' : undefined
+        action?.type === 'receive' ? 'receive' : firstVisit ? 'visit' : undefined,
+        closedAppTabs(previous.tabs, action)
       )
     }
     onChange?.(next, previous)
@@ -75,6 +106,6 @@ export function createWorkspaceTabsStore<
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    dispatch: (action: Action) => replaceState(reducer(state, action), action.type === 'receive'),
+    dispatch: (action: Action) => replaceState(reducer(state, action), action),
   }
 }

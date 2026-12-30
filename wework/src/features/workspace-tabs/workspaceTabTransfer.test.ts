@@ -172,15 +172,20 @@ describe('workspace tab transfer state', () => {
     const main = 1
     windows.retainPreview(4, 'canvas', 'preview')
     const exclusive = () => windows.exclusivePreview(4, 'canvas', 'preview')
-    const drain = () => runHarnessAppRuntimeOperation('canvas', async () => {})
+    const drain = () =>
+      Promise.all(['canvas', 'other'].map(id => runHarnessAppRuntimeOperation(id, async () => {})))
+    const released: [string, string[]][][] = []
     vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
     vi.stubGlobal('weworkElectronLifecycle', {
       restoreSmartAppWindows: async (apps: [string, string[]][], active: string | null) => {
         windows.setMainReady(true)
         windows.restore(main, apps, active)
       },
-      smartAppWindow: async (action: string, id: string, detail?: string | string[]) => {
-        if (action === 'forget-tabs') return windows.forgetTabs(main, id, detail)
+      forgetSmartAppTabs: async (tabs: [string, string[]][]) => {
+        windows.forgetTabs(main, tabs)
+        released.push(tabs)
+      },
+      smartAppWindow: async (action: string, id: string, detail?: string) => {
         if (action === 'retain' && typeof detail === 'string')
           return windows.retainForLaunch(main, id, detail)
         if (action === 'release') return windows.release(main, id)
@@ -228,14 +233,46 @@ describe('workspace tab transfer state', () => {
         // A live transfer and a second canvas share a runtime. The passive
         // pin must not hold it after the last visited canvas goes away.
         const sibling = createWorkspaceRouteTab('auxiliary', pin.contentRoute, 'Sibling')
+        const second = createWorkspaceRouteTab('auxiliary', other.contentRoute, 'Second')
+        const previous = released.length
         session.dispatch({ type: 'receive', tab: temporary })
         session.dispatch({ type: 'open', tab: sibling })
         session.dispatch({ type: 'select', tabId: task.id })
         session.dispatch({ type: 'close', tabId: temporary.id, fallback: task })
         await drain()
+        expect(released.slice(previous)).toEqual([[['canvas', [temporary.id]]]])
         expect(exclusive()).toBe(false)
-        session.dispatch({ type: 'close', tabId: sibling.id, fallback: task })
+        session.dispatch({
+          type: 'restoreClosed',
+          restored: temporary,
+          originalTabId: temporary.id,
+        })
+        session.dispatch({ type: 'open', tab: other })
+        session.dispatch({ type: 'open', tab: second })
+        session.dispatch({ type: 'select', tabId: task.id })
         await drain()
+        session.dispatch({
+          type: 'closeTabs',
+          activeTab: task,
+          closingIds: new Set([temporary.id, other.id]),
+        })
+        await drain()
+        expect(released).toHaveLength(previous + 2)
+        expect(new Map(released.at(-1))).toEqual(
+          new Map([
+            ['canvas', [temporary.id]],
+            ['other', [other.id]],
+          ])
+        )
+        expect(windows.owners('other')).toEqual(new Set([main]))
+        expect(exclusive()).toBe(false)
+        session.dispatch({
+          type: 'closeTabs',
+          activeTab: task,
+          closingIds: new Set([sibling.id, second.id]),
+        })
+        await drain()
+        expect(windows.owners('other')).toBeUndefined()
         expect(exclusive()).toBe(true)
 
         windows.retainForLaunch(source, 'canvas')

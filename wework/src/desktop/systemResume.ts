@@ -1,14 +1,12 @@
 import type { BrowserOpenTarget } from '../../electron/src/shared/browser-open-target'
 
+type SmartAppWindowTabs = [installationId: string, tabIds: string[]][]
+
 declare global {
   interface Window {
     weworkElectronLifecycle?: {
-      restoreSmartAppWindows?(apps: [string, string[]][], activeTab: string | null): Promise<void>
-      smartAppWindow?(
-        action: 'forget-tabs',
-        installationId: string,
-        tabIds: string[]
-      ): Promise<void>
+      restoreSmartAppWindows?(apps: SmartAppWindowTabs, activeTab: string | null): Promise<void>
+      forgetSmartAppTabs?(tabs: SmartAppWindowTabs): Promise<void>
       stopUnusedSmartApps?(
         ids: string[],
         releaseTabs?: boolean,

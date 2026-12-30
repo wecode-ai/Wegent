@@ -18,10 +18,8 @@ const incoming = new Map<string, object>()
 
 function updateWindow(
   installationId: string,
-  ...[action, detail]:
-    | ['retain' | 'receive' | 'release-preview', string]
-    | ['forget-tabs', string[]]
-    | ['release']
+  action: 'retain' | 'receive' | 'release-preview' | 'release',
+  detail?: string
 ) {
   const receipt = action === 'receive' ? {} : undefined
   if (receipt) incoming.set(installationId, receipt)
@@ -34,7 +32,6 @@ function updateWindow(
     if (action === 'release' && incoming.has(installationId) && !canRelease(installationId)) return
     const update = window.weworkElectronLifecycle?.smartAppWindow
     if (!update) throw new Error('Smart app window tracking is unavailable')
-    if (action === 'forget-tabs') return update(action, installationId, detail)
     if (action === 'retain' || action === 'receive') {
       await update('retain', installationId, detail)
       return
@@ -48,6 +45,16 @@ function updateWindow(
     clearReceipt()
     console.error('[Wework] Smart app window transition failed', action, installationId, error)
   })
+}
+
+// Partial closes leave the installation running. Keep the same per-app
+// ordering as retain/release and send one delta for locks granted together.
+function forgetClosedTabs(closed: ReadonlyMap<string, string[]>) {
+  void releaseUnusedRuntimes([...closed.keys()], async ids => {
+    const forget = window.weworkElectronLifecycle?.forgetSmartAppTabs
+    if (!forget) throw new Error('Smart app window tracking is unavailable')
+    await forget(ids.map(id => [id, closed.get(id)!]))
+  }).catch(error => console.error('[Wework] Cannot release closed tab identities', error))
 }
 
 type ClosePreviews = (views: ReadonlyMap<string, RightWorkspaceBrowserTab>) => void
@@ -137,7 +144,8 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
   const synchronize = (
     next: WorkspaceAppTabs,
     active?: WorkspaceTab,
-    entry?: 'receive' | 'visit'
+    entry?: 'receive' | 'visit',
+    closing?: ReadonlyMap<string, string[]>
   ) => {
     if (owner !== session) return
     const route = next.size ? active?.contentRoute : undefined
@@ -169,21 +177,26 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
     }
     if (current === next) return
     const removed: string[] = []
-    for (const [id, app] of current) {
+    const partial = new Map<string, string[]>()
+    for (const id of closing?.keys() ?? current.keys()) {
+      const app = current.get(id)
+      if (!app) continue
       // A passive pin may own a handoff from another window. When its exact
       // tab leaves, the host checks whether any such handoff is still live.
       const remaining = next.get(id)
       if (remaining?.retained === app.tabIds.size) continue
       const stopped = remaining && isStopped(id)
       if (remaining?.mountedTabId && !stopped) {
-        const closed = [...app.tabIds].filter(tabId => !remaining.tabIds.has(tabId))
-        void updateWindow(id, 'forget-tabs', closed)
+        const closed =
+          closing?.get(id) ?? [...app.tabIds].filter(tabId => !remaining.tabIds.has(tabId))
+        partial.set(id, closed)
         continue
       }
       if (!stopped) updateHarnessAppTabState(id, { installation: null, launch: null })
       removed.push(id)
     }
     current = next
+    if (partial.size) forgetClosedTabs(partial)
     if (removed.length === 1) void updateWindow(removed[0], 'release')
     else if (removed.length) stopUnused(removed, true)
   }

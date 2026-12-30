@@ -233,10 +233,15 @@ describe('Smart app window ownership', () => {
       )
     ).toThrow()
     expect(() => windows.restore(1, [['other', ['tab']]], 'missing')).toThrow()
-    expect(() => windows.forgetTabs(1, 'canvas', ['first', null])).toThrow()
+    expect(() =>
+      windows.forgetTabs(1, [
+        ['canvas', ['first']],
+        ['other', [null]],
+      ])
+    ).toThrow()
     expect(windows.owners('other')).toBeUndefined()
     expect(windows.owners('canvas')).toEqual(new Set([1]))
-    windows.forgetTabs(1, 'canvas', ['second'])
+    windows.forgetTabs(1, [['canvas', ['second']]])
     expect(windows.restore(1, [['canvas', ['first', 'second']]], null)).toEqual([])
     expect(windows.restore(1, [['canvas', ['second']]], null)).toEqual(['canvas'])
   })

@@ -182,10 +182,10 @@ export class SmartAppWindows {
     return 'acquired'
   }
 
-  forgetTabs(windowId: number, id: string, removed: unknown): void {
-    if (!Array.isArray(removed) || !removed.every(isId)) throw new Error('Invalid closed tabs')
-    const owner = this.apps.get(windowId)?.get(id)
-    if (owner) for (const tab of removed) owner.tabs.delete(tab)
+  forgetTabs(windowId: number, removed: unknown): void {
+    const { tabs } = readWindowTabs(removed, null)
+    const apps = this.apps.get(windowId)
+    if (apps) for (const [tab, id] of tabs) apps.get(id)?.tabs.delete(tab)
   }
 
   abandonLaunch(windowId: number, id: string): void {
@@ -312,16 +312,25 @@ export class SmartAppWindows {
   // A reloaded renderer keeps its WebContents ID but may restore a different
   // set of tabs. Keep surviving leases throughout the handoff.
   restore(windowId: number, snapshot: unknown, selected: unknown): string[] {
-    const { ids, tabs, active } = readWindowTabs(snapshot, selected)
+    return this.reconcile(windowId, readWindowTabs(snapshot, selected))
+  }
+
+  private reconcile(
+    windowId: number,
+    snapshot: ReturnType<typeof readWindowTabs> | null
+  ): string[] {
     this.stopped.delete(windowId)
+    const active = snapshot?.active
     if (active) this.retain(windowId, active.id, active.tabId)
     const unused: string[] = []
     for (const [id, owner] of this.apps.get(windowId) ?? []) {
-      if (ids.has(id)) {
-        for (const tab of owner.tabs) if (tabs.get(tab) !== id) owner.tabs.delete(tab)
-        if (owner.tabs.size || owner.returned?.isPinned()) continue
+      if (snapshot?.ids.has(id)) {
+        for (const tab of owner.tabs) if (snapshot.tabs.get(tab) !== id) owner.tabs.delete(tab)
+        if (owner.tabs.size) continue
       }
-      if (this.release(windowId, id, true)) unused.push(id)
+      // A reloading renderer may not have received the latest pin settings.
+      // Only destruction can override a handoff that is still saved.
+      if (this.release(windowId, id, snapshot === null)) unused.push(id)
     }
     for (const [id, views] of this.previews.get(windowId) ?? []) {
       for (const view of views) if (this.releasePreview(windowId, id, view)) unused.push(id)
@@ -353,6 +362,6 @@ export class SmartAppWindows {
       for (const [id, owner] of this.apps.get(windowId) ?? [])
         for (const tab of owner.tabs) this.restoringTabs.set(tab, id)
     }
-    return this.restore(windowId, [], null)
+    return this.reconcile(windowId, null)
   }
 }

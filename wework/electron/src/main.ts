@@ -2737,10 +2737,10 @@ function installIpc(): void {
           action === 'release-tabs' ? event.sender.id : undefined
         )
       }
+      if (action === 'forget-tabs')
+        return smartAppWindows.forgetTabs(event.sender.id, installationId)
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')
-      if (action === 'forget-tabs')
-        return smartAppWindows.forgetTabs(event.sender.id, installationId, detail)
       if (action === 'retain') {
         if (detail !== undefined && (typeof detail !== 'string' || !detail.trim()))
           throw new Error('Invalid Smart app tab')

@@ -327,6 +327,16 @@ async function openSmartAppInOverflowingStrip(control, appPages, timeoutMs) {
       'New tab must remain available on its own row below the window controls',
       timeoutMs
     )
+    if (process.platform === 'win32' || process.platform === 'linux') {
+      const controls = await metrics(
+        '[data-testid="chrome-titlebar"] :is([data-testid="application-menu-button"], [data-sidebar-toggle], [data-testid="workbench-launcher"], [data-testid="window-frame-controls"] button)'
+      )
+      assert.equal(controls.length, 6, 'Expected three rail buttons and three window controls')
+      for (const target of controls) {
+        assert.ok(target.hitTestVisible && target.width >= 44, 'Keep the window controls usable')
+        assert.equal(target.visibleIntersection.width, target.width)
+      }
+    }
     return pages
   } finally {
     await control.command('setMainWindowSize', 'body', { value: previous })

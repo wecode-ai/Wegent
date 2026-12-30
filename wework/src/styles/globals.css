@@ -2572,6 +2572,44 @@ button.plugin-market-card-menu:active {
     inset: auto 0 0;
     height: 3rem;
   }
+
+  /* Windows and Linux need the first row's right edge for the frame buttons.
+     Keep the other actions beside the tabs, within the same measured inset. */
+  .workspace-split-header:has([data-unified-header='tabs']):has(
+      [data-testid='window-frame-controls']
+    ) {
+    > [data-testid='workspace-rail-header'] {
+      min-width: 0;
+      flex-shrink: 1;
+    }
+
+    & :has(> [data-testid='window-frame-controls']) {
+      display: grid;
+      grid-template: repeat(2, 3rem) / 1fr auto auto;
+      align-self: flex-start;
+      height: 6rem;
+      padding-right: 0;
+    }
+
+    & [data-testid='window-frame-controls'] {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    & [data-testid='workspace-tab-strip-container'] {
+      right: var(--titlebar-end-inset);
+    }
+
+    @media (width < 26rem) {
+      > [data-testid='workspace-rail-header'] {
+        gap: 0;
+        padding-right: 0;
+      }
+
+      & [data-testid='application-menu-button'] {
+        margin-inline: 0;
+      }
+    }
+  }
 }
 
 /* The boundary belongs to the two titlebar sections, independent of their contents. */

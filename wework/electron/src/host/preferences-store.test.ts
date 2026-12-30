@@ -128,6 +128,10 @@ describe('PreferencesStore', () => {
       const second = await store.returnWindowTabs(secondLabel)
       windows.returnPinned(source + 10, main, second!.returnedApps)
       expect(windows.close(source + 10)).toEqual([])
+      // A main renderer reloading before the preference notification can
+      // still have neither of the two newly returned pins in its snapshot.
+      expect(windows.restore(main, [], null)).toEqual([])
+      expect(windows.owners('canvas')).toEqual(new Set([main]))
       expect(windows.release(main, 'canvas')).toBe(false)
       // Either window's pin can be the last survivor of the delayed close.
       await store.update({ fixedWorkspaceTabs: [pin, source === 2 ? returned : other] })
