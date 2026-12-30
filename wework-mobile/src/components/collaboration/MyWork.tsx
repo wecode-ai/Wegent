@@ -437,33 +437,52 @@ export function ProjectPage({ route, navigation }: Screen<'project'>) {
   const { project: original } = route.params
   const { service, onChange } = useCollaboration()
   const { ready, catalog, projects, project } = useCurrentProject(original)
+  // A reconnect alone preserves the list. A changed grant must discard it.
+  const [lastProject, setLastProject] = useState<Project | null>(original)
+  const verified = projects.status === 'ready' ? project : lastProject
+  if (verified !== lastProject) setLastProject(verified)
+  // CP14 grants project admins access to every issue. For other viewers the
+  // issue list itself must revalidate per-issue visibility after a disconnect.
+  const visibilityScope =
+    original.project_store === 'local' ||
+    verified?.access_role === 'Owner' ||
+    verified?.access_role === 'Maintainer'
+      ? null
+      : catalog
   const resource = useMemo(
     () =>
       createAsyncResource(original.id, async signal =>
         projectRows(await service.issues(original, signal))
       ),
-    [service, original, ready, catalog]
+    [
+      service,
+      original,
+      verified?.access_role,
+      verified?.current_user_id,
+      verified?.version,
+      visibilityScope,
+    ]
   )
-  const state = useResource(resource, ready)
+  const state = useResource(resource, ready && !!verified && (!visibilityScope || !!project))
   const [query, setQuery] = useState('')
   const { colors } = usePalette()
   useEffect(
     () =>
       onChange((target, updated) => {
         if (
-          !project ||
-          target.project?.id !== project.id ||
-          target.project.project_store !== project.project_store
+          target.project?.id !== original.id ||
+          target.project.project_store !== original.project_store
         )
           return
-        if (!updated) {
+        // A detached reload invalidates the snapshot without starting offline I/O.
+        if (!updated || !resource.hasSubscribers()) {
           void resource.reload()
           return
         }
         const next = resource.getSnapshot().data?.patch(updated)
         if (next) resource.update(() => next)
       }),
-    [project, resource, onChange]
+    [original, resource, onChange]
   )
   const search = useSearch(state.data, query, issueFields)
   const inset = useNavigationInset()

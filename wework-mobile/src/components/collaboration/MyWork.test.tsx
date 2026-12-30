@@ -83,7 +83,9 @@ it('rechecks both project entry and a mounted draft after a role change', async 
   const service = createCollaboration(
     {
       get: async <T,>(path: string) =>
-        (path === '/v1/cloud-projects' ? { items: [{ ...project, access_role: role }] } : []) as T,
+        (path === '/v1/cloud-projects'
+          ? { items: [{ ...project, access_role: role }] }
+          : { items: [] }) as T,
       post,
       delete: vi.fn(),
       patch: vi.fn(),
@@ -92,6 +94,7 @@ it('rechecks both project entry and a mounted draft after a role change', async 
     7,
     'me'
   )
+  const reads = vi.spyOn(service, 'issues')
   const props = { navigation: { setOptions: vi.fn() }, route: { params: { project } } }
   const render = (cloudReady: boolean) => (
     <Context.Provider
@@ -117,10 +120,32 @@ it('rechecks both project entry and a mounted draft after a role change', async 
   await act(() => control('collab-title').onChangeText('draft'))
   expect(control('collab-save').disabled).toBe(false)
   expect(control('collab-project-new')).toBeDefined()
+  expect(reads).toHaveBeenCalledOnce()
+  await act(() => renderer.update(render(false)))
+  service.invalidateProjects('backend')
+  await act(() => renderer.update(render(true)))
+  expect(reads).toHaveBeenCalledOnce()
+  await act(() => renderer.update(render(false)))
+  await act(() => {
+    const target = { project: props.route.params.project, id: 'created' } as Parameters<
+      typeof service.changed
+    >[0]
+    service.changed(target)
+    service.changed(target)
+  })
+  expect(reads).toHaveBeenCalledOnce()
+  service.invalidateProjects('backend')
+  await act(() => renderer.update(render(true)))
+  expect(reads).toHaveBeenCalledTimes(2)
   await act(() => renderer.update(render(false)))
   role = 'Viewer'
   service.invalidateProjects('backend')
   await act(() => renderer.update(render(true)))
+  expect(reads).toHaveBeenCalledTimes(3)
+  await act(() => renderer.update(render(false)))
+  service.invalidateProjects('backend')
+  await act(() => renderer.update(render(true)))
+  expect(reads).toHaveBeenCalledTimes(4)
   expect(renderer.root.findAllByProps({ testID: 'collab-project-new' })).toHaveLength(0)
   expect(control('collab-save').disabled).toBe(true)
   await act(async () => control('collab-save').onPress())
