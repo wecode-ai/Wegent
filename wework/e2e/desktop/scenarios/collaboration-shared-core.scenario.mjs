@@ -1409,15 +1409,25 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="work-item-new-task-chat-panel"]'), {
           timeoutMs: uiTimeoutMs,
         })
-        await control.command(
-          'waitFor',
-          scoped(
-            '[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"]'
+        const issueChip = scoped(
+          '[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"]'
+        )
+        // The chip renders its label in segments. A page's innerText can insert
+        // a line break inside the issue key, so check the visible chip itself.
+        await control.command('waitFor', issueChip, {
+          visible: true,
+          text: `${issue.id} · ${ISSUE_TITLE}`,
+          timeoutMs: uiTimeoutMs,
+        })
+        const reference = await control.command('getAttribute', issueChip, {
+          visible: true,
+          value: 'data-composer-skill-reference',
+        })
+        assert.ok(
+          reference.endsWith(
+            `](wework-issue://${encodeURIComponent(project.id)}/${encodeURIComponent(issue.id)})`
           ),
-          {
-            text: ISSUE_TITLE,
-            timeoutMs: uiTimeoutMs,
-          }
+          'The local Task composer reference must target the current Project and Issue'
         )
         await control.command(
           'waitFor',
@@ -1430,10 +1440,8 @@ export function createDesktopScenario({
         )
         const bridgeSnapshot = await snapshot(control)
         assert.ok(
-          bridgeSnapshot.text.includes(project.name) &&
-            bridgeSnapshot.text.includes(issue.id) &&
-            bridgeSnapshot.text.includes(ISSUE_TITLE),
-          'The Wework local Task bridge did not retain the Project and Issue context'
+          bridgeSnapshot.text.includes(project.name),
+          'The Wework local Task bridge did not retain the Project name'
         )
         await capture(control, 'collaboration-shared-core-07-local-task-bridge.png')
 
