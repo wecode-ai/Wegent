@@ -711,6 +711,81 @@ async fn first_git_chat_dispatch_uses_written_workspace_while_replica_is_missing
 }
 
 #[tokio::test]
+async fn code_bot_responses_keep_the_written_repository_and_tools_on_followup() {
+    use super::super::schema::parse_wegent_tools;
+    use crate::task_creation::build_workspace_payload;
+    use wegent_protocol::{OpenAIResponsesRequest, dispatch};
+
+    let settings = parse_wegent_tools(&[json!({"type":"wegent_code_bot","workspace":{
+        "git_url":"https://git.example.org/team/demo.git","branch":"develop"
+    }})])
+    .unwrap();
+    let repo = settings.code_workspace.as_ref().unwrap().repository();
+    let written = build_workspace_payload("workspace-3", "default", &repo);
+    let workspace_row = vec![("json", SqlValue::Text(written.to_string()))];
+    let fixture = MysqlRows::start_results(move |sql| {
+        if sql.contains("kind = 'Workspace'") {
+            return (workspace_row.clone(), vec![workspace_row.clone()]);
+        }
+        skill_fixture(sql, false, false)
+    })
+    .await;
+    let state = crate::app_test_support::app(fixture.mysql.clone());
+    let (team, bot) = chat_agent();
+    let task = json!({"metadata":{"labels":{"taskType":"code"}},
+        "spec":{"workspaceRef":{"name":"workspace-3","namespace":"default"}}});
+    let accounts = json!([
+        {"git_domain":"other.example.org","git_login":"wrong"},
+        {"git_domain":"https://git.example.org","git_login":"matched"}
+    ]);
+    let mut input = chat_input(&team, &bot);
+    input.task_json = &task;
+    input.user_git_info = &accounts;
+    for (tools, created) in [
+        (&settings, Some(repo.to_json())),
+        (&Default::default(), None),
+    ] {
+        input.enable_tools = tools.enable_tools(&task);
+        let request = super::build_execution_request(
+            state.execution_requests(),
+            &input,
+            &[],
+            None,
+            false,
+            created.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fixture
+                .queries()
+                .iter()
+                .filter(|sql| sql.contains("kind = 'Workspace'"))
+                .count(),
+            usize::from(created.is_none())
+        );
+        assert_eq!(request.user["git_login"], "matched");
+        assert_eq!(
+            request.workspace["repository"],
+            written["spec"]["repository"]
+        );
+        for stream in [true, false] {
+            let wire = serde_json::to_value(dispatch::assemble(&request, stream, false)).unwrap();
+            let execution = OpenAIResponsesRequest::from_value(wire)
+                .unwrap()
+                .to_execution_request();
+            assert_eq!(execution.extra["enable_tools"], true);
+            assert_eq!(
+                execution.git_url().as_deref(),
+                Some("https://git.example.org/team/demo.git")
+            );
+            assert_eq!(execution.extra["branch_name"], "develop");
+            assert!(!execution.skip_git_clone);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_new_git_chat_without_a_repository_url_fails_before_dispatch() {
     let (team, bot) = chat_agent();
     let input = chat_input(&team, &bot);
