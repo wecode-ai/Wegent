@@ -12,6 +12,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
+  ensureModelOptionVisible,
   selectE2EModel,
 } from '../modules/shared.mjs'
 import {
@@ -389,15 +390,19 @@ export function createDesktopScenario({ workspacePath, modelResponseTimeoutMs })
       )
 
       // Pin the local fixture model so distillation resolves live host credentials from local_runner_models.
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="reply-prediction-learning-model-select"]'
-      )
-      await control.command('waitFor', '[data-testid="model-selector-menu"]')
-      await control.command(
-        'clickWhenEnabled',
-        `[data-testid="model-option-local-model:${modelId}"]`
-      )
+      const learningModelTrigger = '[data-testid="reply-prediction-learning-model-select"]'
+      const learningModelOption = `[data-testid="model-option-local-model:${modelId}"]`
+      await ensureModelOptionVisible(control, `local-model:${modelId}`, learningModelTrigger)
+      await control.command('clickWhenEnabled', learningModelOption)
+      if (
+        Number(
+          await control.command('getElementCount', '[data-testid="model-selector-menu"]', {
+            visible: true,
+          })
+        ) > 0
+      ) {
+        await control.command('press', '[data-testid="model-selector-menu"]', { key: 'Escape' })
+      }
       await control.command('waitFor', '[data-testid="model-selector-menu"]', { visible: false })
 
       // Configure custom cadence and pinned preferences.
@@ -444,6 +449,7 @@ export function createDesktopScenario({ workspacePath, modelResponseTimeoutMs })
       // Verify settings survive a full renderer reload from SQLite.
       await reloadMainWindow(control, 'Workbench did not reload after saving learning settings')
       await control.command('navigate', 'body', { value: '/settings/general' })
+      await control.command('waitFor', '[data-testid="reply-prediction-learning-settings"]')
       await control.command('scrollIntoView', '[data-testid="reply-prediction-learning-settings"]')
       await control.command(
         'waitFor',
@@ -467,6 +473,14 @@ export function createDesktopScenario({ workspacePath, modelResponseTimeoutMs })
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
         timeoutMs: modelResponseTimeoutMs,
       })
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+        {
+          text: `${MARKER} answer 3`,
+          timeoutMs: modelResponseTimeoutMs,
+        }
+      )
       for (let round = 4; round <= 10; round += 1) {
         await send(control, round)
         if (round < 10) {
@@ -491,6 +505,7 @@ export function createDesktopScenario({ workspacePath, modelResponseTimeoutMs })
 
       // Open Settings report panel and test the distillation failure path first.
       await control.command('navigate', 'body', { value: '/settings/general' })
+      await control.command('waitFor', '[data-testid="reply-prediction-learning-settings"]')
       await control.command('scrollIntoView', '[data-testid="reply-prediction-learning-settings"]')
       await control.command(
         'clickWhenEnabled',
