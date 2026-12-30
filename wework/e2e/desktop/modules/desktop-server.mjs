@@ -342,11 +342,14 @@ const ELECTRON_OBSERVATION_ACTIONS = new Set([
   'getComputedStyleValue',
   'getConversationDiagnosticsSnapshot',
   'getElementCount',
+  'getInlineStyle',
   'getLocalExecutorStatus',
   'getLocalStorageItem',
   'waitForDesktopHostEvents',
   'getLocationOrigin',
   'getPluginSyncDiagnostics',
+  'getStartupSplashSnapshot',
+  'getStyle',
   'getTerminalText',
   'getText',
   'getValue',
@@ -357,6 +360,21 @@ const ELECTRON_OBSERVATION_ACTIONS = new Set([
   'text',
   'waitFor',
 ])
+
+// A structured measurement can click a trigger. Only known read options can
+// bypass the input interval, even when a new option is added to the renderer.
+const METRIC_READ_OPTIONS = new Set([
+  'attributeNames',
+  'includeSelection',
+  'includeText',
+  'waitForMatch',
+])
+
+function isMetricsRead(value) {
+  if (value === undefined || value === 'includeText') return true
+  if (typeof value !== 'string' || !value.startsWith('{')) return false
+  return Object.keys(JSON.parse(value)).every(name => METRIC_READ_OPTIONS.has(name))
+}
 
 function findNestedString(value, predicate) {
   if (typeof value === 'string') return predicate(value) ? value : null
@@ -1432,11 +1450,9 @@ class DesktopE2EServer {
       assert.ok(processIsAlive(exitProcessId), 'The host must be running before the quit command')
     }
     const cooldown = this.controlCooldowns.get(clientId)
-    // Structured metrics can click a trigger before measuring. Only plain reads bypass pacing.
     const observation =
       ELECTRON_OBSERVATION_ACTIONS.has(action) ||
-      (action === 'getElementMetrics' &&
-        (commandOptions.value === undefined || commandOptions.value === 'includeText'))
+      (action === 'getElementMetrics' && isMetricsRead(commandOptions.value))
     // A burst uses normal admission for its first RPC and normal input pacing after its last.
     const continuesBurst = runtimeBurst && runtimeBurst === cooldown?.runtimeBurst
     const delayMs =

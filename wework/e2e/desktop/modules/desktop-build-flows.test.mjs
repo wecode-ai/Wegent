@@ -91,7 +91,16 @@ test('desktop reads do not consume the input interval, including between two cli
   await post('/ready', { windowLabel: 'main' })
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   await complete('click', server.command('click', 'body'))
-  for (const value of [undefined, 'includeText']) {
+  await assert.rejects(server.command('getElementMetrics', 'body', { value: '{' }), SyntaxError)
+  for (const [value, paced] of [
+    [undefined, { clickSelector: 'button' }],
+    ['includeText', { includeText: true, clickSelector: 'button' }],
+    [
+      JSON.stringify({ attributeNames: ['data-testid'], includeSelection: true }),
+      { unknown: true },
+    ],
+    [JSON.stringify({ waitForMatch: true, includeText: true }), { clickSelector: 'button' }],
+  ]) {
     t.mock.timers.tick(100)
     await complete(
       'getElementMetrics',
@@ -102,11 +111,18 @@ test('desktop reads do not consume the input interval, including between two cli
         selector: 'a',
       })
     )
-    for (const action of ['getComputedStyleValue', 'getValue', 'getActiveElementTestId']) {
+    for (const action of [
+      'getComputedStyleValue',
+      'getStyle',
+      'getInlineStyle',
+      'getStartupSplashSnapshot',
+      'getValue',
+      'getActiveElementTestId',
+    ]) {
       await complete(action, server.command(action, 'body'))
     }
     const metrics = server.command('getElementMetrics', 'body', {
-      value: JSON.stringify({ clickSelector: 'button' }),
+      value: JSON.stringify(paced),
     })
     t.mock.timers.tick(149)
     assert.equal((await poll()).status, 204)
