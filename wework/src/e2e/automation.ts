@@ -4308,8 +4308,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getPluginSyncDiagnostics': {
       const deviceId = command.value?.trim()
       if (!deviceId) throw new Error('getPluginSyncDiagnostics requires a device id')
-      const { hasInFlightPluginDeviceSync } =
-        await import('@/features/plugins/pluginDeviceAutoSync')
+      // Checking the renderer lease does not need a backend RPC or the catalog history.
+      if (command.target === 'inFlight') return String(hasInFlightPluginDeviceSync(deviceId))
       const { getLocalExecutorCloudConnectionStatus } =
         await import('@/features/cloud-connection/localExecutorCloudConnectionStatus')
       const backend = await requestLocalExecutor<{ configured: boolean; connected: boolean }>(
