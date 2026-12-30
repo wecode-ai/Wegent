@@ -1,0 +1,32 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 1199,
+      "max": 1799
+    },
+    "mysqlRowsExamined": {
+      "expected": 339,
+      "max": 509
+    },
+    "redisCommands": {
+      "expected": 12777,
+      "max": 19166
+    },
+    "reason": "Provisional limits use the stand-in-memory-learning checkpoint, which also sends messages in the primary assistant chat, pending measurement for this workload."
+  },
+  "order": 37500,
+  "scenario": "./scenarios/stand-in-skipped-question.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "cloud": {
+      "order": 40600,
+      "shard": 5,
+      "position": 11600
+    }
+  },
+  "paths": [
+    "wework/src/components/layout/workspace-panels/pendingInputSendGuard.ts",
+    "wework/src/features/notifications/OpenPendingInteractionButton.tsx"
+  ]
+}
