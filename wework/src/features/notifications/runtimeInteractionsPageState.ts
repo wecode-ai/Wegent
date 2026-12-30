@@ -192,14 +192,14 @@ export function createRuntimeInteractionsPageState(
           )
             void view.interactions?.refresh()
           const interactions = view.interactions
+          // Failed reads retain pending rows. An unrelated source error must not
+          // block a completed queue once all reads and writes have settled.
           if (
             finishPending &&
             interactions &&
             !interactions.loading &&
             !interactions.busy.size &&
-            !interactions.projectIssues?.loading &&
-            !Object.keys(interactions.errors).length &&
-            !Object.values(interactions.projectIssues?.errors ?? {}).some(Boolean)
+            !interactions.projectIssues?.loading
           ) {
             queueMicrotask(() => {
               if (

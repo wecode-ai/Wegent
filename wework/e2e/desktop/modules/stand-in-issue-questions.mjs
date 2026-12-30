@@ -5,7 +5,7 @@ import { waitForElementWidth } from './layout-metrics.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { isDetachedResponsesContext } from './model-tool-output.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
-import { openInteractionInbox } from './pending-interactions-tab.mjs'
+import { openInteractionInbox, reopenClearedInbox } from './pending-interactions-tab.mjs'
 import {
   assistantMessage,
   modelMessageText,
@@ -333,7 +333,8 @@ async function verifyOwnerQuestions(
   const current = await rpc('todos.get', ref)
   assert.notEqual(current.status, 'completed')
   await rpc('todos.update', { ...ref, todo: { version: current.version, status: 'completed' } })
-  await click(`${PAGE} [data-testid="interactions-refresh"]`)
+  await control.command('waitFor', ACTIVE_WORKSPACE + ' ' + BOARD, ready)
+  await reopenClearedInbox(control)
   await waitForRemoval(automatic)
   const draft = `${PAGE} [data-testid="interaction-unsent-text"]`
   assert.equal(Number(await control.command('getElementCount', draft)), 0)

@@ -24,8 +24,36 @@ import {
 } from './runtimeInteractions.fixtures'
 describe('unified human response', () => {
   it('returns to the previous tab after the last answer without a returnTo parameter', async () => {
-    view(undefined, undefined, true, undefined, true, false, 'board')
+    const { taskSource, rerenderSource } = view(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+      false,
+      'board'
+    )
+    rerenderSource({
+      ...taskSource,
+      userId: 1,
+      services: {
+        ...taskSource.services,
+        projectSpaceApis: {
+          cloud: {
+            listMyWork: async () => {
+              throw new Error('offline')
+            },
+          },
+        },
+      } as unknown as WorkbenchServices,
+    })
+    await waitFor(() => expect(context!.projectIssues?.errors.backend).toBe('offline'))
     await waitFor(() => expect(context!.pending).toHaveLength(1))
+    harness.send.mockResolvedValueOnce({ accepted: false, error: 'rejected' })
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(false)
+    })
+    expect(context!.pending).toHaveLength(1)
     expect(harness.tabs.selectTab).not.toHaveBeenCalled()
     await act(async () => {
       expect(await context!.respond(context!.pending[0], 'keep')).toBe(true)
