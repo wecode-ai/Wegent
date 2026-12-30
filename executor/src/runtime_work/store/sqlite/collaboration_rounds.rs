@@ -13,13 +13,15 @@ impl TaskDatabase {
     pub(in crate::runtime_work::store) fn is_pending_collaboration_round(
         &self,
         id: &str,
+        dispatch_id: &str,
         round_id: &str,
     ) -> io::Result<bool> {
         self.connection.query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM runtime_work_tasks WHERE task_id = ?1
              AND {READY}
-             AND json_extract(CAST(metadata AS TEXT), '$.runtime_handle.cloudCollaborationRound.round_id') = ?2)"),
-            params![id, round_id],
+             AND json_extract(CAST(metadata AS TEXT), '$.runtime_handle.cloudCollaborationRound.dispatch_id') = ?2
+             AND json_extract(CAST(metadata AS TEXT), '$.runtime_handle.cloudCollaborationRound.round_id') = ?3)"),
+            params![id, dispatch_id, round_id],
             |row| row.get(0),
         ).map_err(io::Error::other)
     }

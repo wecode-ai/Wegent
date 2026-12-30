@@ -478,7 +478,7 @@ impl CancellationTargets {
         owner: i64,
         device: &'a str,
         runtime_device: &'a str,
-        task: &'a str,
+        task: &str,
     ) -> Option<&'a str> {
         let target = if device.is_empty() {
             runtime_device
@@ -513,8 +513,32 @@ struct CancelRequest<'a> {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CancelPayload<'a> {
-    task_id: &'a str,
+    task_id: String,
     device_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collaboration_dispatch_task_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_id: Option<i64>,
+}
+
+impl<'a> CancelPayload<'a> {
+    fn for_execution(row: &'a Execution) -> Self {
+        let intent = row.intent();
+        let task_id = row.conversation_id_for(&intent);
+        let manager = task_id != row.runtime_task_id;
+        Self {
+            task_id,
+            device_id: &row.runtime_device_id,
+            collaboration_dispatch_task_id: manager.then_some(row.runtime_task_id.as_str()),
+            execution_id: manager.then_some(row.id),
+            dispatch_id: intent["origin_context"]["dispatch_id"]
+                .as_str()
+                .filter(|_| manager)
+                .map(str::to_owned),
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -568,8 +592,13 @@ pub(crate) async fn cancel_binding(
         &cancellation_url(&base),
         user_id,
         device_id,
-        runtime_device_id,
-        task_id,
+        CancelPayload {
+            task_id: task_id.to_owned(),
+            device_id: runtime_device_id,
+            collaboration_dispatch_task_id: None,
+            dispatch_id: None,
+            execution_id: None,
+        },
     )
     .await
     .map(|outcome| matches!(outcome, CancelOutcome::Accepted))
@@ -581,8 +610,7 @@ async fn cancel_rpc(
     url: &str,
     user_id: i64,
     device_id: &str,
-    runtime_device_id: &str,
-    task_id: &str,
+    payload: CancelPayload<'_>,
 ) -> Result<CancelOutcome> {
     let token = internal_chat
         .internal_service_token
@@ -596,10 +624,7 @@ async fn cancel_rpc(
             user_id,
             device_id,
             method: "runtime.tasks.cancel",
-            payload: CancelPayload {
-                task_id,
-                device_id: runtime_device_id,
-            },
+            payload,
             wait_ack: true,
             ack_timeout_seconds: 15,
         })
@@ -633,11 +658,15 @@ pub(super) async fn cancels(
     use futures_util::stream::{FuturesUnordered, StreamExt};
     let mut requests = FuturesUnordered::new();
     for row in rows {
+        if row.runtime_task_id.is_empty() {
+            continue;
+        }
+        let payload = CancelPayload::for_execution(row);
         let Some(target) = seen.insert(
             row.executor_owner_user_id,
             &row.execution_device_id,
             &row.runtime_device_id,
-            &row.runtime_task_id,
+            &payload.task_id,
         ) else {
             continue;
         };
@@ -647,6 +676,7 @@ pub(super) async fn cancels(
             &url,
             row,
             target,
+            payload,
             source,
         ));
         if requests.len() == 6 {
@@ -662,6 +692,7 @@ async fn send_cancel(
     url: &str,
     row: &Execution,
     target: &str,
+    payload: CancelPayload<'_>,
     source: &'static str,
 ) {
     // The caller's deadline is shorter than the RPC acknowledgement window.
@@ -672,8 +703,7 @@ async fn send_cancel(
         url,
         row.executor_owner_user_id,
         target,
-        &row.runtime_device_id,
-        &row.runtime_task_id,
+        payload,
     )
     .await
     {
@@ -701,6 +731,55 @@ async fn send_cancel(
 #[cfg(test)]
 mod cancellation_tests {
     use super::{CancelPayload, CancellationTargets, cancellation_url};
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+    async fn archived_stale_manager_requires_a_bound_stop_event() -> anyhow::Result<()> {
+        use crate::migrations::mysql_tests::{isolated, seed_collaboration};
+        use crate::socketio::runtime_projection::ProjectActivities;
+        use brz_mysql::MysqlTransaction;
+        use wegent_project_coordination::{
+            loop_item_executions::cancel_archived,
+            project_execution::{COLUMNS, Execution, stop_reason},
+        };
+        use wegent_runtime_execution::runtime_projection::{RuntimeIdentity, project};
+
+        isolated(async |mysql| {
+            seed_collaboration(mysql).await?;
+            let id = mysql.execute(
+                "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,executor_owner_user_id,status,observed_state,sync_state,lease_expires_at,runtime_device_id,runtime_task_id,execution_payload,error_message)
+                 VALUES ('root','1001','agent',7,'running','accepted','stale',UTC_TIMESTAMP()-INTERVAL 1 DAY,'device','queue',JSON_OBJECT('runtime_selection',JSON_OBJECT('executor_kind','collaboration_group_dispatch'),'origin_context',JSON_OBJECT('dispatch_id','dispatch')),'')",
+                (),
+            ).await?.last_insert_id as i64;
+            let (pending, terminal) = mysql.with_transaction(async |tx| {
+                let row: Execution = tx.fetch_one(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"), (id,)).await?;
+                Ok(cancel_archived(tx, row, stop_reason::ARCHIVED).await?.unwrap())
+            }).await?;
+            assert!(!terminal);
+            assert_eq!(pending.status, "cancel_requested");
+            let payload = CancelPayload::for_execution(&pending);
+            assert_eq!(serde_json::to_value(&payload)?, serde_json::json!({
+                "taskId":"queue-manager-initial","deviceId":"device",
+                "collaborationDispatchTaskId":"queue","dispatchId":"dispatch","executionId":id
+            }));
+            for (device, kind, expected) in [
+                ("other", "cancelled", "cancel_requested"),
+                ("device", "completed", "cancel_requested"),
+                ("device", "cancelled", "cancelled"),
+                ("device", "cancelled", "cancelled"),
+            ] {
+                let data = serde_json::json!({"eventSeq":3,"data":{"type":kind,"requestTurnId":format!("queue-execution-{id}")}});
+                let event = RuntimeIdentity {
+                    event_name: if kind == "cancelled" { "response.incomplete" } else { "response.completed" },
+                    runtime_task_id: payload.task_id.clone(),
+                    payload: &data,
+                };
+                project(mysql, &ProjectActivities, 7, device, &event).await?;
+                let (status,): (String,) = mysql.fetch_one("SELECT status FROM loop_item_executions WHERE id=?", (id,)).await?;
+                assert_eq!(status, expected);
+            }
+            Ok(())
+        }).await
+    }
 
     #[test]
     fn cancellation_acknowledgement_classifies_failures_without_exposing_payloads() {
@@ -739,8 +818,11 @@ mod cancellation_tests {
             );
         }
         let payload = CancelPayload {
-            task_id: "run",
+            task_id: "run".into(),
             device_id: "runtime",
+            collaboration_dispatch_task_id: None,
+            dispatch_id: None,
+            execution_id: None,
         };
         assert_eq!(
             serde_json::to_value(payload).unwrap(),

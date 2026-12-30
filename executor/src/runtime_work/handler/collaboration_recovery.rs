@@ -33,10 +33,11 @@ impl RuntimeWorkRpcHandler {
         &self,
         command: &CloudCollaborationRoundCommand,
     ) -> Result<(), String> {
-        match self
-            .store
-            .is_pending_collaboration_round(&command.manager_runtime_task_id, &command.round_id)
-        {
+        match self.store.is_pending_collaboration_round(
+            &command.manager_runtime_task_id,
+            &command.dispatch_id,
+            &command.round_id,
+        ) {
             Ok(true) => Ok(()),
             Ok(false) => Err("Collaboration round is no longer active".to_owned()),
             Err(error) => Err(error.to_string()),
@@ -79,7 +80,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 Err(error) => {
-                    if !error.retryable {
+                    if !error.retryable() {
                         return Err(error.message);
                     }
                     log_executor_event(

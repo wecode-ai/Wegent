@@ -44,6 +44,7 @@ pub(super) enum OwnerMessage {
 
 #[derive(Default)]
 pub(super) struct MessageSendContext {
+    manager_round: Option<(String, String)>,
     activity: bool,
     owner_message: Option<OwnerMessage>,
     from_event: bool,
@@ -1596,6 +1597,23 @@ impl RuntimeWorkRpcHandler {
         self.send_message_from_owner(payload, false).await
     }
 
+    pub(super) async fn send_cloud_manager_message(
+        &self,
+        payload: Value,
+        command: &crate::task_runtime::mcp::CloudCollaborationRoundCommand,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_task_gate(
+            payload,
+            MessageSendContext {
+                manager_round: Some((command.dispatch_id.clone(), command.round_id.clone())),
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .await
+    }
+
     pub(super) async fn send_message_from_event(
         &self,
         payload: Value,
@@ -1934,6 +1952,19 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = self.canonical_local_task_id(&local_task_id);
         let gate = self.task_send_gate(&local_task_id);
         let _guard = gate.lock().await;
+        // Cancellation may retire the round while profile refresh or send admission waits.
+        if let Some((dispatch, round)) = context.manager_round.take() {
+            let pending = self
+                .store
+                .is_pending_collaboration_round(&local_task_id, &dispatch, &round)
+                .map_err(|_| AppIpcError::new("storage_error", "Cannot read manager round"))?;
+            if !pending {
+                return Err(AppIpcError::new(
+                    "cancelled",
+                    "Manager round is no longer active",
+                ));
+            }
+        }
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
@@ -2245,6 +2276,7 @@ impl RuntimeWorkRpcHandler {
             owner_message,
             from_event,
             manager_callback,
+            manager_round: _,
             prepared,
             portable_scope,
             stand_in_admission,
@@ -4693,6 +4725,9 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         stop_timeout: Duration,
     ) -> Result<Value, AppIpcError> {
+        if payload.get("collaborationDispatchTaskId").is_some() {
+            return self.cancel_cloud_manager(&payload, stop_timeout).await;
+        }
         self.cancel_task_with_stop_policy(payload, stop_timeout, false, None)
             .await
     }

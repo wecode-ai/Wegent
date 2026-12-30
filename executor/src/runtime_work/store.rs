@@ -76,6 +76,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "cloudCollaborationRound",
     "collaborationManagerContext",
     "collaborationDispatchTaskId",
+    "collaborationDispatchStopped",
     "cloudTranscript",
     "executionRequest",
     "execution_request",
