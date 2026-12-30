@@ -24,6 +24,7 @@ const preparationGroups = {
     'claude-runtime-message-sequence',
     'acp-conversation',
     'local-harness',
+    'transcript-sync',
     'workbench-mode',
     'startup-fault-isolation',
   ],

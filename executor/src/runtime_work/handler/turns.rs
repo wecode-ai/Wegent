@@ -408,7 +408,9 @@ pub(super) fn clear_previous_input(request: &mut ExecutionRequest) {
     }
 }
 
-fn initial_turn_presentation(request: &ExecutionRequest) -> Option<(String, Option<String>)> {
+pub(super) fn initial_turn_presentation(
+    request: &ExecutionRequest,
+) -> Option<(String, Option<String>)> {
     // Native continuations have no new user input to present.
     if request.extra.contains_key(quota_recovery::MARKER)
         || request
@@ -956,12 +958,11 @@ impl RuntimeWorkRpcHandler {
         }
         // Only admitted turns replace the current request. Queued follow-ups
         // retain their own context without changing the active native turn.
-        for turn in starting
-            .iter()
-            .filter(|turn| turn.platform_command.is_none())
-        {
+        for turn in starting.iter().filter(|turn| {
+            turn.platform_command.is_none() && !self.is_stale_queued_handoff_turn(turn)
+        }) {
             self.store
-                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                .update_task_metadata(&turn.local_task_id, |link| {
                     project_admitted_turn(link, turn);
                 });
         }
@@ -1223,6 +1224,10 @@ impl RuntimeWorkRpcHandler {
         if restored_platform_batch {
             // Do not serially wait for unrelated sessions woken by a platform bind restore.
             for turn in starting {
+                if self.is_stale_queued_handoff_turn(&turn) {
+                    self.cancel_unlaunched_archived_turn(turn);
+                    continue;
+                }
                 self.start_queued_turn(turn);
             }
         } else {
@@ -1401,7 +1406,7 @@ impl RuntimeWorkRpcHandler {
             .clone()
             .map(|scope| (local_task_id.clone(), scope));
         self.store.refresh_index_from_disk_if_changed();
-        let (previous, turn_to_start, queued_turns, mut admission_diagnostics) = {
+        let (previous, turn_to_start, queued_turns, mut admission_diagnostics, dropped_quota_turns) = {
             let lifecycle_guard = self
                 .stand_in_lifecycle_gate
                 .lock()
@@ -1427,11 +1432,16 @@ impl RuntimeWorkRpcHandler {
                 &self.store,
                 turn.is_automatic_input().then_some(local_task_id.as_str()),
             );
+            let mut dropped_quota_turns = Vec::new();
             if turn.platform_command.is_none()
                 && !turn.request.extra.contains_key(quota_recovery::MARKER)
             {
                 scheduler.retain_queued_for_task(&local_task_id, |queued| {
-                    !queued.request.extra.contains_key(quota_recovery::MARKER)
+                    let keep = !queued.request.extra.contains_key(quota_recovery::MARKER);
+                    if !keep {
+                        dropped_quota_turns.push(queued.clone());
+                    }
+                    keep
                 });
             }
             let kind = turn.task_kind();
@@ -1472,7 +1482,13 @@ impl RuntimeWorkRpcHandler {
                 })
             });
             let queued_turns = scheduler.queued_turns.snapshot_with_seq();
-            (previous, turn_to_start, queued_turns, admission_diagnostics)
+            (
+                previous,
+                turn_to_start,
+                queued_turns,
+                admission_diagnostics,
+                dropped_quota_turns,
+            )
         };
         if let Some(diagnostics) = admission_diagnostics.as_mut() {
             // Read ownership without the scheduler mutex, before persistence
@@ -1488,6 +1504,9 @@ impl RuntimeWorkRpcHandler {
             )
         })
         .await?;
+        for dropped in dropped_quota_turns {
+            self.fail_removed_handoff_turn(&dropped);
+        }
         Ok((turn_to_start, admission_diagnostics))
     }
 
@@ -1547,10 +1566,15 @@ impl RuntimeWorkRpcHandler {
         if let Some(goal) = turn.initial_thread_goal.as_ref() {
             return string_field(goal, "status").as_deref().unwrap_or("active") == "active";
         }
-        self.local_task_link(&turn.local_task_id)
-            .and_then(|link| link.goal_status)
-            .as_deref()
-            == Some("active")
+        // A queued follow-up must not replace the native /goal recovery request.
+        if is_claude_runtime(&turn.runtime)
+            && !super::claude_turns::is_claude_goal_invocation(&turn.request)
+        {
+            return false;
+        }
+        self.store.read_task(&turn.local_task_id, |link| {
+            link.goal_status.as_deref() == Some("active")
+        }) == Some(true)
     }
 
     pub(super) fn record_active_goal_thread(&self, local_task_id: &str, thread_id: &str) {
@@ -1699,6 +1723,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn clear_active_goal_turn(&self, local_task_id: &str) {
+        self.retire_active_goal_turn(local_task_id, true);
+    }
+
+    pub(super) fn retire_active_goal_turn(&self, local_task_id: &str, clear_status: bool) {
         self.release_goal_model_routes(local_task_id);
         let removed = self
             .active_goal_turns
@@ -1706,7 +1734,9 @@ impl RuntimeWorkRpcHandler {
             .expect("active Goal turn map lock should not be poisoned")
             .remove(local_task_id)
             .is_some();
-        self.set_goal_execution_status(local_task_id, None);
+        if clear_status {
+            self.set_goal_execution_status(local_task_id, None);
+        }
         if !removed {
             return;
         }
@@ -2280,24 +2310,7 @@ impl RuntimeWorkRpcHandler {
                 .prepare_deferred_worktree_with_ledger(&mut turn, &mut ledger)
                 .await?;
             self.prepare_creation_branch(&mut turn.request).await?;
-            self.persist_prepared_project_workspace(&turn)?;
-            use super::control::connection_events::ci;
-            let repositories = ci::workspace_repositories(&turn.request).await?;
-            self.store.update_task(&turn.local_task_id, |link| {
-                if let Some(keys) = repositories {
-                    if link.runtime_handle.get(ci::REPOSITORIES).is_none() {
-                        link.runtime_handle[ci::REPOSITORIES] = keys;
-                    }
-                }
-                link.workspace_path = turn.request.cwd().unwrap_or_default().to_owned();
-                link.runtime_workspace_roots = turn.request.runtime_workspace_roots.clone();
-                if let Some(managed) = managed_paths.clone() {
-                    link.managed_worktree_paths = managed;
-                }
-                link.updated_at = now_ms();
-                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
-            });
-            Ok::<(), AppIpcError>(())
+            self.commit_prepared_workspace(&turn, managed_paths).await
         }
         .await;
         if preparation.is_ok() {
@@ -2660,42 +2673,29 @@ impl RuntimeWorkRpcHandler {
         let continuation = turn_id.is_some_and(|turn_id| {
             request.subtask_id = turn_id.to_owned();
             // Resolve guidance and the opening turn against the same task revision.
-            self.store.read_loaded_task(local_task_id, |link| {
-                let replies = &link.runtime_handle["standInGuidanceReplies"];
-                if replies["turnId"] == turn_id {
-                    request
+            self.store
+                .read_loaded_indexed_task(local_task_id, |link, index| {
+                    let replies = &link.runtime_handle["standInGuidanceReplies"];
+                    if replies["turnId"] == turn_id {
+                        request
+                            .extra
+                            .insert("standInGuidanceSources".into(), replies["sources"].clone());
+                    }
+                    let Some(client_id) = request
                         .extra
-                        .insert("standInGuidanceSources".into(), replies["sources"].clone());
-                }
-                let Some(client_id) = request
-                    .extra
-                    .get("client_user_message_id")
-                    .or_else(|| request.extra.get("clientUserMessageId"))
-                    .and_then(Value::as_str)
-                else {
-                    return false;
-                };
-                // A new send may reuse a subtask before turn/start returns.
-                // Only this client's native binding distinguishes a continuation.
-                link.runtime_handle["userMessagePresentations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|presentation| {
-                        presentation
-                            .get("clientUserMessageId")
-                            .or_else(|| presentation.get("client_user_message_id"))
-                            .and_then(Value::as_str)
-                            == Some(client_id)
-                    })
-                    .and_then(|presentation| {
-                        presentation
-                            .get("turnId")
-                            .or_else(|| presentation.get("turn_id"))
-                    })
-                    .and_then(Value::as_str)
-                    .is_some_and(|initial| initial != turn_id)
-            }) == Some(true)
+                        .get("client_user_message_id")
+                        .or_else(|| request.extra.get("clientUserMessageId"))
+                        .and_then(Value::as_str)
+                    else {
+                        return false;
+                    };
+                    // A new send may reuse a subtask before turn/start returns.
+                    // Only this client's native binding distinguishes a continuation.
+                    index
+                        .first_client_turn(&link.runtime_handle, client_id)
+                        .is_some_and(|initial| initial != turn_id)
+                })
+                == Some(true)
         });
         if request
             .extra
@@ -3500,8 +3500,85 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    pub(in crate::runtime_work::handler) fn fail_removed_handoff_turn(
+        &self,
+        turn: &SpawnTurnRequest,
+    ) {
+        if turn
+            .request
+            .extra
+            .get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+            == Some(&Value::Bool(true))
+        {
+            if let (Some(seg_id), Some(launch_token)) = (
+                turn.request
+                    .extra
+                    .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                    .and_then(Value::as_str),
+                turn.request
+                    .extra
+                    .get("handoffLaunchToken")
+                    .and_then(Value::as_str),
+            ) {
+                // A peer discarding its copy of a queue entry cannot fail the owner's launch.
+                if launch_token.split_once(':').map(|(owner, _)| owner)
+                    != Some(self.boot_id.as_str())
+                {
+                    return;
+                }
+                self.fail_handoff_launch(&turn.local_task_id, seg_id, launch_token);
+            }
+        }
+    }
+
+    fn is_stale_queued_handoff_turn(&self, turn: &SpawnTurnRequest) -> bool {
+        if turn
+            .request
+            .extra
+            .get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+            != Some(&Value::Bool(true))
+        {
+            return false;
+        }
+        let boot_prefix = format!("{}:", self.boot_id);
+        let Some(turn_token) = turn
+            .request
+            .extra
+            .get("handoffLaunchToken")
+            .and_then(Value::as_str)
+        else {
+            return true;
+        };
+        if !turn_token.starts_with(&boot_prefix) {
+            return true;
+        }
+        let Some(seg_id) = turn
+            .request
+            .extra
+            .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+            .and_then(Value::as_str)
+        else {
+            return true;
+        };
+        let Some(seg) = self
+            .store
+            .handoff_segment_by_id(&turn.local_task_id, seg_id)
+            .ok()
+            .flatten()
+        else {
+            return true;
+        };
+        seg.launch_token.as_deref() != Some(turn_token)
+            || !matches!(
+                seg.execution_state,
+                crate::runtime_work::store::HandoffExecutionState::PendingLaunch
+                    | crate::runtime_work::store::HandoffExecutionState::Running
+            )
+    }
+
     fn cancel_unlaunched_archived_turn(&self, turn: SpawnTurnRequest) {
         self.clear_unlaunched_turn_preparation(&turn);
+        self.fail_removed_handoff_turn(&turn);
         let platform_delivery = turn.platform_command.as_ref().and_then(|command_id| {
             let key = (turn.local_task_id.clone(), command_id.clone());
             self.turn_scheduler
@@ -3563,6 +3640,9 @@ impl RuntimeWorkRpcHandler {
             self.cancel_unlaunched_archived_turn(turn);
             return None;
         }
+        let provider_turn_id = (binding.is_none()
+            && matches!(turn.runtime.as_str(), "claude_code" | "acp"))
+        .then(|| turn.request.subtask_id.clone());
         let shell = match binding {
             Some(binding) => {
                 self.take_issue_grant_preparation(&turn);
@@ -3575,7 +3655,10 @@ impl RuntimeWorkRpcHandler {
                 connection.as_ref(),
             ),
         };
-        shell.map(|shell| self.register_shell_turn(shell))
+        shell.map(|mut shell| {
+            shell.provider_turn_id = provider_turn_id;
+            self.register_shell_turn(shell)
+        })
     }
 
     pub(super) fn fail_session_shell_preparation(
@@ -3803,16 +3886,53 @@ impl RuntimeWorkRpcHandler {
                 .project_workspace_path
                 .as_deref()
                 .unwrap_or_default();
-            self.mark_task_running_for_send(
-                &turn.local_task_id,
-                thread_id,
-                workspace_path,
-                &turn.request,
-                payload,
-            );
-            self.store.update_task(&turn.local_task_id, |link| {
-                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
-            });
+            // Guidance corrections edit a second, existing prompt. An ordinary
+            // handoff only writes its opening prompt and the admitted request.
+            if let Some(launch) = super::providers::handoff_launch(&turn.request)
+                .filter(|_| guidance_correction(payload).is_none())
+            {
+                let write = self.store.record_handoff_launch(
+                    &turn.local_task_id,
+                    launch,
+                    user_message_presentation(payload),
+                    |link| {
+                        super::tasks::apply_send_metadata(
+                            link,
+                            thread_id,
+                            workspace_path,
+                            &turn.request,
+                            payload,
+                        );
+                        store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+                    },
+                );
+                match write {
+                    Ok(Some(())) => {}
+                    Ok(None) => {
+                        self.cancel_unlaunched_archived_turn(turn);
+                        return None;
+                    }
+                    Err(error) => {
+                        self.fail_removed_handoff_turn(&turn);
+                        self.fail_session_shell_preparation(
+                            turn,
+                            AppIpcError::new("storage_error", error.to_string()),
+                        );
+                        return None;
+                    }
+                }
+            } else {
+                self.mark_task_running_for_send(
+                    &turn.local_task_id,
+                    thread_id,
+                    workspace_path,
+                    &turn.request,
+                    payload,
+                );
+                self.store.update_task(&turn.local_task_id, |link| {
+                    store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+                });
+            }
         }
         let claude_resumed = is_claude_runtime(&turn.runtime)
             && (self
@@ -4111,6 +4231,9 @@ impl RuntimeWorkRpcHandler {
             }
             return Err(error);
         }
+        for (_, turn) in &removed_turns {
+            self.fail_removed_handoff_turn(turn);
+        }
         self.settle_removed_queued_tasks(
             local_task_id,
             affected_tasks
@@ -4266,7 +4389,7 @@ impl RuntimeWorkRpcHandler {
         match_local_session: bool,
         matches: impl Fn(&SpawnTurnRequest) -> bool,
     ) -> Result<Option<RemovedTurn>, AppIpcError> {
-        let (previous, remaining_turns, delivery) = {
+        let (previous, remaining_turns, delivery, removed_turn_for_handoff) = {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
@@ -4288,6 +4411,12 @@ impl RuntimeWorkRpcHandler {
             let turn = scheduler
                 .remove_queued_at(position)
                 .expect("matched queue entry");
+            let removed_turn_for_handoff = (turn
+                .request
+                .extra
+                .get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                == Some(&Value::Bool(true)))
+            .then(|| turn.clone());
             let delivery = turn.platform_command.and_then(|id| {
                 let key = (turn.local_task_id, id);
                 scheduler
@@ -4298,6 +4427,7 @@ impl RuntimeWorkRpcHandler {
                 previous,
                 scheduler.queued_turns.snapshot_with_seq(),
                 delivery,
+                removed_turn_for_handoff,
             )
         };
         if let Err(error) = self
@@ -4309,6 +4439,9 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned") = previous;
             return Err(error);
+        }
+        if let Some(removed_turn) = removed_turn_for_handoff {
+            self.fail_removed_handoff_turn(&removed_turn);
         }
         Ok(Some(RemovedTurn { delivery }))
     }
@@ -4525,14 +4658,12 @@ impl RuntimeWorkRpcHandler {
             self.record_stand_in_owner_admission(task, owner);
         }
         let mut emitted = false;
-        for turn in delta
-            .starting
-            .iter()
-            .filter(|turn| turn.platform_command.is_none())
-        {
+        for turn in delta.starting.iter().filter(|turn| {
+            turn.platform_command.is_none() && !self.is_stale_queued_handoff_turn(turn)
+        }) {
             let quota_wait_update = delta.remaining_quota_waits.get(&turn.local_task_id);
             self.store
-                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                .update_task_metadata(&turn.local_task_id, |link| {
                     project_admitted_turn(link, turn);
                     if let Some(next_wait) = quota_wait_update {
                         match next_wait {
@@ -4835,7 +4966,9 @@ impl RuntimeWorkRpcHandler {
         self.store.refresh_index_from_disk_if_changed();
         let mut outcome = ForceStartOutcome::NotStarted;
         for turn in turns {
-            if self.turn_is_archiving_or_archived_loaded(&turn, None) {
+            if self.turn_is_archiving_or_archived_loaded(&turn, None)
+                || self.is_stale_queued_handoff_turn(&turn)
+            {
                 self.cancel_unlaunched_archived_turn(turn);
                 continue;
             }
@@ -4872,7 +5005,9 @@ impl RuntimeWorkRpcHandler {
         }
         let mut started_any = false;
         for turn in turns {
-            if self.turn_is_archiving_or_archived_loaded(&turn, None) {
+            if self.turn_is_archiving_or_archived_loaded(&turn, None)
+                || self.is_stale_queued_handoff_turn(&turn)
+            {
                 self.cancel_unlaunched_archived_turn(turn);
                 continue;
             }
@@ -4894,7 +5029,9 @@ impl RuntimeWorkRpcHandler {
         let mut launchable = Vec::with_capacity(turns.len());
         let mut cancelled = Vec::new();
         for turn in turns {
-            if self.turn_is_archiving_or_archived_loaded(&turn, None) {
+            if self.turn_is_archiving_or_archived_loaded(&turn, None)
+                || self.is_stale_queued_handoff_turn(&turn)
+            {
                 cancelled.push(turn);
             } else {
                 self.reserve_turn_preparation(&turn);
@@ -4951,13 +5088,24 @@ impl RuntimeWorkRpcHandler {
                 let parent_turn = active_turn
                     .map(|turn| turn.turn_id.as_str())
                     .or(interrupted_turn);
+                let aborted_handoff_first_turn =
+                    request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                        == Some(&Value::Bool(true))
+                        && !matches!(
+                            &turn.outcome,
+                            ExecutionOutcome::Completed { .. }
+                                | ExecutionOutcome::WaitingForUserInput { .. }
+                        );
                 let finished = self.finish_codex_local_task(
                     local_task_id,
                     execution_id,
                     &turn,
-                    status,
-                    active_turn.is_none() && interrupted_turn.is_some(),
-                    parent_turn,
+                    execution_control::CodexTaskCompletion {
+                        status,
+                        aborted_handoff_first_turn,
+                        recovered: active_turn.is_none() && interrupted_turn.is_some(),
+                        parent_turn,
+                    },
                 );
                 if !finished {
                     log_executor_event(
@@ -4973,16 +5121,18 @@ impl RuntimeWorkRpcHandler {
                 if turn.goal_status_observed {
                     self.observe_runtime_task_goal_status(local_task_id, turn.goal_status.clone());
                 }
-                // Failed and interrupted native turns can still grow the rollout.
-                self.observe_conversation_rollout(local_task_id, &thread_id, &event_request);
-                self.register_thread_event_route(
-                    &thread_id,
-                    local_task_id.to_owned(),
-                    event_request.clone(),
-                    false,
-                );
-                self.mark_thread_event_route_idle(&thread_id);
-                self.register_codex_thread_workspace_root(&thread_id, &event_request, false);
+                if !aborted_handoff_first_turn {
+                    // Failed and interrupted native turns can still grow the rollout.
+                    self.observe_conversation_rollout(local_task_id, &thread_id, &event_request);
+                    self.register_thread_event_route(
+                        &thread_id,
+                        local_task_id.to_owned(),
+                        event_request.clone(),
+                        false,
+                    );
+                    self.mark_thread_event_route_idle(&thread_id);
+                    self.register_codex_thread_workspace_root(&thread_id, &event_request, false);
+                }
                 if let Some(active_turn) = active_turn.filter(|_| turn.goal_status_observed) {
                     self.settle_completed_goal_turn(local_task_id, &event_request, active_turn);
                 }
@@ -5003,10 +5153,11 @@ impl RuntimeWorkRpcHandler {
                     ExecutionOutcome::Completed { .. }
                     | ExecutionOutcome::Cancelled { .. }
                     | ExecutionOutcome::Failed { .. }
-                        if self.local_task_link(local_task_id).is_some_and(|link| {
-                            crate::runtime_work::lifecycle::native_execution_state(&link)
-                                .is_some_and(|state| state.request_turn_id.is_some())
-                        }) => {}
+                        if !aborted_handoff_first_turn
+                            && self.local_task_link(local_task_id).is_some_and(|link| {
+                                crate::runtime_work::lifecycle::native_execution_state(&link)
+                                    .is_some_and(|state| state.request_turn_id.is_some())
+                            }) => {}
                     ExecutionOutcome::Completed { content } => self.emit_task_response(
                         "response.completed",
                         local_task_id,
@@ -5051,13 +5202,17 @@ impl RuntimeWorkRpcHandler {
                     ),
                     ExecutionOutcome::Failed { message } => {
                         let failure_info = error_info(turn.error_type.as_deref(), Some(&message));
-                        self.persist_failed_assistant_message_with_info(
-                            local_task_id,
-                            &event_request,
-                            &message,
-                            failure_info.clone(),
-                            false,
-                        );
+                        // A detached first turn has no native route left to emit
+                        // its terminal event. Keep the durable failure on the segment.
+                        if !aborted_handoff_first_turn {
+                            self.persist_failed_assistant_message_with_info(
+                                local_task_id,
+                                &event_request,
+                                &message,
+                                failure_info.clone(),
+                                false,
+                            );
+                        }
                         let mut fields =
                             task_fields(&event_request.task_id, &event_request.subtask_id);
                         fields.push(("local_task_id", local_task_id.to_owned()));
@@ -5354,6 +5509,64 @@ mod tests {
             }
         }
         assert_eq!(request.extra["client_user_message_id"], "original-user");
+    }
+
+    #[test]
+    fn codex_deltas_follow_the_first_exact_client_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler =
+            super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
+        let mut task = RuntimeTaskLink::new_pending("task".into(), String::new(), "Task".into());
+        task.thread_id = Some("thread".into());
+        task.runtime_handle["userMessagePresentations"] = json!([
+            {"clientUserMessageId":" client ","turnId":"other"},
+            {"client_user_message_id":"client","turn_id":"opening"},
+            {"clientUserMessageId":"client","turnId":"next"},
+            {"clientUserMessageId":"pending","turnId":null,"turn_id":"other"},
+            {"clientUserMessageId":"pending","turnId":"other"},
+            {"clientUserMessageId":null,"client_user_message_id":"display","turnId":"other"}
+        ]);
+        handler.upsert_local_task(task);
+        assert_eq!(
+            handler.accepted_reconciliation_ids(
+                "task",
+                &json!({"threadId":"thread"}),
+                &["display".into()],
+            ),
+            Some(vec!["display".into()])
+        );
+        assert!(handler.register_thread_event_route(
+            "thread",
+            "task".into(),
+            ExecutionRequest::default(),
+            true
+        ));
+        let (tx, mut rx) = broadcast::channel(4);
+        handler.event_tx = Some(tx);
+        for (client, turn, expected) in [
+            ("client", "opening", Some("client")),
+            ("client", "next", None),
+            ("pending", "next", Some("pending")),
+            ("display", "next", Some("display")),
+        ] {
+            let mut request = ExecutionRequest::default();
+            request
+                .extra
+                .insert("clientUserMessageId".into(), json!(client));
+            handler.update_thread_event_route_request("thread", "task", request);
+            handler.route_codex_notification(json!({
+                "method":"item/agentMessage/delta",
+                "params":{"threadId":"thread","turnId":turn,"itemId":"answer",
+                          "phase":"final_answer","delta":"text"}
+            }));
+            let event = rx.try_recv().unwrap();
+            assert_eq!(event["event"], "response.output_text.delta");
+            assert_eq!(event["payload"]["subtaskId"], turn);
+            assert_eq!(
+                event["payload"].get("clientUserMessageId"),
+                expected.map(|id| json!(id)).as_ref()
+            );
+        }
     }
 
     fn scheduled_turn(local_task_id: &str) -> SpawnTurnRequest {
@@ -6280,6 +6493,30 @@ mod tests {
             restored.active_goal_turns["task-goal"].local_task_id,
             "task-goal"
         );
+    }
+
+    #[test]
+    fn handoff_restore_excludes_foreign_first_launches_before_admission() {
+        crate::test_env::run_with_executor_home(async {
+            let mut turn = scheduled_turn("foreign");
+            turn.request
+                .extra
+                .insert("handoffFirstTurn".into(), json!(true));
+            turn.request
+                .extra
+                .insert("handoffLaunchToken".into(), json!("other:launch"));
+            let queue = VecDeque::from([turn, scheduled_turn("ordinary")]);
+            write_runtime_turn_queue(&runtime_turn_queue_path(), &queue).unwrap();
+            let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                "test-device",
+                "/bin/false",
+                tokio::sync::broadcast::channel(16).0,
+                None,
+                None,
+            );
+            assert!(!handler.is_queued_local_task("foreign"));
+            assert!(handler.is_queued_local_task("ordinary"));
+        })
     }
 
     #[test]

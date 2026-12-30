@@ -1,4 +1,8 @@
 import {
+  getLocalRuntimeSourceIdentity,
+  qualifyLocalRuntimeWork,
+} from '@/lib/local-runtime-sidebar-identity'
+import {
   getRegisteredWorkbenchDevice,
   getWorkbenchDeviceAliasIndex,
   standaloneTaskTargets,
@@ -12,7 +16,22 @@ import { createRuntimeProjectRemoval } from './workbenchDataRefreshHelpers'
 describe('workbenchReducer', () => {
   test('reuses identical inventories and preserves unaffected task rows across refreshes', () => {
     const work: RuntimeWorkListResponse = {
-      projects: [],
+      projects: [
+        {
+          project: { key: 'project:1', id: 1, name: 'Project' },
+          deviceWorkspaces: [
+            {
+              deviceId: 'local',
+              available: true,
+              workspacePath: '/project',
+              tasks: [
+                { taskId: 'saved', workspacePath: '/project', runtime: 'codex', title: 'Saved' },
+              ],
+            },
+          ],
+          totalTasks: 1,
+        },
+      ],
       chats: [
         {
           deviceId: 'local',
@@ -38,7 +57,7 @@ describe('workbenchReducer', () => {
           ],
         },
       ],
-      totalTasks: 2,
+      totalTasks: 3,
     }
     const state = { ...initialWorkbenchState, runtimeWork: work }
     expect(
@@ -56,6 +75,33 @@ describe('workbenchReducer', () => {
     })
     expect(refreshed.runtimeWork?.chats[0].tasks[0]).toBe(work.chats[0].tasks[0])
     expect(refreshed.runtimeWork?.chats[0].tasks[1].pinned).toBe(true)
+    expect(refreshed.runtimeWork?.projects).toBe(work.projects)
+
+    const renamed = structuredClone(work)
+    renamed.projects[0].project.name = 'Renamed'
+    const updated = workbenchReducer(state, {
+      type: 'runtime_work_refreshed',
+      runtimeWork: renamed,
+    }).runtimeWork!
+    expect(updated.projects[0].project.name).toBe('Renamed')
+    expect(updated.projects[0].deviceWorkspaces).toBe(work.projects[0].deviceWorkspaces)
+    expect(updated.chats).toBe(work.chats)
+
+    const identity = {
+      deviceId: 'local',
+      runtimeInstanceId: 'before',
+      provenance: 'local-ipc',
+    } as const
+    const restarted = { ...identity, runtimeInstanceId: 'after' }
+    const replacement = workbenchReducer(
+      { ...state, runtimeWork: qualifyLocalRuntimeWork(work, identity) },
+      { type: 'runtime_work_refreshed', runtimeWork: qualifyLocalRuntimeWork(work, restarted) }
+    ).runtimeWork!
+    expect(getLocalRuntimeSourceIdentity(replacement.projects[0].project)).toEqual(restarted)
+    expect(getLocalRuntimeSourceIdentity(replacement.projects[0].deviceWorkspaces[0])).toEqual(
+      restarted
+    )
+    expect(getLocalRuntimeSourceIdentity(replacement.chats[0])).toEqual(restarted)
   })
 
   test('moves a fresh composer source selection to the new primary after refresh', () => {

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { buildUserTurnsForNavigation } from './turnNavigationUtils'
+import { buildUserTurnsForNavigation, hasStableAssistantPreview } from './turnNavigationUtils'
 
 test('does not restore raw native visualization previews over loaded prose', () => {
   const content = 'visualize{"path":"/tmp/chart.html"}'
@@ -12,4 +12,14 @@ test('does not restore raw native visualization previews over loaded prose', () 
     id: 'user', turnId: 'turn', turnIndex: 0, messageIndex: 0,
     promptPreview: 'Show chart', responsePreview: content,
   }])[0].responsePreview).toBe('')
+})
+
+test('only freezes a truncated response preview that cannot change on append', () => {
+  const prose = 'Task progress '.repeat(20)
+  expect(hasStableAssistantPreview(prose, prose + 'next')).toBe(true)
+  expect(hasStableAssistantPreview(prose, 'Revised ' + prose)).toBe(false)
+  const short = 'First' + ' '.repeat(100)
+  expect(hasStableAssistantPreview(short, short + 'page')).toBe(false)
+  const partial = 'First\nvisualize{"path":"' + 'a'.repeat(100)
+  expect(hasStableAssistantPreview(partial, partial + '.html"}')).toBe(false)
 })

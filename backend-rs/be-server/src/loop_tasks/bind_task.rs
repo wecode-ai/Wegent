@@ -34,7 +34,7 @@ use wegent_project_coordination::project_issues::IssueStore;
 use wegent_task_views::ExecutorUser;
 
 use wegent_project_coordination::loop_tasks::task_binding::{
-    TaskBindingInput, TaskBindingRejection, bind_on, refresh, reserve_on,
+    TaskBindingInput, TaskBindingRejection, bind_context_on, refresh, reserve_on,
 };
 
 use super::external_shadow::ensure_binding_shadow;
@@ -60,6 +60,12 @@ const EXECUTION_CONTEXT_KEYS: [&str; 6] = [
 /// validated in [`Self::validate`].
 #[derive(Debug, Deserialize)]
 pub(super) struct LoopItemTaskBind {
+    #[serde(rename = "expectedBindingId", alias = "expected_binding_id")]
+    expected_binding_id: Option<String>,
+    #[serde(rename = "expectedProjectId", alias = "expected_project_id")]
+    expected_project_id: Option<String>,
+    #[serde(default, rename = "returnSelection", alias = "return_selection")]
+    return_selection: bool,
     #[serde(rename = "standInPending", alias = "stand_in_pending")]
     stand_in_pending: Option<bool>,
     #[serde(rename = "standInConversationId", alias = "stand_in_conversation_id")]
@@ -224,6 +230,13 @@ pub(super) async fn bind_task(
                 .map_err(internal)?
                 .ok_or_else(todo_not_found)?;
             let item = &locked.entity;
+            if values
+                .expected_project_id
+                .as_deref()
+                .is_some_and(|id| id != item.cloud_project_id)
+            {
+                return Err(todo_not_found());
+            }
             let access = if item.cloud_project_id.is_empty() {
                 if item.created_by_user_id != Some(user_id) {
                     let participant: Option<brz_mysql::MysqlRow> = tx
@@ -265,7 +278,17 @@ pub(super) async fn bind_task(
             {
                 return Err(FastApiError::not_found("Task not found"));
             }
-            let id = bind_on(tx, item, user_id, &input).await.map_err(internal)?;
+            let id = bind_context_on(
+                tx,
+                &item.cloud_project_id,
+                &item.id,
+                user_id,
+                &input,
+                values.expected_binding_id.as_deref(),
+            )
+            .await
+            .map_err(internal)?
+            .ok_or_else(binding_changed)?;
             Ok(Completion::Commit(
                 refresh(tx, &id).await.map_err(internal)?,
             ))
@@ -285,6 +308,10 @@ fn participation_sql(item: &str, user: i32) -> String {
         AND loop_items.resource_type IN ('task') LIMIT 1",
         q(item)
     )
+}
+
+fn binding_changed() -> FastApiError {
+    FastApiError::detail(StatusCode::CONFLICT, "Task binding changed")
 }
 
 fn rejection_error(rejection: TaskBindingRejection) -> FastApiError {
@@ -401,6 +428,9 @@ mod tests {
 
     fn bind(execution_context: Value) -> LoopItemTaskBind {
         LoopItemTaskBind {
+            expected_binding_id: None,
+            expected_project_id: None,
+            return_selection: false,
             stand_in_pending: Some(true),
             stand_in_conversation_id: Some("stand-in-issue-1".to_owned()),
             device_id: "device-1".to_owned(),

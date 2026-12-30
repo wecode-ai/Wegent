@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Requester-authorized reference sources for an isolated recipient turn.
+//! Member assistant access and optional, requester-authorized capabilities.
 pub(super) mod directory;
 mod documents;
 mod pulls;
@@ -43,43 +43,50 @@ pub(super) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Window {
-    pub group_id: String,
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub source: Source,
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(super) enum Capability {
+    #[default]
+    #[serde(skip)]
+    Message,
+    PublishedReferences {
+        source: Source,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
 }
 
-impl Window {
-    pub fn group(&self) -> Result<i64, FastApiError> {
-        if self.start >= self.end
-            || self.end - self.start > TimeDelta::days(31)
-            || matches!(self.source,Source::Documents{id} if id<=0)
+impl Capability {
+    pub fn is_message(&self) -> bool {
+        matches!(self, Self::Message)
+    }
+
+    pub fn validate(&self) -> Result<(), FastApiError> {
+        if let Self::PublishedReferences { source, start, end } = self
+            && (start >= end
+                || *end - *start > TimeDelta::days(31)
+                || matches!(source, Source::Documents{id} if *id <= 0))
         {
             return Err(invalid());
         }
-        directory::positive_id(&self.group_id)
+        Ok(())
     }
 
-    pub async fn read(
+    pub async fn resolve(
         &self,
         lookup: ResourceLookup<'_>,
         decision_http: &brz_http::Client,
         actor: &RuntimeAccount,
+        group: i64,
         targets: &Targets<'_>,
-    ) -> Result<(BTreeMap<i32, String>, References, bool), FastApiError> {
-        let group = self.group()?;
-        if !(1..=super::PAGE_SIZE).contains(&targets.len())
-            || targets.values().any(|id| !valid_id(id))
-        {
-            return Err(invalid());
-        }
-        directory::require_targets(lookup.mysql, actor.id, group, targets).await?;
-        let result = match &self.source {
+    ) -> Result<(BTreeMap<i32, String>, Option<(References, bool)>), FastApiError> {
+        let names = directory::require_targets(lookup.mysql, actor.id, group, targets).await?;
+        let Self::PublishedReferences { source, start, end } = self else {
+            return Ok((names, None));
+        };
+        let result = match source {
             Source::Documents { id } => {
-                documents::references(lookup, actor.id, targets, *id, self.start, self.end).await?
+                documents::references(lookup, actor.id, targets, *id, *start, *end).await?
             }
             Source::Pulls { repository } => {
                 pulls::references(
@@ -88,13 +95,14 @@ impl Window {
                     actor,
                     targets,
                     repository,
-                    self.start,
-                    self.end,
+                    *start,
+                    *end,
                 )
                 .await?
             }
         };
+        // Recheck membership after the source read.
         let names = directory::require_targets(lookup.mysql, actor.id, group, targets).await?;
-        Ok((names, result.0, result.1))
+        Ok((names, Some(result)))
     }
 }

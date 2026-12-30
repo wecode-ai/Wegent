@@ -65,3 +65,151 @@ test('keeps a failed task lookup distinct from a completed execution', async () 
     'Task is no longer available'
   )
 })
+
+test('only a handoff-aware executor can address the task and confirm the new session', async () => {
+  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'runtime.tasks.send') {
+      const address = params?.address as Record<string, unknown>
+      // Both legacy send handlers resolve these four keys before queueing any turn.
+      expect(params?.taskId ?? params?.task_id ?? address.taskId ?? address.task_id).toBeUndefined()
+      return {
+        accepted: true,
+        taskId: params?.handoffTaskId,
+        handoffSegmentId: 'seg-1',
+        runtime: 'claude_code',
+      }
+    }
+    return { success: true }
+  })
+  const api = createRuntimeWorkApiFromIpc(request, async () => 'device')
+  const input = {
+    task_id: 'legacy-alias',
+    address: {
+      deviceId: 'device',
+      taskId: 'task-1',
+      task_id: 'legacy-alias',
+      runtime: 'codex',
+      workspacePath: '/workspace',
+    },
+    message: 'Review this plan with Claude',
+    handoffTarget: {
+      expectedSegmentId: 'seg-0',
+      runtime: 'claude_code',
+      runtimeExecutablePath: 'custom-claude',
+      runtimePermissionMode: 'plan',
+      modelSelection: {
+        modelName: 'claude-sonnet',
+        modelType: 'runtime',
+        options: {},
+      },
+      modelLabel: 'Claude Code · claude-sonnet',
+      reason: 'provider_switch',
+    },
+  } as const
+  await expect(api.sendRuntimeMessage(input)).resolves.toMatchObject({
+    accepted: true,
+    taskId: 'task-1',
+    handoffSegmentId: 'seg-1',
+  })
+
+  const sendCall = request.mock.calls.find(([method]) => method === 'runtime.tasks.send')
+  expect(sendCall).toBeDefined()
+  const payload = sendCall?.[1] as Record<string, unknown>
+  expect(payload.handoffTarget).toMatchObject({
+    expectedSegmentId: 'seg-0',
+    runtime: 'claude_code',
+  })
+  expect(payload.executionRequest).toMatchObject({
+    new_session: true,
+    runtime_executable_path: 'custom-claude',
+    claude_permission_mode: 'plan',
+    bot: [expect.objectContaining({ shell_type: 'ClaudeCode' })],
+  })
+  expect(input.address.taskId).toBe('task-1')
+  expect(payload.address).toMatchObject({ runtime: 'codex' })
+})
+
+test('refuses unconfirmed handoffs and never retries as ordinary sends', async () => {
+  const input = {
+    address: { deviceId: 'device', taskId: 'task-1', runtime: 'codex' },
+    message: 'Continue',
+    handoffTarget: { runtime: 'claude_code' },
+  }
+  const ordinary = { accepted: true, taskId: input.address.taskId, runtime: 'codex' }
+  const request = vi.fn(async (method: string) =>
+    method === 'runtime.tasks.send' ? ordinary : { success: true }
+  )
+  const api = createRuntimeWorkApiFromIpc(request, async () => 'device')
+  await expect(api.sendRuntimeMessage(input)).resolves.toMatchObject({
+    accepted: false,
+    code: 'command_recovery_required',
+  })
+  await expect(api.interruptAndSendRuntimeMessage(input)).resolves.toMatchObject({
+    accepted: false,
+  })
+  await expect(api.rollbackRuntimeTask(input)).resolves.toMatchObject({ accepted: false })
+  expect(
+    request.mock.calls
+      .map(([method]) => method)
+      .filter(method => method.startsWith('runtime.tasks.'))
+  ).toEqual(['runtime.tasks.send'])
+})
+
+test('lists and retries handoff segments through local RPC methods', async () => {
+  const request = vi.fn(async (method: string) => {
+    if (method === 'runtime.tasks.handoff.segments') {
+      return { success: true, taskId: 'task-1', activeSegmentId: 'seg-1', segments: [] }
+    }
+    if (method === 'runtime.tasks.handoff.retry') {
+      return { success: true, accepted: true }
+    }
+    return { success: true }
+  })
+  const api = createRuntimeWorkApiFromIpc(request, async () => 'device')
+  const address = { deviceId: 'device', taskId: 'task-1', runtime: 'claude_code' as const }
+
+  await expect(api.listHandoffSegments!(address)).resolves.toMatchObject({
+    success: true,
+    activeSegmentId: 'seg-1',
+  })
+  await api.listHandoffSegments!(address, { segmentSeqs: [0, 23] })
+  expect(request).toHaveBeenCalledWith(
+    'runtime.tasks.handoff.segments',
+    { taskId: 'task-1', address, segmentSeqs: [0, 23] },
+    'device'
+  )
+  await api.listHandoffSegments!(address, { activeOnly: true })
+  expect(request).toHaveBeenCalledWith(
+    'runtime.tasks.handoff.segments',
+    { taskId: 'task-1', address, activeOnly: true },
+    'device'
+  )
+  await expect(
+    api.retryHandoffSegment!({
+      address,
+      segmentId: 'seg-1',
+      expectedFirstTurnId: 'failed-turn',
+      message: 'Retry turn',
+    })
+  ).resolves.toMatchObject({ success: true })
+  expect(request).toHaveBeenCalledWith(
+    'runtime.tasks.handoff.segments',
+    { taskId: 'task-1', address },
+    'device'
+  )
+  expect(request).toHaveBeenCalledWith(
+    'runtime.tasks.handoff.retry',
+    expect.objectContaining({
+      taskId: 'task-1',
+      address,
+      segmentId: 'seg-1',
+      expectedFirstTurnId: 'failed-turn',
+      message: 'Retry turn',
+      executionRequest: expect.objectContaining({
+        new_session: true,
+        bot: [expect.objectContaining({ shell_type: 'ClaudeCode' })],
+      }),
+    }),
+    'device'
+  )
+})

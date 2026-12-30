@@ -29,7 +29,7 @@ import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 import { type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
-import { WorkspaceBrowserPanel } from './WorkspaceBrowserPanelContainer'
+import { WorkspaceBrowserPanel } from './WorkspacePanelViews'
 import { workspaceFileTabLabel } from './workspaceFileTabs'
 
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'

@@ -972,7 +972,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
           )}
 
           <DesktopSidebarAccount
-            trailingActions={unified ? <SidebarTools placement="account" /> : undefined}
+            showTools={unified}
             user={user}
             onOpenSettings={onOpenSettings}
             onLogout={onLogout}

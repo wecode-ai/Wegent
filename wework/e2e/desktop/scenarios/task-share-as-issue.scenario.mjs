@@ -961,8 +961,10 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
-      const badge = selector('workspace-tab-issue-assignment-count')
-      await wait(control, badge, { text: '0' })
+      const boardTab = `[data-workspace-tab-content][aria-hidden="false"] ${selector('workspace-tab-select-fixed-board')}`
+      const badge = `${boardTab} ${selector('workspace-tab-issue-assignment-count')}`
+      await wait(control, `${boardTab} [data-issue-assignment-count="0"]`, { visible: true })
+      assert.equal(Number(await control.command('getElementCount', badge)), 0)
       const userId = colleague.id
       const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
       const model = catalog.models.find(item => item.runtime === 'codex' && item.is_default)
@@ -1004,7 +1006,7 @@ export function createDesktopScenario({
         saved.roles[0].independentIssuesEnabledAfter,
         'Enable the assistant rule before assigning'
       )
-      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, boardTab)
       await click(control, selector('collaboration-primary-home'))
       await wait(control, selector('personal-home-empty'), { visible: true })
 
@@ -1037,13 +1039,13 @@ export function createDesktopScenario({
           version: revoked.version,
         },
       })
-      await wait(control, badge, { text: '1' })
+      await wait(control, badge, { text: '1', visible: true })
       await wait(control, selector('personal-home-items-region'), {
         text: revoked.title,
         visible: true,
       })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
-      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, boardTab)
       await click(control, selector('personal-home-scope-assigned'))
       await wait(control, '[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
       await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]', {

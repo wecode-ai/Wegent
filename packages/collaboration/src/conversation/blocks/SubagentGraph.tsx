@@ -32,7 +32,7 @@ import {
   getSubagentState,
   type OpenSubagent,
 } from './subagentPresentation'
-import type { SubagentTurn } from './subagentTurns'
+import { getTurnBlock, type SubagentTurn } from './subagentTurns'
 
 const badges = {
   done: <Check className="size-3.5 text-success" strokeWidth={3} />,
@@ -224,7 +224,7 @@ function MemberMenu({
   nodes,
   onOpen,
 }: {
-  nodes: { id: string; name: string; leader: string; state: string }[]
+  nodes: { id: string; name: string; leader: string | undefined; state: string }[]
   onOpen: OpenSubagent
 }) {
   const { t } = useConversationTranslation()
@@ -268,7 +268,8 @@ function MemberMenu({
               <span className="min-w-0">
                 <span className="block truncate">{name}</span>
                 <span className="block truncate text-xs text-text-secondary">
-                  {leader} · {t('subagent.status_' + state)}
+                  {leader && leader + ' · '}
+                  {t('subagent.status_' + state)}
                 </span>
               </span>
             </Button>
@@ -297,17 +298,22 @@ export const SubagentGraph = memo(
     const title = t('subagent.leader')
     const { centerX, centerY } = layout
     const nodes = layout.points.map(({ parent, left, top, path }, i) => {
-      const block = turn.blocks[i]
+      const block = getTurnBlock(turn, i)
+      const unlinked = turn.unlinked?.has(i)
       return {
         block,
         index: i,
         id: getProcessingAnchor(block),
         state: getSubagentState(block),
-        leader: parent === undefined ? title : getSubagentName(turn.blocks[parent], t, 'overview'),
+        leader: unlinked
+          ? undefined
+          : parent === undefined
+            ? title
+            : getSubagentName(getTurnBlock(turn, parent), t, 'overview'),
         name: getSubagentName(block, t, 'overview'),
         left,
         top,
-        path,
+        path: unlinked ? undefined : path,
       } as const
     })
 
@@ -331,19 +337,23 @@ export const SubagentGraph = memo(
         memberMenu={<MemberMenu nodes={nodes} onOpen={onOpen} />}
       >
         <svg aria-hidden="true" className="absolute inset-0 size-full">
-          {nodes.map(({ id, path, state }) => (
-            <path
-              key={id}
-              className="subagent-map-edge"
-              d={path}
-              data-state={state}
-              fill="none"
-              stroke="currentColor"
-            />
-          ))}
+          {nodes.map(
+            ({ id, path, state }) =>
+              path && (
+                <path
+                  key={id}
+                  className="subagent-map-edge"
+                  d={path}
+                  data-state={state}
+                  fill="none"
+                  stroke="currentColor"
+                />
+              )
+          )}
         </svg>
         {nodes.map(
           ({ id, state, path }, i) =>
+            path &&
             state === 'working' && (
               <span
                 key={id}
@@ -370,11 +380,11 @@ export const SubagentGraph = memo(
         {Object.values(groups)
           .flat()
           .map(({ block, id, name, leader, state, left, top, index }) => {
-            const description = t('subagent.graph_node', {
-              name,
-              leader,
-              status: t('subagent.status_' + state),
-            })
+            const status = t('subagent.status_' + state)
+            const description =
+              leader === undefined
+                ? t('subagent.status_summary', { agents: name, status })
+                : t('subagent.graph_node', { name, leader, status })
             return (
               <Button
                 variant="unstyled"

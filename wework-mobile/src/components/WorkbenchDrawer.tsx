@@ -26,6 +26,7 @@ type Props = Omit<
   | 'onRefreshDevices'
   | 'refreshingDevices'
 > & {
+  onOpen?: () => void
   accountScope: string
   children: ReactNode
   onRefreshDevices?: () => Promise<unknown>
@@ -33,10 +34,11 @@ type Props = Omit<
 
 type Phase = 'closed' | 'dragging' | 'open' | 'closing'
 
-// Keep one gesture and spring above both workspaces. The native screens below
+// Keep one gesture and spring above the workspaces. The native screens below
 // attach the shared responder only when they own the left edge.
 export function WorkbenchDrawer({
   children,
+  onOpen,
   accountScope,
   devices,
   selectedDeviceId = null,
@@ -56,7 +58,8 @@ export function WorkbenchDrawer({
   const open = useCallback(() => {
     Keyboard.dismiss()
     setPhase('open')
-  }, [])
+    onOpen?.()
+  }, [onOpen])
   const panHandlers = useMemo(
     () =>
       leftEdgeSwipe({

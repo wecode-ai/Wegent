@@ -10,6 +10,19 @@ use brz_mysql::MysqlError;
 use serde_json::json;
 
 #[test]
+fn receipt_comparison_preserves_package_changes_across_transports() {
+    let local = json!({"installed_plugin_id":7,"version":"1.0"});
+    let mut remote = local.clone();
+    remote["checksum"] = Value::Null;
+    assert_eq!(stable_plugin(&local), stable_plugin(&remote));
+
+    remote["download_path"] = json!("/package");
+    assert_ne!(stable_plugin(&local), stable_plugin(&remote));
+    remote["checksum"] = json!("sha256:changed");
+    assert_ne!(stable_plugin(&local), stable_plugin(&remote));
+}
+
+#[test]
 fn false_acks_copy_the_item_arrays_and_failure_message() {
     let ack = json!({
         "success": false,
@@ -784,6 +797,8 @@ async fn a_versioned_record_checks_the_lease_at_each_source_boundary() {
     let result = SyncResult {
         device_binding: None,
         executor_version: None,
+        plugin_failure: None,
+        versioned_rejection: false,
         scope: Value::Null,
         plugin_sync: Some(json!({"version": 2, "generation": 163, "complete": true})),
         desired_plugin_snapshot: Some(snapshot),

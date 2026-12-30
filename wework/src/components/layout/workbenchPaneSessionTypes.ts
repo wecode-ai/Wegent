@@ -1,4 +1,8 @@
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
+import type {
+  RuntimeHandoffSubmission,
+  SendRuntimeQueuedMessageOptions,
+} from '@/features/workbench/runtimeQueuedMessageSender'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { CodeCommentContext } from '@/types/workspace-files'
 import type {
@@ -6,7 +10,6 @@ import type {
   ModelSelectionConfig,
   RequestUserInputResponse,
   RuntimeGoal,
-  RuntimeGoalCreateInput,
   RuntimeName,
   RuntimeAdditionalContext,
   RuntimeSupervisorCreateInput,
@@ -60,14 +63,11 @@ export interface RuntimePaneSendOptions {
   // The submission is back in the blank composer it came from, ready to be sent again.
   onRuntimeTaskSubmissionRestored?: () => void
   onRuntimeTaskReady?: (address: RuntimeTaskAddress) => void
+  handoff?: RuntimeHandoffSubmission
 }
 
-export interface SendRuntimeMessageOptions {
+export type SendRuntimeMessageOptions = Omit<SendRuntimeQueuedMessageOptions, 'isCurrent'> & {
   appendLocalMessage?: boolean
-  appendAcceptedMessage?: boolean
-  initialGoal?: RuntimeGoalCreateInput | null
-  onError?: (error: string) => void
-  silentBusyRetry?: boolean
 }
 
 export interface RuntimeMessageSendResult {

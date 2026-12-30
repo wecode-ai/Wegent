@@ -9,6 +9,22 @@ import type {
   WorkbenchToolBlockStatus,
 } from './workbench-message-reducer'
 
+// A status-only update may omit the native path even when the spawn supplied it.
+export function retainSubagentPath<T extends WorkbenchProcessingBlock>(
+  previous: WorkbenchProcessingBlock | undefined,
+  next: T
+): T {
+  if (
+    previous?.type === 'subagent' &&
+    next.type === 'subagent' &&
+    previous.agentPath &&
+    !next.agentPath &&
+    subagentIdentity(previous) === subagentIdentity(next)
+  )
+    return { ...next, agentPath: previous.agentPath }
+  return next
+}
+
 export function projectWorkbenchSubagentActivity<TFileChanges>(
   blocks: WorkbenchProcessingBlock<TFileChanges>[]
 ): WorkbenchProcessingBlock<TFileChanges>[] {
@@ -22,10 +38,9 @@ export function projectWorkbenchSubagentActivity<TFileChanges>(
       const children = block.children?.length
         ? projectWorkbenchSubagentActivity(block.children)
         : block.children
-      explicitSubagents.set(
-        subagentIdentity(block),
-        children === block.children ? block : { ...block, children }
-      )
+      const identity = subagentIdentity(block)
+      const next = children === block.children ? block : { ...block, children }
+      explicitSubagents.set(identity, retainSubagentPath(explicitSubagents.get(identity), next))
     }
     if (block.type !== 'tool') continue
     const name = normalizedCoordinationToolName(block.toolName)
@@ -59,6 +74,7 @@ export function projectWorkbenchSubagentActivity<TFileChanges>(
       toolName: block.toolName,
       agentId: explicit?.agentId ?? agentId,
       agentThreadId: explicit?.agentThreadId ?? agentId,
+      agentPath: explicit?.agentPath,
       // Only a runtime interruption is distinct from a tool failure.
       agentStatus:
         explicit?.agentStatus ??

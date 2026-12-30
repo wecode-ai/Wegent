@@ -56,7 +56,7 @@ export interface DesktopSidebarProps {
   unreadRuntimeTaskKeys?: ReadonlySet<string>
   unreadKeySource?: RuntimeTaskUnreadKeySource
   preferredDeviceId?: string | null
-  activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in'
+  activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in' | 'app'
   taskView?: 'workbench' | 'default-work-items'
   localHarnessSessions?: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId?: string | null

@@ -47,6 +47,7 @@ export interface ComposerAttachmentBadgesProps<T extends ComposerAttachment> {
 }
 
 const attachmentTileClassName = 'group/attachment relative h-[122px] w-40 shrink-0'
+const attachmentImageTileClassName = 'group/attachment relative h-[84px] w-28 shrink-0'
 
 function AttachmentTileBorder() {
   return (
@@ -74,7 +75,7 @@ function PendingImageAttachment({ file, previewUrl }: { file: File; previewUrl?:
   return (
     <div
       data-testid="pending-image-attachment"
-      className={`${attachmentTileClassName} flex items-center justify-center overflow-hidden rounded-2xl bg-muted`}
+      className={`${attachmentImageTileClassName} flex items-center justify-center overflow-hidden rounded-2xl bg-muted`}
     >
       {src ? (
         <img
@@ -303,7 +304,7 @@ export function ComposerAttachmentBadges<T extends ComposerAttachment>({
             <div
               key={attachment.id}
               data-testid="attachment-badge"
-              className={attachmentTileClassName}
+              className={attachmentImageTileClassName}
             >
               <AttachmentImageView
                 services={imageServices}

@@ -286,7 +286,7 @@ export function getSidebarRepositoryLabel(repoUrl?: string | null): string | nul
 }
 
 export function getRuntimeTaskRepositoryLabel(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<RuntimeDeviceWorkspace, 'repoUrl'>,
   task: RuntimeTaskSummary
 ): string | null {
   const taskRepoUrl = getRuntimeTaskGitInfoValue(task, [
@@ -488,7 +488,9 @@ export function shouldShowProjectDeviceStatus(
   )
 }
 
-export function getRuntimeWorkspaceDeviceColor(workspace: RuntimeDeviceWorkspace): string {
+export function getRuntimeWorkspaceDeviceColor(
+  workspace: Pick<RuntimeDeviceWorkspace, 'deviceId' | 'deviceName'>
+): string {
   return getSidebarDeviceColor(getSidebarDeviceColorKey(workspace.deviceName, workspace.deviceId))
 }
 

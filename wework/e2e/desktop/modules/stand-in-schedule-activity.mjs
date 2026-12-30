@@ -4,7 +4,7 @@ import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
 import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 
-async function verifyAssistantScheduleEntries(control, row) {
+async function verifyAssistantScheduleEntries(control, row, role, roleRow, independentRow) {
   const shortcut = `${ACTIVE_WORKSPACE} [data-testid="automation-button"]`
   const add = `${ACTIVE_WORKSPACE} [data-testid="stand-in-create-role"]`
   const chat = `${ACTIVE_WORKSPACE} [data-testid="stand-in-conversation"]`
@@ -27,9 +27,45 @@ async function verifyAssistantScheduleEntries(control, row) {
   assert.equal(scheduled.top + scheduled.height / 2, create.top + create.height / 2)
   await control.command('clickWhenEnabled', shortcut, visible)
   await control.command('waitFor', `${panel}[data-scope="personal"] ${row}`, visible)
+  const all = `${panel}[data-scope="personal"]`
+  await control.command('waitFor', `${all} ${roleRow}`, visible)
+  await control.command('waitFor', `${all} ${independentRow}`, visible)
+  await control.command('waitFor', `${all} section:has(${roleRow}) h3`, {
+    ...visible,
+    text: role.name,
+  })
+  await control.command('waitFor', `${all} section:has(${independentRow}) h3`, {
+    ...visible,
+    text: '独立安排',
+  })
+  const search = `${all} [data-testid="automation-search-input"]`
+  await control.command('fill', search, { value: role.name })
+  await control.command('waitFor', `${all} ${roleRow}`, visible)
+  assert.equal(await control.command('getElementCount', `${all} ${independentRow}`), '0')
+  await control.command('clickWhenEnabled', `${all} ${roleRow}`, visible)
+  await control.command('waitFor', `${all} [data-testid="automation-schedule-owner"]`, {
+    ...visible,
+    text: role.name,
+  })
+  await control.command(
+    'clickWhenEnabled',
+    `${all} [data-testid="automation-detail-close"]`,
+    visible
+  )
+  await control.command('waitFor', search, visible)
+  assert.equal(await control.command('getValue', search), role.name)
+  await control.command('fill', search, { value: '' })
+  await control.command('waitFor', `${all} ${independentRow}`, visible)
   await returnToChat()
   await control.command('clickWhenEnabled', `${toggle}[aria-pressed="false"]`, visible)
   await control.command('waitFor', `${calendar} ${row}`, visible)
+  assert.equal(
+    await control.command(
+      'getElementCount',
+      `${calendar} ${roleRow}, ${calendar} ${independentRow}`
+    ),
+    '0'
+  )
   assert.equal(await control.command('getElementCount', chat), '1', 'Retain the conversation')
   await control.command('waitFor', chat, { visible: false, timeoutMs: 5000 })
   await returnToChat()
@@ -45,6 +81,10 @@ async function verifyAssistantScheduleEntries(control, row) {
 /** Clone only the isolated scenario's schedule; never run this disabled hourly fixture. */
 export async function verifyStandInScheduleActivity(control, rpc, schedule, captureScreenshot) {
   const id = `${schedule.id}-hourly-profile`
+  const { userId } = schedule.taskRequest.standInOwner
+  const [role] = (await rpc('runtime.stand_in.personal.get', { userId })).roles
+  assert.ok(role?.name, 'The recreated personal assistant must be in the directory')
+  const extra = []
   const rowId = `automation-open-${id}`
   const row = `[data-testid="${rowId}"]`
   const editor = '[data-testid="automation-detail-panel"]'
@@ -76,9 +116,36 @@ export async function verifyStandInScheduleActivity(control, rpc, schedule, capt
     },
   })
   try {
+    // A runtime-created calendar entry can omit the device from its task request.
+    for (const [name, taskRequest] of [
+      ['Other calendar', { standInOwner: { userId, roleId: role.id }, standInCalendar: {} }],
+      [
+        'Independent schedule',
+        { deviceId: schedule.taskRequest.deviceId, message: schedule.prompt },
+      ],
+    ]) {
+      const { automation } = await rpc('runtime.automations.create', {
+        automation: {
+          ...schedule,
+          id: '',
+          version: 0,
+          name,
+          enabled: false,
+          nextRunAt: null,
+          taskRequest,
+        },
+      })
+      extra.push(automation.id)
+    }
     await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
-    await verifyAssistantScheduleEntries(control, row)
+    await verifyAssistantScheduleEntries(
+      control,
+      row,
+      role,
+      `[data-testid="automation-open-${extra[0]}"]`,
+      `[data-testid="automation-open-${extra[1]}"]`
+    )
     await openStandInSettings(control)
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
     await openConnectionTypePicker(control)
@@ -132,6 +199,7 @@ export async function verifyStandInScheduleActivity(control, rpc, schedule, capt
     await captureScreenshot(control, 'schedule-calendar-restored-focus.png')
     await control.command('click', '[data-testid="stand-in-primary-profile-close"]')
   } finally {
+    for (const automationId of extra) await rpc('runtime.automations.delete', { automationId })
     await rpc('runtime.automations.delete', { automationId: id })
   }
 }

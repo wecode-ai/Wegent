@@ -5,20 +5,8 @@
 //! Handler for `GET /api/attachments/task/{task_id}/all`
 //! (`app.api.endpoints.adapter.attachments.get_all_task_attachments`).
 //!
-//! Dependency sequence (the recorded path):
-//! 1. `get_current_user_jwt_apikey_tasktoken` (task token: the full
-//!    `users` row by id);
-//! 2. `task_store.get_by_id` on the table `_model_for_task_id_lookup` resolves
-//!    (a legacy id probes the base `tasks` owner index and the owner's shard
-//!    table first); 404 `Task not found` when absent;
-//! 3. owner check, else the inline approved-`resource_members` membership
-//!    query (403 `Access denied`);
-//! 4. `subtask_store.list_by_task_unfiltered` on the table
-//!    `_subtask_model_for_task_lookup` resolves (the same probes again);
-//! 5. `context_service.get_attachments_by_task` (empty subtask list
-//!    short-circuits to `[]`);
-//! 6. the `AttachmentDetailResponse` list
-//!    (`AttachmentDetailResponse.from_context`).
+//! After authentication, only owners and approved members can read the
+//! task's ready attachment metadata.
 use crate::attachments::detail_response::AttachmentDetailResponse;
 #[cfg(test)]
 use serde_json::{Value, json};
@@ -64,19 +52,10 @@ async fn run(
         return Err(HttpError::access_denied());
     }
 
-    // `subtask_store.list_by_task_unfiltered`.
-    let subtasks = repository::list_subtask_ids_by_task(&*state.task_store, task_id)
-        .await
-        .map_err(HttpError::dependency)?;
-    let subtask_ids = subtasks
-        .iter()
-        .map(|subtask| subtask.id)
-        .collect::<Vec<_>>();
-
-    // `context_service.get_attachments_by_task`.
-    let attachments = repository::get_attachments_by_task(&state.mysql, &subtask_ids)
-        .await
-        .map_err(HttpError::dependency)?;
+    let attachments =
+        repository::get_attachments_by_task(&state.mysql, &*state.task_store, task_id)
+            .await
+            .map_err(HttpError::dependency)?;
 
     // `AttachmentDetailResponse.from_context` list, in declaration order.
     Ok(attachments.iter().map(attachment_detail_response).collect())
@@ -145,7 +124,6 @@ mod tests {
         ContextRow {
             id: 1281251,
             subtask_id,
-            context_type: "attachment".to_string(),
             name: name.to_string(),
             status: "ready".to_string(),
             error_message: String::new(),

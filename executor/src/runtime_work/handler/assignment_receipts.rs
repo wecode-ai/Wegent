@@ -351,9 +351,9 @@ fn defer_receipt(
     store
         .defer_assignment_receipt(
             id,
-            receipt,
             attempts.saturating_add(1),
-            &(now + chrono::Duration::seconds(delay)).to_rfc3339(),
+            // A slow page or a queued flush may have consumed the entire delay.
+            &(now.max(chrono::Utc::now()) + chrono::Duration::seconds(delay)).to_rfc3339(),
         )
         .map_err(settings_error)
 }
@@ -698,8 +698,20 @@ mod tests {
             .as_mut()
             .unwrap()
             .authenticated_user_id = Some(7);
-        handler.flush_assignment_receipts().await.unwrap();
-        assert_eq!(store.pending_assignment_receipts().unwrap().len(), 1);
+        let before_post = chrono::Utc::now();
+        // Simulate a flush that started before the HTTP failure was observed.
+        handler
+            .flush_assignment_receipts_at(chrono::Utc::now() - chrono::Duration::minutes(1))
+            .await
+            .unwrap();
+        let pending = store.pending_assignment_receipts().unwrap();
+        assert_eq!(pending.len(), 1);
+        let retry_at = pending[0].1["nextAttemptAt"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        assert!(retry_at >= before_post + chrono::Duration::seconds(5));
         drop(handler);
         let restarted = make_handler(7);
         receipt["dispatch"]["observedAt"] = json!("2026-12-27T00:00:02Z");
@@ -713,10 +725,20 @@ mod tests {
         );
         assert_eq!(store.pending_assignment_receipts().unwrap().len(), 1);
         restarted
-            .flush_assignment_receipts_at(chrono::Utc::now() + chrono::Duration::seconds(6))
+            .flush_assignment_receipts_at(retry_at - chrono::Duration::milliseconds(1))
+            .await
+            .unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        restarted
+            .flush_assignment_receipts_at(retry_at)
             .await
             .unwrap();
         assert!(store.pending_assignment_receipts().unwrap().is_empty());
+        restarted
+            .flush_assignment_receipts_at(retry_at + chrono::Duration::milliseconds(1))
+            .await
+            .unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
         assert!(restarted.local_task_links(true).is_empty());
         store.queue_assignment_receipt(&receipt).unwrap();
         status.store(409, Ordering::SeqCst);

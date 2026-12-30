@@ -196,6 +196,8 @@ async fn manager_event_rebinds_the_original_turn_without_reusing_device_credenti
     origin["cloudProjectId"] = json!("7");
     origin["dispatch_kind"] = json!("collaboration_group");
     origin["dispatch_protocol_version"] = json!(2);
+    origin["type"] = json!("board_comment");
+    origin["comment_trigger_message_id"] = json!("prior-reply");
     let mut request = ExecutionRequest {
         subtask_id: "original".into(),
         ..Default::default()
@@ -214,13 +216,23 @@ async fn manager_event_rebinds_the_original_turn_without_reusing_device_credenti
             backend: backend.into(),
             relay: Arc::downgrade(&relay),
         });
-    request.subtask_id = "op_event".into();
+    request
+        .extra
+        .insert("issue_comment_trigger_id".into(), json!("prior-reply"));
+    store_runtime_execution_request(&mut link.runtime_handle, &request);
+    let payload = handler
+        .control_execution_payload(&link, "event", "op_event")
+        .await
+        .unwrap();
+    let mut request = execution_request(&payload).unwrap();
+    assert_eq!(request.extra["issue_comment_trigger_id"], "prior-reply");
     let grant = handler.manager_callback(&link, &binding).await.unwrap();
     handler
         .apply_manager_callback(&link, grant, &mut request)
         .unwrap();
     assert_eq!(request.auth_token.as_deref(), Some("task-only"));
     assert_eq!(request.subtask_id, "op_event");
+    assert!(!request.extra.contains_key("issue_comment_trigger_id"));
     assert_eq!(manager_event::binding(&link, &request).unwrap(), binding);
     let grant = handler.manager_callback(&link, &binding).await.unwrap();
     link.runtime_handle["origin"]["dispatchId"] = json!("new-owner");

@@ -15,7 +15,11 @@ import {
   singleTaskWork,
 } from './runtimeWork.fixtures'
 import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
-import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
+import {
+  ActiveTaskNavigationContext,
+  type TaskNavigation,
+  WorkbenchOwnerLeaseContext,
+} from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
 import { renderRuntimeTaskLifecycle } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator.fixtures'
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
@@ -133,6 +137,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { writeCachedRemoteRuntimeWork, workbenchCacheScope } from './remoteRuntimeWorkCache'
 import { modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import {
+  abortRuntimeConversationHydration,
+  beginRuntimeConversationHydration,
   applyRuntimeConversationAction,
   archiveRuntimeConversation,
   cacheRuntimeConversationQueuePaused,
@@ -141,9 +147,11 @@ import {
   getRuntimeConversationMetadata,
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
+  getRuntimeConversationTurns,
   isRuntimeConversationArchived,
   setRuntimeConversationGoal,
 } from './runtimeConversationCache'
+import { cacheRuntimeConversationTurns } from './runtimeConversationCacheStore'
 import { resetRuntimeConversationQueueControllersForTests } from './runtimeConversationQueueController'
 import {
   RuntimeTaskLifecycleStore,
@@ -157,7 +165,12 @@ import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
 import type { SendCurrentInputOptions } from './workbenchContextTypes'
-import { findRuntimeTask, readLastProjectId, writeLastProjectId } from './workbenchRuntimeHelpers'
+import {
+  findRuntimeTask,
+  findRuntimeTaskWorkspace,
+  readLastProjectId,
+  writeLastProjectId,
+} from './workbenchRuntimeHelpers'
 
 const localExecutorMocks = vi.hoisted(() => ({
   connectLocalExecutorToBackend: vi.fn().mockResolvedValue({ running: true, ready: true }),
@@ -1106,13 +1119,22 @@ function RuntimeTaskPinProbe() {
 
 function RuntimeTaskForkProbe({
   onForkSettled,
+  targetDeviceId = 'device-1',
 }: {
   onForkSettled: (created: boolean, code?: string) => void
+  targetDeviceId?: string
 }) {
   const workbench = useWorkbench()
+  const source = useRuntimeTaskLifecycle({ ...runtimeTaskAddress(), deviceId: 'source-host' })
+  const workspace = findRuntimeTaskWorkspace(
+    workbench.state.runtimeWork,
+    workbench.state.currentRuntimeTask
+  )
 
   return (
     <div>
+      <span data-testid="fork-source-owner">{source?.address.deviceId}</span>
+      <span data-testid="fork-workspace-host">{workspace?.remoteHostId}</span>
       <span data-testid="fork-current-runtime-task">
         {workbench.state.currentRuntimeTask?.taskId ?? 'none'}
       </span>
@@ -1148,7 +1170,7 @@ function RuntimeTaskForkProbe({
         onClick={() =>
           void workbench
             .forkCurrentRuntimeTask({
-              deviceId: 'device-1',
+              deviceId: targetDeviceId,
               workspacePath: '/workspace/project-alpha',
             })
             .then(
@@ -3100,7 +3122,7 @@ function StartSkillChatProbe() {
 }
 
 describe('WorkbenchProvider runtime tasks', () => {
-  test('projects the latest native start in reminders while lifecycle updates stay immediate', async () => {
+  test('projects the latest native start in the pane and reminders while lifecycle updates stay immediate', async () => {
     let stream: ChatStreamHandlers
     const services = createWorkbenchServices({
       chatStream: {
@@ -3111,6 +3133,24 @@ describe('WorkbenchProvider runtime tasks', () => {
       } as WorkbenchServices['chatStream'],
     })
     const address = { deviceId: 'device-1', taskId: 'runtime-restored' }
+    function PaneReader() {
+      const { runtimeTaskSummary, paneSession } = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: address,
+          newChatScopeKey: 'runtime:example',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      return (
+        <span data-testid="pane-start">
+          {runtimeTaskSummary?.executionState?.startedAt}|{paneSession.turns.at(-1)?.status}
+        </span>
+      )
+    }
     function ReminderReader() {
       const row = useWorkbenchTaskReminders().items.find(
         item => item.address.taskId === address.taskId
@@ -3122,6 +3162,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const { lifecycleStore, unmount } = renderWorkbenchWithLifecycleCoordinator(
       <>
         <BootstrapProbe />
+        <PaneReader />
         <ReminderReader />
       </>,
       services
@@ -3137,6 +3178,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           workspacePath: '/workspace/project-alpha',
           title: 'Restored runtime',
           runtime: 'codex',
+          snapshotRevision: String(revision),
           running: true,
           executionState: {
             epoch: 'example',
@@ -3158,8 +3200,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
       expect(lifecycleStore.getTask(address)?.task?.executionState?.revision).toBe(String(revision))
       const row = screen.getByTestId('reminder-start')
+      const pane = screen.getByTestId('pane-start')
+      expect(pane).not.toHaveTextContent(String(revision * 1000))
       expect(row).not.toHaveTextContent(String(revision * 1000))
       await waitFor(() => expect(row).toHaveTextContent(String(revision * 1000)))
+      await waitFor(() => expect(pane).toHaveTextContent(`${revision * 1000}|streaming`))
     }
     act(() => start(5))
     unmount()
@@ -3454,12 +3499,21 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
   })
 
-  test.each([null, 'Fork transcript unavailable'])(
-    'opens a forked task before refreshing the runtime task list (setup error: %s)',
-    async setupError => {
+  test.each([
+    ['device-1', null],
+    ['device-1', 'Fork transcript unavailable'],
+    ['device-2', null],
+  ] as const)(
+    'opens a forked task on %s before refreshing the runtime task list (setup error: %s)',
+    async (deviceId, setupError) => {
       const refreshRequest = deferred<RuntimeWorkListResponse>()
       const initialRuntimeWork = createRuntimeWork()
-      initialRuntimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!.modelSelection = {
+      const workspaces = initialRuntimeWork.projects[0]!.deviceWorkspaces
+      workspaces.push(
+        projectWorkspace({ id: 23, deviceId: 'device-2', remoteHostId: 'target-host' })
+      )
+      workspaces[0]!.remoteHostId = 'source-host'
+      workspaces[0]!.tasks[0]!.modelSelection = {
         modelName: 'wework-custom-desktop-e2e-responses',
         modelType: 'runtime',
         options: {
@@ -3475,7 +3529,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           accepted: true,
           source: runtimeTaskAddress(),
           target: {
-            deviceId: 'device-1',
+            deviceId,
             workspacePath: '/workspace/project-alpha',
             taskId: 'runtime-fork',
           },
@@ -3507,15 +3561,22 @@ describe('WorkbenchProvider runtime tasks', () => {
         }),
       })
       const services = runtimeServices(runtimeWorkApi)
+      services.cloudBackgroundApi = {
+        listDevices: async () => [createDevice(), createDevice({ id: 2, device_id: 'device-2' })],
+      }
 
       const onForkSettled = vi.fn()
-      renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} />, services)
+      renderWorkbench(
+        <RuntimeTaskForkProbe onForkSettled={onForkSettled} targetDeviceId={deviceId} />,
+        services
+      )
 
       await userEvent.click(await screen.findByTestId('open-fork-source'))
       await waitFor(() =>
         expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
       )
       expect(screen.getByTestId('fork-current-project')).toHaveTextContent('7')
+      expect(screen.getByTestId('fork-source-owner')).toHaveTextContent('device-1')
 
       await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
 
@@ -3523,6 +3584,10 @@ describe('WorkbenchProvider runtime tasks', () => {
         expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-fork')
       )
       expect(screen.getByTestId('fork-current-project')).toHaveTextContent('7')
+      expect(screen.getByTestId('fork-source-owner')).toHaveTextContent('device-1')
+      expect(screen.getByTestId('fork-workspace-host')).toHaveTextContent(
+        deviceId === 'device-1' ? 'source-host' : 'target-host'
+      )
       expect(screen.getByTestId('fork-runtime-task-titles')).toHaveTextContent(
         'runtime-fork:Runtime A:optimistic'
       )
@@ -3530,7 +3595,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         'runtime-fork:wework-custom-desktop-e2e-responses'
       )
       const forkMessages = getRuntimeConversationMessages({
-        deviceId: 'device-1',
+        deviceId,
         workspacePath: '/workspace/project-alpha',
         taskId: 'runtime-fork',
       }).map(message => message.content)
@@ -3551,6 +3616,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             singleWorkspaceProject({
               totalTasks: 1,
               workspace: {
+                deviceId,
                 tasks: [
                   {
                     taskId: 'runtime-fork',
@@ -7355,6 +7421,33 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
   })
 
+  test('keeps the project chosen in another sidebar while the task tab loads its inventory', async () => {
+    const pending = deferred<RuntimeWorkListResponse>()
+    const api = createRuntimeWorkApiMock({ listRuntimeWork: vi.fn(() => pending.promise) })
+    const destination = createRef<TaskNavigation>()
+    const runtimeWork = createRuntimeWork() as RuntimeWorkListResponse
+    render(
+      <CloudConnectionContext.Provider value={disconnectedCloud()}>
+        <ActiveTaskNavigationContext value={destination}>
+          <WorkbenchProvider
+            taskRouteActive
+            user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+            services={runtimeServices(api)}
+          >
+            <WorkbenchProbeSessionProvider>
+              <ProjectSendProbe />
+            </WorkbenchProbeSessionProvider>
+          </WorkbenchProvider>
+        </ActiveTaskNavigationContext>
+      </CloudConnectionContext.Provider>
+    )
+
+    act(() => destination.current!.startNewProjectChat(7, { projects: [], runtimeWork }))
+    expect(screen.getByTestId('current-project-name')).toHaveTextContent('Wegent')
+    await act(async () => pending.resolve(runtimeWork))
+    expect(screen.getByTestId('current-project-name')).toHaveTextContent('Wegent')
+  })
+
   test('starts a new task in the project of the last opened task', async () => {
     renderWorkbench(<ProjectSendProbe />)
 
@@ -7523,6 +7616,8 @@ describe('WorkbenchProvider runtime tasks', () => {
     await userEvent.click(screen.getByText('send'))
     await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
     const optimisticRequest = runtimeWorkApi.createRuntimeTask.mock.calls[0][0]
+    expect(screen.getByTestId('message-roles')).toHaveTextContent('user:修复 CI')
+    expect(runtimeWorkApi.getRuntimeTranscript).not.toHaveBeenCalled()
 
     workspaceTabs = {
       ...workspaceTabs,
@@ -7563,65 +7658,107 @@ describe('WorkbenchProvider runtime tasks', () => {
       'device-1:runtime-started'
     )
     expect(optimisticRequest.taskId).not.toBe('runtime-started')
+    await waitFor(() =>
+      expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ taskId: 'runtime-started' }),
+        expect.anything()
+      )
+    )
     expect(window.location.pathname).toBe('/todo')
   })
 
-  test('keeps a newly created task running across a stale accepted-task refresh', async () => {
-    let createdTaskId = ''
-    const initialRuntimeWork = createRuntimeWork({
-      projects: [singleWorkspaceProject({ totalTasks: 0 })],
-      totalTasks: 0,
-    })
-    const listRuntimeWork = vi.fn().mockImplementation(() => {
-      if (!createdTaskId) return Promise.resolve(initialRuntimeWork)
-      return Promise.resolve(
-        createRuntimeWork({
-          projects: [
-            singleWorkspaceProject({
-              totalTasks: 1,
-              workspace: {
-                tasks: [
-                  {
-                    taskId: createdTaskId,
-                    workspacePath: '/workspace/project-alpha',
-                    title: '修复 CI',
-                    runtime: 'codex',
-                    status: 'active',
-                    running: false,
-                  },
-                ],
-              },
-            }),
-          ],
-          totalTasks: 1,
-        })
+  test.each([
+    [undefined, 1, 'current'],
+    ['first-thread', 1, 'current'],
+    ['first-thread', 2, 'superseded'],
+    ['first-thread', 2, 'evicted'],
+    ['replacement-thread', 2, 'current'],
+  ] as const)(
+    'keeps a newly created task running across a stale accepted-task refresh with %s (%i reads, %s)',
+    async (threadId, reads, cacheState) => {
+      const inventory = deferred<void>()
+      let createdTaskId = ''
+      const initialRuntimeWork = createRuntimeWork({
+        projects: [singleWorkspaceProject({ totalTasks: 0 })],
+        totalTasks: 0,
+      })
+      const listRuntimeWork = vi.fn().mockImplementation(async () => {
+        if (!createdTaskId) return Promise.resolve(initialRuntimeWork)
+        if (threadId) await inventory.promise
+        return Promise.resolve(
+          createRuntimeWork({
+            projects: [
+              singleWorkspaceProject({
+                totalTasks: 1,
+                workspace: {
+                  tasks: [
+                    {
+                      taskId: createdTaskId,
+                      threadId,
+                      workspacePath: '/workspace/project-alpha',
+                      title: '修复 CI',
+                      runtime: 'codex',
+                      status: 'active',
+                      running: false,
+                    },
+                  ],
+                },
+              }),
+            ],
+            totalTasks: 1,
+          })
+        )
+      })
+      const runtimeWorkApi = createRuntimeWorkApiMock({
+        listRuntimeWork,
+        getRuntimeTranscript: vi.fn(async (address: RuntimeTaskAddress) => {
+          if (cacheState === 'superseded' && !address.threadId) {
+            const competing = beginRuntimeConversationHydration(address)
+            abortRuntimeConversationHydration(address, competing)
+          }
+          return {
+            taskId: address.taskId,
+            threadId: threadId && 'first-thread',
+            runtime: 'codex',
+            workspacePath: '/workspace/project-alpha',
+            turns: [],
+            messages: [],
+          }
+        }),
+        createRuntimeTask: vi.fn(async request => {
+          createdTaskId = request.taskId
+          return {
+            accepted: true,
+            deviceId: 'device-1',
+            taskId: request.taskId,
+            workspacePath: '/workspace/project-alpha',
+            runtime: 'codex',
+          }
+        }),
+      })
+      const services = runtimeServices(runtimeWorkApi)
+
+      renderWorkbench(<ProjectSendProbe />, services)
+
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('set input'))
+      const draftKey = screen.getByTestId('standalone-chat-key').textContent
+      await userEvent.click(screen.getByText('send'))
+
+      await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(listRuntimeWork.mock.calls.length).toBeGreaterThan(1))
+      await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(1))
+      expect(screen.getByTestId('standalone-chat-key').textContent).not.toBe(draftKey)
+      if (cacheState === 'evicted') {
+        for (let i = 0; i < 50; i++) cacheRuntimeConversationTurns(`other-${i}`, [])
+      }
+      await act(async () => inventory.resolve())
+      expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(reads)
+      expect(screen.getByTestId('current-created-runtime-task-running')).toHaveTextContent(
+        'running'
       )
-    })
-    const runtimeWorkApi = createRuntimeWorkApiMock({
-      listRuntimeWork,
-      createRuntimeTask: vi.fn(async request => {
-        createdTaskId = request.taskId
-        return {
-          accepted: true,
-          deviceId: 'device-1',
-          taskId: request.taskId,
-          workspacePath: '/workspace/project-alpha',
-          runtime: 'codex',
-        }
-      }),
-    })
-    const services = runtimeServices(runtimeWorkApi)
-
-    renderWorkbench(<ProjectSendProbe />, services)
-
-    await userEvent.click(await screen.findByText('select project'))
-    await userEvent.click(screen.getByText('set input'))
-    await userEvent.click(screen.getByText('send'))
-
-    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(listRuntimeWork.mock.calls.length).toBeGreaterThan(1))
-    expect(screen.getByTestId('current-created-runtime-task-running')).toHaveTextContent('running')
-  })
+    }
+  )
 
   test('keeps a failed runtime task record when project task creation is rejected', async () => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
@@ -13730,6 +13867,51 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
   })
 
+  test('does not carry a history cursor into a task awaiting creation', async () => {
+    const address = { deviceId: 'device-1', taskId: 'runtime-a' }
+    function RetainedPane() {
+      const [task, setTask] = useState({ ...address, taskId: 'runtime-b' })
+      const session = useWorkbenchPaneSession({ currentRuntimeTask: task })
+      return (
+        <>
+          <button onClick={() => setTask(address)}>switch task</button>
+          <button onClick={() => void session.loadMoreTranscriptBefore()}>load older</button>
+          <span>{session.transcriptHasMoreBefore ? 'more' : 'done'}</span>
+        </>
+      )
+    }
+    const getRuntimeTranscript = vi.fn(async ({ taskId }: RuntimeTranscriptRequest) => ({
+      taskId,
+      workspacePath: '/workspace/project-alpha',
+      runtime: 'claude_code',
+      messages: [{ id: taskId, role: 'user', content: taskId }],
+      hasMoreBefore: true,
+      beforeCursor: 'older-page',
+    }))
+    const { lifecycleStore } = renderWorkbenchWithLifecycleCoordinator(
+      <RetainedPane />,
+      runtimeServices(
+        createRuntimeWorkApiMock({
+          getRuntimeTranscript,
+          listRuntimeWork: vi.fn().mockResolvedValue(emptyMappedProjectWork()),
+        })
+      )
+    )
+    await screen.findByText('more')
+    getRuntimeTranscript.mockClear()
+    act(() => lifecycleStore.sendRequested(address))
+    await userEvent.click(screen.getByText('switch task'))
+    await userEvent.click(screen.getByText('load older'))
+    expect(getRuntimeTranscript).not.toHaveBeenCalled()
+    expect(screen.getByText('done')).toBeInTheDocument()
+
+    act(() => lifecycleStore.sendAccepted(address))
+    await screen.findByText('more')
+    expect(
+      getRuntimeTranscript.mock.calls.map(([request]) => [request.taskId, request.beforeCursor])
+    ).toEqual([['runtime-a', undefined]])
+  })
+
   test('ignores an older transcript page that finishes after switching tasks', async () => {
     const runtimeBOlderTranscript = deferred<RuntimeTranscriptResponse>()
     const getRuntimeTranscript = vi.fn((request: RuntimeTranscriptRequest) => {
@@ -14964,6 +15146,316 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('queued-messages')).toHaveTextContent('queued:继续修')
     expect(sendRuntimeMessage).not.toHaveBeenCalled()
   })
+
+  test.each([
+    ['codex', 'claude_code'],
+    ['claude_code', 'codex'],
+  ])(
+    'continues on the native handoff target before the list catches up (%s to %s)',
+    async (from, to) => {
+      const address = {
+        deviceId: 'device-1',
+        taskId: 'runtime-a',
+        workspacePath: '/workspace/project-alpha',
+        runtime: from,
+        threadId: 'previous-thread',
+        runtimeHandle: { runtime: from, threadId: 'previous-thread', sessionId: 'previous-thread' },
+      }
+      const work = createRuntimeWork()
+      const task = {
+        ...address,
+        title: 'Original',
+        modelSelection: { modelName: 'previous-model', modelType: 'runtime' as const },
+        snapshotRevision: '1',
+      }
+      work.projects[0].deviceWorkspaces[0].tasks = [task]
+      const sendRuntimeMessage = vi
+        .fn()
+        .mockResolvedValue({ accepted: true, taskId: address.taskId })
+      const listRuntimeWork = vi.fn().mockResolvedValue(work)
+      const runtime = createRuntimeWorkApiMock({ listRuntimeWork, sendRuntimeMessage })
+      let events: ChatStreamHandlers = {}
+      const services = createWorkbenchServices({
+        runtimeWorkApi: runtime as WorkbenchServices['runtimeWorkApi'],
+        chatStream: {
+          subscribe: (handlers: ChatStreamHandlers) => {
+            events = handlers
+            return vi.fn()
+          },
+        } as WorkbenchServices['chatStream'],
+      })
+
+      function HandoffPane() {
+        const pane = useDesktopPaneContext({
+          pane: {
+            currentProject: null,
+            currentRuntimeTask: address,
+            newChatScopeKey: 'runtime:example',
+          },
+          workbenchVisible: true,
+          presentation: 'inline',
+          environmentInfoVisibilityByPane: {},
+          activeLocalHarnessSession: null,
+        })
+        const queued = pane.paneSession.queuedMessages[0]
+        return (
+          <>
+            <button type="button" onClick={() => void pane.paneSession.send('Continue')}>
+              {pane.runtimeTaskSummary?.runtime}
+            </button>
+            {queued && (
+              <button
+                type="button"
+                onClick={() => void pane.paneSession.sendQueuedAsGuidance(queued.id)}
+              >
+                Guide
+              </button>
+            )}
+          </>
+        )
+      }
+
+      const view = renderWorkbenchWithLifecycleCoordinator(<HandoffPane />, services)
+      try {
+        await screen.findByRole('button', { name: from })
+        act(() => {
+          events.onRuntimeTaskHandoff?.({
+            deviceId: address.deviceId,
+            taskId: address.taskId,
+            task: {
+              ...task,
+              runtime: to,
+              runtimeHandle: { runtime: to },
+              threadId: to === 'codex' ? 'active-thread' : null,
+              running: to === 'codex',
+              activeSegmentId: 'next',
+              handoffCount: 1,
+              modelSelection: null,
+              snapshotRevision: '2',
+            },
+          })
+        })
+        // Send before the next animation frame can publish the transcript.
+        act(() => screen.getByRole('button', { name: to }).click())
+        if (to === 'codex') {
+          await userEvent.click(await screen.findByRole('button', { name: 'Guide' }))
+          expect(runtime.guideRuntimeTask).toHaveBeenCalledTimes(1)
+          expect(runtime.guideRuntimeTask).toHaveBeenCalledWith(
+            expect.objectContaining({
+              address: expect.objectContaining({
+                runtime: 'codex',
+                threadId: 'active-thread',
+                runtimeHandle: { runtime: 'codex' },
+              }),
+              message: 'Continue',
+            })
+          )
+          expect(sendRuntimeMessage).not.toHaveBeenCalled()
+          return
+        }
+        await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
+        const sent = sendRuntimeMessage.mock.calls[0][0]
+        expect(sent.address.runtime).toBe('claude_code')
+        expect(sent.address.threadId).toBeUndefined()
+        expect(sent.address.runtimeHandle.threadId).toBeUndefined()
+        expect(sent.address.runtimeHandle.sessionId).toBeUndefined()
+        expect(sent.modelId).toBeUndefined()
+        expect(sent.modelSelection?.modelName).toBeUndefined()
+      } finally {
+        view.unmount()
+      }
+    }
+  )
+
+  test.each(['delivered', 'running', 'settled'])(
+    'preserves a %s handoff turn when its queue receipt arrives late',
+    async phase => {
+      const address = { deviceId: 'device-1', taskId: 'runtime-a' }
+      const delivered = phase === 'delivered'
+      const runtime = delivered ? 'codex' : 'claude_code'
+      const next = {
+        ...address,
+        workspacePath: '/workspace/project-alpha',
+        title: 'Example',
+        runtime: delivered ? 'claude_code' : 'codex',
+        activeSegmentId: 'next',
+        handoffCount: 1,
+      }
+      const receipt = {
+        accepted: true,
+        taskId: address.taskId,
+        runtime: next.runtime,
+        status: 'queued',
+        queuePosition: 2,
+        handoffSegmentId: next.activeSegmentId,
+      }
+      const gate = deferred<typeof receipt>()
+      const sendRuntimeMessage = vi
+        .fn()
+        .mockReturnValueOnce(gate.promise)
+        .mockResolvedValue({ accepted: true, taskId: address.taskId })
+      const getRuntimeTranscript = vi.fn().mockResolvedValue({
+        ...address,
+        workspacePath: next.workspacePath,
+        runtime,
+        messages: [],
+      })
+      const api = createRuntimeWorkApiMock({ sendRuntimeMessage, getRuntimeTranscript })
+      let events: ChatStreamHandlers = {}
+      const services = createWorkbenchServices({
+        runtimeWorkApi: api as WorkbenchServices['runtimeWorkApi'],
+        chatStream: {
+          subscribe: (handlers: ChatStreamHandlers) => {
+            events = handlers
+            return vi.fn()
+          },
+        } as WorkbenchServices['chatStream'],
+      })
+      const onAccepted = vi.fn()
+      let submission!: Promise<boolean>
+      let reload!: () => void
+      function Switch() {
+        const { paneSession } = useWorkbenchProbeSession()
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              reload = paneSession.reloadRuntimeTranscript
+              submission = paneSession.send('Switch', {
+                handoff: { target: { runtime: next.runtime }, onAccepted },
+              })
+            }}
+          >
+            Switch tool
+          </button>
+        )
+      }
+      const view = renderWorkbenchWithLifecycleCoordinator(
+        <>
+          <RuntimeOpenProbe runtime={runtime} />
+          <FollowUpProbe />
+          <Switch />
+        </>,
+        services
+      )
+      try {
+        await userEvent.click(await screen.findByText('open runtime a'))
+        await waitFor(() =>
+          expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent(
+            'device-1:runtime-a'
+          )
+        )
+        await userEvent.click(screen.getByText('Switch tool'))
+        await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
+        const { clientUserMessageId, handoffTarget } = sendRuntimeMessage.mock.calls[0][0]
+        expect(handoffTarget.runtime).toBe(next.runtime)
+        const turn = { ...address, subtaskId: 'native-turn' }
+        act(() => {
+          events.onRuntimeTaskHandoff?.({
+            ...address,
+            task: { ...next, snapshotRevision: '2', running: false },
+          })
+        })
+        if (delivered) {
+          getRuntimeTranscript.mockResolvedValue({
+            ...next,
+            messages: [
+              {
+                id: 'native-user',
+                turnId: turn.subtaskId,
+                clientUserMessageId,
+                role: 'user',
+                content: 'Switch',
+                status: 'done',
+                createdAt: 1000,
+              },
+            ],
+          })
+          act(() => reload())
+          await waitFor(() =>
+            expect(getRuntimeConversationTurns(address)).toMatchObject([
+              { id: turn.subtaskId, clientUserMessageId, status: 'done' },
+            ])
+          )
+          expect(getRuntimeConversationTurns(address)[0].completedAt).toBeUndefined()
+          await act(async () => {
+            gate.resolve(receipt)
+            expect(await submission).toBe(true)
+          })
+          expect(onAccepted).toHaveBeenCalledTimes(1)
+          expect(view.lifecycleStore.getTask(address)?.derived.isQueued).toBe(true)
+          expect(screen.getByTestId('queued-runtime-state')).toHaveTextContent('runtime:2')
+          await userEvent.click(screen.getByTestId('queued-cancel-first'))
+          await waitFor(() => expect(api.cancelRuntimeTask).toHaveBeenCalledTimes(1))
+          expect(screen.getByTestId('queued-messages')).toBeEmptyDOMElement()
+          return
+        }
+        const task = {
+          ...next,
+          running: true,
+          snapshotRevision: '3',
+          executionState: {
+            revision: '3',
+            phase: 'running' as const,
+            turnId: turn.subtaskId,
+            latestTurnId: turn.subtaskId,
+            outcome: null,
+          },
+        }
+        act(() => {
+          events.onRuntimeTurnUpdated?.({
+            ...turn,
+            status: 'started',
+            turnId: turn.subtaskId,
+            task,
+          })
+          events.onChatStart?.({ ...turn, shellType: 'Chat', task, clientUserMessageId })
+          events.onChatChunk?.({ ...turn, itemId: 'answer', offset: 0, content: 'In progress' })
+          if (phase === 'settled') {
+            const done = {
+              ...task,
+              running: false,
+              snapshotRevision: '4',
+              executionState: {
+                ...task.executionState,
+                revision: '4',
+                phase: 'idle' as const,
+                turnId: null,
+                outcome: 'succeeded' as const,
+              },
+            }
+            events.onChatDone?.({ ...turn, task: done, result: { value: 'In progress' } })
+            events.onRuntimeTurnUpdated?.({
+              ...turn,
+              status: 'settled',
+              turnId: turn.subtaskId,
+              task: done,
+            })
+          }
+        })
+        const history = screen.getByTestId('follow-up-messages')
+        await waitFor(() => expect(history).toHaveTextContent('user:Switch|assistant:In progress'))
+        await act(async () => {
+          gate.resolve(receipt)
+          expect(await submission).toBe(true)
+        })
+        expect(onAccepted).toHaveBeenCalledTimes(1)
+        expect(view.lifecycleStore.getTask(address)?.execution.phase).toBe(
+          phase === 'settled' ? 'idle' : 'running'
+        )
+        expect(history).toHaveTextContent('user:Switch|assistant:In progress')
+        expect(screen.getByTestId('queued-messages')).toBeEmptyDOMElement()
+        if (phase === 'settled') {
+          await userEvent.click(screen.getByText('set follow-up'))
+          await userEvent.click(screen.getByText('send follow-up'))
+          await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(2))
+        }
+      } finally {
+        gate.resolve(receipt)
+        view.unmount()
+      }
+    }
+  )
 
   test('applies supervisor stream updates without an out-of-order runtime work refresh', async () => {
     const stream = captureStream(hasRuntimeStreamHandler)

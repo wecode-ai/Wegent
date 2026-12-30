@@ -65,10 +65,107 @@ async fn seed(mysql: &MysqlService) -> Result<()> {
     Ok(())
 }
 
+async fn verify_cancellation_retry_and_owner_fence(mysql: &MysqlService) -> Result<()> {
+    mysql
+        .execute(
+            "INSERT INTO tasks (id,user_id,kind,name,namespace,json,is_active,
+         created_at,updated_at,project_id,client_origin,is_group_chat)
+         VALUES (810,7,'Task','cancel-test','default',?,2,NOW(),NOW(),0,'web',0)",
+            (Json(
+                json!({"metadata":{"labels":{"backgroundExecutionId":"802"}},
+            "status":{"status":"RUNNING"}}),
+            ),),
+        )
+        .await?;
+    mysql.execute(
+        "INSERT INTO subtasks (id,user_id,task_id,team_id,title,bot_ids,`role`,
+         executor_name,executor_deleted_at,message_id,status,progress,created_at,updated_at,
+         completed_at,sender_type,sender_user_id,reply_to_subtask_id)
+         VALUES (811,7,810,3,'','[]','ASSISTANT','device-a',0,1,'RUNNING',0,NOW(),NOW(),NOW(),'TEAM',0,0)",
+        (),
+    ).await?;
+    mysql.execute(
+        "INSERT INTO background_executions
+         (id,user_id,subscription_id,task_id,trigger_type,trigger_reason,prompt,status,result_summary,
+          error_message,retry_attempt,version,started_at,completed_at,created_at,updated_at)
+         SELECT runs.id,7,k.id,810,'interval','','prompt','RUNNING','','',0,0,NOW(),NOW(),NOW(),NOW()
+         FROM (SELECT 801 AS id UNION ALL SELECT 802) AS runs
+         JOIN kinds k ON k.user_id=7 AND k.kind='Subscription' AND k.namespace='default'
+                     AND k.name='ordinary'",
+        (),
+    ).await?;
+    let app = crate::app_test_support::app(mysql.clone());
+    // This fixture has no queue provider, so a running turn cannot schedule a stop.
+    let cancel = async |id| {
+        super::cancel_api::cancel_owned(
+            mysql,
+            None,
+            &app.task_store,
+            &app.background_jobs,
+            id,
+            7,
+            None,
+        )
+        .await
+    };
+    let statuses = async || -> brz_mysql::MysqlResult<(String, String, String)> {
+        let (execution, Json(task), subtask): (String, Json<Value>, String) = mysql
+            .fetch_one(
+                "SELECT e.status, t.json, s.status
+             FROM background_executions e JOIN tasks t ON t.id=e.task_id
+             JOIN subtasks s ON s.task_id=t.id WHERE e.id=802 AND s.id=811",
+                (),
+            )
+            .await?;
+        Ok((
+            execution,
+            task["status"]["status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            subtask,
+        ))
+    };
+    assert_eq!(
+        cancel(802).await.unwrap_err().status(),
+        http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        statuses().await?,
+        ("RUNNING".into(), "RUNNING".into(), "RUNNING".into())
+    );
+
+    // A stale execution can be cancelled, but must not touch the same-device
+    // replacement, including tasks that have never switched devices.
+    assert_eq!(cancel(801).await.unwrap().status(), http::StatusCode::OK);
+    assert_eq!(
+        statuses().await?,
+        ("RUNNING".into(), "RUNNING".into(), "RUNNING".into())
+    );
+
+    // Once the device turn has ended, retrying can cancel without scheduling a stop.
+    mysql
+        .execute("UPDATE subtasks SET status='COMPLETED' WHERE id=811", ())
+        .await?;
+    assert_eq!(cancel(802).await.unwrap().status(), http::StatusCode::OK);
+    assert_eq!(
+        statuses().await?,
+        ("CANCELLED".into(), "CANCELLED".into(), "COMPLETED".into())
+    );
+    mysql
+        .execute(
+            "DELETE FROM background_executions WHERE id IN (801,802)",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
 async fn verify(mysql: &MysqlService, url: &str) -> Result<()> {
     // Use the same DDL budget as startup, keeping the normal pool for concurrent writers.
     crate::migrations::upgrade(&crate::migrations::connect(url)?).await?;
     seed(mysql).await?;
+    verify_cancellation_retry_and_owner_fence(mysql).await?;
     let (completed, failed) = tokio::join!(
         state::transition::<_, brz_redis::RedisService>(
             mysql,

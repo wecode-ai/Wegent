@@ -179,8 +179,7 @@ function GitEnvironmentSectionContent({
 
   if (!hasDiffStats && !hasGitInfo && !canShowBranchSelector) return null
 
-  const additions = info.additions || '+0'
-  const deletions = info.deletions || '-0'
+  const { additions, deletions } = info
   const branchLabel = info.branchName?.trim() || t('workbench.environment_branch_empty', '暂无分支')
   const changeRequest = info.changeRequest?.changeRequest
   const lookupState =

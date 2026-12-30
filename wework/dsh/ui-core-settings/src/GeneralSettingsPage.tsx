@@ -1,4 +1,3 @@
-import { harnessAppsApi } from '@/api/local/harnessApps'
 import { getWegentUsageDisplay } from '@/api/wegentUsage'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
@@ -139,21 +138,6 @@ export function GeneralSettingsPage() {
     workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
   const followUpBehavior = pendingFollowUpBehavior ?? persistedFollowUpBehavior
 
-  const [smartAppsResource] = useState(() =>
-    createAsyncResource('settings/fixed-smart-apps', () => harnessAppsApi.list(), {
-      refreshOnSubscribe: true,
-      failure(error) {
-        console.warn('[Wework] Failed to load installed Smart apps for fixed tabs', error)
-      },
-    })
-  )
-  const smartAppsSnapshot = useSyncExternalStore(
-    preferences.experimentalFeaturesEnabled ? smartAppsResource.subscribe : subscribeIdleResource,
-    smartAppsResource.getSnapshot
-  )
-  const installedSmartApps = preferences.experimentalFeaturesEnabled
-    ? (smartAppsSnapshot.data ?? [])
-    : []
   const { isConnected, apiBaseUrl, token, serviceKey } = cloudConnection
   const userId = cloudConnection.user?.id
   const quotaConnection = useMemo(
@@ -589,28 +573,9 @@ export function GeneralSettingsPage() {
           <GeneralFixedWorkspaceTabs
             fixedWorkspaceTabs={fixedWorkspaceTabs}
             startupWorkspaceTabId={startupWorkspaceTabId}
-            experimentalFeaturesEnabled={preferences.experimentalFeaturesEnabled}
-            installedSmartApps={installedSmartApps}
             disabled={loading || saving}
             onSave={saveFixedWorkspaceTabs}
           />
-          {preferences.experimentalFeaturesEnabled && smartAppsSnapshot.status === 'error' && (
-            <div
-              data-testid="general-smart-apps-error"
-              className="px-4 py-3 text-sm text-destructive"
-            >
-              <span>{t('workbench.smart_apps_load_failed')}</span>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="general-smart-apps-retry"
-                onClick={() => void smartAppsResource.reload()}
-                className="ml-2 min-h-11 rounded-md border border-border px-3 text-sm md:min-h-8"
-              >
-                {t('common.retry')}
-              </ControlButton>
-            </div>
-          )}
           {renderSwitchRow({
             preferenceKey: 'showMainWindowOnLaunch',
             testId: 'general-show-main-window-on-launch-toggle',

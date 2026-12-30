@@ -1,77 +1,20 @@
 import { Button } from '../markdown/Button'
-import { useAgentRouting } from './useAgentRouting'
+import { useRunnerSelection } from './useRunnerSelection'
 import { useRunnerUi } from './runnerUi'
-import { runnerSupportsModel } from './runnerRouting'
 import { DialogSurface } from '../controls/DialogSurface'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { AgentEnvironmentFields, AgentModelFields } from './AgentRoutingFields'
 import type { PendingRunnerSelection as Pending } from './runnerSelectionSource'
 import { createRunnerSelectionSource } from './runnerSelectionSource'
 
 function SelectionDialog({ pending, close }: { pending: Pending; close(): void }) {
   const { t } = useRunnerUi()
-  const api = useMemo(
-    () => ({
-      listEnvironments: async () => pending.request.environments,
-      listNativeModels: async (environment: import('./runnerRouting').RunnerEnvironment) =>
-        environment,
-      listModels: async () => {
-        const models = pending.request.cloud_models
-        return typeof models === 'function' ? models() : models
-      },
-    }),
-    [pending]
-  )
-  const routing = useAgentRouting(api, pending.request.runtime, 'execution', {
-    cloudOnly: pending.request.cloud_only,
-  })
-  const legacyFixedModel =
-    pending.request.model_policy.mode === 'fixed' && !pending.request.model_policy.model.source
-  const modelAvailable = legacyFixedModel
-    ? routing.candidates.some(environment =>
-        runnerSupportsModel(environment, pending.request.model_policy.model!)
-      )
-    : routing.modelAvailable
-  const loadRouting = routing.load
-  const [initialized, setInitialized] = useState<Pending | null>(null)
-  // Routing load only initializes React state owned by this dialog.
-  if (initialized !== pending) {
-    setInitialized(pending)
-    loadRouting(
-      pending.request.execution_policy.mode === 'user_select'
-        ? pending.request.runtime !== 'acp' &&
-          !pending.request.automatic &&
-          pending.request.environments.some(environment => environment.project_authorized)
-          ? { mode: 'project_pool' }
-          : undefined
-        : pending.request.execution_policy,
-      pending.request.model_policy.mode === 'fixed' ? pending.request.model_policy : undefined
-    )
-  }
-  const cancel = () => {
-    const error = new Error(t('workbench.runner_selection_cancelled'))
-    error.name = 'RunnerSelectionCancelled'
-    pending.reject(error)
-    close()
-  }
   const dialogRef = useRef<HTMLElement>(null)
-  const confirm = () => {
-    pending.resolve({
-      ...(pending.request.execution_policy.mode === 'user_select'
-        ? { execution_policy: routing.executionPolicy! }
-        : {}),
-      ...(pending.request.model_policy.mode === 'user_select' ? { model: routing.model! } : {}),
-    })
-    close()
-  }
-  const valid =
-    routing.executionPolicy !== null &&
-    modelAvailable &&
-    routing.candidates.some(
-      environment => routing.model && runnerSupportsModel(environment, routing.model)
-    ) &&
-    routing.executionPolicy?.mode !== 'user_select' &&
-    (pending.request.model_policy.mode === 'fixed' || routing.model !== null)
+  const { routing, modelAvailable, valid, cancel, confirm } = useRunnerSelection(
+    pending,
+    close,
+    t('workbench.runner_selection_cancelled')
+  )
   return (
     <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 p-4">
       <DialogSurface

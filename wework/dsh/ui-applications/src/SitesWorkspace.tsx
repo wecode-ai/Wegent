@@ -1,7 +1,6 @@
 import { ApiError } from '@/api/http'
 import type { Site, SiteAppType, SitesApi } from '@/api/sites'
 import { ActionMenu } from '@/components/common/ActionMenu'
-import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import { replaceTo } from '@/lib/navigation'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
@@ -39,7 +38,6 @@ interface SitesWorkspaceProps {
   createNotice?: string | null
   onOpenPlugins?: () => void
   smartAppsContent?: ReactNode
-  smartAppsEnabled?: boolean
 }
 
 type ApplicationWorkspaceType = SiteAppType | 'smart_app'
@@ -58,12 +56,6 @@ function isSecurityCheckingError(error: unknown): boolean {
   const detail = recordValue(error.detail)
   const nestedError = recordValue(detail?.error)
   return detail?.code === 'SECURITY_CHECKING' || nestedError?.code === 'SECURITY_CHECKING'
-}
-
-function getAppType(search: string, smartAppsEnabled: boolean): ApplicationWorkspaceType {
-  const requestedType = new URLSearchParams(search).get('app_type')
-  if (smartAppsEnabled && (!requestedType || requestedType === 'smart_app')) return 'smart_app'
-  return getApplicationTypeDefinition(requestedType ?? '')?.appType ?? DEFAULT_APPLICATION_TYPE
 }
 
 function SitesCreateError({
@@ -129,16 +121,21 @@ export function SitesWorkspace({
   createNotice,
   onOpenPlugins,
   smartAppsContent,
-  smartAppsEnabled = false,
 }: SitesWorkspaceProps) {
   const { t } = useTranslation('sites')
   const applicationTypes = useApplicationTypeDefinitions(api)
-  const requestedAppType = getAppType(search, smartAppsEnabled)
-  const activeAppType =
-    requestedAppType === 'smart_app'
-      ? requestedAppType
-      : (applicationTypes.find(item => item.definition.appType === requestedAppType)?.definition
-          .appType ?? applicationTypes[0].definition.appType)
+  const routeParams = new URLSearchParams(search)
+  const requestedType = routeParams.get('app_type')
+  const smartAppsActive =
+    Boolean(smartAppsContent) && (!requestedType || requestedType === 'smart_app')
+  const requestedSiteType =
+    getApplicationTypeDefinition(requestedType ?? '')?.appType ?? DEFAULT_APPLICATION_TYPE
+  const activeApplicationType =
+    applicationTypes.find(item => item.definition.appType === requestedSiteType) ??
+    applicationTypes[0]
+  const activeDefinition = activeApplicationType.definition
+  const activeSiteAppType = activeDefinition.appType
+  const activeAppType = smartAppsActive ? 'smart_app' : activeSiteAppType
   const [publishingIds, setPublishingIds] = useState<Set<string>>(new Set())
   const [pendingDeleteSite, setPendingDeleteSite] = useState<Site | null>(null)
   const [deletingSiteId, setDeletingSiteId] = useState<string | null>(null)
@@ -151,14 +148,8 @@ export function SitesWorkspace({
   const [pendingAnalyticsSite, setPendingAnalyticsSite] = useState<Site | null>(null)
   const [pendingAccessSite, setPendingAccessSite] = useState<Site | null>(null)
 
-  const smartAppsActive = smartAppsEnabled && activeAppType === 'smart_app'
   const pageTitle = t('title', '应用')
   const pageDescription = t('subtitle', '创建、管理并发布你的应用')
-  const activeSiteAppType = activeAppType === 'smart_app' ? DEFAULT_APPLICATION_TYPE : activeAppType
-  const activeApplicationType =
-    applicationTypes.find(item => item.definition.appType === activeSiteAppType) ??
-    applicationTypes[0]
-  const activeDefinition = activeApplicationType.definition
   const ActiveApplicationIcon = activeDefinition.icon
   const loadFailedMessage = t(activeDefinition.loadFailed.key, activeDefinition.loadFailed.fallback)
   const resource = useMemo(
@@ -176,7 +167,6 @@ export function SitesWorkspace({
     loadError: snapshot.failure ? errorMessage(snapshot.failure.cause, loadFailedMessage) : null,
   }
   const items = collection.items.filter(activeDefinition.isItem)
-  const routeParams = new URLSearchParams(search)
   const environmentProjectId =
     routeParams.get('view') === 'environment-variables' ? routeParams.get('project_id') : null
   const routeEnvironmentSite = items.find(
@@ -377,7 +367,7 @@ export function SitesWorkspace({
         </section>
 
         <TabsRoot
-          value={smartAppsActive ? 'smart_app' : activeAppType}
+          value={activeAppType}
           onValueChange={next => {
             if (next) selectAppType(next)
           }}
@@ -387,9 +377,9 @@ export function SitesWorkspace({
             className="mt-5 flex min-h-11 items-end gap-6 border-b border-border md:min-h-0"
             aria-label={t('application_types', '应用类型')}
           >
-            {smartAppsEnabled ? (
+            {smartAppsContent ? (
               <TabsTab
-                value={'smart_app'}
+                value="smart_app"
                 type="button"
                 data-app-type="smart_app"
                 data-testid="applications-tab-smart-app"
@@ -404,7 +394,6 @@ export function SitesWorkspace({
               >
                 <Boxes className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('smart_apps_tab', '智能工作台')}
-                <ExperimentalBadge testId="applications-smart-app-experimental-badge" />
                 {smartAppsActive ? (
                   <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-text-primary" />
                 ) : null}

@@ -324,7 +324,7 @@ fn forked_task_inherits_managed_worktree_paths_and_protects_secondary_worktree()
         });
         let archived_parent = handler.local_task_link("task-parent").unwrap();
         handler
-            .delete_archived_link_background(archived_parent, false)
+            .delete_archived_link_background(&archived_parent.archived_delete_key(), false)
             .await;
         assert!(
             Path::new(&wt_a).is_dir(),
@@ -341,7 +341,7 @@ fn forked_task_inherits_managed_worktree_paths_and_protects_secondary_worktree()
         });
         let archived_fork = handler.local_task_link("task-fork").unwrap();
         handler
-            .delete_archived_link_background(archived_fork, false)
+            .delete_archived_link_background(&archived_fork.archived_delete_key(), false)
             .await;
         assert!(!Path::new(&wt_a).exists());
         assert!(!Path::new(&wt_b).exists());

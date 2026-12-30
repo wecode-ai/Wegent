@@ -141,6 +141,10 @@ pub(in crate::collaboration_agent_access) async fn require_targets(
     group: i64,
     targets: &super::Targets<'_>,
 ) -> Result<std::collections::BTreeMap<i32, String>, FastApiError> {
+    if !(1..=PAGE_SIZE).contains(&targets.len()) || targets.values().any(|id| !super::valid_id(id))
+    {
+        return Err(super::invalid());
+    }
     let rows = members(mysql, actor, group, Lookup::Targets(targets)).await?;
     if rows.len() != targets.len()
         || rows.iter().any(|row| {

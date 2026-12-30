@@ -13,7 +13,7 @@ interface RuntimeTaskModelControlSource {
   setRuntimeTaskSelectedModel: (address: RuntimeTaskAddress, model: UnifiedModel | null) => void
   setRuntimeTaskSelectedModelAndOptions: (
     address: RuntimeTaskAddress,
-    model: UnifiedModel,
+    model: UnifiedModel | null,
     options: ModelOptions
   ) => void
   setRuntimeTaskSelectedModelOption: (
