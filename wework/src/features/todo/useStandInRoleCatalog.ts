@@ -48,8 +48,10 @@ export function useStandInRoleCatalog(
     }
     const roles = (roleLocations ?? []).map(entry => {
       const role = rolesById.get(entry.role.id)
+      // Another device can publish the same ID before this role's device responds.
+      if (!role || role.executionDeviceId !== entry.deviceId) return entry.role
       rolesById.delete(entry.role.id)
-      return role ? { ...entry.role, name: role.name, prompt: role.prompt } : entry.role
+      return { ...entry.role, name: role.name, prompt: role.prompt }
     })
     return {
       primaryDeviceId,

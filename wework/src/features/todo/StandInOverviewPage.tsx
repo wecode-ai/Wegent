@@ -579,9 +579,12 @@ export function StandInOverviewPage({
     state.draft?.roles
   )
   const { roles, retired: retiredRoles } = directory
-  const role =
-    roleLocations?.find(entry => entry.role.id === roleId && entry.deviceId === deviceId)?.role ??
-    (roleId ? directory.unlocatedRoles.get(roleId) : undefined)
+  const role = useMemo(
+    () =>
+      roleLocations?.find(entry => entry.role.id === roleId && entry.deviceId === deviceId)?.role ??
+      (roleId ? directory.unlocatedRoles.get(roleId) : undefined),
+    [roleLocations, roleId, deviceId, directory]
+  )
   const activityRoleId = roleId ?? '@primary'
   const roleInbox = inbox.items.filter(
     work =>
