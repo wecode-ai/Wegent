@@ -402,6 +402,8 @@ Paste or drop files and images into the answer field. Use `Shift + Enter` for a 
 
 On business question cards, **Skip** hides asynchronous questions without sending a message or starting another AI reply. Blocking questions receive empty answers to end their wait. **Collapse** preserves the text and attachment drafts. **Talk it through** opens a discussion and lets you fill an answer for review before submitting. Permission approvals and connector authorization keep their existing controls and do not offer business-question skipping.
 
+In an assistant conversation, you can send your next message right after skipping an asynchronous question. The skipped question stays in **Needs your input**. While a question is only collapsed, or a permission request is pending, new messages are blocked. The notice above the composer explains why; select **Go to request** in it to open the item you need to handle first.
+
 <a id="portable-handoff"></a>
 
 ## Switch execution tools in the same conversation (Portable Handoff)

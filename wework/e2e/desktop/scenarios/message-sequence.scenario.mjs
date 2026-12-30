@@ -29,6 +29,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { waitForSettledRuntimeSequence } from '../modules/runtime-task-evidence.mjs'
+import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 
@@ -51,12 +52,15 @@ const NEW_LAST = 'WEWORK_SEQUENCE_NEW_SESSION_LAST'
 const NEW_GOAL_ANSWER = 'The first Goal in the new conversation is complete.'
 const NEW_LAST_ANSWER = 'The new conversation executed its entire message group.'
 const COMPLETE_NEW_GOAL = 'complete-new-conversation-goal'
+// The runner omits --cloud-only for scenario-owned checkpoints, so the Cloud shard sets the mode.
+const ON_CLOUD = CLOUD_ONLY || process.env.WEWORK_E2E_PARALLEL_SCOPE === 'cloud'
 const GROUP_TITLE = 'Sequential project check'
 
 export function createDesktopScenario({ captureScreenshot, resultDir, workspacePath }) {
   let cloud
   let requestCount = 0
   let goalRequests = 0
+  let newGoalStarts = 0
   let releaseGoal
   let continuationReceived
   let lastSentBeforeGoal = false
@@ -68,8 +72,8 @@ export function createDesktopScenario({ captureScreenshot, resultDir, workspaceP
   })
 
   return {
-    requiresCloudEnvironment: CLOUD_ONLY,
-    requiresNativeCloudAuthorization: CLOUD_ONLY,
+    requiresCloudEnvironment: ON_CLOUD,
+    requiresNativeCloudAuthorization: ON_CLOUD,
 
     setCloudEnvironment(environment) {
       cloud = environment
@@ -97,13 +101,15 @@ export function createDesktopScenario({ captureScreenshot, resultDir, workspaceP
         )
         output = [assistantMessage(NEW_LAST_ANSWER)]
       } else if (input.includes(NEW_FIRST)) {
-        output =
-          toolOutputText(body, COMPLETE_NEW_GOAL) != null
-            ? [assistantMessage(NEW_GOAL_ANSWER)]
-            : selectedToolCall(
-                COMPLETE_NEW_GOAL,
-                selectTool(body, 'update_goal', { status: 'complete' })
-              )
+        if (toolOutputText(body, COMPLETE_NEW_GOAL) != null) {
+          output = [assistantMessage(NEW_GOAL_ANSWER)]
+        } else {
+          newGoalStarts += 1
+          output = selectedToolCall(
+            COMPLETE_NEW_GOAL,
+            selectTool(body, 'update_goal', { status: 'complete' })
+          )
+        }
       } else if (input.includes(FOLLOW_UP)) {
         assert.ok(input.includes(LAST_ANSWER), 'The standalone message overtook the group')
         assert.ok(input.includes(EDITED_FOLLOW_UP), 'The queued edit was not sent')
@@ -140,7 +146,7 @@ export function createDesktopScenario({ captureScreenshot, resultDir, workspaceP
     },
 
     async verify(control) {
-      if (!CLOUD_ONLY) {
+      if (!ON_CLOUD) {
         const openConversation = async () => {
           await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
           await selectE2EModel(control)
@@ -308,6 +314,7 @@ export function createDesktopScenario({ captureScreenshot, resultDir, workspaceP
       requestQueue,
       assertDevice,
     })
+    assert.equal(newGoalStarts, 1, 'The new conversation ran its first message more than once')
     await writeFile(
       join(resultDir, 'message-sequence-evidence.json'),
       JSON.stringify(
@@ -331,8 +338,8 @@ export function createDesktopScenario({ captureScreenshot, resultDir, workspaceP
 }
 
 async function verifyListPrefillsSequence(control) {
-  const listTag = CLOUD_ONLY ? 'ul' : 'ol'
-  const draft = CLOUD_ONLY
+  const listTag = ON_CLOUD ? 'ul' : 'ol'
+  const draft = ON_CLOUD
     ? '- **Review** the input\n  - Record the result\n- Summarize the findings'
     : '3. **Review** the input\n   - Record the result\n4. Summarize the findings'
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
@@ -409,6 +416,41 @@ async function verifySequenceEditorTools(control, deviceId, taskId, captureScree
   await control.command('clickWhenEnabled', '[data-testid="sequence-remove-2"]')
 }
 
+async function retryLostCreation(control, submit) {
+  const gates = runtimeTransportGates(control)
+  const creation = {
+    name: 'runtime.tasks.create',
+    where: [{ path: 'deviceId', equals: CLOUD_DEVICE_ID }],
+  }
+  const lost = 'sequence-creation-response-lost'
+  const retried = 'sequence-creation-retried'
+  try {
+    await gates.arm({ ...creation, id: lost, kind: 'response', drop: true })
+    await submit()
+    const first = await gates.wait(lost)
+    assert.equal(first.dropped, true, 'The creation response was not lost')
+    await control.command('waitFor', '[data-testid="resume-queue-button"]', {
+      visible: true,
+      enabled: true,
+      timeoutMs: 10_000,
+    })
+    await gates.arm({ ...creation, id: retried, kind: 'request', hold: false })
+    await control.command('clickWhenEnabled', '[data-testid="resume-queue-button"]')
+    const second = await gates.wait(retried)
+    // Every send numbers its own subtask; all other fields must stay as first sent.
+    const comparable = params =>
+      JSON.parse(JSON.stringify(params, (key, value) => (key === 'subtask_id' ? undefined : value)))
+    assert.deepEqual(
+      comparable(second.value.params),
+      comparable(first.value.params),
+      'The retry changed the request, so the device cannot recognise it'
+    )
+    return first.value.params.taskId
+  } finally {
+    await gates.reset()
+  }
+}
+
 async function verifyNewConversationWithQuickPhrase({
   control,
   openConversation,
@@ -432,7 +474,9 @@ async function verifyNewConversationWithQuickPhrase({
   await control.command('clickWhenEnabled', '[data-testid="sequence-save"]')
   await control.command('fill', '[data-testid="sequence-dialog-input"]', { value: GROUP_TITLE })
   await control.command('clickWhenEnabled', '[data-testid="sequence-dialog-submit"]')
-  await control.command('clickWhenEnabled', '[data-testid="sequence-submit"]')
+  const submit = () => control.command('clickWhenEnabled', '[data-testid="sequence-submit"]')
+  // Only the cloud transport can lose a response after the device handled the request.
+  const retriedTaskId = ON_CLOUD ? await retryLostCreation(control, submit) : await submit()
   await control.command('waitFor', '[data-testid="message-assistant"]', {
     text: NEW_LAST_ANSWER,
     timeoutMs: 20_000,
@@ -447,6 +491,9 @@ async function verifyNewConversationWithQuickPhrase({
   )
   const address = created.workbench.currentRuntimeTask
   assertDevice(address)
+  if (ON_CLOUD) {
+    assert.equal(address.taskId, retriedTaskId, 'The retry opened a different conversation')
+  }
   const getQueue = () => requestQueue('get', { address })
   await waitForValue(
     getQueue,

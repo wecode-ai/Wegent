@@ -9951,6 +9951,60 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(retry.steps.map(step => step.attachments?.[0]?.id)).toEqual([2, 3])
   })
 
+  test.each(['task', 'new conversation'])(
+    'repeats the same create request when retrying a message sequence from the %s',
+    async view => {
+      const accept = acceptTaskCreation('claude_code')
+      const createRuntimeTask = vi
+        .fn(accept)
+        .mockRejectedValueOnce(new Error('Connection lost after sending'))
+      const runtimeWorkApi = createRuntimeWorkApiMock({ createRuntimeTask })
+      const prepareSequence = vi.fn(async (batch: RuntimeMessageSequenceBatch) => batch)
+
+      renderWorkbench(
+        <ProjectSendProbe prepareSequence={prepareSequence} />,
+        createWorkbenchServices({
+          runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+          modelApi: {
+            listModels: vi.fn().mockResolvedValue({
+              data: ['first-model', 'override-model'].map(name => ({ name, type: 'user' })),
+            }),
+          },
+        })
+      )
+
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('add code comment'))
+      await userEvent.click(screen.getByText('send message sequence'))
+      await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+      const address = screen.getByTestId('current-runtime-task-address').textContent
+      expect(address).not.toBe('none')
+
+      if (view === 'new conversation') {
+        await userEvent.click(screen.getByText('select project'))
+        await waitFor(() =>
+          expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+        )
+        await userEvent.click(screen.getByText('select override model'))
+        await waitFor(() =>
+          expect(screen.getByTestId('project-selected-model')).toHaveTextContent('override-model')
+        )
+      }
+      await waitFor(async () => {
+        await userEvent.click(screen.getByText('retry message sequence'))
+        expect(createRuntimeTask).toHaveBeenCalledTimes(2)
+      })
+
+      // The device recognises a repeated request only when its task and content are unchanged.
+      expect(createRuntimeTask.mock.calls[1][0]).toEqual(createRuntimeTask.mock.calls[0][0])
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+      )
+      expect(screen.getByTestId('current-runtime-task-address').textContent).toBe(address)
+      expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+    }
+  )
+
   test('creates a new task when retrying a message sequence whose attachment upload failed', async () => {
     const onSubmissionRestored = vi.fn()
     const runtimeWorkApi = createRuntimeWorkApiMock({

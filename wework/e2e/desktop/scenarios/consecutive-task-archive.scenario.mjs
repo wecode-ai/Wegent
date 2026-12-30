@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { createAssistantStandaloneSchedule } from '../modules/assistant-standalone-schedule.mjs'
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
 import { createDelegatedArchive } from '../modules/delegated-task-archive.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -497,6 +498,7 @@ async function createArchiveTasks(control, workspacePath, uiTimeoutMs) {
 
 export function createDesktopScenario({
   workspacePath,
+  executorHome,
   resultDir,
   electronUserDataDirectory,
   restartDesktopApp,
@@ -516,6 +518,11 @@ export function createDesktopScenario({
     resultDir,
     restartDesktopApp,
   })
+  const standaloneSchedule = createAssistantStandaloneSchedule({
+    executorHome,
+    uiTimeoutMs,
+    modelResponseTimeoutMs,
+  })
 
   return {
     // Use the local assistant owner and local grants in this core checkpoint.
@@ -531,6 +538,7 @@ export function createDesktopScenario({
       if (!['/responses', '/v1/responses'].includes(url.pathname)) return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
+      if (standaloneSchedule.handleModel(body, response)) return true
       const worker = delegated.handleModel(body, response)
       if (worker === true) return true
       const text = JSON.stringify(body.input ?? [])
@@ -687,6 +695,7 @@ export function createDesktopScenario({
       } finally {
         for (const prompt of delegated.prompts) destroyHeldStreams(streams, prompt)
       }
+      await standaloneSchedule.verify(control)
     },
   }
 }
