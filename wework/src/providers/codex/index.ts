@@ -27,10 +27,6 @@ export const codexProvider: RuntimeProvider = {
     resolveMessageEditPolicy() {
       return { kind: 'all' }
     },
-    resolveImplicitThreadId(task) {
-      const taskId = task.taskId.trim()
-      return !task.optimistic && taskId ? taskId : null
-    },
   }),
   standInPolicy: createDefaultStandInPolicy({ loadNativeCatalogInitially: true }),
   routingPolicy: defaultRoutingPolicy,

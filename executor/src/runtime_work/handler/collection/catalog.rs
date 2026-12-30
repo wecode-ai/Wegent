@@ -317,8 +317,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         project_index: &'a CodexGlobalProjectIndex,
     ) -> Option<&'a CodexGlobalProject> {
-        link.thread_id
-            .as_deref()
+        sidebar::sidebar_task_id(link)
             .filter(|id| !project_index.is_projectless_thread(id))
             .and_then(|id| project_index.sidebar_project_key_for_thread(id))
             .and_then(|key| project_index.project_for_key(key))
@@ -332,7 +331,8 @@ impl RuntimeWorkRpcHandler {
             .as_deref()
             .and_then(|key| project_index.project_for_key(key))
             .or_else(|| {
-                project_index.project_for_thread(link.thread_id.as_deref(), &link.workspace_path)
+                project_index
+                    .project_for_thread(sidebar::sidebar_task_id(link), &link.workspace_path)
             })
     }
 
@@ -352,7 +352,7 @@ impl RuntimeWorkRpcHandler {
                 if !project_index.has_projects() {
                     return item;
                 }
-                let thread_id = link.thread_id.as_deref();
+                let thread_id = sidebar::sidebar_task_id(link);
                 let project = Self::assigned_sidebar_project(link, &project_index).or_else(|| {
                     if link.workspace_kind() == "chat"
                         || thread_id.is_some_and(|id| project_index.is_projectless_thread(id))
@@ -477,7 +477,7 @@ impl RuntimeWorkRpcHandler {
                         .unwrap_or_else(|| workspace_group_path(path))
                 })
                 .as_str();
-            let thread_id = link.thread_id.as_deref();
+            let thread_id = sidebar::sidebar_task_id(&link);
             let thread_hint = thread_id.and_then(|id| project_index.thread_workspace_hint(id));
             if thread_id.is_some_and(|id| project_index.is_projectless_thread(id)) {
                 filtered_projectless += 1;
@@ -607,10 +607,7 @@ impl RuntimeWorkRpcHandler {
 
         let mut groups = HashMap::<String, ManualProjectTaskGroups>::new();
         for (index, link) in links.iter().enumerate() {
-            if !is_codex_runtime(&link.runtime) {
-                continue;
-            }
-            let Some(thread_id) = link.thread_id.as_deref() else {
+            let Some(task_id) = sidebar::sidebar_task_id(link) else {
                 continue;
             };
             let project_key = runtime_task_sidebar_project_key(link, project_index);
@@ -625,7 +622,7 @@ impl RuntimeWorkRpcHandler {
                         unlisted: Vec::new(),
                         listed: Vec::new(),
                     });
-            if project_index.is_thread_in_manual_order(&project_key, thread_id) {
+            if project_index.is_thread_in_manual_order(&project_key, task_id) {
                 group.listed.push(index);
             } else {
                 group.unlisted.push(index);
@@ -634,11 +631,11 @@ impl RuntimeWorkRpcHandler {
 
         for (project_key, mut group) in groups {
             group.listed.sort_by(|left, right| {
-                let left_thread = links[*left].thread_id.as_deref().unwrap_or("");
-                let right_thread = links[*right].thread_id.as_deref().unwrap_or("");
+                let left_task_id = sidebar::sidebar_task_id(&links[*left]).unwrap_or("");
+                let right_task_id = sidebar::sidebar_task_id(&links[*right]).unwrap_or("");
                 project_index
-                    .thread_sort_order(&project_key, left_thread, 0)
-                    .cmp(&project_index.thread_sort_order(&project_key, right_thread, 0))
+                    .thread_sort_order(&project_key, left_task_id, 0)
+                    .cmp(&project_index.thread_sort_order(&project_key, right_task_id, 0))
             });
             group.unlisted.sort_by(|left, right| {
                 compare_unlisted_manual_project_links(&links[*left], &links[*right])
@@ -666,10 +663,8 @@ fn runtime_task_sidebar_project_key(
     {
         return project_key.to_owned();
     }
-    if let Some(project_key) = link
-        .thread_id
-        .as_deref()
-        .and_then(|thread_id| project_index.sidebar_project_key_for_thread(thread_id))
+    if let Some(project_key) = sidebar::sidebar_task_id(link)
+        .and_then(|task_id| project_index.sidebar_project_key_for_thread(task_id))
     {
         return project_key.to_owned();
     }

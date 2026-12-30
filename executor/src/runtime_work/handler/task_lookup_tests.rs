@@ -346,3 +346,256 @@ async fn task_lookup_preserves_sidebar_pin_during_and_after_execution() {
     assert!(task.get("pinnedOrder").is_none());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn non_codex_tasks_support_sidebar_pinning_and_manual_reordering() {
+    // Sidebar state uses process-wide home directories, so run in an isolated child process.
+    const CHILD: &str = "WEGENT_TEST_NON_CODEX_SIDEBAR_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let fixture_home = tempfile::tempdir().unwrap();
+        let test_module = module_path!().split_once("::").unwrap().1;
+        let test_name =
+            format!("{test_module}::non_codex_tasks_support_sidebar_pinning_and_manual_reordering");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test_name])
+            .env(CHILD, "1")
+            .env("CODEX_HOME", fixture_home.path().join("codex"))
+            .env("WEGENT_CODEX_HOME", fixture_home.path().join("codex"))
+            .env("WEGENT_EXECUTOR_HOME", fixture_home.path().join("executor"))
+            .env("WEGENT_WORKBENCH_HOME", fixture_home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let (handler, root) = isolated_runtime_work_handler("non-codex-sidebar-pin-reorder");
+    fs::create_dir_all(&root).unwrap();
+    let project_path = normalize_workspace_path(&root.to_string_lossy());
+    let chat_path = normalize_workspace_path(
+        &root
+            .join("Documents")
+            .join("Codex")
+            .join("2026-12-30")
+            .join("chat-task")
+            .to_string_lossy(),
+    );
+    let project = handler
+        .upsert_local_project(json!({
+            "projectKey": "mixed-project",
+            "name": "Mixed Project",
+            "roots": [project_path]
+        }))
+        .await
+        .unwrap();
+    let project_key = project["projectKey"].as_str().unwrap().to_owned();
+
+    let mut codex_link = RuntimeTaskLink::new_pending(
+        "codex-local".into(),
+        project_path.clone(),
+        "Codex task".into(),
+    );
+    codex_link.thread_id = Some("codex-thread".into());
+    codex_link.runtime_project_key = Some(project_key.clone());
+    codex_link.updated_at = 300;
+    codex_link.recency_at = 300;
+
+    let mut acp_link = RuntimeTaskLink::new_pending_with_runtime(
+        "acp-task".into(),
+        project_path.clone(),
+        "Antigravity task".into(),
+        "acp",
+    );
+    acp_link.runtime_project_key = Some(project_key.clone());
+    acp_link.updated_at = 200;
+    acp_link.recency_at = 200;
+
+    let mut claude_link = RuntimeTaskLink::new_pending_with_runtime(
+        "claude-task".into(),
+        project_path.clone(),
+        "Claude task".into(),
+        "claude_code",
+    );
+    claude_link.runtime_project_key = Some(project_key.clone());
+    claude_link.updated_at = 100;
+    claude_link.recency_at = 100;
+
+    let mut acp_chat_older = RuntimeTaskLink::new_pending_with_runtime(
+        "acp-chat-older".into(),
+        chat_path.clone(),
+        "Older ACP chat".into(),
+        "acp",
+    );
+    acp_chat_older.updated_at = 100;
+    acp_chat_older.recency_at = 100;
+
+    let mut acp_chat_newer = RuntimeTaskLink::new_pending_with_runtime(
+        "acp-chat-newer".into(),
+        chat_path,
+        "Newer ACP chat".into(),
+        "acp",
+    );
+    acp_chat_newer.updated_at = 200;
+    acp_chat_newer.recency_at = 200;
+
+    for link in [
+        codex_link,
+        acp_link,
+        claude_link,
+        acp_chat_older,
+        acp_chat_newer,
+    ] {
+        handler.upsert_local_task(link);
+    }
+
+    assert_eq!(
+        handler
+            .dispatch(
+                "runtime.sidebar.tasks.pin",
+                json!({ "threadId": "codex-thread", "pinned": true }),
+            )
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    assert_eq!(
+        handler
+            .dispatch(
+                "runtime.sidebar.tasks.pin",
+                json!({
+                    "threadId": "acp-task",
+                    "pinned": true,
+                    "beforeThreadId": "codex-thread"
+                }),
+            )
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    assert_eq!(
+        handler
+            .dispatch(
+                "runtime.sidebar.tasks.reorder",
+                json!({
+                    "projectKey": project_key,
+                    "threadId": "claude-task",
+                    "beforeThreadId": "acp-task"
+                }),
+            )
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    assert_eq!(
+        handler
+            .dispatch(
+                "runtime.sidebar.tasks.reorder",
+                json!({
+                    "projectKey": project_key,
+                    "threadId": "acp-task",
+                    "beforeThreadId": "codex-thread"
+                }),
+            )
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    assert_eq!(
+        handler
+            .dispatch(
+                "runtime.sidebar.tasks.reorder",
+                json!({
+                    "projectKey": "chats",
+                    "threadId": "acp-chat-older",
+                    "beforeThreadId": "acp-chat-newer"
+                }),
+            )
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+
+    let catalog = handler
+        .dispatch("runtime.tasks.list", json!({ "preferCached": true }))
+        .await
+        .unwrap();
+    let workspaces = catalog["workspaces"].as_array().unwrap();
+    let project_workspace = workspaces
+        .iter()
+        .find(|workspace| workspace["workspaceKind"] == "workspace")
+        .unwrap();
+    let project_tasks = project_workspace["tasks"].as_array().unwrap();
+    assert_eq!(
+        project_tasks
+            .iter()
+            .map(|task| task["taskId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["claude-task", "acp-task", "codex-local"]
+    );
+    assert_eq!(
+        project_tasks
+            .iter()
+            .map(|task| task["sidebarOrder"].as_u64())
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(2)]
+    );
+    assert_eq!(project_tasks[1]["pinned"], true);
+    assert_eq!(project_tasks[1]["pinnedOrder"], 0);
+    assert_eq!(project_tasks[2]["pinned"], true);
+    assert_eq!(project_tasks[2]["pinnedOrder"], 1);
+
+    let chat_workspace = workspaces
+        .iter()
+        .find(|workspace| workspace["workspaceKind"] == "chat")
+        .unwrap();
+    let chat_tasks = chat_workspace["tasks"].as_array().unwrap();
+    assert_eq!(
+        chat_tasks
+            .iter()
+            .map(|task| task["taskId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["acp-chat-older", "acp-chat-newer"]
+    );
+    assert_eq!(
+        chat_tasks
+            .iter()
+            .map(|task| task["sidebarOrder"].as_u64())
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1)]
+    );
+
+    let execution_id = start_test_execution(&handler, "acp-task");
+    let running_task = handler
+        .dispatch("runtime.tasks.get", json!({ "taskId": "acp-task" }))
+        .await
+        .unwrap()["task"]
+        .clone();
+    assert_eq!(running_task["running"], true);
+    assert_eq!(running_task["pinned"], true);
+    assert_eq!(running_task["pinnedOrder"], 0);
+    assert!(handler.finish_local_task_execution("acp-task", execution_id));
+
+    assert_eq!(
+        handler
+            .dispatch(
+                "runtime.sidebar.tasks.pin",
+                json!({ "threadId": "acp-task", "pinned": false }),
+            )
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    let unpinned_task = handler
+        .dispatch("runtime.tasks.get", json!({ "taskId": "acp-task" }))
+        .await
+        .unwrap()["task"]
+        .clone();
+    assert_eq!(unpinned_task["pinned"], false);
+    assert!(unpinned_task.get("pinnedOrder").is_none());
+    fs::remove_dir_all(root).unwrap();
+}

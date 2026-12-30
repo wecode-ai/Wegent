@@ -53,8 +53,9 @@ export function createDefaultConversationPolicy(
     shouldRefreshTranscriptAfterTurn() {
       return false
     },
-    resolveImplicitThreadId() {
-      return null
+    resolveImplicitThreadId(task) {
+      const taskId = task.taskId.trim()
+      return !task.optimistic && taskId ? taskId : null
     },
     ...overrides,
   }

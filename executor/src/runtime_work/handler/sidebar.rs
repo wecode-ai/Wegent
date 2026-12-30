@@ -15,15 +15,29 @@ use super::{
     RemoteProjectsSyncOptions, RuntimeTaskLink, RuntimeWorkRpcHandler,
 };
 
+pub(in crate::runtime_work::handler) fn sidebar_task_id(link: &RuntimeTaskLink) -> Option<&str> {
+    if let Some(thread_id) = link
+        .thread_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        return Some(thread_id);
+    }
+    if is_codex_runtime(&link.runtime) {
+        return None;
+    }
+    let local_task_id = link.local_task_id.trim();
+    (!local_task_id.is_empty()).then_some(local_task_id)
+}
+
 pub(super) fn apply_sidebar_task_pin(
     link: &mut RuntimeTaskLink,
     pinned_thread_order: impl FnOnce(&str) -> Option<usize>,
 ) {
-    if is_codex_runtime(&link.runtime) {
-        if let Some(thread_id) = link.thread_id.as_deref() {
-            link.pinned_order = pinned_thread_order(thread_id);
-            link.pinned = link.pinned_order.is_some();
-        }
+    if let Some(task_id) = sidebar_task_id(link) {
+        link.pinned_order = pinned_thread_order(task_id);
+        link.pinned = link.pinned_order.is_some();
     }
 }
 

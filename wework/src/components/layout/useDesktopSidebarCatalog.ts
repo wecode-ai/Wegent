@@ -271,17 +271,19 @@ export function useDesktopSidebarCatalog({
   }, [chatTaskItems, chatWorkspaces, devices, showOfflineDeviceItems])
   const chatTaskItemsWithPinState = useMemo(
     () =>
-      visibleChatTaskItems.map(item => {
-        const threadId = getRuntimeTaskThreadId(item.task)
-        const persistedPinned = Boolean(item.task.pinned)
-        const override = threadId
-          ? runtimeTaskPinOverrides.get(
-              getRuntimeTaskPinOverrideKey(item.workspace.deviceId, threadId)
-            )
-          : undefined
-        const pinned = getRuntimeTaskPinnedValue(persistedPinned, override)
-        return pinned === persistedPinned ? item : { ...item, task: { ...item.task, pinned } }
-      }),
+      runtimeTaskPinOverrides.size === 0
+        ? visibleChatTaskItems
+        : visibleChatTaskItems.map(item => {
+            const threadId = getRuntimeTaskThreadId(item.task)
+            const persistedPinned = Boolean(item.task.pinned)
+            const override = threadId
+              ? runtimeTaskPinOverrides.get(
+                  getRuntimeTaskPinOverrideKey(item.workspace.deviceId, threadId)
+                )
+              : undefined
+            const pinned = getRuntimeTaskPinnedValue(persistedPinned, override)
+            return pinned === persistedPinned ? item : { ...item, task: { ...item.task, pinned } }
+          }),
     [runtimeTaskPinOverrides, visibleChatTaskItems]
   )
   const { collapsibleTaskKeys, nativeWaitingTaskKeys } = useMemo(() => {
