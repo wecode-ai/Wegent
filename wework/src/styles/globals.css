@@ -295,7 +295,9 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
 .workspace-view-underline {
   position: absolute;
   inset: auto 0 -2px;
+  width: 2em;
   height: 2px;
+  margin-inline: auto;
 }
 
 .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {

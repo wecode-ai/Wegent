@@ -109,7 +109,7 @@ function PendingViewTab({ tabId }: { tabId?: string }) {
 }
 
 const viewClass =
-  'flex min-w-0 items-center justify-center gap-1 px-0.5 text-base hover:bg-sidebar-hover md:min-h-8 [@container(width<260px)]:gap-0.5 [@container(width<260px)]:px-0 [@container(width<260px)]:text-sm'
+  'flex min-w-0 items-center justify-center gap-0.5 px-0 text-base hover:bg-sidebar-hover md:min-h-8 [@container(width<260px)]:text-sm'
 
 export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
   const { t } = useTranslation('common')
@@ -140,14 +140,14 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
   ] as const
   return (
     <div
-      className="workspace-view-navigation flex shrink-0 flex-col gap-1 pt-0.5 md:gap-1.5"
+      className="workspace-view-navigation flex shrink-0 flex-col gap-1 pt-0.5 md:gap-1.5 [container-type:inline-size]"
       ref={navigation}
       data-testid="desktop-view-navigation"
     >
       <div className="mx-1 flex min-h-8 items-center gap-1 pl-2 pr-0.5 [container-type:inline-size]">
         <span
           data-testid="workspace-rail-brand"
-          className="truncate text-heading-sm font-semibold text-text-primary [@container(width<232px)]:text-base"
+          className="truncate text-lg font-semibold text-text-primary [@container(width<232px)]:text-base"
         >
           {t('workbench.brand')}
         </span>
@@ -168,11 +168,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
         }}
         render={<div className="contents" />}
       >
+        {/* Reserve 2.5em for a three-digit badge beside each counted label, even at zero. */}
         <TabsList
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="mx-1 grid grid-cols-[minmax(0,0.65fr)_repeat(2,minmax(0,1fr))_minmax(0,1.2fr)] items-center gap-0 [container-type:inline-size]"
+          className="mx-1 grid grid-cols-[minmax(0,1fr)_repeat(2,minmax(4.5em,1fr))_minmax(5.5em,1fr)] items-center gap-0 text-base [container-type:inline-size] [@container(width<268px)]:text-sm"
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab
