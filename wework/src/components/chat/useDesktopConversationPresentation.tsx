@@ -5,7 +5,7 @@ import { useMemo } from 'react'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { useDesktopUserMessageServices } from './useDesktopUserMessageServices'
 import { CodexInlineVisualizationHost } from './CodexInlineVisualizationHost'
-import { composerSkillFilePath, parseComposerMentions } from './composer/composerMentions'
+import { classifyComposerReference, parseComposerReferences } from './composer/composerMentions'
 function logVirtualMeasurement(details: VirtualMessageMeasurement) {
   console.info('[Wework] Streaming virtual message measured', details)
 }
@@ -28,8 +28,9 @@ export function useDesktopConversationPresentation(messages: WorkbenchMessage[] 
       messages.some(
         message =>
           message.role === 'user' &&
-          parseComposerMentions(message.content).some(
-            mention => composerSkillFilePath(mention.reference) !== null
+          message.content.includes('$') &&
+          parseComposerReferences(message.content).some(
+            ({ label, href }) => classifyComposerReference(label, href) === 'skill'
           )
       ),
     [messages]
