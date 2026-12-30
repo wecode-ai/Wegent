@@ -15,7 +15,9 @@ use crate::http_compat::FastApiError;
 use crate::responses::dispatch::DispatchResources;
 
 use super::{ExecutionRequest, build_failure_message, recover_before_dispatch, routing};
-use wegent_responses_streaming::streaming_bridge::DeviceAdmissionFailure;
+use wegent_responses_streaming::streaming_bridge::{
+    DeviceAdmissionFailure, SUBTASK_NOT_DISPATCHABLE,
+};
 
 const PUBLISH_UNLESS_DELETING: &str = r"
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
@@ -289,7 +291,7 @@ async fn set_subtask_executor(
             {
                 return Err(FastApiError::detail(
                     StatusCode::CONFLICT,
-                    "Subtask is no longer dispatchable",
+                    SUBTASK_NOT_DISPATCHABLE,
                 ));
             }
             Ok(crate::transaction_outcome::Completion::Commit(()))
@@ -307,7 +309,7 @@ async fn set_subtask_executor(
     {
         return Err(FastApiError::detail(
             StatusCode::CONFLICT,
-            "Subtask is no longer dispatchable",
+            SUBTASK_NOT_DISPATCHABLE,
         ));
     }
     Ok(tables)
