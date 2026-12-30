@@ -71,7 +71,10 @@ function extendList(
 
 // Keep Streamdown's block boundaries while an already parsed plain list grows.
 // New rows update just that block. Literal appends update just its last item.
-export function createStreamingBlockParser(ListItem: ListItemComponent) {
+export function createStreamingBlockParser(
+  ListItem: ListItemComponent,
+  skipBlankBlocks: boolean
+) {
   let base: { source: string; target: ListTarget; start: number } | undefined
   let projected: ListTail | undefined
   let previous: ListTarget | undefined
@@ -138,7 +141,7 @@ export function createStreamingBlockParser(ListItem: ListItemComponent) {
     if (base?.target.index === index && base.target.block === content) return base.target
     if (previous?.index === index && previous.block === content) return previous
   }
-  return { parse, project, targetFor }
+  return { parse, project, targetFor, skipBlankBlocks }
 }
 
 // The parsed tail shows live text until an extension freezes its first value.
@@ -151,6 +154,9 @@ export function StreamingMarkdownBlock(props: BlockProps) {
   const blocks = useContext(StreamingBlocks)
   const target = blocks?.targetFor(props.index, props.content)
   const tail = target ? use(StreamingListLayout) : undefined
+  // Streamdown emits paragraph separators as standalone blocks. Preserve their
+  // indices, but skip the Markdown pipeline when no plugin can decorate them.
+  if (blocks?.skipBlankBlocks && props.content === '\n\n') return null
   const active = tail?.target === target ? tail : undefined
   return (
     <PlainListTail value={active && (active.extension?.first ?? true)}>

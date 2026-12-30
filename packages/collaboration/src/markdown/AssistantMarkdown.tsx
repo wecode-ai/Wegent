@@ -398,8 +398,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     [headings, variant, sourceLineAnchors]
   )
   const blocks = useMemo(
-    () => (hasStreamed && !sourceLineAnchors ? createStreamingBlockParser(components.li) : undefined),
-    [hasStreamed, sourceLineAnchors, components.li]
+    () =>
+      hasStreamed && !sourceLineAnchors
+        ? createStreamingBlockParser(components.li, !extraRemarkPlugins?.length)
+        : undefined,
+    [hasStreamed, sourceLineAnchors, components.li, extraRemarkPlugins?.length]
   )
   // Streamdown's memo comparator skips the plugin and component props. Refresh
   // its context when those inputs change, and retain it across text deltas.
