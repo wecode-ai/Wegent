@@ -643,14 +643,19 @@ describe('Simple TeamEditDialog', () => {
     })
   })
 
-  it.each([false, true])(
-    'changes a conflicting route only on explicit rebind (%s)',
-    async rebind => {
+  it.each([
+    { rebind: false, resolved: true },
+    { rebind: true, resolved: true },
+    { rebind: true, resolved: false },
+  ])(
+    'changes a conflicting route only on explicit rebind ($rebind, resolved=$resolved)',
+    async ({ rebind, resolved }) => {
       const team = makeTeam()
       const bot = makeBot({
         shell_name: 'ClaudeCode',
         shell_type: 'ClaudeCode',
-        agent_config: { bind_model: 'legacy-model', bind_model_type: 'public' },
+        has_legacy_model_ref: true,
+        agent_config: resolved ? { bind_model: 'legacy-model', bind_model_type: 'public' } : {},
         execution_policy: { mode: 'fixed', environment_id: '7' },
         model_policy: {
           mode: 'fixed',
@@ -814,7 +819,10 @@ describe('Simple TeamEditDialog', () => {
       data: [{ name: 'model-b', type: 'public', namespace: 'default' }],
     })
 
-    renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [bot], toast })
+    // Flush shell discovery and its dependent model query before inspecting the form.
+    await act(async () => {
+      renderTeamEditDialog({ teams: [team], editingTeamId: team.id, bots: [bot], toast })
+    })
     await waitFor(() => {
       expect(mockedGetUnifiedModels).toHaveBeenCalledWith(
         'ClaudeCode',

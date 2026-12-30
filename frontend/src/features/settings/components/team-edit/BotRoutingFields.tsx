@@ -76,11 +76,11 @@ function ModelFields({ bot, runtime, testId, readOnly, readChanges }: Props) {
   })
   const legacy = bot.agent_config?.bind_model
   const saved = bot.model_policy?.model?.cloud_model
-  const conflict =
-    legacy &&
-    (legacy !== saved?.name ||
+  const conflict = legacy
+    ? legacy !== saved?.name ||
       (bot.agent_config.bind_model_namespace || 'default') !== saved?.namespace ||
-      (bot.agent_config.bind_model_type && bot.agent_config.bind_model_type !== saved?.type))
+      (bot.agent_config.bind_model_type && bot.agent_config.bind_model_type !== saved?.type)
+    : bot.has_legacy_model_ref
   return (
     <div className="space-y-2">
       {!routing.activated ? (
@@ -107,7 +107,7 @@ function ModelFields({ bot, runtime, testId, readOnly, readChanges }: Props) {
       )}
       {Boolean(conflict) && (
         <p role="status" className="text-sm text-text-secondary">
-          {t('bot.policy_conflict', { name: String(legacy) })}
+          {legacy ? t('bot.policy_conflict', { name: String(legacy) }) : t('bot.legacy_model_ref')}
         </p>
       )}
       {Boolean(conflict) && !readOnly && !routing.changed && (

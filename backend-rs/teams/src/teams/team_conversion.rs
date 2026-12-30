@@ -425,6 +425,8 @@ struct BotSummary {
     execution_policy: Option<crate::ExecutionPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model_policy: Option<crate::ModelPolicy>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_legacy_model_ref: bool,
     name: String,
     agent_config: RawJson,
     shell_type: String,
@@ -601,6 +603,7 @@ pub(crate) fn team_item(
             member.bot_prompt.clear();
             member.bot.execution_policy = None;
             member.bot.model_policy = None;
+            member.bot.has_legacy_model_ref = false;
             member.bot.agent_config = filtered_agent_config(&member.bot.agent_config);
         }
     }
@@ -700,6 +703,7 @@ fn json_value(
 ) -> BotSummary {
     BotSummary {
         name: bot.kinds_name.clone(),
+        has_legacy_model_ref: spec.has_legacy_model_ref(),
         execution_policy: spec.execution_policy,
         model_policy: spec.model_policy,
         agent_config: brz_json::to_raw_value(&agent_config)

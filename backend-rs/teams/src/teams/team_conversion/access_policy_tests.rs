@@ -107,6 +107,7 @@ fn assert_usage_summary(actual: &Value) {
         assert_eq!(member["bot_prompt"], "");
         assert!(member["bot"].get("execution_policy").is_none());
         assert!(member["bot"].get("model_policy").is_none());
+        assert!(member["bot"].get("has_legacy_model_ref").is_none());
         assert_eq!(member["bot"]["name"], "bot");
         assert_eq!(member["bot"]["shell_type"], "Chat");
         assert_eq!(
@@ -136,6 +137,7 @@ fn restricted_group_access_redacts_nonempty_prompts_and_custom_model_credentials
         for member in expected["bots"].as_array_mut().unwrap() {
             member["bot_prompt"] = json!("");
             let bot = member["bot"].as_object_mut().unwrap();
+            assert_eq!(bot.remove("has_legacy_model_ref"), Some(json!(true)));
             assert_eq!(
                 bot.remove("execution_policy").unwrap()["environment_id"],
                 "7"

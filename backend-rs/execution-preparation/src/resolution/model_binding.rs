@@ -96,6 +96,15 @@ pub fn request_model_name(spec: &Value, force: bool, explicit: Option<&str>) -> 
 }
 
 impl FixedCloudBinding<'_> {
+    /// Exact identity for sharing an authorized snapshot within one caller's request.
+    pub fn resource_key(&self) -> (i64, String, String) {
+        (
+            self.owner_id,
+            self.namespace.to_owned(),
+            self.name.to_owned(),
+        )
+    }
+
     async fn resolve<R: Redis>(
         &self,
         mysql: &MysqlService,

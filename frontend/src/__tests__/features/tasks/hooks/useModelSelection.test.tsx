@@ -7,6 +7,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { modelApis } from '@/apis/models'
 import {
   DEFAULT_MODEL_NAME,
+  allBotsHavePredefinedModel,
   useModelSelection,
   unifiedToModel,
   type Model,
@@ -284,6 +285,13 @@ describe('useModelSelection', () => {
     expect(result.current.isModelRequired).toBe(false)
     expect(result.current.selectedModel?.name).toBe(DEFAULT_MODEL_NAME)
     expect(result.current.getDisplayText()).toBe('chosen')
+    const [member] = selectedTeam.bots!
+    expect(
+      allBotsHavePredefinedModel({
+        ...selectedTeam,
+        bots: [{ ...member, bot: { ...member.bot, has_legacy_model_ref: true } }],
+      })
+    ).toBe(false)
     expect(result.current.forceOverride).toBe(false)
   })
 

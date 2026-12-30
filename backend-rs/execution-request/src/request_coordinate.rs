@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -16,7 +16,10 @@ use super::super::{
     model_config::{
         build_agent_config, inline_agent_config_ready, process_model_config_placeholders,
     },
-    resolution::{resolve_bot, resolve_model_for_bot_with_override},
+    resolution::{
+        fixed_cloud_binding, flat_model_config_error, resolve_bot,
+        resolve_model_for_bot_with_override,
+    },
 };
 use super::{BuildExecutionRequestInput, dependency, model_resolution_error, resolve_shell_type};
 use crate::RequestServices;
@@ -68,6 +71,9 @@ pub(super) async fn members(
     leader_shell: &str,
 ) -> Result<Vec<Value>, FastApiError> {
     let mut configs = Vec::new();
+    // One caller and one request. Only cache the authorized source spec, never
+    // the credential substitutions produced for an individual member.
+    let mut fixed_specs = HashMap::new();
     let cache = KindCacheStore::new(
         &state.mysql,
         state.redis.as_ref(),
@@ -110,6 +116,7 @@ pub(super) async fn members(
                 state,
                 &member_input,
                 &cache,
+                &mut fixed_specs,
                 runtime_model,
                 leader_shell == "Codex",
             )
@@ -123,6 +130,7 @@ async fn build_member(
     state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     cache: &KindCacheStore<'_, impl brz_mysql::Mysql, impl brz_redis::Redis>,
+    fixed_specs: &mut FixedSpecs,
     runtime_model: Option<&Map<String, Value>>,
     codex_leader: bool,
 ) -> Result<Value, FastApiError> {
@@ -155,7 +163,8 @@ async fn build_member(
         tracing::error!(%error, bot_id = input.bot.id, "failed to read team member prompt");
         FastApiError::internal()
     })?;
-    let agent_config = member_model(state, input, spec, runtime_model, codex_leader).await?;
+    let agent_config =
+        member_model(state, input, spec, fixed_specs, runtime_model, codex_leader).await?;
     Ok(build_bot_config(&BotConfigInput {
         id: input.bot.id,
         name: &input.bot.name,
@@ -178,10 +187,85 @@ async fn build_member(
     }))
 }
 
+type ResourceKey = (i64, String, String);
+type FixedSpecs = HashMap<ResourceKey, Value>;
+
+#[derive(Debug, PartialEq)]
+enum MemberModel {
+    Fixed(ResourceKey),
+    Selected(String),
+    Inline,
+}
+
+fn member_selection(spec: &Value, force: bool, explicit: Option<&str>) -> MemberModel {
+    if explicit.is_none_or(str::is_empty)
+        && let Some(binding) = fixed_cloud_binding(spec)
+    {
+        return MemberModel::Fixed(binding.resource_key());
+    }
+    if !inline_agent_config_ready(&spec["agent_config"], force, explicit)
+        && let Some(name) = super::request_model_name(spec, force, explicit)
+    {
+        return MemberModel::Selected(name);
+    }
+    MemberModel::Inline
+}
+
+async fn member_config(
+    state: &RequestServices,
+    input: &BuildExecutionRequestInput<'_>,
+    fixed_specs: &mut FixedSpecs,
+    raw: &Value,
+) -> Result<Value, FastApiError> {
+    let spec = &input.bot.json.0["spec"];
+    let labels = &input.task_json["metadata"]["labels"];
+    let force = labels["forceOverrideBotModel"].as_str() == Some("true");
+    let explicit = labels["modelId"].as_str();
+    let selection = member_selection(spec, force, explicit);
+    let name = match &selection {
+        MemberModel::Fixed(key) => {
+            if let Some(model) = fixed_specs.get(key) {
+                return Ok(build_agent_config(raw, Some(model)));
+            }
+            &key.2
+        }
+        MemberModel::Selected(name) => name,
+        MemberModel::Inline => return Ok(raw.clone()),
+    };
+    let resolved = resolve_model_for_bot_with_override(
+        &state.mysql,
+        &state.entity_resolvers,
+        state.redis.as_ref(),
+        input.user_id,
+        name,
+        spec,
+        &input.bot.name,
+        explicit,
+    )
+    .await
+    .map_err(model_resolution_error)?;
+    let model = resolved.and_then(|mut row| row.json.0.get_mut("spec").map(Value::take));
+    if let MemberModel::Fixed(key) = selection {
+        // A denied or missing model must never revive stale inline credentials.
+        let model = model
+            .filter(|m| {
+                m["modelConfig"]["env"]
+                    .as_object()
+                    .is_some_and(|v| !v.is_empty())
+            })
+            .ok_or_else(|| flat_model_config_error(Some(&key.2), &input.bot.name))?;
+        let config = build_agent_config(raw, Some(&model));
+        fixed_specs.insert(key, model);
+        return Ok(config);
+    }
+    Ok(build_agent_config(raw, model.as_ref()))
+}
+
 async fn member_model(
     state: &RequestServices,
     input: &BuildExecutionRequestInput<'_>,
     spec: &Value,
+    fixed_specs: &mut FixedSpecs,
     runtime_model: Option<&Map<String, Value>>,
     codex_leader: bool,
 ) -> Result<Value, FastApiError> {
@@ -190,30 +274,9 @@ async fn member_model(
             "protocol": model.get("protocol"), "apiFormat": model.get("api_format"), "env": model,
         }));
     }
-    let labels = &input.task_json["metadata"]["labels"];
-    let force_override = labels["forceOverrideBotModel"].as_str() == Some("true");
-    let override_name = labels["modelId"].as_str();
     let empty_config = Value::Object(Map::new());
     let raw = spec.get("agent_config").unwrap_or(&empty_config);
-    let resolved = match super::request_model_name(spec, force_override, override_name)
-        .filter(|_| !inline_agent_config_ready(raw, force_override, override_name))
-    {
-        Some(name) => resolve_model_for_bot_with_override(
-            &state.mysql,
-            &state.entity_resolvers,
-            state.redis.as_ref(),
-            input.user_id,
-            &name,
-            spec,
-            &input.bot.name,
-            override_name,
-        )
-        .await
-        .map_err(model_resolution_error)?,
-        None => None,
-    };
-    let model_spec = resolved.as_ref().map(|model| &model.json.0["spec"]);
-    let mut config = build_agent_config(raw, model_spec);
+    let mut config = member_config(state, input, fixed_specs, raw).await?;
     if codex_leader && let Some(env) = config.get_mut("env").and_then(Value::as_object_mut) {
         process_model_config_placeholders(
             env,
@@ -238,4 +301,26 @@ async fn member_model(
         }
     }
     Ok(config)
+}
+
+#[test]
+fn fixed_member_does_not_short_circuit_on_inline_credentials() {
+    let spec = serde_json::json!({
+        "agent_config": {"env":{"model":"old","api_key":"stale"}},
+        "execution_policy":{"mode":"user_select"},
+        "model_policy":{"mode":"fixed","model":{
+            "runtime":"codex","source":"cloud","model_id":"new","provider":"openai",
+            "cloud_model":{"type":"user","name":"chosen","namespace":"default","resource_user_id":42}
+        }}
+    });
+    for explicit in [None, Some("")] {
+        assert_eq!(
+            member_selection(&spec, false, explicit),
+            MemberModel::Fixed((42, "default".into(), "chosen".into()))
+        );
+    }
+    assert_eq!(
+        member_selection(&spec, true, Some("other")),
+        MemberModel::Selected("other".into())
+    );
 }

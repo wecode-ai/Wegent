@@ -267,7 +267,12 @@ async function retryTransientNetworkFailure<T>(operation: () => Promise<T>): Pro
 // would send an override and could resolve to a different owner.
 function fixedCloudDefault(bot?: BotSummary): string | undefined {
   const policy = bot?.model_policy
-  if (!bot?.execution_policy || policy?.mode !== 'fixed' || bot.agent_config?.bind_model) {
+  if (
+    !bot?.execution_policy ||
+    policy?.mode !== 'fixed' ||
+    bot.has_legacy_model_ref ||
+    bot.agent_config?.bind_model
+  ) {
     return undefined
   }
   const model = policy.model
