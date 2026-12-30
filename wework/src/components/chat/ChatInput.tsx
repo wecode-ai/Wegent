@@ -1139,6 +1139,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const dismissError = unsupportedPermission
     ? undefined
     : (controls.permissionError?.dismiss ?? onDismissError)
+  // The action belongs to the supplied error, not to a permission error shown in its place.
+  const bannerAction = unsupportedPermission || controls.permissionError ? undefined : errorAction
   const errorBanner = (
     <ComposerErrorBanner
       error={
@@ -1147,9 +1149,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           : (controls.permissionError?.message ?? error)
       }
       action={
-        (errorAction || dismissError) && (
+        (bannerAction || dismissError) && (
           <>
-            {errorAction}
+            {bannerAction}
             {dismissError && (
               <Button
                 type="button"

@@ -21,10 +21,18 @@ export function OpenPendingInteractionButton({
       ({ task }) =>
         task.address.deviceId === address.deviceId && task.address.taskId === address.taskId
     )
+    const newestFirst = items.toSorted((a, b) => b.createdAt - a.createdAt)
     const key = request && requestUserInputPayloadKey(request)
+    // The list scopes a blocking request to its turn, while the conversation may not.
     const item =
-      items.find(({ requestKey }) => requestKey === key) ??
-      items.toSorted((a, b) => b.createdAt - a.createdAt)[0]
+      newestFirst.find(({ requestKey }) => requestKey === key) ??
+      newestFirst.find(
+        ({ payload }) =>
+          key &&
+          !request?.interactionScope &&
+          requestUserInputPayloadKey({ ...payload, interactionScope: undefined }) === key
+      ) ??
+      newestFirst[0]
     interactions.open(item?.id)
   }
   return (

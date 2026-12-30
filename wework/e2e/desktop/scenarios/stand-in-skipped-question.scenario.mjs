@@ -5,8 +5,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { DEFAULT_MODEL_ID, WORKBENCH_READY_TIMEOUT_MS } from '../modules/shared.mjs'
-import { prepareStandInOnboardingFixture } from '../modules/stand-in-onboarding-fixture.mjs'
+import { DEFAULT_MODEL_ID } from '../modules/shared.mjs'
 import {
   openStoryPrimary,
   STORY_CHAT as CHAT,
@@ -34,39 +33,6 @@ const EDITOR = `${CHAT} [data-testid="chat-message-input"][contenteditable="true
 const SEND = `${CHAT} [data-testid="send-message-button"]`
 const ERROR = `${CHAT} [data-testid="chat-input-error"]`
 
-/** The desktop fixture has no assistant account service, so describe one local default assistant. */
-function assistantAccount(executionDeviceId, model) {
-  const metadata = { name: 'e2e-default-assistant', namespace: 'default', displayName: '默认助理' }
-  return {
-    revision: '1',
-    groupVisibility: 'owners',
-    retiredRoleIds: [],
-    defaultTeamRef: { name: metadata.name, namespace: metadata.namespace },
-    definitions: [
-      {
-        roleId: '@primary',
-        team: {
-          metadata,
-          spec: {
-            collaborationModel: 'solo',
-            members: [{ botRef: { name: metadata.name, namespace: 'default' }, role: 'leader' }],
-          },
-        },
-        bot: {
-          metadata,
-          spec: {
-            shellRef: { name: 'Codex' },
-            execution_policy: { mode: 'fixed', environment_id: executionDeviceId },
-            model_policy: { mode: 'fixed', model },
-          },
-        },
-        ghost: { spec: { systemPrompt: '' } },
-        members: [],
-      },
-    ],
-  }
-}
-
 /** A skipped question must not strand the assistant conversation behind a card that is gone. */
 export function createDesktopScenario({
   captureScreenshot,
@@ -75,7 +41,6 @@ export function createDesktopScenario({
   modelResponseTimeoutMs,
 }) {
   let nextMessageDelivered = false
-  let account = null
   return {
     async prepareApp() {
       const capabilities = join(executorHome, 'capabilities')
@@ -92,11 +57,6 @@ export function createDesktopScenario({
       await rm(join(executorHome, 'codex', 'models_cache.json'), { force: true })
     },
     async handleHttp(request, response, url) {
-      if (url.pathname === '/api/v1/personal-assistant') {
-        response.writeHead(200, { 'content-type': 'application/json' })
-        response.end(JSON.stringify({ assistant: account }))
-        return true
-      }
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
@@ -139,14 +99,7 @@ export function createDesktopScenario({
           'The turn must finish while its asynchronous question stays open'
         )
       }
-      await prepareStandInOnboardingFixture(control, null, WORKBENCH_READY_TIMEOUT_MS)
       await ensureExperimentalFeaturesEnabled(control)
-      const { models } = await rpc('runtime.runner.catalog', {})
-      const model = models.find(item => item.runtime === 'codex' && item.is_default)
-      assert.ok(model, 'Use the actual configured E2E model')
-      const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
-      const { runtime, provider, model_id, local_model_id } = model
-      account = assistantAccount(deviceId, { runtime, provider, model_id, local_model_id })
       await openStoryPrimary(control)
 
       await send(PROMPT)

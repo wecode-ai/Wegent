@@ -38,7 +38,7 @@ import { conversationOutcomePresentation } from './conversationOutcomePresentati
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { OpenPendingInteractionButton } from '@/features/notifications/OpenPendingInteractionButton'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
-import { pendingInputBlocksSend } from './pendingInputSendGuard'
+import { PENDING_INPUT_ERROR, pendingInputBlocksSend } from './pendingInputSendGuard'
 
 import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
@@ -990,8 +990,7 @@ export function TemporaryChatPanel({
       hiddenRequestUserInputIds
     )
   // This is what stops the message, so an unrelated model catalog failure must not cover it.
-  const showsPendingInputNotice =
-    sendBlockedByPendingInput && error === t('standIn.native_input_pending')
+  const showsPendingInputNotice = sendBlockedByPendingInput && error === PENDING_INPUT_ERROR
   const externalDelivery = useStandInExternalDelivery(
     services.projectSpaceDetailServices?.cloud,
     externalProjects,
@@ -1011,7 +1010,7 @@ export function TemporaryChatPanel({
       return false
     }
     if (sendBlockedByPendingInput) {
-      setError(t('standIn.native_input_pending'))
+      setError(PENDING_INPUT_ERROR)
       return false
     }
     if (requiresConversationToolSelection) {
@@ -1709,7 +1708,7 @@ export function TemporaryChatPanel({
                       goalDraftActive,
                       sideChatProjectChat.attachments
                     )}
-                    error={showsPendingInputNotice ? error : (modelError ?? error)}
+                    error={showsPendingInputNotice ? t(PENDING_INPUT_ERROR) : (modelError ?? error)}
                     errorAction={
                       showsPendingInputNotice ? (
                         <OpenPendingInteractionButton address={address} request={pendingRequest} />
