@@ -34,6 +34,9 @@ describe('conversation diagnostics', () => {
     setComponentRenderDiagnosticPhase('concurrent-pending-start')
     recordComponentRenderDiagnostic('desktop-workbench-pane-model', false)
     recordComponentRenderDiagnostic('desktop-workbench-pane-model', true)
+    recordComponentRenderDiagnostic('buffered-chat-input')
+    recordComponentRenderDiagnostic('chat-input')
+    recordComponentRenderDiagnostic('model-selector')
     recordComponentRenderDiagnostic('assistant-message')
     now += 17_000
     recordComponentRenderDiagnostic('assistant-message')
@@ -53,6 +56,9 @@ describe('conversation diagnostics', () => {
           presentationActiveRenderCount: 1,
           presentationInactiveRenderCount: 1,
         },
+        'buffered-chat-input': { renderCount: 1 },
+        'chat-input': { renderCount: 1 },
+        'model-selector': { renderCount: 1 },
         'assistant-message': { renderCount: 2 },
         'tool-blocks-display': { renderCount: 0 },
       },
@@ -82,7 +88,7 @@ describe('conversation diagnostics', () => {
     expect(snapshot.complete).toBe(true)
     expect(snapshot.phases).toHaveLength(4)
     for (const phase of snapshot.phases) {
-      expect(Object.keys(phase.components)).toHaveLength(9)
+      expect(Object.keys(phase.components)).toHaveLength(12)
       expect(phase.components['message-list']).toEqual({
         renderCount: 500,
         presentationActiveRenderCount: 0,

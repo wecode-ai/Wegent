@@ -174,13 +174,13 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         block
       )
     )
-    debugRuntimePaneMessageFlow('request-user-input-response-applied', {
+    debugRuntimePaneMessageFlow('request-user-input-response-applied', () => ({
       address: runtimeAddressDebug(currentRuntimeTask),
       requestUserInputKeys: responses.map(requestUserInputResponseKey),
       previousCount,
       nextCount: nextMessages.length,
       nextMessages: summarizeWorkbenchMessages(nextMessages),
-    })
+    }))
   }
 
   const sendRuntimeMessage = async (
@@ -485,11 +485,11 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     }
     if (isFailedClaudeEdit(failedMessage)) return false
     track('failed_message_retry_requested', { surface: 'workbench' })
-    debugRuntimePaneMessageFlow('retry-failed-message', {
+    debugRuntimePaneMessageFlow('retry-failed-message', () => ({
       address: runtimeAddressDebug(currentRuntimeTask),
       failedMessageId: message.id,
       failedTurnId: failedMessage.turnId ?? failedMessage.subtaskId ?? null,
-    })
+    }))
     return sendContinuation(RUNTIME_RETRY_CONTINUATION_PROMPT, {
       displayContent: i18n.t('workbench.retry_continue_message', '继续'),
     })

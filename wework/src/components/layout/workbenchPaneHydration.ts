@@ -121,12 +121,12 @@ export function hydrateRuntimePaneTranscript(
         : cachedSeededMessages
       : cachedSeededMessages
   context.live.displayedTranscriptIdentity = runtimeTaskLoadTarget.identityKey
-  debugRuntimePaneMessageFlow('transcript-load-start', {
+  debugRuntimePaneMessageFlow('transcript-load-start', () => ({
     address: runtimeAddressDebug(address),
     key: loadKey,
     seededCount: seededMessages.length,
     seededMessages: summarizeWorkbenchMessages(seededMessages),
-  })
+  }))
   publishTranscript({
     ...emptyTranscriptPage(),
     transcriptLoadingKey: loadKey,
@@ -177,14 +177,20 @@ export function hydrateRuntimePaneTranscript(
           loadedTranscriptRanges: transcriptRangeFromPage(transcript),
           turnNavigation: transcript.turnNavigation ?? [],
         })
-        debugRuntimePaneMessageFlow('transcript-load-resolved', {
+        debugRuntimePaneMessageFlow('transcript-load-resolved', () => ({
           address: runtimeAddressDebug(address),
           key: loadKey,
           transcriptCount: transcript.messages.length,
           seededCount: seededMessages.length,
           resetSource: transcript.messages.length > 0 ? 'transcript' : 'seed',
+          nextCount: nextMessages.length,
+          hasThread: Boolean(transcript.threadId),
+          runtimeMatches: transcript.runtime === address.runtime,
+          partial: hasMoreBefore || Boolean(transcript.hasMoreAfter),
+          historyUnavailable: Boolean(transcript.historyUnavailable),
+          committed: source?.deref() === transcript,
           nextMessages: summarizeWorkbenchMessages(nextMessages),
-        })
+        }))
         if (
           findRuntimeProvider(transcript.runtime)?.conversationPolicy
             .preloadTurnNavigationOnPartialTranscript &&
@@ -216,10 +222,10 @@ export function hydrateRuntimePaneTranscript(
       }
     })
     .finally(() => {
-      debugRuntimePaneMessageFlow('transcript-load-settled', {
+      debugRuntimePaneMessageFlow('transcript-load-settled', () => ({
         key: loadKey,
         cancelled: signal.aborted,
         activeKey: context.live.runtimeTaskLoadTarget?.key,
-      })
+      }))
     })
 }

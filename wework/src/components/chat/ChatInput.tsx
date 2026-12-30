@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -489,6 +490,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   },
   ref
 ) {
+  recordComponentRenderDiagnostic('chat-input')
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
   const persistentModeEnabled = usePersistentModeEnabled()

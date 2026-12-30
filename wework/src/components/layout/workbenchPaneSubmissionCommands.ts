@@ -518,13 +518,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             )
             seedRuntimePaneGoal(address, draftGoal, sessionOwner.ownerKey)
             seededGoalAddress = address
-            debugRuntimePaneMessageFlow('seed-goal-first-open', {
+            debugRuntimePaneMessageFlow('seed-goal-first-open', () => ({
               address: runtimeAddressDebug(address),
               previousAddress: context?.previousAddress
                 ? runtimeAddressDebug(context.previousAddress)
                 : null,
               seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
-            })
+            }))
           },
           onRuntimeTaskOptimisticRemoved: address => {
             takeNewerInput(address)
@@ -796,13 +796,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             if (pendingInitialGoal && pendingGoalState) {
               seedRuntimePaneGoal(address, pendingGoalState.goal, sessionOwner.ownerKey)
             }
-            debugRuntimePaneMessageFlow('seed-optimistic-open', {
+            debugRuntimePaneMessageFlow('seed-optimistic-open', () => ({
               address: runtimeAddressDebug(address),
               previousAddress: context?.previousAddress
                 ? runtimeAddressDebug(context.previousAddress)
                 : null,
               seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
-            })
+            }))
           },
           onRuntimeTaskOptimisticRemoved: address => {
             takeNewerInput(address)

@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import {
   HandoffModelOptions,
   WorkbenchHarnessSelector,
@@ -77,6 +78,7 @@ export function ModelSelector({
   catalogNotice?: ReactNode
   hasConversationContext?: boolean
 }) {
+  recordComponentRenderDiagnostic('model-selector')
   const model = props.selectedModel
   const provider = model?.config?.providerInstanceId ?? model?.runtime?.provider
   const compactAntigravity =
