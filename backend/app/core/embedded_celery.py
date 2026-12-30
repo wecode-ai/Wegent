@@ -23,7 +23,8 @@ import logging
 import os
 import sys
 import threading
-from typing import Any, Optional
+import time
+from typing import Any, Callable, Optional
 
 from celery import Celery
 from celery.apps.beat import Beat
@@ -38,6 +39,15 @@ _worker_thread: Optional[threading.Thread] = None
 _beat_thread: Optional[threading.Thread] = None
 _beat_service: Optional[Any] = None
 _shutdown_event = threading.Event()
+_embedded_mode_active = False
+_worker_ready = threading.Event()
+_beat_running = threading.Event()
+_lifecycle_lock = threading.Lock()
+_loader_lock = threading.Lock()
+
+_RESTART_INITIAL_DELAY_SECONDS = 1.0
+_RESTART_MAX_DELAY_SECONDS = 30.0
+_RESTART_STABLE_RUN_SECONDS = 60.0
 
 
 class _InterruptibleBeatService(BeatService):
@@ -51,6 +61,7 @@ class _InterruptibleBeatService(BeatService):
         try:
             while not self._is_shutdown.is_set() and not _shutdown_event.is_set():
                 interval = self.scheduler.tick()
+                _beat_running.set()
                 if interval and interval > 0.0:
                     if _shutdown_event.wait(timeout=interval):
                         break
@@ -96,12 +107,78 @@ def _prepare_embedded_worker_environment() -> None:
         os.environ["celery_dummy_proxy"] = ""
 
 
+def is_embedded_shutdown_requested() -> bool:
+    """Return True when embedded Celery has been explicitly asked to stop."""
+    return _shutdown_event.is_set()
+
+
+def is_embedded_celery_active() -> bool:
+    """Return True while embedded Celery threads are managed in this process."""
+    return _embedded_mode_active
+
+
+def mark_embedded_worker_ready() -> None:
+    """Record that the embedded worker consumer is ready to process tasks."""
+    _worker_ready.set()
+
+
+def mark_embedded_worker_not_ready() -> None:
+    """Record that the embedded worker consumer is no longer ready."""
+    _worker_ready.clear()
+
+
+def _reset_celery_worker_state() -> None:
+    """Discard the previous consumer's state but retain revoked task IDs."""
+    from kombu.asynchronous import set_event_loop
+
+    worker_state.should_stop = None
+    worker_state.should_terminate = None
+    worker_state.requests.clear()
+    worker_state.reserved_requests.clear()
+    worker_state.active_requests.clear()
+    set_event_loop(None)
+
+
+def _supervise(
+    name: str, run: Callable[[], None], ready: threading.Event, stop: threading.Event
+) -> None:
+    """Restart one service until shutdown, including after a normal CLI return."""
+    delay = _RESTART_INITIAL_DELAY_SECONDS
+    while not stop.is_set():
+        started = time.monotonic()
+        try:
+            run()
+        except (SystemExit, Exception):
+            if not stop.is_set():
+                logger.exception("[EmbeddedCelery] %s failed", name)
+        finally:
+            ready.clear()
+
+        if stop.is_set():
+            return
+        if time.monotonic() - started >= _RESTART_STABLE_RUN_SECONDS:
+            delay = _RESTART_INITIAL_DELAY_SECONDS
+        logger.warning("[EmbeddedCelery] %s exited, restarting in %.1fs", name, delay)
+        if stop.wait(delay):
+            return
+        delay = min(delay * 2, _RESTART_MAX_DELAY_SECONDS)
+
+
+def _initialize_loader(app: Celery) -> None:
+    # Celery marks the loader initialized before it finishes importing tasks.
+    # Keep that work on the daemon threads, but never consume a partial registry.
+    with _loader_lock:
+        try:
+            app.loader.init_worker()
+        except Exception:
+            app.loader.worker_initialized = False
+            raise
+
+
 def _run_worker(app: Celery) -> None:
-    """Run Celery worker in a thread."""
-    try:
-        logger.info("[EmbeddedCelery] Starting worker thread...")
-        # Use solo pool for thread-based execution
-        # concurrency=1 to avoid issues in embedded mode
+    _initialize_loader(app)
+    _reset_celery_worker_state()
+    if not _shutdown_event.is_set():
         app.worker_main(
             argv=[
                 "worker",
@@ -113,52 +190,61 @@ def _run_worker(app: Celery) -> None:
                 "--without-mingle",
             ]
         )
-    except Exception as e:
-        if not _shutdown_event.is_set():
-            logger.error(f"[EmbeddedCelery] Worker error: {e}")
 
 
 def _run_beat(app: Celery) -> None:
-    """Run Celery beat scheduler in a thread."""
-    try:
-        logger.info("[EmbeddedCelery] Starting beat thread...")
-        beat = _EmbeddedBeat(app=app, loglevel="INFO")
-        beat.run()
-    except Exception as e:
-        if not _shutdown_event.is_set():
-            logger.error(f"[EmbeddedCelery] Beat error: {e}")
+    _initialize_loader(app)
+    if not _shutdown_event.is_set():
+        _EmbeddedBeat(app=app, loglevel="INFO").run()
+
+
+def _start_thread(
+    name: str, run: Callable[[], None], ready: threading.Event
+) -> threading.Thread:
+    thread = threading.Thread(
+        target=_supervise,
+        args=(name, run, ready, _shutdown_event),
+        daemon=True,
+        name=name,
+    )
+    thread.start()
+    return thread
 
 
 def start_embedded_celery() -> None:
-    """Start embedded Celery worker and beat as daemon threads."""
-    global _worker_thread, _beat_thread
-
+    """Only reuse a fully running pair. A draining pair must finish first."""
+    global _worker_thread, _beat_thread, _embedded_mode_active
     from app.core.celery_app import celery_app
 
-    _shutdown_event.clear()
-    worker_state.should_stop = None
-    worker_state.should_terminate = None
-    _prepare_embedded_worker_environment()
+    with _lifecycle_lock:
+        worker_alive = _worker_thread is not None and _worker_thread.is_alive()
+        beat_alive = _beat_thread is not None and _beat_thread.is_alive()
+        if worker_alive and beat_alive and not _shutdown_event.is_set():
+            return
+        if worker_alive or beat_alive:
+            raise RuntimeError("Previous embedded Celery threads have not stopped")
 
-    # Start worker thread
-    _worker_thread = threading.Thread(
-        target=_run_worker,
-        args=(celery_app,),
-        daemon=True,
-        name="celery-worker",
-    )
-    _worker_thread.start()
-    logger.info("[EmbeddedCelery] Worker thread started")
-
-    # Start beat thread
-    _beat_thread = threading.Thread(
-        target=_run_beat,
-        args=(celery_app,),
-        daemon=True,
-        name="celery-beat",
-    )
-    _beat_thread.start()
-    logger.info("[EmbeddedCelery] Beat thread started")
+        _shutdown_event.clear()
+        _worker_ready.clear()
+        _beat_running.clear()
+        _prepare_embedded_worker_environment()
+        # One retry owner: replace the whole consumer and its Hub on broker loss.
+        celery_app.conf.update(
+            broker_connection_retry=False, broker_connection_retry_on_startup=False
+        )
+        _embedded_mode_active = True
+        try:
+            _worker_thread = _start_thread(
+                "celery-worker", lambda: _run_worker(celery_app), _worker_ready
+            )
+            _beat_thread = _start_thread(
+                "celery-beat", lambda: _run_beat(celery_app), _beat_running
+            )
+        except Exception:
+            _shutdown_event.set()
+            worker_state.should_stop = EX_OK
+            _embedded_mode_active = bool(_worker_thread and _worker_thread.is_alive())
+            raise
 
 
 def stop_embedded_celery(timeout: float = 10.0) -> None:
@@ -172,54 +258,67 @@ def stop_embedded_celery(timeout: float = 10.0) -> None:
     Args:
         timeout: Maximum seconds to wait for graceful shutdown
     """
-    global _worker_thread, _beat_thread, _beat_service
+    global _worker_thread, _beat_thread, _beat_service, _embedded_mode_active
 
-    logger.info("[EmbeddedCelery] Stopping embedded Celery...")
-    _shutdown_event.set()
-    # Signal the in-process Celery worker loop to exit cleanly (non-main threads
-    # cannot rely on Celery's SIGTERM handler).
-    worker_state.should_stop = EX_OK
+    with _lifecycle_lock:
+        logger.info("[EmbeddedCelery] Stopping embedded Celery...")
+        _shutdown_event.set()
+        _worker_ready.clear()
+        _beat_running.clear()
+        # Signal the in-process Celery worker loop to exit cleanly (non-main threads
+        # cannot rely on Celery's SIGTERM handler).
+        worker_state.should_stop = EX_OK
 
-    # Step 1: Gracefully stop Beat service and release its Redis lock.
-    service = _beat_service
-    if service is not None:
-        try:
-            logger.info("[EmbeddedCelery] Stopping beat scheduler gracefully...")
-            service.stop(wait=False)
-            scheduler = getattr(service, "scheduler", None)
-            if scheduler and hasattr(scheduler, "lock"):
-                try:
-                    scheduler.lock.release()
-                    logger.info("[EmbeddedCelery] Released RedBeat lock")
-                except Exception as e:
-                    logger.warning(f"[EmbeddedCelery] Failed to release lock: {e}")
-        except Exception as e:
-            logger.warning(f"[EmbeddedCelery] Error during beat shutdown: {e}")
+        # Step 1: Gracefully stop Beat service and release its Redis lock.
+        service = _beat_service
+        if service is not None:
+            try:
+                logger.info("[EmbeddedCelery] Stopping beat scheduler gracefully...")
+                service.stop(wait=False)
+                scheduler = getattr(service, "scheduler", None)
+                if scheduler and hasattr(scheduler, "lock"):
+                    try:
+                        scheduler.lock.release()
+                        logger.info("[EmbeddedCelery] Released RedBeat lock")
+                    except Exception as e:
+                        logger.warning(f"[EmbeddedCelery] Failed to release lock: {e}")
+            except Exception as e:
+                logger.warning(f"[EmbeddedCelery] Error during beat shutdown: {e}")
 
-    # Step 2: Wait for threads to finish (with timeout)
-    if _beat_thread and _beat_thread.is_alive():
-        logger.info("[EmbeddedCelery] Waiting for beat thread to stop...")
-        _beat_thread.join(timeout=timeout / 2)
-        if _beat_thread.is_alive():
-            logger.warning("[EmbeddedCelery] Beat thread did not stop gracefully")
+        # Step 2: Wait for threads to finish (with timeout)
+        if _beat_thread and _beat_thread.is_alive():
+            logger.info("[EmbeddedCelery] Waiting for beat thread to stop...")
+            _beat_thread.join(timeout=timeout / 2)
+            if _beat_thread.is_alive():
+                logger.warning("[EmbeddedCelery] Beat thread did not stop gracefully")
 
-    if _worker_thread and _worker_thread.is_alive():
-        logger.info("[EmbeddedCelery] Waiting for worker thread to stop...")
-        _worker_thread.join(timeout=timeout / 2)
-        if _worker_thread.is_alive():
-            logger.warning("[EmbeddedCelery] Worker thread did not stop gracefully")
+        if _worker_thread and _worker_thread.is_alive():
+            logger.info("[EmbeddedCelery] Waiting for worker thread to stop...")
+            _worker_thread.join(timeout=timeout / 2)
+            if _worker_thread.is_alive():
+                logger.warning("[EmbeddedCelery] Worker thread did not stop gracefully")
 
-    _worker_thread = None
-    _beat_thread = None
-    _beat_service = None
-    logger.info("[EmbeddedCelery] Embedded Celery stopped")
+        still_alive = (_worker_thread is not None and _worker_thread.is_alive()) or (
+            _beat_thread is not None and _beat_thread.is_alive()
+        )
+        if not (_worker_thread and _worker_thread.is_alive()):
+            _worker_thread = None
+        if not (_beat_thread and _beat_thread.is_alive()):
+            _beat_thread = None
+            _beat_service = None
+        if not still_alive:
+            _embedded_mode_active = False
+            logger.info("[EmbeddedCelery] Embedded Celery stopped")
 
 
 def is_celery_running() -> bool:
-    """Check if embedded Celery is running."""
+    """Check if embedded Celery worker and beat are alive and not in a crash loop."""
     return (
         _worker_thread is not None
         and _worker_thread.is_alive()
         and _beat_thread is not None
         and _beat_thread.is_alive()
+        and not _shutdown_event.is_set()
+        and _worker_ready.is_set()
+        and _beat_running.is_set()
     )

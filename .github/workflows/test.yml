@@ -596,6 +596,13 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: uv sync --dev
+      - name: Verify embedded Celery recovery with Redis
+        working-directory: backend
+        env:
+          REDIS_URL: redis://127.0.0.1:6379/14
+          EMBEDDED_CELERY_ENABLED: "true"
+          SCHEDULED_TASKS_ENABLED: "false"
+        run: uv run python -m e2e_checks.check_embedded_celery
       - name: Verify populated legacy MySQL collaboration permission compatibility
         working-directory: backend
         env:

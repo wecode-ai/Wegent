@@ -1336,6 +1336,11 @@
       "id": "manageBrowserPasswords",
       "module": "browser",
       "text": "在内置浏览器右上角选择「更多 → 密码管理器」，可以搜索、修改或删除本机保存的账号密码。"
+    },
+    {
+      "id": "chooseStartupPage",
+      "module": "settings",
+      "text": "在「设置 → 通用 → 启动时打开」选择主窗口启动时显示的页面。调整固定标签页的顺序不会改变这个选择。"
     }
   ]
 }

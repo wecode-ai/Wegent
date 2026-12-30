@@ -20,7 +20,9 @@
   "paths": [
     "wework/e2e/desktop/modules/cloud-attachment-flow.mjs",
     "wework/e2e/desktop/modules/temporary-chat-file-preview.mjs",
-    "wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs"
+    "wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs",
+    "wework/src/components/layout/workbenchPaneSubmissionCommands.ts",
+    "wework/src/features/workbench/useWorkbenchRuntimeMessaging.ts"
   ],
   "ci": {
     "core": {

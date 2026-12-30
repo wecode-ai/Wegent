@@ -43,7 +43,7 @@ export interface ComposerMessageSequenceTarget {
   pendingHandoff?: boolean
   normalOnly?: boolean
   queue?: ComposerMessageSequenceQueueState
-  createPreparation?: () => (
+  prepare?: (
     batch: RuntimeMessageSequenceBatch,
     drafts: ComposerMessageStep[],
     deviceId?: string
@@ -289,7 +289,6 @@ export function useComposerMessageSequence({
     }
     let acceptedSteps = next.steps
     let failedTransfer: SequenceTransferError | undefined
-    const prepareBatch = target.createPreparation?.()
     let prepared: RuntimeMessageSequenceBatch | undefined
     let boundDeviceId: string | undefined
     const prepare = async (deviceId?: string) => {
@@ -298,7 +297,7 @@ export function useComposerMessageSequence({
       }
       boundDeviceId = deviceId
       if (prepared) return prepared
-      if (!prepareBatch) return batch
+      if (!target.prepare) return batch
       if (failedTransfer) {
         const { stepId, transfer } = failedTransfer
         const replacement = await pickComposerWorkspacePaths(editorContext.workspaceTarget?.path)
@@ -336,7 +335,7 @@ export function useComposerMessageSequence({
           content: drafts[index].content.trim(),
         })),
       }
-      prepared = await prepareBatch(resolvedBatch, drafts, deviceId)
+      prepared = await target.prepare(resolvedBatch, drafts, deviceId)
       return prepared
     }
     const modelSnapshot: { selection?: ModelSelectionConfig | null } = {}
@@ -349,7 +348,14 @@ export function useComposerMessageSequence({
         createdAt: '',
         status: 'sending',
       })),
-      bind => target.submit(batch, prepare, bind, modelSnapshot),
+      (bind, retryTarget: ComposerMessageSequenceTarget = target) =>
+        // Submitting replaces the blank pane. A retry from there must use the pane that is shown now.
+        (retryTarget.scope === target.scope ? retryTarget : target).submit(
+          batch,
+          prepare,
+          bind,
+          modelSnapshot
+        ),
       t('workbench.message_sequence_submit_failed')
     )
     if (!start) return
@@ -375,7 +381,7 @@ export function useComposerMessageSequence({
         steps={visible.steps}
         readStep={readStep}
         getStepEditors={getStepEditors}
-        allowFiles={Boolean(target.createPreparation)}
+        allowFiles={Boolean(target.prepare)}
         normalOnly={target.normalOnly}
         submitDisabledReason={submitDisabledReason}
         disabled={disabled}
@@ -445,7 +451,7 @@ export function useComposerMessageSequence({
         queuedMessages: readSequenceAdmissionMessages(draftOwner, scope),
         guidanceMessages: [],
         queuePaused: Boolean(admission.error),
-        onResumeQueue: target.pendingHandoff ? undefined : admission.retry,
+        onResumeQueue: target.pendingHandoff ? undefined : () => admission.retry(target),
         resumeQueueLabel: t('workbench.message_sequence_retry'),
         onCancelQueuedMessage: id => cancelSequenceAdmissionMessage(draftOwner, scope, id),
         canCancelQueuedMessage: id => admission.followers.has(id),

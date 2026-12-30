@@ -72,10 +72,42 @@ export function useDesktopPaneMessageSequence({
               },
             }
           : undefined,
-      createPreparation: () =>
-        createSequencePreparation(task?.deviceId ?? deviceId, devices, attachmentApi, () =>
-          t('workbench.message_sequence_attachment_unavailable')
-        ),
+      async prepare(batch, drafts, preparationDeviceId) {
+        const uploadedFiles = new Map<string | File, Attachment>()
+        async function upload(file: string | File) {
+          const cached = uploadedFiles.get(file)
+          if (cached) return cached
+          const selected = typeof file === 'string' ? (await readDroppedFiles([file]))[0] : file
+          if (!attachmentApi || !selected) {
+            throw new Error(t('workbench.message_sequence_attachment_unavailable'))
+          }
+          const attachment = await attachmentApi.uploadAttachment(selected)
+          uploadedFiles.set(file, attachment)
+          return attachment
+        }
+
+        const targetDeviceId = preparationDeviceId ?? task?.deviceId ?? deviceId
+        const steps: RuntimeMessageSequenceStep[] = []
+        for (const [index, step] of batch.steps.entries()) {
+          const draft = drafts[index]
+          const records = [...(step.attachments ?? [])]
+          for (const file of [...(draft.attachmentPaths ?? []), ...(draft.files ?? [])]) {
+            records.push(await upload(file))
+          }
+          const { content, attachments } = composeImageMarkupMessage(step.content, records)
+          const transport = targetDeviceId
+            ? await prepareRuntimeAttachmentsForDevice(
+                targetDeviceId,
+                devices,
+                step.attachmentIds,
+                attachments,
+                attachmentApi?.uploadLocalAttachmentToCloud
+              )
+            : { attachments }
+          steps.push({ ...step, content, ...transport })
+        }
+        return { ...batch, steps }
+      },
       async submit(batch, prepare, bind, modelSnapshot) {
         if (task) {
           const prepared = await prepare(task.deviceId)
@@ -106,58 +138,4 @@ export function useDesktopPaneMessageSequence({
     create,
     t,
   ])
-}
-
-function createSequencePreparation(
-  deviceId: string | null | undefined,
-  devices: DeviceInfo[],
-  attachmentApi: WorkbenchServices['attachmentApi'] | undefined,
-  unavailable: () => string
-): ReturnType<NonNullable<ComposerMessageSequenceTarget['createPreparation']>> {
-  // A retry shares completed uploads only with its original submission.
-  const uploadedFiles = new Map<string | File, Attachment>()
-  const preparedSteps = new Map<string, RuntimeMessageSequenceStep>()
-  async function upload(file: string | File) {
-    const cached = uploadedFiles.get(file)
-    if (cached) return cached
-    const selected = typeof file === 'string' ? (await readDroppedFiles([file]))[0] : file
-    if (!attachmentApi || !selected) {
-      throw new Error(unavailable())
-    }
-    const attachment = await attachmentApi.uploadAttachment(selected)
-    uploadedFiles.set(file, attachment)
-    return attachment
-  }
-
-  return async (batch, drafts, preparationDeviceId) => {
-    const targetDeviceId = preparationDeviceId ?? deviceId
-    const steps: RuntimeMessageSequenceStep[] = []
-    for (const [index, step] of batch.steps.entries()) {
-      const key = JSON.stringify([batch.id, targetDeviceId, step.id])
-      const cached = preparedSteps.get(key)
-      if (cached) {
-        steps.push(cached)
-        continue
-      }
-      const draft = drafts[index]
-      const records = [...(step.attachments ?? [])]
-      for (const file of [...(draft.attachmentPaths ?? []), ...(draft.files ?? [])]) {
-        records.push(await upload(file))
-      }
-      const { content, attachments } = composeImageMarkupMessage(step.content, records)
-      const transport = targetDeviceId
-        ? await prepareRuntimeAttachmentsForDevice(
-            targetDeviceId,
-            devices,
-            step.attachmentIds,
-            attachments,
-            attachmentApi?.uploadLocalAttachmentToCloud
-          )
-        : { attachments }
-      const prepared = { ...step, content, ...transport }
-      preparedSteps.set(key, prepared)
-      steps.push(prepared)
-    }
-    return { ...batch, steps }
-  }
 }

@@ -40,7 +40,7 @@ use chrono::NaiveDateTime;
 use serde_json::Value;
 
 use crate::ProjectsState;
-use crate::auth::SessionUser;
+use crate::flexible_auth::SessionOrApiKeyUser;
 use crate::http_compat::FastApiError;
 
 use super::{
@@ -52,10 +52,13 @@ use request::{Field, ProjectUpdateRequest};
 
 /// `PUT /api/projects/{project_id}`: the update free function, injecting the
 /// process-lifetime application state.
+///
+/// Dual authentication (JWT session or personal API key); both credentials
+/// resolve the same owner row, so the update's ownership check is unchanged.
 #[brz_http_server::put("/api/projects/:project_id")]
 pub(super) async fn update_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: SessionOrApiKeyUser,
     project_id: i64,
     client_origin: Option<String>,
     body: Value,
@@ -158,12 +161,12 @@ fn update_columns(project: &ProjectRow, update: &ProjectUpdateRequest) -> Vec<Up
 /// columns, refresh, commit, count, and render `ProjectResponse`.
 async fn update_project_inner(
     state: &Arc<ProjectsState>,
-    user: &SessionUser,
+    user: &SessionOrApiKeyUser,
     project_id: i64,
     client_origin: &str,
     update: &ProjectUpdateRequest,
 ) -> Result<Response, FastApiError> {
-    let user_id = i64::from(user.0.id);
+    let user_id = i64::from(user.id);
 
     // The labeled `query.first()` read; a missing project is a 404 before any
     // write.

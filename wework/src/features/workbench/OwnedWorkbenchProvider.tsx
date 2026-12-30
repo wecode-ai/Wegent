@@ -187,6 +187,7 @@ export function OwnedWorkbenchProvider({
     draftStore,
     goalDraftActiveByScope,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     initialStandaloneChatKey,
     persistStandaloneChatKey,
   } = useWorkspaceTabDraftInput(workspaceTabId, ownershipKey)
@@ -916,6 +917,7 @@ export function OwnedWorkbenchProvider({
     goalDraftActiveByScope,
     personalHomeTaskDraftStore,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     models: conversationModels,
     activeModelDeviceId,
     modelProviderInstances: modelSelection.providerInstances,
@@ -974,6 +976,7 @@ export function OwnedWorkbenchProvider({
     handleFileSelectForScope: attachmentSelection.handleFileSelectForScope,
     addExistingAttachment: attachmentSelection.addExistingAttachment,
     addExistingAttachmentForScope: attachmentSelection.addExistingAttachmentForScope,
+    mergeAttachmentsForScope: attachmentSelection.mergeAttachmentsForScope,
     replaceImageAttachmentForScope: attachmentSelection.replaceImageAttachmentForScope,
     getAttachment: attachmentSelection.getAttachment,
     getAttachmentForScope: attachmentSelection.getAttachmentForScope,
