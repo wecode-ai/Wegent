@@ -7,6 +7,7 @@ import {
   replaceTurnItem,
 } from './runtime-turn-item-index'
 import {
+  isRuntimeRateLimitWaitBlock,
   RUNTIME_RECONNECTING_TOOL_NAME,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
 } from "./runtime-turn-helpers";
@@ -19,6 +20,7 @@ import type { RuntimePaneMessageAction } from "./runtime-conversation";
 import { retainLivePrefix } from './runtime-turn-projection'
 import {
   appendHistory,
+  createLastHistoryIndex,
   copyHistory,
   lastHistoryIndex as findLastIndex,
   historyPrefix,
@@ -474,6 +476,23 @@ export function hasVisibleAssistantText(item: RuntimeConversationItem): boolean 
 }
 
 const withoutActiveReconnect = new WeakSet<RuntimeConversationItem[]>();
+
+// Both turns and their items share immutable history. Cache negative lookups
+// at both levels, but always check the live tail for a newly settled wait.
+const lastRateLimitBlock = createLastHistoryIndex<RuntimeConversationItem>(
+  item => item.type === 'block' && isRuntimeRateLimitWaitBlock(item.block)
+)
+
+const lastRateLimitTurn = createLastHistoryIndex<RuntimeConversationTurn>(
+  turn =>
+    (turn.status === 'streaming' || turn.status === 'pending') &&
+    !withoutActiveReconnect.has(turn.items) &&
+    lastRateLimitBlock(turn.items) >= 0
+)
+
+export function hasRuntimeRateLimitWait(turns: RuntimeConversationTurn[]) {
+  return lastRateLimitTurn(turns) >= 0
+}
 
 function retainSettledReconnects(
   before: RuntimeConversationItem[],

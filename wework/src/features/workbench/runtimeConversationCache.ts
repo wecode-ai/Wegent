@@ -34,6 +34,7 @@ import {
   appendRuntimeConversationGuidance,
   excludeSupersededTurns,
   findHistoryTurn,
+  findTurnItem,
   removeHistoryTurn,
   hasStartedTurnForMessage,
   mergeRuntimeConversationTurns,
@@ -1232,7 +1233,7 @@ function isStreamingConversationAction(
     return true
 
   const turn = turns[findHistoryTurn(turns, action.subtaskId, 'last')]
-  const item = turn?.items.find(item => item.id === action.blockId)
+  const item = turn?.items[findTurnItem(turn.items, action.blockId)]
   return item?.type === 'block' && isStreamingTextBlock(item.block)
 }
 

@@ -247,6 +247,8 @@ export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
     return latest < 0 ? (previous ?? -1) : history.length - rows.length + latest
   })
   return (rows: T[]) => {
+    if (rows.length === 0) return -1
+    if (rows.length === 1) return matches(rows[0]) ? 0 : -1
     // A live hit supersedes every older match, even on a cold snapshot.
     const tail = appends.get(rows)?.tail as T[] | undefined
     if (tail) {
