@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
 import { verifyTemporaryChatCacheRecovery } from './temporary-chat-cache-recovery.mjs'
 import { withProjectRenderer } from './project-create-test-utils.mjs'
+import { reloadMainWindow } from './workspace-flows.mjs'
 import {
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -15,6 +16,7 @@ import {
   findOwnedRuntimeTask,
 } from './workspace-attachment-evidence.mjs'
 import {
+  ACTIVE_WORKBENCH_SELECTOR,
   ATTACHMENT_ONLY_FILENAME,
   CLOUD_DEVICE_ID,
   COMPOSER_READY_STABILITY_MS,
@@ -26,6 +28,7 @@ import {
   PASTED_ZIP_COMPLETION_TEXT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
+  fetchJson,
   join,
   mkdir,
   resultDir,
@@ -33,6 +36,9 @@ import {
   withTimeout,
   writeFile,
 } from './shared.mjs'
+
+// Before the first message the composer names only the project space of the chosen Issue.
+const PROJECT_SPACE_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} button[data-testid="project-space-context-pill"]`
 
 export function createCloudAttachmentVerification({
   cloudEnvironment,
@@ -44,6 +50,7 @@ export function createCloudAttachmentVerification({
 }) {
   let projectSourceKey = null
   let previousTasks
+  let selectedIssue
   const selection = { projectUiId, deviceId: CLOUD_DEVICE_ID, workspacePath }
   return {
     prepareConversation: async () => {
@@ -62,6 +69,11 @@ export function createCloudAttachmentVerification({
       }
       previousTasks = new Set(workspace.tasks.map(task => task.taskId))
       projectSourceKey = projectWork.project.key
+      if (!selectedIssue) {
+        selectedIssue = await createIssue(cloudEnvironment)
+        // The app lists the project spaces once, so it must reload to offer the new one.
+        await reloadMainWindow(control, 'The app did not reload with the new project space')
+      }
       await prepareCloudAttachmentConversation(control, composerSelector, projectRowSelector, {
         projectUiId,
         deviceId: CLOUD_DEVICE_ID,
@@ -113,7 +125,13 @@ export function createCloudAttachmentVerification({
       await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
     },
     verifyRejectedAttachmentRecovery: async () => {
+      await selectIssueForNewTask(control, selectedIssue)
       await verifyRejectedAttachmentRecovery({ composerSelector, control })
+      await control.command('waitFor', PROJECT_SPACE_SELECTOR, {
+        text: selectedIssue.projectName,
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
       const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       assertCloudAttachmentProjectSelection(snapshot.workbench, selection)
       const { workspace } = findOwnedRuntimeProject(
@@ -131,8 +149,16 @@ export function createCloudAttachmentVerification({
         'A rejected attachment changed the cloud project task list'
       )
     },
-    verifyRetriedTask: () =>
-      readCloudProjectTask(control, cloudEnvironment, workspacePath, previousTasks),
+    verifyRetriedTask: async () => {
+      const task = await readCloudProjectTask(
+        control,
+        cloudEnvironment,
+        workspacePath,
+        previousTasks
+      )
+      await waitForTaskIssue(cloudEnvironment, task, selectedIssue)
+      return task
+    },
     verifySubmittedTask: () => readCloudProjectTask(control, cloudEnvironment, workspacePath),
     verifyTaskAttachments: async tasks => {
       const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
@@ -161,6 +187,63 @@ export function createCloudAttachmentVerification({
       )
     },
   }
+}
+
+function requestCloud(cloudEnvironment, path, options = {}) {
+  return fetchJson(`${cloudEnvironment.backendUrl}${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${cloudEnvironment.authToken}`,
+      'Content-Type': 'application/json',
+    },
+  })
+}
+
+async function createIssue(cloudEnvironment) {
+  const create = (path, values) =>
+    requestCloud(cloudEnvironment, path, { method: 'POST', body: JSON.stringify(values) })
+  const project = await create('/api/v1/cloud-projects', { name: 'Attachment recovery project' })
+  const issue = await create(`/api/v1/cloud-projects/${project.id}/loop-items`, {
+    title: 'Issue kept after a rejected attachment',
+  })
+  return { id: issue.id, projectId: project.id, projectName: project.name }
+}
+
+async function selectIssueForNewTask(control, issue) {
+  await control.command('clickWhenEnabled', PROJECT_SPACE_SELECTOR)
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="work-item-context-menu"] [data-project-space-key="backend:${issue.projectId}"]`
+  )
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="task-board-association-item-${issue.id}"]`
+  )
+  await control.command('waitFor', PROJECT_SPACE_SELECTOR, {
+    text: issue.projectName,
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+}
+
+async function waitForTaskIssue(cloudEnvironment, task, issue) {
+  const query = new URLSearchParams({ device_id: task.deviceId, task_id: task.taskId })
+  const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
+  let bound
+  let lastError
+  while (!bound && Date.now() < deadline) {
+    try {
+      bound = await requestCloud(cloudEnvironment, `/api/v1/runtime-tasks/loop-item?${query}`)
+    } catch (error) {
+      // The task can be visible before its Issue link is saved.
+      lastError = error
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+  }
+  if (!bound) {
+    throw new Error('The retried task did not keep the selected Issue', { cause: lastError })
+  }
+  assert.equal(bound.id, issue.id, 'The retried task joined a different Issue')
 }
 
 async function verifyRejectedAttachmentRecovery({ composerSelector, control }) {
