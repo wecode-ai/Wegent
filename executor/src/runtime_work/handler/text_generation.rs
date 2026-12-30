@@ -132,6 +132,8 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(json!({"suggestion": null}));
         }
+        let style_guidance = self.effective_reply_prediction_style_guidance().await;
+        let learning_enabled = style_guidance.is_some();
         let prediction = self.store.read_loaded_task(&local_task_id, |source| {
             // Prediction needs a persisted, idle Codex rollout. Missing links are
             // not discovered here because prediction does not create conversations.
@@ -161,12 +163,32 @@ impl RuntimeWorkRpcHandler {
             } else {
                 runtime_model_request(source, &payload)
             };
-            Some(request.map(|request| (thread_id, expected_turn_id, request, scoped)))
+            let raw_assistant_tail = if learning_enabled {
+                super::reply_prediction_learning::copy_raw_assistant_tail_window(source)
+            } else {
+                String::new()
+            };
+            let task_kind = if learning_enabled {
+                super::reply_prediction_learning::infer_prediction_task_kind(source)
+            } else {
+                String::new()
+            };
+            Some(request.map(|request| {
+                (
+                    thread_id,
+                    expected_turn_id,
+                    request,
+                    scoped,
+                    raw_assistant_tail,
+                    task_kind,
+                )
+            }))
         });
         let Some(prediction) = prediction.flatten() else {
             return Ok(json!({"suggestion": null}));
         };
-        let (thread_id, expected_turn_id, mut request, scoped) = prediction?;
+        let (thread_id, expected_turn_id, mut request, scoped, raw_assistant_tail, task_kind) =
+            prediction?;
         self.require_device_task_address(&local_task_id, Some(&thread_id))?;
         self.apply_backend_connection(&mut request);
         // Concurrent windows can request suggestions for the same source.
@@ -194,20 +216,39 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        let style_prompt = style_guidance
+            .as_ref()
+            .map(|style| style.guidance.as_str())
+            .filter(|text| !text.is_empty());
         let client = self
             .codex_app_server
             .for_request(&request)
             .map_err(|error| AppIpcError::new("model_transport_failed", error))?;
-        client
+        let response = client
             .predict_reply(
                 &thread_id,
                 expected_turn_id.as_deref(),
                 &request,
                 credentials,
+                style_prompt,
                 cancellation,
             )
             .await
-            .map_err(|error| AppIpcError::new("model_request_failed", error))
+            .map_err(|error| AppIpcError::new("model_request_failed", error))?;
+        if let Some(style) = style_guidance {
+            if let Some(suggestion) = response["suggestion"].as_str() {
+                self.record_pending_reply_prediction(
+                    &local_task_id,
+                    expected_turn_id,
+                    suggestion,
+                    raw_assistant_tail,
+                    task_kind,
+                    style.profile_version,
+                    style.sample_epoch,
+                );
+            }
+        }
+        Ok(response)
     }
 
     pub(super) fn cancel_text_generation(&self, payload: Value) -> Result<Value, AppIpcError> {
