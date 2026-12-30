@@ -286,14 +286,17 @@ async function verifyOfflineRemoteProjectRemoval({
   await waitForControlValue(
     control,
     '[data-testid="device-folder-path-input"]',
-    join(resultDir, 'remote-docker-executor-home'),
-    'The offline-removal picker did not load the remote Docker executor home'
+    join(resultDir, 'remote-docker-executor-home', '.wegent', 'workspace', 'projects'),
+    'The offline-removal picker did not open the Docker projects directory'
   )
   await control.command('fill', '[data-testid="device-folder-path-input"]', {
     value: workspacePath,
   })
   await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
   await waitForFolderPathReady(control, workspacePath)
+  await control.command('waitFor', '[data-testid="docker-project-storage-warning"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
   await waitForSingleProjectByTitle(
     control,
@@ -800,11 +803,15 @@ export async function verifyRemoteDockerCommandFlow(
     await waitForControlValue(
       control,
       '[data-testid="remote-project-git-parent-input"]',
-      existingHome,
-      'The Git form did not load the original device home'
+      join(existingHome, '.wegent', 'workspace', 'projects'),
+      'The Git form did not default to the original Docker device data volume'
     )
     await control.command('fill', '[data-testid="remote-project-git-parent-input"]', {
       value: join(existingHome, 'projects'),
+    })
+    await control.command('waitFor', '[data-testid="docker-project-storage-warning"]', {
+      text: join(existingHome, '.wegent', 'workspace', 'projects'),
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
     await control.command('clickWhenEnabled', '[data-testid="remote-project-add-device"]')
     await control.command('waitFor', '[data-testid="standalone-folder-no-device"]')
@@ -914,6 +921,10 @@ export async function verifyRemoteDockerCommandFlow(
       generatedDevice.home,
       'The Git form kept the previous device directory after onboarding'
     )
+    await control.command('waitFor', '[data-testid="docker-project-storage-warning"]', {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     await control.command('clickWhenEnabled', '[data-testid="remote-project-source-back"]')
     await control.command('waitFor', '[data-testid="remote-project-source-existing"]')
     assert.equal(
@@ -1446,7 +1457,7 @@ async function verifyCloudProjectFlow(
   await waitForControlValue(
     control,
     '[data-testid="device-folder-path-input"]',
-    join(resultDir, 'remote-docker-executor-home'),
+    join(resultDir, 'remote-docker-executor-home', '.wegent', 'workspace', 'projects'),
     'The remote Docker device was not selectable from the real desktop device picker'
   )
   await captureVerificationScreenshot(control, 'cloud-01-remote-docker-device-selected.png')
