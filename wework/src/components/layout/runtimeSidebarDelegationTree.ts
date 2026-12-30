@@ -1,9 +1,9 @@
-import { getRuntimeTaskReminderItemKey } from '@/features/workbench/runtimeTaskReminders'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeTaskSummary } from '@/types/api'
 import { getRuntimeTaskSortableId, isRuntimeTaskWaiting } from './desktopSidebarHelpers'
 import {
+  regularSidebarTasks,
   getRuntimeSidebarTaskItems,
   getRuntimeTaskAddress,
   getVisibleRuntimeSidebarTaskItems,
@@ -104,9 +104,9 @@ export function getCachedProjectDelegationGroups(
   ) {
     return cached.groups
   }
-  const items = getRuntimeSidebarTaskItems(deviceWorkspaces).filter(
-    ({ workspace, task }) =>
-      !task.pinned && !collapsedReadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
+  const items = regularSidebarTasks(
+    getRuntimeSidebarTaskItems(deviceWorkspaces),
+    collapsedReadTaskKeys
   )
   const groups = buildRuntimeSidebarDelegationGroups(items, aliases, containerKey)
   projectDelegationGroupCache.set(deviceWorkspaces, {

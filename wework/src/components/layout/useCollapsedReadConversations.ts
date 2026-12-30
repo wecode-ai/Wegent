@@ -11,8 +11,9 @@ interface CollapsedReadConversations {
 
 export function useCollapsedReadConversations(
   scope: string,
-  taskKeys: ReadonlySet<string>,
-  staticKeepVisibleTaskKeys: ReadonlySet<string>
+  readCollapsibleKeys: () => ReadonlySet<string>,
+  unread: ReadonlySet<string>,
+  selected?: string | null
 ) {
   const lifecycleStore = useRuntimeTaskLifecycleReadStore()
   const [snapshot, setSnapshot] = useState<CollapsedReadConversations>(() => ({
@@ -20,51 +21,42 @@ export function useCollapsedReadConversations(
     keys: new Set(),
   }))
   const hasCollapsedKeys = snapshot.scope === scope && snapshot.keys.size > 0
-  const { busyTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(hasCollapsedKeys)
-  let current = snapshot
-  if (snapshot.scope !== scope) {
-    current = { scope, keys: new Set() }
-  } else if (
-    hasCollapsedKeys &&
-    [...snapshot.keys].some(
-      key =>
-        staticKeepVisibleTaskKeys.has(key) ||
-        busyTaskKeys.has(key) ||
-        waitingTaskKeys.has(key) ||
-        !taskKeys.has(key)
-    )
-  ) {
-    // Once a conversation returns, becoming read or idle must not hide it again until
-    // the next explicit collapse action.
-    current = {
-      scope,
-      keys: new Set(
-        [...snapshot.keys].filter(
-          key =>
-            taskKeys.has(key) &&
-            !staticKeepVisibleTaskKeys.has(key) &&
-            !busyTaskKeys.has(key) &&
-            !waitingTaskKeys.has(key)
-        )
-      ),
-    }
-  }
+  const lifecycleSnapshot = useRuntimeTaskSidebarSnapshot(hasCollapsedKeys)
+  const filterKeys = useCallback(
+    (keys: ReadonlySet<string>, live: typeof lifecycleSnapshot) => {
+      const candidates = readCollapsibleKeys()
+      const keep = (key: string) =>
+        key !== selected &&
+        !unread.has(key) &&
+        candidates.has(key) &&
+        !live.busyTaskKeys.has(key) &&
+        !live.waitingTaskKeys.has(key)
+      let remaining: Set<string> | undefined
+      for (const key of keys) {
+        if (keep(key)) continue
+        remaining ??= new Set(keys)
+        remaining.delete(key)
+      }
+      return remaining ?? keys
+    },
+    [readCollapsibleKeys, selected, unread]
+  )
+  // Once a conversation returns, it stays visible until the next explicit collapse.
+  const keys = hasCollapsedKeys ? filterKeys(snapshot.keys, lifecycleSnapshot) : snapshot.keys
+  const current =
+    snapshot.scope !== scope
+      ? { scope, keys: new Set<string>() }
+      : keys === snapshot.keys
+        ? snapshot
+        : { scope, keys }
   if (current !== snapshot) setSnapshot(current)
 
   const collapseReadConversations = useCallback(() => {
-    const liveSidebar = lifecycleStore.getSidebarSnapshot()
     setSnapshot({
       scope,
-      keys: new Set(
-        [...taskKeys].filter(
-          key =>
-            !staticKeepVisibleTaskKeys.has(key) &&
-            !liveSidebar.busyTaskKeys.has(key) &&
-            !liveSidebar.waitingTaskKeys.has(key)
-        )
-      ),
+      keys: filterKeys(readCollapsibleKeys(), lifecycleStore.getSidebarSnapshot()),
     })
-  }, [lifecycleStore, scope, taskKeys, staticKeepVisibleTaskKeys])
+  }, [lifecycleStore, scope, readCollapsibleKeys, filterKeys])
   const expandReadConversations = useCallback(
     (keys?: ReadonlySet<string>) => {
       setSnapshot(previous => ({
