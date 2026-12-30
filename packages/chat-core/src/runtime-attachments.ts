@@ -29,7 +29,9 @@ export function remoteAttachmentIds(attachments: Attachment[]): number[] {
 // Symbols survive in-memory message copies without putting promises into persisted JSON.
 const attachmentPreparation = Symbol('attachmentPreparation')
 const preparationFile = Symbol('preparationFile')
+const preparationInFlight = Symbol('preparationInFlight')
 type PreparingAttachment = Attachment & {
+  [preparationInFlight]?: () => Promise<Attachment | undefined> | undefined
   [attachmentPreparation]?: () => Promise<Attachment>
   [preparationFile]?: File
 }
@@ -67,12 +69,13 @@ function pendingAttachment(
 ): PreparingAttachment {
   const { name, type, size } = metadata
   let ready: Promise<Attachment> | undefined
+  let settled: Promise<Attachment | undefined> | undefined
   const retryable = typeof prepare === 'function'
   const start = () => {
     if (ready) return ready
     attachment.status = 'uploading'
     ready = retryable ? Promise.resolve().then(prepare) : prepare
-    void ready.then(
+    settled = ready.then(
       result => {
         delete attachment[preparationFile]
         const prepared = Object.assign(attachment, {
@@ -87,6 +90,8 @@ function pendingAttachment(
       () => {
         attachment.status = 'failed'
         if (retryable) ready = undefined
+        settled = undefined
+        return undefined
       }
     )
     return ready
@@ -100,6 +105,7 @@ function pendingAttachment(
     created_at: new Date().toISOString(),
     status: 'uploading',
     [attachmentPreparation]: start,
+    [preparationInFlight]: () => settled,
     [preparationFile]: retryFile,
   }
   if (typeof prepare !== 'function') start()
@@ -121,6 +127,16 @@ export async function resolvePreparingAttachments(
       return attachment
     })
   )
+}
+
+/**
+ * The started preparation, or undefined when none is running. It resolves to undefined on
+ * failure. Unlike resolving the attachment, this never starts a preparation.
+ */
+export function runningAttachmentPreparation(
+  attachment: Attachment
+): Promise<Attachment | undefined> | undefined {
+  return (attachment as PreparingAttachment)[preparationInFlight]?.()
 }
 
 export function failedPreparationFile(attachment: Attachment): File | undefined {

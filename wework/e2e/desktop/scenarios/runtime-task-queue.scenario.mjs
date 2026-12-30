@@ -571,6 +571,24 @@ export function createDesktopScenario({
             `${refreshedSidebarSelector} [data-testid="${task.rowTestId}"]`,
             { visible: refreshedSidebarVisible }
           ),
+        async activateTaskAfterReload(task) {
+          // The sidebar mounts again while the reloaded workbench restores its tabs.
+          await control.command(
+            'waitFor',
+            `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="projects-section-toggle"]`,
+            { stableMs: 1000, timeoutMs: uiTimeoutMs }
+          )
+          const sidebar = await ensureProjectExpandedInActiveSidebar(control, {
+            projectId: createdProjectId,
+            timeoutMs: uiTimeoutMs,
+          })
+          const row = `${sidebar.sidebarSelector} [data-testid="${task.rowTestId}"]`
+          await control.command('waitFor', row, {
+            timeoutMs: uiTimeoutMs,
+            visible: sidebar.requireVisible,
+          })
+          await control.command('click', row, { visible: sidebar.requireVisible })
+        },
         waitForCompletedTask: taskId =>
           waitForCompletedRuntimeTaskThread(control, taskId, uiTimeoutMs),
         captureScreenshot,

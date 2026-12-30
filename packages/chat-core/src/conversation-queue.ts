@@ -59,6 +59,8 @@ export interface QueuedWorkbenchMessage {
   awaitingGuidanceAcceptance?: boolean
   createdAt: string
   error?: string
+  /** Why a message restored after a reload needs the user. Translated where it is shown. */
+  restoreIssue?: 'unconfirmed' | 'attachment_missing'
   notice?: string
 }
 

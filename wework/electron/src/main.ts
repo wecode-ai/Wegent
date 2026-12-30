@@ -1445,7 +1445,10 @@ async function openWorkspaceWindow(input: {
   })
   workspaceWindow.on('closed', () => {
     if (workspaceWindows.get(input.label) === workspaceWindow) {
-      if (closedByUser) void returnWindowTabsToMain(input.label)
+      if (closedByUser) {
+        void returnWindowTabsToMain(input.label)
+        void forgetWindowQueuedFollowUps(input.label)
+      }
       workspaceWindows.delete(input.label)
     }
     menuCapabilities.delete(input.label)
@@ -1469,6 +1472,20 @@ async function returnWindowTabsToMain(windowLabel: string): Promise<void> {
     if (updated) desktopHostEvents.publish('preferences.changed', updated)
   } catch (error) {
     console.error(`[workspace-window] failed to return pinned tabs from ${windowLabel}`, error)
+  }
+}
+
+/**
+ * A closed window's label is not used again, so its queued follow-ups could never be restored.
+ * The renderer owns the key format: see runtimeConversationQueuePersistence.ts.
+ */
+async function forgetWindowQueuedFollowUps(windowLabel: string): Promise<void> {
+  try {
+    await rendererStorage?.removeByPrefix(
+      `wework.queuedFollowUps.v1:${encodeURIComponent(windowLabel)}:`
+    )
+  } catch (error) {
+    console.error(`[workspace-window] failed to remove queued messages of ${windowLabel}`, error)
   }
 }
 
