@@ -50,6 +50,8 @@ pub(crate) fn investigation_matches(root: &Value, batch: &Value) -> bool {
             .as_i64()
             .is_some_and(|id| id > question.as_i64().unwrap_or_default())
         && answer["comment_id"] == root["manager_reply_comment_id"]
+        && (batch["manager_reply_comment_id"].is_null()
+            || batch["manager_reply_comment_id"] == answer["comment_id"])
         && answer["question"]["question_id"] == *question
 }
 

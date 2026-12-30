@@ -17,7 +17,10 @@ impl DecisionReply {
                 Some(answer) => {
                     answer["execution_id"] == self.execution && answer["comment_id"] == self.comment
                 }
-                None => root["investigation_comment_id"] == self.comment,
+                None => {
+                    root["manager_reply_comment_id"] == self.comment
+                        && root["pending_reply"].is_null()
+                }
             };
         if self.comment <= root_id
             || (self.comment
@@ -217,6 +220,14 @@ fn retained_progress_reply_can_continue_once_after_investigation() {
             .admit_investigation(&mut root, 9, "duplicate", None)
             .is_err()
     );
+    let newer = DecisionReply {
+        execution: 17,
+        comment: 15,
+    };
+    newer
+        .admit_investigation(&mut root, 9, "other", None)
+        .unwrap();
+    assert!(newer.claim(&mut root, 9, "active").is_err());
     reply
         .admit_plan(&mut root, 9, "active", "next", None)
         .unwrap();

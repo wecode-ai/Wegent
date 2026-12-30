@@ -16,7 +16,13 @@ fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str
     // These providers bind the request at launch and clear completed_at in
     // the same store update. A queued request has no terminal receipt yet.
     if matches!(task.runtime.as_str(), "claude_code" | "acp") {
-        if handle["lastTurnId"] != request || task.completed_at.is_none() {
+        if request.is_empty() || handle["lastTurnId"] != request {
+            return None;
+        }
+        if task.status == "interrupted" && task.turn_status.as_deref() == Some("interrupted") {
+            return Some("cancelled");
+        }
+        if task.completed_at.is_none() {
             return None;
         }
         return match task.status.as_str() {
@@ -1570,7 +1576,25 @@ mod outcome_tests {
                     .unwrap();
             task.running = false;
             saved.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), Some("cancelled"));
+            assert_eq!(manager_outcome(&task, "request"), None);
+            task.running = true;
+            let mut current = tail.clone();
+            current["turnId"] = json!("next");
+            let committed =
+                PersistedLocalExecution::from_runtime_with_latest_message(&task, Some(&current))
+                    .unwrap();
+            task.running = false;
+            committed.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), Some("completed"));
+            let legacy: PersistedLocalExecution =
+                serde_json::from_value(json!({"status":"done","completed_at":1})).unwrap();
+            task.runtime_handle["messages"] = json!([tail]);
+            legacy.clone().restore(&mut task);
             assert_eq!(manager_outcome(&task, "next"), None);
+            task.runtime_handle["messages"] = json!([current]);
+            legacy.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), Some("completed"));
             previous.restore(&mut task);
             assert_eq!(manager_outcome(&task, "next"), None);
         }

@@ -390,6 +390,12 @@ fn only_investigation_may_resume_with_unchanged_confirmation() {
     assert!(!resume_allowed(&answered, &batch));
     let mut admitted = json!({"manager_reply_execution_id":5,"manager_reply_comment_id":6,"manager_answer":{"execution_id":5,"comment_id":6,"question":{"question_id":3}}});
     assert!(resume_allowed(&admitted, &batch));
+    batch["manager_reply_execution_id"] = json!(4);
+    batch["manager_reply_comment_id"] = json!(6);
+    assert!(resume_allowed(&admitted, &batch));
+    batch["manager_reply_comment_id"] = json!(7);
+    assert!(!resume_allowed(&admitted, &batch));
+    batch["manager_reply_comment_id"] = json!(6);
     admitted["manager_answer"]["question"]["question_id"] = json!(2);
     assert!(!resume_allowed(&admitted, &batch));
     batch["manager_reply_execution_id"] = json!(2);

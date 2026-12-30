@@ -52,25 +52,10 @@ impl PersistedLocalExecution {
         if !matches!(task.runtime.as_str(), "claude_code" | "acp") {
             return None;
         }
-        // A reused manager conversation can still end with the previous reply.
-        if task.runtime_handle["origin"]["dispatchRole"] == "manager" {
-            return Some(Self {
-                status: if task.running {
-                    "running".into()
-                } else {
-                    task.status.clone()
-                },
-                turn_status: task.turn_status.clone(),
-                completed_at: if task.running {
-                    None
-                } else {
-                    task.completed_at
-                },
-                turn_id: task.runtime_handle["lastTurnId"]
-                    .as_str()
-                    .map(str::to_owned),
-            });
-        }
+        let manager = task.runtime_handle["origin"]["dispatchRole"] == "manager";
+        let turn = task.runtime_handle["lastTurnId"]
+            .as_str()
+            .filter(|id| !id.is_empty());
         // Completion and its message must survive even if the process exits before
         // the separate in-memory execution control has been released.
         // An ACP preparation failure has no new assistant message. The last
@@ -80,37 +65,63 @@ impl PersistedLocalExecution {
             && !task.running
             && task.completed_at.is_some()
             && task.runtime_handle["startupFailure"]["failedAt"].as_i64() == task.completed_at;
-        if let Some(message) = latest_message.filter(|_| !failed_before_launch) {
-            let status = message.get("status").and_then(serde_json::Value::as_str);
-            if message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
-                && matches!(status, Some("done" | "failed" | "cancelled"))
-            {
-                return Some(Self {
-                    status: status.unwrap().to_owned(),
-                    turn_status: Some(
-                        match status.unwrap() {
-                            "done" => "completed",
-                            other => other,
-                        }
-                        .to_owned(),
-                    ),
-                    turn_id: None,
-                    completed_at: message
-                        .get("completedAt")
-                        .and_then(serde_json::Value::as_i64)
-                        .or(task.completed_at),
-                });
+        if !failed_before_launch {
+            if let Some(receipt) = latest_message.and_then(|message| {
+                Self::terminal_message(
+                    message,
+                    if manager { Some(turn?) } else { None },
+                    task.completed_at,
+                )
+            }) {
+                return Some(receipt);
             }
         }
+        let running = manager && task.running;
         Some(Self {
-            status: task.status.clone(),
+            status: if running {
+                "running".into()
+            } else {
+                task.status.clone()
+            },
             turn_status: task.turn_status.clone(),
-            completed_at: task.completed_at,
-            turn_id: None,
+            completed_at: if running { None } else { task.completed_at },
+            turn_id: if manager {
+                turn.map(str::to_owned)
+            } else {
+                None
+            },
         })
     }
 
-    pub(super) fn restore(self, task: &mut RuntimeTaskLink) {
+    fn terminal_message(
+        message: &serde_json::Value,
+        turn: Option<&str>,
+        completed_at: Option<i64>,
+    ) -> Option<Self> {
+        let status = message["status"].as_str()?;
+        let timestamp = message["completedAt"].as_i64();
+        if message["role"] != "assistant"
+            || !matches!(status, "done" | "failed" | "cancelled")
+            || turn.is_some_and(|id| message["turnId"] != id || timestamp.is_none())
+        {
+            return None;
+        }
+        Some(Self {
+            status: status.into(),
+            turn_status: Some(
+                if status == "done" {
+                    "completed"
+                } else {
+                    status
+                }
+                .into(),
+            ),
+            completed_at: timestamp.or(completed_at),
+            turn_id: turn.map(str::to_owned),
+        })
+    }
+
+    pub(super) fn restore(mut self, task: &mut RuntimeTaskLink) {
         if task.status == "archived" {
             return;
         }
@@ -143,11 +154,24 @@ impl PersistedLocalExecution {
             if task.running {
                 return;
             }
-            if self.turn_id.as_deref().is_none_or(str::is_empty)
-                || self.turn_id.as_deref() != task.runtime_handle["lastTurnId"].as_str()
-            {
+            let turn = task.runtime_handle["lastTurnId"]
+                .as_str()
+                .filter(|id| !id.is_empty());
+            // Older snapshots need independent evidence from the committed reply.
+            if self.turn_id.is_none() {
+                if let Some(receipt) = turn.and_then(|id| {
+                    Self::terminal_message(
+                        task.runtime_handle["messages"].as_array()?.last()?,
+                        Some(id),
+                        None,
+                    )
+                }) {
+                    self = receipt;
+                }
+            }
+            if turn.is_none() || self.turn_id.as_deref() != turn {
                 task.status = "interrupted".into();
-                task.turn_status = Some("interrupted".into());
+                task.turn_status = None;
                 task.completed_at = None;
                 return;
             }

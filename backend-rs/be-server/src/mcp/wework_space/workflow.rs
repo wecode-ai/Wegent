@@ -406,9 +406,16 @@ async fn admit(
         if let Some(reply) = manager.reply() {
             if investigation {
                 data["investigation_execution_id"] = json!(reply.execution);
-                data["investigation_question_id"] = root["pending_reply"]["question_id"].clone();
+                data["investigation_comment_id"] = json!(reply.comment);
+                data["investigation_question_id"] = root
+                    .get("pending_reply")
+                    .filter(|q| q.is_object())
+                    .unwrap_or(&root["manager_answer"]["question"])["question_id"]
+                    .clone();
                 data["manager_reply_execution_id"] = root["manager_reply_execution_id"].clone();
-                data["manager_reply_comment_id"] = root["manager_reply_comment_id"].clone();
+                if !root["pending_reply"].is_object() {
+                    data["manager_reply_comment_id"] = root["manager_reply_comment_id"].clone();
+                }
             } else {
                 reply.hand_back(&mut root, &mut data);
             }

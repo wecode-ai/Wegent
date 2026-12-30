@@ -331,13 +331,14 @@ impl Manager {
                  AND (r.metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
                       OR (r.metadata->'$.manager_answer' IS NULL
                           AND r.metadata->'$.pending_reply' IS NULL
-                          AND b.metadata->'$.investigation_execution_id'=r.metadata->'$.manager_reply_execution_id'
+                          AND b.metadata->'$.manager_reply_execution_id'=r.metadata->'$.manager_reply_execution_id'
                           AND b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_reply_comment_id'
-                          AND b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.investigation_comment_id'))
+                          AND b.metadata->'$.investigation_comment_id'=r.metadata->'$.investigation_comment_id'))
                  AND r.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
                  AND (b.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
                       OR (CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)>0
                           AND b.metadata->'$.investigation_question_id'=r.metadata->'$.manager_answer.question.question_id'
+                          AND (b.metadata->'$.manager_reply_comment_id' IS NULL OR b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_answer.comment_id')
                           AND CAST(r.metadata->>'$.manager_reply_comment_id' AS SIGNED)>CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)
                           AND r.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_answer.comment_id'))
                  AND b.metadata->>'$.dispatch_id'=? AND b.metadata->>'$.activity_type'='manager_assignment'
