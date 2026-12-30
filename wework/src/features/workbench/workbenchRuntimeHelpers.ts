@@ -36,7 +36,10 @@ import type {
   User,
 } from '@/types/api'
 import type { RuntimeTaskRoute } from '@/lib/navigation'
-import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
+import {
+  mergeRuntimeTaskPointSnapshot,
+  normalizeRuntimeTaskSummary,
+} from './runtimeTaskLifecycle/projection'
 import { reuseListedIssueIndex } from '@/features/notifications/projectIssueMembership'
 import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 
@@ -246,7 +249,7 @@ export function updateRuntimeWorkTask(
     runtimeWork,
     address,
     (task, workspace) => {
-      const updated = normalizeRuntimeTaskSummary({ ...task, ...updates })
+      const updated = normalizeRuntimeTaskSummary(mergeRuntimeTaskPointSnapshot(task, updates))
       changed.add(getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId }))
       if (updated.taskId !== task.taskId)
         changed.add(
@@ -385,6 +388,17 @@ export function runtimeTaskPinPatch(pinned: boolean): Partial<RuntimeTaskSummary
   return { pinned, ...(!pinned ? { pinnedOrder: undefined } : {}) }
 }
 
+export function mapChanged<T>(items: T[], update: (item: T) => T): T[] {
+  let result = items
+  items.forEach((item, index) => {
+    const updated = update(item)
+    if (item === updated) return
+    if (result === items) result = items.slice()
+    result[index] = updated
+  })
+  return result
+}
+
 export function updateRuntimeWorkTaskPinned(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   request: RuntimeTaskPinRequest,
@@ -423,16 +437,17 @@ export function updateRuntimeWorkTaskPinned(
     return next
   }
 
-  const next = {
-    ...runtimeWork,
-    projects: runtimeWork.projects.map(projectWork => ({
-      ...projectWork,
-      deviceWorkspaces: projectWork.deviceWorkspaces.map(workspace =>
-        updateWorkspace(workspace, projectWork.project.stateDeviceId)
-      ),
-    })),
-    chats: runtimeWork.chats.map(workspace => updateWorkspace(workspace)),
-  }
+  const projects = mapChanged(runtimeWork.projects, project => {
+    const deviceWorkspaces = mapChanged(project.deviceWorkspaces, workspace =>
+      updateWorkspace(workspace, project.project.stateDeviceId)
+    )
+    return deviceWorkspaces === project.deviceWorkspaces
+      ? project
+      : { ...project, deviceWorkspaces }
+  })
+  const chats = mapChanged(runtimeWork.chats, workspace => updateWorkspace(workspace))
+  if (projects === runtimeWork.projects && chats === runtimeWork.chats) return runtimeWork
+  const next = { ...runtimeWork, projects, chats }
   reuseRuntimeTaskLocations(runtimeWork, next)
   reuseListedIssueIndex(runtimeWork, next)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)

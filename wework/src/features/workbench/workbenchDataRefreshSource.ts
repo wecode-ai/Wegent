@@ -81,6 +81,7 @@ import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMa
 import { taskSnapshotReader } from './runtimeTaskLifecycle/projectTaskSnapshot'
 import {
   acceptsRuntimeTaskSidebarState,
+  mergeRuntimeTaskPointSnapshot,
   compareRuntimeTaskSnapshotFreshness,
   normalizeRuntimeTaskSummary,
 } from './runtimeTaskLifecycle/projection'
@@ -213,7 +214,9 @@ function createLocalRuntimeWorkProjection() {
     const entries = byAddress.get(getRuntimeTaskLifecycleKey(address))
     if (!entries) return
     for (const entry of entries) {
-      entry.current = normalizeRuntimeTaskSummary({ ...entry.current, ...task })
+      entry.current = normalizeRuntimeTaskSummary(
+        mergeRuntimeTaskPointSnapshot(entry.current, task)
+      )
       changed(byWorkspace.get(entry.workspace)!, entry.index)
     }
   }

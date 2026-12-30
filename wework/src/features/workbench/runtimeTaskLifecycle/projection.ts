@@ -238,6 +238,27 @@ export function acceptsRuntimeTaskSidebarState(
   return !thread || thread === activeThreadIdOfSnapshot(source)
 }
 
+/** Point reads can omit sidebar ranks. Only inherit them within the same native thread. */
+export function mergeRuntimeTaskPointSnapshot(
+  current: RuntimeTaskSummary,
+  updates: Partial<RuntimeTaskSummary>
+): RuntimeTaskSummary {
+  const merged = { ...current, ...updates }
+  // Resolving an initially unbound task is not a handoff.
+  const segmentChanged =
+    current.activeSegmentId &&
+    updates.activeSegmentId &&
+    current.activeSegmentId !== updates.activeSegmentId
+  const nextThread = (updates.threadId || updates.runtimeHandle) && activeThreadIdOfSnapshot(merged)
+  const previousThread = nextThread && activeThreadIdOfSnapshot(current)
+  if (segmentChanged || (previousThread && nextThread !== previousThread)) {
+    merged.pinned = updates.pinned
+    merged.pinnedOrder = updates.pinned ? updates.pinnedOrder : undefined
+    merged.sidebarOrder = updates.sidebarOrder
+  }
+  return merged
+}
+
 /** A full list can bind another native thread without advancing the execution revision. */
 export function mergeRuntimeTaskListMetadata(
   current: RuntimeTaskSummary,

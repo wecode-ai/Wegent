@@ -27,6 +27,7 @@ import { runtimeWorkspaceMatches, workspaceLookup } from './runtimeWorkspaceInde
 import {
   findRuntimeTaskProjectWork,
   getDefaultProjectDeviceWorkspaceId,
+  mapChanged,
   mergeRuntimeTaskHandles,
 } from './workbenchRuntimeHelpers'
 import {
@@ -244,17 +245,6 @@ class WorkspaceMerge {
       if (pending) merged.push(pending)
     }
   }
-}
-
-function mapChanged<T>(items: T[], update: (item: T) => T): T[] {
-  let result = items
-  items.forEach((item, index) => {
-    const updated = update(item)
-    if (item === updated) return
-    if (result === items) result = items.slice()
-    result[index] = updated
-  })
-  return result
 }
 
 function normalizeRuntimeWorkTasks(work: RuntimeWorkListResponse): RuntimeWorkListResponse {

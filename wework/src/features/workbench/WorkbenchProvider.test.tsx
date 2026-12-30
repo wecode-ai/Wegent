@@ -16793,7 +16793,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       const work = automationTargetWork()
       const workspace = work.projects[0].deviceWorkspaces[0]
       const task = workspace.tasks[0]
-      workspace.tasks = [{ ...task, snapshotRevision: '1', pinned: true, pinnedOrder: 2 }]
+      workspace.tasks = [
+        { ...task, snapshotRevision: '1', pinned: true, pinnedOrder: 2, sidebarOrder: 8 },
+      ]
       const done = chatDoneEvent()
       const settled = {
         ...task,
@@ -16839,6 +16841,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       const sameThread = threadId === task.threadId
       expect(current()?.pinned).toBe(sameThread && !unpin)
       expect(current()?.pinnedOrder).toBe(sameThread && !unpin ? 2 : undefined)
+      expect(current()?.sidebarOrder).toBe(sameThread ? 8 : undefined)
       expect(getRuntimeTask).toHaveBeenCalledTimes(sameThread ? 0 : 1)
       if (!sameThread) {
         // A lagging list still returns the old thread. It must not reclaim the
@@ -16848,6 +16851,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
         expect(current()).toMatchObject({ threadId, snapshotRevision: '4', pinned: false })
         expect(current()?.pinnedOrder).toBeUndefined()
+        expect(current()?.sidebarOrder).toBeUndefined()
         const edit = workbench.setRuntimeTaskPinned({
           deviceId: workspace.deviceId,
           threadId,

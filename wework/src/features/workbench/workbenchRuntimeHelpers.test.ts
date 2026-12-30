@@ -48,7 +48,7 @@ describe('workbenchRuntimeHelpers', () => {
         deviceId: id,
         workspacePath: `/workspace/${id}`,
         available: true,
-        tasks: [{ taskId: 'task', title: 'Original', runtime: 'codex' }],
+        tasks: [{ taskId: 'task', threadId: 'thread', title: 'Original', runtime: 'codex' }],
       })
       const runtimeWork: RuntimeWorkListResponse = {
         projects: ['project-device', 'other-device'].map(id => ({
@@ -76,6 +76,14 @@ describe('workbenchRuntimeHelpers', () => {
       else expect(updated.projects).toBe(runtimeWork.projects)
       expect(runtimeWork.projects[0].deviceWorkspaces[0].tasks[0].title).toBe('Original')
       expect(runtimeWork.chats[0].tasks[0].title).toBe('Original')
+
+      const request = { deviceId, threadId: 'thread', pinned: true }
+      const pinned = updateRuntimeWorkTaskPinned(updated, request)!
+      expect(findRuntimeTaskForPinRequest(pinned, request)?.pinned).toBe(true)
+      expect(pinned.projects[1]).toBe(updated.projects[1])
+      if (projectChanged) expect(pinned.chats).toBe(updated.chats)
+      else expect(pinned.projects).toBe(updated.projects)
+      expect(updateRuntimeWorkTaskPinned(pinned, { ...request, threadId: 'missing' })).toBe(pinned)
     }
   )
 
@@ -382,16 +390,27 @@ describe('workbenchRuntimeHelpers', () => {
     expect(findRuntimeTaskForPinRequest(restored, request)?.pinnedOrder).toBe(4)
     expect(otherThread).toHaveBeenCalledTimes(1)
 
-    const changed = updateRuntimeWorkTask(
-      restored,
-      { deviceId: 'runtime-device', taskId: 'task-1' },
-      { threadId: 'replacement' }
-    )
+    const address = { deviceId: 'runtime-device', taskId: 'task-1' }
+    const changed = updateRuntimeWorkTask(restored, address, { threadId: 'replacement' })
     expect(findRuntimeTaskForPinRequest(changed, request)).toBeNull()
     expect(
       findRuntimeTaskForPinRequest(changed, { ...request, threadId: 'replacement' })?.taskId
     ).toBe('task-1')
     expect(findRuntimeTaskForPinRequest(restored, request)?.pinnedOrder).toBe(4)
+    expect(findRuntimeTask(changed, address)?.pinnedOrder).toBeUndefined()
+    const returned = updateRuntimeWorkTask(changed, address, {
+      threadId: request.threadId,
+      activeSegmentId: 'first',
+      sidebarOrder: 3,
+      pinned: true,
+      pinnedOrder: 2,
+    })
+    expect(findRuntimeTask(returned, address)).toMatchObject({ sidebarOrder: 3, pinnedOrder: 2 })
+    const switched = updateRuntimeWorkTask(returned, address, { threadId: 'replacement' })
+    expect(findRuntimeTask(switched, address)?.sidebarOrder).toBeUndefined()
+    expect(findRuntimeTask(switched, address)?.pinnedOrder).toBeUndefined()
+    const segment = updateRuntimeWorkTask(returned, address, { activeSegmentId: 'next' })
+    expect(findRuntimeTask(segment, address)?.sidebarOrder).toBeUndefined()
     expect(otherThread).toHaveBeenCalledTimes(1)
   })
 

@@ -13,7 +13,10 @@ import {
   runtimeConversationKey,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
-import { isNewerRuntimeTaskSnapshotRevision } from './runtimeTaskLifecycle/projection'
+import {
+  isNewerRuntimeTaskSnapshotRevision,
+  mergeRuntimeTaskPointSnapshot,
+} from './runtimeTaskLifecycle/projection'
 import {
   createRuntimeTaskLifecycleOwnershipView,
   type RuntimeTaskLifecycleSnapshot,
@@ -199,7 +202,7 @@ export function createWorkbenchSessionState(
     ) {
       return false
     }
-    const updatedTask = { ...current?.task, ...task }
+    const updatedTask = current?.task ? mergeRuntimeTaskPointSnapshot(current.task, task) : task
     const updatedAddress = {
       ...address,
       runtime: updatedTask.runtime ?? address.runtime,
