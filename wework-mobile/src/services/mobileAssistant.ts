@@ -119,11 +119,11 @@ export async function loadAssistants(
       const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
       const items = new Map<string, { roleId: string; item: ConversationItem }>()
       const inventory = indexConversations(work)
-      const assistantSnapshot = Symbol()
+      const inventorySnapshot = Symbol()
       for (const item of inventory.items) {
         if (item.address.deviceId !== deviceId) continue
         const roleId = assistantConversationRole(item.address, ownerId)
-        if (roleId) items.set(item.address.taskId, { item: { ...item, assistantSnapshot }, roleId })
+        if (roleId) items.set(item.address.taskId, { item: { ...item, inventorySnapshot }, roleId })
       }
       for (const row of inbox.items) {
         if (items.has(row.taskId)) continue
@@ -160,7 +160,7 @@ export async function loadAssistants(
           roleId: row.roleId,
           item: {
             ...item,
-            assistantSnapshot,
+            inventorySnapshot,
             updatedAt: Date.parse(row.updatedAt) || 0,
           },
         })

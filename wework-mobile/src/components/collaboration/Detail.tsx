@@ -38,6 +38,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useSharedValue } from 'react-native-reanimated'
 import { CollaborationViewport } from './CollaborationViewport'
 import { DRAWER_EDGE_INSET } from '@/domain/drawerLayout'
+import { fromTaskLookup } from '@/domain/work'
 import { Text } from 'react-native-paper'
 import { pendingIssueHumanRequests } from '../../../../packages/collaboration/src/issueParticipation'
 import { getCollaborationIssueActionPermissions } from '../../../../packages/collaboration/src/permissions'
@@ -833,15 +834,20 @@ function useRelatedTasks(target: IssueTarget, enabled: boolean) {
           issueExecution: scope,
           ...(project.project_store === 'backend' ? { projectSession: scope } : {}),
         }
-        openTask({
-          address,
-          sourceWorkspacePath: address.workspacePath ?? '',
-          title: item.taskTitle || task?.title || taskId,
-          deviceName: deviceName ?? deviceId,
-          projectName: project.name,
-          updatedAt: Date.parse(item.linkedAt),
-          running: false,
-        })
+        openTask(
+          fromTaskLookup(
+            {
+              address,
+              sourceWorkspacePath: address.workspacePath ?? '',
+              title: item.taskTitle || task?.title || taskId,
+              deviceName: deviceName ?? deviceId,
+              projectName: project.name,
+              updatedAt: Date.parse(item.linkedAt),
+              running: false,
+            },
+            task
+          )
+        )
       } catch (error) {
         if (!signal.aborted) showErrorAlert(error, { title: '无法打开关联任务' })
       } finally {

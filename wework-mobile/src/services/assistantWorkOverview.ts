@@ -58,7 +58,7 @@ export function projectAssistantWork(
   const inbox = new Map(source.inbox?.items.map(row => [row.taskId, row]))
   const visible = new Map<string, AssistantWorkRow>()
   const tasks = source.work ? indexConversations(source.work).tasks : undefined
-  const assistantSnapshot = Symbol()
+  const inventorySnapshot = Symbol()
 
   for (const workspace of source.work ? allWorkspaces(source.work) : []) {
     if (workspace.deviceId !== deviceId) continue
@@ -83,7 +83,7 @@ export function projectAssistantWork(
       visible.set(task.taskId, {
         key,
         assistant,
-        item: { ...item, assistantSnapshot },
+        item: { ...item, inventorySnapshot },
         state: workState(task),
       })
     }
@@ -121,7 +121,7 @@ export function projectAssistantWork(
       state: workState(task, row),
       item: {
         ...item,
-        assistantSnapshot,
+        inventorySnapshot,
         projectName: row.source?.name ?? existing?.item.projectName ?? null,
         updatedAt: new Date(task?.updatedAt ?? row.updatedAt).getTime() || 0,
       },

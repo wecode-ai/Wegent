@@ -18,7 +18,9 @@ import type { MobileRuntimeState } from './useMobileRuntime'
 import { useMobileRuntime } from './useMobileRuntime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
-import { flattenConversations } from '@/domain/work'
+import { flattenConversations, fromTaskLookup } from '@/domain/work'
+import { assistantConversationItem } from '@/domain/mobileAssistant'
+import { readPendingRuntime } from '@/services/pendingRuntime'
 import { projectAssistantWork } from '@/services/assistantWorkOverview'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
@@ -1709,86 +1711,166 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedWorkspace).toBeNull()
   })
 
-  it.each(['uncached', 'stale', 'refreshing', 'interrupted', 'inbox-only', 'standalone', 'listed'])(
-    'loads a missing overview workspace once (%s)',
-    async scenario => {
-      const deviceId = socketDevice.device_id
-      const base = workFor(deviceId).chats[0]!
-      const task = { ...base.tasks[0]!, taskId: 'new-overview-task', workspacePath: '/checkout' }
-      const inboxTasks = [task, { ...task, taskId: 'other-inbox-task' }]
-      const standalone = scenario === 'standalone'
-      const workspace = {
-        ...base,
-        tasks: standalone || scenario === 'listed' ? inboxTasks : [task],
-      }
-      const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
-      const work = {
-        projects: standalone ? [] : [{ project, deviceWorkspaces: [workspace] }],
-        chats: standalone ? [workspace] : [],
-        totalTasks: workspace.tasks.length,
-      }
-      mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
-      mocks.listWork.mockImplementation(async (id: string) => workFor(id))
-      await mount()
-      if (scenario === 'stale') await act(() => state.selectDevice(deviceId))
-      const earlier = deferred<RuntimeWorkListResponse>()
-      if (scenario === 'refreshing') {
-        mocks.listWork.mockReturnValueOnce(earlier.promise)
-        await act(() => state.selectDevice(deviceId))
-      }
-      const pending = deferred<RuntimeWorkListResponse>()
-      mocks.listWork.mockClear()
-      mocks.listWork.mockImplementation((id: string) =>
-        id === deviceId ? pending.promise : Promise.resolve(workFor(id))
-      )
-      const inbox =
-        scenario === 'inbox-only' || standalone || scenario === 'listed'
-          ? projectAssistantWork(
-              [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
-              {
-                work: scenario === 'inbox-only' ? undefined : work,
-                inbox: {
-                  items: inboxTasks.map(entry => ({
-                    taskId: entry.taskId,
-                    roleId: '@primary',
-                    title: 'Inbox task',
-                    status: 'sending' as const,
-                    updatedAt: '2026-12-01T00:00:00Z',
-                    messageCount: 1,
-                    task: entry,
-                  })),
-                  sourceErrors: [],
-                },
-              },
-              'Cloud'
-            )
-          : undefined
-      const item = inbox ? inbox[0]!.item : flattenConversations(work)[0]!
-      const other = inbox ? inbox[1]!.item : item
-      for (const row of [item, other, item, other, item])
-        await act(() => state.openConversation(row))
-      expect(mocks.listWork).toHaveBeenCalledTimes(1)
-      expect(state.selectedProject).toBeNull()
-      if (scenario === 'interrupted') await act(() => state.startNewConversation())
-      await act(async () => pending.resolve(work))
-      expect(state.selectedProject).toEqual(
-        scenario === 'interrupted' || standalone ? null : project
-      )
-      if (scenario === 'refreshing') {
-        await act(async () => earlier.resolve(workFor(deviceId)))
-        expect(state.selectedProject).toEqual(project)
-      }
-      if (inbox) {
-        await act(() => state.openConversation(other))
-        expect(state.selectedProject).toEqual(scenario === 'listed' ? project : null)
-        expect(state.listSnapshotReady).toBe(true)
-      }
-      await act(() => state.openConversation(item))
-      expect(state.selectedProject).toEqual(standalone ? null : project)
-      expect(state.selectedWorkspace).toEqual(workspace)
-      expect(mocks.listWork).toHaveBeenCalledTimes(1)
+  it('coalesces rapid opens from one pending task inventory', async () => {
+    const deviceId = socketDevice.device_id
+    const base = workFor(deviceId).chats[0]!
+    const tasks = ['one', 'two'].map(taskId => ({
+      ...base.tasks[0]!,
+      taskId,
+      updatedAt: 1,
+      interactionStatus: 'awaitingUserReply' as const,
+    }))
+    const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
+    const work = {
+      projects: [{ project, deviceWorkspaces: [{ ...base, tasks }] }],
+      chats: [],
+      totalTasks: 2,
     }
-  )
+    mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+    await mount()
+    const pending = deferred<RuntimeWorkListResponse>()
+    const newer = deferred<RuntimeWorkListResponse>()
+    mocks.listWork.mockClear().mockReturnValueOnce(pending.promise).mockReturnValue(newer.promise)
+    const updated = [tasks[0]!, { ...tasks[1]!, updatedAt: 2 }]
+    const latest = {
+      ...work,
+      projects: [{ project, deviceWorkspaces: [{ ...base, tasks: updated }] }],
+    }
+    state.api.pendingRuntimeWork = vi.fn().mockResolvedValueOnce(work).mockResolvedValue(latest)
+    state.api.getPendingTranscript = vi.fn().mockImplementation(async ({ taskId }) => ({
+      taskId,
+      runtime: 'codex',
+      workspacePath: '/work',
+      turns: [],
+      messages: [
+        {
+          id: 'ask',
+          turnId: 'turn',
+          subtaskId: 'turn',
+          role: 'assistant',
+          createdAt: '2026-10-29T00:00:00Z',
+          content: 'Check.',
+          blocks: [
+            {
+              id: 'question',
+              type: 'tool',
+              tool_name: 'request_user_input',
+              status: 'done',
+              render_payload: {
+                kind: 'request_user_input',
+                itemId: 'choice',
+                delivery: 'async',
+                questions: [{ id: 'release', question: 'Which release?' }],
+              },
+            },
+          ],
+        },
+      ],
+    }))
+    const signal = new AbortController().signal
+    const first = await readPendingRuntime(state.api, deviceId, signal)
+    const refreshed = await readPendingRuntime(state.api, deviceId, signal, { previous: first })
+    expect(state.api.getPendingTranscript).toHaveBeenCalledTimes(3)
+    for (const [i, rows] of [first, refreshed].entries()) {
+      expect(rows).toHaveLength(2)
+      for (const row of [...rows, ...rows]) {
+        await act(() => state.openConversation(row.conversation!))
+        expect(mocks.listWork).toHaveBeenCalledTimes(i + 1)
+      }
+    }
+    await act(async () => newer.resolve(latest))
+    await act(async () => pending.resolve(emptyWork))
+    expect(state.selectedProject).toEqual(project)
+    expect(state.selectedWorkspace?.tasks).toEqual(updated)
+  })
+
+  it.each([
+    'uncached',
+    'stale',
+    'refreshing',
+    'interrupted',
+    'inbox-only',
+    'standalone',
+    'listed',
+    'lookup',
+  ])('loads a missing overview workspace once (%s)', async scenario => {
+    const deviceId = socketDevice.device_id
+    const base = workFor(deviceId).chats[0]!
+    const task = { ...base.tasks[0]!, taskId: 'new-overview-task', workspacePath: '/checkout' }
+    const inboxTasks = [task, { ...task, taskId: 'other-inbox-task' }]
+    const standalone = scenario === 'standalone'
+    const workspace = {
+      ...base,
+      tasks: standalone || scenario === 'listed' ? inboxTasks : [task],
+    }
+    const project = { key: 'source', name: 'Source', stateDeviceId: deviceId }
+    const work = {
+      projects: standalone ? [] : [{ project, deviceWorkspaces: [workspace] }],
+      chats: standalone ? [workspace] : [],
+      totalTasks: workspace.tasks.length,
+    }
+    mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+    mocks.listWork.mockImplementation(async (id: string) => workFor(id))
+    await mount()
+    if (scenario === 'stale') await act(() => state.selectDevice(deviceId))
+    const earlier = deferred<RuntimeWorkListResponse>()
+    if (scenario === 'refreshing') {
+      mocks.listWork.mockReturnValueOnce(earlier.promise)
+      await act(() => state.selectDevice(deviceId))
+    }
+    const pending = deferred<RuntimeWorkListResponse>()
+    mocks.listWork.mockClear()
+    mocks.listWork.mockImplementation((id: string) =>
+      id === deviceId ? pending.promise : Promise.resolve(workFor(id))
+    )
+    const inbox =
+      scenario === 'inbox-only' || standalone || scenario === 'listed'
+        ? projectAssistantWork(
+            [{ id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }],
+            {
+              work: scenario === 'inbox-only' ? undefined : work,
+              inbox: {
+                items: inboxTasks.map(entry => ({
+                  taskId: entry.taskId,
+                  roleId: '@primary',
+                  title: 'Inbox task',
+                  status: 'sending' as const,
+                  updatedAt: '2026-12-01T00:00:00Z',
+                  messageCount: 1,
+                  task: entry,
+                })),
+                sourceErrors: [],
+              },
+            },
+            'Cloud'
+          )
+        : undefined
+    const address = { deviceId, taskId: task.taskId, workspacePath: task.workspacePath }
+    const item =
+      scenario === 'lookup'
+        ? fromTaskLookup(assistantConversationItem(address, task.title, deviceId), task)
+        : (inbox?.[0]?.item ?? flattenConversations(work)[0]!)
+    const other = inbox ? inbox[1]!.item : item
+    for (const row of [item, other, item, other, item]) await act(() => state.openConversation(row))
+    expect(mocks.listWork).toHaveBeenCalledTimes(1)
+    expect(state.selectedProject).toBeNull()
+    if (scenario === 'interrupted') await act(() => state.startNewConversation())
+    await act(async () => pending.resolve(work))
+    expect(state.selectedProject).toEqual(scenario === 'interrupted' || standalone ? null : project)
+    if (scenario === 'refreshing') {
+      await act(async () => earlier.resolve(workFor(deviceId)))
+      expect(state.selectedProject).toEqual(project)
+    }
+    if (inbox) {
+      await act(() => state.openConversation(other))
+      expect(state.selectedProject).toEqual(scenario === 'listed' ? project : null)
+      expect(state.listSnapshotReady).toBe(true)
+    }
+    await act(() => state.openConversation(item))
+    expect(state.selectedProject).toEqual(standalone ? null : project)
+    expect(state.selectedWorkspace).toEqual(workspace)
+    expect(mocks.listWork).toHaveBeenCalledTimes(1)
+  })
 
   it.each(['rejected', 'missing the task'])(
     'recovers the overview workspace on reopen when the first read is %s',

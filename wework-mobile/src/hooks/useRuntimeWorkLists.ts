@@ -163,12 +163,12 @@ export function useRuntimeWorkLists({
   )
 
   const loadMissingWork = useCallback(
-    ({ address, projectKey, assistantSnapshot }: ConversationItem) => {
+    ({ address, projectKey, inventorySnapshot }: ConversationItem) => {
       const { deviceId } = address
       // An inbox address alone needs only the device's initial sidebar load.
       if (!projectKey && workByDeviceRef.current[deviceId]) return
       // A confirmed project may be newer than an earlier refresh or overview.
-      const observation = assistantSnapshot ?? address.taskId
+      const observation = inventorySnapshot ?? address.taskId
       const pending = pendingReads.current.get(deviceId)
       if (
         pending &&

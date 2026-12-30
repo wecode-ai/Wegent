@@ -9,6 +9,7 @@ import {
 import { useIsFocused } from '@react-navigation/native'
 import { Keyboard } from 'react-native'
 import type { PendingEntry } from '@/domain/pendingWork'
+import { fromTaskLookup } from '@/domain/work'
 import type { RequestUserInputResponse } from '@/types/runtime'
 import { draftRecipient } from '@/services/pendingArchive'
 import { showErrorAlert } from '@/services/errorAlerts'
@@ -95,9 +96,9 @@ export function PendingDetailScreen({ navigation, route }: Screen<'pendingDetail
       const task = await runtime.api.collaborationTask(deviceId, taskId, controller.signal)
       if (controller.signal.aborted) return
       if (!task || task.taskId !== taskId) throw new Error('原会话已不可用')
-      openTask({
+      const conversation = {
         ...item,
-        sourceWorkspacePath: task.workspacePath,
+        sourceWorkspacePath: item.sourceWorkspacePath || task.workspacePath,
         title: task.title || item.title,
         address: {
           deviceId,
@@ -109,7 +110,8 @@ export function PendingDetailScreen({ navigation, route }: Screen<'pendingDetail
           worktreeId: task.worktreeId,
           runtimeHandle: task.runtimeHandle,
         },
-      })
+      }
+      openTask(item.sourceWorkspacePath ? conversation : fromTaskLookup(conversation, task))
     } catch (error) {
       if (!controller.signal.aborted) showErrorAlert(error, { title: '无法打开原会话' })
     } finally {

@@ -38,7 +38,7 @@ export type ReportIssueTarget = { id: string; projectId?: string; local?: boolea
 
 // Desktop report rows retain the original item. Keep mobile selection data off the RPC address.
 type ReportItem = RuntimeTaskReminderItem & {
-  binding?: WorkspaceBinding & { assistantSnapshot: symbol }
+  binding?: WorkspaceBinding & { inventorySnapshot: symbol }
 }
 
 export function reportConversation(item: ReportItem, deviceName: string): ConversationItem {
@@ -81,7 +81,7 @@ export function projectReport(assistant: MobileAssistant, source: Source) {
   const { deviceId, work, inbox } = source
   const visible = new Map<string, ReportItem>()
   const hidden = new Set<string>()
-  const assistantSnapshot = Symbol()
+  const inventorySnapshot = Symbol()
   // Only retain candidate inbox bindings during the existing scan of this device.
   const inboxTasks = new Map<string, ListedWorkspace | undefined>()
   if (deviceId === assistant.deviceId)
@@ -89,7 +89,7 @@ export function projectReport(assistant: MobileAssistant, source: Source) {
   function add(workspace: RuntimeDeviceWorkspace, project: RuntimeProjectRef | null) {
     if (workspace.deviceId !== deviceId) return
     const metadata = { ...workspace, tasks: [] }
-    const binding = { ...conversationWorkspace(workspace, project), assistantSnapshot }
+    const binding = { ...conversationWorkspace(workspace, project), inventorySnapshot }
     for (const task of workspace.tasks) {
       const origin = task.runtimeHandle?.origin as Record<string, unknown> | undefined
       if (origin?.type === 'stand_in_schedule' && origin.memoryReview === true)
@@ -153,7 +153,7 @@ export function projectReport(assistant: MobileAssistant, source: Source) {
         assistant.ownerId,
         assistant.id
       )
-      if (binding) visible.set(row.taskId, { ...item, binding: { ...binding, assistantSnapshot } })
+      if (binding) visible.set(row.taskId, { ...item, binding: { ...binding, inventorySnapshot } })
     }
   return [...visible.values()]
 }

@@ -768,12 +768,17 @@ export function useMobileRuntime(
     [activateTranscript, local, publishSelectedDevice, subscribeAndRead]
   )
 
-  // Work Overview can see a new task before the device list. Check once per open,
+  // A report, pending item or linked task can be visible before the device list. Check once per open,
   // after the target device's index is visible, without delaying the subscription.
   useEffect(() => {
     if (!workspaceSource || !('conversation' in workspaceSource)) return
-    const { projectKey, assistantSnapshot, address } = workspaceSource.conversation
-    if ((!projectKey && !assistantSnapshot) || tasksRef.current.has(runtimeTaskKey(address))) return
+    const { projectKey, inventorySnapshot, workspaceFromTask, address } =
+      workspaceSource.conversation
+    if (
+      (!projectKey && !inventorySnapshot && !workspaceFromTask) ||
+      tasksRef.current.has(runtimeTaskKey(address))
+    )
+      return
     const { deviceId } = address
     if (
       sameRuntimeAddress(currentAddressRef.current, address) &&

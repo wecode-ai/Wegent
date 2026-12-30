@@ -103,11 +103,15 @@ const freshReads = new WeakMap<
 
 function reusable(api: RuntimeApi, current: IndexedConversation, previous: PendingEntry[]) {
   const read = previous.length ? freshReads.get(previous[0]!) : undefined
-  const { task } = current
+  const { task, item } = current
+  const prior = previous[0]?.conversation
   return (
     read &&
     read.api === api &&
     read.count === previous.length &&
+    prior?.projectKey === item.projectKey &&
+    prior?.projectStateDeviceId === item.projectStateDeviceId &&
+    prior?.sourceWorkspacePath === item.sourceWorkspacePath &&
     task.updatedAt &&
     task.updatedAt === read.task.updatedAt &&
     task.interactionStatus === read.task.interactionStatus &&
@@ -160,6 +164,7 @@ export async function readPendingRuntime(
   )
   throwIfAborted(signal)
   const tasks = pendingTasks(work, deviceId)
+  const inventorySnapshot = Symbol()
   const byTask = new Map<string, PendingEntry[]>()
   for (const row of options.previous ?? []) {
     const address = row.conversation?.address
@@ -170,15 +175,18 @@ export async function readPendingRuntime(
   }
   let index = 0
   const results: PendingEntry[][] = []
+  const reused: number[] = []
   async function worker() {
     while (index < tasks.length) {
       throwIfAborted(signal)
       const slot = index++
       const current = tasks[slot]!
       const { task, item } = current
+      item.inventorySnapshot = inventorySnapshot
       const previous = byTask.get(task.taskId) ?? []
       if (!options.force && reusable(api, current, previous)) {
         results[slot] = previous
+        reused.push(slot)
         continue
       }
       try {
@@ -196,6 +204,18 @@ export async function readPendingRuntime(
   }
   await Promise.all(Array.from({ length: Math.min(tasks.length, pendingReadConcurrency) }, worker))
   throwIfAborted(signal)
+  // Keep an unchanged batch intact. On partial refresh, share one observation
+  // with the new rows without mutating previously published reminders.
+  if (reused.length !== tasks.length) {
+    for (const slot of reused) {
+      results[slot] = results[slot]!.map(row => {
+        if (!row.conversation?.projectKey) return row
+        const next = { ...row, conversation: { ...row.conversation, inventorySnapshot } }
+        freshReads.set(next, freshReads.get(row)!)
+        return next
+      })
+    }
+  }
   return results.flat()
 }
 

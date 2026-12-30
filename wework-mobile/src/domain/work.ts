@@ -126,6 +126,25 @@ export function inboxWorkspace(
   }
 }
 
+export function fromTaskLookup(
+  item: ConversationItem,
+  task: RuntimeTaskSummary | undefined
+): ConversationItem {
+  const { address } = item
+  if (
+    !task?.workspacePath ||
+    task.taskId !== address.taskId ||
+    task.workspacePath !== address.workspacePath ||
+    (task.worktreeId && task.worktreeId !== address.worktreeId) ||
+    (task.threadId && task.threadId !== address.threadId) ||
+    item.projectKey !== undefined ||
+    item.projectStateDeviceId !== undefined ||
+    item.unlistedInboxTask
+  )
+    return item
+  return { ...item, workspaceFromTask: true }
+}
+
 export function resolveWorkspaceSelection(
   selection: WorkspaceSelection | null,
   tasks: ReadonlyMap<string, IndexedConversation>
@@ -134,6 +153,23 @@ export function resolveWorkspaceSelection(
   const item = selection.conversation
   const entry = tasks.get(runtimeTaskKey(item.address))
   if (!entry) return null
+  if (item.workspaceFromTask) {
+    // History stores no project identity. Require the same live execution on this device.
+    const listed = entry.item.address
+    const { workspacePath, worktreeId, threadId } = item.address
+    if (
+      !workspacePath ||
+      workspacePath !== item.sourceWorkspacePath ||
+      workspacePath !== listed.workspacePath ||
+      (worktreeId && worktreeId !== listed.worktreeId) ||
+      (threadId && threadId !== listed.threadId) ||
+      item.projectKey !== undefined ||
+      item.projectStateDeviceId !== undefined ||
+      item.unlistedInboxTask
+    )
+      return null
+    return entry.selection
+  }
   if (item.unlistedInboxTask) {
     // The inbox knows the execution path, not necessarily the project's source root.
     const { ownerId, roleId } = item.unlistedInboxTask

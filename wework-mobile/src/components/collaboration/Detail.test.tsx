@@ -4,6 +4,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { expect, it, vi } from 'vitest'
 import { createCollaboration } from '@/services/collaboration'
 import { showErrorAlert } from '@/services/errorAlerts'
+import { indexConversations, resolveWorkspaceSelection } from '@/domain/work'
 import { installReactNativeAbortGlobals } from '../../../test/reactNativeAbortController'
 import {
   runnerModelKey,
@@ -251,7 +252,11 @@ async function mountDetail() {
     runtime: {
       api: {
         projectChat: () => ({ subscribe, send, executeTaskComment }),
-        collaborationTask: async () => ({}),
+        collaborationTask: async () => ({
+          taskId: 't',
+          workspacePath: '/checkout',
+          runtime: 'codex',
+        }),
       },
       devices: [{ device_id: 'pc', name: 'My Mac' }],
     },
@@ -429,6 +434,31 @@ it('renders provider attachments without exposing metadata, groups Issue discuss
     expect(openTask).toHaveBeenCalledWith(
       expect.objectContaining({ title: task.task_title, deviceName: 'My Mac' })
     )
+    const conversation = openTask.mock.lastCall![0]
+    const project = { key: 'source', name: 'Source' }
+    const workspace = {
+      deviceId: 'pc',
+      deviceName: 'My Mac',
+      deviceStatus: 'online',
+      available: true,
+      workspacePath: '/source',
+      tasks: [{ taskId: 't', title: 'Task', runtime: 'codex', workspacePath: '/checkout' }],
+    }
+    const { tasks } = indexConversations({
+      projects: [{ project, deviceWorkspaces: [workspace] }],
+      chats: [],
+      totalTasks: 1,
+    })
+    expect(resolveWorkspaceSelection({ conversation }, tasks)?.project).toBe(project)
+    for (const conflict of [
+      { projectKey: 'other' },
+      { projectStateDeviceId: 'other' },
+      { address: { ...conversation.address, workspacePath: '/different' } },
+      { address: { ...conversation.address, deviceId: 'other' } },
+    ])
+      expect(
+        resolveWorkspaceSelection({ conversation: { ...conversation, ...conflict } }, tasks)
+      ).toBeNull()
     await press('collab-tasks')
     expect(renderer.root.findAllByProps({ testID: 'collab-task-one' })).toHaveLength(0)
     await press('collab-tasks')
