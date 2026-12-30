@@ -385,6 +385,7 @@ test.each([
         modelSelection: modelStore,
         resolveRuntimeTaskModelSelection: models.resolveRuntimeTaskModelSelection,
         skillSelection: { selectedSkills: [] },
+        publishCreatedTask: vi.fn(),
         refreshWorkLists: async () => {},
       })
       return { controls, handoff, sendRuntimePaneMessage, models: modelStore.models }

@@ -1,3 +1,9 @@
+import { createTaskPublication } from './runtimeTaskCreation'
+import { isRuntimeConversationArchived } from './runtimeConversationCache'
+import {
+  getLocalRuntimeSourceIdentity,
+  qualifyLocalRuntimeSource,
+} from '@/lib/local-runtime-sidebar-identity'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { updateRuntimeWorkProject, type RuntimeProjectUpdate } from '@/lib/runtime-project-update'
@@ -78,7 +84,10 @@ import {
 import type { RuntimeTaskLifecycleSnapshot } from './runtimeTaskLifecycle'
 import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 import { taskSnapshotReader } from './runtimeTaskLifecycle/projectTaskSnapshot'
-import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
+import {
+  normalizeRuntimeTaskSummary,
+  shouldReplaceRuntimeTaskProjection,
+} from './runtimeTaskLifecycle/projection'
 import type { RefreshWorkLists } from './workbenchContextTypes'
 import { RuntimeSupervisorSnapshots } from './runtimeSupervisorSnapshots'
 import {
@@ -1300,7 +1309,11 @@ export function createWorkbenchDataRefreshSource(
     }
   }
 
-  const refreshDevices = async (options?: { useCacheFallback?: boolean; cloudOnly?: boolean }) => {
+  const refreshDevices = async (options?: {
+    useCacheFallback?: boolean
+    cloudOnly?: boolean
+    devicesOnly?: boolean
+  }) => {
     if (!isActive()) return
     const listCloudDevices = transport.cloudBackgroundApi?.listDevices
     if (options?.cloudOnly && listCloudDevices) return refreshCloudDeviceInventory(listCloudDevices)
@@ -1339,6 +1352,7 @@ export function createWorkbenchDataRefreshSource(
       user,
       standaloneDeviceId: resolveCurrentStandaloneDeviceId(visibleDevices),
     })
+    if (options?.devicesOnly) return
     void refreshCloudBackgroundData(devices, state.runtimeWork ?? EMPTY_RUNTIME_WORK, {
       projects: state.projects,
       trigger: 'manual-refresh',
@@ -1586,7 +1600,52 @@ export function createWorkbenchDataRefreshSource(
     canPruneUnknownRemoteHosts(cloudRuntimeState)
       ? latestKnownCloudHostIds
       : undefined
+  const deviceDiscovery = new Map<boolean, Promise<void>>()
+  const creations = createTaskPublication(cacheScope, ({ identity, project, workspace, task }) => {
+    const address = { deviceId: workspace.deviceId, taskId: task.taskId }
+    if (!isActive() || isRuntimeConversationArchived(address)) return
+    const device = findWorkbenchDevice(readState().devices, address.deviceId)
+    const activeIdentity = device && getLocalRuntimeSourceIdentity(device)
+    if (
+      identity &&
+      activeIdentity &&
+      identity.runtimeInstanceId !== activeIdentity.runtimeInstanceId
+    )
+      return
+    const current = stateSource.lifecycleStore.getTask(address)?.task
+    const summary =
+      current && !current.optimistic && !shouldReplaceRuntimeTaskProjection(current, task)
+        ? current
+        : task
+    dispatch({
+      type: 'runtime_task_created',
+      project,
+      workspace:
+        identity &&
+        activeIdentity &&
+        identity.deviceId === address.deviceId &&
+        !workspace.remoteHostId &&
+        workspace.workspaceSource !== 'remote'
+          ? qualifyLocalRuntimeSource(workspace, identity)
+          : workspace,
+      task: summary,
+    })
+    const cloudOnly = Boolean(
+      transport.cloudBackgroundApi?.listDevices &&
+      !identity &&
+      (!device || isRemoteTaskDevice(device))
+    )
+    if (!isWorkbenchDeviceOnline(device) && !deviceDiscovery.has(cloudOnly)) {
+      const discovery = refreshDevices({ devicesOnly: true, cloudOnly })
+        .catch(error => console.warn('[Wework] Failed to update devices after creation', error))
+        .finally(() => {
+          if (deviceDiscovery.get(cloudOnly) === discovery) deviceDiscovery.delete(cloudOnly)
+        })
+      deviceDiscovery.set(cloudOnly, discovery)
+    }
+  })
   const commands = {
+    publishCreatedTask: creations.publish,
     getRuntimeWorkSnapshot,
     getRemoteHostRetention,
     getRemoteAccountScope,
@@ -1604,6 +1663,7 @@ export function createWorkbenchDataRefreshSource(
     updateLocalRuntimeTaskTitle,
   }
   const invalidateRequests = () => {
+    deviceDiscovery.clear()
     ownerRevision++
     workListRefreshRevision++
     deviceListRevision++
@@ -1653,6 +1713,7 @@ export function createWorkbenchDataRefreshSource(
     stop() {
       if (!started) return
       started = false
+      creations.stop()
       workInvalidated = false
       invalidateRequests()
     },
@@ -1669,6 +1730,7 @@ export function createWorkbenchDataRefreshSource(
       if (changed) invalidateRequests()
       if (!started || changed) {
         started = true
+        creations.start()
         if (needsReset) {
           needsReset = false
           dispatch({ type: 'runtime_work_scope_reset' })

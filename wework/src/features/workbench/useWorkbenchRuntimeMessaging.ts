@@ -49,7 +49,8 @@ import {
   probeProjectWorktreeAvailability,
   worktreeWorkspaceDeviceId,
 } from '@/lib/worktree-availability'
-import { notifyMainRuntimeWorkChanged } from '@/desktop/runtimeWorkSync'
+import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
+import type { CreatedRuntimeTask } from './runtimeTaskCreation'
 import type { AppPreferences } from '@/desktop/appPreferences'
 import {
   isPersistentModeEnabled,
@@ -328,7 +329,7 @@ interface UseWorkbenchRuntimeMessagingOptions {
   ) => RuntimeTaskModelSelectionControls
   skillSelection: RuntimeMessagingSkillSelection
   refreshWorkLists: RefreshWorkLists
-  workspaceTabId?: string
+  publishCreatedTask: (created: CreatedRuntimeTask) => void
 }
 
 export function runtimeSendError(error: unknown, fallback: string): string {
@@ -603,7 +604,7 @@ export function useWorkbenchRuntimeMessaging({
   resolveRuntimeTaskModelSelection,
   skillSelection,
   refreshWorkLists,
-  workspaceTabId,
+  publishCreatedTask,
 }: UseWorkbenchRuntimeMessagingOptions) {
   const sendAttemptsRef = useRef(new Map<string, number>())
   const appPreferences = useAppPreferencesState()
@@ -1385,7 +1386,6 @@ export function useWorkbenchRuntimeMessaging({
         deviceWorkspaceId?: number | null
         ephemeral?: boolean
         openInMainPane?: boolean
-        refreshWorkListsOnResolve?: boolean
         sideSource?: RuntimeTaskAddress | null
         executionModel?: CreateTemporaryRuntimeTaskOptions['executionModel']
         preserveAttachments?: boolean
@@ -2104,31 +2104,7 @@ export function useWorkbenchRuntimeMessaging({
         if (!resolvedSameIdentity && optimisticWorkspace) {
           dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
         }
-        if (resolvedWorkspacePath && !options?.ephemeral) {
-          dispatch({
-            type: 'runtime_task_optimistic_upserted',
-            project: runtimeProject,
-            workspace: buildOptimisticRuntimeWorkspace({
-              baseWorkspace: optimisticWorkspace,
-              devices: state.devices,
-              deviceId: address.deviceId,
-              workspacePath: resolvedWorkspacePath,
-              projectId: optimisticProjectId ?? null,
-              hasProject: projectId != null,
-              workspaceKind: workspaceExecution?.workspace?.source,
-            }),
-            task: buildOptimisticRuntimeTask({
-              taskId: address.taskId,
-              workspacePath: resolvedWorkspacePath,
-              title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
-              runtime: address.runtime ?? runtime,
-              status: response.status ?? 'running',
-              queuePosition: response.queuePosition,
-              workspaceKind: workspaceExecution?.workspace?.source,
-              modelSelection: createModelSelection,
-            }),
-          })
-        }
+        const snapshot = response.task?.taskId === address.taskId ? response.task : null
         if (!resolvedSameIdentity) {
           lifecycleStore.rename(optimisticAddress, address)
           debugRuntimeCreateFlow('create-final-open', {
@@ -2149,16 +2125,17 @@ export function useWorkbenchRuntimeMessaging({
           })
         }
         if (response.status === 'queued') {
-          lifecycleStore.syncRuntimeTask(address, {
-            taskId: address.taskId,
-            workspacePath: resolvedWorkspacePath ?? '',
-            title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
-            runtime: address.runtime ?? runtime,
-            running: false,
-            status: 'queued',
-            queuePosition: response.queuePosition,
-            optimistic: true,
-          })
+          if (!snapshot)
+            lifecycleStore.syncRuntimeTask(address, {
+              taskId: address.taskId,
+              workspacePath: resolvedWorkspacePath ?? '',
+              title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
+              runtime: address.runtime ?? runtime,
+              running: false,
+              status: 'queued',
+              queuePosition: response.queuePosition,
+              optimistic: true,
+            })
         } else {
           lifecycleStore.sendAccepted(address)
         }
@@ -2171,38 +2148,37 @@ export function useWorkbenchRuntimeMessaging({
             background: !runtimeTasks.isCurrentRuntimeTask(address),
           })
         }
-        const notifyCreated = ({ deviceId, taskId }: RuntimeTaskAddress) => {
-          void notifyMainRuntimeWorkChanged({ deviceId, taskId }, workspaceTabId).catch(error => {
-            console.warn('[Wework] Failed to notify main window about runtime task creation', {
-              deviceId,
-              taskId,
-              error,
-            })
-          })
-        }
-        if (options.launchBatch) {
-          options.launchBatch.reconcile ??= created => {
-            notifyCreated(created)
-            void refreshWorkLists().catch(error => {
-              console.warn('[Wework] Failed to refresh created runtime tasks', { error })
-            })
-          }
-        } else if (!options.ephemeral) {
-          notifyCreated(address)
-        }
-        if (!options.launchBatch && options.refreshWorkListsOnResolve !== false) {
-          try {
-            await refreshWorkLists({
-              refreshDevices:
-                address.deviceId === optimisticAddress.deviceId
-                  ? { unlessOnline: address.deviceId }
-                  : true,
-            })
-          } catch (error) {
-            console.warn('[Wework] Runtime task accepted but work-list refresh failed', {
+        if (!options.ephemeral) {
+          const workspacePath = snapshot?.workspacePath || resolvedWorkspacePath
+          if (workspacePath) {
+            const workspace = buildOptimisticRuntimeWorkspace({
+              baseWorkspace: optimisticWorkspace,
+              devices: state.devices,
               deviceId: address.deviceId,
-              taskId: address.taskId,
-              error,
+              workspacePath,
+              projectId: optimisticProjectId ?? null,
+              hasProject: projectId != null,
+              workspaceKind: snapshot?.workspaceKind ?? workspaceExecution?.workspace?.source,
+            })
+            if (snapshot?.worktreeId) workspace.worktreeId = snapshot.worktreeId
+            const task = snapshot
+              ? { ...snapshot, workspacePath, optimistic: false }
+              : buildOptimisticRuntimeTask({
+                  taskId: address.taskId,
+                  workspacePath,
+                  title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
+                  runtime: address.runtime ?? runtime,
+                  status: response.status ?? 'running',
+                  queuePosition: response.queuePosition,
+                  workspaceKind: workspaceExecution?.workspace?.source,
+                  modelSelection: createModelSelection,
+                })
+            const device = findWorkbenchDevice(state.devices, address.deviceId)
+            publishCreatedTask({
+              project: runtimeProject,
+              workspace,
+              task,
+              identity: device ? getLocalRuntimeSourceIdentity(device) : undefined,
             })
           }
         }
@@ -2269,7 +2245,6 @@ export function useWorkbenchRuntimeMessaging({
       executorClient,
       lifecycleStore,
       modelSelection,
-      refreshWorkLists,
       reportError,
       reportSendBlocked,
       runtimeTasks,
@@ -2283,7 +2258,7 @@ export function useWorkbenchRuntimeMessaging({
       state.runtimeWork,
       state.selectedDeviceWorkspaceId,
       state.standaloneChatKey,
-      workspaceTabId,
+      publishCreatedTask,
     ]
   )
 
@@ -2452,7 +2427,6 @@ export function useWorkbenchRuntimeMessaging({
           : undefined,
         sideSource,
         openInMainPane: false,
-        refreshWorkListsOnResolve: false,
         preserveAttachments: true,
       })
     },

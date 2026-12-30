@@ -106,6 +106,18 @@ impl RuntimeWorkRpcHandler {
             link.git_info.take(),
             &link.workspace_path,
         );
+        Ok(json!({
+            "success": true,
+            "deviceId": self.device_id.as_str(),
+            "task": self.task_snapshot_json(link, include_permissions),
+        }))
+    }
+
+    pub(super) fn task_snapshot_json(
+        &self,
+        link: RuntimeTaskLink,
+        include_permissions: bool,
+    ) -> Value {
         // Return only the identity/configuration needed by a client to continue.
         // Execution profiles and transcript caches remain on the owning Runtime.
         let thread_id = link.thread_id.clone();
@@ -169,11 +181,7 @@ impl RuntimeWorkRpcHandler {
                 handle.insert("executorSession".to_owned(), edit);
             }
         }
-        Ok(json!({
-            "success": true,
-            "deviceId": self.device_id.as_str(),
-            "task": task,
-        }))
+        task
     }
 
     pub(super) async fn read_codex_turn_page(

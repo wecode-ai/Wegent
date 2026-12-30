@@ -1407,9 +1407,8 @@ impl RuntimeWorkRpcHandler {
             }
             return Err(error);
         }
-        let queue_position = self
-            .queued_local_task_position(&local_task_id)
-            .map(|position| position + 1);
+        let queued_index = self.queued_local_task_position(&local_task_id);
+        let queue_position = queued_index.map(|position| position + 1);
         if let (Some(queue_position), Some(runtime_handle)) =
             (queue_position, runtime_handle.as_object_mut())
         {
@@ -1461,9 +1460,30 @@ impl RuntimeWorkRpcHandler {
             ),
         }
 
+        // Project just the admitted task. The native thread can still be starting.
+        // Never publish the source directory as a pending worktree's location.
+        let task = self
+            .store
+            .task_overview(&local_task_id)
+            .filter(|link| {
+                !link.ephemeral && link.status != "archived" && !self.archived_link_is_deleted(link)
+            })
+            .map(|mut link| {
+                apply_local_execution_state(
+                    &mut link,
+                    self.is_active_local_task(&local_task_id),
+                    queued_index,
+                );
+                let mut task = self.task_snapshot_json(link, true);
+                if deferred_environment {
+                    task["workspacePath"] = json!("");
+                }
+                task
+            });
         Ok(json!({
             "success": true,
             "accepted": true,
+            "task": task,
             "deviceId": self.device_id,
             "taskId": local_task_id,
             "workspacePath": if deferred_environment { "" } else { &workspace_path },

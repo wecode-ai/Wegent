@@ -7736,6 +7736,15 @@ describe('WorkbenchProvider runtime tasks', () => {
             accepted: true,
             deviceId: 'device-1',
             taskId: request.taskId,
+            task: {
+              taskId: request.taskId,
+              workspacePath: '/workspace/project-alpha',
+              title: 'Confirmed task',
+              runtime: 'codex',
+              running: true,
+              status: 'running',
+              threadStatus: 'active',
+            },
             workspacePath: '/workspace/project-alpha',
             runtime: 'codex',
           }
@@ -7751,8 +7760,13 @@ describe('WorkbenchProvider runtime tasks', () => {
       await userEvent.click(screen.getByText('send'))
 
       await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
-      await waitFor(() => expect(listRuntimeWork.mock.calls.length).toBeGreaterThan(1))
       await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledTimes(1))
+      await waitFor(() =>
+        expect(screen.getByTestId('runtime-task-titles')).toHaveTextContent('Confirmed task')
+      )
+      expect(listRuntimeWork).toHaveBeenCalledTimes(1)
+      await userEvent.click(screen.getByText('refresh work lists'))
+      await waitFor(() => expect(listRuntimeWork.mock.calls.length).toBeGreaterThan(1))
       expect(screen.getByTestId('standalone-chat-key').textContent).not.toBe(draftKey)
       if (cacheState === 'evicted') {
         for (let i = 0; i < 50; i++) cacheRuntimeConversationTurns(`other-${i}`, [])
@@ -9276,6 +9290,8 @@ describe('WorkbenchProvider runtime tasks', () => {
       }
       if (phase === 'refresh') {
         await act(async () => creation.resolve(accepted))
+        expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(1)
+        await userEvent.click(screen.getByText('refresh work lists'))
         await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(2))
       }
       await userEvent.click(screen.getByText('start new chat'))

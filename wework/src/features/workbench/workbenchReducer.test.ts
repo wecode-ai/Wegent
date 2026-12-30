@@ -1208,6 +1208,67 @@ describe('workbenchReducer', () => {
     ).toBeUndefined()
   })
 
+  test('keeps a creation through a stale projection until the inventory observes it', () => {
+    const workspace = {
+      deviceId: 'local',
+      workspacePath: '/chat',
+      available: true,
+      mapped: false,
+      tasks: [],
+    }
+    const address = { deviceId: 'local', taskId: 'new' }
+    const task = {
+      taskId: 'new',
+      workspacePath: '/chat',
+      title: 'New',
+      running: true,
+      optimistic: false,
+      snapshotRevision: '2',
+    }
+    const created = { type: 'runtime_task_created' as const, project: null, workspace, task }
+    const initial = workbenchReducer(initialWorkbenchState, {
+      ...created,
+      type: 'runtime_task_optimistic_upserted',
+      task: { ...task, optimistic: true, snapshotRevision: undefined },
+    })
+    const accepted = workbenchReducer(initial, created)
+    const stale = workbenchReducer(accepted, {
+      ...created,
+      task: { ...task, title: 'Old', snapshotRevision: '1' },
+    })
+    const empty = {
+      type: 'runtime_work_refreshed' as const,
+      runtimeWork: { projects: [], chats: [], totalTasks: 0 },
+    }
+    const projected = workbenchReducer(stale, { ...empty, projectionOnly: true })
+    expect(projected.runtimeWork?.chats[0].tasks).toMatchObject([
+      { title: 'New', snapshotRevision: '2' },
+    ])
+    const listed = workbenchReducer(projected, {
+      ...empty,
+      runtimeWork: { projects: [], chats: [{ ...workspace, tasks: [task] }], totalTasks: 1 },
+    })
+    expect(workbenchReducer(listed, empty).runtimeWork?.totalTasks).toBe(0)
+    const regrouped = workbenchReducer(projected, {
+      ...empty,
+      runtimeWork: {
+        projects: [
+          {
+            project: { id: 7, name: 'Repo' },
+            deviceWorkspaces: [{ ...workspace, projectId: 7, tasks: [task] }],
+          },
+        ],
+        chats: [],
+        totalTasks: 1,
+      },
+    })
+    expect(regrouped.runtimeWork).toMatchObject({ chats: [], totalTasks: 1 })
+    expect(
+      workbenchReducer(projected, { type: 'runtime_tasks_archived', addresses: [address] })
+        .runtimeWork?.totalTasks
+    ).toBe(0)
+  })
+
   test('drops an optimistic runtime task when refresh returns it in a different workspace kind', () => {
     const state = workbenchReducer(initialWorkbenchState, {
       type: 'lists_refreshed',

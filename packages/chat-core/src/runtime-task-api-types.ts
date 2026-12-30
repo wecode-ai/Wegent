@@ -422,6 +422,7 @@ export interface RuntimeTaskCreateIntent {
 }
 
 export interface RuntimeTaskCreateResponse {
+  task?: RuntimeTaskSummary | null
   accepted: boolean
   deviceId: string
   taskId: string

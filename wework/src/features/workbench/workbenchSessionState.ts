@@ -178,8 +178,13 @@ export function createWorkbenchSessionState(
     // A local edit owns just one task. Replaying the cached list here can
     // overwrite live facts received for other tasks since the last refresh.
     // Inactive sessions still reconcile their pending inventory on activation.
-    if (lifecycleEnabled && action.type === 'runtime_task_optimistic_upserted') {
+    if (
+      lifecycleEnabled &&
+      (action.type === 'runtime_task_optimistic_upserted' || action.type === 'runtime_task_created')
+    ) {
       lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [action.task] }])
+      if (previous.currentRuntimeTask !== state.currentRuntimeTask)
+        lifecycleStore.setCurrentTask(state.currentRuntimeTask)
     } else if (!lifecycleEnabled || action.type !== 'runtime_task_optimistic_removed') {
       syncLifecycle(previous, receivedRuntimeWork, inventoryOnly || projectionOnly)
     }

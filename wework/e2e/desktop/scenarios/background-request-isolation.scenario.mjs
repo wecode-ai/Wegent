@@ -109,6 +109,12 @@ export function createDesktopScenario({ workspacePath, electronUserDataDirectory
           visible: true,
           timeoutMs: uiTimeoutMs,
         })
+        await gates.arm({
+          id: 'worktree-creation-receipt',
+          kind: 'response',
+          name: 'runtime.tasks.create',
+          hold: false,
+        })
         control.setScenario('checkpoint_task')
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: CHECKPOINT_TASK_PROMPT })
         await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
@@ -119,6 +125,17 @@ export function createDesktopScenario({ workspacePath, electronUserDataDirectory
         const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
         const task = currentRuntimeTaskFromDebugSnapshot(snapshot)
         assert.ok(task?.taskId && task.workspacePath, 'The created task must have a workspace')
+        const receipt = await gates.wait('worktree-creation-receipt', undefined, 3000)
+        assert.equal(
+          receipt.value.result.task?.taskId,
+          task.taskId,
+          'Creation must return the admitted task'
+        )
+        assert.equal(
+          receipt.value.result.task.workspacePath,
+          task.workspacePath,
+          'The receipt must identify the prepared worktree'
+        )
         assert.notEqual(task.workspacePath, workspacePath, 'The task must use a separate worktree')
         assert.ok(
           (await stat(join(task.workspacePath, '.git'))).isFile(),

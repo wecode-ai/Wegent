@@ -872,7 +872,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         if (addresses[0]) {
           options.onParallelTasksReady?.(addresses)
-          launchBatch?.reconcile?.(addresses[0])
         }
         const errors = outcomes.flatMap(outcome => (outcome.error ? [outcome.error] : []))
         if (primaryError) errors.unshift(primaryError)

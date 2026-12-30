@@ -1,6 +1,7 @@
 import {
   findRuntimeProjectWorkByUiId,
   findRuntimeTask,
+  findRuntimeTaskWorkspace,
 } from '@wegent/chat-core/runtime-task-lookup'
 import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
@@ -28,11 +29,13 @@ import {
   findRuntimeTaskProjectWork,
   getDefaultProjectDeviceWorkspaceId,
   mergeRuntimeTaskHandles,
+  updateRuntimeWorkTask,
 } from './workbenchRuntimeHelpers'
 import {
   normalizeRuntimeTaskSummary,
   mergeRuntimeTaskSnapshotMetadata,
   shouldReplaceRuntimeTaskProjection,
+  isNewerRuntimeTaskSnapshotRevision,
 } from './runtimeTaskLifecycle/projection'
 
 type WorkbenchDeviceStatus = DeviceInfo['status']
@@ -102,10 +105,13 @@ export function mergeRuntimeWorkPreservingTaskOrder(
   if (!normalizedCurrent || !normalizedNext) return normalizedNext
 
   const merge = new WorkspaceMerge()
-  const projects = mergeProjects(merge, normalizedCurrent, normalizedNext.projects)
-  const pendingChatTask = pendingTaskFilter(normalizedNext.chats)
-  const chats = merge.workspaces(normalizedCurrent.chats, normalizedNext.chats, pendingChatTask)
-  merge.preserveOptimistic(normalizedCurrent.chats, chats, pendingChatTask)
+  // An executor can resolve a chat into a project or a prepared worktree.
+  const pending: PendingTaskFilter = (task, deviceId) =>
+    isFreshOptimisticRuntimeTask(task) &&
+    !findRuntimeTask(normalizedNext, { deviceId, taskId: task.taskId })
+  const projects = mergeProjects(merge, normalizedCurrent, normalizedNext.projects, pending)
+  const chats = merge.workspaces(normalizedCurrent.chats, normalizedNext.chats, pending)
+  merge.preserveOptimistic(normalizedCurrent.chats, chats, pending)
   const chatSummary = summarizeMergedWorkspaces(normalizedCurrent.chats, chats)
   let totalTasks = chatSummary.totalTasks
   let sameProjects = projects.length === normalizedCurrent.projects.length
@@ -151,11 +157,9 @@ function summarizeMergedWorkspaces(
 function mergeProjects(
   merge: WorkspaceMerge,
   current: RuntimeWorkListResponse,
-  next: RuntimeProjectWork[]
+  next: RuntimeProjectWork[],
+  pending: PendingTaskFilter
 ) {
-  const pendingByProject = new Map(
-    next.map(work => [runtimeProjectUiId(work.project), pendingTaskFilter(work.deviceWorkspaces)])
-  )
   const byId = new Map<number, RuntimeProjectWork>()
   const projects = next.map(work => {
     const id = runtimeProjectUiId(work.project)
@@ -165,7 +169,7 @@ function mergeProjects(
       deviceWorkspaces: merge.workspaces(
         previous?.deviceWorkspaces,
         work.deviceWorkspaces,
-        pendingByProject.get(id)!
+        pending
       ),
     }
     if (!byId.has(id)) byId.set(id, merged)
@@ -174,7 +178,6 @@ function mergeProjects(
   for (const work of current.projects) {
     const id = runtimeProjectUiId(work.project)
     const target = byId.get(id)
-    const pending = pendingByProject.get(id) ?? isFreshOptimisticRuntimeTask
     if (target) {
       merge.preserveOptimistic(work.deviceWorkspaces, target.deviceWorkspaces, pending)
       continue
@@ -257,7 +260,8 @@ class WorkspaceMerge {
     isPending: PendingTaskFilter
   ) {
     for (const workspace of current) {
-      if (!workspace.tasks.some(isOptimisticRuntimeTask) || this.find(merged, workspace)) continue
+      if (!workspace.tasks.some(isFreshOptimisticRuntimeTask) || this.find(merged, workspace))
+        continue
       const pending = optimisticWorkspaceOnly(workspace, isPending)
       if (pending) merged.push(pending)
     }
@@ -327,7 +331,11 @@ function mergeRuntimeTasks(
   return ordered.concat(appended)
 }
 
-function mergeTask(task: RuntimeTaskSummary, nextTask: RuntimeTaskSummary) {
+function mergeTask(task: PendingInventoryTask, nextTask: RuntimeTaskSummary) {
+  if (task.awaitingInventory) {
+    task = { ...task }
+    delete task.awaitingInventory
+  }
   return reuseSnapshot(
     task,
     shouldReplaceRuntimeTaskProjection(task, nextTask)
@@ -361,43 +369,50 @@ function mergeRuntimeTaskListState(
   }
 }
 
+// Older in-flight inventories may arrive after the executor has acknowledged creation.
+// Retain membership until the owner lists the task or explicitly removes it.
+type PendingInventoryTask = RuntimeTaskSummary & { awaitingInventory?: boolean }
+
+export function applyCreatedRuntimeTask(
+  current: RuntimeWorkListResponse | null | undefined,
+  project: ProjectWithTasks | null,
+  workspace: RuntimeDeviceWorkspace,
+  task: RuntimeTaskSummary
+): RuntimeWorkListResponse {
+  const address = { deviceId: workspace.deviceId, taskId: task.taskId }
+  const previous = findRuntimeTask(current, address)
+  const existing = findRuntimeTaskWorkspace(current, address)
+  const receipt: PendingInventoryTask = { ...task, awaitingInventory: true }
+  if (current && previous && existing) {
+    if (
+      isNewerRuntimeTaskSnapshotRevision(previous.snapshotRevision, task.snapshotRevision) ||
+      (!previous.optimistic && !shouldReplaceRuntimeTaskProjection(previous, task))
+    )
+      return current
+    if (
+      runtimeWorkspaceMatches(existing, workspace) &&
+      existing.worktreeId === workspace.worktreeId &&
+      existing.workspaceKind === workspace.workspaceKind
+    ) {
+      return updateRuntimeWorkTask(current, address, receipt)
+    }
+  }
+  return upsertOptimisticRuntimeTask(current, project, workspace, receipt, !previous)
+}
+
 function isOptimisticRuntimeTask(task: RuntimeTaskSummary): boolean {
   return task.status === 'creating' || task.optimistic === true
 }
 
-function isFreshOptimisticRuntimeTask(task: RuntimeTaskSummary): boolean {
+function isFreshOptimisticRuntimeTask(task: PendingInventoryTask): boolean {
+  if (task.awaitingInventory) return true
   if (!isOptimisticRuntimeTask(task)) return false
   const rawTimestamp = task.updatedAt ?? task.createdAt
   const timestamp = typeof rawTimestamp === 'number' ? rawTimestamp : Date.parse(rawTimestamp ?? '')
   return Number.isNaN(timestamp) || Date.now() - timestamp < OPTIMISTIC_TASK_PRESERVE_MS
 }
 
-function runtimeTaskKey(deviceId: string, task: Pick<RuntimeTaskSummary, 'taskId'>): string {
-  return `${deviceId}\0${task.taskId}`
-}
-
-function collectRuntimeTaskKeys(workspaces: RuntimeDeviceWorkspace[]): Set<string> {
-  const keys = new Set<string>()
-  workspaces.forEach(workspace => {
-    workspace.tasks.forEach(task => {
-      keys.add(runtimeTaskKey(workspace.deviceId, task))
-    })
-  })
-  return keys
-}
-
 type PendingTaskFilter = (task: RuntimeTaskSummary, deviceId: string) => boolean
-
-// Build the cross-workspace inventory only when an optimistic task could
-// have moved to another workspace during creation.
-function pendingTaskFilter(workspaces: RuntimeDeviceWorkspace[]): PendingTaskFilter {
-  let resolved: Set<string> | undefined
-  return (task, deviceId) => {
-    if (!isFreshOptimisticRuntimeTask(task)) return false
-    resolved ??= collectRuntimeTaskKeys(workspaces)
-    return !resolved.has(runtimeTaskKey(deviceId, task))
-  }
-}
 
 function optimisticWorkspaceOnly(
   workspace: RuntimeDeviceWorkspace,
@@ -410,8 +425,19 @@ function optimisticWorkspaceOnly(
 function upsertRuntimeWorkspace(
   workspaces: RuntimeDeviceWorkspace[],
   workspace: RuntimeDeviceWorkspace,
-  task: RuntimeTaskSummary
+  task: RuntimeTaskSummary,
+  knownNew: boolean
 ): RuntimeDeviceWorkspace[] {
+  if (knownNew) {
+    const index = workspaces.findIndex(
+      item => item.deviceId === workspace.deviceId && runtimeWorkspaceMatches(item, workspace)
+    )
+    if (index < 0) return [{ ...workspace, tasks: [task] }, ...workspaces]
+    const next = workspaces.slice()
+    const item = workspaces[index]
+    next[index] = { ...item, ...workspace, tasks: [task, ...item.tasks] }
+    return next
+  }
   // A task may move to a prepared worktree. Keep all other workspaces intact.
   const next = workspaces.slice()
   let placed = false
@@ -453,7 +479,8 @@ export function upsertOptimisticRuntimeTask(
   current: RuntimeWorkListResponse | null | undefined,
   project: ProjectWithTasks | null,
   workspace: RuntimeDeviceWorkspace,
-  task: RuntimeTaskSummary
+  task: RuntimeTaskSummary,
+  knownNew = false
 ): RuntimeWorkListResponse {
   const currentRuntimeWork = current ?? {
     projects: [],
@@ -461,12 +488,14 @@ export function upsertOptimisticRuntimeTask(
     totalTasks: 0,
   }
   if (!project) {
-    const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspace, task)
+    const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspace, task, knownNew)
     if (chats === currentRuntimeWork.chats) return currentRuntimeWork
     const nextRuntimeWork = { ...currentRuntimeWork, chats }
     return {
       ...nextRuntimeWork,
-      totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
+      totalTasks: knownNew
+        ? currentRuntimeWork.totalTasks + 1
+        : countRuntimeWorkTasks(nextRuntimeWork),
     }
   }
 
@@ -475,13 +504,21 @@ export function upsertOptimisticRuntimeTask(
   for (const [index, projectWork] of currentRuntimeWork.projects.entries()) {
     if (runtimeProjectUiId(projectWork.project) !== project.id) continue
     matchedProject = true
-    const deviceWorkspaces = upsertRuntimeWorkspace(projectWork.deviceWorkspaces, workspace, task)
+    const deviceWorkspaces = upsertRuntimeWorkspace(
+      projectWork.deviceWorkspaces,
+      workspace,
+      task,
+      knownNew
+    )
     if (deviceWorkspaces === projectWork.deviceWorkspaces) continue
     if (projects === currentRuntimeWork.projects) projects = projects.slice()
     projects[index] = {
       ...projectWork,
       deviceWorkspaces,
-      totalTasks: countRuntimeTasks(deviceWorkspaces),
+      totalTasks:
+        knownNew && projectWork.totalTasks != null
+          ? projectWork.totalTasks + 1
+          : countRuntimeTasks(deviceWorkspaces),
     }
   }
   if (matchedProject && projects === currentRuntimeWork.projects) return currentRuntimeWork
@@ -506,7 +543,9 @@ export function upsertOptimisticRuntimeTask(
   }
   return {
     ...nextRuntimeWork,
-    totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
+    totalTasks: knownNew
+      ? currentRuntimeWork.totalTasks + 1
+      : countRuntimeWorkTasks(nextRuntimeWork),
   }
 }
 

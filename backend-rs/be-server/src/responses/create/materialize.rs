@@ -781,13 +781,26 @@ async fn create_runtime_task(
 fn bind_team(response: &mut Value, team: Option<i64>) {
     if let Some(id) = team {
         response["runtimeHandle"]["wegentTeam"] = json!({"id":id});
+        if response["task"].is_object() {
+            response["task"]["runtimeHandle"]["wegentTeam"] = json!({"id": id});
+        }
     }
 }
 
 #[test]
 fn create_preserves_returned_handle_and_sets_authorized_team() {
-    let mut response = json!({"runtimeHandle":{"threadId":"value","wegentTeam":{"id":2}}});
+    let mut response = create_response(
+        &json!({"taskId":"new","runtimeHandle":{"threadId":"value","wegentTeam":{"id":2}},
+            "task":{"taskId":"new","runtimeHandle":{"wegentTeam":{"id":2}}},
+            "status":"queued","queuePosition":2}),
+        "device",
+        "codex",
+        "/workspace",
+    );
+    assert_eq!(response["task"]["taskId"], "new");
+    assert_eq!(response["queuePosition"], 2);
     bind_team(&mut response, Some(7));
+    assert_eq!(response["task"]["runtimeHandle"]["wegentTeam"]["id"], 7);
     assert_eq!(
         response["runtimeHandle"],
         json!({"threadId":"value","wegentTeam":{"id":7}})
@@ -811,7 +824,19 @@ fn create_response(result: &Value, device: &str, runtime: &str, workspace: &str)
         .or_else(|| result.get("runtime_handle"))
         .filter(|v| v.is_object());
     let error = value("error").or_else(|| failed.then_some("Runtime task creation failed"));
-    json!({"accepted":!failed&&result.get("accepted").is_none_or(|v|v==true),"deviceId":value("deviceId").unwrap_or(device),"taskId":value("taskId").unwrap_or_default(),"workspacePath":if pending{""}else{value("workspacePath").unwrap_or(workspace)},"workspacePending":pending&&!failed,"runtime":value("runtime").unwrap_or(runtime),"runtimeHandle":handle,"error":error,"errorCode":code})
+    let accepted = !failed && result.get("accepted").is_none_or(|v| v == true);
+    let task_id = value("taskId").unwrap_or_default();
+    let task = result
+        .get("task")
+        .filter(|task| accepted && !task_id.is_empty() && task["taskId"] == task_id);
+    json!({
+        "accepted": accepted, "deviceId":value("deviceId").unwrap_or(device),
+        "taskId":task_id, "task":task,
+        "workspacePath":if pending { "" } else { value("workspacePath").unwrap_or(workspace) },
+        "workspacePending":pending&&!failed, "runtime":value("runtime").unwrap_or(runtime),
+        "runtimeHandle":handle, "status":result.get("status"), "queuePosition":result.get("queuePosition"),
+        "error":error,"errorCode":code
+    })
 }
 
 #[test]

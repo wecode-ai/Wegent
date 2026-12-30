@@ -42,8 +42,10 @@ import {
   updateRuntimeWorkDeviceStatus,
   mergeRuntimeWorkPreservingTaskOrder,
   upsertOptimisticRuntimeTask,
+  applyCreatedRuntimeTask,
   removeOptimisticRuntimeTask,
   reconcileCurrentRuntimeTaskAddress,
+  reconcileRuntimeTaskAddress,
   resolveCurrentProjectAfterRefresh,
   reconcileProjectWorkspaceSelection,
   upsertOpenedRuntimeWorkspace,
@@ -201,7 +203,7 @@ export type WorkbenchAction =
       address: RuntimeTaskAddress
     }
   | {
-      type: 'runtime_task_optimistic_upserted'
+      type: 'runtime_task_optimistic_upserted' | 'runtime_task_created'
       project: ProjectWithTasks | null
       workspace: RuntimeDeviceWorkspace
       task: RuntimeTaskSummary
@@ -699,14 +701,28 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         },
       }
     }
+    case 'runtime_task_created':
     case 'runtime_task_optimistic_upserted': {
-      const runtimeWork = upsertOptimisticRuntimeTask(
-        state.runtimeWork,
-        action.project,
-        action.workspace,
-        action.task
-      )
-      return runtimeWork === state.runtimeWork ? state : { ...state, runtimeWork }
+      const upsert =
+        action.type === 'runtime_task_created'
+          ? applyCreatedRuntimeTask
+          : upsertOptimisticRuntimeTask
+      const runtimeWork = upsert(state.runtimeWork, action.project, action.workspace, action.task)
+      if (runtimeWork === state.runtimeWork) return state
+      const current = state.currentRuntimeTask
+      if (
+        action.type === 'runtime_task_created' &&
+        current &&
+        current.deviceId === action.workspace.deviceId &&
+        current.taskId === action.task.taskId
+      ) {
+        return {
+          ...state,
+          runtimeWork,
+          currentRuntimeTask: reconcileRuntimeTaskAddress(current, action.task),
+        }
+      }
+      return { ...state, runtimeWork }
     }
     case 'runtime_task_optimistic_removed':
       return {

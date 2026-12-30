@@ -75,6 +75,7 @@ function fixture() {
       selectedModelOptions: {},
     }),
     skillSelection: { selectedSkills: [] },
+    publishCreatedTask: vi.fn(),
     refreshWorkLists: refresh,
   }
   const { result } = renderHook(() => useWorkbenchRuntimeMessaging(options))

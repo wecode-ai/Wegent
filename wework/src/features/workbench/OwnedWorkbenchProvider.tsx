@@ -856,7 +856,7 @@ export function OwnedWorkbenchProvider({
   const runtimeMessaging = useWorkbenchRuntimeMessaging({
     state,
     dispatch,
-    workspaceTabId,
+    publishCreatedTask: dataRefresh.source.commands.publishCreatedTask,
     executorClient,
     services: resolvedServices,
     runtimeTasks,

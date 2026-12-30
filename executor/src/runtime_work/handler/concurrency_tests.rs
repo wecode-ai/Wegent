@@ -312,10 +312,11 @@ fn creation_persists_the_resolved_origin_for_follow_up_ownership() {
                 if let Some(origin) = top_origin {
                     payload["origin"] = origin;
                 }
-                assert_eq!(
-                    handler.create_task(payload).await.unwrap()["accepted"],
-                    true
-                );
+                let receipt = handler.create_task(payload).await.unwrap();
+                assert_eq!(receipt["accepted"], true);
+                assert_eq!(receipt["task"]["taskId"], id);
+                assert_eq!(receipt["task"]["runtimeHandle"]["origin"], resolved_origin);
+                assert!(receipt["task"]["runtimeHandle"].get("executionRequest").is_none());
                 let link = handler.local_task_link(id).unwrap();
                 assert_eq!(link.runtime_handle["origin"], resolved_origin);
                 let mut follow_up = turn(id, Value::Null);

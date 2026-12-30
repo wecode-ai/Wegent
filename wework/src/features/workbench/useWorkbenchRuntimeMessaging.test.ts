@@ -1003,6 +1003,7 @@ test('preserves code and errorCode across rejected runtime create, send, and int
         selectedModelOptions: {},
       }),
       skillSelection: { selectedSkills: [] },
+      publishCreatedTask: vi.fn(),
       refreshWorkLists: vi.fn().mockResolvedValue(undefined),
     })
   )
@@ -1081,6 +1082,7 @@ function messagingFixture(
       ...taskSelectionState,
     }),
     skillSelection: { selectedSkills: [] },
+    publishCreatedTask: vi.fn(),
     refreshWorkLists: refresh,
   }
   const { result } = renderHook(() => useWorkbenchRuntimeMessaging(options))
