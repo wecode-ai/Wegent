@@ -356,3 +356,106 @@ async fn merged_leases_check_both_owners_until_the_first_deadline() {
         Some("successor"),
     );
 }
+
+#[tokio::test]
+async fn installation_reads_stay_batched_and_refresh_revisions_after_policy() {
+    for count in [1_i64, 13] {
+        let redis = LeaseRedis::default();
+        let reads = AtomicUsize::new(0);
+        let fixture = MysqlRows::start_results(move |_| {
+            let phase = reads.fetch_add(1, Ordering::Relaxed);
+            let mut rows: Vec<Row> = (1..=count)
+                .map(|id| {
+                    let name = Value::Text(format!("plugin-{}", count - id));
+                    if phase == 0 {
+                        vec![("kinds_id", Value::I64(id)), ("kinds_name", name)]
+                    } else {
+                        vec![
+                            ("id", Value::I64(id)),
+                            ("name", name),
+                            (
+                                "write_revision",
+                                Value::Text((id + phase as i64).to_string()),
+                            ),
+                        ]
+                    }
+                })
+                .collect();
+            if phase == 1 {
+                rows.reverse();
+            }
+            (rows[0].clone(), rows)
+        })
+        .await;
+        let ids: Vec<_> = (1..=count).collect();
+        fixture
+            .mysql
+            .with_transaction(async |tx| {
+                let lease =
+                    PluginWriteLease::acquire_installed_on(tx, Some(&redis), 23, &ids).await?;
+                let revisions = lease.read_plugin_revisions(tx).await?;
+                assert_eq!(revisions.len(), ids.len());
+                for row in revisions {
+                    assert_eq!(row.name, format!("plugin-{}", count - row.id));
+                    assert_eq!(row.revision, row.id + 2);
+                }
+                lease.release().await;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(fixture.queries().len(), 3);
+        assert!(redis.owners.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn installation_identity_or_revision_conflict_releases_all_keys() {
+    for (name, revision) in [("renamed", "0"), ("second", "-1")] {
+        let redis = LeaseRedis::default();
+        let initial = AtomicBool::new(true);
+        let fixture = MysqlRows::start_results(move |_| {
+            let rows = if initial.swap(false, Ordering::Relaxed) {
+                vec![
+                    vec![
+                        ("kinds_id", Value::I64(1)),
+                        ("kinds_name", Value::Text("first".into())),
+                    ],
+                    vec![
+                        ("kinds_id", Value::I64(2)),
+                        ("kinds_name", Value::Text("second".into())),
+                    ],
+                ]
+            } else {
+                vec![
+                    vec![
+                        ("id", Value::I64(1)),
+                        ("name", Value::Text("first".into())),
+                        ("write_revision", Value::Text("0".into())),
+                    ],
+                    vec![
+                        ("id", Value::I64(2)),
+                        ("name", Value::Text(name.into())),
+                        ("write_revision", Value::Text(revision.into())),
+                    ],
+                ]
+            };
+            (rows[0].clone(), rows)
+        })
+        .await;
+        let error = fixture
+            .mysql
+            .with_transaction(async |tx| {
+                PluginWriteLease::acquire_installed_on(tx, Some(&redis), 23, &[1, 2])
+                    .await
+                    .map(|_| ())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            plugin_write_error_code(&error),
+            Some("plugin_write_conflict")
+        );
+        assert!(redis.owners.lock().unwrap().is_empty());
+    }
+}

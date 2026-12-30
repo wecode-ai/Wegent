@@ -327,7 +327,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
                     name,
                     additional: Vec::new(),
                     installations: None,
-                    revisions: Vec::new(),
+                    scoped_names: Vec::new(),
                     verify_timing: None,
                     deadline: operation_deadline,
                 };
