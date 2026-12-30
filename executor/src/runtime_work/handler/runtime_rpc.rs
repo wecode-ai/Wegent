@@ -6,6 +6,15 @@ use super::*;
 
 mod custom_mcp_projection;
 
+fn terminal_manager_status(status: &str) -> Option<&'static str> {
+    match status {
+        "done" => Some("completed"),
+        "failed" => Some("failed"),
+        "cancelled" => Some("cancelled"),
+        _ => None,
+    }
+}
+
 // The native binding and terminal state are persisted in the same task record.
 // Queuing a new request can leave the preceding native turn visible.
 fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str> {
@@ -25,22 +34,33 @@ fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str
         if task.completed_at.is_none() {
             return None;
         }
-        return match task.status.as_str() {
-            "done" => Some("completed"),
-            "failed" => Some("failed"),
-            "cancelled" => Some("cancelled"),
-            _ => None,
-        };
+        return terminal_manager_status(&task.status);
     }
     let native = handle["turnIdsBySubtask"][request]
         .as_str()
         .filter(|id| !id.is_empty())?;
-    let state = task.execution_state.as_ref()?;
-    if handle["lastRequestTurnId"] != request
-        || state
-            .latest_turn_id
-            .as_deref()
-            .is_none_or(|latest| handle["lastTurnId"] != latest)
+    if task.runtime != "codex" || request.is_empty() || handle["lastRequestTurnId"] != request {
+        return None;
+    }
+    let Some(state) = task.execution_state.as_ref() else {
+        let latest = handle["lastTurnId"].as_str().filter(|id| !id.is_empty())?;
+        let completed = task.completed_at?;
+        let receipt = &handle["managerContinuation"];
+        if native != latest
+            && !(receipt["request"] == request
+                && receipt["opening"] == native
+                && receipt["latest"] == latest
+                && receipt["completedAt"] == completed
+                && receipt["status"] == task.status.as_str())
+        {
+            return None;
+        }
+        return terminal_manager_status(&task.status);
+    };
+    if state
+        .latest_turn_id
+        .as_deref()
+        .is_none_or(|latest| handle["lastTurnId"] != latest)
         || state.request_turn_id.as_deref() != Some(native)
         || state.turn_id.is_some()
     {
@@ -1603,7 +1623,11 @@ mod outcome_tests {
     #[tokio::test]
     async fn manager_goal_keeps_the_opening_request() {
         use crate::runtime_work::lifecycle::{begin_native_request, settle_native_execution};
-        let (handler, root) = super::super::tests::isolated_runtime_work_handler("manager-goal");
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("manager-goal");
+        let index = root.join("index.json");
+        let database = root.join("tasks.sqlite");
+        handler.store = RuntimeWorkStore::open_device(index.clone(), &database, true);
         let mut task = RuntimeTaskLink::new_pending_with_runtime(
             "task".into(),
             "".into(),
@@ -1614,6 +1638,7 @@ mod outcome_tests {
         let state = task.execution_state.as_mut().unwrap();
         state.request_turn_id = Some("opening".into());
         state.latest_turn_id = Some("opening".into());
+        task.runtime_handle = json!({"origin":{"dispatchRole":"manager"}});
         handler.upsert_local_task(task);
         handler.record_runtime_turn_id("task", "request", "opening", None);
         handler.record_runtime_turn_id("task", "continuation", "continuation", None);
@@ -1622,6 +1647,18 @@ mod outcome_tests {
         settle_native_execution(&mut task, "succeeded");
         assert_eq!(manager_outcome(&task, "request"), Some("completed"));
         assert_eq!(manager_outcome(&task, "next"), None);
+        handler.store.try_upsert_task(task).unwrap();
+        handler.store = RuntimeWorkStore::open_device(index, &database, true);
+        let mut task = handler.local_task_link("task").unwrap();
+        assert!(task.execution_state.is_none());
+        assert_eq!(manager_outcome(&task, "request"), Some("completed"));
+        assert_eq!(manager_outcome(&task, "next"), None);
+        task.runtime_handle["lastRequestTurnId"] = json!("next");
+        task.runtime_handle["turnIdsBySubtask"]["next"] = json!("opening");
+        assert_eq!(manager_outcome(&task, "next"), None);
+        task.runtime_handle["lastRequestTurnId"] = json!("request");
+        task.runtime_handle["managerContinuation"] = Value::Null;
+        assert_eq!(manager_outcome(&task, "request"), None);
         drop(handler);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1646,6 +1683,8 @@ mod outcome_tests {
             state.request_turn_id = Some("native".into());
             state.latest_turn_id = Some("native".into());
             settle_native_execution(&mut task, outcome);
+            assert_eq!(manager_outcome(&task, "req"), Some(status));
+            task.execution_state = None;
             assert_eq!(manager_outcome(&task, "req"), Some(status));
             assert_eq!(manager_outcome(&task, "next"), None);
         }
