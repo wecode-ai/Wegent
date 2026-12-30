@@ -287,11 +287,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       if (original !== undefined && (pending || (sequenceAdmission && scope === inputScopeKey))) {
         returnCodeComments(draftStore, scope, codeCommentContexts)
       }
-      const attachments = restoreOriginal ? currentAttachments : []
-      projectChat.mergeAttachmentsForScope(
-        scope,
-        persistAttachmentReferences([...attachments, ...(pending?.attachments ?? [])])
-      )
+      const attachments = [
+        ...(restoreOriginal ? currentAttachments : []),
+        ...(pending?.attachments ?? []),
+      ]
+      if (attachments.length) {
+        projectChat.mergeAttachmentsForScope(scope, persistAttachmentReferences(attachments))
+      }
       if (!pending) return
       returnCodeComments(draftStore, scope, pending.comments)
       if (pending.goal) setGoalDraftActiveForScope(scope, true)
