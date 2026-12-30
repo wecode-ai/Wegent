@@ -51,6 +51,9 @@ if [[ ! -x "$executor_destination" ]]; then
       if [[ "$level" == 3 ]]; then
         WEWORK_EXECUTOR_INCREMENTAL_DIR="$executor_target_dir/aarch64-apple-darwin/release/incremental"
         args+=(--config profile.release.package.wegent-executor.codegen-units=1024)
+      elif [[ "$level" == 1 ]]; then
+        # Parallelize the performance-gated PR build without changing dependencies.
+        args+=(--config profile.release.package.wegent-executor.codegen-units=256)
       elif [[ "$level" == 0 && "${WARM_EXECUTOR_TARGET:-}" != true ]]; then
         export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
       fi
