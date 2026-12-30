@@ -1,4 +1,11 @@
 {
   "version": 1,
-  "images": {}
+  "images": {
+    "ghcr.io/wecode-ai/wegent-backend-rs-e2e:v3-noble-0615399887a464bd3c823f5dacf0b56582c8e7c78917d6065dda8af87a25ff3c": {
+      "image": "ghcr.io/wecode-ai/wegent-backend-rs-e2e@sha256:b173ee7436e35bad0353c1e6e76ae2acb009e7b578234834cbbe9454cb55506a",
+      "platform": "linux/amd64",
+      "source_commit": "0b9cf423223943c46e9d0d6e867e9a56b7fc6ffe",
+      "provenance": "https://github.com/wecode-ai/Wegent/actions/runs/52759551166/job/163296727548"
+    }
+  }
 }

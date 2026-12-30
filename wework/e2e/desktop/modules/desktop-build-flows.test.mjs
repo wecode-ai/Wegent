@@ -135,6 +135,25 @@ test('desktop reads do not consume the input interval, including between two cli
     t.mock.timers.tick(1)
     await complete('click', click)
   }
+
+  const highlight = 'getConversationSearchHighlightMetrics'
+  const first = server.command(highlight, 'body')
+  t.mock.timers.tick(249)
+  assert.equal((await poll()).status, 204)
+  t.mock.timers.tick(1)
+  await complete(highlight, first)
+  const next = server.command(highlight, 'body')
+  t.mock.timers.tick(249)
+  assert.equal((await poll()).status, 204)
+  t.mock.timers.tick(1)
+  await complete(highlight, next)
+  await complete('fill', server.command('fill', 'body'))
+
+  const click = server.command('click', 'body')
+  t.mock.timers.tick(249)
+  assert.equal((await poll()).status, 204)
+  t.mock.timers.tick(1)
+  await complete('click', click)
 })
 
 test('desktop fixture enforces department revisions and directory availability for Site access', async () => {
