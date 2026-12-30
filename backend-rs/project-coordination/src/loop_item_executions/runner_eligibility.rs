@@ -207,11 +207,15 @@ pub(super) struct RevocationChecks<'a> {
     pub(super) devices: super::revocation::DeviceChecks,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum IssueSource<'a> {
     Revocation(&'a super::revocation::AuthorityBatch),
     Queue(Option<&'a HashMap<String, IssueMeta>>),
-    Sweep(&'a dyn super::SweepAuthority),
+    Discovery(&'a dyn super::SweepAuthority),
+    Sweep(
+        &'a dyn super::SweepAuthority,
+        &'a mut super::revocation::SweepRows<IssueMeta>,
+        &'a mut super::revocation::SweepRows<ChatAgentRow>,
+    ),
 }
 
 #[derive(Clone, Copy)]
@@ -273,20 +277,31 @@ pub(super) async fn check_execution<M: Mysql>(
     // The queue consumer owns a fresh session. Permission and issue scope
     // each load their own entity when there is no retained queue view.
     let fresh;
-    let issue = if let IssueSource::Revocation(batch) = issues {
-        batch.issues.get(&execution.loop_item_id)
-    } else if let IssueSource::Queue(Some(issues)) = issues {
-        issues.get(&execution.loop_item_id)
-    } else {
-        use super::queue_targets::load_issue;
-        // The sweep and project writer already hold the project in this transaction.
-        if matches!(issues, IssueSource::Queue(_))
-            && repository.project_entity(project_id).await?.is_none()
-        {
-            return Ok(Some("issue_or_resource_unavailable"));
+    let mut sweep_agents = None;
+    let mut sweep = None;
+    let mut writer = None;
+    let issue = match issues {
+        IssueSource::Revocation(batch) => {
+            writer = Some(batch);
+            batch.issues.get(&execution.loop_item_id)
         }
-        fresh = load_issue(mysql, &execution.loop_item_id).await?;
-        fresh.as_ref()
+        IssueSource::Queue(Some(issues)) => issues.get(&execution.loop_item_id),
+        IssueSource::Sweep(authority, rows, agents) => {
+            sweep = Some(authority);
+            sweep_agents = Some(agents);
+            let id = &execution.loop_item_id;
+            rows.resolve(id, super::queue_targets::load_issue(mysql, id))
+                .await?
+        }
+        source @ (IssueSource::Discovery(_) | IssueSource::Queue(None)) => {
+            if let IssueSource::Discovery(authority) = source {
+                sweep = Some(authority);
+            } else if repository.project_entity(project_id).await?.is_none() {
+                return Ok(Some("issue_or_resource_unavailable"));
+            }
+            fresh = super::queue_targets::load_issue(mysql, &execution.loop_item_id).await?;
+            fresh.as_ref()
+        }
     };
     let Some(issue) = issue else {
         return Ok(Some("issue_or_resource_unavailable"));
@@ -300,9 +315,9 @@ pub(super) async fn check_execution<M: Mysql>(
         .unwrap_or(read_access.default_issue_security);
     if !has_permission(&read_access.role, "Maintainer")
         && security == "related"
-        && !match issues {
-            IssueSource::Revocation(batch) => batch.related(mysql, execution).await?,
-            _ => {
+        && !match writer {
+            Some(batch) => batch.related(mysql, execution).await?,
+            None => {
                 crate::loop_tasks::loop_repository::is_related_item_on(
                     &mut &*mysql,
                     &execution.loop_item_id,
@@ -316,10 +331,7 @@ pub(super) async fn check_execution<M: Mysql>(
     }
     let agents = AgentReads {
         retained: retained_agent,
-        sweep: match issues {
-            IssueSource::Sweep(authority) => Some(authority),
-            IssueSource::Queue(_) | IssueSource::Revocation(_) => None,
-        },
+        sweep,
     };
     if !super::runner_group_authority::require_current_group(
         mysql,
@@ -329,6 +341,7 @@ pub(super) async fn check_execution<M: Mysql>(
         read_access,
         project_id,
         agents,
+        sweep_agents.as_deref_mut(),
         for_comment,
     )
     .await?
@@ -341,8 +354,10 @@ pub(super) async fn check_execution<M: Mysql>(
         None
     } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
         Some(agent)
-    } else if let IssueSource::Revocation(batch) = issues {
+    } else if let Some(batch) = writer {
         batch.agents.get(id)
+    } else if let Some(rows) = sweep_agents {
+        rows.resolve(id, chat_agent_by_id(mysql, id)).await?
     } else {
         fresh_agent = chat_agent_by_id(mysql, id).await?;
         fresh_agent.as_ref()
@@ -513,6 +528,12 @@ async fn active_runtime_profile(mysql: &impl Mysql, id: &str) -> MysqlResult<boo
     Ok(profile.is_some_and(|row| row.status == "active" && datetime_is_unset(row.deleted_at)))
 }
 
+pub(super) const AGENT_COLUMNS: &str =
+    "id AS loop_items_id, cloud_project_id AS loop_items_cloud_project_id,
+    status AS loop_items_status, created_by_user_id AS loop_items_created_by_user_id,
+    deleted_at AS loop_items_deleted_at, metadata AS loop_items_metadata, name AS loop_items_name,
+    title AS loop_items_title";
+
 /// `ProjectChatAgent.get`: the labeled `chat_agent` entity read.
 pub(crate) async fn chat_agent_by_id<M: Mysql>(
     mysql: &M,
@@ -520,7 +541,7 @@ pub(crate) async fn chat_agent_by_id<M: Mysql>(
 ) -> MysqlResult<Option<ChatAgentRow>> {
     let agent_id = agent_id.replace('\\', "\\\\").replace('\'', "''");
     let sql = format!(
-        "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
+        "SELECT {AGENT_COLUMNS} \nFROM loop_items \n\
          WHERE loop_items.id = '{agent_id}' AND loop_items.resource_type IN ('chat_agent')"
     );
     mysql.fetch_optional(sql, ()).await
