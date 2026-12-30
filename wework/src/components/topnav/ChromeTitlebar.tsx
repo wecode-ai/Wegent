@@ -11,6 +11,7 @@ import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspa
 import { useWorkspaceDisplayTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
+import { usePendingSummary } from '@/features/notifications/usePendingQueue'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
 import { NotificationCenter } from '@/features/notifications/NotificationCenter'
 import { cn } from '@/lib/utils'
@@ -255,11 +256,15 @@ function WorkspaceTitlebar({
   )
 }
 
+// Reserve enough room in the fixed-width rail for both the labeled launcher and pending preview.
+const RAIL_LABELED_LAUNCHER_WITH_PREVIEW_MIN_WIDTH = 320
+
 function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   const width = useSidebarWidth()
   const multiple = useWorkspaceDisplayTabs().length > 1
   const actions = usePortalTargetRef(WORKSPACE_RAIL_ACTIONS_PORTAL_ID)
   const { activeTabId } = useWorkspaceTabs()
+  const pendingSummary = usePendingSummary()
   const launcherTarget = usePortalTarget(
     getWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID, activeTabId),
     false
@@ -273,6 +278,13 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   )
   // Keep the tab strip anchored to the split even when the selected view hides its sidebar.
   const reserveRail = multiple || !sidebarCollapsed
+  const hasPendingPreview =
+    reserveRail &&
+    activeTabId !== INTERACTIONS_TAB_ID &&
+    Boolean(pendingSummary?.request || pendingSummary?.project)
+  const compactLauncher =
+    (sidebarCollapsed || !launcherTarget) &&
+    (multiple || (hasPendingPreview && width < RAIL_LABELED_LAUNCHER_WITH_PREVIEW_MIN_WIDTH))
   return (
     <div
       className={cn(
@@ -294,7 +306,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       />
       <WorkbenchLauncher
         triggerTarget={sidebarCollapsed ? null : launcherTarget}
-        compact={reserveRail && (sidebarCollapsed || !launcherTarget)}
+        compact={compactLauncher}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
       {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
