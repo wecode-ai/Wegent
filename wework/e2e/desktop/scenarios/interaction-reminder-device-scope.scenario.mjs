@@ -487,6 +487,7 @@ export function createDesktopScenario({
         'waitFor',
         `${PENDING_PAGE} section:has([data-testid="interaction-question-heading"]) [data-testid="interaction-question"]`,
         {
+          visible: true,
           text: REMOTE_SYSTEM_QUESTION,
         }
       )

@@ -1,4 +1,3 @@
-import { workspaceContentTab } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useSidebarWidth } from '@/components/layout/useResizableSidebar'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import {
@@ -8,6 +7,10 @@ import {
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useWorkspaceDisplayTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import {
+  showUnifiedTabStrip,
+  workspaceContentTab,
+} from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
@@ -43,6 +46,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { PanelsTopLeft } from 'lucide-react'
 import type { WorkspaceTab, WorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
+import { useNamedWorkspaceTab } from '@/features/workspace-tabs/workspaceTabTitles'
 
 interface ChromeTitlebarProps {
   beforeTabs?: ReactNode
@@ -123,7 +127,8 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
   )
 }
 
-function FocusedTitlebar({ tab, onExpand }: { tab: WorkspaceTab; onExpand(): void }) {
+function FocusedTitlebar({ tab: sourceTab, onExpand }: { tab: WorkspaceTab; onExpand(): void }) {
+  const tab = useNamedWorkspaceTab(sourceTab)
   const { t } = useTranslation('common')
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, tab.id)
   const headerRef = usePortalTargetRef(id)
@@ -267,9 +272,9 @@ function WorkspaceTitlebar({
 
 function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   const width = useSidebarWidth()
-  const multiple = useWorkspaceDisplayTabs().length > 1
+  const showTabs = showUnifiedTabStrip(useWorkspaceDisplayTabs())
   const actions = usePortalTargetRef(WORKSPACE_RAIL_ACTIONS_PORTAL_ID)
-  const { activeTabId } = useWorkspaceTabs()
+  const { activeTab, activeTabId } = useWorkspaceTabs()
   const launcherTarget = usePortalTarget(
     getWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID, activeTabId),
     false
@@ -282,15 +287,19 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
     )
   )
   // Keep the tab strip anchored to the split even when the selected view hides its sidebar.
-  const reserveRail = multiple || !sidebarCollapsed
+  const reserveRail = showTabs || !sidebarCollapsed
+  // A Smart app starts full width. Its panel can mount after the tab is selected.
+  const splitHeader =
+    !sidebarCollapsed &&
+    (!activeTab.contentRoute.startsWith('/app/harness-') || launcherTarget !== null)
   return (
     <div
       className={cn(
         'workspace-rail-header flex h-full min-w-0 shrink-0 items-center gap-1 pr-1 md:w-[var(--rail-width)]',
-        !sidebarCollapsed && 'max-md:bg-[rgb(var(--color-sidebar))]'
+        splitHeader && 'max-md:bg-[rgb(var(--color-sidebar))]'
       )}
       data-testid="workspace-rail-header"
-      data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-collapsed={!splitHeader || undefined}
       style={{ '--rail-width': reserveRail ? `${width}px` : 'auto' } as CSSProperties}
     >
       {/* Animate the split independently of the space reserved for tabs and window controls. */}
@@ -302,7 +311,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
         <div
           className={cn(
             'workspace-rail-surface sidebar-slide relative h-full bg-[rgb(var(--color-sidebar))]',
-            sidebarCollapsed ? 'invisible w-0' : 'w-full'
+            splitHeader ? 'w-full' : 'invisible w-0'
           )}
         />
       </div>
@@ -316,7 +325,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       />
       <WorkbenchLauncher
         triggerTarget={sidebarCollapsed ? null : launcherTarget}
-        compact={multiple && (sidebarCollapsed || !launcherTarget)}
+        compact={showTabs && (sidebarCollapsed || !launcherTarget)}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
       {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
@@ -341,11 +350,11 @@ function WorkspaceContentHeader({
   availableKinds?: readonly WorkspaceTabKind[]
   endInset: string
 }) {
-  const multiple = useWorkspaceDisplayTabs().length > 1
+  const showTabs = showUnifiedTabStrip(useWorkspaceDisplayTabs())
   return (
     <div
       className={unified ? 'flex h-full min-w-0 flex-1 items-center' : 'contents'}
-      data-unified-header={unified ? (multiple ? 'tabs' : 'title') : undefined}
+      data-unified-header={unified ? (showTabs ? 'tabs' : 'title') : undefined}
       style={unified ? ({ '--window-actions-width': endInset } as CSSProperties) : undefined}
     >
       <WorkspaceTabStrip
@@ -353,19 +362,20 @@ function WorkspaceContentHeader({
         availableKinds={availableKinds}
         className={
           unified
-            ? cn('col-start-1 row-start-2', multiple ? 'min-w-24' : 'flex-none pr-0')
+            ? cn('col-start-1 row-start-2', showTabs ? 'min-w-24' : 'flex-none pr-0')
             : tabRowClassName()
         }
       />
-      {unified && <WorkspaceTitle multiple={multiple} />}
+      {unified && <WorkspaceTitle showTabs={showTabs} />}
     </div>
   )
 }
 
-function WorkspaceTitle({ multiple }: { multiple: boolean }) {
+function WorkspaceTitle({ showTabs }: { showTabs: boolean }) {
   const tabs = useWorkspaceTabs()
   const content = workspaceContentTab(tabs)
   const { t } = useTranslation('common')
+  const title = useNamedWorkspaceTab(content).title
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, content.id)
   const headerRef = usePortalTargetRef(id)
   const sideId = getWorkspaceTabPortalTargetId(WORKBENCH_SIDE_HEADER_PORTAL_ID, content.id)
@@ -379,16 +389,16 @@ function WorkspaceTitle({ multiple }: { multiple: boolean }) {
         data-testid="workbench-main-header"
         className={cn(
           'workspace-pane-header peer col-span-full flex h-full min-w-0 items-center empty:hidden',
-          multiple ? 'flex-initial' : 'flex-1'
+          showTabs ? 'flex-initial' : 'flex-1'
         )}
       />
-      {!multiple && (
+      {!showTabs && (
         <div className="electron-titlebar-drag-region col-span-full hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex max-[560px]:peer-empty:empty:hidden sm:px-3">
           {content.kind !== 'board' && (
             <span className="truncate">
               {content.contentRoute.split('?')[0] === '/stand-in'
                 ? t('workbench.assistant_view')
-                : content.title}
+                : title}
             </span>
           )}
         </div>

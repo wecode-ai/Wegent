@@ -25,6 +25,45 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     vi.clearAllMocks()
   })
 
+  test('uses only one visible guest of the running app in an owning window', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'smart-app-views-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    onTestFinished(async () => {
+      await manager.stop()
+      await rm(directory, { recursive: true, force: true })
+    })
+    const owner = 'smart-app:example'
+    const second = 'smart-app-view:second'
+    const url = 'http://127.0.0.1:5555/'
+    const bounds = { x: 0, y: 0, width: 800, height: 600 }
+    const main = new FakeWebContents()
+    const detached = new FakeWebContents()
+    const open = async (label: string, hostWebContents: FakeWebContents) => {
+      const guest = Object.assign(new FakeWebContents(), { hostWebContents })
+      guest.getURL.mockReturnValue(url)
+      manager.attach(label, guest as unknown as WebContents)
+      await manager.open({ label, ownerLabel: owner, url, bounds, visible: true })
+      return guest
+    }
+    const windows = new Set([main.id, detached.id])
+    const resolve = () => manager.smartAppCaptureLabel(owner, url, windows)
+    await open(owner, main)
+    expect(resolve()).toBe(owner)
+    const guest = await open(second, detached)
+    for (let cycle = 0; cycle < 2; cycle++) {
+      expect(resolve()).toBeNull()
+      manager.setBounds(owner, bounds, false)
+      expect(resolve()).toBe(second)
+      expect(manager.smartAppCaptureLabel(owner, url, new Set([main.id]))).toBeNull()
+      expect(manager.smartAppCaptureLabel(owner, 'http://127.0.0.1:5556/', windows)).toBeNull()
+      manager.setBounds(owner, bounds, true)
+    }
+    manager.close(owner)
+    expect(resolve()).toBe(second)
+    guest.close()
+    expect(resolve()).toBeNull()
+  })
+
   test('protects only the edited visit when traversing repeated form URLs', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'browser-form-visits-'))
     const manager = new EmbeddedBrowserManager(directory)

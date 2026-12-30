@@ -6,8 +6,11 @@ import {
   createBrowserSwitchTabIndex,
   createTabSearchSource,
 } from '@/features/browser-tabs/browserMentions'
+import { getSmartAppErrorMessage } from '@/lib/smart-app-error-message'
 import { normalizeBrowserUrl } from '@/lib/browser-url'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { queueSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import {
   canUseEmbeddedBrowser,
   navigateEmbeddedBrowser,
@@ -17,13 +20,14 @@ import {
   type EmbeddedBrowserOpenRequest,
   type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
-import { createDesktopPaneWorkspaceStateForPane } from '../desktopPaneWorkspaceState'
 import {
   createDesktopPaneBrowserService,
   type DesktopPaneBrowserInput,
 } from '../desktopPaneBrowserService'
 import { createDesktopPaneWorkspaceSession } from '../desktopPaneWorkspaceSession'
+import { createDesktopPaneWorkspaceStateForPane } from '../desktopPaneWorkspaceState'
 import {
+  createInitialBrowserWorkspaceState,
   isRightWorkspaceBrowserTab,
   normalizeRightWorkspaceBrowserState,
 } from '../desktopWorkbenchMainHelpers'
@@ -120,6 +124,9 @@ function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
   const input = {
     ...state,
     services: {},
+    smartAppDevelopmentPreviewRequestsRef: { current: new Map() },
+    t: (key: string) => key,
+    getHarnessModelOptions: () => [],
     paneMessages: [],
     effectiveRightPanelTabs: tabs,
     defaultEmbeddedBrowserLabel: 'example',
@@ -186,6 +193,202 @@ test.each(['task', 'other'])(
       }
     } finally {
       service.suspend()
+    }
+  }
+)
+
+test('same-name previews in different task tabs own separate browsers', async () => {
+  const released = Promise.withResolvers<void>()
+  const loading = Promise.withResolvers<void>()
+  const update = vi.fn(async () => {
+    if (update.mock.calls.length === 2) released.resolve()
+    return false
+  })
+  vi.stubGlobal('weworkElectronLifecycle', { smartAppWindow: update })
+  const panes = ['first', 'second'].map(workspaceTabId => {
+    const { state, actions } = browserPanel(1)
+    const paneKey = 'blank:1'
+    const draftStore = createScopedDraftStore()
+    const { resources } = createDesktopPaneWorkspaceSession(state, paneKey, 1)
+    const service = createDesktopPaneBrowserService(state, resources)
+    const resume = vi.fn()
+    queueSmartAppDevelopmentPreview(
+      draftStore,
+      paneKey,
+      {
+        installationId: 'canvas',
+        displayName: 'Canvas',
+      },
+      resume
+    )
+    const input = {
+      active: true,
+      workspaceTabId,
+      paneKey,
+      draftStore,
+      openBrowserTab: actions.openBrowserTab,
+      loadSmartPreview: () => loading.promise,
+    } as unknown as DesktopPaneBrowserInput
+    service.reconcile({ ...input, paneKey: 'blank:0' })
+    service.reconcile({ ...input, active: false })
+    service.reconcile({ ...input, draftStore: createScopedDraftStore() })
+    expect(state.getSnapshot().browserStates['browser:2']).toBeUndefined()
+    service.reconcile({ ...input, active: false })
+    service.reconcile(input)
+    service.reconcile(input)
+    return { service, resume, read: () => state.getSnapshot().browserStates['browser:2'] }
+  })
+  try {
+    const [first, second] = panes
+    const survivor = second.read()
+    expect(first.read()?.developmentPreview?.displayName).toBe('Canvas')
+    expect(survivor?.developmentPreview?.displayName).toBe('Canvas')
+    expect(first.read()?.label).not.toBe(survivor?.label)
+    // Once the pane owns the preview, a slow runtime must not block the next draft.
+    await vi.waitFor(() => {
+      for (const pane of panes) expect(pane.resume).toHaveBeenCalledOnce()
+    })
+    for (const { service } of panes) service.closeWorkspaceTabs(new Set(['first']))
+    expect(first.read()).toBeUndefined()
+    expect(second.read()).toBe(survivor)
+  } finally {
+    loading.resolve()
+    for (const { service } of panes) {
+      service.suspend()
+      service.disposePreviews()
+    }
+    await released.promise
+    vi.unstubAllGlobals()
+  }
+})
+
+test('refused reloads preserve the shared preview and a stale plugin dialog cannot report success', async () => {
+  const { state, actions } = browserPanel(2)
+  const tab = 'browser:2'
+  const preview = {
+    installationId: 'canvas',
+    displayName: 'Canvas',
+    viewId: 'original',
+    status: 'ready',
+    verificationStatus: 'passed',
+  } as const
+  actions.updateBrowserState(tab, { developmentPreview: preview })
+  const host = vi.mocked(invokeDesktopHost)
+  const running = { id: preview.installationId, state: 'running', webUrl: 'https://example.test/' }
+  vi.stubGlobal('weworkElectronLifecycle', { smartAppWindow: async () => false })
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      host.mockResolvedValueOnce([running])
+      await actions.loadSmartAppDevelopmentPreview(tab, preview.installationId, true)
+      expect(state.getSnapshot().browserStates[tab]).toMatchObject({
+        nativeLabel: 'guest-browser:2',
+        developmentPreview: { ...preview, error: 'workbench.smart_app_preview_shared' },
+      })
+      expect(host.mock.calls.map(([name]) => name)).not.toContain('browser.close')
+      expect(host.mock.calls.map(([name]) => name)).not.toContain('smartApps.stop')
+    }
+    const retaining = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<boolean>()
+    vi.stubGlobal('weworkElectronLifecycle', {
+      smartAppWindow: async (action: string) => {
+        if (action !== 'retain-preview') return false
+        retaining.resolve()
+        return resume.promise
+      },
+    })
+    const install = () =>
+      actions.addSmartAppDevelopmentPlugin(
+        tab,
+        preview.installationId,
+        'sample-plugin',
+        preview.viewId
+      )
+    const pending = install()
+    try {
+      await Promise.race([retaining.promise, pending])
+      await actions.closeRightPanelTab(tab)
+    } finally {
+      resume.resolve(true)
+    }
+    const message = pending.catch(error => getSmartAppErrorMessage(error, 'generic', key => key))
+    await expect(message).resolves.toBe('workbench.smart_app_preview_not_found')
+    await expect(install()).rejects.toThrow('workbench.smart_app_preview_not_found')
+    actions.openBrowserTab(null, tab, { developmentPreview: { ...preview, viewId: 'new' } })
+    await expect(install()).rejects.toThrow('workbench.smart_app_preview_not_found')
+    expect(host.mock.calls.map(([name]) => name)).not.toContain('smartApps.addPlugin')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test.each([true, false])(
+  'a moved preview keeps one owner until the final pane closes, attached %s',
+  async attached => {
+    const { state, actions } = browserPanel(2)
+    const preview = {
+      installationId: 'canvas',
+      displayName: 'Canvas',
+      viewId: 'moving',
+      status: 'ready',
+      verificationStatus: 'passed',
+    } as const
+    // Moving before the first native attachment must retain the same view too.
+    const tab = attached
+      ? 'browser:2'
+      : actions.openBrowserTab(null, undefined, { developmentPreview: preview })
+    if (attached) actions.updateBrowserState(tab, { developmentPreview: preview })
+    const released = Promise.withResolvers<void>()
+    const update = vi.fn(async () => {
+      released.resolve()
+      return false
+    })
+    vi.stubGlobal('weworkElectronLifecycle', { smartAppWindow: update })
+    const input = {
+      active: false,
+      visible: false,
+      loadSmartPreview: vi.fn(),
+    } as unknown as DesktopPaneBrowserInput
+    function mount(current: typeof state) {
+      const { resources } = createDesktopPaneWorkspaceSession(current, 'pane', 2)
+      const service = createDesktopPaneBrowserService(current, resources)
+      service.reconcile(input)
+      return service
+    }
+    let pane = state
+    let service = mount(pane)
+    const closes = () =>
+      vi.mocked(invokeDesktopHost).mock.calls.filter(([method]) => method === 'browser.closeMany')
+    try {
+      for (const label of ['other', 'original']) {
+        const snapshot = pane.getSnapshot()
+        const { states } = createInitialBrowserWorkspaceState({
+          initialWorkspaceState: snapshot,
+          defaultEmbeddedBrowserLabel: label,
+        })
+        pane = createDesktopPaneWorkspaceStateForPane(snapshot, states)
+        service.suspend()
+        service.disposePreviews(pane)
+        service = mount(pane)
+        service.adoptPreviews(input.loadSmartPreview)
+        expect(pane.getSnapshot().browserStates[tab]?.developmentPreview).toEqual(preview)
+        expect(update).not.toHaveBeenCalled()
+        expect(closes()).toEqual([])
+      }
+      service.disposePreviews()
+      await released.promise
+      expect(closes()).toEqual(
+        attached
+          ? [['browser.closeMany', { targets: [{ label: tab, nativeLabel: 'guest-browser:2' }] }]]
+          : []
+      )
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        'release-preview',
+        preview.installationId,
+        preview.viewId
+      )
+    } finally {
+      service.suspend()
+      vi.unstubAllGlobals()
     }
   }
 )

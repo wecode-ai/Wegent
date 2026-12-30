@@ -62,6 +62,7 @@ import {
   type CloudConnectionContextValue,
 } from '@/features/cloud-connection/CloudConnectionContext'
 import { importDshUiModule } from '@/features/dsh-runtime/dshUiModules'
+import { openPendingSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import { writePluginInventory } from '@/features/plugins/pluginInventory'
 import {
   clearPluginMarketplaceCache,
@@ -72,6 +73,7 @@ import {
 import {
   LOCAL_PLUGIN_SKILLS_CHANGED_EVENT,
   PLUGIN_TRIAL_QUEUED_EVENT,
+  queuePluginReferenceTrial,
 } from '@/features/plugins/pluginTrial'
 import { emptyPluginComponents } from '@/features/plugins/slimPluginComponents'
 import {
@@ -95,7 +97,10 @@ import {
   appendRuntimeTerminalContext,
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
-import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
+import {
+  WORKBENCH_NEW_CHAT_FOCUS_EVENT,
+  requestWorkbenchNewChat,
+} from '@/lib/workbenchComposerFocus'
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type {
@@ -7593,6 +7598,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       openTab: vi.fn(),
       selectTab: vi.fn(),
       closeTab: vi.fn(),
+      closeTabs: vi.fn(),
       closeOtherTabs: vi.fn(),
       restoreClosedTab: vi.fn(),
       moveTab: vi.fn(),
@@ -14793,6 +14799,86 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     expect(screen.getByTestId('inactive-plugin-trial-input')).toBeEmptyDOMElement()
     expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
+  })
+
+  test('keeps rapid builder launches with their committed panes across task tab switches', async () => {
+    const services = createWorkbenchServices()
+    const user = { id: 1, user_name: 'sample', email: 'sample@example.test' }
+    const opened: string[] = []
+    const reset = vi.fn()
+    let gate = Promise.withResolvers<void>()
+    function Preview({ tab }: { tab: string }) {
+      const {
+        projectChat: { draftStore, scopeKey },
+      } = useWorkbench()
+      useLayoutEffect(() => {
+        openPendingSmartAppDevelopmentPreview(draftStore, scopeKey, async preview => {
+          const { installationId } = preview
+          expect(draftStore.read(scopeKey).value).toContain('Canvas ' + installationId)
+          opened.push(`${tab}:${scopeKey}:${installationId}`)
+          if (installationId === 'first') await gate.promise
+        })
+      }, [draftStore, scopeKey, tab])
+      return null
+    }
+    const tabs = (active: string | null) => (
+      <>
+        {['a', 'b'].map(id => (
+          <WorkbenchProvider
+            key={id}
+            taskRouteActive={id === active}
+            consumePluginTrials={id === active}
+            workspaceTabId={id}
+            user={user}
+            services={services}
+          >
+            <Preview tab={id} />
+          </WorkbenchProvider>
+        ))}
+      </>
+    )
+    const launch = (installationId: string) =>
+      queuePluginReferenceTrial({
+        pluginName: 'builder',
+        marketplaceName: 'examples',
+        displayName: 'Builder',
+        prompt: 'Canvas ' + installationId,
+        openInNewChat: true,
+        developmentPreview: { installationId, displayName: 'Canvas' },
+      })
+    const view = render(tabs(null))
+    window.addEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, reset)
+    try {
+      for (const round of [0, 1]) {
+        if (round) gate = Promise.withResolvers<void>()
+        act(() => {
+          launch('first')
+          launch('second')
+        })
+        // The first pair arrives before activation, the next pair while already active.
+        if (!round) view.rerender(tabs('a'))
+        const first = `a:blank:${2 * round + 1}:first`
+        const other = `b:blank:${round + 1}:other`
+        const current = () => opened.slice(3 * round)
+        await waitFor(() => expect(current()).toEqual([first]))
+        await act(async () => view.rerender(tabs('b')))
+        act(() => {
+          launch('other')
+        })
+        await waitFor(() => expect(current()).toEqual([first, other]))
+        await act(async () => gate.resolve())
+        expect(current()).toEqual([first, other])
+        view.rerender(tabs('a'))
+        await waitFor(() =>
+          expect(current()).toEqual([first, other, `a:blank:${2 * round + 2}:second`])
+        )
+      }
+      await new Promise(resolve => window.requestAnimationFrame(resolve))
+      expect(reset).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      window.removeEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, reset)
+    }
   })
 
   test('preserves a queued plugin trial until the workspace tab becomes active', async () => {

@@ -247,6 +247,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   })
   const [pluginDialog, setPluginDialog] = useState<{
     tab: RightWorkspaceBrowserTab
+    viewId: string
     installationId: string
     displayName: string
   } | null>(null)
@@ -671,14 +672,16 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
                       </div>
                       <div className="min-w-0 truncate text-sm font-medium text-text-primary">
                         {developmentPreview.displayName}
-                        <span className="ml-2 text-xs font-normal text-text-secondary">
+                        <span
+                          className="ml-2 text-xs font-normal text-text-secondary"
+                          title={developmentPreview.error}
+                        >
                           {developmentPreview.status === 'starting'
                             ? t('workbench.smart_app_preview_starting')
                             : developmentPreview.status === 'reloading'
                               ? t('workbench.smart_app_preview_reloading')
-                              : developmentPreview.status === 'error'
-                                ? developmentPreview.error
-                                : t('workbench.smart_app_preview_ready')}
+                              : (developmentPreview.error ??
+                                t('workbench.smart_app_preview_ready'))}
                         </span>
                       </div>
                     </div>
@@ -697,6 +700,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
                         onClick={() =>
                           setPluginDialog({
                             tab,
+                            viewId: developmentPreview.viewId,
                             installationId: developmentPreview.installationId,
                             displayName: developmentPreview.displayName,
                           })
@@ -843,7 +847,8 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               ? onAddSmartAppDevelopmentPlugin(
                   pluginDialog.tab,
                   pluginDialog.installationId,
-                  pluginSpec
+                  pluginSpec,
+                  pluginDialog.viewId
                 )
               : Promise.reject(new Error('Smart app plugin installation is unavailable'))
           }

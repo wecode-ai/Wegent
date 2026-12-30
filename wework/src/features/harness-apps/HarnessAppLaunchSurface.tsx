@@ -32,6 +32,15 @@ export function HarnessAppLaunchSurface({
   launch,
 }: HarnessAppLaunchSurfaceProps) {
   const { t } = useTranslation('common')
+  if (launch?.status === 'stopped') {
+    return (
+      <main className="absolute inset-0 flex items-center justify-center bg-background">
+        <Button data-testid={`harness-app-resume-${installationId}`} onClick={launch.retry}>
+          {t('workbench.harness_apps_start')}
+        </Button>
+      </main>
+    )
+  }
   const failure = launch?.status === 'failed' ? launch : null
 
   return (
