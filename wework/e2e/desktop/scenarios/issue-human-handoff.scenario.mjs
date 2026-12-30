@@ -675,6 +675,10 @@ export function createDesktopScenario({
           'pending',
           'Reading the notification or original Issue must not complete its question'
         )
+        const prompt = `${scoped('interaction-action-summary')} ${testId('interaction-prompt')}`
+        const readDestination = () => control.command('getText', prompt, { visible: true })
+        const destination = await readDestination()
+        assert.match(destination, /指定接收人.*事项讨论|designated recipient.*issue discussion/i)
         await recordSurface(control, 'issue-handoff-02b-awaiting-explicit-assignment', [surface])
         await control.command(
           'select',
@@ -688,6 +692,7 @@ export function createDesktopScenario({
           'Assignment must persist before answering'
         )
         const first = assigned.items[0]
+        assert.equal(await readDestination(), destination)
         await recordSurface(control, 'issue-handoff-02c-assigned-to-current-profile', [surface])
         const transferred = await rpc(control, 'todos.humanRequests.assign', {
           project_id: project.id,
