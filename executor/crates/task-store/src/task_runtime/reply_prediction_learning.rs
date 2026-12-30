@@ -223,16 +223,7 @@ fn trim_resource_type(
     Ok(())
 }
 
-fn build_report_from(
-    db: &Connection,
-    settings: Value,
-    profile: Value,
-) -> Result<Value, TaskRuntimeError> {
-    let last_sample_at = profile["lastEvaluatedSampleAt"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-
+fn sample_stats(db: &Connection, last_sample_at: &str) -> Result<Value, TaskRuntimeError> {
     let mut stats_stmt = db.prepare_cached(
         "SELECT
             COUNT(*),
@@ -262,22 +253,48 @@ fn build_report_from(
         ))
     })?;
 
-    let mut iter_stmt =
-        db.prepare_cached("SELECT COUNT(*) FROM loop_items WHERE resource_type = ?1")?;
-    let iterations: i64 = iter_stmt.query_row([ROUND_TYPE], |row| row.get(0))?;
+    Ok(json!({
+        "totalSamples": total_samples,
+        "newSamplesSinceLastRun": new_samples,
+        "newFeedbackSamplesSinceLastRun": new_feedback,
+        "acceptedExact": accepted_exact,
+        "acceptedEdited": accepted_edited,
+        "ignored": ignored,
+    }))
+}
 
-    let mut history_stmt = db.prepare_cached(
-        "SELECT metadata FROM loop_items
-         WHERE resource_type = ?1
-         ORDER BY rowid DESC
-         LIMIT ?2",
+// A background round may commit between any two reads on separate pool connections.
+// Keep settings, profile, sample counts and history on the same SQLite snapshot.
+fn finish_report(
+    tx: rusqlite::Transaction<'_>,
+    settings: Value,
+    profile: Value,
+) -> Result<Value, TaskRuntimeError> {
+    let stats = sample_stats(
+        &tx,
+        profile["lastEvaluatedSampleAt"]
+            .as_str()
+            .unwrap_or_default(),
     )?;
-    let history: Vec<Value> = history_stmt
+    let iterations: i64 = tx
+        .prepare_cached("SELECT COUNT(*) FROM loop_items WHERE resource_type = ?1")?
+        .query_row([ROUND_TYPE], |row| row.get(0))?;
+    let rows = tx
+        .prepare_cached(
+            "SELECT metadata FROM loop_items
+             WHERE resource_type = ?1
+             ORDER BY rowid DESC
+             LIMIT ?2",
+        )?
         .query_map(params![ROUND_TYPE, REPORT_HISTORY_LIMIT], |row| {
             row.get::<_, String>(0)
         })?
-        .filter_map(Result::ok)
-        .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    tx.commit()?;
+
+    let history: Vec<Value> = rows
+        .into_iter()
+        .filter_map(|raw| serde_json::from_str(&raw).ok())
         .collect();
     let latest = history.first().cloned().unwrap_or(Value::Null);
     let revision = profile
@@ -298,14 +315,7 @@ fn build_report_from(
     Ok(json!({
         "settings": settings,
         "profile": profile,
-        "stats": {
-            "totalSamples": total_samples,
-            "newSamplesSinceLastRun": new_samples,
-            "newFeedbackSamplesSinceLastRun": new_feedback,
-            "acceptedExact": accepted_exact,
-            "acceptedEdited": accepted_edited,
-            "ignored": ignored,
-        },
+        "stats": stats,
         "iterations": iterations,
         "latest": latest,
         "history": history,
@@ -323,11 +333,11 @@ impl LocalTaskStore {
     pub fn reply_prediction_learning_cache_snapshot(
         &self,
     ) -> Result<(Value, Value), TaskRuntimeError> {
-        let connection = self.connection()?;
-        Ok((
-            read_settings_from(&connection)?,
-            read_profile_from(&connection)?,
-        ))
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
+        let snapshot = (read_settings_from(&tx)?, read_profile_from(&tx)?);
+        tx.commit()?;
+        Ok(snapshot)
     }
 
     /// Lightweight incremental count check for the background scheduler (no round deserialization).
@@ -469,8 +479,7 @@ impl LocalTaskStore {
         } else {
             current_profile
         };
-        tx.commit()?;
-        build_report_from(&connection, next_settings, next_profile)
+        finish_report(tx, next_settings, next_profile)
     }
 
     pub fn reply_prediction_style_profile(&self) -> Result<Value, TaskRuntimeError> {
@@ -799,8 +808,7 @@ impl LocalTaskStore {
             "lastEvaluatedSampleAt": current_profile["lastEvaluatedSampleAt"],
             "lastError": current_profile["lastError"],
         });
-        tx.commit()?;
-        build_report_from(&connection, current_settings, next_profile)
+        finish_report(tx, current_settings, next_profile)
     }
 
     pub fn clear_reply_prediction_learning_data(
@@ -909,243 +917,18 @@ impl LocalTaskStore {
                 current
             }
         };
-        tx.commit()?;
-        build_report_from(&connection, next_settings, next_profile)
+        finish_report(tx, next_settings, next_profile)
     }
 
     pub fn reply_prediction_learning_report(&self) -> Result<Value, TaskRuntimeError> {
-        let connection = self.connection()?;
-        let settings = read_settings_from(&connection)?;
-        let profile = read_profile_from(&connection)?;
-        build_report_from(&connection, settings, profile)
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
+        let settings = read_settings_from(&tx)?;
+        let profile = read_profile_from(&tx)?;
+        finish_report(tx, settings, profile)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_store() -> (tempfile::TempDir, LocalTaskStore) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(dir.path().join("tasks.sqlite")).unwrap();
-        (dir, store)
-    }
-
-    #[test]
-    fn defaults_to_disabled_for_fresh_and_migrated_databases() {
-        let (_dir, store) = temp_store();
-        let settings = store.reply_prediction_learning_settings().unwrap();
-        assert_eq!(settings["enabled"], false);
-        assert_eq!(settings["intervalHours"], DEFAULT_LEARNING_INTERVAL_HOURS);
-        assert!(settings["model"].is_null());
-
-        let report = store.reply_prediction_learning_report().unwrap();
-        assert_eq!(report["settings"]["enabled"], false);
-        assert_eq!(report["stats"]["totalSamples"], 0);
-        assert_eq!(report["iterations"], 0);
-        assert!(report["latest"].is_null());
-    }
-
-    #[test]
-    fn saves_settings_preserves_custom_instructions_and_undoes_revisions() {
-        let (_dir, store) = temp_store();
-        let saved = store
-            .save_reply_prediction_learning_settings(&json!({
-                "enabled": true,
-                "intervalHours": 18,
-                "model": {
-                    "modelName": "gpt-5",
-                    "modelType": "runtime",
-                    "executionModelId": "gpt-5",
-                    "executionModelType": "runtime"
-                },
-                "customInstructions": "永远用简短中文指令回复",
-            }))
-            .unwrap();
-        assert_eq!(saved["enabled"], true);
-        assert_eq!(saved["intervalHours"], 18);
-        assert_eq!(saved["model"]["modelName"], "gpt-5");
-        assert!(store
-            .save_reply_prediction_learning_settings(&json!({"intervalHours": 0}))
-            .is_err());
-        assert!(store
-            .save_reply_prediction_learning_settings(&json!({"intervalHours": 721}))
-            .is_err());
-
-        let sample_id = store
-            .record_reply_prediction_sample(&json!({
-                "taskId": "task-1",
-                "turnId": "turn-1",
-                "taskKind": "code",
-                "assistantTail": "已完成修改，需要我跑测试吗？",
-                "predicted": "好的，请运行单元测试并汇报结果。",
-                "actual": "跑下测试",
-                "outcome": "ignored",
-                "styleVersion": 0,
-            }))
-            .unwrap();
-        assert!(sample_id.starts_with("reply-prediction-sample:"));
-
-        let samples = store.list_reply_prediction_samples(10).unwrap();
-        assert_eq!(samples.len(), 1);
-        let newest_at = samples[0]["createdAt"].as_str().unwrap().to_owned();
-        assert_eq!(
-            store.reply_prediction_learning_due_counts(None).unwrap(),
-            (1, 1)
-        );
-        assert_eq!(
-            store
-                .reply_prediction_learning_due_counts(Some(&newest_at))
-                .unwrap(),
-            (0, 0)
-        );
-
-        store
-            .record_reply_prediction_learning_round(
-                &json!({
-                    "status": "applied",
-                    "baselineScore": 45.0,
-                    "candidateScore": 85.0,
-                    "sampleCount": 4,
-                    "reason": "收紧回复长度，去掉礼貌客套",
-                }),
-                Some("- 中文极简指令型，5-15字为主\n- 不使用客套语"),
-                Some(&newest_at),
-            )
-            .unwrap();
-
-        let report = store.reply_prediction_learning_report().unwrap();
-        assert_eq!(report["iterations"], 1);
-        assert_eq!(
-            report["profile"]["customInstructions"],
-            "永远用简短中文指令回复"
-        );
-        assert!(report["profile"]["content"]
-            .as_str()
-            .unwrap()
-            .contains("极简指令"));
-        assert_eq!(report["stats"]["newSamplesSinceLastRun"], 0);
-        assert_eq!(report["revision"]["before"], "");
-
-        let undone = store.undo_reply_prediction_style_revision().unwrap();
-        assert_eq!(undone["content"], "");
-        assert_eq!(undone["customInstructions"], "永远用简短中文指令回复");
-        assert!(undone["previous"].is_null());
-
-        let after_undo = store.reply_prediction_learning_report().unwrap();
-        assert_eq!(after_undo["latest"]["status"], "reverted");
-        assert!(after_undo["revision"].is_null());
-    }
-
-    #[test]
-    fn enforces_rolling_sample_capacity_and_clear() {
-        let (_dir, store) = temp_store();
-        for index in 0..(REPLY_PREDICTION_SAMPLE_CAPACITY + 5) {
-            store
-                .record_reply_prediction_sample(&json!({
-                    "taskId": format!("task-{index}"),
-                    "turnId": format!("turn-{index}"),
-                    "taskKind": "code",
-                    "assistantTail": "done",
-                    "predicted": "ok",
-                    "actual": format!("next-{index}"),
-                    "outcome": "ignored",
-                    "styleVersion": 0,
-                }))
-                .unwrap();
-        }
-        let samples = store.list_reply_prediction_samples(400).unwrap();
-        assert_eq!(samples.len() as i64, REPLY_PREDICTION_SAMPLE_CAPACITY);
-        assert_eq!(
-            samples[0]["taskId"],
-            format!("task-{}", REPLY_PREDICTION_SAMPLE_CAPACITY + 4)
-        );
-
-        store
-            .clear_reply_prediction_learning_data(true, true)
-            .unwrap();
-        let report = store.reply_prediction_learning_report().unwrap();
-        assert_eq!(report["stats"]["totalSamples"], 0);
-        assert_eq!(report["iterations"], 0);
-    }
-
-    #[test]
-    fn fences_stale_sample_writes_and_inflight_distillation_after_clear_or_edit() {
-        let (_dir, store) = temp_store();
-        let enabled = store
-            .save_reply_prediction_learning_and_report(&json!({"enabled": true}))
-            .unwrap();
-        let epoch_0 = enabled["settings"]["sampleEpoch"].as_i64().unwrap();
-        let token_before_clear = ReplyPredictionLearningStateToken::from_snapshot(
-            &enabled["settings"],
-            &enabled["profile"],
-        );
-
-        // Sample matching live epoch succeeds.
-        let sample = json!({
-            "taskId": "task-1",
-            "turnId": "turn-1",
-            "taskKind": "code",
-            "assistantTail": "已完成修改",
-            "predicted": "继续",
-            "actual": "跑下测试",
-            "outcome": "ignored",
-            "styleVersion": 0,
-        });
-        assert!(store
-            .record_reply_prediction_sample_if_current(&sample, epoch_0)
-            .unwrap()
-            .is_some());
-
-        // Clear bumps settings.version and sampleEpoch; stale sample & in-flight round must be rejected.
-        let cleared = store
-            .clear_reply_prediction_learning_and_report(true, true)
-            .unwrap();
-        assert_eq!(cleared["stats"]["totalSamples"], 0);
-        assert!(cleared["settings"]["sampleEpoch"].as_i64().unwrap() > epoch_0);
-        assert!(store
-            .record_reply_prediction_sample_if_current(&sample, epoch_0)
-            .unwrap()
-            .is_none());
-        assert!(store
-            .record_reply_prediction_learning_round_if_current(
-                &json!({"status": "applied", "sampleCount": 6, "checked": 2}),
-                Some("stale style"),
-                None,
-                token_before_clear,
-            )
-            .unwrap()
-            .is_none());
-        let after_fenced = store.reply_prediction_learning_report().unwrap();
-        assert_eq!(after_fenced["stats"]["totalSamples"], 0);
-        assert_eq!(after_fenced["iterations"], 0);
-        assert_eq!(after_fenced["profile"]["content"], "");
-
-        // Failure recording exposes lastError without advancing watermark and clears on disable.
-        let live_token = ReplyPredictionLearningStateToken::from_snapshot(
-            &after_fenced["settings"],
-            &after_fenced["profile"],
-        );
-        assert!(store
-            .record_reply_prediction_learning_failure_if_current(
-                "model_request_failed",
-                "HTTP 500 upstream error",
-                live_token,
-            )
-            .unwrap());
-        let with_error = store.reply_prediction_learning_report().unwrap();
-        assert_eq!(with_error["lastError"]["code"], "model_request_failed");
-        assert!(with_error["profile"]["lastEvaluatedSampleAt"].is_null());
-
-        let disabled = store
-            .save_reply_prediction_learning_and_report(&json!({"enabled": false}))
-            .unwrap();
-        assert!(disabled["lastError"].is_null());
-        // Queued sample after disable is rejected even with matching epoch.
-        let live_epoch = disabled["settings"]["sampleEpoch"].as_i64().unwrap();
-        assert!(store
-            .record_reply_prediction_sample_if_current(&sample, live_epoch)
-            .unwrap()
-            .is_none());
-    }
-}
+#[path = "reply_prediction_learning_tests.rs"]
+mod tests;
