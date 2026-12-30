@@ -153,6 +153,18 @@ impl ManagerReply {
             return Ok(ReplyRoute::Ordinary);
         }
         let thread = thread(trigger);
+        // Another discussion may resume a signed read-only investigation. It
+        // must never be treated as an answer to the outstanding question.
+        if !question
+            && pending.is_object()
+            && pending["thread"] != thread
+            && !thread.is_empty()
+            && trigger.id > pending["question_id"].as_i64().unwrap_or(i64::MAX)
+            && pending["execution_id"] == original.id
+            && pending["runtime_task_id"] == bound.runtime_task_id
+        {
+            return Ok(ReplyRoute::Ordinary);
+        }
         if pending["execution_id"] != original.id
             || pending["runtime_task_id"] != bound.runtime_task_id
             || pending["thread"] != thread

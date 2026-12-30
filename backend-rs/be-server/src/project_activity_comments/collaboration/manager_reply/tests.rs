@@ -53,6 +53,12 @@ async fn manager_questions_resume_once_for_a_matching_reply() -> anyhow::Result<
                 trigger.id = id;
                 assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,user).await?, ReplyRoute::Discussion));
             }
+            let mut ordinary = bound.clone();
+            ordinary.metadata = None;
+            ordinary.message_id = "different".into();
+            trigger.reply_to_message_id = ordinary.message_id.clone();
+            assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&ordinary,&trigger,7).await?,ReplyRoute::Ordinary));
+            trigger.reply_to_message_id = "q".into();
             trigger.thread_root_message_id = "q".into();
             trigger.id += 1;
             let route = ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?;

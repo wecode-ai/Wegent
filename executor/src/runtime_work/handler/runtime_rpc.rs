@@ -953,7 +953,7 @@ impl RuntimeWorkRpcHandler {
                     ))
                 }
             };
-            let Some((mut snapshot, member)) = self.store.read_reconcile_task(&task_id, |task| {
+            let Some((mut snapshot, member, manager)) = self.store.read_reconcile_task(&task_id, |task| {
                 let origin = &task.runtime_handle["origin"];
                 let bound = match origin["type"].as_str() {
                     Some("board_task" | "board_comment") => {
@@ -977,7 +977,9 @@ impl RuntimeWorkRpcHandler {
                     // A missing snapshot would incorrectly settle or requeue the stale execution.
                     json!({"status": "unknown", "running": false})
                 };
-                (snapshot, member)
+                let manager = bound && origin["dispatchRole"] == "manager" && !task.running
+                    && task.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(owner);
+                (snapshot, member, manager)
             }).map_err(|_| AppIpcError::new(
                 "runtime_unavailable",
                 "Could not read the requested task state",
@@ -987,15 +989,28 @@ impl RuntimeWorkRpcHandler {
             snapshot["taskId"] = json!(task_id);
             snapshot["executionId"] = json!(execution_id);
             if let Some(turn_id) = turn_id.filter(|turn_id| {
-                member && *turn_id == format!("{task_id}-execution-{execution_id}")
+                (member || manager) && *turn_id == format!("{task_id}-execution-{execution_id}")
             }) {
-                let result = self.store.portable_turn(&task_id, turn_id).map_err(|_| {
+                let unavailable = |_| {
                     AppIpcError::new(
                         "execution_outcome_unavailable",
                         "Could not read the execution result",
                     )
-                })?;
-                if let Some(content) = result
+                };
+                if manager {
+                    if let Some(status @ ("completed" | "failed" | "cancelled")) = self
+                        .store
+                        .portable_turn_status(&task_id, turn_id)
+                        .map_err(unavailable)?
+                        .as_deref()
+                    {
+                        snapshot["executionOutcome"] =
+                            json!({"turnId":turn_id,"executionId":execution_id,"status":status});
+                    }
+                } else if let Some(content) = self
+                    .store
+                    .portable_turn(&task_id, turn_id)
+                    .map_err(unavailable)?
                     .as_ref()
                     .filter(|result| result["status"] == "completed")
                     .and_then(|result| result["text"].as_str())

@@ -13,6 +13,10 @@ impl DecisionReply {
     pub(super) fn claim(&self, root: &mut Value, root_id: i64, status: &str) -> Result<(), Error> {
         let current = root["manager_reply_execution_id"] == self.execution;
         if self.comment <= root_id
+            || self.comment
+                <= root["investigation_comment_id"]
+                    .as_i64()
+                    .unwrap_or_default()
             || (current && root["manager_reply_comment_id"] != self.comment)
             || (!current
                 && (status != "active"
@@ -34,6 +38,43 @@ impl DecisionReply {
         Ok(())
     }
 
+    // A read-only round must not consume a pending question or its answer.
+    pub(super) fn admit_investigation(
+        &self,
+        root: &mut Value,
+        root_id: i64,
+        batch: &str,
+        receipt: Option<&Value>,
+    ) -> Result<(), Error> {
+        if let Some(prior) = receipt {
+            return (root["last_batch"] == batch
+                && prior["investigation_execution_id"] == self.execution
+                && root["investigation_comment_id"] == self.comment)
+                .then_some(())
+                .ok_or_else(denied);
+        }
+        if self.comment <= root_id
+            || self.comment
+                <= root["investigation_comment_id"]
+                    .as_i64()
+                    .unwrap_or_default()
+            || self.comment
+                < root["manager_reply_comment_id"]
+                    .as_i64()
+                    .unwrap_or_default()
+            || self.comment
+                <= root["pending_reply"]["question_id"]
+                    .as_i64()
+                    .unwrap_or_default()
+            || (root["manager_reply_comment_id"] == self.comment
+                && root["manager_reply_execution_id"] != self.execution)
+        {
+            return Err(denied());
+        }
+        root["investigation_comment_id"] = json!(self.comment);
+        Ok(())
+    }
+
     // The transaction already verified the actor, device and signed comment turn.
     // Never replace a blocking answer or advance the comment boundary on replay.
     pub(super) fn admit_plan(
@@ -45,6 +86,14 @@ impl DecisionReply {
         receipt: Option<&Value>,
     ) -> Result<(), Error> {
         if status != "active" || !root["pending_reply"].is_null() {
+            return Err(denied());
+        }
+        if receipt.is_none()
+            && self.comment
+                <= root["investigation_comment_id"]
+                    .as_i64()
+                    .unwrap_or_default()
+        {
             return Err(denied());
         }
         if receipt.is_none() && root.get("manager_answer").is_none() {
@@ -93,6 +142,63 @@ impl DecisionReply {
             fields.remove("progress_decision");
         }
     }
+}
+
+#[test]
+fn investigation_preserves_confirmation_and_rejects_stale_or_duplicate_turns() {
+    let reply = DecisionReply {
+        execution: 18,
+        comment: 15,
+    };
+    for mut root in [
+        json!({"pending_reply":{"question_id":12,"thread":"a"}}),
+        json!({"manager_answer":{"execution_id":16,"comment_id":13},"manager_reply_execution_id":16,"manager_reply_comment_id":13}),
+    ] {
+        let before = root.clone();
+        assert!(
+            reply
+                .admit_plan(&mut root, 9, "active", "qa", None)
+                .is_err()
+        );
+        reply.admit_investigation(&mut root, 9, "qa", None).unwrap();
+        assert_eq!(root["pending_reply"], before["pending_reply"]);
+        assert_eq!(root["manager_answer"], before["manager_answer"]);
+        assert!(
+            reply
+                .admit_investigation(&mut root, 9, "again", None)
+                .is_err()
+        );
+        assert!(reply.claim(&mut root, 9, "active").is_err());
+        root["last_batch"] = json!("qa");
+        reply
+            .admit_investigation(
+                &mut root,
+                9,
+                "qa",
+                Some(&json!({"investigation_execution_id":18})),
+            )
+            .unwrap();
+        assert!(
+            reply
+                .admit_investigation(
+                    &mut root,
+                    9,
+                    "qa",
+                    Some(&json!({"investigation_execution_id":19}))
+                )
+                .is_err()
+        );
+    }
+    assert!(
+        reply
+            .admit_investigation(
+                &mut json!({"pending_reply":{"question_id":16}}),
+                9,
+                "qa",
+                None
+            )
+            .is_err()
+    );
 }
 
 #[test]

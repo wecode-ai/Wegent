@@ -93,3 +93,97 @@ export function commentDelegationStory(projectId, issueId, developerId, reviewer
 
   return { events, verify }
 }
+
+export function investigationStory(projectId, issueId, developerId, user) {
+  const start = '请发起确认。'
+  const question = '是否允许修改实现？'
+  const waiting = '已请求确认，尚未实施。'
+  const inspect = '请先只读定位，保留确认。'
+  const evidence = '只读检查已返回线索。'
+  const done = '已取得线索，仍待原问题确认。'
+
+  function events(body, role) {
+    const text = JSON.stringify(body.input)
+    if (role === 'member') {
+      assert.ok(text.includes('只读检查日志'))
+      return [assistantMessage(evidence)]
+    }
+    assert.equal(role, 'manager')
+    if (text.includes(evidence)) {
+      assert.ok(text.includes('<collaboration_round_results>'))
+      return [assistantMessage(done)]
+    }
+    if (text.includes(inspect)) {
+      if (requestContainsToolOutput(body, 'inspect-plan')) return [assistantMessage('已派发排查')]
+      return mcpToolRequestEvents(body, {
+        toolName: 'submit_workflow_plan',
+        toolCallId: 'inspect-plan',
+        searchCallId: 'inspect-search',
+        argumentsValue: {
+          plan: {
+            round_id: 'inspect',
+            summary: '只读排查',
+            items: [
+              {
+                assignment_id: 'trace',
+                title: '日志',
+                instructions: '只读检查日志',
+                assignee_type: 'investigator',
+                assignee_id: developerId,
+              },
+            ],
+          },
+        },
+      }).events
+    }
+    if (!text.includes(start)) return [assistantMessage(ready)]
+    if (requestContainsToolOutput(body, 'ask-first')) return [assistantMessage(waiting)]
+    return mcpToolRequestEvents(body, {
+      toolName: 'add_board_item_comment',
+      toolCallId: 'ask-first',
+      searchCallId: 'ask-first-search',
+      argumentsValue: {
+        space_id: String(projectId),
+        item_id: issueId,
+        body: question,
+        wait_for_reply: true,
+        mentions: [{ type: 'user', id: String(user.id), label: user.user_name }],
+      },
+    }).events
+  }
+
+  async function verify(request, reply, timeoutMs) {
+    const comments = () =>
+      request(
+        '/api/v1/cloud-projects/' + projectId + '/loop-items/' + issueId + '/activity-comments'
+      )
+    const read = () => request('/api/v1/loop-items/' + issueId)
+    const activity = await waitForValue(
+      comments,
+      rows => rows.find(row => row.body === ready && row.root_comment_id),
+      'Initial manager activity missing',
+      timeoutMs
+    )
+    const card = 'cloud-task-activity-card-' + activity.root_comment_id
+    await reply(card, start)
+    const asked = await waitForValue(
+      comments,
+      rows => rows.some(c => c.body === waiting) && rows.find(c => c.body === question),
+      'Ordinary reply could not ask for confirmation',
+      timeoutMs
+    )
+    const before = (await read()).coordination
+    assert.equal(before.pendingReply.questionId, asked.id)
+    await reply(card, inspect)
+    await waitForValue(
+      comments,
+      rows => rows.some(c => c.body === done),
+      'Read-only member result did not reach manager',
+      timeoutMs
+    )
+    const after = (await read()).coordination
+    assert.equal(after.dispatchId, before.dispatchId)
+    assert.deepEqual(after.pendingReply, before.pendingReply)
+  }
+  return { events, verify }
+}

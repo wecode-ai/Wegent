@@ -5177,6 +5177,20 @@ impl RuntimeWorkStore {
             .shell_revision_sources(&task.local_task_id, visible_through)
     }
 
+    pub(super) fn portable_turn_status(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+    ) -> io::Result<Option<String>> {
+        let state = self
+            .sqlite
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Portable history requires SQLite"))?
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
+        state.database.portable_turn_status(task_id, turn_id)
+    }
+
     pub(super) fn portable_turn(&self, task_id: &str, turn_id: &str) -> io::Result<Option<Value>> {
         let state = self
             .sqlite

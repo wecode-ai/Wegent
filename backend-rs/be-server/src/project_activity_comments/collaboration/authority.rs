@@ -156,8 +156,8 @@ pub(super) struct VerifiedAnswer {
     pub waiting: bool,
 }
 
-// A manager's question may be followed by another question in the
-// authenticated answer turn. The responder never inherits device ownership.
+// A signed reply may ask a follow-up, but cannot displace an unanswered
+// question or reuse a turn already handed to a batch.
 async fn require_answer_turn(
     tx: &mut MysqlTransactionService,
     board: &Board<'_>,
@@ -198,11 +198,17 @@ async fn require_answer_turn(
     );
     let answer: Option<(i64,i64)> = tx.fetch_optional(
         "SELECT id, CAST(JSON_CONTAINS_PATH(metadata,'one','$.pending_reply') AS SIGNED) FROM project_chat_messages WHERE message_id=? AND message_type='coordination'
-         AND status='active' AND metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
-         AND metadata->'$.manager_answer.comment_id'=CAST(? AS SIGNED)
-         AND metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
-         AND metadata->'$.manager_reply_comment_id'=CAST(? AS SIGNED) FOR UPDATE",
-        (root,signed.execution,comment,signed.execution,comment),
+         AND status='active' AND id < ?
+         AND COALESCE(metadata->>'$.last_manager_turn','') <> ?
+         AND (JSON_CONTAINS_PATH(metadata,'one','$.manager_answer')=0
+              OR (metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+                  AND metadata->'$.manager_answer.comment_id'=CAST(? AS SIGNED)))
+         AND (CAST(COALESCE(metadata->>'$.manager_reply_comment_id','0') AS SIGNED) < ?
+              OR (metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                  AND metadata->'$.manager_reply_comment_id'=CAST(? AS SIGNED)))
+         AND CAST(COALESCE(metadata->>'$.investigation_comment_id','0') AS SIGNED) < ?
+         FOR UPDATE",
+        (root,comment,who.turn_id.as_deref().ok_or_else(denied)?,signed.execution,comment,comment,signed.execution,comment,comment),
     ).await?;
     let (root, waiting) = answer.ok_or_else(denied)?;
     Ok(VerifiedAnswer {
@@ -228,7 +234,12 @@ pub(super) async fn dispatch<'a>(
     let row = &dispatch.execution;
     check_snapshot(dispatch.origin(), item)?;
     let owner = i32::try_from(row.executor_owner_user_id).map_err(|_| denied())?;
-    let answer = if owner != user.id {
+    let reply_turn = who.wait_for_reply
+        && who.turn_id.as_deref().is_some_and(|turn| {
+            turn.strip_prefix(who.task_id.as_str())
+                .is_some_and(|tail| tail.starts_with("-execution-"))
+        });
+    let answer = if owner != user.id || reply_turn {
         let project = row.cloud_project_id.parse().map_err(|_| denied())?;
         let board = Board {
             lookup,

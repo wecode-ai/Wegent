@@ -62,7 +62,7 @@ impl Round {
                     &self.round_id,
                 ],
             )
-            && !root["pending_reply"].is_object()
+            && (!root["pending_reply"].is_object() || batch["investigation_execution_id"].as_i64().is_some_and(|id| id > 0))
             && root["manager_reply_execution_id"] == batch["manager_reply_execution_id"]
             && (batch["manager_reply_execution_id"].is_null()
                 || batch["manager_reply_execution_id"]
@@ -73,7 +73,11 @@ impl Round {
             && batch["dispatch_assignments"].as_array().is_some_and(|entries| {
                 !entries.is_empty()
                     && entries.iter().all(|entry| {
-                        entry["execution_id"].is_i64() || entry["human_assignment_id"].is_string()
+                        if batch["investigation_execution_id"].is_null() {
+                            entry["execution_id"].is_i64() || entry["human_assignment_id"].is_string()
+                        } else {
+                            entry["execution_id"].is_i64() && entry["read_only"] == true
+                        }
                     })
             })
             && activity["activity_type"] == "manager_execution"
@@ -335,7 +339,11 @@ async fn registered(
         origin,
     )
     .await?;
-    Ok(finished.then_some((id, batch["manager_reply_execution_id"].as_i64())))
+    let reply = batch["investigation_execution_id"]
+        .is_null()
+        .then(|| batch["manager_reply_execution_id"].as_i64())
+        .flatten();
+    Ok(finished.then_some((id, reply)))
 }
 
 pub(super) async fn online(
@@ -525,6 +533,10 @@ mod tests {
         let mut waiting = root.clone();
         waiting["pending_reply"] = json!({"question_id": 18});
         assert!(!r.current(&waiting, &batch, &activity));
+        let mut investigation = batch.clone();
+        investigation["investigation_execution_id"] = json!(20);
+        investigation["dispatch_assignments"] = json!([{"execution_id":21,"read_only":true}]);
+        assert!(r.current(&waiting, &investigation, &activity));
         let mut answered = root.clone();
         answered["manager_reply_execution_id"] = json!(19);
         assert!(!r.current(&answered, &batch, &activity));

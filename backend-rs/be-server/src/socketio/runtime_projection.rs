@@ -20,7 +20,7 @@ use projection::lifecycle::Effects;
 #[cfg(test)]
 pub(super) use projection::verify_restored_activity_timestamp;
 pub(super) use projection::{
-    Projected, RuntimeIdentity, execution_for_runtime, is_collaboration_member, lifecycle,
+    Projected, RuntimeIdentity, collaboration_turns, execution_for_runtime, lifecycle,
     open_accepted_activity, owned_identity_ids, reload_execution,
 };
 

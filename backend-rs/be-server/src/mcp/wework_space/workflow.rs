@@ -241,7 +241,20 @@ async fn admit(
         }
         manager.group = snapshot.clone();
     }
-    if root["pending_reply"].is_object()
+    let submitting = name == "submit_workflow_plan";
+    let plan = submitting
+        .then(|| plan::normalize(&a["plan"]))
+        .transpose()?;
+    let investigation = plan.as_ref().is_some_and(|v| v["investigation"] == true);
+    if investigation
+        && (manager.reply().is_none()
+            || manager.intent["origin_context"]["dispatch_protocol_version"] != 2)
+    {
+        return Err(invalid(
+            "Investigation requires a signed device manager reply",
+        ));
+    }
+    if (!investigation && root["pending_reply"].is_object())
         || (row_missing && manager.group.get("snapshot_sha256").is_some())
         || !wegent_project_coordination::project_execution::dispatch::matches_group(
             &manager.group,
@@ -251,7 +264,6 @@ async fn admit(
         return Err(denied());
     }
     manager.group = root["group"].clone();
-    let submitting = name == "submit_workflow_plan";
     if comment_event {
         let reply = manager.reply().ok_or_else(denied)?;
         if name != "update_issue_status"
@@ -303,8 +315,7 @@ async fn admit(
     }
     let mut effects = Effects::default();
     let mut next = "active";
-    let result = if submitting {
-        let plan = plan::normalize(&a["plan"])?;
+    let result = if let Some(plan) = plan {
         let round = plan["round_id"]
             .as_str()
             .ok_or_else(|| invalid("Missing round"))?;
@@ -323,13 +334,22 @@ async fn admit(
         let digest = hash(crate::json_compat::python_json_compact(&input));
         let previous:Option<(Json<Value>,)>=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? FOR UPDATE",(mid.as_str(),issue.cloud_project_id.as_str(),key)).await.map_err(internal)?;
         if let Some(reply) = manager.reply() {
-            reply.admit_plan(
-                &mut root,
-                root_row,
-                &status,
-                &mid,
-                previous.as_ref().map(|(Json(v),)| v),
-            )?;
+            if investigation {
+                reply.admit_investigation(
+                    &mut root,
+                    root_row,
+                    &mid,
+                    previous.as_ref().map(|(Json(v),)| v),
+                )?;
+            } else {
+                reply.admit_plan(
+                    &mut root,
+                    root_row,
+                    &status,
+                    &mid,
+                    previous.as_ref().map(|(Json(v),)| v),
+                )?;
+            }
         }
         if let Some((Json(prior),)) = previous {
             manager.receipt(&prior, &digest, "request_digest")?;
@@ -384,7 +404,12 @@ async fn admit(
         let execution_url = task_id.map(|task_id| format!("{frontend}/chat?taskId={task_id}"));
         let mut data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":task_id});
         if let Some(reply) = manager.reply() {
-            reply.hand_back(&mut root, &mut data);
+            if investigation {
+                data["investigation_execution_id"] = json!(reply.execution);
+                data["manager_reply_execution_id"] = root["manager_reply_execution_id"].clone();
+            } else {
+                reply.hand_back(&mut root, &mut data);
+            }
         }
         manager.message(tx, &issue, &mid, &mid, "", data).await?;
         if let Some(batch) = previous_batch
