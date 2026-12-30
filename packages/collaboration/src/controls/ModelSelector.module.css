@@ -1,6 +1,9 @@
 .menuWrapper {
   /* The positioning SDK registers --available-height as non-inheriting. */
-  --model-selector-advanced-max-height: min(clamp(316px, 40vh, 440px), var(--available-height, 316px));
+  --model-selector-advanced-max-height: min(
+    clamp(316px, 40vh, 440px),
+    var(--available-height, 316px)
+  );
   max-width: calc(100vw - 32px);
 }
 

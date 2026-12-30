@@ -3638,6 +3638,23 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.issues.update).not.toHaveBeenCalled()
   })
 
+  it('keeps a rejected creation on its draft without leaving a workspace error after retry', async () => {
+    const { api } = createApi()
+    vi.mocked(api.issues.create).mockRejectedValueOnce(new Error('Assignee unavailable'))
+    await renderPlatform(api, {
+      start: { workspaceId: workspace.id, workspaceView: 'projects', projectId: project.id },
+    })
+    await click(byTestId('collaboration-issue-create'))
+    await change(byTestId('cloud-todo-title') as HTMLInputElement, '重新指派')
+    await click(byTestId('cloud-todo-create-confirm'))
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('Assignee unavailable')
+    expect((byTestId('cloud-todo-title') as HTMLInputElement).value).toBe('重新指派')
+
+    await click(byTestId('cloud-todo-create-confirm'))
+    expect(document.querySelector('[data-testid="collaboration-issue-create-dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="collaboration-error"]')).toBeNull()
+  })
+
   it.each(['unassigned', 'uninitialized', 'offline'] as const)(
     'creates a human Issue without redirecting when the environment is %s',
     async environmentState => {
