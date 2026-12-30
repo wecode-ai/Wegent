@@ -79,7 +79,7 @@ describe('SmartAppManager', () => {
       const start = manager.start({ installationId: id, proxyToken: 'primary' })
       await Promise.race([preparing.promise, start])
       const cleanup = windows.stopUnused(windows.takeUnused(windows.close(2)), key =>
-        manager.stop(key, true)
+        manager.stop(key, 'unused')
       )
       resume.resolve()
       await expect(start).rejects.toMatchObject({
@@ -128,7 +128,7 @@ describe('SmartAppManager', () => {
       manager.storeDecisionToken('canvas', 'decision')
       const first = windows.takeUnused(windows.close(windowId))
       interrupted = true
-      expect(await windows.stopUnused(first, id => manager.stop(id, true))).toEqual({
+      expect(await windows.stopUnused(first, id => manager.stop(id, 'unused'))).toEqual({
         stopped: [],
         failed: ['canvas'],
       })
@@ -137,7 +137,7 @@ describe('SmartAppManager', () => {
       windows.setMainReady(true)
       const pending = windows.takeUnused([])
       interrupted = false
-      expect(await windows.stopUnused(pending, id => manager.stop(id, true))).toEqual({
+      expect(await windows.stopUnused(pending, id => manager.stop(id, 'unused'))).toEqual({
         stopped: ['canvas'],
         failed: [],
       })
@@ -173,7 +173,7 @@ describe('SmartAppManager', () => {
     for (const owner of [2, 3]) {
       const unused = windows.takeUnused(windows.close(owner))
       expect(unused).toEqual([app.id])
-      const queued = windows.stopUnused(unused, id => manager.stop(id, true))
+      const queued = windows.stopUnused(unused, id => manager.stop(id, 'unused'))
       windows.retain(owner + 1, app.id)
       expect(await queued).toEqual({ stopped: [], failed: [] })
       expect(close).not.toHaveBeenCalled()
@@ -181,14 +181,72 @@ describe('SmartAppManager', () => {
     }
     // An explicit stop in the same batch still wins over automatic cleanup.
     await Promise.all([
-      manager.stop(app.id, true),
+      manager.stop(app.id, 'unused'),
       manager.stop(app.id),
-      manager.stop(app.id, true),
+      manager.stop(app.id, 'unused'),
     ])
     expect(close).toHaveBeenCalledExactlyOnceWith('smart-app:canvas')
     expect(await manager.readSettings(app.id, 0, 1)).toEqual([
       { ...app, state: 'installed', webUrl: null },
     ])
+  })
+
+  test('an explicit stop reaches other owners before route cleanup and does not hold unrelated work', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workbench-owners-'))
+    roots.push(root)
+    const directory = join(root, 'data', 'harness-apps')
+    await mkdir(directory, { recursive: true })
+    const apps = ['alpha', 'beta'].map(id => ({
+      id,
+      state: 'running',
+      webUrl: 'https://example.test/',
+    }))
+    await writeFile(join(directory, 'installations.json'), JSON.stringify(apps))
+    const notify = vi.fn()
+    const windows = new SmartAppWindows(notify)
+    windows.retain(1, 'alpha')
+    windows.retain(2, 'alpha')
+    windows.retainPreview(3, 'alpha', 'preview')
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const close = vi.fn(async () => {})
+    const manager = createManager(
+      root,
+      undefined,
+      {},
+      {
+        open: vi.fn(),
+        close,
+        runtime: () => null,
+        unregister: async (_, token) => {
+          if (token === 'alpha-route') {
+            entered.resolve()
+            await resume.promise
+          }
+        },
+      },
+      windows
+    )
+    await expect(manager.stop('alpha', 'edit')).rejects.toMatchObject({ code: 'smart_app_in_use' })
+    expect(close).not.toHaveBeenCalled()
+    expect(notify).not.toHaveBeenCalled()
+    manager.storeProxyToken('alpha', 'alpha-route')
+    manager.storeProxyToken('beta', 'beta-route')
+    const first = manager.stop('alpha')
+    const other = manager.stop('beta')
+    try {
+      await Promise.race([entered.promise, first])
+      windows.close(1)
+      expect(windows.canStart(2, 'alpha')).toBe(false)
+      expect(notify).toHaveBeenCalledWith(2, 'alpha', [])
+      expect(notify).toHaveBeenCalledWith(3, 'alpha', ['preview'])
+      await other
+      expect(await manager.readSettings('beta', 0, 1)).toMatchObject([{ state: 'installed' }])
+      expect(windows.confirmStop(2, 'alpha')).toBe(true)
+    } finally {
+      resume.resolve()
+      await Promise.all([first, other])
+    }
   })
 
   test('coalesces concurrent closes, isolates failures and preserves intervening reads', async () => {
@@ -204,6 +262,10 @@ describe('SmartAppManager', () => {
     }))
     const registry = join(directory, 'installations.json')
     await writeFile(registry, JSON.stringify(apps))
+    const release = Promise.withResolvers<void>()
+    const released = new Set<string>()
+    let active = 0
+    let peak = 0
     const manager = createManager(
       root,
       undefined,
@@ -214,12 +276,26 @@ describe('SmartAppManager', () => {
           if (id === 'smart-app:canvas-1') throw new Error('Close interrupted')
         },
         runtime: () => null,
-        unregister: vi.fn().mockResolvedValue(undefined),
+        unregister: async (_, token) => {
+          active++
+          peak = Math.max(peak, active)
+          await release.promise
+          active--
+          released.add(token)
+        },
       }
     )
+    for (const { id } of apps) manager.storeProxyToken(id, id)
     const pending = Promise.allSettled(apps.slice(0, -1).map(app => manager.stop(app.id)))
     const middle = manager.readSettings(undefined, 0, 64)
     const last = manager.stop('canvas-63')
+    try {
+      await middle
+      expect(active).toBeGreaterThan(1)
+      expect(active).toBeLessThan(apps.length - 2)
+    } finally {
+      release.resolve()
+    }
     const outcomes = await pending
     expect(outcomes.filter(item => item.status === 'rejected')).toHaveLength(1)
     expect(outcomes[1]).toMatchObject({
@@ -231,6 +307,10 @@ describe('SmartAppManager', () => {
       'canvas-63',
     ])
     await last
+    expect(peak).toBeLessThanOrEqual(4)
+    expect(active).toBe(0)
+    expect(released.size).toBe(63)
+    expect(released.has('canvas-1')).toBe(false)
     expect((await manager.readSettings(undefined, 0, 64)).filter(app => app.webUrl)).toEqual([
       apps[1],
     ])

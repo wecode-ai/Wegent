@@ -1,14 +1,9 @@
-import {
-  harnessAppsApi,
-  isSmartAppCleanupFailure,
-  type HarnessAppInstallation,
-} from '@/api/local/harnessApps'
+import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getSmartAppErrorMessage, type SmartAppTranslate } from '@/lib/smart-app-error-message'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import { openHarnessAppTab } from './harnessAppTabs'
-import { stopHarnessAppTabs } from './harnessAppLaunchState'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
 
@@ -105,28 +100,14 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     operation?: () => Promise<import('@/api/local/harnessApps').HarnessAppRouteTokens | undefined>
   ): Promise<boolean> => {
     const owner = generation
-    const { services, t, workspaceTabs } = input
+    const { services, t } = input
     const { onBusyChange, onError, onRefresh } = operationCallbacks(owner)
     onBusyChange(installation.id)
     onError(null)
     try {
       await runHarnessAppRuntimeOperation(installation.id, async () => {
-        let retained
-        try {
-          retained = await operation?.()
-          if (!operation) await harnessAppsApi.stop(installation.id)
-        } catch (error) {
-          // A stopped process cannot serve its old pages, even if route cleanup failed.
-          if (
-            (!operation || isSmartAppCleanupFailure(error)) &&
-            (await window.weworkElectronLifecycle?.smartAppWindow?.('stopped', installation.id))
-          ) {
-            stopHarnessAppTabs(installation.id, workspaceTabs.closeTabs)
-          }
-          throw error
-        }
-        stopHarnessAppTabs(installation.id, workspaceTabs.closeTabs)
-        await window.weworkElectronLifecycle?.smartAppWindow?.('stopped', installation.id)
+        const retained = await operation?.()
+        if (!operation) await harnessAppsApi.stop(installation.id)
         if (retained)
           await releaseHarnessAppRoutes(
             services.localHarnessModelApi,

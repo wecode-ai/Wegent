@@ -415,7 +415,15 @@ void mainProcessLog.setPath(join(app.getPath('logs'), 'wework-main.log')).catch(
   console.warn('[logs] failed to open main process log', error)
 })
 const workspaceWindows = new Map<string, BrowserWindow>()
-const smartAppWindows = new SmartAppWindows()
+const smartAppWindows = new SmartAppWindows((owner, id, views) => {
+  const target = webContents.fromId(owner)
+  if (!target || target.isDestroyed()) return
+  try {
+    target.send('window:smart-app-stopped', id, views)
+  } catch (error) {
+    console.error('[workspace-window] Failed to deliver Smart app stop', error)
+  }
+})
 const mcpAppCleanups = new Set<() => Promise<void>>()
 let mcpAppRuntime: McpAppRuntime | null = null
 let cloudModelRuntime: CloudModelRuntime | null = null
@@ -1403,11 +1411,14 @@ function observeWorkbenchWindowActivity(window: BrowserWindow) {
   window.on('restore', notify)
 }
 
-async function openWorkspaceWindow(input: {
-  label: string
-  route: string
-  title: string
-}): Promise<void> {
+async function openWorkspaceWindow(
+  input: {
+    label: string
+    route: string
+    title: string
+  },
+  additionalRoutes?: readonly string[]
+): Promise<void> {
   if (!desktopRuntime) throw new Error('Core desktop runtime is unavailable')
   if (!/^workspace-[a-zA-Z0-9_-]+$/.test(input.label)) {
     throw new Error(`Workspace window label is invalid: ${input.label}`)
@@ -1442,7 +1453,7 @@ async function openWorkspaceWindow(input: {
   secureDshContents(workspaceWindow.webContents, dshUrl)
   registerDshWindowLabel(workspaceWindow.webContents, input.label)
   const contentsId = workspaceWindow.webContents.id
-  smartAppWindows.reserve(contentsId, target)
+  smartAppWindows.reserve(contentsId, target, additionalRoutes)
   observeWorkbenchWindowActivity(workspaceWindow)
   // Only a user close returns pinned tabs. Windows destroyed by shutdown or a
   // runtime restart keep them, even after an earlier close was cancelled: they
@@ -1510,7 +1521,7 @@ async function restoreFixedWorkspaceWindows(): Promise<void> {
   const descriptors = fixedWorkspaceWindowDescriptors(await requiredPreferences().read())
   await Promise.all(
     descriptors.map(descriptor =>
-      openWorkspaceWindow(descriptor).catch(error => {
+      openWorkspaceWindow(descriptor, descriptor.additionalRoutes).catch(error => {
         console.error(`[workspace-window] failed to restore ${descriptor.label}`, error)
       })
     )
@@ -2651,14 +2662,14 @@ function installIpc(): void {
         const manager = smartApps
         if (!manager) throw new Error('Smart app manager is unavailable')
         if (action === 'unused')
-          return smartAppWindows.stopUnused(installationId, id => manager.stop(id, true))
+          return smartAppWindows.stopUnused(installationId, id => manager.stop(id, 'unused'))
         const unused = installationId.filter(id => smartAppWindows.release(event.sender.id, id))
         if (label !== 'main') {
           notifyUnusedSmartApps(unused)
           return { stopped: [], failed: [] }
         }
         const claimed = unused.filter(id => smartAppWindows.claimCleanup(id))
-        return smartAppWindows.stopUnused(claimed, id => manager.stop(id, true))
+        return smartAppWindows.stopUnused(claimed, id => manager.stop(id, 'unused'))
       }
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')
@@ -2690,26 +2701,12 @@ function installIpc(): void {
       }
       if (action === 'cleaned' && label === 'main') return smartAppWindows.cleaned(installationId)
       if (action === 'can-start') return smartAppWindows.canStart(event.sender.id, installationId)
-      if (action === 'stopped' || action === 'confirm-stop') {
-        if (
-          action === 'confirm-stop' &&
-          !smartAppWindows.confirmStop(event.sender.id, installationId)
+      if (action === 'confirm-stop') {
+        return (
+          smartAppWindows.confirmStop(event.sender.id, installationId) &&
+          !desktopRuntime.workbenchRuntime(`smart-app:${installationId}`) &&
+          smartAppWindows.owners(installationId)?.has(event.sender.id) === true
         )
-          return false
-        const owners = smartAppWindows.owners(installationId)
-        if (desktopRuntime.workbenchRuntime(`smart-app:${installationId}`)) return false
-        if (action === 'confirm-stop') return owners?.has(event.sender.id) === true
-        const previews = smartAppWindows.stopPreviews(installationId)
-        for (const owner of new Set([...(owners ?? []), ...previews.keys()])) {
-          const stopTabs = owner !== event.sender.id && owners?.has(owner)
-          if (!stopTabs && !previews.has(owner)) continue
-          const target = webContents.fromId(owner)
-          if (target && !target.isDestroyed()) {
-            if (stopTabs) smartAppWindows.markStopped(owner, installationId)
-            target.send('window:smart-app-stopped', installationId, previews.get(owner) ?? [])
-          }
-        }
-        return true
       }
       throw new Error('Unknown Smart app window operation')
     }

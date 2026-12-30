@@ -1987,12 +1987,18 @@ export function createElectronCapabilityRouter(
       stringParam(params, 'startupId')
     )
   )
-  router.register('smartApps.stop', params =>
-    requiredSmartApps(smartApps).stop(
-      stringParam(params, 'installationId'),
-      booleanParam(params, 'onlyIfUnused')
+  router.register('smartApps.stop', params => {
+    const mode = params.mode
+    if (
+      mode !== undefined &&
+      mode !== 'explicit' &&
+      mode !== 'unused' &&
+      mode !== 'restart' &&
+      mode !== 'edit'
     )
-  )
+      invalidParam('mode')
+    return requiredSmartApps(smartApps).stop(stringParam(params, 'installationId'), mode)
+  })
   router.register('smartApps.update', params =>
     requiredSmartApps(smartApps).update(stringParam(params, 'installationId'), {
       modelKey: optionalStringParam(params, 'modelKey'),

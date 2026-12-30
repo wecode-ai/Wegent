@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { resolveDshAppRoute } from './dsh-app-route.js'
+import { fixedWorkspaceWindowDescriptors } from './fixed-workspace-window-restore.js'
 import { SmartAppWindows } from './smart-app-windows.js'
 
 describe('resolveDshAppRoute', () => {
@@ -67,6 +68,36 @@ describe('Smart app window ownership', () => {
       }
     }
   )
+
+  test('reserves every pinned app in a single detached window before its renderer subscribes', async () => {
+    const windows = new SmartAppWindows()
+    const tabs = ['alpha', 'beta', 'alpha'].map((installationId, index) => ({
+      id: 'tab-' + index,
+      kind: 'smart_app',
+      installationId,
+      windowLabel: 'workspace-pinned',
+    }))
+    for (const windowId of [2, 3]) {
+      windows.restore(windowId, new Set(['alpha', 'beta', 'temporary']))
+      windows.beginRestore()
+      expect(windows.takeUnused(windows.close(windowId))).toEqual([])
+      windows.setMainReady(true)
+      await windows.finishRestore(async () => {
+        const descriptors = fixedWorkspaceWindowDescriptors({ fixedWorkspaceTabs: tabs })
+        expect(descriptors).toHaveLength(1)
+        const [pinned] = descriptors
+        windows.reserve(
+          windowId + 1,
+          new URL(pinned.route, 'https://example.test'),
+          pinned.additionalRoutes
+        )
+      })
+      expect(windows.takeUnused([])).toEqual(['temporary'])
+      expect(windows.cleaned('temporary')).toBe(true)
+      expect(windows.restore(windowId + 1, new Set(['alpha', 'beta']))).toEqual([])
+    }
+    expect(windows.close(4)).toEqual(['alpha', 'beta'])
+  })
 
   test('does not restart a stopped sibling or clean up an app reclaimed during handoff', () => {
     const windows = new SmartAppWindows()

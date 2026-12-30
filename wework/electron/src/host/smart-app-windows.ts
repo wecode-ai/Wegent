@@ -14,6 +14,20 @@ export class SmartAppWindows {
   private mainReady = false
   private restoringWindows = false
 
+  constructor(
+    private readonly notifyStopped?: (owner: number, id: string, views: string[]) => void
+  ) {}
+
+  // The requesting renderer may disappear before its stop response arrives.
+  stopOwners(id: string): void {
+    const owners = this.windows.get(id)
+    const previews = this.stopPreviews(id)
+    for (const owner of new Set([...(owners ?? []), ...previews.keys()])) {
+      if (owners?.has(owner)) this.markStopped(owner, id)
+      this.notifyStopped?.(owner, id, previews.get(owner) ?? [])
+    }
+  }
+
   // The primary renderer is the cleanup consumer. During a Core restart it
   // can subscribe either before or after the pinned windows are recreated.
   beginRestore(): void {
@@ -102,7 +116,12 @@ export class SmartAppWindows {
   }
 
   // loadURL can resolve before the destination's React session subscribes.
-  reserve(windowId: number, target: URL): void {
+  reserve(windowId: number, target: URL, additionalRoutes?: readonly string[]): void {
+    this.reserveRoute(windowId, target)
+    for (const route of additionalRoutes ?? []) this.reserveRoute(windowId, new URL(route, target))
+  }
+
+  private reserveRoute(windowId: number, target: URL): void {
     const path = target.pathname.startsWith(WEWORK_APP_PATH + '/')
       ? target.pathname.slice(WEWORK_APP_PATH.length)
       : target.pathname

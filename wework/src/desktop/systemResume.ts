@@ -13,7 +13,6 @@ declare global {
           | 'retain'
           | 'release'
           | 'cleaned'
-          | 'stopped'
           | 'confirm-stop'
           | 'can-start'
           | 'retain-preview'

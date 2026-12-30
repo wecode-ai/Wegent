@@ -50,7 +50,7 @@ export function sameBrowserTab(
     original !== undefined &&
     current.browserSessionId === original.browserSessionId &&
     current.label === original.label &&
-    current.nativeLabel === original.nativeLabel
+    (current.nativeLabel ?? null) === (original.nativeLabel ?? null)
   )
 }
 

@@ -214,63 +214,69 @@ test('refused reloads preserve the shared preview and a stale plugin dialog cann
   }
 })
 
-test('a moved preview keeps one owner and releases it when the final pane closes', async () => {
-  const { state, actions } = browserPanel(2)
-  const preview = {
-    installationId: 'canvas',
-    displayName: 'Canvas',
-    viewId: 'moving',
-    status: 'ready',
-    verificationStatus: 'passed',
-  } as const
-  const tab = 'browser:2'
-  actions.updateBrowserState(tab, { developmentPreview: preview })
-  const released = Promise.withResolvers<void>()
-  const update = vi.fn(async () => {
-    released.resolve()
-    return false
-  })
-  vi.stubGlobal('weworkElectronLifecycle', { smartAppWindow: update })
-  const input = {
-    active: false,
-    visible: false,
-    loadSmartPreview: vi.fn(),
-  } as unknown as DesktopPaneBrowserInput
-  function mount(current: typeof state) {
-    const { resources } = createDesktopPaneWorkspaceSession(current, 'pane', 2)
-    const service = createDesktopPaneBrowserService(current, resources)
-    service.reconcile(input)
-    return service
-  }
-  let pane = state
-  let service = mount(pane)
-  try {
-    for (const label of ['other', 'original']) {
-      const snapshot = pane.getSnapshot()
-      const { states } = createInitialBrowserWorkspaceState({
-        initialWorkspaceState: snapshot,
-        defaultEmbeddedBrowserLabel: label,
-      })
-      pane = createDesktopPaneWorkspaceStateForPane(snapshot, states)
-      service.suspend()
-      service.disposePreviews(pane)
-      service = mount(pane)
-      service.adoptPreviews(input.loadSmartPreview)
-      expect(pane.getSnapshot().browserStates[tab]?.developmentPreview).toEqual(preview)
-      expect(update).not.toHaveBeenCalled()
+test.each([true, false])(
+  'a moved preview keeps one owner until the final pane closes, attached %s',
+  async attached => {
+    const { state, actions } = browserPanel(2)
+    const preview = {
+      installationId: 'canvas',
+      displayName: 'Canvas',
+      viewId: 'moving',
+      status: 'ready',
+      verificationStatus: 'passed',
+    } as const
+    // Moving before the first native attachment must retain the same view too.
+    const tab = attached
+      ? 'browser:2'
+      : actions.openBrowserTab(null, undefined, { developmentPreview: preview })
+    if (attached) actions.updateBrowserState(tab, { developmentPreview: preview })
+    const released = Promise.withResolvers<void>()
+    const update = vi.fn(async () => {
+      released.resolve()
+      return false
+    })
+    vi.stubGlobal('weworkElectronLifecycle', { smartAppWindow: update })
+    const input = {
+      active: false,
+      visible: false,
+      loadSmartPreview: vi.fn(),
+    } as unknown as DesktopPaneBrowserInput
+    function mount(current: typeof state) {
+      const { resources } = createDesktopPaneWorkspaceSession(current, 'pane', 2)
+      const service = createDesktopPaneBrowserService(current, resources)
+      service.reconcile(input)
+      return service
     }
-    service.disposePreviews()
-    await released.promise
-    expect(update).toHaveBeenCalledExactlyOnceWith(
-      'release-preview',
-      preview.installationId,
-      preview.viewId
-    )
-  } finally {
-    service.suspend()
-    vi.unstubAllGlobals()
+    let pane = state
+    let service = mount(pane)
+    try {
+      for (const label of ['other', 'original']) {
+        const snapshot = pane.getSnapshot()
+        const { states } = createInitialBrowserWorkspaceState({
+          initialWorkspaceState: snapshot,
+          defaultEmbeddedBrowserLabel: label,
+        })
+        pane = createDesktopPaneWorkspaceStateForPane(snapshot, states)
+        service.suspend()
+        service.disposePreviews(pane)
+        service = mount(pane)
+        service.adoptPreviews(input.loadSmartPreview)
+        expect(pane.getSnapshot().browserStates[tab]?.developmentPreview).toEqual(preview)
+        expect(update).not.toHaveBeenCalled()
+      }
+      service.disposePreviews()
+      await released.promise
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        'release-preview',
+        preview.installationId,
+        preview.viewId
+      )
+    } finally {
+      service.suspend()
+      vi.unstubAllGlobals()
+    }
   }
-})
+)
 
 test('batches viewport detach on session disposal and cleans up a late registration by ID', async () => {
   const late = Promise.withResolvers<void>()

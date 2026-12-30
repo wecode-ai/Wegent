@@ -202,11 +202,14 @@ export function createDesktopPaneBrowserService(
           : snapshot.rightPanelView,
     })
   }
-  function trackPreview(tab: RightWorkspaceBrowserTab, viewId: string) {
-    trackHarnessAppPreview(viewId, () => {
-      const browser = state.getSnapshot().browserStates[tab]
-      if (browser?.developmentPreview?.viewId === viewId) closePreviews([[tab, browser]], true)
-    })
+  function closeStoppedPreviews(views: ReadonlyMap<string, RightWorkspaceBrowserTab>) {
+    const { browserStates } = state.getSnapshot()
+    const removed: [RightWorkspaceBrowserTab, RightWorkspaceBrowserState][] = []
+    for (const [viewId, tab] of views) {
+      const browser = browserStates[tab]
+      if (browser?.developmentPreview?.viewId === viewId) removed.push([tab, browser])
+    }
+    closePreviews(removed, true)
   }
   return {
     adoptPreviews(load: DesktopPaneBrowserInput['loadSmartPreview']) {
@@ -214,7 +217,7 @@ export function createDesktopPaneBrowserService(
         const preview = browser?.developmentPreview
         if (!preview) continue
         const key = tab as RightWorkspaceBrowserTab
-        trackPreview(key, preview.viewId)
+        trackHarnessAppPreview(preview.viewId, key, closeStoppedPreviews)
         // The old session invalidated pending results. Rejoin the same runtime under its lock.
         if (preview.status === 'starting' || preview.status === 'reloading')
           void load(key, preview.installationId, false, preview.displayName)
@@ -326,7 +329,7 @@ export function createDesktopPaneBrowserService(
               verificationStatus: 'unverified',
             },
           })
-          trackPreview(tab, viewId)
+          trackHarnessAppPreview(viewId, tab, closeStoppedPreviews)
           void next.loadSmartPreview(tab, preview.installationId, false, preview.displayName)
         }
       }

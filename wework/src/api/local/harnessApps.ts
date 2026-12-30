@@ -1,3 +1,4 @@
+import type { SmartAppStopMode } from '../../../electron/src/shared/smart-app-route'
 import { observeOperation } from '@/telemetry/observeOperation'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import {
@@ -15,10 +16,6 @@ export function hostOwnsStartRoutes(error: unknown) {
     error instanceof UnconfirmedSmartAppStart ||
     (error instanceof DesktopHostError && error.code === 'smart_app_start_failed')
   )
-}
-
-export function isSmartAppCleanupFailure(error: unknown) {
-  return error instanceof DesktopHostError && error.code === 'smart_app_cleanup_failed'
 }
 
 async function recoverStart(error: unknown, installationId: string, startupId: string) {
@@ -297,9 +294,9 @@ export const harnessAppsApi = {
       { properties: { startup_id: startupId } }
     )
   },
-  stop(installationId: string, onlyIfUnused = false) {
+  stop(installationId: string, mode: SmartAppStopMode = 'explicit') {
     return observeOperation('smart_app.stop', () =>
-      invokeDesktopHost<void>('smartApps.stop', { installationId, onlyIfUnused })
+      invokeDesktopHost<void>('smartApps.stop', { installationId, mode })
     )
   },
   verify(installationId: string) {

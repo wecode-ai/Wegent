@@ -2,7 +2,8 @@ import { harnessAppsApi } from '@/api/local/harnessApps'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { workspaceAppInstallations } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
-import { notifyHarnessAppInstallationsChanged } from './harnessAppInstallationsChanged'
+import type { RightWorkspaceBrowserTab } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
+import { notifyHarnessAppsStopped } from './harnessAppInstallationsChanged'
 import { updateHarnessAppTabState } from './harnessAppLaunchState'
 import { releaseUnusedRuntimes, runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
 
@@ -18,18 +19,22 @@ function updateWindow(
     if (action === 'retain' || !unused) return
     // The last tab may destroy its renderer immediately. The primary window
     // owns cleanup and acknowledges it only after both operations finish.
-    await harnessAppsApi.stop(installationId, true)
-    if (await update('cleaned', installationId))
-      notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
+    await harnessAppsApi.stop(installationId, 'unused')
+    if (await update('cleaned', installationId)) notifyHarnessAppsStopped([installationId])
   }).catch(error => {
     console.error('[Wework] Smart app window transition failed', action, installationId, error)
   })
 }
 
-const previewClosers = new Map<string, () => void>()
+type ClosePreviews = (views: ReadonlyMap<string, RightWorkspaceBrowserTab>) => void
+const previewClosers = new Map<string, { tab: RightWorkspaceBrowserTab; close: ClosePreviews }>()
 
-export function trackHarnessAppPreview(viewId: string, close: () => void) {
-  previewClosers.set(viewId, close)
+export function trackHarnessAppPreview(
+  viewId: string,
+  tab: RightWorkspaceBrowserTab,
+  close: ClosePreviews
+) {
+  previewClosers.set(viewId, { tab, close })
 }
 
 export function releaseHarnessAppPreview(preview: { installationId: string; viewId: string }) {
@@ -46,8 +51,7 @@ function stopUnused(ids: string[], releaseTabs = false) {
     const targets = releaseTabs ? claimed.filter(id => !current?.has(id)) : claimed
     if (!targets.length) return
     const { stopped, failed } = await stop(targets, releaseTabs)
-    for (const installationId of stopped)
-      notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId })
+    notifyHarnessAppsStopped(stopped)
     if (failed.length) throw new Error(`Failed to stop ${failed.length} unused Smart apps`)
   }).catch(error => console.error('[Wework] Smart app cleanup failed', error))
 }
@@ -63,18 +67,23 @@ export function observeHarnessAppTabs(onStopped?: (id: string) => void) {
   const session = {}
   owner = session
   const unsubscribeStop = window.weworkElectronLifecycle?.onSmartAppStopped?.((id, previewIds) => {
+    const groups = new Map<ClosePreviews, Map<string, RightWorkspaceBrowserTab>>()
     for (const view of previewIds) {
-      const close = previewClosers.get(view)
+      const entry = previewClosers.get(view)
+      if (!entry) continue
       previewClosers.delete(view)
-      close?.()
+      const group = groups.get(entry.close) ?? new Map<string, RightWorkspaceBrowserTab>()
+      group.set(view, entry.tab)
+      groups.set(entry.close, group)
     }
+    for (const [close, views] of groups) close(views)
     if (!current?.has(id)) return
     // A delayed explicit stop must not close a newly started canvas.
     void runHarnessAppRuntimeOperation(id, async () => {
       const stopped = await window.weworkElectronLifecycle?.smartAppWindow?.('confirm-stop', id)
       if (!stopped || owner !== session || !current?.has(id)) return
       onStopped?.(id)
-      notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId: id })
+      notifyHarnessAppsStopped([id])
     }).catch(error => console.error('[Wework] Cannot synchronize stopped Smart app', error))
   })
   const unsubscribe =

@@ -31,6 +31,7 @@ import {
   type SmartAppTemplate,
 } from './smart-app-scaffold.js'
 import { SmartAppVerifier, type SmartAppPackResult } from './smart-app-verifier.js'
+import type { SmartAppStopMode } from '../shared/smart-app-route.js'
 import type { SmartAppWindows } from './smart-app-windows.js'
 import type { SmartAppVerificationReport } from './smart-app-verification-types.js'
 import { ensureDirectory } from './ensure-directory.js'
@@ -179,6 +180,8 @@ function validateDecisionRouteUrl(raw: string): string {
   return raw
 }
 
+type StopResults = Map<string, Promise<{ error: unknown } | undefined>>
+
 export class SmartAppManager {
   private readonly proxyTokens = new Map<string, string>()
   private readonly additionalProxyTokens = new Map<string, string[]>()
@@ -194,7 +197,10 @@ export class SmartAppManager {
   >()
   private readonly verificationService: SmartAppVerificationService
   private operation = Promise.resolve()
-  private pendingStops?: { ids: Map<string, boolean>; result: Promise<Map<string, unknown>> }
+  private pendingStops?: { ids: Map<string, SmartAppStopMode>; result: Promise<StopResults> }
+  private readonly routeReleases = new Map<string, Promise<void>>()
+  private readonly releaseQueue = new Set<() => void>()
+  private releaseSlots = 4
   private summaries?: Promise<readonly { id: string; displayName: string }[]>
 
   constructor(private readonly options: SmartAppManagerOptions) {
@@ -676,39 +682,54 @@ export class SmartAppManager {
     })
   }
 
-  async stop(installationId: string, onlyIfUnused = false): Promise<void> {
-    // One window may release many installations at once. Adjacent stops can
-    // share the registry transaction, but cannot cross another operation.
-    if (!this.pendingStops) {
-      const ids = new Map<string, boolean>()
+  async stop(installationId: string, mode: SmartAppStopMode = 'explicit'): Promise<void> {
+    // Adjacent stops share a registry transaction. A restart or edit must
+    // check its own preconditions rather than inheriting a different stop.
+    const prior = this.pendingStops?.ids.get(installationId)
+    if (
+      !this.pendingStops ||
+      (prior && prior !== mode && prior !== 'unused' && mode !== 'unused')
+    ) {
+      const ids = new Map<string, SmartAppStopMode>()
       this.pendingStops = { ids, result: this.serial(() => this.closeApps(ids)) }
     }
     const batch = this.pendingStops
-    // Automatic cleanup must never suppress a user's explicit stop.
-    if (!onlyIfUnused || !batch.ids.has(installationId)) batch.ids.set(installationId, onlyIfUnused)
-    const failures = await batch.result
-    if (failures.has(installationId)) throw failures.get(installationId)
+    if (mode !== 'unused' || !prior) batch.ids.set(installationId, mode)
+    const results = await batch.result
+    const failure = await results.get(installationId)
+    if (failure) throw failure.error
   }
 
-  private async closeApps(ids: Map<string, boolean>) {
-    const failures = new Map<string, unknown>()
+  private async closeApps(ids: Map<string, SmartAppStopMode>) {
+    const results: StopResults = new Map()
     const closed = new Set<string>()
     // Seal the batch before starting I/O. Later arrivals form the next batch.
     if (this.pendingStops?.ids === ids) this.pendingStops = undefined
-    for (const [id, onlyIfUnused] of ids) {
+    for (const [id, mode] of ids) {
       try {
         // A window can reclaim this app while queued or while a sibling closes.
-        if (onlyIfUnused && !this.options.windows.cleaningUnused(id)) continue
+        if (mode === 'unused' && !this.options.windows.cleaningUnused(id)) continue
+        if (mode === 'edit' && !this.options.windows.unused(id))
+          throw new HostCapabilityError('smart_app_in_use', 'Another view is using this Smart app')
         const host = this.requiredRuntimeHost()
         await host.close(tabId(id))
         closed.add(id)
         this.startups.delete(id)
-        await this.unregisterRoutes(id, host)
+        if (mode === 'explicit') this.options.windows.stopOwners(id)
+        // Release routes outside the registry transaction. Each caller still
+        // waits for its own cleanup and receives its own error.
+        results.set(
+          id,
+          this.unregisterRoutes(id, host).then(
+            () => undefined,
+            error => ({ error })
+          )
+        )
       } catch (error) {
-        failures.set(id, error)
+        results.set(id, Promise.resolve({ error }))
       }
     }
-    if (!closed.size) return failures
+    if (!closed.size) return results
     const installations = await this.readRegistry()
     let changed = false
     for (const installation of installations) {
@@ -723,7 +744,7 @@ export class SmartAppManager {
       changed = true
     }
     if (changed) await this.writeRegistry(installations)
-    return failures
+    return results
   }
 
   // Settings reads need only the persisted configuration. Avoid refreshing every linked package.
@@ -777,8 +798,10 @@ export class SmartAppManager {
           installation.source !== expected.source)
       )
         throw new Error('Installation changed during confirmation')
+      await this.routeReleases.get(installationId)
       await this.options.runtimeHost()?.close(tabId(installationId))
       this.startups.delete(installationId)
+      this.options.windows.stopOwners(installationId)
       if (installation.source !== 'linked') {
         await rm(dirname(installation.packagePath), { recursive: true, force: true })
       }
@@ -888,9 +911,39 @@ export class SmartAppManager {
     if (!response.ok) throw new Error(`Smart app upload failed with HTTP ${response.status}`)
   }
 
+  // Another stop or a new start must join the existing release for this app.
+  private unregisterRoutes(id: string, host: SmartAppRuntimeHost): Promise<void> {
+    const pending = this.routeReleases.get(id)
+    if (pending) return pending
+    const release = this.releaseRoutes(id, host).finally(() => this.routeReleases.delete(id))
+    this.routeReleases.set(id, release)
+    return release
+  }
+
+  private async releaseRoutes(id: string, host: SmartAppRuntimeHost) {
+    if (
+      !this.proxyTokens.has(id) &&
+      !this.contextTokens.has(id) &&
+      !this.decisionTokens.has(id) &&
+      !this.additionalProxyTokens.has(id)
+    )
+      return
+    if (this.releaseSlots > 0) this.releaseSlots--
+    else await new Promise<void>(resolve => this.releaseQueue.add(resolve))
+    try {
+      await this.releaseRegisteredRoutes(id, host)
+    } finally {
+      const next = this.releaseQueue.values().next().value
+      if (next) {
+        this.releaseQueue.delete(next)
+        next()
+      } else this.releaseSlots++
+    }
+  }
+
   // Keep failed registrations on the host across renderer shutdown. The next
-  // close or start drains only outstanding routes, under the manager's lock.
-  private async unregisterRoutes(id: string, host: SmartAppRuntimeHost) {
+  // close or start drains only outstanding routes.
+  private async releaseRegisteredRoutes(id: string, host: SmartAppRuntimeHost) {
     const release = async (
       tokens: Map<string, string>,
       kind: Parameters<SmartAppRuntimeHost['unregister']>[0]

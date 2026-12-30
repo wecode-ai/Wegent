@@ -46,7 +46,7 @@ export async function addHarnessAppPreviewPlugin(
     if (!exclusive) throw new SmartAppPreviewError('workbench.smart_app_preview_shared')
     await beforeStop()
     assertCurrent()
-    await harnessAppsApi.stop(installationId)
+    await harnessAppsApi.stop(installationId, 'restart')
     assertCurrent()
     await harnessAppsApi.addPlugin(installationId, pluginSpec)
   })
@@ -80,7 +80,7 @@ export async function startHarnessAppDevelopmentRuntime({
       if (!isCurrent()) return null
     }
     if (alreadyRunning) {
-      await harnessAppsApi.stop(installationId)
+      await harnessAppsApi.stop(installationId, 'restart')
       if (!isCurrent()) return null
     }
 
@@ -132,7 +132,7 @@ export async function startHarnessAppDevelopmentRuntime({
     } catch (error) {
       if (hostOwnsStartRoutes(error)) throw error
       if (started) {
-        await harnessAppsApi.stop(installation.id)
+        await harnessAppsApi.stop(installation.id, 'restart')
       } else
         await releaseHarnessAppRoutes(localHarnessModelApi, localDecisionRouterApi, {
           proxyToken: launch?.proxyToken,

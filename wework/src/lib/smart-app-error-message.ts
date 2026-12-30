@@ -219,6 +219,7 @@ const FIELD_TRANSLATIONS: Record<string, Omit<ErrorTranslation, 'pattern'>> = {
 }
 
 interface SmartAppApiError {
+  code?: unknown
   errorCode?: unknown
   detail?: unknown
 }
@@ -255,6 +256,8 @@ export function getSmartAppErrorMessage(
 ): string {
   if (error instanceof SmartAppPreviewError) return t(error.message, fallback)
   const apiError = asSmartAppApiError(error)
+  if (apiError?.code === 'smart_app_in_use')
+    return t('workbench.smart_app_preview_shared', fallback)
   if (apiError?.errorCode === 'smart_app_storage_unavailable') {
     return t('workbench.smart_apps_storage_unavailable', '文件存储服务暂不可用，请稍后重试')
   }

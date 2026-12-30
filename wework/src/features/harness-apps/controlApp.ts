@@ -4,7 +4,10 @@ import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harness
 import { InvalidServiceInput, type ServiceRequest } from '@/desktop/workbenchService'
 import { listLocalHarnessModelOptions } from '@/features/local-harness/localHarnessModels'
 import { createHarnessAppManagementSource } from './harnessAppManagementSource'
-import { notifyHarnessAppInstallationsChanged } from './harnessAppInstallationsChanged'
+import {
+  notifyHarnessAppInstallationsChanged,
+  notifyHarnessAppsStopped,
+} from './harnessAppInstallationsChanged'
 import { getHarnessAppTabState, subscribeHarnessAppTab } from './harnessAppLaunchState'
 import {
   importSmartAppPackage,
@@ -212,7 +215,7 @@ async function manage(
   })
   if (!stopped) throw new Error('Could not stop app')
   if (action === 'stop') {
-    notifyHarnessAppInstallationsChanged({ type: 'stopped', installationId: target })
+    notifyHarnessAppsStopped([target])
     return { id: target, state: 'installed' }
   }
   notifyHarnessAppInstallationsChanged({ type: 'removed', installationId: target })

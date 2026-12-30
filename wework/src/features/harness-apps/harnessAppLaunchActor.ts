@@ -178,7 +178,7 @@ export function createHarnessAppLaunchActor(installationId: string) {
         )
         if (hostOwnsStartRoutes(error)) throw error
         if (started) {
-          await harnessAppsApi.stop(installationId)
+          await harnessAppsApi.stop(installationId, 'restart')
           unregisterHarnessAppTab(installationId)
         } else
           await releaseHarnessAppRoutes(modelApi, decisionApi, {

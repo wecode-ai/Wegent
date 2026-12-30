@@ -18,7 +18,12 @@ import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
 import { type ActionMenuItem } from '@/components/common/ActionMenu'
 import { type SmartAppDevelopmentInput } from '@/features/harness-apps/SmartAppDevelopmentDialog'
-import { notifyHarnessAppInstallationsChanged } from '@/features/harness-apps/harnessAppInstallationsChanged'
+import { runHarnessAppRuntimeOperation } from '@/features/harness-apps/harnessAppRuntimeOperations'
+import { SmartAppPreviewError } from '@/lib/smart-app-error-message'
+import {
+  notifyHarnessAppInstallationsChanged,
+  notifyHarnessAppsStopped,
+} from '@/features/harness-apps/harnessAppInstallationsChanged'
 import {
   importSmartAppPackage,
   installMarketplaceSmartApp,
@@ -240,17 +245,19 @@ export function createMarketplaceOperations({
 
   async function addPluginToInstallation(pluginSpec: string) {
     const isCurrent = pageView.captureOwner()
-    if (!isCurrent()) return
-
-    if (!pluginInstallation) return
-    const current = requireCurrentInstallation(pluginInstallation)
-    if (current.state === 'running') {
-      const stopped = await stopInstalledApp(current, false)
-      if (!stopped) throw new Error(t('workbench.harness_apps_stop_failed', '停止智能工作台失败。'))
-    }
-    if (!isCurrent()) return
-    requireCurrentInstallation(current)
-    await harnessAppsApi.addPlugin(current.id, pluginSpec)
+    if (!pluginInstallation || !isCurrent())
+      throw new SmartAppPreviewError('workbench.smart_app_preview_not_found')
+    await runHarnessAppRuntimeOperation(pluginInstallation.id, async () => {
+      if (!isCurrent()) throw new SmartAppPreviewError('workbench.smart_app_preview_not_found')
+      const current = requireCurrentInstallation(pluginInstallation)
+      if (current.state === 'running') {
+        await harnessAppsApi.stop(current.id, 'edit')
+        notifyHarnessAppsStopped([current.id])
+      }
+      if (!isCurrent()) throw new SmartAppPreviewError('workbench.smart_app_preview_not_found')
+      requireCurrentInstallation(current)
+      await harnessAppsApi.addPlugin(current.id, pluginSpec)
+    })
     if (!isCurrent()) return
     await refresh()
   }
