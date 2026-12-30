@@ -79,10 +79,15 @@ impl SkillEntry {
 /// List local Codex skills, returning a `CommandResult` whose `stdout` is the
 /// deduplicated, sorted JSON array of skills.
 pub async fn list_local_skills() -> CommandResult {
+    list_local_skills_in(codex_home_dir()).await
+}
+
+/// List Codex skills under an explicit Codex home directory.
+pub async fn list_local_skills_in(codex_home: PathBuf) -> CommandResult {
     let started_at = Instant::now();
-    let result = tokio::task::spawn_blocking(|| {
-        super::plugin_creator::install(&codex_home_dir())?;
-        Ok::<_, String>(collect_skills())
+    let result = tokio::task::spawn_blocking(move || {
+        super::plugin_creator::install(&codex_home)?;
+        Ok::<_, String>(collect_skills_in(&codex_home))
     })
     .await;
     let (skills, error) = match result {
@@ -104,8 +109,7 @@ pub async fn list_local_skills() -> CommandResult {
     }
 }
 
-fn collect_skills() -> Vec<SkillEntry> {
-    let codex_home = codex_home_dir();
+fn collect_skills_in(codex_home: &Path) -> Vec<SkillEntry> {
     let codex_skills_root = codex_home.join("skills");
 
     let mut skills = Vec::new();

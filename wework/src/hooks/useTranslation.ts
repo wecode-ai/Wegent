@@ -1,13 +1,18 @@
+import { sharedLabelsFor } from '../i18n/staticLabels'
 import { useMemo } from 'react'
 import { useTranslation as useReactTranslation } from 'react-i18next'
 
 type Translation = ReturnType<typeof useReactTranslation>
 
-// Each fixed translator owns its labels, so language and namespace changes
-// replace the cache along with the translator. Never retain interpolation data.
-function withStaticLabels(result: Translation): Translation {
+function withStaticLabels(result: Translation, namespace?: string): Translation {
   if (!result.ready || !result.i18n.options.react?.bindI18nStore) return result
-  const labels = new Map<string, { fallback: string | undefined; text: string }>()
+  // A namespace change can render with the previous fixed translator.
+  const fixed = result.t as { ns?: unknown; keyPrefix?: unknown; lng?: unknown }
+  const shared =
+    namespace && fixed.ns === namespace && !fixed.keyPrefix && fixed.lng === result.i18n.language
+      ? sharedLabelsFor(result.i18n, namespace)
+      : undefined
+  let local: Map<string, { fallback: string | undefined; text: string }> | undefined
   const translate = (...args: Parameters<typeof result.t>) => {
     const [key, fallback, options] = args
     if (
@@ -16,10 +21,18 @@ function withStaticLabels(result: Translation): Translation {
       options !== undefined
     )
       return result.t(...args)
-    const hit = labels.get(key)
+    const cached = fallback === undefined ? shared?.get(key) : undefined
+    if (cached !== undefined) return cached
+    const hit = local?.get(key)
     if (hit && hit.fallback === fallback) return hit.text
     const text = result.t(...args)
-    if (typeof text === 'string' && labels.size < 64) labels.set(key, { fallback, text })
+    if (typeof text !== 'string') return text
+    // Caller defaults and overflow stay local to the fixed translator.
+    if (fallback === undefined && shared && shared.size < 512) shared.set(key, text)
+    else {
+      local ??= new Map()
+      if (local.size < 64) local.set(key, { fallback, text })
+    }
     return text
   }
   const t = Object.assign(translate, result.t)
@@ -31,5 +44,6 @@ const defaultOptions = {}
 
 export const useTranslation: typeof useReactTranslation = (namespace, options) => {
   const result = useReactTranslation(namespace, options ?? defaultOptions)
-  return useMemo(() => withStaticLabels(result), [result])
+  const scope = !options && typeof namespace === 'string' ? namespace : undefined
+  return useMemo(() => withStaticLabels(result, scope), [result, scope])
 }

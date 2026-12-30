@@ -145,7 +145,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "在插件市场顶部选择设备，打开「账号插件同步」核对安装情况，或点「应用认证」查看该设备使用的账号。"
+      "text": "点击「插件市场」标题旁的设备名，选「已装插件」查看这台设备的插件清单。连接云端后，还可选「账号同步」查看同步结果。"
     },
     {
       "id": "issue",
@@ -1346,6 +1346,36 @@
       "id": "chooseStartupPage",
       "module": "settings",
       "text": "在「设置 → 通用 → 启动时打开」选择主窗口启动时显示的页面。调整固定标签页的顺序不会改变这个选择。"
+    },
+    {
+      "id": "computerUseTakeOver",
+      "module": "settings",
+      "text": "电脑操控时，在画中画中点击「接管」可暂停本机操作。确认当前窗口的结果后，在主窗口点击「恢复电脑操控」。"
+    },
+    {
+      "id": "computerUsePermissionGuide",
+      "module": "settings",
+      "text": "在 Mac 的「设置 → 集成 → 电脑操控」中点「设置权限」，再点需要的「允许」。若找不到当前应用，点「＋」打开文件选择器，把第 3 步的应用拖到文件列表中。"
+    },
+    {
+      "id": "computerUseAllowedApps",
+      "module": "settings",
+      "text": "在 Mac 或 Windows 的「设置 → 集成 → 电脑操控 → 已允许的应用」点「撤销」，会停止当前操作。下次访问该应用时，WeWork 会重新询问。"
+    },
+    {
+      "id": "computerUseWindowsCheck",
+      "module": "settings",
+      "text": "在「设置 → 集成 → 电脑操控」开启画中画预览，点「Windows 能力检测 → 开始检测」。WeWork 只核对驱动声明并截取当前工作台窗口，不会点击或输入。"
+    },
+    {
+      "id": "computerUseAppApproval",
+      "module": "settings",
+      "text": "在 Mac 和 Windows 上，电脑操控首次访问应用时，在 WeWork 主窗口顶部核对路径，点「始终允许」可让后续本地任务访问同一份应用。识别到发送、删除或付款操作时，仍需你单独确认。"
+    },
+    {
+      "id": "dockerProjectStorage",
+      "module": "cloud",
+      "text": "在远程 Docker 设备上新建或克隆项目时，保留默认目录。使用默认挂载并复用数据卷，重建容器后仍可打开项目。"
     }
   ]
 }

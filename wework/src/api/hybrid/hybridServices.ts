@@ -882,6 +882,7 @@ export function createHybridWorkbenchServices(
       return runtime === localServices.runtimeWorkApi ? local : remote
     }
     const api: ProjectDevicePluginApi = {
+      getCacheScope: () => `${local.getCacheScope()}:${remote.getCacheScope()}`,
       observeDevice: device => remote.observeDevice?.(device),
       invalidate() {
         local.invalidate?.()
@@ -1891,6 +1892,7 @@ export function createHybridWorkbenchServices(
           selection => materializeCodexTaskModelConfig(selection, { cloudModelGateway }, false)
         ).predict(data)
       },
+      learning: localServices.replyPredictionApi?.learning,
     },
     aitableApi: localServices.aitableApi,
     dwsApi: localServices.dwsApi,

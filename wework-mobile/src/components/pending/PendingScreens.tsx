@@ -12,7 +12,12 @@ import type { PendingEntry } from '@/domain/pendingWork'
 import type { RequestUserInputResponse } from '@/types/runtime'
 import { draftRecipient } from '@/services/pendingArchive'
 import { showErrorAlert } from '@/services/errorAlerts'
-import { useCollaboration, useResource, type Screen } from '../collaboration/context'
+import {
+  projectInCatalog,
+  useCollaboration,
+  useResource,
+  type Screen,
+} from '../collaboration/context'
 import { usePendingQueue } from './context'
 import { PendingList } from './PendingList'
 import { PendingDetail } from './PendingDetail'
@@ -41,19 +46,26 @@ export function PendingOverview({ navigation }: Screen<'overview'>) {
 
 export function PendingDetailScreen({ navigation, route }: Screen<'pendingDetail'>) {
   const queue = usePendingQueue()
-  const { service, phone, openTask, runtime } = useCollaboration()
-  const { busy } = useSyncExternalStore(queue.subscribe, queue.getSnapshot)
+  const { service, phone, openTask, runtime, localReady, cloudReady } = useCollaboration()
+  useSyncExternalStore(queue.subscribe, queue.getSnapshot)
   const id = route.params.id
   const row = queue.find(id, route.params.history)
   const focused = useIsFocused()
-  const [discussion, setDiscussion] = useState(false)
+  const [requested, setRequested] = useState<string>()
   const target = row?.issue
   const address = row?.conversation?.address
   const local = target?.store === 'local'
   const accessible =
-    !!target && (!local || (!!phone && (!address || phone.ownsDevice(address.deviceId))))
+    !!target &&
+    (local ? localReady : cloudReady) &&
+    (!local || (!!phone && (!address || phone.ownsDevice(address.deviceId))))
   const catalog = local ? service.localProjects : service.cloudProjects
-  const projects = useResource(catalog, discussion && accessible && focused)
+  const destination =
+    accessible && focused && target
+      ? JSON.stringify([id, target.store, target.projectId, target.issueId, target.rootCommentId])
+      : undefined
+  const discussion = !!destination && requested === destination
+  const projects = useResource(catalog, discussion)
   const original = useRef<AbortController | null>(null)
   useLayoutEffect(
     () => () => {
@@ -63,21 +75,30 @@ export function PendingDetailScreen({ navigation, route }: Screen<'pendingDetail
     [focused, row]
   )
   useEffect(() => {
-    if (!discussion || !focused || !accessible || !target) return
-    if (!projects.settled) return
-    setDiscussion(false)
-    const project = projects.data?.find(p => p.id === target.projectId)
+    if (!discussion) {
+      if (requested) setRequested(undefined)
+      return
+    }
+    if (
+      !target ||
+      projects !== catalog.getSnapshot() ||
+      !projects.settled ||
+      projects.status === 'loading'
+    )
+      return
+    setRequested(undefined)
+    const project = projectInCatalog(projects.data, target.projectId)
     if (projects.status === 'error' || (local && !project)) {
       showErrorAlert(projects.error ?? new Error('找不到该本机项目'), { title: '无法打开原讨论' })
       return
     }
     navigation.navigate('issue', {
-      project: project ?? null,
+      project,
       projectId: target.projectId,
       id: target.issueId,
       rootCommentId: target.rootCommentId,
     })
-  }, [projects, discussion, accessible, focused, local, target, navigation])
+  }, [catalog, projects, discussion, requested, local, target, navigation])
 
   async function openOriginal() {
     const item = row?.conversation
@@ -131,7 +152,7 @@ export function PendingDetailScreen({ navigation, route }: Screen<'pendingDetail
     <PendingDetail
       key={row ? draftRecipient(row) : id}
       row={row}
-      busy={busy || discussion}
+      busy={!!(row && queue.isBusy(row)) || discussion}
       draft={row ? queue.getDraft(row) : ''}
       setDraft={setDraft}
       discardDraft={() => setDraft('')}
@@ -152,10 +173,10 @@ export function PendingDetailScreen({ navigation, route }: Screen<'pendingDetail
       }}
       openOriginal={() => void openOriginal()}
       openDiscussion={
-        accessible
+        destination
           ? () => {
               Keyboard.dismiss()
-              setDiscussion(true)
+              setRequested(destination)
             }
           : undefined
       }

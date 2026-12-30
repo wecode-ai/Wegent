@@ -145,7 +145,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "Select a device at the top of the plugin marketplace. Open Account plugin sync to check installations or App sign-in to see which accounts the device uses."
+      "text": "Click the device name next to Plugin marketplace and choose Installed plugins to see what’s on that device. When connected to the cloud, choose Account sync to check sync results."
     },
     {
       "id": "issue",
@@ -1346,6 +1346,36 @@
       "id": "chooseStartupPage",
       "module": "settings",
       "text": "In Settings → General, use Open on startup to choose the first page you see. Reordering fixed tabs keeps that choice."
+    },
+    {
+      "id": "computerUseTakeOver",
+      "module": "settings",
+      "text": "During computer use, select Take over in the floating preview to pause desktop actions. Check the window, then select Resume computer use in the main window."
+    },
+    {
+      "id": "computerUsePermissionGuide",
+      "module": "settings",
+      "text": "On Mac, go to Settings → Integrations → Computer use → Set up permissions and click Allow. If the app is missing, use + to open the file picker and drag the app from step 3 into the file list."
+    },
+    {
+      "id": "computerUseAllowedApps",
+      "module": "settings",
+      "text": "On Mac or Windows, click Revoke under Settings → Integrations → Computer use → Allowed apps to stop the current action. WeWork asks again the next time it needs this app."
+    },
+    {
+      "id": "computerUseWindowsCheck",
+      "module": "settings",
+      "text": "In Settings → Integrations → Computer use, enable preview and select Windows capabilities → Run check. This checks the driver’s reported modes and captures the current window without clicking or typing."
+    },
+    {
+      "id": "computerUseAppApproval",
+      "module": "settings",
+      "text": "On Mac and Windows, when Computer use first requests app access, check the path at the top of the main WeWork window and choose Always allow for future local tasks. You still confirm each detected send, deletion or payment."
+    },
+    {
+      "id": "dockerProjectStorage",
+      "module": "cloud",
+      "text": "When creating or cloning a project on a remote Docker device, keep the default folder. With the default mounts, reusing the data volume keeps your project available after the container is recreated."
     }
   ]
 }

@@ -443,7 +443,7 @@ export function createWorkbenchPaneSessionSource(
     resumeQueuedMessagesWithInput: (
       ...args: Parameters<PaneCommands['resumeQueuedMessagesWithInput']>
     ) => {
-      if (!isActive()) return Promise.resolve(undefined)
+      if (!isActive()) return Promise.resolve(false)
       return bind().commands.resumeQueuedMessagesWithInput(...args)
     },
     clearQueuedMessages: (...args: Parameters<PaneCommands['clearQueuedMessages']>) => {

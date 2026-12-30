@@ -123,7 +123,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 快筛某项目待我处理的 Issue      | 协作 → 选择项目 → 看板工具栏 → 待我处理                                                    | 临时过滤，不改保存视图；见[项目待办与等待时间](./workbench.md#project-pending-work)                                                                                                                                                                             |
 | 查看流程在我这里等了多久        | 待你处理 → 选择项目事项或问题                                                              | 有可靠本轮交接证据才显示计时；见[等待时长与流程分析](./personal-stand-in.md#等待时长与流程分析)                                                                                                                                                                 |
 | 选择任务的执行目录 | 任务 → 新建任务 → 输入区项目菜单 → 搜索项目或设备 | 核对目录、设备和可用状态，见[开始新任务](./workbench.md#task-project-picker)。 |
-| 计划、目标与监督 | 任务 → 输入框左侧 + → 计划模式、设置目标或设置监督 | 计划和目标也可通过 `/plan` 和 `/goal` 选择，见[任务控制](./tasks.md#task-controls)。 |
+| 计划、蜂群、目标与监督 | 任务 → 输入框左侧 + → 计划模式、蜂群模式、设置目标或设置监督 | 也可通过 `/plan`、`/swarm`（仅 Antigravity）和 `/goal` 选择，见[任务控制](./tasks.md#task-controls)。 |
 | 分屏或关闭分屏 | 任务标题栏 → 分屏操作 → 选择方向或关闭分屏 | 有多个分屏时可以关闭当前分屏，见[任务分屏](./workbench.md#task-split-panes)。 |
 | 管理打开方式的显示、隐藏与顺序  | 任务标题栏 → 打开或下拉箭头 → 菜单底部的管理打开方式，或设置 → 编码 → 打开方式                                          | 只列出当前电脑检测到的应用；见[文件树、路径菜单与 IDE](./workbench.md#文件树路径菜单与-ide)                                                                                                                                                                     |
 | 邀请智能体加入项目 | 智能体详情 → 邀请到项目，或项目设置 → 项目成员 → 邀请智能体 | 核对智能体、模型和运行环境。项目方可撤回或修改后重新申请。见[邀请智能体](./projects.md#agent-invitation) |
@@ -164,6 +164,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 恢复已归档的助理来源工作        | 我的助理 → 助理详情 → 近期活动 → 查看全部活动 → 对应工作 → 取消归档                                 | 仅在工作已归档时显示；恢复不自动执行，见[来源会话策略](./personal-stand-in.md#stand-in-source-session-policy)                                                                                                                                                   |
 | 修改默认助理模型 | 我的助理 → 右上角助理详情 → 管理助理 → 运行环境 | 默认助理配置执行设备后可用。打开运行环境行，选择模型后保存。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
 | 为默认助理选择首个模型 | 我的助理 → 默认助理对话 → 输入框模型选择器 | 默认助理没有保存模型时可用。选择执行工具和模型后发送首条消息。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
+| 为角色助理或助理团队的对话选择模型 | 我的助理 → 选择助理或团队 → 输入框模型选择器 | 助理没有保存模型时可用，只列出该助理所用工具的模型，仅对当前对话生效。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
 | 选择后台复盘模型 | 我的助理 → 默认助理 → 助理详情 → 管理助理 → 运行环境 → 复盘模型 | 选择 Codex 模型后保存，下一次后台记忆整理，以及未单独指定学习模型的默认助理学习评估生效。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
 | 配置助理任务权限 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 任务默认权限；单条任务在其对话底部调整 | 适用于你主动交办后由助理创建的 Codex 任务。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
 | 配置助理工具审核 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 任务默认权限 | 选择人工确认或 AI 审核。完整访问还支持自动执行高危命令。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
@@ -270,7 +271,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 已安装的个人插件缺少账号关联时，打开 **更多工具 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 重新同步到当前账号**。仅云端版本的所有者可用，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
 
-在 **更多工具 → 插件 → 插件市场** 顶部选择设备，查看这台设备的安装状态。也可从 **云端工作 → 选择设备 → 插件与认证** 进入。见[设备同步、应用认证和 Skills](./plugins-and-skills.md#device-management)。
+打开 **更多工具 → 插件**，点击 **插件市场** 标题旁的设备名，可[切换设备或选择已装插件、账号同步、应用认证](./plugins-and-skills.md#device-management)。也可从 **云端工作 → 选择设备 → 插件与认证** 进入。
 
 插件安装、单个 Skill、应用授权在[插件与 Skills](./plugins-and-skills.md)。**插件 → 管理插件 → Codex 插件 → 插件名称** 与插件市场打开同一详情页。设备管理在[设备与云端工作](./devices.md)；助理角色与来源在[我的助理](./personal-stand-in.md)。详细流程由专题维护，本页不复制多份。
 
@@ -321,6 +322,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 历史搜索、多选删除、日期折叠、重试                   | [浏览历史操作](./browser.md#browser-history-controls)           |
 | 通知铃铛、全部已读、通知渠道、IM 接收目标            | [通知中心](./workbench.md#notification-controls)                |
 | 进程资源占用、筛选、启动详情与置顶                   | [进程查看器](./troubleshooting.md#process-explorer-controls)    |
+| 预测下一条回复、学习我的回复风格、学习周期与风格报告 | [自动回复建议](./user-guide/reply-suggestions.md)               |
 
 ## 设置入口速查
 
@@ -330,7 +332,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 | 分组 → 页面         | 查找什么 / 显示条件                                                                   | 内部路由                                |
 | ------------------- | ------------------------------------------------------------------------------------- | --------------------------------------- |
-| 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、上报诊断细节、存储清理                              | `/settings`                             |
+| 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、AI 辅助（预测下一条回复与[学习我的回复风格](./user-guide/reply-suggestions.md)）、上报诊断细节、存储清理 | `/settings`                             |
 | 个人 → 云端连接     | Wegent 登录、连接与设备、[恢复设备身份](./devices.md#cloud-device-identity)及[个人默认执行环境](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | 个人 → 外观         | 主题、子智能体头像切换、桌面端「主题包」菜单（导入、导出与模板）、背景                                                                        | `/settings/appearance`                  |
 | 个人 → 上下文       | 个性与任务上下文偏好                                                                  | `/settings/personal/context`            |
@@ -342,7 +344,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
 | 集成 → 外部系统 | 为管理员发布的应用添加或更换凭据、授权或断开连接，见[应用连接](./plugins-and-skills.md#app-connections) | `/settings/external-systems` |
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
-| 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
+| 集成 → 电脑操控     | [Mac 设置权限与授权引导、Windows 能力检测、主窗口授权卡片、已允许的应用、操作确认、后台操作、画中画与接管](./settings.md#computer-use-controls)；仅桌面 | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
 | 集成 → 浏览器       | 链接目标、下载记录、浏览历史、权限、书签、导入、扩展与后台休眠                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |

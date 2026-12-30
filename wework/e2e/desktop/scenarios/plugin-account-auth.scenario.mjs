@@ -797,6 +797,22 @@ export async function createDesktopScenario({
                 await invokeCloud(expected)
               },
             })
+            const remoteSkillName = 'aa-remote-device-skill'
+            const remoteSkillDir = join(cloud.remoteDockerCodexHome, 'skills', remoteSkillName)
+            const remoteSkillPath = join(remoteSkillDir, 'SKILL.md')
+            await mkdir(remoteSkillDir, { recursive: true })
+            await writeFile(
+              remoteSkillPath,
+              `---\nname: ${remoteSkillName}\ndescription: Remote device exclusive skill\n---\n`
+            )
+            const cloudSkillName = 'aa-cloud-device-skill'
+            const cloudSkillDir = join(cloud.remoteCodexHome, 'skills', cloudSkillName)
+            const cloudSkillPath = join(cloudSkillDir, 'SKILL.md')
+            await mkdir(cloudSkillDir, { recursive: true })
+            await writeFile(
+              cloudSkillPath,
+              `---\nname: ${cloudSkillName}\ndescription: Cloud device exclusive skill\n---\n`
+            )
             await verifyRemoteDeviceConnections(
               control,
               REMOTE_DOCKER_DEVICE_ID,
@@ -808,6 +824,10 @@ export async function createDesktopScenario({
                 local: local.app_device_id,
                 extraSlug,
                 extraRelease,
+                remoteSkillName,
+                remoteSkillPath,
+                cloudSkillName,
+                cloudSkillPath,
                 ordinaryMessage: ordinaryPrompt + ' #' + (ordinaryRequests + 1),
                 modelResponseTimeoutMs,
                 api,

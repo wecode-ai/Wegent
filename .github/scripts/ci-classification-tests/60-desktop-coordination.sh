@@ -121,6 +121,12 @@ wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs"
 
+shared_with_cloud_project="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" --pull-request \
+  wework/e2e/desktop/modules/unregisteredSharedFlow.mjs \
+  wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs)"
+assert_desktop_case "cloud checkpoint flows retain shared coverage and run project creation" \
+  "$shared_with_cloud_project" --pull-request wework/e2e/desktop/modules/cloud-checkpoint-flows.mjs
+
 assert_desktop_case "CloudWorkPage selects onboarding, device lifecycle, and cloud-project-creation coverage" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true

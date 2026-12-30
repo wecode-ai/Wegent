@@ -75,6 +75,7 @@ it('reports asynchronous archived deletion failure even without an active conver
 it('stops a background task and clears its old outcome before the next run', async () => {
   let listener!: Parameters<RuntimeStream['subscribeLifecycle']>[0]
   const lifecycle = new RuntimeTaskLifecycleProjection()
+  const onCommandExit = vi.fn()
   const publishTaskLifecycle = vi.fn()
   const stream = {
     subscribeLifecycle: vi.fn(callback => {
@@ -91,6 +92,7 @@ it('stops a background task and clears its old outcome before the next run', asy
       setCurrentAddress: vi.fn(),
       commitDeviceWork: vi.fn(),
       publishTaskLifecycle,
+      onCommandExit,
       reloadTranscript: vi.fn(),
     })
     return null
@@ -112,6 +114,13 @@ it('stops a background task and clears its old outcome before the next run', asy
   listener(address, { name: 'runtime.task.failed', payload: {} })
   expect(lifecycle.snapshot().get(JSON.stringify([address.deviceId, address.taskId]))).toBe(false)
   expect(takeMobileTaskOutcome(address)).toBe('failure')
+  for (const render_payload of [{ stdin: 'hello' }, { exitCode: 0 }]) {
+    listener(address, {
+      name: 'response.block.updated',
+      payload: { data: { updates: { render_payload } } },
+    })
+  }
+  expect(onCommandExit).toHaveBeenCalledExactlyOnceWith(address)
   expect(publishTaskLifecycle).toHaveBeenCalledTimes(2)
 })
 

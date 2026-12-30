@@ -31,6 +31,12 @@ import type { LocalRuntime } from './localRuntime'
 import { MobileRequestNotSentError } from './mobileAbort'
 import type { PhoneLocalModelStore } from './phoneLocalModels'
 
+export type DeviceModelList = {
+  models: RunnerModel[]
+  catalog_error?: string | null
+  accountModels?: Promise<{ models: RunnerModel[]; error?: string }>
+}
+
 /** The PC's trusted local IPC path, using the phone's workspace and Codex home. */
 export class LocalRuntimeApi {
   private nextAttachmentId = -1
@@ -66,25 +72,68 @@ export class LocalRuntimeApi {
       throw new Error('Wegent 账号已变化，请重新选择模型后发送')
   }
 
-  async listModels(): Promise<{ models: RunnerModel[]; catalog_error?: string | null }> {
-    await this.models?.sync(this.runtime, undefined, true)
-    const [catalog, accounts] = await Promise.all([
-      this.runtime.request<{ models: RunnerModel[]; errors: string[] }>('runtime.runner.catalog'),
-      this.runtime.readAccounts(),
-    ])
-    if (!Array.isArray(catalog.models)) throw new Error('本机返回了无效的模型目录')
-    return {
-      models: catalog.models.filter(
-        model => accounts.activeAccountId || model.provider !== 'openai'
-      ),
-      catalog_error: catalog.errors?.join(', ') || null,
+  async listModels(): Promise<DeviceModelList> {
+    const errors: string[] = []
+    const record = (error: unknown) => {
+      errors.push(error instanceof Error ? error.message : String(error))
+      return null
     }
+    let retained: { models: RunnerModel[]; errors?: string[] } | undefined
+    await this.models
+      ?.sync(this.runtime, undefined, true, catalog => {
+        retained = catalog
+      })
+      .catch(record)
+    let settled = false
+    let active = false
+    const generation = this.runtime.status.generation
+    const accounts = this.runtime.readAccounts().then(
+      value => {
+        settled = true
+        active = !!value.activeAccountId
+        return undefined
+      },
+      error => {
+        settled = true
+        return error instanceof Error ? error.message : String(error)
+      }
+    )
+    const catalog =
+      retained ??
+      (await this.runtime.request<{ models: RunnerModel[]; errors: string[] }>(
+        'runtime.runner.catalog'
+      ))
+    if (!Array.isArray(catalog.models)) throw new Error('本机返回了无效的模型目录')
+    const independent = catalog.models.filter(model => model.provider !== 'openai')
+    const result: DeviceModelList = { models: independent }
+    if (settled || !independent.length) {
+      const error = await accounts
+      if (error) errors.push(error)
+      if (active) result.models = catalog.models
+    } else {
+      result.accountModels = accounts.then(error => ({
+        models: active && generation === this.runtime.status.generation ? catalog.models : [],
+        error,
+      }))
+    }
+    result.catalog_error = [...errors, ...(catalog.errors ?? [])].join(', ') || null
+    return result
+  }
+
+  private async prepareModel(
+    modelId: string | undefined | null,
+    modelType: string | undefined | null,
+    queueIfBusy = false
+  ) {
+    const context = this.modelContext(modelType)
+    if (!context && modelId?.startsWith('local-model:'))
+      await this.models?.sync(this.runtime, modelId, queueIfBusy)
+    return context
   }
 
   async createConversation(data: RuntimeCreateRequest): Promise<RuntimeCreateResponse> {
     this.assertDevice(data.deviceId)
-    const context = this.modelContext(data.modelType)
-    await this.models?.sync(this.runtime, data.modelId)
+    const context = await this.prepareModel(data.modelId, data.modelType)
     this.assertModelContext(context)
     const source = data.execution?.workspace.source ?? 'local_path'
     const executionRequest = this.executionRequest(
@@ -125,8 +174,7 @@ export class LocalRuntimeApi {
     let executionRequest: Record<string, unknown>
     try {
       this.assertDevice(address.deviceId)
-      const context = this.modelContext(selection.modelType)
-      await this.models?.sync(this.runtime, selection.modelName, queueIfBusy)
+      const context = await this.prepareModel(selection.modelName, selection.modelType, queueIfBusy)
       this.assertModelContext(context)
       executionRequest = this.executionRequest(
         {

@@ -6,6 +6,7 @@ import { StandInSourceConnections } from '@/features/todo/StandInSourceConnectio
 import {
   createConnectionSettingsModel,
   invalidateDeviceCatalog,
+  isConnectionProviderBlocked,
 } from '@/features/todo/standInConnectionSettingsModel'
 import { EMAIL_PROVIDER } from '@/features/todo/standInEmailConnectionsModel'
 import { GIT_CONNECTION_PREFIX } from '@/features/todo/standInGitConnectionsModel'
@@ -123,7 +124,7 @@ function ConnectionDetail({ model, ...props }: Props & { model: Model }) {
     )
   }
   const status = provider.availability.status
-  if (!['ready', 'unchecked', 'auth_required'].includes(status)) {
+  if (isConnectionProviderBlocked(provider)) {
     return (
       <ConnectionProviderStatus
         local={props.deviceId === props.localDeviceId}
@@ -198,7 +199,8 @@ export function DeviceConnections(props: Props) {
     model.getSnapshot
   )
   const summary = (item: ConnectionProviderDescriptor) => {
-    const { status } = item.availability
+    const status = model.checkedStatus(item.id) ?? item.availability.status
+    if (status === 'unchecked') return t('workbench.device_auth_unchecked')
     if (status === 'ready') return t('workbench.device_auth_available')
     if (status === 'auth_required') return t('standIn.workspace.connection_needs_auth')
     return t('standIn.workspace.connection_status_' + status, {

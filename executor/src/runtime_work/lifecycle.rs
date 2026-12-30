@@ -215,6 +215,9 @@ pub(crate) fn project_native_execution(link: &mut RuntimeTaskLink, state: &Nativ
     );
     link.updated_at = link.updated_at.max(state.updated_at);
     link.completed_at = (state.phase == NativeExecutionPhase::Idle).then_some(state.updated_at);
+    if link.runtime_handle["origin"]["dispatchRole"] == "manager" {
+        record_manager_continuation(link, state);
+    }
     let pipeline = &link.runtime_handle["personalPipeline"];
     if link.status == "done"
         && pipeline["stage"].as_u64().is_some_and(|stage| {
@@ -230,5 +233,33 @@ pub(crate) fn project_native_execution(link: &mut RuntimeTaskLink, state: &Nativ
     {
         link.status = "running".into();
         link.completed_at = None;
+    }
+}
+
+// The opening turn and the last turn can differ for a single goal request.
+// Keep only this binding alongside the existing terminal task snapshot.
+fn record_manager_continuation(link: &mut RuntimeTaskLink, state: &NativeExecutionState) {
+    let handle = &mut link.runtime_handle;
+    if let Some(fields) = handle.as_object_mut() {
+        fields.remove("managerContinuation");
+    }
+    let (Some(request), Some(opening), Some(latest), Some(completed)) = (
+        handle["lastRequestTurnId"].as_str(),
+        state.request_turn_id.as_deref(),
+        state.latest_turn_id.as_deref(),
+        link.completed_at,
+    ) else {
+        return;
+    };
+    if opening != latest
+        && state.turn_id.is_none()
+        && matches!(
+            state.execution_outcome.as_deref(),
+            Some("succeeded" | "completed" | "failed" | "cancelled")
+        )
+        && handle["turnIdsBySubtask"][request] == opening
+    {
+        let receipt = json!({"request":request,"opening":opening,"latest":latest,"completedAt":completed,"status":link.status});
+        handle["managerContinuation"] = receipt;
     }
 }

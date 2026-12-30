@@ -43,6 +43,7 @@ import {
 } from '@/components/topnav/TitlebarActionsPortal'
 import {
   usePortalTargetRef,
+  useWorkbenchHeaderVisible,
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
 import { DesktopTopBar } from './DesktopTopBar'
@@ -109,6 +110,7 @@ export function DesktopWorkbenchPaneView({
     rightWorkspaceAction: import('react').ReactNode
   ) => import('react').ReactNode
 }) {
+  const headerVisible = useWorkbenchHeaderVisible('task', model.workbenchVisible)
   const splitActionsPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_SPLIT_ACTIONS_PORTAL_ID)
   const rightPanelPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_RIGHT_PANEL_PORTAL_ID)
   const titlebarActionsPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_ACTIONS_PORTAL_ID)
@@ -397,7 +399,7 @@ export function DesktopWorkbenchPaneView({
       {!assistantSurface &&
       desktopMainHeaderContent &&
       paneActive &&
-      workbenchVisible &&
+      headerVisible &&
       !splitMode ? (
         <WorkbenchMainHeaderPortal>{desktopMainHeaderContent}</WorkbenchMainHeaderPortal>
       ) : null}

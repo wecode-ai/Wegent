@@ -21,6 +21,7 @@ fn unavailable_local_runner_model() -> AppIpcError {
 pub(super) struct LocalRunnerModels {
     models: Vec<Value>,
     by_id: BTreeMap<(String, String), (usize, uuid::Uuid)>,
+    codex_by_local_id: BTreeMap<String, (usize, uuid::Uuid)>,
     default_interface: Option<usize>,
     acp_by_id: BTreeMap<String, usize>,
 }
@@ -36,6 +37,11 @@ impl LocalRunnerModels {
         let &(position, generation) = self.by_id.get(&key)?;
         Some((&self.models[position]["modelConfig"], generation))
     }
+
+    fn registration_by_local_id(&self, local_model_id: &str) -> Option<(&Value, uuid::Uuid)> {
+        let &(position, generation) = self.codex_by_local_id.get(local_model_id)?;
+        Some((&self.models[position]["modelConfig"], generation))
+    }
 }
 
 impl RuntimeWorkRpcHandler {
@@ -49,6 +55,48 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(unavailable_local_runner_model)?;
         let model = &registry.models[position];
         Ok(json!({"runtime":"codex","model_id":model["model_id"],"provider":model["provider"]}))
+    }
+
+    pub(super) fn default_local_interface_config(&self) -> Option<Value> {
+        let registry = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let position = registry.default_interface?;
+        Some(registry.models[position]["modelConfig"].clone())
+    }
+
+    pub(super) fn local_runner_model_registration_by_id(
+        &self,
+        local_model_id: &str,
+    ) -> Result<(Value, uuid::Uuid), AppIpcError> {
+        self.local_runner_models
+            .lock()
+            .expect("local runner models lock")
+            .registration_by_local_id(local_model_id)
+            .map(|(config, generation)| (config.clone(), generation))
+            .ok_or_else(unavailable_local_runner_model)
+    }
+
+    pub(super) fn check_local_runner_model_generation_by_id(
+        &self,
+        local_model_id: &str,
+        generation: uuid::Uuid,
+    ) -> Result<(), AppIpcError> {
+        let registry = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let (_, current) = registry
+            .registration_by_local_id(local_model_id)
+            .ok_or_else(unavailable_local_runner_model)?;
+        if current != generation {
+            return Err(AppIpcError::new(
+                "configuration_changed",
+                "The selected local evaluation model changed",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn replace_local_runner_models(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -118,6 +166,10 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map_or_else(uuid::Uuid::new_v4, |(_, generation)| *generation);
         }
+        let mut codex_by_local_id = BTreeMap::new();
+        for ((local_id, _), &(position, generation)) in &by_id {
+            codex_by_local_id.insert(local_id.clone(), (position, generation));
+        }
         // Index a unique default when models change, never choose by catalog order.
         let default_interface = match defaults.as_slice() {
             [position] => Some(*position),
@@ -127,6 +179,7 @@ impl RuntimeWorkRpcHandler {
         *registry = LocalRunnerModels {
             models,
             by_id,
+            codex_by_local_id,
             default_interface,
             acp_by_id,
         };

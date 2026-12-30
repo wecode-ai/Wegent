@@ -78,6 +78,8 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer CPU 占用率分别须低于 3%、10%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
+排查单任务流式输出时，先确认 `validPresentation` 为真，再对照 `measurements.singleTaskCpuPercent` 和 `singleTaskWindow.componentRenders`。当导航摘要和列表结构保持稳定时，只有活动回复行订阅后续正文批次，消息列表的渲染次数不会反映每一次文字更新。打开查找会立即显示待发布的文字，关闭查找后应保留该版本。
+
 若空闲采样已完成、后续阶段失败，`renderer-threshold-measurements.json` 会用 `idleCpuWindow` 保留采样起止时的进程 CPU 计数和时间戳。`incomplete: true` 表示这次运行仅供诊断，不能作为门禁通过的依据。
 
 门禁用一条有界的渲染线程时间线覆盖十任务的前台会话和待处理事项阶段。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录待处理事项窗口的线程 CPU 下界及整条 trace 的捕获完整性，便于与同一次运行的进程峰值对照；事件仅保留在 `concurrentTrace.traceEvents` 中。可手动运行 `profile:renderer --capture --thread-timing` 单独采集完整原生堆栈。

@@ -367,8 +367,8 @@ export async function verifyDeletedCloudDeviceProjectPruning(
     await waitForControlValue(
       control,
       '[data-testid="device-folder-path-input"]',
-      cloud.remoteDockerExecutorEnv.HOME,
-      'The blank remote project picker did not load the offline-candidate executor home'
+      join(cloud.remoteDockerExecutorEnv.HOME, '.wegent', 'workspace', 'projects'),
+      'The blank Docker project picker did not default to the data volume'
     )
     await control.command('fill', '[data-testid="device-folder-name-input"]', {
       value: offlineProjectName,

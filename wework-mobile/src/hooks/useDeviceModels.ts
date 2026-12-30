@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react'
+import { isCloudModelType } from '../../../packages/chat-core/src/local-runtime-model'
 import { runnerModelCatalog } from '../../../packages/collaboration/src/agent-form/runnerModelCatalog'
 import { isSameModelSelection } from '../../../packages/collaboration/src/controls/model-ui'
 import { resolveAutomaticModel } from '../../../packages/collaboration/src/controls/runtimeModelSelection'
@@ -64,7 +65,8 @@ export function useDeviceModels(
     if (previousSession.current === backendSession) return
     previousSession.current = backendSession
     for (const [key, entry] of catalogs) if (!entry.phoneOwned) catalogs.delete(key)
-    for (const [key, entry] of selections) if (!entry.phoneOwned) selections.delete(key)
+    for (const [key, entry] of selections)
+      if (!entry.phoneOwned || isCloudModelType(entry.model.type)) selections.delete(key)
     render()
   }, [backendSession, catalogs, selections])
   useLayoutEffect(() => {
@@ -110,7 +112,11 @@ export function useDeviceModels(
       : taskSelection
 
   const loadDeviceModels = useCallback(
-    async (target: DeviceInfo | undefined | null, force = false): Promise<void> => {
+    async (
+      target: DeviceInfo | undefined | null,
+      force = false,
+      stillNeeded?: () => boolean
+    ): Promise<void> => {
       if (!target) return
       const key = `${target.device_type}:${target.device_id}`
       const phoneOwned = isPhoneLocalDeviceId(target.device_id)
@@ -120,6 +126,8 @@ export function useDeviceModels(
         if (!force) return previous.pending
         await previous.pending
         if (!phoneOwned && session !== currentSession.current) return
+        if (catalogs.get(key) !== previous) return catalogs.get(key)?.pending
+        if (stillNeeded && !stillNeeded()) return
       }
       if (previous && !force) return
       const entry: DeviceCatalog = {
@@ -142,6 +150,18 @@ export function useDeviceModels(
           entry.models = native.map(item => item.model)
           entry.defaultModel = native.find(item => item.isDefault)?.model ?? null
           entry.error = response.catalog_error || null
+          if (response.accountModels) {
+            void response.accountModels.then(result => {
+              if (catalogs.get(key) !== entry) return
+              if (result.error) entry.error = [entry.error, result.error].filter(Boolean).join(', ')
+              if (result.models.length) {
+                const complete = runnerModelCatalog(result.models, [], 'codex')
+                entry.models = complete.map(item => item.model)
+                entry.defaultModel = complete.find(item => item.isDefault)?.model ?? null
+              }
+              render()
+            })
+          }
           if (entry.error) diagnostic.fail(new Error())
           else diagnostic.complete({ models: entry.models.length })
         })
@@ -188,6 +208,7 @@ export function useDeviceModels(
     selectedModel,
     selectedModelOptions,
     modelSelection,
+    explicitModelType: selection?.model.type,
     selectModel,
     loadModels,
     loadDeviceModels,

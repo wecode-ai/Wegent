@@ -327,6 +327,7 @@ export async function verifyBackgroundConversationQueues({
   sourcePrompt,
   expectedRequestsBeforeDrain,
   activateTask,
+  activateTaskAfterReload = activateTask,
   waitForCompletedTask,
   captureScreenshot,
   requests,
@@ -486,6 +487,28 @@ export async function verifyBackgroundConversationQueues({
   assert.deepEqual(await queueRowIds(control), preservedRowIds, 'Stopping lost queued messages')
   assert.deepEqual(requests, requestsBeforeResumeInput, 'Stopping dispatched a queued message')
   await captureScreenshot(control, 'runtime-queue-resume-01-paused.png', 'body')
+
+  // Only this window holds the unsent follow-ups, so a reload must bring them back unsent.
+  const readyCount = control.readyCount
+  await control.command('reloadMainWindow', 'body')
+  await control.awaitReadyAfter(readyCount)
+  await activateTaskAfterReload(source)
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="resume-queue-button"]`,
+    { timeoutMs: modelResponseTimeoutMs }
+  )
+  assert.deepEqual(
+    await queueRowIds(control),
+    preservedRowIds,
+    'Reloading the window lost or reordered queued messages'
+  )
+  assert.deepEqual(
+    requests,
+    requestsBeforeResumeInput,
+    'Reloading the window sent a queued message without the user'
+  )
+  await captureScreenshot(control, 'runtime-queue-resume-01b-reloaded.png', 'body')
 
   await control.command('fill', composerSelector, { value: CONVERSATION_QUEUE_PROMPTS.resumeInput })
   await control.command('press', composerSelector, { key: 'Enter' })
