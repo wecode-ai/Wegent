@@ -338,9 +338,9 @@ function workbenchWebPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     sandbox: true,
     webviewTag: true,
-    // Low allocation rates during streaming can trigger repeated proactive
-    // full-heap scans. Retain one pass to reclaim discarded conversations.
-    additionalArguments: ['--js-flags=--memory-reducer-gc-count=1'],
+    // Keep incremental marking and one proactive pass to reclaim discarded
+    // conversations, without concurrent marking workers competing with rendering.
+    additionalArguments: ['--js-flags=--memory-reducer-gc-count=1 --no-concurrent-marking'],
   }
 }
 
