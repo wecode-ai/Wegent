@@ -428,6 +428,8 @@
     "queue_promoting": "Moving message to the front…",
     "queue_cancel_failed": "The queued message could not be cancelled. Check whether it is still queued before trying again.",
     "queue_promote_failed": "The message could not be moved to the front. Check the queue and try again if needed.",
+    "queue_restored_unconfirmed": "May already be sent. Check the chat before retrying.",
+    "queue_restored_attachment_missing": "Upload was interrupted. Remove it and add the file again.",
     "message_edit_failed": "Your edited message could not be sent. Check the conversation state before trying again.",
     "runtime_profiles_title": "Personal Runtimes",
     "runtime_profiles_description": "Manage private device, model, and workspace policies that you can reuse across projects.",

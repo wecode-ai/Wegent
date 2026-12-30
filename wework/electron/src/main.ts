@@ -1487,8 +1487,12 @@ async function openWorkspaceWindow(
   workspaceWindow.on('closed', () => {
     const registered = workspaceWindows.get(input.label) === workspaceWindow
     if (registered) workspaceWindows.delete(input.label)
-    if (registered && closedByUser) void returnWindowTabsToMain(input.label, contentsId)
-    else notifyUnusedSmartApps(smartAppWindows.close(contentsId))
+    if (registered && closedByUser) {
+      void returnWindowTabsToMain(input.label, contentsId)
+      void forgetWindowQueuedFollowUps(input.label)
+    } else {
+      notifyUnusedSmartApps(smartAppWindows.close(contentsId))
+    }
     menuCapabilities.delete(input.label)
     syncApplicationMenuCapabilities()
   })
@@ -1528,6 +1532,20 @@ function notifyUnusedSmartApps(ids: string[]): void {
   const unused = smartAppWindows.takeUnused(ids)
   if (unused.length && mainWindow && !mainWindow.isDestroyed())
     mainWindow.webContents.send('window:smart-apps-unused', unused)
+}
+
+/**
+ * A closed window's label is not used again, so its queued follow-ups could never be restored.
+ * The renderer owns the key format: see runtimeConversationQueuePersistence.ts.
+ */
+async function forgetWindowQueuedFollowUps(windowLabel: string): Promise<void> {
+  try {
+    await rendererStorage?.removeByPrefix(
+      `wework.queuedFollowUps.v1:${encodeURIComponent(windowLabel)}:`
+    )
+  } catch (error) {
+    console.error(`[workspace-window] failed to remove queued messages of ${windowLabel}`, error)
+  }
 }
 
 /** Resolves the native window behind a renderer's desktop window label. */
