@@ -1,3 +1,4 @@
+import { equalExcept } from '@/lib/equalExcept'
 import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
@@ -63,6 +64,7 @@ export function createWorkbenchSessionState(
     projectExecutionMode: 'current_workspace' as ProjectExecutionMode,
     projectWorktreeBranch: null as string | null,
   }
+  let visibleState = snapshot.state
   let renderSnapshot = {
     state: snapshot.state,
     currentContextUsage: undefined as RuntimeContextUsage | undefined,
@@ -70,8 +72,8 @@ export function createWorkbenchSessionState(
     projectWorktreeBranch: snapshot.projectWorktreeBranch,
   }
   const getRenderSnapshot = () => {
-    const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
-      snapshot
+    const state = visibleState
+    const { contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } = snapshot
     const currentContextUsage = state.currentRuntimeTask
       ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
       : undefined
@@ -160,6 +162,16 @@ export function createWorkbenchSessionState(
     if (state.standaloneChatKey !== previous.standaloneChatKey)
       options.onStandaloneChatKeyChange?.(state.standaloneChatKey)
     snapshot = { ...snapshot, state }
+    // A background read leaves ready content visible. Keep the actual phase for
+    // session ownership and project restoration, including while a tab is hidden.
+    const load = state.runtimeWorkLoad
+    const sameContent =
+      state.runtimeWork &&
+      load !== visibleState.runtimeWorkLoad &&
+      visibleState.runtimeWorkLoad.phase === 'ready' &&
+      (load.phase === 'refreshing' || load.phase === 'ready') &&
+      equalExcept(visibleState, state, 'runtimeWorkLoad')
+    if (!sameContent) visibleState = state
     if (
       !inventoryOnly &&
       (previous.user?.preferences !== state.user?.preferences ||

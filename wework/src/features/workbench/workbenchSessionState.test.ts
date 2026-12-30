@@ -142,6 +142,28 @@ test('isolates single-task changes from unrelated task lifecycle state', () => {
   session.dispose()
 })
 
+test('publishes background inventory reads to session owners without redrawing ready content', () => {
+  const session = createWorkbenchSessionState(
+    LOCAL_USER,
+    new RuntimeTaskLifecycleStore('load'),
+    true
+  )
+  const runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+  const refresh = { type: 'runtime_work_refreshed', runtimeWork, loadPhase: 'ready' } as const
+  session.dispatch(refresh)
+  const ready = session.getRenderSnapshot()
+  session.dispatch({ type: 'runtime_work_load_started' })
+  expect(session.getSnapshot().state.runtimeWorkLoad.phase).toBe('refreshing')
+  expect(session.getRenderSnapshot()).toBe(ready)
+  session.dispatch(refresh)
+  expect(session.getRenderSnapshot()).toBe(ready)
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.dispatch({ type: 'runtime_work_load_failed', error: 'offline' })
+  expect(session.getRenderSnapshot().state.runtimeWorkLoad.error).toBe('offline')
+  session.dispose()
+})
+
 test('keeps background context usage available without invalidating the rendered task', () => {
   const session = createWorkbenchSessionState(
     LOCAL_USER,
