@@ -2568,6 +2568,16 @@ button.plugin-market-card-menu:active {
   [data-unified-header] {
     --titlebar-end-inset: var(--window-actions-width);
   }
+
+  .workspace-split-header > [data-sidebar-collapsed] + *::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    margin-block: auto;
+    height: 1.25rem;
+    border-left: 1px solid rgb(var(--color-border));
+    pointer-events: none;
+  }
 }
 
 /* Keep the native controls on the first row. Reflow the existing portal
@@ -2625,39 +2635,32 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-/* Extend the rail color behind the rounded corner without moving the divider. */
-.workspace-split-header {
-  --workspace-corner-radius: 12px;
+@layer components {
+  @media (prefers-reduced-motion: no-preference) {
+    .sidebar-slide {
+      transition-property: width, background-color, visibility;
+      transition-duration: 300ms;
+      transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+  }
 }
 
-.workspace-split-header > .workspace-rail-expanded {
+/* Extend the rail color behind the rounded corner without moving the divider. */
+.workspace-rail-surface {
+  --workspace-corner-radius: 12px;
   box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
 }
 
-.workspace-split-header > .workspace-rail-expanded + * {
-  border-top-left-radius: var(--workspace-corner-radius);
-  background-color: rgb(var(--color-bg-base));
-}
-
-/* The boundary belongs to the two titlebar sections, independent of their contents. */
-.workspace-split-header > * + *::before {
+.workspace-rail-surface::after {
   content: '';
   position: absolute;
-  inset: 0 auto 0 0;
-  margin-block: auto;
-  height: 1.25rem;
-  border-left: 1px solid rgb(var(--color-border));
-  pointer-events: none;
-}
-
-/* Continue the expanded sidebar edge around the content corner. */
-.workspace-split-header > .workspace-rail-expanded + *::before {
-  height: auto;
+  inset: 0 auto 0 100%;
   width: var(--workspace-corner-radius);
-  border-left: 0;
-  border-top-left-radius: inherit;
+  border-top-left-radius: var(--workspace-corner-radius);
+  background-color: rgb(var(--color-bg-base));
   outline: 0.5px solid rgb(var(--color-text-primary) / 8%);
   clip-path: inset(0 0 0 -1px);
+  pointer-events: none;
 }
 
 .workspace-split-header
