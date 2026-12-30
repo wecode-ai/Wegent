@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
 import { requestDshExecutor } from '@/api/dsh/executorTransport'
 import { createLocalAppServices } from '@/api/local/localServices'
+import { conversationProviderEvents } from '@/features/model-settings/localModelSettings'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { createTestWebLocks } from '@/test/web-locks'
 import { useStandInModels } from './useStandInModels'
@@ -107,4 +108,26 @@ test('stops after one retry and does not retry other failures', async () => {
   await act(() => vi.advanceTimersByTimeAsync(60_000))
   expect(offline.standInApi!.catalog).toHaveBeenCalledTimes(1)
   expect(failed.result.current.errors.native).toBeTruthy()
+})
+
+test('reports a stalled billing read after one timeout because its panes share one request', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const services = servicesWithCatalog(async () => catalog)
+  // A billing failure is surfaced only while the saved model is missing from the catalog.
+  const model = { source: 'native', runtime: 'codex', provider: 'openai', model_id: 'missing' }
+  const missingDraft = { ...draft, model } as unknown as WorkspaceStandInSettings
+  const { result } = renderHook(() => useStandInModels(services, missingDraft))
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(result.current.errors.native).toBeNull()
+
+  vi.mocked(services.standInApi!.catalog).mockImplementation(() => new Promise(() => {}))
+  act(() => {
+    conversationProviderEvents.dispatchEvent(
+      new CustomEvent('change', { detail: { deviceId: DEVICE_ID, billingOnly: true } })
+    )
+  })
+  await act(() => vi.advanceTimersByTimeAsync(15_000))
+  expect(services.standInApi!.catalog).toHaveBeenCalledTimes(2)
+  expect(result.current.errors.native).toBeTruthy()
 })

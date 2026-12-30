@@ -153,9 +153,11 @@ function createStandInModelCatalog(
       error: null,
     })
     let result = await readCatalog(read)
-    // A stalled device read usually succeeds once the device is free again.
+    // A stalled device read usually succeeds once the device is free again. Billing reads share
+    // one request per provider event, so repeating them would only wait on the same request.
     if (
       source === 'native' &&
+      invalidate !== 'billing' &&
       isCatalogTimeout(result.error) &&
       listeners.size &&
       revision === revisions[source]
