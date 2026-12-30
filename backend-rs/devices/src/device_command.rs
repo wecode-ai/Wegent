@@ -793,15 +793,17 @@ mod tests {
 
     #[test]
     fn home_query_preserves_arguments_and_environment() {
-        let mut req = request();
-        req.command_key = "home_dir".into();
         let build = |r: &DeviceCommandRequest| command_payload(r, "sh", &[], 10, 4096, false);
-        assert_eq!(build(&req)["command_key"], "home_dir");
-        req.args.push("arg".into());
-        assert!(build(&req).get("command_key").is_none());
-        req.args.clear();
-        req.env.push(("LANG".into(), "C".into()));
-        assert!(build(&req).get("command_key").is_none());
+        for key in ["home_dir", "project_home"] {
+            let mut req = request();
+            req.command_key = key.into();
+            assert_eq!(build(&req)["command_key"], key);
+            req.args.push("arg".into());
+            assert!(build(&req).get("command_key").is_none());
+            req.args.clear();
+            req.env.push(("LANG".into(), "C".into()));
+            assert!(build(&req).get("command_key").is_none());
+        }
     }
 
     #[test]

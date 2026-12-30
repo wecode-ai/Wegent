@@ -227,10 +227,10 @@ pub fn remote_command_allowed(key: &str, device_type: &str) -> bool {
         || registered_scope(key).is_some_and(|types| types.contains(&device_type))
 }
 
-/// Only the built-in home query can be delegated to the executor without
+/// Only built-in home queries can be delegated to the executor without
 /// losing user-provided arguments, environment, or a configured override.
 pub(crate) fn native_home_query(key: &str, no_args: bool, no_env: bool) -> bool {
-    key == "home_dir"
+    matches!(key, "home_dir" | "project_home")
         && no_args
         && no_env
         && configured_commands().is_ok_and(|commands| !commands.contains_key(key))
