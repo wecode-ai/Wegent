@@ -670,7 +670,12 @@ function AccountStandInWorkspace({
   const description = showOfflineMessage ? t('standIn.instance.reconnect') : failure
   const roleSource =
     !entryError && !entryLoading && target
-      ? { account, primaryDeviceId: deviceId, roleLocations: directory?.roles }
+      ? {
+          account,
+          primaryDeviceId: deviceId,
+          roleLocations: directory?.roles,
+          isKnownAssistantDevice,
+        }
       : undefined
   const overviewAvailable = roleSource && !needsDevice && api
   const preferredDevice =
@@ -820,7 +825,6 @@ function AccountStandInWorkspace({
           primarySettingsActions={definitionBackupAction}
           groupVisibility={groupVisibility}
           roleLifecycleActions={roleLifecycleActions}
-          isKnownAssistantDevice={isKnownAssistantDevice}
           {...roleSource}
           onBindDevice={
             account && publishAccount && services.personalAssistantAccountApi

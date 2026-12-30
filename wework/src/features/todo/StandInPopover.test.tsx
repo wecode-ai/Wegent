@@ -1253,15 +1253,24 @@ it('shows and announces only the current chat count across sessions and device a
   expect(screen.queryByTestId('stand-in-role-unread-count')).not.toBeInTheDocument()
 })
 
-it('opens the selected sidebar assistant details in the toolbar without entering settings', async () => {
+it('opens sidebar details on the primary device when only a removed-device definition remains', async () => {
   const user = userEvent.setup()
-  const { props } = standInOverviewFixture([
-    { ...newStandInRole('device', 'reviewer'), name: 'Reviewer' },
+  const { props } = standInOverviewFixture([])
+  const account = makeAccount([
+    { roleId: '@primary', name: 'Primary', deviceId: 'device' },
+    { roleId: 'reviewer', name: 'Reviewer', deviceId: 'removed' },
   ])
   render(<div id="stand-in-sidebar-list" />)
   render(
     <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
-      <StandInOverviewPage {...props} initialDeviceId="device" primaryDeviceId="device" />
+      <StandInOverviewPage
+        {...props}
+        account={account}
+        initialDeviceId="device"
+        primaryDeviceId="device"
+        isKnownAssistantDevice={id => id === 'device'}
+        onSelectLocation={vi.fn()}
+      />
     </RuntimeTaskLifecycleProvider>
   )
   const id = 'stand-in-overview-role-reviewer'
