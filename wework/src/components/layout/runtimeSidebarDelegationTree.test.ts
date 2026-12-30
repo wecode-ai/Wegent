@@ -503,6 +503,41 @@ describe('buildRuntimeSidebarDelegationGroups', () => {
       )
     ).toBe(true)
   })
+
+  test('keeps waiting-parent promotion off for project previews by default', () => {
+    const items: RuntimeSidebarTaskItem[] = []
+    for (let index = 1; index <= 6; index += 1) {
+      items.push(makeItem(`parent-${index}`))
+    }
+    items[5] = makeItem('parent-6-waiting', { status: 'waiting_input' })
+    const groups = buildRuntimeSidebarDelegationGroups(items, [makeDevice('local-device')])
+    const waitingKey = getRuntimeTaskLifecycleKey(
+      getRuntimeTaskAddress(items[5]!.workspace, items[5]!.task)
+    )
+
+    const defaultVisible = getVisibleRuntimeSidebarDelegationGroups(groups, 5)
+    expect(defaultVisible.map(group => group.parent.task.taskId)).not.toContain('parent-6-waiting')
+
+    const withWaitingKeys = getVisibleRuntimeSidebarDelegationGroups(
+      groups,
+      5,
+      null,
+      new Set(),
+      new Set([waitingKey])
+    )
+    expect(withWaitingKeys.map(group => group.parent.task.taskId)).not.toContain('parent-6-waiting')
+
+    const localPreviewVisible = getVisibleRuntimeSidebarDelegationGroups(
+      groups,
+      5,
+      null,
+      new Set(),
+      new Set(),
+      null,
+      true
+    )
+    expect(localPreviewVisible.map(group => group.parent.task.taskId)).toContain('parent-6-waiting')
+  })
 })
 
 describe('sidebar delegation expansion state machine', () => {

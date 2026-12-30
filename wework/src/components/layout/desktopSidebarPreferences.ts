@@ -5,6 +5,7 @@ interface SidebarPreferences {
   groupProjectsByDevice: boolean
   groupTasksByDevice: boolean
   showOfflineDeviceItems: boolean
+  localTasksCollapsed: boolean
   expandedProjectIds: Set<number>
 }
 
@@ -45,6 +46,7 @@ export function createDesktopSidebarPreferences(scope: string) {
     groupProjectsByDevice: readBoolean(scope, 'groupProjectsByDevice', true),
     groupTasksByDevice: readBoolean(scope, 'groupTasksByDevice', true),
     showOfflineDeviceItems: readBoolean(scope, 'showOfflineDeviceItems', true),
+    localTasksCollapsed: readBoolean(scope, 'localTasksCollapsed', false),
     expandedProjectIds: readExpandedProjects(scope),
   }
   const listeners = new Set<() => void>()
@@ -105,6 +107,7 @@ export function createDesktopSidebarPreferences(scope: string) {
     setGroupProjectsByDevice: (value: Change<boolean>) => change('groupProjectsByDevice', value),
     setGroupTasksByDevice: (value: Change<boolean>) => change('groupTasksByDevice', value),
     setShowOfflineDeviceItems: (value: Change<boolean>) => change('showOfflineDeviceItems', value),
+    setLocalTasksCollapsed: (value: Change<boolean>) => change('localTasksCollapsed', value),
     setExpandedProjectIds: (value: Change<Set<number>>) => change('expandedProjectIds', value),
   }
 }

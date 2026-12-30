@@ -60,7 +60,16 @@ import {
   getRuntimeTaskAddress,
   getRuntimeSidebarTaskItems,
   isRuntimeTaskSelected,
+  RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
 } from './runtimeTaskSidebarHelpers'
+import { getSidebarDeviceIndex, indexSidebarTasks } from './sidebarDeviceGroups'
+import {
+  filterRuntimeSidebarTaskItemsByTimeRange,
+  getSidebarTaskDayStart,
+  type SidebarTaskTimeRange,
+} from './sidebarTaskTimeRange'
+import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
+import { isLocalWorkbenchDeviceAlias, standaloneTaskTargets } from '@/lib/workbench-device'
 import { useDesktopSidebarDelegation } from './useSidebarDelegationExpansion'
 import {
   debugRuntimeSidebarState,
@@ -178,6 +187,7 @@ export function useDesktopSidebarModel({
     showOfflineDeviceItems,
     groupProjectsByDevice,
     groupTasksByDevice,
+    localTasksCollapsed,
     expandedProjectIds,
   } = useSyncExternalStore(sidebarPreferences.subscribe, sidebarPreferences.getSnapshot)
   const {
@@ -187,6 +197,7 @@ export function useDesktopSidebarModel({
     setShowOfflineDeviceItems,
     setGroupProjectsByDevice,
     setGroupTasksByDevice,
+    setLocalTasksCollapsed,
     setExpandedProjectIds,
   } = sidebarPreferences
   const [releaseNotesDialogOpen, setReleaseNotesDialogOpen] = useState(false)
@@ -239,6 +250,46 @@ export function useDesktopSidebarModel({
 
     setPrioritySession(null)
   }
+  const [taskTimeFilterState, setTaskTimeFilterState] = useState<{
+    scope: string
+    range: SidebarTaskTimeRange
+    visibleLimit: number
+  }>(() => ({
+    scope: storageScope,
+    range: 'all',
+    visibleLimit: RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
+  }))
+  if (taskTimeFilterState.scope !== storageScope) {
+    setTaskTimeFilterState({
+      scope: storageScope,
+      range: 'all',
+      visibleLimit: RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
+    })
+  }
+  const taskTimeRange = taskTimeFilterState.range
+  const localChatTaskVisibleLimit = taskTimeFilterState.visibleLimit
+  const onSelectTaskTimeRange = useCallback((range: SidebarTaskTimeRange) => {
+    setTaskTimeFilterState(current => ({
+      ...current,
+      range,
+      visibleLimit: RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
+    }))
+  }, [])
+  const onShowMoreLocalChatTasks = useCallback((nextVisibleLimit: number) => {
+    setTaskTimeFilterState(current => ({
+      ...current,
+      visibleLimit: nextVisibleLimit,
+    }))
+  }, [])
+  const onCollapseLocalChatTasks = useCallback(() => {
+    setTaskTimeFilterState(current => ({
+      ...current,
+      visibleLimit: RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
+    }))
+  }, [])
+  const onToggleLocalTasksCollapsed = useCallback(() => {
+    setLocalTasksCollapsed(current => !current)
+  }, [setLocalTasksCollapsed])
   const pinScope = useRuntimeTaskLifecycleStore().notificationScope
   const [pinOwner, setPinOwner] = useState(() => ({
     scope: pinScope,
@@ -257,7 +308,6 @@ export function useDesktopSidebarModel({
   } = useSidebarPaneDragScrollLock()
   const visibleUnreadRuntimeTaskKeys = unreadRuntimeTaskKeys ?? EMPTY_RUNTIME_TASK_KEYS
   const lifecycleReadStore = useRuntimeTaskLifecycleReadStore()
-  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(priorityFilterActive)
   const {
     sidebarStateDeviceId,
     sidebarRuntimeProjectSource,
@@ -294,6 +344,26 @@ export function useDesktopSidebarModel({
     currentRuntimeTask,
     storageScope,
   })
+  const taskDayStart = getSidebarTaskDayStart(nowMs)
+  const displayedRegularChatTaskItems = useMemo(
+    () =>
+      filterRuntimeSidebarTaskItemsByTimeRange(regularChatTaskItems, taskTimeRange, taskDayStart),
+    [regularChatTaskItems, taskTimeRange, taskDayStart]
+  )
+  const hasLocalChatTasks = useMemo(() => {
+    const deviceIndex = getSidebarDeviceIndex(devices)
+    return displayedRegularChatTaskItems.some(({ workspace }) => {
+      const location = deviceIndex(workspace.deviceId)
+      return (
+        location?.local ??
+        (isLocalWorkbenchDeviceAlias(workspace.deviceId) ||
+          Boolean(getLocalRuntimeSourceIdentity(workspace)))
+      )
+    })
+  }, [devices, displayedRegularChatTaskItems])
+  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(
+    priorityFilterActive || hasLocalChatTasks
+  )
   const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
     sidebarStatusProjects,
     visibleUnreadRuntimeTaskKeys,
@@ -618,12 +688,27 @@ export function useDesktopSidebarModel({
     subscribeSelectedProject,
     sidebarPreferences.getSelectionSnapshot
   )
-  const selectedRuntimeChatVisible = useMemo(() => {
-    if (!currentRuntimeTask) return false
-    return regularChatTaskItems.some(({ workspace, task }) =>
-      isRuntimeTaskSelected(currentRuntimeTask, workspace, task)
-    )
-  }, [currentRuntimeTask, regularChatTaskItems])
+  const { selectedRuntimeChatVisible, selectedRuntimeChatLocal } = useMemo(() => {
+    if (!currentRuntimeTask)
+      return { selectedRuntimeChatVisible: false, selectedRuntimeChatLocal: false }
+    const deviceIndex = getSidebarDeviceIndex(devices)
+    let visible = false
+    let local = false
+    for (const { workspace, task } of displayedRegularChatTaskItems) {
+      if (!isRuntimeTaskSelected(currentRuntimeTask, workspace, task)) continue
+      visible = true
+      const location = deviceIndex(workspace.deviceId)
+      if (
+        location?.local ??
+        (isLocalWorkbenchDeviceAlias(workspace.deviceId) ||
+          Boolean(getLocalRuntimeSourceIdentity(workspace)))
+      ) {
+        local = true
+        break
+      }
+    }
+    return { selectedRuntimeChatVisible: visible, selectedRuntimeChatLocal: local }
+  }, [currentRuntimeTask, devices, displayedRegularChatTaskItems])
   const displayedProjectsExpanded = projectsExpanded
   const runtimeWorkCheck = cloudWorkStatus?.checks.runtimeWork
   const showEmptyProjectCreateAction =
@@ -649,7 +734,7 @@ export function useDesktopSidebarModel({
   } = useDesktopSidebarDelegation({
     storageScope,
     devices,
-    regularChatTaskItems,
+    regularChatTaskItems: displayedRegularChatTaskItems,
     sidebarRuntimeProjects,
     visibleExpandedProjectIds,
     collapsedReadTaskKeys,
@@ -677,6 +762,24 @@ export function useDesktopSidebarModel({
     chatSectionArchiveCount,
   })
   const displayedExpandedProjectIds = visibleExpandedProjectIds
+  const localTaskCollapsedInGroupedView = useMemo(() => {
+    if (!groupTasksByDevice || !localTasksCollapsed) return false
+    const taskTargets = standaloneTaskTargets(devices)
+    if (taskTargets.size > 0) return true
+    const deviceIndex = getSidebarDeviceIndex(devices)
+    const groups = indexSidebarTasks(
+      regularChatDelegationGroups,
+      deviceIndex,
+      standaloneLocalHarnessSessions.length > 0
+    )
+    return groups.size > 1
+  }, [
+    devices,
+    groupTasksByDevice,
+    localTasksCollapsed,
+    regularChatDelegationGroups,
+    standaloneLocalHarnessSessions.length,
+  ])
   const currentRuntimeTaskKey = currentRuntimeTask
     ? getRuntimeNotificationKey(currentRuntimeTask)
     : null
@@ -687,7 +790,9 @@ export function useDesktopSidebarModel({
       (selectedRuntimeProjectId !== null &&
         (selectedRuntimeProjectPinned || displayedProjectsExpanded) &&
         displayedExpandedProjectIds.has(selectedRuntimeProjectId)) ||
-      (selectedRuntimeChatVisible && displayedChatsExpanded))
+      (selectedRuntimeChatVisible &&
+        displayedChatsExpanded &&
+        !(selectedRuntimeChatLocal && localTaskCollapsedInGroupedView)))
   )
 
   const handleToggleProject = (projectId: number) => {
@@ -859,6 +964,15 @@ export function useDesktopSidebarModel({
     pinnedTaskItems,
     pinnedProjects,
     visiblePinnedTaskItems,
+    runningTaskKeys,
+    waitingTaskKeys,
+    taskTimeRange,
+    onSelectTaskTimeRange,
+    localChatTaskVisibleLimit,
+    onShowMoreLocalChatTasks,
+    onCollapseLocalChatTasks,
+    localTasksCollapsed,
+    onToggleLocalTasksCollapsed,
     onSetRuntimeProjectPinned,
     sidebarStateDeviceId,
     displayedExpandedProjectIds,
@@ -904,7 +1018,7 @@ export function useDesktopSidebarModel({
     chatSectionArchiveCount,
     isArchivingChatSection,
     onStartStandaloneChat,
-    regularChatTaskItems,
+    regularChatTaskItems: displayedRegularChatTaskItems,
     regularChatDelegationGroups,
     hasDelegatedChatGroups,
     projectDelegationGroupsById,

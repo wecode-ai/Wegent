@@ -52,6 +52,11 @@ import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
 
 import { runtimeSidebarScrollMetrics } from '@/features/workbench/runtimeSidebarDiagnostics'
 import { isRuntimeTaskSelected } from './runtimeTaskSidebarHelpers'
+import {
+  EMPTY_SIDEBAR_LOCAL_TASK_PREVIEW,
+  getNextSidebarLocalTaskVisibleLimit,
+  getSidebarLocalTaskPreview,
+} from './sidebarLocalTaskPreview'
 
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
 import {
@@ -154,6 +159,15 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     pinnedTaskItems,
     pinnedProjects,
     visiblePinnedTaskItems,
+    runningTaskKeys,
+    waitingTaskKeys,
+    taskTimeRange,
+    onSelectTaskTimeRange,
+    localChatTaskVisibleLimit,
+    onShowMoreLocalChatTasks,
+    onCollapseLocalChatTasks,
+    localTasksCollapsed,
+    onToggleLocalTasksCollapsed,
     onSetRuntimeProjectPinned,
     sidebarStateDeviceId,
     displayedExpandedProjectIds,
@@ -258,6 +272,35 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     () => (taskIndex ? orderSidebarGroups(taskIndex, taskTargets, deviceIndex) : []),
     [taskIndex, taskTargets, deviceIndex]
   )
+  const localTaskGroup = taskGroups.find(group => group.local)
+  const localTaskPreview = useMemo(
+    () =>
+      localTaskGroup
+        ? getSidebarLocalTaskPreview(
+            localTaskGroup.items,
+            localChatTaskVisibleLimit,
+            currentRuntimeTask,
+            runningTaskKeys,
+            waitingTaskKeys
+          )
+        : EMPTY_SIDEBAR_LOCAL_TASK_PREVIEW,
+    [
+      currentRuntimeTask,
+      localChatTaskVisibleLimit,
+      localTaskGroup,
+      runningTaskKeys,
+      waitingTaskKeys,
+    ]
+  )
+  const displayedTaskGroups = useMemo(
+    () =>
+      localTaskGroup
+        ? taskGroups.map(group =>
+            group === localTaskGroup ? { ...group, items: localTaskPreview.visibleGroups } : group
+          )
+        : taskGroups,
+    [localTaskGroup, localTaskPreview.visibleGroups, taskGroups]
+  )
   const showTaskGroups = taskGroups.length > 1 || taskTargets.size > 0
   const taskLabels = useSidebarDeviceLabels(
     'task',
@@ -272,6 +315,48 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     taskTargets,
     onStartStandaloneChat
   )
+  const localTaskFooter =
+    localTaskGroup && (localTaskPreview.hasHiddenTasks || localTaskPreview.canCollapse) ? (
+      <div
+        className="sidebar-row ml-6 flex items-center gap-2"
+        data-testid="local-runtime-task-controls"
+      >
+        {localTaskPreview.hasHiddenTasks && (
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="runtime-chat-tasks-expand"
+            aria-controls={`task-device-items-${localTaskGroup.deviceId}`}
+            onClick={() =>
+              onShowMoreLocalChatTasks(
+                getNextSidebarLocalTaskVisibleLimit(
+                  localTaskGroup.items,
+                  localChatTaskVisibleLimit,
+                  currentRuntimeTask,
+                  runningTaskKeys,
+                  waitingTaskKeys
+                )
+              )
+            }
+            className="flex h-full items-center rounded-md px-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-secondary))]"
+          >
+            {t('workbench.show_more', '显示更多')}
+          </ControlButton>
+        )}
+        {localTaskPreview.canCollapse && (
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="runtime-chat-tasks-collapse"
+            aria-controls={`task-device-items-${localTaskGroup.deviceId}`}
+            onClick={onCollapseLocalChatTasks}
+            className="flex h-full items-center rounded-md px-2 text-left text-base leading-5 text-[rgb(var(--color-sidebar-text-muted))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-secondary))]"
+          >
+            {t('workbench.show_less', '收起')}
+          </ControlButton>
+        )}
+      </div>
+    ) : null
   const renderProject = ({ project, runtimeProjectWork }: SidebarProject, grouped = false) => (
     <ProjectItem
       nowMs={nowMs}
@@ -773,6 +858,24 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                                   },
                                 ]
                               : []),
+                            {
+                              label: t('workbench.task_time_range', '时间范围'),
+                              testId: 'runtime-chat-section-time-range',
+                              children: [
+                                {
+                                  label: t('workbench.all_time', '全部时间'),
+                                  testId: 'runtime-chat-section-time-range-all',
+                                  checked: taskTimeRange === 'all',
+                                  onSelect: () => onSelectTaskTimeRange('all'),
+                                },
+                                {
+                                  label: t('workbench.recent_10_days', '最近 10 天'),
+                                  testId: 'runtime-chat-section-time-range-recent-10-days',
+                                  checked: taskTimeRange === 'recent-10-days',
+                                  onSelect: () => onSelectTaskTimeRange('recent-10-days'),
+                                },
+                              ],
+                            },
                           ]}
                           density="dense"
                           unstyledTrigger
@@ -806,9 +909,11 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                                 data-testid="runtime-chat-empty"
                                 className="sidebar-row flex items-center rounded-md px-2 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
                               >
-                                {chatTaskItemsWithPinState.some(({ task }) => !task.pinned)
-                                  ? t('workbench.read_conversations_collapsed', '已读会话已收起')
-                                  : t('workbench.no_chats', '暂无会话')}
+                                {taskTimeRange === 'recent-10-days'
+                                  ? t('workbench.no_recent_tasks', '最近 10 天暂无任务')
+                                  : chatTaskItemsWithPinState.some(({ task }) => !task.pinned)
+                                    ? t('workbench.read_conversations_collapsed', '已读会话已收起')
+                                    : t('workbench.no_chats', '暂无会话')}
                               </div>
                             )
                           ) : (
@@ -816,7 +921,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                               kind="task"
                               testId="runtime-chat-task-sortable-list"
                               items={regularChatDelegationGroups}
-                              groups={taskGroups}
+                              groups={displayedTaskGroups}
                               labels={taskLabels}
                               actions={taskActions.byDevice}
                               groupByDevice={groupTasksByDevice}
@@ -829,6 +934,11 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                                   onClose={onCloseLocalHarnessSession}
                                 />
                               ))}
+                              localFooter={localTaskFooter}
+                              localGroupCollapse={{
+                                collapsed: localTasksCollapsed,
+                                onToggle: onToggleLocalTasksCollapsed,
+                              }}
                               renderList={(items, key, label) => (
                                 <SidebarSortableList
                                   testId={`task-list-${key}`}
@@ -868,9 +978,15 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                                         'Tasks from different devices cannot be reordered together'
                                       )
                                     }
-                                    const beforeThreadId = before
-                                      ? getRuntimeTaskThreadId(before.parent.task)
-                                      : null
+                                    const hiddenAnchor =
+                                      !before && key === localTaskGroup?.deviceId
+                                        ? localTaskPreview.dropAnchorGroup?.parent.task
+                                        : undefined
+                                    const beforeThreadId =
+                                      (before
+                                        ? getRuntimeTaskThreadId(before.parent.task)
+                                        : null) ||
+                                      (hiddenAnchor ? getRuntimeTaskThreadId(hiddenAnchor) : null)
                                     await onReorderRuntimeProjectTasks({
                                       deviceId: moved.parent.workspace.deviceId,
                                       projectKey: 'chats',
