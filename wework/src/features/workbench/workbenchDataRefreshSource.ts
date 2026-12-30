@@ -260,7 +260,8 @@ export function createWorkbenchDataRefreshSource(
   const confirmedRemovedCloudHostIds = new Set<string>()
   // Creation receipts can precede the first local listing of a remote host.
   // Keep device removals separate from the native project cleanup index.
-  // Repeated empty reads do not reinstate a host while a create is in flight.
+  // This account-scoped source can resume while a create is still in flight.
+  // Only a returning host can lift the removal, including for late broadcasts.
   const removedReceiptHosts = new Set<string>()
   let confirmedRemovedCloudHostIdsRevision = 0
   const checkedUnscopedBootstrapHostIds = new Set<string>()
@@ -1709,7 +1710,11 @@ export function createWorkbenchDataRefreshSource(
     pendingCreations.set(getRuntimeTaskLifecycleKey(address), created)
   })
   const commands = {
-    publishCreatedTask: creations.publish,
+    publishCreatedTask(created: CreatedRuntimeTask) {
+      const { workspace } = created
+      if (!removedReceiptHosts.has(workspace.remoteHostId || workspace.deviceId))
+        creations.publish(created)
+    },
     getRuntimeWorkSnapshot,
     getRemoteHostRetention,
     getRemoteAccountScope,
@@ -1792,7 +1797,6 @@ export function createWorkbenchDataRefreshSource(
       if (!started) return
       started = false
       creations.stop()
-      removedReceiptHosts.clear()
       workInvalidated = false
       invalidateRequests()
     },

@@ -12471,8 +12471,18 @@ describe('WorkbenchProvider runtime tasks', () => {
       await source.commands.refreshDevices({ cloudOnly: true })
       source.commands.publishCreatedTask(receipt)
       expect(work()?.totalTasks).toBe(0)
-      listDevices.mockResolvedValue([host])
-      await source.commands.refreshDevices({ cloudOnly: true })
+      source.stop()
+      const returningDevices = deferred<DeviceInfo[]>()
+      listDevices.mockReturnValue(returningDevices.promise)
+      source.observe(options)
+      source.commands.publishCreatedTask(receipt)
+      expect(work()?.totalTasks).toBe(0)
+      returningDevices.resolve([host])
+      await waitFor(() =>
+        expect(stateSource.getSnapshot().state.devices.map(d => d.device_id)).toContain(
+          host.device_id
+        )
+      )
       source.commands.publishCreatedTask({
         ...receipt,
         task: { ...receipt.task, taskId: 'returned' },
