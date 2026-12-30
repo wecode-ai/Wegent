@@ -615,12 +615,14 @@ async fn named_skill_batch<M: Mysql>(
         SkillScope::Bound([]) => return Ok(Vec::new()),
         SkillScope::Bound(ids) => format!("kinds.id IN ({})", skill_ids(ids)),
     };
+    // JSON_UNQUOTE yields a coercible string, so the indexed kinds.name column
+    // determines comparison rules even when its collation differs from the database default.
     let names = serde_json::to_string(names).expect("Skill names serialize");
     let rows: Vec<brz_mysql::MysqlRow> = mysql.fetch_all(
-        format!("SELECT {KIND_COLUMNS}, requested.requested_name FROM JSON_TABLE(?, '$[*]' COLUMNS(\
-            requested_name TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$')) requested \
+        format!("SELECT {KIND_COLUMNS}, JSON_UNQUOTE(requested.requested_name) AS requested_name FROM JSON_TABLE(?, '$[*]' COLUMNS(\
+            requested_name JSON PATH '$')) requested \
             JOIN LATERAL (SELECT kinds.* FROM kinds WHERE {filter} AND kinds.kind = 'Skill' \
-            AND kinds.name = requested.requested_name AND kinds.is_active = true LIMIT 1) kinds ON TRUE"),
+            AND kinds.name = JSON_UNQUOTE(requested.requested_name) AND kinds.is_active = true LIMIT 1) kinds ON TRUE"),
         (names,),
     ).await?;
     rows.into_iter()

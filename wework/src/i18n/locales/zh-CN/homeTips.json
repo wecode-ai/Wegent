@@ -1371,6 +1371,11 @@
       "id": "computerUseAppApproval",
       "module": "settings",
       "text": "在 Mac 和 Windows 上，电脑操控首次访问应用时，在 WeWork 主窗口顶部核对路径，点「始终允许」可让后续本地任务访问同一份应用。识别到发送、删除或付款操作时，仍需你单独确认。"
+    },
+    {
+      "id": "dockerProjectStorage",
+      "module": "cloud",
+      "text": "在远程 Docker 设备上新建或克隆项目时，保留默认目录。使用默认挂载并复用数据卷，重建容器后仍可打开项目。"
     }
   ]
 }

@@ -889,7 +889,7 @@ impl RuntimeWorkRpcHandler {
                     .as_deref()
                     .and_then(|project_key| {
                         CodexGlobalProjectIndex::load()
-                            .project_for_key(project_key)
+                            .project_for_sidebar_key(project_key)
                             .map(|project| project.workspace_path.clone())
                     })
             })
