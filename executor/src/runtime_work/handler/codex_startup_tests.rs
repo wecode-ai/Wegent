@@ -32,62 +32,58 @@ while IFS= read -r line; do
 done
 "#,
     );
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (events, _) = broadcast::channel(1);
-            let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-                "proxy-startup",
-                binary.to_str().unwrap(),
-                events,
-                None,
-                None,
-            );
-            // Concurrent tests can start clients using the process-wide default Home.
-            handler.codex_app_server = crate::agents::CodexAppServerClient::isolated_for_test(
-                binary.to_str().unwrap(),
-                home.path().join("native-account"),
-            );
-            let server = crate::local::app_ipc::AppIpcServer::new()
-                .with_runtime_work_handler(handler.clone());
-            let description = server
-                .dispatch("executor.protocol.describe", json!({}))
-                .await
-                .unwrap();
-            assert_eq!(description["runtime_features"]["codexAvailable"], true);
-            let initial = server
-                .dispatch("executor.codex_home.status", json!({}))
-                .await
-                .unwrap();
-            assert_eq!(initial["accountUsageReady"], false);
-            let premature = handler.read_codex_rate_limits().await;
-            let native_started = home.path().join("native-started").exists();
-            handler.codex_app_server.restart().await;
-            assert_eq!(premature.unwrap_err().code, "codex_runtime_not_ready");
-            assert!(
-                !native_started,
-                "Background usage started native cloud requests before proxy setup"
-            );
-            handler
-                .dispatch(
-                    "runtime.codex.runtime_config.update",
-                    json!({"proxyUrl":"http://127.0.0.1:7890"}),
-                )
-                .await
-                .unwrap();
-            let configured = server
-                .dispatch("executor.codex_home.status", json!({}))
-                .await
-                .unwrap();
-            assert_eq!(configured["accountUsageReady"], true);
-            let result = handler.read_codex_rate_limits().await;
-            handler.codex_app_server.restart().await;
-            let result = result.unwrap();
-            assert_eq!(result["proxy"], "http://127.0.0.1:7890");
-            assert_eq!(result["rateLimits"]["primary"]["usedPercent"], 12);
-        });
+    crate::test_env::runtime().block_on(async {
+        let (events, _) = broadcast::channel(1);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+            "proxy-startup",
+            binary.to_str().unwrap(),
+            events,
+            None,
+            None,
+        );
+        // Concurrent tests can start clients using the process-wide default Home.
+        handler.codex_app_server = crate::agents::CodexAppServerClient::isolated_for_test(
+            binary.to_str().unwrap(),
+            home.path().join("native-account"),
+        );
+        let server =
+            crate::local::app_ipc::AppIpcServer::new().with_runtime_work_handler(handler.clone());
+        let description = server
+            .dispatch("executor.protocol.describe", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(description["runtime_features"]["codexAvailable"], true);
+        let initial = server
+            .dispatch("executor.codex_home.status", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(initial["accountUsageReady"], false);
+        let premature = handler.read_codex_rate_limits().await;
+        let native_started = home.path().join("native-started").exists();
+        handler.codex_app_server.restart().await;
+        assert_eq!(premature.unwrap_err().code, "codex_runtime_not_ready");
+        assert!(
+            !native_started,
+            "Background usage started native cloud requests before proxy setup"
+        );
+        handler
+            .dispatch(
+                "runtime.codex.runtime_config.update",
+                json!({"proxyUrl":"http://127.0.0.1:7890"}),
+            )
+            .await
+            .unwrap();
+        let configured = server
+            .dispatch("executor.codex_home.status", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(configured["accountUsageReady"], true);
+        let result = handler.read_codex_rate_limits().await;
+        handler.codex_app_server.restart().await;
+        let result = result.unwrap();
+        assert_eq!(result["proxy"], "http://127.0.0.1:7890");
+        assert_eq!(result["rateLimits"]["primary"]["usedPercent"], 12);
+    });
 }
 
 #[test]
@@ -120,35 +116,31 @@ while IFS= read -r line; do
 done
 "#,
     );
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let (events, _) = broadcast::channel(1);
-            let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-                "catalog-restart",
-                binary.to_str().unwrap(),
-                events,
-                None,
-                None,
-            );
-            handler.codex_app_server = crate::agents::CodexAppServerClient::isolated_for_test(
-                binary.to_str().unwrap(),
-                home.path().join("native-catalog"),
-            );
-            let result = handler
-                .dispatch(
-                    "runtime.codex.app_server.restart",
-                    json!({"ifIdle": true, "catalogModelId": "gpt-test"}),
-                )
-                .await;
-            let discovered = home.path().join("native-catalog-read").exists();
-            handler.codex_app_server.restart().await;
-            assert_eq!(result.unwrap()["restarted"], true);
-            assert!(
-                discovered,
-                "Restart confirmed before reading the native catalog"
-            );
-        });
+    crate::test_env::runtime().block_on(async {
+        let (events, _) = broadcast::channel(1);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+            "catalog-restart",
+            binary.to_str().unwrap(),
+            events,
+            None,
+            None,
+        );
+        handler.codex_app_server = crate::agents::CodexAppServerClient::isolated_for_test(
+            binary.to_str().unwrap(),
+            home.path().join("native-catalog"),
+        );
+        let result = handler
+            .dispatch(
+                "runtime.codex.app_server.restart",
+                json!({"ifIdle": true, "catalogModelId": "gpt-test"}),
+            )
+            .await;
+        let discovered = home.path().join("native-catalog-read").exists();
+        handler.codex_app_server.restart().await;
+        assert_eq!(result.unwrap()["restarted"], true);
+        assert!(
+            discovered,
+            "Restart confirmed before reading the native catalog"
+        );
+    });
 }

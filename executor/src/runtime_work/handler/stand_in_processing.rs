@@ -327,13 +327,26 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)?;
         let mut busy_calendars = HashSet::new();
         let mut checked = HashSet::new();
+        let mut settled = Vec::new();
         for event in intake.iter().filter(|event| event["kind"] == "calendar") {
+            let claimed = event["id"]
+                .as_str()
+                .is_some_and(|key| outstanding.contains(key));
+            // Failed actions retain their claims for explicit retry. A settled run
+            // can no longer be retried through intake or reserve the next deadline.
+            if claimed
+                && event["runId"]
+                    .as_str()
+                    .and_then(|key| self.automation_store.get_run(key))
+                    .is_some_and(|run| self.calendar_claim_released(&run, user))
+            {
+                settled.push(required(event, "id")?);
+                continue;
+            }
             let Some(id) = event["automationId"].as_str() else {
                 continue;
             };
-            if event["id"]
-                .as_str()
-                .is_some_and(|key| outstanding.contains(key))
+            if claimed
                 || (checked.insert(id)
                     && self
                         .automation_store
@@ -343,6 +356,9 @@ impl RuntimeWorkRpcHandler {
                 busy_calendars.insert(id.to_owned());
             }
         }
+        store
+            .cancel_pending_calendar_events(user, &settled)
+            .map_err(settings_error)?;
         let mut pending: Vec<Value> = intake
             .into_iter()
             .filter(|event| {

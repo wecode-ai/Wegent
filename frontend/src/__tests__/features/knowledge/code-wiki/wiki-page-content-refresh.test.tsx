@@ -8,9 +8,7 @@ import { readDocumentText } from '@/apis/knowledge'
 import type { CodeWikiPageNode } from '@/types/code-wiki'
 
 jest.mock('@/apis/knowledge', () => ({ readDocumentText: jest.fn() }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/features/theme/ThemeProvider', () => ({
   useTheme: () => ({ theme: 'light' }),
 }))

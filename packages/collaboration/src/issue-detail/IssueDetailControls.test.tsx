@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 
 import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
 import { createCollaborationTranslator } from '../i18n'
@@ -206,24 +206,12 @@ describe('Issue assignment suggestions', () => {
 })
 
 describe('SearchableSelect', () => {
-  let container: HTMLDivElement
-  let root: Root
 
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot()
 
   async function renderSelect(value = '', onChange = vi.fn(), groupSize = 7) {
     await act(async () => {
-      root.render(
+      view.root.render(
         <CollaborationTheme mode="light">
           <SearchableSelect
             value={value}
@@ -309,7 +297,7 @@ describe('SearchableSelect', () => {
       { ...other, id: 'external', task_provider: 'github' },
     ])
     await act(async () =>
-      root.render(
+      view.root.render(
         <CollaborationTheme mode="light">
           <IssueRelationPicker
             testId="link"
@@ -341,14 +329,14 @@ describe('SearchableSelect', () => {
 
   it('renders the selected label once while keeping its accessible description', async () => {
     await renderSelect()
-    const trigger = container.querySelector('[data-testid="assignee"]')!
+    const trigger = view.container.querySelector('[data-testid="assignee"]')!
     expect(trigger.textContent?.trim()).toBe('未指派')
     expect(trigger.getAttribute('data-tooltip-label')).toBe('未指派')
   })
 
   it('limits large groups and expands them without hiding other sections', async () => {
     await renderSelect()
-    await click(container.querySelector('[data-testid="assignee"]')!)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
 
     expect(portalByTestId('assignee-option-group:1')).not.toBeNull()
     expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
@@ -386,7 +374,7 @@ describe('SearchableSelect', () => {
 
   it('searches all candidates even when their group is initially limited', async () => {
     await renderSelect()
-    await click(container.querySelector('[data-testid="assignee"]')!)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
 
     await change(portalByTestId('assignee-search') as HTMLInputElement, '协作小组 7')
 
@@ -398,7 +386,7 @@ describe('SearchableSelect', () => {
   it('limits matching groups, keeps the selection and lets the keyboard reach expanded results', async () => {
     const onChange = vi.fn()
     await renderSelect('group:6', onChange, 67)
-    await click(container.querySelector('[data-testid="assignee"]')!)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
     const input = portalByTestId('assignee-search') as HTMLInputElement
     await change(input, '作小组')
     expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
@@ -426,7 +414,7 @@ describe('SearchableSelect', () => {
 
   it('supports option arrows and boundaries while preserving search caret keys and preventing submission', async () => {
     await renderSelect()
-    await click(container.querySelector('[data-testid="assignee"]')!)
+    await click(view.container.querySelector('[data-testid="assignee"]')!)
     const search = portalByTestId('assignee-search')!
     expect(document.activeElement).toBe(search)
     const press = async (target: Element, key: string) => {
@@ -470,7 +458,7 @@ describe('SearchableSelect', () => {
     'keeps composing %s inside search (isComposing=%s)',
     async (key, isComposing, keyCode) => {
       await renderSelect()
-      await click(container.querySelector('[data-testid="assignee"]')!)
+      await click(view.container.querySelector('[data-testid="assignee"]')!)
       const search = portalByTestId('assignee-search')!
       const event = new KeyboardEvent('keydown', {
         key,

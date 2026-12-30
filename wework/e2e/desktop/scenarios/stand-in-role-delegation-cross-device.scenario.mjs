@@ -56,7 +56,7 @@ const RESULT = '周五下午发布窗口可用。'
 const FINAL = '跨设备发布工程已确认，周五下午可以发布。'
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
 const ROOT = testId('stand-in-overview')
-const PRIMARY = `${ROOT} ${testId('stand-in-primary-open')}`
+const PRIMARY = `${testId('stand-in-role-selector')} ${testId('stand-in-primary-open')}`
 const CHAT = `${ROOT} ${testId('stand-in-conversation')}`
 const CARD = `${CHAT} ${testId('stand-in-delegated-work')}`
 const TOGGLE = `${CARD} [data-testid="stand-in-delegated-work-toggle"]`

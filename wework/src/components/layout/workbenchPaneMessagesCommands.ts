@@ -199,6 +199,8 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     if (!currentRuntimeTask) return { accepted: false, queued: false }
     if (
       !message.requestUserInputResponse &&
+      // Handoffs prepare the target model independently of the outgoing catalog selection.
+      !options.handoff &&
       projectChat.isModelCatalogReady &&
       !projectChat.modelDeviceCatalogLoading &&
       !pendingRequestUserInputPayload(

@@ -6,14 +6,75 @@ use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 use crate::runtime_work::store::segment_retention::ClosedHistoryChange;
 
+#[derive(Default)]
+pub(super) struct HandoffDeliveries {
+    // Draining and process exits must not replenish the publication's budget.
+    admitted: usize,
+    pending: VecDeque<DeferredDelivery>,
+}
+
+struct DeferredDelivery {
+    generation: u64,
+    deliver: Box<dyn FnOnce(&RuntimeWorkRpcHandler) + Send>,
+}
+
 pub(super) fn notification_route_request(
     mut request: ExecutionRequest,
 ) -> (ExecutionRequest, crate::agents::CodexApprovalPolicy) {
     // The active execution owns the opening message. Leave it out of the
     // request cloned by the notification router on every subsequent delta.
     request.extra.remove("runtime_generated_user_message");
+    crate::runtime_work::api_context::remove_portable_handoff_context(&mut request.extra);
     let approvals = crate::agents::CodexApprovalPolicy::resolve(&request);
     (request, approvals)
+}
+
+impl RuntimeThreadEventRouting {
+    fn insert_child(&mut self, parent: &str, child: String, route: RuntimeThreadEventRoute) {
+        let parent_generation = self.routes[parent].generation;
+        self.children_by_generation
+            .entry(parent_generation)
+            .or_default()
+            .insert(child.clone(), route.generation);
+        self.routes.insert(child, route);
+    }
+
+    // Release displaced proxy and control registrations after unlocking routing.
+    fn remove_route_tree(&mut self, thread: &str) -> Vec<crate::agents::ModelActionRegistration> {
+        let mut retired = Vec::new();
+        let mut removed = HashSet::from([thread.to_owned()]);
+        let mut pending = Vec::new();
+        if let Some(route) = self.routes.remove(thread) {
+            retired.extend(route.goal_model_route);
+            pending.push(route.generation);
+        }
+        while let Some(parent) = pending.pop() {
+            if let Some(children) = self.children_by_generation.remove(&parent) {
+                for (id, generation) in children {
+                    // A detached child may already own an independent route.
+                    if self
+                        .routes
+                        .get(&id)
+                        .is_some_and(|route| route.nested && route.generation == generation)
+                    {
+                        retired.extend(
+                            self.routes
+                                .remove(&id)
+                                .and_then(|route| route.goal_model_route),
+                        );
+                        removed.insert(id);
+                        pending.push(generation);
+                    }
+                }
+            }
+        }
+        for id in &removed {
+            self.replaying_route_generations.remove(id);
+        }
+        self.pending_notifications
+            .retain(|notification| !removed.contains(&notification.thread_id));
+        retired
+    }
 }
 
 impl RuntimeWorkRpcHandler {
@@ -38,9 +99,11 @@ impl RuntimeWorkRpcHandler {
         let active = parent.active;
         let approvals = parent.approvals;
         let generation = next_thread_event_route_generation(&mut routing);
-        routing.routes.insert(
+        routing.insert_child(
+            &parent_turn.thread_id,
             child.to_owned(),
             RuntimeThreadEventRoute {
+                delivery_gate: None,
                 chat_delivery: None,
                 approvals,
                 goal_model_route: None,
@@ -122,11 +185,21 @@ impl RuntimeWorkRpcHandler {
             if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
                 let generation = message.process_generation();
                 // A later thread binding must not replay work from a stopped process.
-                self.thread_event_routing
+                let delivery = self.lock_codex_delivery();
+                let mut routing = self
+                    .thread_event_routing
                     .lock()
-                    .expect("thread event routing lock should not be poisoned")
+                    .expect("thread event routing lock should not be poisoned");
+                routing
                     .pending_notifications
                     .retain(|pending| pending.message.process_generation() != generation);
+                for deliveries in routing.handoff_deliveries.values_mut() {
+                    deliveries
+                        .pending
+                        .retain(|pending| pending.generation != generation);
+                }
+                drop(routing);
+                drop(delivery);
                 log_executor_event("runtime work notification router app-server exited", &[]);
                 self.publish_codex_account_event("runtime.codex.app_server.exited", &message);
                 if !self.codex_app_server.executor_shutdown_requested() {
@@ -223,6 +296,12 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let local_task_id = route.local_task_id.clone();
+        // Retain the canonical gate on the route so streamed deltas reuse it.
+        let gate = Arc::clone(
+            route
+                .delivery_gate
+                .get_or_insert_with(|| self.task_send_gate_for_canonical_id(&local_task_id)),
+        );
         let route_request = route.request.clone();
         let approvals = route.approvals;
         let event_mapper = route.event_mapper.clone();
@@ -240,14 +319,21 @@ impl RuntimeWorkRpcHandler {
         let (closed_session, parent_allows_command_approval) = self
             .store
             .read_loaded_task(&local_task_id, |link| {
-                let closed_session = !route_nested
-                    && link
-                        .thread_id
-                        .as_deref()
-                        .is_some_and(|active| active != thread_id)
-                    && super::super::conversation_sessions::is_identity_conversation(link);
-                let nested_identity = route_nested
-                    && super::super::conversation_sessions::is_identity_conversation(link);
+                let switched = link.handoff_count > 0;
+                let session_scoped =
+                    switched || super::super::conversation_sessions::is_identity_conversation(link);
+                let closed_session = if switched {
+                    !is_codex_runtime(&link.runtime)
+                        || (!route_nested && link.thread_id.as_deref() != Some(thread_id.as_str()))
+                } else {
+                    !route_nested
+                        && session_scoped
+                        && link
+                            .thread_id
+                            .as_deref()
+                            .is_some_and(|active| active != thread_id)
+                };
+                let nested_identity = route_nested && session_scoped;
                 if closed_session || (!nested_identity && !nested_command_approval) {
                     return (closed_session, false);
                 }
@@ -263,7 +349,9 @@ impl RuntimeWorkRpcHandler {
                 let parent_allows_command_approval = nested_command_approval
                     && same_parent.is_some_and(|parent| parent.approvals.automatic_commands);
                 (
-                    nested_identity && link.thread_id.is_some() && same_parent.is_none(),
+                    nested_identity
+                        && (switched || link.thread_id.is_some())
+                        && same_parent.is_none(),
                     parent_allows_command_approval,
                 )
             })
@@ -305,9 +393,11 @@ impl RuntimeWorkRpcHandler {
                         notification_turn_id.as_deref(),
                     )
                 };
-                routing.routes.insert(
+                routing.insert_child(
+                    &thread_id,
                     child_thread_id.clone(),
                     RuntimeThreadEventRoute {
+                        delivery_gate: Some(Arc::clone(&gate)),
                         chat_delivery: None,
                         approvals,
                         goal_model_route: None,
@@ -356,17 +446,20 @@ impl RuntimeWorkRpcHandler {
         }
         drop(routing);
 
-        {
-            // Claim, persist, and publish under one lock shared with the execution receiver.
-            let _delivery = self
-                .codex_notification_delivery
+        let current = self.deliver_or_defer(&gate, message.process_generation(), move |handler| {
+            // A switch may have retired this route while delivery was waiting.
+            let current = handler
+                .thread_event_routing
                 .lock()
-                .unwrap_or_else(|poisoned| {
-                    log_executor_event("Codex notification delivery recovered after panic", &[]);
-                    poisoned.into_inner()
+                .expect("thread event routing lock should not be poisoned")
+                .routes
+                .get(&thread_id)
+                .is_some_and(|route| {
+                    Some(route.generation) == route_generation && route.nested == route_nested
                 });
-            if message.claim_runtime_delivery() {
+            if current && message.claim_runtime_delivery() {
                 if stand_in && !route_nested && !child_thread_ids.is_empty() {
+                    let notification = codex_notification(&message);
                     let item = notification_item(notification.params);
                     let terminal = notification.method == "item/completed"
                         && matches!(
@@ -374,7 +467,7 @@ impl RuntimeWorkRpcHandler {
                             Some("interrupted" | "cancelled" | "closed")
                         );
                     if item["kind"] != "completed" {
-                        self.observe_pending_native_children(
+                        handler.observe_pending_native_children(
                             &local_task_id,
                             &thread_id,
                             &child_thread_ids,
@@ -383,7 +476,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 let mut message = message;
-                let active_execution = self
+                let active_execution = handler
                     .active_local_executions
                     .lock()
                     .expect("active local execution map lock should not be poisoned")
@@ -396,7 +489,7 @@ impl RuntimeWorkRpcHandler {
                     && method != super::super::mcp_elicitation::SETTLED_METHOD
                     && method != super::super::codex_user_input::APPROVAL_SETTLED_METHOD
                 {
-                    return;
+                    return None;
                 }
                 if route_nested && approvals.single_approval {
                     crate::agents::restrict_stand_in_approval(&mut message);
@@ -408,20 +501,20 @@ impl RuntimeWorkRpcHandler {
                 {
                     let turn = notification_turn_id.as_deref().filter(|_| root_turn);
                     if let Err(error) =
-                        self.invalidate_portable_codex_provenance(&local_task_id, turn)
+                        handler.invalidate_portable_codex_provenance(&local_task_id, turn)
                     {
                         log_executor_event(
                             "could not preserve native input provenance",
                             &[("error", error.code)],
                         );
-                        return;
+                        return None;
                     }
                 }
                 if method == "item/commandExecution/requestApproval"
                     && (parent_allows_command_approval
                         || (root_turn
                             && notification_turn_id.as_deref().is_some_and(|turn_id| {
-                                self.store.read_loaded_task(&local_task_id, |link| {
+                                handler.store.read_loaded_task(&local_task_id, |link| {
                                     link.thread_id.as_deref() == Some(thread_id.as_str())
                                         && crate::runtime_work::lifecycle::native_execution_state(
                                             link,
@@ -436,9 +529,9 @@ impl RuntimeWorkRpcHandler {
                                 }) == Some(true)
                             })))
                 {
-                    let executions = Arc::clone(&self.active_local_executions);
+                    let executions = Arc::clone(&handler.active_local_executions);
                     let task_id = local_task_id.clone();
-                    if self.codex_app_server.answer_routed_command_approval(
+                    if handler.codex_app_server.answer_routed_command_approval(
                         approvals,
                         &message,
                         move || {
@@ -454,21 +547,21 @@ impl RuntimeWorkRpcHandler {
                             })
                         },
                     ) {
-                        return;
+                        return None;
                     }
                 }
                 if root_turn {
                     if approvals.prepare(&mut message).is_automatic() {
-                        return;
+                        return None;
                     }
                     let native = codex_notification(&message);
-                    self.apply_native_lifecycle(&local_task_id, &route_request, &message);
+                    handler.apply_native_lifecycle(&local_task_id, &route_request, &message);
                     if native.method == "runtime/overloadRecoverySettled" {
-                        return;
+                        return None;
                     }
                     if native.method == "turn/started" {
                         if let Some(turn_id) = codex_notification_turn_id(&message) {
-                            let accepted = self
+                            let accepted = handler
                                 .store
                                 .read_loaded_task(
                                     &local_task_id,
@@ -483,14 +576,14 @@ impl RuntimeWorkRpcHandler {
                                 if let Some((execution_id, false)) = active_execution.filter(|_| {
                                     state.request_turn_id.as_deref() == Some(turn_id.as_str())
                                 }) {
-                                    self.publish_generated_codex_start(
+                                    handler.publish_generated_codex_start(
                                         &local_task_id,
                                         execution_id,
                                         &turn_id,
                                         &route_request,
                                     );
                                 }
-                                self.begin_active_codex_transcript(
+                                handler.begin_active_codex_transcript(
                                     &local_task_id,
                                     &thread_id,
                                     &turn_id,
@@ -498,18 +591,18 @@ impl RuntimeWorkRpcHandler {
                             }
                         }
                     }
-                    self.bind_native_mcp_approval(&local_task_id, &mut message);
+                    handler.bind_native_mcp_approval(&local_task_id, &mut message);
                     if let Some(turn_id) = codex_notification_turn_id(&message) {
-                        self.record_active_codex_transcript_item(
+                        handler.record_active_codex_transcript_item(
                             &local_task_id,
                             &turn_id,
                             &message,
                         );
                     }
-                    if !self.normalize_pending_mcp_elicitation(&local_task_id, &mut message) {
-                        return;
+                    if !handler.normalize_pending_mcp_elicitation(&local_task_id, &mut message) {
+                        return None;
                     }
-                    self.persist_async_question_interaction(&local_task_id, &message);
+                    handler.persist_async_question_interaction(&local_task_id, &message);
                     let native = codex_notification(&message);
                     if native.method == "item/completed" {
                         let item = &native.params["item"];
@@ -519,7 +612,7 @@ impl RuntimeWorkRpcHandler {
                                 .is_some_and(|text| !text.trim().is_empty())
                         {
                             if let Some(id) = item["id"].as_str() {
-                                self.record_conversation_output(
+                                handler.record_conversation_output(
                                     &route_request,
                                     &local_task_id,
                                     json!([thread_id, native.params["turnId"], id]),
@@ -527,7 +620,7 @@ impl RuntimeWorkRpcHandler {
                             }
                         }
                     }
-                    self.persist_public_issue_reply_for_request(
+                    handler.persist_public_issue_reply_for_request(
                         &local_task_id,
                         &message,
                         Some(&route_request),
@@ -538,18 +631,18 @@ impl RuntimeWorkRpcHandler {
                         || message["method"]
                             == super::super::codex_user_input::APPROVAL_SETTLED_METHOD
                     {
-                        self.refresh_pending_user_input_status(&local_task_id);
+                        handler.refresh_pending_user_input_status(&local_task_id);
                     }
                 }
                 if !route_nested {
-                    self.record_background_terminal_notification(&local_task_id, &message);
+                    handler.record_background_terminal_notification(&local_task_id, &message);
                     if message["method"] == "item/completed" {
                         let item = &message["params"]["item"];
                         let client_id = item["clientId"]
                             .as_str()
                             .or_else(|| item["client_id"].as_str());
                         let display = client_id.and_then(|client_id| {
-                            self.store
+                            handler.store
                                 .read_loaded_task(&local_task_id, |link| {
                                     link.runtime_handle["userMessagePresentations"]
                                         .as_array()?
@@ -567,7 +660,7 @@ impl RuntimeWorkRpcHandler {
                         if let Some(display) = display {
                             if display["guidance"] == true && display["source"]["source"] == "im" {
                                 if let Some(turn_id) = notification_turn_id.as_ref() {
-                                    self.store.update_task_without_snapshot(
+                                    handler.store.update_task_without_snapshot(
                                         &local_task_id,
                                         |link| {
                                             retain_stand_in_guidance_source(
@@ -585,11 +678,11 @@ impl RuntimeWorkRpcHandler {
                 }
                 // The opening item can arrive before the new turn replaces
                 // the thread route. The admitted send already owns its input.
-                if route_nested || !self.is_opening_user_item(&local_task_id, &message) {
+                if route_nested || !handler.is_opening_user_item(&local_task_id, &message) {
                     let event_request = if route_nested {
                         route_request
                     } else {
-                        self.map_loaded_codex_event_request(
+                        handler.map_loaded_codex_event_request(
                             &local_task_id,
                             route_request,
                             notification_turn_id.as_deref(),
@@ -599,19 +692,124 @@ impl RuntimeWorkRpcHandler {
                         .lock()
                         .expect("thread event mapper lock should not be poisoned")
                         .map(
-                            &self.event_tx,
-                            &self.device_id,
+                            &handler.event_tx,
+                            &handler.device_id,
                             &local_task_id,
                             &event_request,
                             message.into_value(),
                         );
                 }
             }
-        }
-        if let Some((completion, evidence)) = stand_in_result {
-            self.schedule_stand_in_subagent_completion(&local_task_id, completion, evidence);
+            Some(current)
+        });
+        let Some(current) = current else {
+            return;
+        };
+        if let Some((completion, evidence)) = stand_in_result.filter(|_| current) {
+            self.schedule_stand_in_subagent_completion(&gate.id, completion, evidence);
         }
         self.replay_codex_notifications(pending_replays);
+    }
+
+    fn lock_codex_delivery(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.codex_notification_delivery
+            .lock()
+            .unwrap_or_else(|poisoned| {
+                log_executor_event("Codex notification delivery recovered after panic", &[]);
+                poisoned.into_inner()
+            })
+    }
+
+    fn deliver_or_defer(
+        &self,
+        gate: &collection::TaskSendGate,
+        generation: u64,
+        deliver: impl FnOnce(&Self) -> Option<bool> + Send + 'static,
+    ) -> Option<bool> {
+        let shared = self.lock_codex_delivery();
+        if let Ok(_task) = gate.codex_delivery.try_lock() {
+            return deliver(self);
+        }
+        drop(shared);
+        // Serialize only the contended slow path with queue registration. A
+        // concurrent goal update can also own the task gate before publication.
+        let registration = gate
+            .handoff_registration
+            .lock()
+            .expect("Handoff registration poisoned");
+        // Only an actual conflict with a handoff allocates. Keep child discovery
+        // and the one-shot delivery claim in their original order.
+        {
+            let mut routing = self
+                .thread_event_routing
+                .lock()
+                .expect("Codex routing lock poisoned");
+            if let Some(queue) = routing.handoff_deliveries.get_mut(&gate.id) {
+                if queue.admitted < MAX_PENDING_CODEX_NOTIFICATIONS {
+                    queue.admitted += 1;
+                    queue.pending.push_back(DeferredDelivery {
+                        generation,
+                        deliver: Box::new(move |handler| {
+                            let _ = deliver(handler);
+                        }),
+                    });
+                    return Some(false);
+                }
+            }
+        }
+        // Apply backpressure at capacity. Never evict a pending delivery or
+        // take the shared delivery lock while waiting on another task's commit.
+        let _task = gate
+            .codex_delivery
+            .lock()
+            .expect("Codex delivery gate poisoned");
+        drop(registration);
+        let _shared = self.lock_codex_delivery();
+        deliver(self)
+    }
+
+    pub(super) fn with_handoff_delivery<T>(
+        &self,
+        gate: &collection::TaskSendGate,
+        publish: impl FnOnce() -> T,
+    ) -> T {
+        let routing = || {
+            self.thread_event_routing
+                .lock()
+                .expect("Codex routing lock poisoned")
+        };
+        let registration = gate
+            .handoff_registration
+            .lock()
+            .expect("Handoff registration poisoned");
+        let _task = gate
+            .codex_delivery
+            .lock()
+            .expect("Codex delivery gate poisoned");
+        routing()
+            .handoff_deliveries
+            .insert(gate.id.clone(), HandoffDeliveries::default());
+        drop(registration);
+        let outcome = publish();
+        // Keep queued work visible to process-exit cleanup. Take the shared
+        // lock for one delivery at a time, never for the whole batch or SQL.
+        let mut state = routing();
+        while !state.handoff_deliveries[&gate.id].pending.is_empty() {
+            drop(state);
+            let _shared = self.lock_codex_delivery();
+            let delivery = routing()
+                .handoff_deliveries
+                .get_mut(&gate.id)
+                .expect("Handoff queue missing")
+                .pending
+                .pop_front();
+            if let Some(delivery) = delivery {
+                (delivery.deliver)(self);
+            }
+            state = routing();
+        }
+        state.handoff_deliveries.remove(&gate.id);
+        outcome
     }
 
     fn is_opening_user_item(&self, task_id: &str, message: &CodexNotification) -> bool {
@@ -671,10 +869,34 @@ impl RuntimeWorkRpcHandler {
             .thread_event_routing
             .lock()
             .expect("thread event routing lock should not be poisoned");
-        let existing = routing
+        // A switch can commit between binding the native thread and publishing its route.
+        if self.store.read_loaded_task(&local_task_id, |task| {
+            task.handoff_count == 0
+                || (is_codex_runtime(&task.runtime) && task.thread_id.as_deref() == Some(thread_id))
+        }) != Some(true)
+        {
+            return false;
+        }
+        let retired_goal_routes = if routing
             .routes
-            .remove(thread_id)
-            .or_else(|| routing.routes.remove(&pending_id));
+            .get(thread_id)
+            .is_some_and(|route| route.local_task_id != local_task_id)
+        {
+            routing.remove_route_tree(thread_id)
+        } else {
+            Vec::new()
+        };
+        let existing = routing.routes.remove(thread_id).or_else(|| {
+            if routing
+                .routes
+                .get(&pending_id)
+                .is_some_and(|route| route.local_task_id == local_task_id)
+            {
+                routing.routes.remove(&pending_id)
+            } else {
+                None
+            }
+        });
         let mut route = existing.unwrap_or_else(|| {
             let generation = next_thread_event_route_generation(&mut routing);
             RuntimeThreadEventRoute::new(
@@ -684,16 +906,7 @@ impl RuntimeWorkRpcHandler {
                 generation,
             )
         });
-        let mut retired_goal_route = None;
-        if route.local_task_id != local_task_id {
-            retired_goal_route = route.goal_model_route.take();
-            route.generation = next_thread_event_route_generation(&mut routing);
-            route.event_mapper = Arc::new(Mutex::new(CodexNotificationEventMapper::default()));
-            routing.replaying_route_generations.remove(thread_id);
-            routing
-                .pending_notifications
-                .retain(|notification| notification.thread_id != thread_id);
-        }
+        debug_assert_eq!(route.local_task_id, local_task_id);
         let preserve_active_turn_request = route.active
             && !active
             && !is_context_compaction_request(&route.request)
@@ -717,7 +930,7 @@ impl RuntimeWorkRpcHandler {
         let pending_replay =
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
         drop(routing);
-        drop(retired_goal_route);
+        drop(retired_goal_routes);
         self.replay_codex_notifications(pending_replay);
         true
     }
@@ -791,19 +1004,46 @@ impl RuntimeWorkRpcHandler {
         if thread_id.trim().is_empty() {
             return false;
         }
-        let mut accepted = true;
-        let durable_switch = self
-            .store
-            .read_task(local_task_id, |link| {
-                super::super::conversation_sessions::is_identity_conversation(link)
-                    && (link.thread_id.as_deref() != Some(thread_id)
-                        || link.runtime_handle[PENDING_ISSUE_START].is_string()
-                        || (request.is_some()
-                            && !link.runtime_handle
-                                [super::super::conversation_sessions::SEGMENT_NATIVE_HOME]
-                                .is_string()))
+        let codex_handoff = |link: &RuntimeTaskLink| {
+            !self.store.uses_legacy_storage()
+                && link.handoff_count > 0
+                && link.active_segment_id.is_some()
+                && is_codex_runtime(&link.runtime)
+                && !link.ephemeral
+                && !link.has_platform_history()
+                && !super::super::conversation_sessions::is_identity_conversation(link)
+        };
+        let Some((durable_switch, handoff, switched)) =
+            self.store.read_task(local_task_id, |link| {
+                let durable_switch =
+                    super::super::conversation_sessions::is_identity_conversation(link)
+                        && (link.thread_id.as_deref() != Some(thread_id)
+                            || link.runtime_handle[PENDING_ISSUE_START].is_string()
+                            || (request.is_some()
+                                && !link.runtime_handle
+                                    [super::super::conversation_sessions::SEGMENT_NATIVE_HOME]
+                                    .is_string()));
+                let handoff = codex_handoff(link)
+                    .then(|| (link.active_segment_id.clone(), link.thread_id.clone()));
+                (durable_switch, handoff, link.handoff_count > 0)
             })
-            .unwrap_or(false);
+        else {
+            return false;
+        };
+        if switched && handoff.is_none() {
+            return false;
+        }
+        let launch = request.and_then(super::providers::handoff_launch);
+        if !self.store.uses_legacy_storage()
+            && request.is_some_and(|request| {
+                request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                    == Some(&Value::Bool(true))
+            })
+            && (handoff.is_none() || launch.is_none())
+        {
+            return false;
+        }
+        let mut accepted = true;
         let home = request.filter(|_| durable_switch).map(|request| {
             crate::agents::instance_home::request_home(request)
                 .unwrap_or_else(crate::agents::wework_codex_home)
@@ -819,6 +1059,11 @@ impl RuntimeWorkRpcHandler {
             })
             .flatten();
         let update = |link: &mut RuntimeTaskLink| {
+            // A late notification cannot reopen a thread queued for deletion.
+            if link.pending_archive_deletion_at.is_some() || (!switched && link.handoff_count > 0) {
+                accepted = false;
+                return;
+            }
             let changed = link.thread_id.as_deref() != Some(thread_id);
             if changed && super::stand_in_subagents::has_pending_native_children(link) {
                 accepted = false;
@@ -859,7 +1104,7 @@ impl RuntimeWorkRpcHandler {
             match self.store.try_update_task_segments(
                 local_task_id,
                 ClosedHistoryChange::Bind,
-                |_| true,
+                |link| link.pending_archive_deletion_at.is_none(),
                 update,
             ) {
                 Ok(Some(_)) => {}
@@ -874,6 +1119,22 @@ impl RuntimeWorkRpcHandler {
                     );
                     return false;
                 }
+            }
+        } else if let Some((segment, previous_thread)) = handoff {
+            // A peer can switch segments or bind another thread while the writer waits.
+            let current = |task: &RuntimeTaskLink| {
+                codex_handoff(task)
+                    && task.active_segment_id == segment
+                    && (task.thread_id.as_deref() == Some(thread_id)
+                        || (task.thread_id == previous_thread
+                            && !super::stand_in_subagents::has_pending_native_children(task)))
+            };
+            if self
+                .store
+                .bind_codex_handoff_thread(local_task_id, thread_id, launch, current, update)
+                .is_none()
+            {
+                return false;
             }
         } else if self
             .store
@@ -1005,11 +1266,25 @@ impl RuntimeWorkRpcHandler {
             .thread_event_routing
             .lock()
             .expect("thread event routing lock should not be poisoned");
-        routing.routes.remove(thread_id);
-        routing.replaying_route_generations.remove(thread_id);
-        routing
-            .pending_notifications
-            .retain(|notification| notification.thread_id != thread_id);
+        let retired = routing.remove_route_tree(thread_id);
+        drop(routing);
+        drop(retired);
+    }
+
+    pub(super) fn retire_handoff_thread_route(&self, task: &str, thread: &str) {
+        let mut routing = self
+            .thread_event_routing
+            .lock()
+            .expect("thread event routing lock should not be poisoned");
+        if routing
+            .routes
+            .get(thread)
+            .is_some_and(|route| route.local_task_id == task && !route.nested)
+        {
+            let retired = routing.remove_route_tree(thread);
+            drop(routing);
+            drop(retired);
+        }
     }
 
     pub(super) fn mark_thread_event_routes_idle_for_local_task(&self, local_task_id: &str) {

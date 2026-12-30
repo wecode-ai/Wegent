@@ -70,6 +70,7 @@ const testApps = [
     descriptionKey: 'workbench.app_wegent_description',
     description: '构建并交付可嵌入业务的云端智能体',
     mode: 'iframe',
+    embeddedWorkbench: true,
     requiresAuth: true,
     requiresCloud: true,
     urlSource: 'cloud-web',
@@ -83,7 +84,9 @@ const testSidebarNavigation = [
   {
     id: 'automations.navigation',
     activeItem: 'automation',
-    icon: 'alarm-clock',
+    view: 'assistant',
+    placement: 'shortcut',
+    icon: 'clock',
     labelKey: 'workbench.automation',
     label: '已安排',
     order: 10,

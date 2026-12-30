@@ -1,11 +1,14 @@
 type ElectronWebviewElement = HTMLElement
 
+// A transient overlay can block clicks without taking keyboard focus from the guest.
+export type WebviewInputMode = 'interactive' | 'pointer-blocked' | 'inert'
+
 interface HostedElectronWebviewClaim {
   active: boolean
   contentHidden: boolean
   bounds: ElectronEmbeddedBrowserBounds | null
   viewportBounds: ElectronEmbeddedBrowserBounds | null
-  interactionBlocked: boolean
+  inputMode: WebviewInputMode
   owner: symbol
 }
 
@@ -272,20 +275,20 @@ function applyClaim(host: HostedElectronWebview, claim: HostedElectronWebviewCla
     }
   }
   const visible = claim.active && !claim.contentHidden && claim.bounds !== null
-  setHostVisibility(host, visible, claim.interactionBlocked)
+  setHostVisibility(host, visible, claim.inputMode)
 }
 
 function setHostVisibility(
   host: HostedElectronWebview,
   visible: boolean,
-  interactionBlocked: boolean
+  inputMode: WebviewInputMode
 ): void {
   // Keep the guest's compositor timeline alive when the panel is concealed.
   // A visibility:hidden webview can stop receiving animation frames entirely.
   host.container.style.opacity = visible ? '1' : '0'
-  host.container.style.pointerEvents = visible && !interactionBlocked ? 'auto' : 'none'
-  host.container.inert = !visible
-  if (visible) host.container.removeAttribute('aria-hidden')
+  host.container.style.pointerEvents = visible && inputMode === 'interactive' ? 'auto' : 'none'
+  host.container.inert = !visible || inputMode === 'inert'
+  if (!host.container.inert) host.container.removeAttribute('aria-hidden')
   else host.container.setAttribute('aria-hidden', 'true')
 }
 
@@ -324,7 +327,7 @@ function assignOwner(host: HostedElectronWebview, owner: symbol): void {
       contentHidden: false,
       bounds: null,
       viewportBounds: null,
-      interactionBlocked: true,
+      inputMode: 'inert',
       owner,
     })
   }
@@ -371,7 +374,7 @@ export function releaseElectronEmbeddedBrowserView(
     publishHost(host)
     return
   }
-  setHostVisibility(host, false, true)
+  setHostVisibility(host, false, 'inert')
   publishHost(host)
   if (host.retained) return
   queueMicrotask(() => {
@@ -428,14 +431,14 @@ export function syncElectronEmbeddedBrowserView(
   host: HostedElectronWebview,
   owner: symbol,
   active: boolean,
-  interactionBlocked: boolean,
+  inputMode: WebviewInputMode,
   contentHidden = false
 ): void {
   const claim = claimForOwner(host, owner)
   if (!claim) return
   claim.active = active
   claim.contentHidden = contentHidden
-  claim.interactionBlocked = interactionBlocked
+  claim.inputMode = inputMode
   if (host.owner === owner) applyClaim(host, claim)
 }
 

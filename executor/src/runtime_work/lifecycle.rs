@@ -165,6 +165,14 @@ pub(crate) fn project_native_execution(link: &mut RuntimeTaskLink, state: &Nativ
     link.execution_state = Some(state.clone());
     if let Some(turn_id) = &state.latest_turn_id {
         link.runtime_handle["lastTurnId"] = json!(turn_id);
+        if let Some(outcome) = state.outcome.as_deref() {
+            super::store::issue_publications::settle_turn(
+                link,
+                turn_id,
+                outcome,
+                state.native_sequence,
+            );
+        }
     }
     let queued = state.awaits_admission();
     if !queued {

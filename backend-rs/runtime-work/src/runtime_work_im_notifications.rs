@@ -52,6 +52,8 @@
 //! unhandled 500. traffic-e2e `7af2f73` fixed the foreign-API Redis ordering.
 //! This note carries no behaviour change; it only refreshes the code fingerprint
 //! so the engine re-runs acceptance for this route.
+mod global;
+
 use brz_redis::{Redis, RedisBytes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -162,7 +164,7 @@ pub struct PrivateSession {
 
 /// `RuntimeIMNotificationSession`, serialized with the source aliases and field
 /// order (`response_model_by_alias=True`).
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 struct SessionView {
     #[serde(rename = "sessionKey")]
     session_key: String,

@@ -7,14 +7,10 @@ import type { ConversationMenuNativeProps } from './ConversationMenuNative.types
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+vi.mock('expo', () => ({ requireNativeView: () => 'UIKitRowMenu' }))
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }))
 vi.mock('react-native-paper', () => ({ useTheme: () => ({ colors: { error: 'red' } }) }))
 vi.mock('@expo/ui/swift-ui', () => ({
-  ContextMenu: Object.assign(
-    ({ children, ...props }: { children: React.ReactNode }) =>
-      React.createElement('SwiftUIContextMenu', props, children),
-    { Trigger: 'ContextTrigger', Items: 'ContextItems' }
-  ),
   Button: 'SwiftUIButton',
   Section: 'SwiftUISection',
   Host: 'SwiftUIHost',
@@ -159,24 +155,65 @@ describe('native conversation menus', () => {
     expect(renderer.root.findByType('ComposeMenu' as never).props.expanded).toBe(false)
     expect(options.onSelect).toHaveBeenCalledWith('conversation-archive')
   })
-  it('uses native long-press context presentation across the full iOS row', async () => {
+  it('keeps iOS row content mounted without eager SwiftUI menus and rejects stale choices', async () => {
     const options = props()
+    const row = (disabled = false, actions = options.actions) => (
+      <IOSMenu
+        {...options}
+        actions={actions}
+        disabled={disabled}
+        trigger="longPress"
+        width={undefined}
+        testID="row-menu"
+        triggerTestID="row-trigger"
+      >
+        {input => React.createElement('ConversationRow', input)}
+      </IOSMenu>
+    )
     await act(() => {
-      renderer = create(
-        <IOSMenu {...options} trigger="longPress" width={undefined}>
-          {input => React.createElement('ConversationRow', input)}
-        </IOSMenu>
-      )
+      renderer = create(row())
     })
-    expect(renderer.root.findAllByType('SwiftUIMenu' as never)).toHaveLength(0)
-    expect(renderer.root.findByType('SwiftUIContextMenu' as never)).toBeDefined()
-    expect(renderer.root.findByType('SwiftUIHost' as never).props.style).toEqual({
-      width: '100%',
-      minHeight: 36,
+    const host = () => renderer.root.findByType('UIKitRowMenu' as never)
+    const select = (id: string, label: string) =>
+      host().props.onMenuAction({ nativeEvent: { id, label } })
+    const content = host().findByType('ConversationRow' as never)
+    expect(renderer.root.findAllByType('SwiftUIHost' as never)).toHaveLength(0)
+    expect(renderer.root.findAllByType('SwiftUIButton' as never)).toHaveLength(0)
+    expect(host().props.style).toEqual({ width: '100%', minHeight: 36 })
+    expect(host().props.testID).toBe('row-menu')
+    expect(host().findByProps({ testID: 'row-trigger' })).toBeDefined()
+    expect(host().props.menu).toEqual({
+      title: options.title,
+      disabled: false,
+      actions: options.actions,
     })
-    expect(renderer.root.findByType('ConversationRow' as never).props.onLongPress).toBeUndefined()
-    await act(() => renderer.root.findAllByType('SwiftUIButton' as never)[0]!.props.onPress())
+    expect(content.props.onLongPress).toBeUndefined()
+    select('conversation-files', '文件')
+    select('conversation-settings', '连接设置')
+    const pin = {
+      id: 'conversation-pin',
+      title: '置顶',
+      icon: 'pin',
+      disabled: false,
+      section: 'conversation',
+    } as const
+    await act(() => renderer.update(row(false, [pin])))
+    await act(() => renderer.update(row(false, [{ ...pin, title: '取消置顶' }])))
+    select(pin.id, pin.title)
+    await act(() => renderer.update(row(true)))
+    expect(host().props.menu.disabled).toBe(true)
+    expect(content.props.disabled).toBe(true)
+    select('conversation-archive', '归档')
+    await act(() => renderer.update(row(false, [options.actions[1]!])))
+    select('conversation-archive', '归档')
+    expect(options.onSelect).not.toHaveBeenCalled()
+    await act(() => renderer.update(row()))
+    expect(host().findByType('ConversationRow' as never)).toBe(content)
+    select('conversation-archive', '归档')
     expect(options.onSelect).toHaveBeenCalledExactlyOnceWith('conversation-archive')
+    await act(() => renderer.update(row(false, [pin])))
+    select(pin.id, pin.title)
+    expect(options.onSelect).toHaveBeenLastCalledWith(pin.id)
   })
 
   it('opens the Android native popup only on a row hold while keeping its tap independent', async () => {

@@ -11,11 +11,7 @@ let isDesktopCollapsed = false
 const mockWorkspaceSidePanel = jest.fn()
 const mockArtifactPanel = jest.fn()
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/knowledge/document/components/WorkspaceSidePanel', () => ({
   WorkspaceSidePanel: (props: {

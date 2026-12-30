@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Count executed reads through the real SDK, independently of statement preparation.
+use crate::PluginState;
 use brz_mysql::{
     FromMysqlRow, Mysql, MysqlArgs, MysqlExecution, MysqlResult, MysqlRouteKey, MysqlRouting,
     MysqlService, MysqlTransactionService,
@@ -226,5 +227,41 @@ pub(crate) async fn seed(mysql: &MysqlService, count: i64) {
                 (id, format!("host-{device}")),
             ).await.unwrap();
         }
+    }
+}
+
+pub(crate) async fn fixture_redis() -> brz_redis::RedisService {
+    use brz_redis::{RedisService, RedisServiceOptions};
+    use std::time::Duration;
+    let redis_address = std::env::var("WEGENT_TEST_REDIS_ADDRESS").expect("local Redis fixture");
+    assert!(redis_address.starts_with("127.0.0.1:"));
+    RedisService::noshard_with_options(
+        redis_address.clone(),
+        [redis_address],
+        RedisServiceOptions::default().with_timeout(Duration::from_secs(5)),
+    )
+    .await
+    .unwrap()
+}
+
+pub(crate) fn fixture_plugin_state(
+    mysql: &brz_mysql::MysqlService,
+    redis: &brz_redis::RedisService,
+) -> PluginState {
+    PluginState {
+        devices: None,
+        mysql: mysql.clone(),
+        redis: Some(redis.clone()),
+        auth: crate::config::AuthConfig {
+            jwt_key: "builtin-registration-contract".into(),
+            legacy_jwt_keys: vec![],
+            algorithm: "HS256".into(),
+        },
+        attachment_http: brz_http::Client::new(),
+        entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
+        socketio_rpc: None,
+        socketio_redis: None,
+        builtin_history: Default::default(),
+        write_tracker: std::sync::Arc::default(),
     }
 }

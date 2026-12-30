@@ -1416,7 +1416,7 @@ async function openWorkspaceWindow(input: {
     throw new Error('Workspace window route must belong to the Core DSH runtime')
   }
   const workspaceWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...desktopWindowFrameOptions(38),
     width: 1280,
     height: 800,
     title: input.title,
@@ -1790,6 +1790,15 @@ async function updateDesktopPreferences(
     patch = { ...patch, appearanceThemeSnapshot: snapshot }
   }
   const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision, verify)
+  if (
+    Object.hasOwn(patch, 'language') ||
+    Object.hasOwn(patch, 'trayRunningEnabled') ||
+    Object.hasOwn(patch, 'trayUsageEnabled') ||
+    Object.hasOwn(patch, 'trayWegentUsageEnabled') ||
+    Object.hasOwn(patch, 'localCodexSubscriptionEnabled')
+  ) {
+    void trayNativeStatus?.refresh()
+  }
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
   }
@@ -1822,8 +1831,9 @@ async function createWindow(
     pluginDevelopmentInstance && developmentTitle
       ? `Wework Plugin Development — ${developmentTitle}`
       : (developmentDockIdentity?.displayName ?? 'Wework')
+  const frameOptions = desktopWindowFrameOptions(48)
   mainWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...desktopE2EWindowOptions(process.env, process.platform),
     ...startupLayout.bounds,
     title: windowTitle,
@@ -1841,7 +1851,7 @@ async function createWindow(
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
   startupSplashWindow = new BrowserWindow({
-    ...desktopWindowFrameOptions(),
+    ...frameOptions,
     ...startupLayout.bounds,
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',
@@ -2742,7 +2752,7 @@ function installIpc(): void {
     }
   )
   ipcMain.handle('cloud-credentials:clear', async () => {
-    const clear = changePortableCredentials(() => requiredCloudCredentials().clear())
+    const clear = changePortableCredentials(() => requiredCloudCredentials().disconnect())
     await Promise.all([clear, pluginNativeAuthorization.clear()])
   })
   ipcMain.handle('runtime:get-state', () => ({
@@ -3064,10 +3074,22 @@ async function configureDesktopRuntime(): Promise<void> {
     if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
     return desktopRuntime.requestExecutor(method, params)
   }
+  const createPersonalTask = (createParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
+    })
+  const sendPersonalMessage = (sendParams: Record<string, unknown>) =>
+    weworkSync.withVerifiedAccount(accountScope => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
+    })
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
       request: requestLocalRuntime,
+      createPersonalTask,
+      sendPersonalMessage,
       dispose: () => {},
     },
     input => cloudModelRuntime!.transport(input),
@@ -3567,21 +3589,13 @@ async function configureDesktopRuntime(): Promise<void> {
           openScheme: openSchemeInMainWindow,
           updatePreferences: updateDesktopPreferences,
           weworkSyncAccountScope: weworkSync.accountScope,
-          weworkSyncCreatePersonalTask: createParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
-            }),
+          weworkSyncCreatePersonalTask: createPersonalTask,
           weworkSyncRespondToPersonalApproval: approvalParams =>
             weworkSync.withVerifiedAccount(accountScope => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
               return desktopRuntime.respondToScopedPersonalApproval(accountScope, approvalParams)
             }),
-          weworkSyncSendPersonalMessage: sendParams =>
-            weworkSync.withVerifiedAccount(accountScope => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
-            }),
+          weworkSyncSendPersonalMessage: sendPersonalMessage,
           weworkSyncReadPortableFeed: (accountScope, query) =>
             weworkSync.readForAccount(accountScope, () => {
               if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
@@ -3670,16 +3684,8 @@ async function configureDesktopRuntime(): Promise<void> {
             pendingTrayState = state
             trayManager?.setState(state)
             syncDockBadge(app.dock, state.unreadCount, developmentDockIdentity?.badge)
-            // Notification bursts update the badge without polling both quota providers.
-            // The native controller also tracks running tasks directly from executor events.
-            if (
-              !previous ||
-              previous.unreadCount === state.unreadCount ||
-              previous.language !== state.language ||
-              previous.showRunningStatus !== state.showRunningStatus ||
-              previous.usageTitle !== state.usageTitle ||
-              previous.usageTooltip !== state.usageTooltip
-            ) {
+            // Refresh quotas for task transitions, independently of menu and badge updates.
+            if (state.runningRevision > 0 && previous?.runningRevision !== state.runningRevision) {
               void trayNativeStatus?.refresh()
             }
           },
@@ -4076,7 +4082,8 @@ if (hasSingleInstanceLock) {
         realModelProfile || devCloud || app.getPath('userData'),
         undefined,
         undefined,
-        Boolean(realModelProfile)
+        Boolean(realModelProfile),
+        confirmDeviceIdentityRepair
       )
       startupRecovery = new StartupRecoveryService({
         rendererStorage,
@@ -4558,6 +4565,24 @@ async function readNodeVersion(path: string): Promise<string> {
 function requiredPreferences(): PreferencesStore {
   if (!preferences) throw new Error('Desktop preferences are unavailable')
   return preferences
+}
+
+async function confirmDeviceIdentityRepair(action: 'retry' | 'reset', cloud?: string) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  const copy = await readNativeDialogCopy(nativeDialogLanguage)
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    message: copy[`cloud_identity_${action}_title`],
+    detail: copy[`cloud_identity_${action}_detail`].replace(
+      '{{cloud}}',
+      cloud ? new URL(cloud).origin : ''
+    ),
+    buttons: [copy.cancel, copy[`cloud_identity_${action}`]],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  })
+  return response === 1
 }
 
 function requiredCloudCredentials(): CloudCredentialService {

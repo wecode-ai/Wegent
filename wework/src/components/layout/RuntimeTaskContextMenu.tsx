@@ -10,7 +10,7 @@ import type { RuntimeDeviceWorkspace, RuntimeTaskAddress, RuntimeTaskSummary } f
 import { dshMenuItemIcon } from './desktopSidebarHelpers'
 
 interface RuntimeTaskContextMenuProps {
-  workspace: RuntimeDeviceWorkspace
+  workspace: Pick<RuntimeDeviceWorkspace, 'deviceId' | 'remoteHostId' | 'available'>
   task: RuntimeTaskSummary
   address: RuntimeTaskAddress
   threadId: string | null

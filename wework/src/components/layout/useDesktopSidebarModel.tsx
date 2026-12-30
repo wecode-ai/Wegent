@@ -96,7 +96,6 @@ export function useDesktopSidebarModel({
   standaloneWorkspacePath,
   unreadRuntimeTaskKeys,
   unreadKeySource,
-  standInUnreadCount = 0,
   preferredDeviceId,
   activeItem = 'chat',
   taskView = 'workbench',
@@ -206,6 +205,14 @@ export function useDesktopSidebarModel({
     useState<StandaloneWorkspaceDialogMode | null>(null)
   const [standaloneRemoteDialogIntent, setStandaloneRemoteDialogIntent] =
     useState<StandaloneRemoteDialogIntent>('project')
+  const onAddRemoteDevice = useStableEvent(() => {
+    if (onOpenStandaloneFolderProject) {
+      onOpenStandaloneFolderProject('remote', 'add-device')
+    } else {
+      setStandaloneRemoteDialogIntent('add-device')
+      setStandaloneWorkspaceDialogMode('remote')
+    }
+  })
   const {
     renamingProject,
     setRenamingProject,
@@ -816,7 +823,6 @@ export function useDesktopSidebarModel({
     expandReadTaskView,
     onNewChat,
     onOpenStandIn,
-    standInUnreadCount,
     activeItem,
     sidebarWorklistsScrollRef,
     sidebarScrolled,
@@ -833,9 +839,7 @@ export function useDesktopSidebarModel({
     cloudWorkStatus,
     onOpenSettings,
     onSelectStandaloneDevice,
-    onOpenStandaloneFolderProject,
-    setStandaloneRemoteDialogIntent,
-    setStandaloneWorkspaceDialogMode,
+    onAddRemoteDevice,
     runtimeWorkLoadStatus,
     priorityView,
     priorityShowPinned,

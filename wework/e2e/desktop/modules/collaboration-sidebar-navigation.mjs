@@ -3,6 +3,18 @@ import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 export const COLLABORATION_SIDEBAR_SELECTOR = '[data-testid="collaboration-platform-sidebar"]'
 const activeTab = '[data-workspace-tab-content][aria-hidden="false"]'
 
+// The active home renders each header either inline or in its own titlebar slot.
+function homeHeader(pane) {
+  return `:is(${activeTab} [data-testid="personal-home"], [data-testid="workbench-${pane}-header"])`
+}
+
+export function homeAction(name) {
+  return `${homeHeader('main')} [data-testid="personal-home-${name}"]:not([hidden] *)`
+}
+
+export const homeTabs = `${homeHeader('side')} [data-testid="personal-home-tabs"]:not([hidden] *)`
+export const standInTab = `${homeTabs} [data-testid="personal-home-tab-stand-in"]`
+
 export function inCollaborationSidebar(selector, contentSelector = '') {
   const sidebarSelector = `${COLLABORATION_SIDEBAR_SELECTOR} ${selector}`
   return contentSelector ? `${contentSelector} ${sidebarSelector}` : sidebarSelector

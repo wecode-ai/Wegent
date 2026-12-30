@@ -1,5 +1,5 @@
 import type { RuntimeTaskAddress } from '@/types/api'
-import type { WorkbenchMessage } from '@/types/workbench'
+import type { RuntimePaneTranscript, WorkbenchMessage } from '@/types/workbench'
 import type { CodeCommentContext } from '@/types/workspace-files'
 import type { LoadedTranscriptRange, RuntimeTaskLoadTarget } from './workbenchPaneSessionTypes'
 import type { PaneSessionFrame } from './workbenchPaneSessionFrame'
@@ -21,7 +21,7 @@ export interface PaneTransactionState {
   inputRevision: number
   draftEditVersions: Map<string, number>
   activeInputScope: string
-  loadedRuntimeTranscriptKey: string | null
+  loadedRuntimeTranscript: { key: string; source?: WeakRef<RuntimePaneTranscript> } | null
   refreshWorkLists: PaneSessionFrame['refreshWorkLists']
   currentRuntimeTask: RuntimeTaskAddress | null
   runtimeTaskLoadTarget: RuntimeTaskLoadTarget | null

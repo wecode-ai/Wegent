@@ -662,36 +662,32 @@ fn slow_project_git_discovery_does_not_block_ipc_health() {
         signaled
     });
     let outcome = std::panic::catch_unwind(|| {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let (mut reader, mut writer) = connect(AppIpcServer::new()).await;
-                let mut import = request("projects", "projects.import_code_project");
-                import["params"] = json!({
-                    "project_key": "slow-git", "name": "Slow Git", "roots": [root.path()]
-                });
-                write_frame(&mut writer, import).await;
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !root.path().join("entered").exists() {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                })
-                .await
-                .expect("project discovery must reach Git");
-                write_frame(&mut writer, request("health", "executor.health")).await;
-                let health = read_response(&mut reader).await;
-                assert_eq!(
-                    health["id"], "health",
-                    "Git discovery must not occupy the IPC reactor"
-                );
-                assert_eq!(health["ok"], true);
-                release.send(()).unwrap();
-                let projects = read_response(&mut reader).await;
-                assert_eq!(projects["id"], "projects");
-                assert_eq!(projects["ok"], true, "{projects}");
+        crate::test_env::runtime().block_on(async {
+            let (mut reader, mut writer) = connect(AppIpcServer::new()).await;
+            let mut import = request("projects", "projects.import_code_project");
+            import["params"] = json!({
+                "project_key": "slow-git", "name": "Slow Git", "roots": [root.path()]
             });
+            write_frame(&mut writer, import).await;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !root.path().join("entered").exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("project discovery must reach Git");
+            write_frame(&mut writer, request("health", "executor.health")).await;
+            let health = read_response(&mut reader).await;
+            assert_eq!(
+                health["id"], "health",
+                "Git discovery must not occupy the IPC reactor"
+            );
+            assert_eq!(health["ok"], true);
+            release.send(()).unwrap();
+            let projects = read_response(&mut reader).await;
+            assert_eq!(projects["id"], "projects");
+            assert_eq!(projects["ok"], true, "{projects}");
+        });
     });
     let signaled = watchdog.join().unwrap();
     if let Err(error) = outcome {

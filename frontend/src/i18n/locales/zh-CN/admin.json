@@ -1576,7 +1576,8 @@
     },
     "device_type": {
       "local": "本地设备",
-      "cloud": "云设备"
+      "cloud": "云设备",
+      "remote": "远程设备"
     },
     "bind_shell": {
       "claudecode": "Claude Code",

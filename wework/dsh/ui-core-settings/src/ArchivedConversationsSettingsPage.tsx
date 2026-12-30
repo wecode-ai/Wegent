@@ -1,4 +1,5 @@
 import { createLocalAppServices } from '@/api/local/localServices'
+import { clearTaskProjectSelection } from '@/features/todo/projectTaskSelectionState'
 import { deleteReplyPredictions } from '../../ui-reply-predictions/src/replyPredictionService'
 import { unmarkRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCache'
 import {
@@ -88,6 +89,12 @@ function chunkItems<T>(items: T[], size: number) {
     chunks.push(items.slice(index, index + size))
   }
   return chunks
+}
+
+function clearDeletedConversation(item: ArchivedConversationItem) {
+  const address = archivedConversationAddress(item)
+  clearTaskProjectSelection(address)
+  deleteReplyPredictions(address)
 }
 
 function archivedConversationAddress(item: ArchivedConversationItem) {
@@ -397,7 +404,7 @@ function ArchivedConversationsSettingsContent({
         const harnessItems = deleteItems.filter(item => localHarnessSessionId(item))
         for (const item of harnessItems) {
           await deleteArchivedLocalHarnessSession(localHarnessSessionId(item)!)
-          deleteReplyPredictions(archivedConversationAddress(item))
+          clearDeletedConversation(item)
         }
         const deletedHarnessKeys = new Set(harnessItems.map(itemAddressKey))
         notifyArchivedBulkDeleteDeleted(deletedHarnessKeys)
@@ -435,7 +442,7 @@ function ArchivedConversationsSettingsContent({
                 .map(result => String(result.taskId || ''))
             )
             const deletedItems = batch.filter(item => deletedTaskIds.has(item.taskId))
-            deletedItems.forEach(item => deleteReplyPredictions(archivedConversationAddress(item)))
+            deletedItems.forEach(clearDeletedConversation)
             const batchDeletedKeys = new Set(deletedItems.map(itemAddressKey))
             notifyArchivedBulkDeleteDeleted(batchDeletedKeys)
             completed += batch.length
@@ -509,11 +516,11 @@ function ArchivedConversationsSettingsContent({
       const harnessSessionId = localHarnessSessionId(item)
       if (harnessSessionId) {
         await deleteArchivedLocalHarnessSession(harnessSessionId)
-        deleteReplyPredictions(archivedConversationAddress(item))
+        clearDeletedConversation(item)
       } else {
         const response = await api.deleteArchivedConversation(archivedConversationAddress(item))
         if (!response.accepted) throw new Error(response.error ?? '')
-        deleteReplyPredictions(archivedConversationAddress(item))
+        clearDeletedConversation(item)
         const cleanupText = cleanupErrorsFromResults([
           response as unknown as Record<string, unknown>,
         ])

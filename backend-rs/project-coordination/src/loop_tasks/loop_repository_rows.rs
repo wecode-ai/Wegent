@@ -199,7 +199,11 @@ pub fn cloud_context_binding_statement(
     let placeholders = vec!["?"; device_ids.len()].join(", ");
     let sql = include_str!("cloud_context_binding.sql")
         .replace("{columns}", CLOUD_CONTEXT_COLUMNS)
-        .replace("{device_ids}", &placeholders);
+        .replace("{device_ids}", &placeholders)
+        .replace(
+            "{project_access}",
+            &crate::loop_tasks::task_binding::project_access(user_id),
+        );
     let mut args = vec![StatementArg::Int(i64::from(user_id))];
     args.extend(device_ids.iter().cloned().map(StatementArg::Str));
     args.push(StatementArg::Str(task_id.to_owned()));

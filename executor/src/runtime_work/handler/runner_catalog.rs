@@ -465,12 +465,15 @@ fn with_request_model_options(authoritative: &Value, requested: &Value) -> Value
     config
 }
 
+pub(in crate::runtime_work) fn claude_explicit_provider(env: &Value) -> Option<&str> {
+    env.get("WEGENT_CLAUDE_PROVIDER_ID")
+        .and_then(Value::as_str)
+        .filter(|provider| !provider.trim().is_empty())
+}
+
 fn claude_runner_models(settings: &Value) -> Result<Vec<Value>, AppIpcError> {
     let env = settings.get("env").unwrap_or(&Value::Null);
-    let explicit_provider = env
-        .get("WEGENT_CLAUDE_PROVIDER_ID")
-        .and_then(Value::as_str)
-        .filter(|provider| !provider.trim().is_empty());
+    let explicit_provider = claude_explicit_provider(env);
     let provider = match explicit_provider {
         Some(provider) => provider.to_owned(),
         None => claude_endpoint_provider(env)?,
@@ -511,16 +514,19 @@ fn claude_runner_models(settings: &Value) -> Result<Vec<Value>, AppIpcError> {
 }
 
 fn claude_endpoint_provider(env: &Value) -> Result<String, AppIpcError> {
-    let Some(endpoint) = env
-        .get("ANTHROPIC_BASE_URL")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|endpoint| !endpoint.is_empty())
-    else {
-        return Ok("anthropic".to_owned());
-    };
+    claude_service_endpoint(env).map(|(_, provider)| provider)
+}
+
+pub(in crate::runtime_work) fn claude_service_endpoint(
+    env: &Value,
+) -> Result<(url::Url, String), AppIpcError> {
     let invalid_endpoint =
         || AppIpcError::new("claude_catalog_invalid", "Invalid Claude service URL");
+    let endpoint = match env.get("ANTHROPIC_BASE_URL") {
+        Some(Value::String(value)) if !value.trim().is_empty() => value.trim(),
+        None | Some(Value::String(_)) => "https://api.anthropic.com",
+        Some(_) => return Err(invalid_endpoint()),
+    };
     let mut url = url::Url::parse(endpoint).map_err(|_| invalid_endpoint())?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err(invalid_endpoint());
@@ -528,14 +534,18 @@ fn claude_endpoint_provider(env: &Value) -> Result<String, AppIpcError> {
     let path = url.path().trim_end_matches('/').to_owned();
     url.set_path(&path);
     url.set_fragment(None);
+    let base = url.clone();
     url.set_username("").map_err(|_| invalid_endpoint())?;
     url.set_password(None).map_err(|_| invalid_endpoint())?;
     let endpoint = url.as_str();
     if endpoint == "https://api.anthropic.com/" {
-        return Ok("anthropic".to_owned());
+        return Ok((base, "anthropic".to_owned()));
     }
     // Keep endpoint details out of the reported model identity and account label.
-    Ok(format!("claude:{:x}", Sha256::digest(endpoint.as_bytes())))
+    Ok((
+        base,
+        format!("claude:{:x}", Sha256::digest(endpoint.as_bytes())),
+    ))
 }
 
 #[cfg(test)]

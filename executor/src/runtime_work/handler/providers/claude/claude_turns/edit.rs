@@ -28,6 +28,22 @@ fn edit_accepted(handler: &RuntimeWorkRpcHandler, task: &str) -> Value {
         "taskId":task,"runtime":"claude_code"})
 }
 
+impl RuntimeTaskLink {
+    pub(in crate::runtime_work::handler) fn claude_edit_turn_id(&self) -> Option<&str> {
+        let session = &self.runtime_handle["executorSession"];
+        if self.ephemeral
+            || self.has_platform_history()
+            || session["runtimeTaskId"] != self.local_task_id.as_str()
+            || session["agent"] != "ClaudeCode"
+        {
+            return None;
+        }
+        session["lastUserInput"]["turnId"]
+            .as_str()
+            .filter(|turn| !turn.trim().is_empty())
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn schedule_claude_edit(
         &self,
@@ -72,15 +88,10 @@ impl RuntimeWorkRpcHandler {
             ));
         }
 
-        let source_session = &link.runtime_handle["executorSession"];
-        if link.ephemeral
-            || link.has_platform_history()
-            || source_session["runtimeTaskId"] != task.as_str()
-            || source_session["agent"] != "ClaudeCode"
-            || source_session["lastUserInput"]["turnId"] != source_turn
-        {
+        if link.claude_edit_turn_id() != Some(source_turn.as_str()) {
             return Err(invalid_edit());
         }
+        restore_claude_launch_settings(&mut turn.request, link, ClaudeContinuation::Edit)?;
         let mut user =
             cached_user_message(task, &turn.request, payload).ok_or_else(invalid_edit)?;
         user["turnId"] = json!(turn.request.subtask_id);
@@ -89,7 +100,7 @@ impl RuntimeWorkRpcHandler {
             presentation
         });
         let intent = ClaudeEditIntent {
-            source_session: source_session.clone(),
+            source_session: link.runtime_handle["executorSession"].clone(),
             source_turn,
             target_session: uuid::Uuid::new_v4().to_string(),
             user,
@@ -234,6 +245,19 @@ impl RuntimeWorkRpcHandler {
         let succeeded = matches!(&committed, Ok(true));
         let event = match committed {
             Ok(true) => {
+                // The revision commit has already refreshed the loaded task. Notify
+                // live viewers before the terminal event triggers a history read.
+                let segment = self.store.read_loaded_task(task, |link| {
+                    if link.runtime_handle["executorSession"]["sessionId"] == intent.target_session
+                    {
+                        link.active_segment_id.clone()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(Some(segment)) = segment {
+                    self.emit_handoff_segment_updated(task, &segment);
+                }
                 completion.settle(command_journal::CommandState::from_execution(&outcome));
                 crate::runner::result_event(builder, outcome)
             }

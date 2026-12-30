@@ -1,4 +1,7 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { Activity } from 'react'
+import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { createCollaborationTranslator } from '@wegent/collaboration'
 import { GitAccountConfigurationButton } from '@wegent/collaboration/controls'
@@ -119,13 +122,15 @@ function setup() {
   const tree = (
     cloud: CloudConnectionContextValue,
     workbenchServices: WorkbenchServices,
-    store?: RuntimeTaskLifecycleStore
+    store?: RuntimeTaskLifecycleStore,
+    workspaceTabId?: string
   ) => (
     <CloudConnectionContext.Provider value={cloud}>
       <WorkbenchProvider
         user={LOCAL_USER}
         services={workbenchServices}
         lifecycleStore={store}
+        workspaceTabId={workspaceTabId}
         loadTaskComposerCatalogs={false}
         syncRemoteProjects={false}
         debugSnapshotEnabled={false}
@@ -139,6 +144,81 @@ function setup() {
 }
 
 describe('workbench lifecycle ownership', () => {
+  test('keeps the accepted inventory read when the tab hides before it completes', async () => {
+    const fixture = setup()
+    const tabs = createWorkspaceTabsSession({
+      storageScope: 'delayed-inventory',
+      pathname: '/',
+      search: '',
+      restoreSessionTabs: false,
+      labels: {
+        task: 'Task',
+        board: 'Board',
+        agent: 'Agent',
+        auxiliary: 'More',
+        auxiliaryRoutes: {},
+      },
+    })
+    const tabId = tabs.getSnapshot().activeTabId
+    const cloud = connection(7, 'https://backend-a.example/api')
+    const read = vi.mocked(fixture.firstServices.runtimeWorkApi!.listRuntimeWork)
+    let changed: import('@/stream/chatStream').ChatStreamHandlers['onRuntimeWorkChanged']
+    vi.mocked(fixture.firstServices.chatStream.subscribe).mockImplementation(handlers => {
+      if (handlers.onRuntimeWorkChanged) changed = handlers.onRuntimeWorkChanged
+      return () => {}
+    })
+    const pending = Promise.withResolvers<RuntimeWorkListResponse>()
+    read.mockReturnValueOnce(pending.promise)
+    const panel = (mode: 'visible' | 'hidden') => (
+      <WorkspaceTabsSessionContext.Provider value={tabs}>
+        <Activity mode={mode}>
+          {fixture.tree(cloud, fixture.firstServices, undefined, tabId)}
+        </Activity>
+      </WorkspaceTabsSessionContext.Provider>
+    )
+    const view = render(panel('visible'))
+    const other = tabs.getSnapshot().tabs.find(tab => tab.id !== tabId)!
+    const switchTab = (mode: 'visible' | 'hidden') => {
+      act(() => tabs.dispatch({ type: 'select', tabId: mode === 'visible' ? tabId : other.id }))
+      view.rerender(panel(mode))
+    }
+    await waitFor(() => expect(read).toHaveBeenCalledOnce())
+    switchTab('hidden')
+    await act(async () => pending.resolve(OWNER_A_WORK))
+    switchTab('visible')
+    await waitFor(() =>
+      expect(screen.getByTestId('owner-summary')).toHaveTextContent('Owner A private task')
+    )
+    expect(read).toHaveBeenCalledOnce()
+
+    // Native tabs keep their effects attached while another tab owns the window.
+    act(() => tabs.dispatch({ type: 'select', tabId: other.id }))
+    read.mockResolvedValueOnce(EMPTY_WORK)
+    await act(async () => {
+      changed?.(ADDRESS)
+      changed?.(ADDRESS)
+    })
+    expect(read).toHaveBeenCalledOnce()
+    switchTab('visible')
+    await waitFor(() => expect(screen.getByTestId('owner-ready')).toHaveTextContent('7:ready:0'))
+    expect(read).toHaveBeenCalledTimes(2)
+
+    const stale = Promise.withResolvers<RuntimeWorkListResponse>()
+    read.mockReturnValueOnce(stale.promise).mockRejectedValueOnce(new Error('offline'))
+    await act(async () => changed?.(ADDRESS))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3))
+    switchTab('hidden')
+    await act(async () => {
+      changed?.(ADDRESS)
+      stale.resolve(OWNER_A_WORK)
+    })
+    switchTab('visible')
+    await waitFor(() => expect(screen.getByTestId('owner-ready')).toHaveTextContent('7:error:0'))
+    switchTab('hidden')
+    switchTab('visible')
+    await waitFor(() => expect(screen.getByTestId('owner-ready')).toHaveTextContent('7:ready:1'))
+  })
+
   test('keeps Git recovery and question discussion scoped to the owned workbench', async () => {
     const fixture = setup()
     const active = {

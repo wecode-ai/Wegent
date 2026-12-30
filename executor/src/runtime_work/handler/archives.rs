@@ -4,11 +4,48 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum ArchivedDeleteOutcome {
     Completed,
-    Deferred,
+    Deferred(ArchivedDeleteKey),
     Failed,
+}
+
+// The queue can outlive a bulk request. Keep the identity and revision only,
+// then load the authoritative conversation when cleanup actually starts.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ArchivedDeleteKey {
+    local_task_id: String,
+    thread_id: Option<String>,
+    status: String,
+    snapshot_revision: Option<String>,
+    pending_archive_deletion_at: Option<i64>,
+    resume_thread: Option<String>,
+}
+
+impl ArchivedDeleteKey {
+    pub(super) fn matches(&self, link: &RuntimeTaskLink) -> bool {
+        self.local_task_id == link.local_task_id
+            && self.thread_id == link.thread_id
+            && self.status == link.status
+            && (self.snapshot_revision.is_none()
+                || link.snapshot_revision == self.snapshot_revision)
+            && (self.pending_archive_deletion_at.is_none()
+                || link.pending_archive_deletion_at == self.pending_archive_deletion_at)
+    }
+}
+
+impl RuntimeTaskLink {
+    pub(super) fn archived_delete_key(&self) -> ArchivedDeleteKey {
+        ArchivedDeleteKey {
+            local_task_id: self.local_task_id.clone(),
+            thread_id: self.thread_id.clone(),
+            status: self.status.clone(),
+            snapshot_revision: self.snapshot_revision.clone(),
+            pending_archive_deletion_at: self.pending_archive_deletion_at,
+            resume_thread: None,
+        }
+    }
 }
 
 pub(super) async fn run_worktree_restore_blocking<F>(restore: F) -> Result<bool, String>
@@ -286,25 +323,26 @@ impl RuntimeWorkRpcHandler {
         link.status = "archived".to_owned();
         link.running = false;
         link.continuable = false;
+        // End the check in the archive write itself. A later cleanup write would
+        // invalidate the revision on a queued permanent deletion.
+        if let Some(supervisor) = link.supervisor.as_mut() {
+            supervisor.finish_check();
+        }
         link.updated_at = now_ms();
         let stored = {
             let _lifecycle_guard = self
                 .stand_in_lifecycle_gate
                 .lock()
                 .expect("stand-in lifecycle gate poisoned");
-            if link.runtime == "acp" {
-                let stored = match self.store.try_upsert_task(link.clone()) {
-                    Ok(stored) => stored,
-                    Err(error) => return Ok(task_action_failure(&link, error.to_string())),
-                };
-                self.project_runtime_link_status(&stored);
-                stored
-            } else {
-                self.upsert_local_task(link.clone());
-                link
-            }
+            let stored = match self.store.try_upsert_task(link.clone()) {
+                Ok(stored) => stored,
+                Err(error) => return Ok(task_action_failure(&link, error.to_string())),
+            };
+            self.project_runtime_link_status(&stored);
+            stored
         };
         let link = stored;
+        self.cancel_in_flight_supervisor(&link.local_task_id);
         self.discard_provider_sessions(&link);
         log_runtime_archive_link("runtime task archive stored link", &link, true);
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
@@ -325,6 +363,15 @@ impl RuntimeWorkRpcHandler {
         thread_id: &str,
         archive_error: String,
     ) -> Value {
+        // A missing native rollout does not make the other segments disposable.
+        if link.active_segment_id.is_some() || link.handoff_count > 0 {
+            return task_action_failure(link, archive_error);
+        }
+        match self.store.active_handoff_segment(&link.local_task_id) {
+            Ok(None) => {}
+            Ok(Some(_)) => return task_action_failure(link, archive_error),
+            Err(error) => return task_action_failure(link, error.to_string()),
+        }
         let started_at = Instant::now();
         let delete_result = self
             .call_codex_thread_method_without_list_invalidation(
@@ -367,6 +414,7 @@ impl RuntimeWorkRpcHandler {
             return task_action_failure(link, error.to_string());
         }
         if self.store.delete_task(&link.local_task_id).is_some() {
+            self.forget_deleted_supervisor(&link.local_task_id);
             self.remove_merge_receipts(&link.local_task_id).await;
         }
         self.history_maintenance_wakeup.notify_one();
@@ -447,7 +495,17 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn unarchive_task(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let mut link = self.task_link_from_payload(&payload, true).await?;
+        let link = self.archived_task_identity(&payload).await?;
+        // Serialize native restore with the deletion receipt for this conversation.
+        // The background worker runs after the gate is released, so the persisted
+        // tombstone must also be checked before restoring files and at commit.
+        let gate = self.task_send_gate(&link.local_task_id);
+        let _guard = gate.lock().await;
+        let mut link = match self.store.unarchive_source(&link) {
+            Ok(Some(current)) => current,
+            Ok(None) => link,
+            Err(error) => return Ok(task_action_failure(&link, error.to_string())),
+        };
         let associated_worktree_paths = link.associated_worktree_paths();
         let _worktree_guards = self
             .lock_worktree_lifecycle_paths(&associated_worktree_paths)
@@ -485,7 +543,11 @@ impl RuntimeWorkRpcHandler {
         link.running = false;
         link.continuable = true;
         link.updated_at = now_ms();
-        self.upsert_local_task(link.clone());
+        let link = self
+            .store
+            .commit_unarchive(link)
+            .map_err(|error| AppIpcError::new("unarchive_failed", error.to_string()))?;
+        self.project_runtime_link_status(&link);
         emit_response_event(
             &self.event_tx,
             &self.device_id,
@@ -530,6 +592,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn get_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        super::tasks::require_current_handoff_session(&link, &payload)?;
         if is_claude_runtime(&link.runtime) {
             let mut response = task_action_success(&link);
             response["goal"] = self.get_claude_goal(&link).unwrap_or(Value::Null);
@@ -555,12 +618,7 @@ impl RuntimeWorkRpcHandler {
                     .cloned()
                     .map(normalize_runtime_goal_timestamps)
                     .unwrap_or(Value::Null);
-                if !projection.apply_if_current(|| {
-                    self.hydrate_runtime_task_goal_status(
-                        &link.local_task_id,
-                        string_field(&goal, "status"),
-                    );
-                }) {
+                if !projection.apply_if_current(self, &link, &goal)? {
                     log_executor_event(
                         "runtime work Goal snapshot projection skipped",
                         &[("local_task_id", link.local_task_id.clone())],
@@ -588,14 +646,19 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let sequence_gate = self.task_send_gate(&link.local_task_id);
         let _sequence_guard = sequence_gate.lock().await;
-        let mutation = self.begin_goal_status_mutation(&link.local_task_id);
-        let link = self
+        let current = self
             .store
             .get_task(&link.local_task_id)
             .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?;
         if let Some(check) = &control {
-            check.verify(self, &link.local_task_id, Some(&link))?;
+            check.verify(self, &link.local_task_id, Some(&current))?;
         }
+        if !link.same_goal_session(&current) {
+            return Err(super::tasks::stale_handoff_session());
+        }
+        let link = current;
+        super::tasks::require_current_handoff_session(&link, &payload)?;
+        let mutation = self.begin_goal_status_mutation(&link.local_task_id);
         if let Some(expected) = payload.get("eventGoalExpected") {
             let current = self
                 .get_task_goal(json!({"taskId":link.local_task_id}))
@@ -762,6 +825,8 @@ impl RuntimeWorkRpcHandler {
             Some(gate) => Some(gate.lock().await),
             None => None,
         };
+        super::tasks::require_current_handoff_session(&link, &payload)?;
+        self.check_goal_session(&link)?;
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         if is_claude_runtime(&link.runtime) {
             let cleared = self.clear_claude_goal(&link);
@@ -810,14 +875,17 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn delete_archived_task(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let link = self.task_link_from_payload(&payload, true).await?;
+        let link = self.archived_task_identity(&payload).await?;
         Ok(self.delete_archived_link(link).await)
     }
 
-    pub(super) async fn delete_archived_link(&self, mut link: RuntimeTaskLink) -> Value {
+    pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
         let gate = self.task_send_gate(&link.local_task_id);
         let guard = gate.lock().await;
-        if let Some(current) = self.local_task_link(&link.local_task_id) {
+        let link = if let Some(current) = self.store.read_task(
+            &link.local_task_id,
+            RuntimeTaskLink::shell_execution_snapshot,
+        ) {
             if current.thread_id != link.thread_id
                 || current.status != link.status
                 || (link.snapshot_revision.is_some()
@@ -828,34 +896,25 @@ impl RuntimeWorkRpcHandler {
                     "The local task changed before deletion".to_owned(),
                 );
             }
-            super::collection::preserve_archived_worktree_metadata(&mut link, current);
-        }
-        self.store.upsert_task(link.clone());
-        let link = self.local_task_link(&link.local_task_id).unwrap_or(link);
-        let origin = &link.runtime_handle["origin"];
-        if origin["type"] == "stand_in_identity" {
-            if let Some(user) = origin["userId"].as_i64() {
-                if let Ok(identity) = super::stand_in_conversations::scoped_conversation_task_id(
-                    user,
-                    origin["standInId"].as_str(),
-                    &origin["conversationScope"],
-                ) {
-                    if self
-                        .store
-                        .identity_conversation_matches(&identity, &link.local_task_id)
-                    {
-                        if let Err(error) = self.store.reserve_identity_conversation(&identity) {
-                            return task_action_failure(&link, error.to_string());
-                        }
-                    }
-                }
+            // Queue the authoritative provider bindings without copying the
+            // transcript. The cleanup worker needs the attachment references.
+            current
+        } else {
+            match self.store.try_upsert_task(link.clone()) {
+                Ok(stored) => stored,
+                Err(error) => return task_action_failure(&link, error.to_string()),
             }
-        }
-        if let Err(error) = self.mark_archived_link_deleted(&link) {
-            return task_action_failure(&link, error.to_string());
-        }
+        };
+        let mut key = link.archived_delete_key();
+        // Rotating a Stand-in identity can advance the archived task's revision.
+        // Queue the exact revision committed with the deletion marker.
+        (key.snapshot_revision, key.pending_archive_deletion_at) =
+            match self.mark_archived_link_deleted(&link) {
+                Ok(version) => version,
+                Err(error) => return task_action_failure(&link, error.to_string()),
+            };
         drop(guard);
-        let background = match self.archived_delete_tx.send(link.clone()) {
+        let background = match self.archived_delete_tx.send(key) {
             Ok(()) => true,
             Err(error) => {
                 log_executor_event(
@@ -865,8 +924,14 @@ impl RuntimeWorkRpcHandler {
                         ("error", error.to_string()),
                     ],
                 );
-                self.delete_archived_link_background(link.clone(), false)
-                    .await;
+                if self.delete_archived_link_background(&error.0, false).await
+                    == ArchivedDeleteOutcome::Failed
+                {
+                    return task_action_failure(
+                        &link,
+                        "Archived conversation cleanup failed".into(),
+                    );
+                }
                 false
             }
         };
@@ -883,7 +948,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn spawn_archived_delete_worker(
         &self,
-        mut rx: mpsc::UnboundedReceiver<RuntimeTaskLink>,
+        mut rx: mpsc::UnboundedReceiver<ArchivedDeleteKey>,
     ) {
         let handler = self.clone();
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -895,42 +960,41 @@ impl RuntimeWorkRpcHandler {
             .list_task_summaries(true)
             .into_iter()
             .filter(|link| link.status == "archived" && self.archived_link_is_deleted(link))
+            .map(|link| link.archived_delete_key())
             .collect::<Vec<_>>();
         handle.spawn(async move {
             // A parent thread can be queued before the fork that references it.
             // Defer only that conflict until incoming cleanup work has drained,
             // then retry the parent so a bulk delete can finish.
             let mut deferred = VecDeque::new();
-            for link in interrupted {
-                if handler
-                    .delete_archived_link_background(link.clone(), true)
-                    .await
-                    == ArchivedDeleteOutcome::Deferred
+            for key in interrupted {
+                if let ArchivedDeleteOutcome::Deferred(key) =
+                    handler.delete_archived_link_background(&key, true).await
                 {
-                    deferred.push_back((link, 1_usize));
+                    deferred.push_back((key, 1_usize));
                 }
             }
             loop {
                 let next = tokio::select! {
                     biased;
                     message = rx.recv() => match message {
-                        Some(link) => Some((link, 0_usize)),
+                        Some(key) => Some((key, 0_usize)),
                         None => break,
                     },
                     _ = sleep(ARCHIVED_BACKGROUND_FORK_RETRY_DELAY), if !deferred.is_empty() => {
                         deferred.pop_front()
                     }
                 };
-                let Some((link, attempt)) = next else {
+                let Some((key, attempt)) = next else {
                     continue;
                 };
                 let allow_retry = attempt < ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT;
                 match handler
-                    .delete_archived_link_background(link.clone(), allow_retry)
+                    .delete_archived_link_background(&key, allow_retry)
                     .await
                 {
-                    ArchivedDeleteOutcome::Deferred => {
-                        deferred.push_back((link, attempt + 1));
+                    ArchivedDeleteOutcome::Deferred(key) => {
+                        deferred.push_back((key, attempt + 1));
                     }
                     ArchivedDeleteOutcome::Completed => {
                         // A deletion can release parents that were originally
@@ -943,28 +1007,23 @@ impl RuntimeWorkRpcHandler {
                 }
                 sleep(ARCHIVED_BACKGROUND_DELETE_INTERVAL).await;
             }
-            while let Some((link, _)) = deferred.pop_front() {
-                handler.delete_archived_link_background(link, false).await;
+            while let Some((key, _)) = deferred.pop_front() {
+                handler.delete_archived_link_background(&key, false).await;
             }
         });
     }
 
     pub(super) async fn delete_archived_link_background(
         &self,
-        link: RuntimeTaskLink,
+        key: &ArchivedDeleteKey,
         allow_fork_reference_retry: bool,
     ) -> ArchivedDeleteOutcome {
-        let Some(current) = self.local_task_link(&link.local_task_id) else {
+        let Some(mut link) = self.local_task_link(&key.local_task_id) else {
             return ArchivedDeleteOutcome::Completed;
         };
-        if current.thread_id != link.thread_id
-            || current.status != link.status
-            || (link.snapshot_revision.is_some()
-                && current.snapshot_revision != link.snapshot_revision)
-        {
+        if !key.matches(&link) {
             return ArchivedDeleteOutcome::Completed;
         }
-        let link = current;
         let mut errors = Vec::new();
 
         let unshared_worktree_paths: Vec<String> = link
@@ -1041,11 +1100,14 @@ impl RuntimeWorkRpcHandler {
                                 closed_at: segment.closed_at,
                                 retired: segment.retired_at.is_some(),
                             };
-                        if let Err(error) = self.delete_conversation_segment(&candidate).await {
+                        if let Err(error) = self
+                            .delete_conversation_segment(&candidate, Some(&mut link))
+                            .await
+                        {
                             if allow_fork_reference_retry
                                 && codex_thread_has_fork_history_reference(&error)
                             {
-                                return ArchivedDeleteOutcome::Deferred;
+                                return ArchivedDeleteOutcome::Deferred(link.archived_delete_key());
                             }
                             errors.push(error);
                             break;
@@ -1055,11 +1117,34 @@ impl RuntimeWorkRpcHandler {
                 Err(error) => errors.push(error.to_string()),
             }
         }
-        if let Some(thread_id) = link
+        let frozen = if errors.is_empty() {
+            match self.store.archived_codex_history(&link) {
+                Ok(threads) => threads,
+                Err(error) => {
+                    errors.push(error.to_string());
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let active = link
             .thread_id
             .as_deref()
-            .filter(|_| errors.is_empty() && is_codex_runtime(&link.runtime))
-        {
+            .filter(|_| is_codex_runtime(&link.runtime));
+        // A deferred fork may follow many successful deletions. Resume at the
+        // exact blocked ID after rechecking the task revision and thread owners.
+        let mut resume = key.resume_thread.as_deref();
+        for thread_id in frozen.iter().map(String::as_str).chain(active) {
+            if !errors.is_empty() {
+                break;
+            }
+            if let Some(blocked) = resume {
+                if blocked != thread_id {
+                    continue;
+                }
+                resume = None;
+            }
             let started_at = Instant::now();
             match self
                 .call_codex_thread_method_without_list_invalidation(
@@ -1094,7 +1179,9 @@ impl RuntimeWorkRpcHandler {
                             ("error", error),
                         ],
                     );
-                    return ArchivedDeleteOutcome::Deferred;
+                    let mut pending = link.archived_delete_key();
+                    pending.resume_thread = Some(thread_id.to_owned());
+                    return ArchivedDeleteOutcome::Deferred(pending);
                 }
                 Err(error) => {
                     errors.push(error.clone());
@@ -1111,6 +1198,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
 
+        if errors.is_empty() && resume.is_some() {
+            errors.push("Archived conversation changed during cleanup".to_owned());
+        }
         if errors.is_empty() && !unshared_worktree_paths.is_empty() {
             let worktrees = self.worktrees.clone();
             let forget_paths: Vec<PathBuf> = unshared_worktree_paths
@@ -1153,24 +1243,36 @@ impl RuntimeWorkRpcHandler {
                 errors.push(error.message);
             }
         }
-        if errors.is_empty()
-            && link.runtime_handle["providerRevision"]
-                == super::providers::antigravity::catalog::MANAGED_REVISION
-        {
-            if let Err(error) =
-                super::providers::antigravity::catalog::delete_profile(&link.local_task_id).await
+        if errors.is_empty() {
+            use super::providers::antigravity::{catalog, ANTIGRAVITY_ID};
+            match self
+                .store
+                .used_acp_provider(&link, ANTIGRAVITY_ID, catalog::MANAGED_REVISION)
             {
-                errors.push(format!(
-                    "Could not clean up the Antigravity conversation profile: {error}"
-                ));
+                Ok(true) => {
+                    if let Err(error) = catalog::delete_profile(&link.local_task_id).await {
+                        errors.push(format!(
+                            "Could not clean up the Antigravity conversation profile: {error}"
+                        ));
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => errors.push(error.to_string()),
             }
         }
         if errors.is_empty() {
-            if self.store.finish_archived_task_deletion(&link).is_some() {
-                self.remove_merge_receipts(&link.local_task_id).await;
+            match self.store.finish_archived_task_deletion(&link, &frozen) {
+                Ok(true) => {
+                    self.forget_deleted_supervisor(&link.local_task_id);
+                    self.remove_merge_receipts(&link.local_task_id).await;
+                    self.history_maintenance_wakeup.notify_one();
+                }
+                Ok(false) => errors
+                    .push("Could not remove the archived conversation after cleanup".to_owned()),
+                Err(error) => errors.push(error.to_string()),
             }
-            self.history_maintenance_wakeup.notify_one();
-        } else {
+        }
+        if !errors.is_empty() {
             log_executor_event(
                 "runtime archived conversation background cleanup failed",
                 &[
@@ -1364,7 +1466,7 @@ fn codex_thread_has_fork_history_reference(error: &str) -> bool {
     error.contains("forked history still references it")
 }
 
-fn reset_deferred_fork_retry_attempts(deferred: &mut VecDeque<(RuntimeTaskLink, usize)>) {
+fn reset_deferred_fork_retry_attempts(deferred: &mut VecDeque<(ArchivedDeleteKey, usize)>) {
     for (_, attempt) in deferred {
         *attempt = 0;
     }
@@ -1389,6 +1491,218 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archived_codex_identity_cleanup_survives_retirement_and_fork_deferral() {
+        use crate::runtime_work::{
+            conversation_sessions::{bind_thread, SEGMENT_NATIVE_HOME},
+            handler::tests::{install_native_history, isolated_runtime_work_handler_for_device},
+        };
+
+        crate::test_env::run_with_executor_home(async {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let _home = crate::test_env::ScalarEnv::set("HOME", dir.to_str().unwrap());
+            let mut handler = isolated_runtime_work_handler_for_device(dir, "device");
+            handler.store = RuntimeWorkStore::open_device(
+                dir.join("index.json"),
+                &dir.join("history.sqlite"),
+                true,
+            );
+            let history = dir.join("history");
+            install_native_history(&mut handler, &history, vec![], None);
+            fs::write(history.join("thread_archive.json"), "{}").unwrap();
+            fs::write(history.join("thread_delete.json"), "{}").unwrap();
+            let id = "stand-in-chat-7-primary";
+            let mut link = RuntimeTaskLink {
+                local_task_id: id.into(),
+                workspace_path: dir.join("workspace").display().to_string(),
+                status: "done".into(),
+                runtime: "codex".into(),
+                thread_id: Some("first".into()),
+                runtime_handle: json!({
+                    "origin":{"type":"stand_in_identity","userId":7},
+                    "executionRequest":{"user_id":7}
+                }),
+                ..Default::default()
+            };
+            for thread in ["second", "active"] {
+                link.runtime_handle[SEGMENT_NATIVE_HOME] =
+                    json!(crate::agents::wework_codex_home());
+                assert!(bind_thread(&mut link, thread, now_ms(), None));
+            }
+            handler.store.try_upsert_task(link).unwrap();
+            let address = json!({"taskId":id});
+            let archived = handler.archive_task(address.clone()).await.unwrap();
+            assert_eq!(archived["accepted"], true, "{archived}");
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            handler.archived_delete_tx = tx;
+
+            // The failed native request has already retired the first segment.
+            fs::write(
+                history.join("thread_delete.error-once.json"),
+                json!({"code":-32000,"message":"native deletion interrupted"}).to_string(),
+            )
+            .unwrap();
+            let queued = handler.delete_archived_task(address.clone()).await.unwrap();
+            assert_eq!(queued["accepted"], true, "{queued}");
+            let key = rx.try_recv().unwrap();
+            assert_eq!(
+                handler.delete_archived_link_background(&key, true).await,
+                ArchivedDeleteOutcome::Failed
+            );
+            let retained = handler.store.get_task(id).unwrap();
+            assert!(retained.pending_archive_deletion_at.is_none());
+            assert!(!handler.archived_link_is_deleted(&retained));
+
+            // Acknowledge the first segment, then defer the second until its fork is gone.
+            let measurement = handler
+                .store
+                .pending_closed_rollout_measurements(None, 1)
+                .pop()
+                .unwrap();
+            fs::write(
+                history.join("thread_delete.error-after-first.json"),
+                json!({"code":-32000,"message":"forked history still references it"}).to_string(),
+            )
+            .unwrap();
+            let queued = handler.delete_archived_task(address).await.unwrap();
+            assert_eq!(queued["accepted"], true, "{queued}");
+            let key = rx.try_recv().unwrap();
+            // A late measurement and the periodic sweep must not steal the pending archive.
+            handler
+                .store
+                .observe_closed_rollout(&measurement, 128)
+                .unwrap();
+            handler.maintain_conversation_segments(&mut None).await;
+            let ArchivedDeleteOutcome::Deferred(key) =
+                handler.delete_archived_link_background(&key, true).await
+            else {
+                panic!("Expected a deferred fork deletion");
+            };
+            let pending = handler.store.get_task(id).unwrap();
+            assert!(handler.archived_link_is_deleted(&pending));
+            assert_eq!(pending.snapshot_revision, key.snapshot_revision);
+            handler.route_codex_notification(json!({
+                "method":"turn/completed",
+                "params":{"threadId":"active","turn":{"id":"late","status":"completed"}}
+            }));
+            assert!(!handler.thread_event_route_exists("active"));
+            assert_eq!(
+                handler.delete_archived_link_background(&key, false).await,
+                ArchivedDeleteOutcome::Completed
+            );
+            assert!(handler.store.get_task(id).is_none());
+            assert!(!handler.thread_event_route_exists("active"));
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+            let requests = fs::read_to_string(history.join("requests.jsonl")).unwrap();
+            let deleted = requests
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|call| call["method"] == "thread/delete")
+                .map(|call| call["params"]["threadId"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(deleted, ["first", "first", "second", "second", "active"]);
+        });
+    }
+
+    #[test]
+    fn archived_identity_rotation_commits_with_deletion_and_cleanup() {
+        crate::test_env::run_with_executor_home(async {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("tasks.sqlite");
+            let open = || RuntimeWorkStore::open_device(dir.path().join("index.json"), &db, true);
+            let mut handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
+            handler.store = open();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            handler.archived_delete_tx = tx;
+            let identity = "stand-in-chat-7-primary";
+            let mut replacement = RuntimeTaskLink {
+                local_task_id: identity.into(),
+                workspace_path: dir.path().join("workspace").display().to_string(),
+                status: "archived".into(),
+                runtime: "claude_code".into(),
+                runtime_handle: json!({
+                    "origin":{"type":"stand_in_identity","userId":7},
+                    "executionRequest":{"user_id":7},
+                    "messages":[{"role":"user","content":"Keep until cleanup"}]
+                }),
+                ..Default::default()
+            };
+            handler.store.try_upsert_task(replacement.clone()).unwrap();
+            let id = handler
+                .store
+                .reserve_identity_conversation(identity)
+                .unwrap();
+            replacement.local_task_id = id.clone();
+            replacement.runtime_handle["origin"]["runtimeTaskId"] = json!(id);
+            replacement.runtime_handle["origin"]["conversationIdentityTaskId"] = json!(identity);
+            let archived = handler.store.try_upsert_task(replacement).unwrap();
+            let address = json!({"taskId":id});
+            let connection = rusqlite::Connection::open(&db).unwrap();
+            connection.execute_batch(
+                "CREATE TRIGGER reject_marker BEFORE UPDATE OF metadata ON runtime_work_tasks
+                 WHEN json_extract(CAST(NEW.metadata AS TEXT), '$.pending_archive_deletion_at') IS NOT NULL
+                 BEGIN SELECT RAISE(ABORT, 'reject marker'); END;"
+            ).unwrap();
+            let rejected = handler.delete_archived_task(address.clone()).await.unwrap();
+            assert_eq!(rejected["accepted"], false, "{rejected}");
+            assert!(
+                rejected["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("reject marker"),
+                "{rejected}"
+            );
+            assert_eq!(open().current_identity_conversation(identity), id);
+            assert!(rx.try_recv().is_err());
+            connection
+                .execute_batch("DROP TRIGGER reject_marker")
+                .unwrap();
+
+            let deleted = handler.delete_archived_task(address.clone()).await.unwrap();
+            assert_eq!(deleted["accepted"], true, "{deleted}");
+            let key = rx.try_recv().unwrap();
+            let reader = open();
+            let pending = reader.get_task(&id).unwrap();
+            assert_eq!(pending.runtime_handle["standInIdentityHistorical"], true);
+            assert_eq!(
+                pending.runtime_handle["messages"],
+                archived.runtime_handle["messages"]
+            );
+            assert!(pending.pending_archive_deletion_at.is_some());
+            assert_ne!(pending.snapshot_revision, archived.snapshot_revision);
+            assert_eq!(key.snapshot_revision, pending.snapshot_revision);
+            let next = reader.current_identity_conversation(identity);
+            assert_ne!(next, id);
+            assert!(reader.mark_deleted_archived_link(&archived).is_err());
+            reader
+                .release_uncreated_identity_conversation(identity, &id, &next)
+                .unwrap();
+            assert_eq!(reader.current_identity_conversation(identity), next);
+            // A peer may have rolled back cleanup while this key was still queued.
+            reader.unmark_deleted_archived_link(&pending).unwrap();
+            assert_eq!(
+                handler.delete_archived_link_background(&key, false).await,
+                ArchivedDeleteOutcome::Completed
+            );
+            assert!(reader.get_task(&id).is_some());
+            let retry = handler.delete_archived_task(address).await.unwrap();
+            assert_eq!(retry["accepted"], true, "{retry}");
+            let key = rx.try_recv().unwrap();
+            assert_eq!(
+                handler.delete_archived_link_background(&key, false).await,
+                ArchivedDeleteOutcome::Completed
+            );
+            assert!(reader.get_task(&id).is_none());
+            assert!(reader.get_task(identity).is_some());
+            assert_eq!(reader.current_identity_conversation(identity), next);
+        });
+    }
+
+    #[test]
     fn completed_fork_leaf_resets_retry_budgets_for_queued_parents() {
         let mut deferred = ["a", "b", "c", "d"]
             .into_iter()
@@ -1398,7 +1712,8 @@ mod tests {
                         id.to_owned(),
                         format!("/tmp/{id}"),
                         id.to_owned(),
-                    ),
+                    )
+                    .archived_delete_key(),
                     ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT,
                 )
             })

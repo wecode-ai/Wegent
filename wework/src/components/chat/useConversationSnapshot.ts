@@ -1,5 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { runtimeTurnTailRevisionKey } from '@wegent/chat-core/runtime-conversation-turns'
+import { hasStableAssistantPreview } from '@wegent/collaboration/conversation'
 import type { PaneTranscript } from '@/components/layout/workbenchPaneConversationPresentation'
 
 export type LiveTranscript = Pick<PaneTranscript, 'subscribe' | 'getSnapshot'>
@@ -12,10 +14,31 @@ export function useConversationSnapshot(transcript?: LiveTranscript) {
   return useSyncExternalStore(transcript?.subscribe ?? subscribeIdleResource, read, read)
 }
 
+// Keep the first visible batch for list geometry and smooth following. Subsequent
+// edits to that same item only need the live row until its navigation preview changes.
+function sameListPresentation(previous: Snapshot, current: Snapshot) {
+  const before = previous.messages.at(-1)
+  const after = current.messages.at(-1)
+  const previousTurn = previous.turns.at(-1)
+  const turn = current.turns.at(-1)
+  return (
+    before?.status === 'streaming' &&
+    after?.status === 'streaming' &&
+    before.id === after.id &&
+    before.blocks === after.blocks &&
+    previous.messages.length === current.messages.length &&
+    previousTurn &&
+    turn &&
+    turn.id === after.turnId &&
+    runtimeTurnTailRevisionKey(previousTurn) === runtimeTurnTailRevisionKey(turn) &&
+    hasStableAssistantPreview(before.content, after.content)
+  )
+}
+
 // Mark the exact revisions that waited, including an append picked up by find
 // before the deadline. Keep no history alive once a revision leaves the pane.
 function bufferTranscript(source: LiveTranscript, interval: number) {
-  const batched = new WeakSet<Snapshot['messages']>()
+  const batched = new WeakMap<Snapshot['messages'], Snapshot>()
   let snapshot = source.getSnapshot()
   let timer: ReturnType<typeof setTimeout> | undefined
   return {
@@ -23,15 +46,20 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
     getSnapshot: () => (timer === undefined ? source.getSnapshot() : snapshot),
     subscribe(listener: () => void) {
       snapshot = source.getSnapshot()
-      const flush = () => {
+      const flush = (atDeadline = false) => {
         const current = source.getSnapshot()
         const tail = current.messages.at(-1)
+        // The source may already contain a newer append whose notification is queued.
         if (
           timer !== undefined &&
           tail?.status === 'streaming' &&
           tail.id === snapshot.messages.at(-1)?.id
         ) {
-          batched.add(current.messages)
+          const previous = atDeadline && batched.get(snapshot.messages)
+          batched.set(
+            current.messages,
+            previous && sameListPresentation(previous, current) ? previous : current
+          )
         }
         clearTimeout(timer)
         timer = undefined
@@ -40,7 +68,8 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
       }
       const unsubscribe = source.subscribe(textOnly => {
         const before = snapshot.messages.at(-1)
-        const { messages } = source.getSnapshot()
+        const current = source.getSnapshot()
+        const { messages } = current
         const after = messages.at(-1)
         if (
           textOnly &&
@@ -49,8 +78,8 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
           after?.id === before.id &&
           after.content.length > before.content.length
         ) {
-          batched.add(messages)
-          timer ??= setTimeout(flush, interval)
+          batched.set(messages, current)
+          timer ??= setTimeout(flush, interval, true)
         } else {
           flush()
         }
@@ -75,5 +104,11 @@ export function usePresentedTranscript(
   )
   const live = useConversationSnapshot(selected ? undefined : (buffer ?? transcript))
   const snapshot = selected ?? live
-  return { snapshot, batched: Boolean(snapshot && buffer?.batched.has(snapshot.messages)) }
+  const list = snapshot && buffer?.batched.get(snapshot.messages)
+  const message = list && snapshot?.messages.at(-1)
+  const batch = useMemo(
+    () => (message ? { message, turn: snapshot?.turns.at(-1) } : null),
+    [message, snapshot]
+  )
+  return { snapshot: selected ?? list ?? snapshot, batch }
 }

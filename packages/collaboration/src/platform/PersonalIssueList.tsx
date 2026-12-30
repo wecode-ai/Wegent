@@ -13,6 +13,7 @@ import {
   invitedIssuesGroupKey,
   usePersonalHomeGroups,
   type PersonalHomeGroupList,
+  type PersonalHomeGroupConfig,
 } from './personalHomeGroups'
 export { personalHomeGroupKey } from './personalHomeGroups'
 import { Button as ControlButton } from '../markdown/Button'
@@ -285,6 +286,8 @@ type PersonalIssueListProps = {
   state: ReturnType<typeof usePersonalHomeIssues>
   unassignedUserId?: number
   showUnassignedEmpty?: boolean
+  status?: PersonalHomeGroupConfig['status']
+  excludeAssigned?: boolean
   projects: CollaborationProject[]
   showCompleted: boolean
   assignedOnly: boolean

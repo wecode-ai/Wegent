@@ -1,6 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { useDOMEvent, useDocumentEvent } from '@wegent/collaboration/dom-events'
-import { APP_PREFERENCES_CHANGED_EVENT } from '@/desktop/appPreferences'
+import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { SELECTED_TEXT_CHANGED_EVENT } from '@/lib/selected-text-drag'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { SelectionActionsPopover } from '@/components/chat/SelectionActionsPopover'
@@ -10,13 +10,14 @@ const SELECTION_ACTION_GAP = 8
 
 export function SystemDragBridge() {
   const workbench = useWorkbench()
+  const preferences = useAppPreferencesState()
+  const enabled = preferences?.loaded === true && preferences.preferences.systemDragEnabled
   const [source] = useState(createSystemDragSelectionSource)
   const subscribe = useCallback(
-    (listener: () => void) => source.subscribe(workbench, listener),
-    [source, workbench]
+    (listener: () => void) => source.subscribe(workbench, enabled, listener),
+    [source, workbench, enabled]
   )
   const selection = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
-  useDOMEvent('window', APP_PREFERENCES_CHANGED_EVENT, source.preferencesChanged)
   useDOMEvent('window', SELECTED_TEXT_CHANGED_EVENT, source.selectedTextChanged)
   useDocumentEvent('selectionchange', source.scheduleSelection)
   useDocumentEvent('pointerup', source.finalizeSelection)

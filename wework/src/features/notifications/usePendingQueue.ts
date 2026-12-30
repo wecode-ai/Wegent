@@ -1,5 +1,6 @@
 import { useContext, useMemo } from 'react'
 import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useTranslation } from '@/hooks/useTranslation'
 import { INTERACTIONS_PATH, PendingQueueContext } from './RuntimeInteractionsContext'
@@ -33,18 +34,16 @@ export function usePendingReturn(active: boolean, backdropId?: string) {
     () => (active ? new URLSearchParams(route.split('?')[1]).get('returnTo') : null),
     [active, route]
   )
-  const returnTab = useMemo(
-    () =>
-      tabs.tabs.find(tab => tab.id === (backdropId ?? originId) && tab.id !== tabs.activeTabId) ??
-      tabs.tabs.find(tab => tab.id !== tabs.activeTabId),
-    [backdropId, originId, tabs.tabs, tabs.activeTabId]
-  )
+  const lookup = (id?: string | null) =>
+    id && id !== tabs.activeTabId ? workspaceTabForId(tabs.tabs, id) : undefined
+  const firstOther = tabs.tabs[0]?.id === tabs.activeTabId ? tabs.tabs[1] : tabs.tabs[0]
+  const destination = lookup(backdropId) ?? lookup(originId) ?? firstOther
   const returnName =
-    returnTab?.contentRoute.split('?')[0] === '/stand-in'
+    destination?.contentRoute.split('?')[0] === '/stand-in'
       ? t('interactions.sources.stand_in')
-      : returnTab?.title
+      : destination?.title
   const returnToWork = useStableEvent(() => {
-    if (active && returnTab) tabs.selectTab(returnTab.id)
+    if (active && destination) tabs.selectTab(destination.id)
   })
   return { originId, returnName, returnToWork, focusedWindow: tabs.focusedWindow }
 }

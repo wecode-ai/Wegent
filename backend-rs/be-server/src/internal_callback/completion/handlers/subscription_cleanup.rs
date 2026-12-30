@@ -149,6 +149,8 @@ pub(crate) struct RuntimeReference {
     pub(crate) namespace: Option<String>,
 }
 
+type RuntimeKeys = Vec<(String, String)>;
+
 pub(super) struct CleanupPlan {
     task_id: i64,
     subtask_id: i64,
@@ -377,34 +379,58 @@ impl CleanupJob {
                 );
                 return;
             };
-            // SandboxManager.create_sandbox uses the same full Redis key.
-            // Acquire before the DB recheck and renew throughout HTTP deletion,
-            // so a resumed run cannot rebind the task sandbox in that interval.
+            // Keep the lifecycle lease through the DB recheck and lookup. A
+            // sandbox must be terminated by transferring this same lease,
+            // since ordinary DELETE would wait for our own lock.
             let key = format!("wegent-sandbox:lock:task-lifecycle:{}", self.task_id);
-            if crate::internal_callback::completion::with_owned_lease(
+            if let Err(reason) = wegent_execution_completion::delivery::with_owned_lease_then(
                 &redis,
                 &key,
-                || "runtime cleanup lifecycle lease unavailable",
+                std::convert::identity,
                 None,
-                |_| async {
-                    self.run_owned().await;
+                |lease| async move {
+                    Ok(self
+                        .run_owned()
+                        .await
+                        .map(|(job, keys)| (job, keys, lease.into_owner_token())))
+                },
+                |pending| async move {
+                    if let Some((job, keys, token)) = pending {
+                        let deleted = job
+                            .executor_manager
+                            .terminate_sandbox_with_lease(job.task_id, &token)
+                            .await;
+                        if let Err(error) = &deleted {
+                            tracing::warn!(%error, task_id = job.task_id, "sandbox lease handoff failed; unconfirmed references remain retryable");
+                            if keys.is_empty() {
+                                return Ok(());
+                            }
+                        }
+                        job.commit_deletions(deleted.is_ok(), keys).await;
+                    }
                     Ok(())
                 },
             )
             .await
-            .is_err()
             {
                 tracing::warn!(
-                    key,
+                    key, ?reason,
                     "runtime cleanup lifecycle lease failed; references remain retryable"
                 );
             }
         } else {
-            self.run_owned().await;
+            let (sandbox, keys) = delete_bindings(
+                &self.executor_manager,
+                self.plan.task_id,
+                &self.plan.subtasks,
+                true,
+            )
+            .await;
+            self.commit_deletions(sandbox, keys).await;
         }
     }
 
-    async fn run_owned(self) {
+    async fn run_owned(self) -> Option<(Self, RuntimeKeys)> {
         // An admitted job may wait behind slow deletes. A newer continuation
         // owns the shared sandbox, so leave the durable references for its
         // eventual terminal cleanup rather than deleting that newer run.
@@ -423,11 +449,32 @@ impl CleanupJob {
                 if let Err(error) = current {
                     tracing::warn!(%error, task_id=self.task_id, "runtime cleanup ownership recheck failed; references remain retryable");
                 }
-                return;
+                return None;
             }
         }
+        let mode = self
+            .executor_manager
+            .sandbox_cleanup_state(self.plan.task_id)
+            .await;
+        // Finish independent executor work before transferring ownership.
+        let keys = delete_executor_bindings(
+            &self.executor_manager,
+            self.task_id,
+            &self.plan.subtasks,
+            &mode,
+            true,
+        )
+        .await;
+        if !matches!(mode, SandboxLookup::NotFound) {
+            return Some((self, keys));
+        }
+        self.commit_deletions(false, keys).await;
+        None
+    }
+
+    async fn commit_deletions(self, sandbox_deleted: bool, successful_keys: RuntimeKeys) {
         // No connection is acquired until all HTTP deletion attempts finish.
-        let (sandbox_deleted, successful_keys) = self.delete_runtimes().await;
+        let successful_keys: std::collections::HashSet<_> = successful_keys.into_iter().collect();
         let updates: Vec<_> = self
             .plan
             .subtasks
@@ -458,16 +505,6 @@ impl CleanupJob {
             tracing::warn!(%error, task_id = self.task_id, "runtime deleted but flags failed to commit; administrative cleanup may be required");
         }
     }
-
-    async fn delete_runtimes(&self) -> (bool, Vec<(String, String)>) {
-        delete_bindings(
-            &self.executor_manager,
-            self.plan.task_id,
-            &self.plan.subtasks,
-            true,
-        )
-        .await
-    }
 }
 
 pub(crate) async fn delete_bindings(
@@ -483,7 +520,22 @@ pub(crate) async fn delete_bindings(
     } else {
         false
     };
+    let keys =
+        delete_executor_bindings(manager, task_id, subtasks, &mode, acknowledge_absent).await;
+    (sandbox_deleted, keys)
+}
+
+async fn delete_executor_bindings(
+    manager: &ExecutorManager,
+    task_id: i64,
+    subtasks: &[RuntimeReference],
+    mode: &SandboxLookup,
+    acknowledge_absent: bool,
+) -> RuntimeKeys {
     let mut successful_keys = Vec::new();
+    if matches!(mode, SandboxLookup::Found) {
+        return successful_keys;
+    }
     if acknowledge_absent && matches!(mode, SandboxLookup::NotFound) {
         // A terminal assistant may bind only the task sandbox. A confirmed
         // 404 makes its empty runtime reference safe to acknowledge too.
@@ -499,26 +551,24 @@ pub(crate) async fn delete_bindings(
                 }),
         );
     }
-    if matches!(mode, SandboxLookup::NotFound | SandboxLookup::Failed) {
-        let mut attempted = Vec::new();
-        for row in subtasks {
-            let Some(name) = row.name.as_deref().filter(|name| !name.is_empty()) else {
-                continue;
-            };
-            let key = (row.namespace.clone().unwrap_or_default(), name.to_string());
-            if attempted.contains(&key) {
-                continue;
-            }
-            attempted.push(key.clone());
-            match manager.delete_executor_task(&key.1, &key.0).await {
-                Ok(()) => successful_keys.push(key),
-                Err(error) => {
-                    tracing::warn!(%error, task_id, "executor delete failed")
-                }
+    let mut attempted = std::collections::HashSet::new();
+    for row in subtasks {
+        let Some(name) = row.name.as_deref().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let key = (row.namespace.clone().unwrap_or_default(), name.to_string());
+        if !attempted.insert(key.clone()) {
+            continue;
+        }
+
+        match manager.delete_executor_task(&key.1, &key.0).await {
+            Ok(()) => successful_keys.push(key),
+            Err(error) => {
+                tracing::warn!(%error, task_id, "executor delete failed")
             }
         }
     }
-    (sandbox_deleted, successful_keys)
+    successful_keys
 }
 
 pub(super) fn deleted_statement(tables: Tables) -> String {
@@ -700,7 +750,7 @@ mod tests {
                     }],
                 },
             };
-            job.run_owned().await;
+            assert!(job.run_owned().await.is_none());
             use futures_util::FutureExt;
             assert!(
                 listener.accept().now_or_never().is_none(),

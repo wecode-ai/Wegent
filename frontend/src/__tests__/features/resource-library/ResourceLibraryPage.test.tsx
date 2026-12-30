@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -324,16 +325,6 @@ const mockedListGroups = listGroups as jest.MockedFunction<typeof listGroups>
 const mockedListSkillMarketProviders = listSkillMarketProviders as jest.MockedFunction<
   typeof listSkillMarketProviders
 >
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve
-    reject = promiseReject
-  })
-  return { promise, resolve, reject }
-}
 
 describe('ResourceLibraryPage', () => {
   it('reveals the newly created agent with a toast instead of a success dialog', async () => {

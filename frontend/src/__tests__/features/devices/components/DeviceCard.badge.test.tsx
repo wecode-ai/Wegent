@@ -8,9 +8,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { DeviceInfo } from '@/apis/devices'
 import { DeviceCard } from '@/features/devices/components/DeviceCard'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/features/devices/components/RunningTasksList', () => ({
   RunningTasksList: () => null,
 }))

@@ -9,7 +9,7 @@
     "review": "Code review",
     "browser": "Built-in browser",
     "collab": "Collaboration",
-    "assistants": "My assistants",
+    "assistants": "Assistants",
     "scheduled": "Scheduled",
     "plugins": "Plugins",
     "notifications": "Notifications",
@@ -30,7 +30,7 @@
     {
       "id": "myWork",
       "module": "collab",
-      "text": "Open My work → Needs my action to see open issues assigned to you. By default, requests for a reply or approval come first."
+      "text": "Open Collaboration → My work → Assigned to me to see your open issues. Requests for a reply or approval come first by default."
     },
     {
       "id": "sideChat",
@@ -60,7 +60,7 @@
     {
       "id": "follow",
       "module": "collab",
-      "text": "Open My work → Following to track open issues you’re involved in that someone else is handling."
+      "text": "Under My work → Participating, open the filter menu and check Exclude issues assigned to me to track work you participate in without owning it."
     },
     {
       "id": "trust",
@@ -170,7 +170,7 @@
     {
       "id": "calendarAsk",
       "module": "assistants",
-      "text": "In Manage assistant → Connections → Calendar, enable Ask me before acting and save. Regular calendar tasks wait for your approval when needed."
+      "text": "In Manage assistant → Connections → Schedule, enable Ask me before acting and save. The assistant will wait for your confirmation when a scheduled task needs approval."
     },
     {
       "id": "config",
@@ -385,7 +385,7 @@
     {
       "id": "timeZone",
       "module": "assistants",
-      "text": "In Manage assistant → Connections → Calendar, set the time zone with the gear by Frequency. Recurring events use that time zone."
+      "text": "Select a personal assistant and open Schedule in the right pane header. Open a recurring event and use the gear next to Frequency to set its time zone."
     },
     {
       "id": "milestone",
@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Choose a device when scheduling a personal task. The task runs there at the scheduled time, so keep Wework running on that device."
+      "text": "Click Scheduled beside Personal assistants to filter schedules by assistant or status, with independent schedules in their own group. After a device change, open the schedule labeled with the original device to pause it."
     },
     {
       "id": "full",
@@ -900,7 +900,7 @@
     {
       "id": "read",
       "module": "sidebar",
-      "text": "In Task views, choose Collapse read conversations. Unread and running tasks stay visible, and Expand read conversations brings the rest back."
+      "text": "The three-line icon beside New task filters by priority. Click the icon to run the current action or the arrow beside it to choose Collapse read conversations."
     },
     {
       "id": "downloads",
@@ -1100,7 +1100,7 @@
     {
       "id": "linkTask",
       "module": "collab",
-      "text": "In issue details, open My tasks → Link existing task and search by title or ID to link a task without running it again."
+      "text": "Creating one Issue in a personal task links it automatically and keeps previous links. Say “Unlink this task from DEV-42” to remove just that link."
     },
     {
       "id": "stage",
@@ -1135,7 +1135,7 @@
     {
       "id": "schedule",
       "module": "assistants",
-      "text": "In Manage assistant → Connections → Calendar, add an event and choose One time. The assistant runs it once and you can check the run history."
+      "text": "In a personal assistant chat, click Schedule beside the composer. The form copies your draft text and leaves attachments in chat. Nothing is saved or run until you confirm."
     },
     {
       "id": "model",
@@ -1150,7 +1150,7 @@
     {
       "id": "historyRun",
       "module": "scheduled",
-      "text": "Open a run in a personal task’s Run history to see its result. For an assistant’s schedule, go to Manage assistant → Connections → Calendar."
+      "text": "Select an entry in Scheduled, then click Open work in Run history to return to the original task."
     },
     {
       "id": "board",
@@ -1185,7 +1185,7 @@
     {
       "id": "nameAssistant",
       "module": "assistants",
-      "text": "In Assistants → Delegate work, select the default assistant and send “Ask my Weekly Report assistant for this week’s update.” Track progress and read the summary in the same chat."
+      "text": "In Assistants → More tools → Delegate work, select the default assistant and send “Ask my Weekly Report assistant for this week’s update.” Follow progress and read the summary in the same chat."
     },
     {
       "id": "branch",
@@ -1275,7 +1275,7 @@
     {
       "id": "focusedTaskWindow",
       "module": "sidebar",
-      "text": "Double-click a conversation in the sidebar to open a focused window. Click Full workspace in its title bar to show the sidebar and tabs."
+      "text": "Right-click a task conversation in the sidebar and choose Open in new window to view two chats side by side. Click Full workspace in the new window’s title bar to show the sidebar and tabs."
     },
     {
       "id": "appConnectionCredentials",
@@ -1306,6 +1306,31 @@
       "id": "pluginChatAuthorization",
       "module": "plugins",
       "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."
+    },
+    {
+      "id": "openCurrentWorkspaceTab",
+      "module": "workbench",
+      "text": "In Task, Assistants or Collaboration, select More tools → Open in new tab to keep the current page open separately. Click its top tab to return to that page."
+    },
+    {
+      "id": "openPendingPreview",
+      "module": "workbench",
+      "text": "Select Pending in the main window’s sidebar to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
+    },
+    {
+      "id": "openCustomWorkbench",
+      "module": "workbench",
+      "text": "Select Workbenches next to WeWork at the upper left of the main window. Choose a local workbench or select Manage workbenches at the bottom to open the marketplace."
+    },
+    {
+      "id": "expandSmartAppSidebar",
+      "module": "workbench",
+      "text": "New Smart app tabs open with the sidebar collapsed. Select Expand sidebar in the upper left to see your tasks on the left and the app on the right."
+    },
+    {
+      "id": "messageGroupAssistant",
+      "module": "assistants",
+      "text": "If you own a group, ask your assistant in private to say hello to a member’s default assistant. You can read the reply and follow up in the same chat."
     }
   ]
 }

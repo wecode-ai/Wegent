@@ -3,7 +3,7 @@
 
 //! Validate package metadata and create the draft and submission atomically.
 use super::*;
-mod validation;
+pub(super) mod validation;
 use semver::Version;
 use serde_json::Map;
 use wegent_python_compat::json_compat::python_json_value;

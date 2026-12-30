@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('wework.route', () =>
           ctx.wework.contributions.register(ctx, 'wework.route', {
             id: 'automations.root',
-            icon: 'alarm-clock',
+            icon: 'clock',
             module: 'plugins/wework-ui-automations.js',
             path: '/automations',
             restorePolicy: 'session',
@@ -21,7 +21,8 @@ window.__ModuleLoader__.load({
             id: 'automations.navigation',
             activeItem: 'automation',
             placement: 'shortcut',
-            icon: 'alarm-clock',
+            view: 'assistant',
+            icon: 'clock',
             labelKey: 'workbench.automation',
             label: '已安排',
             order: 10,

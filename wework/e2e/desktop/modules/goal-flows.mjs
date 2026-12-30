@@ -1,4 +1,5 @@
 import { waitForNewTaskRow, waitForSnapshot } from './conversation-layout.mjs'
+import { requestExecutor } from './executor-rpc.mjs'
 
 import {
   activeTranscriptSelector,
@@ -1056,6 +1057,64 @@ async function verifyTaskSupervisorLifecycle({
     text: '下次巡检',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  if (!readRuntimeTask) {
+    await control.command('clickWhenEnabled', '[data-testid="task-supervisor-close-button"]')
+    await verifyLocalSupervisorTargetEdit(control, supervisorTaskId)
+  }
+}
+
+async function verifyLocalSupervisorTargetEdit(control, taskId) {
+  // Only the executor API can opt in to untracked files. Edit the saved settings in the UI.
+  const rpc = (action, params = {}) =>
+    requestExecutor(
+      control,
+      `runtime.tasks.supervisor.${action}`,
+      { taskId, ...params },
+      DEFAULT_STEP_TIMEOUT_MS
+    )
+  const filePaths = ['src/a,b.rs', 'docs/user notes.md']
+  const { supervisor } = await rpc('set', {
+    mode: 'suggest',
+    triggerMode: 'manual',
+    reviewTargets: { filePaths, includeUntracked: true },
+    dataEgressAcknowledged: true,
+  })
+  assert.deepEqual(supervisor.reviewTargets.filePaths, filePaths)
+  assert.equal(supervisor.reviewTargets.includeUntracked, true)
+  for (const clearPaths of [false, true]) {
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`
+    )
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="add-context-menu"] [data-testid="task-supervisor-toggle-button"]'
+    )
+    await control.command(
+      'waitFor',
+      '[data-testid="task-supervisor-trigger-mode"] [data-value="manual"]'
+    )
+    if (clearPaths) {
+      await control.command('fill', '[data-testid="task-supervisor-focus-paths"]', { value: '' })
+    }
+    const instructions = clearPaths
+      ? `${SUPERVISOR_PRINCIPLES} Check new files.`
+      : `${SUPERVISOR_PRINCIPLES} Check selected paths.`
+    await control.command('fill', '[data-testid="task-supervisor-instructions"]', {
+      value: instructions,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="task-supervisor-save-button"]')
+    await control.command('waitFor', '[data-testid="task-supervisor-dialog-overlay"]', {
+      visible: false,
+    })
+    const { supervisor: saved } = await rpc('get')
+    assert.equal(saved.instructions, instructions)
+    assert.equal(saved.triggerMode, 'manual')
+    assert.deepEqual(
+      saved.reviewTargets,
+      clearPaths ? { includeUntracked: true } : { filePaths, includeUntracked: true }
+    )
+  }
 }
 
 const NEW_GOAL_CHAT_SELECTOR = '[data-testid="new-chat-button"]'

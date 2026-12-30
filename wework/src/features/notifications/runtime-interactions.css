@@ -62,23 +62,13 @@
   }
 }
 
+/* The Electron guest lives under body. Keep the inbox above it by letting the
+   full-window shell share its stacking context while a workspace is retained. */
+.workspace-shell:has(> .workspace-route-host > [data-workspace-backdrop]) {
+  position: absolute;
+}
+
 /* A retained panel is painted only while the inbox exposes the workspace beneath it. */
 .workspace-route-host:not(:has([data-interaction-overlay])) [data-workspace-backdrop] {
   display: none;
-}
-
-.interaction-popover .interaction-focus-panel {
-  padding: 0;
-  scrollbar-gutter: auto;
-}
-
-.interaction-popover .interaction-focus-panel > div {
-  padding: 12px 16px;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-}
-
-.interaction-popover .interaction-focus-panel > div > :first-child {
-  padding-inline-end: 32px;
 }

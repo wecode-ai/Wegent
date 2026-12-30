@@ -61,15 +61,14 @@ export function SwipeActionRow(props: SwipeProps & { actions: ReactElement; widt
   const { fontScale } = useWindowDimensions()
   const width = Math.ceil(props.width * Math.max(1, fontScale))
   const [offset] = useState(() => new Animated.Value(0))
-  const mounted = useRef(false)
   const start = useRef(0)
+  const pristine = useRef(true)
   useEffect(() => {
-    if (!mounted.current) {
-      mounted.current = true
-      if (!props.open || props.disabled) return
-    }
+    const toValue = props.open && !props.disabled ? -width : 0
+    if (pristine.current && toValue === 0) return
+    pristine.current = false
     const animation = Animated.spring(offset, {
-      toValue: props.open && !props.disabled ? -width : 0,
+      toValue,
       useNativeDriver: true,
       overshootClamping: true,
       speed: 24,
@@ -87,6 +86,7 @@ export function SwipeActionRow(props: SwipeProps & { actions: ReactElement; widt
           Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5 &&
           (props.open || gesture.dx < 0),
         onPanResponderGrant: () => {
+          pristine.current = false
           offset.stopAnimation()
           start.current = props.open ? -width : 0
           props.onSwipeStart()

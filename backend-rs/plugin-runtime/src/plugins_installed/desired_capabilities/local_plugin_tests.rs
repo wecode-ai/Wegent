@@ -267,3 +267,40 @@ async fn persisted_replacement_reads_installs_in_source_order_and_rechecks_singl
     }
     assert!(reads[3].contains("kinds.id IN (42)"));
 }
+
+#[test]
+fn remote_package_free_snapshot_matches_executor_ack_without_accepting_drift() {
+    use crate::plugins_installed::plugin_sync_protocol::validate_plugin_ack;
+
+    let document = json!({"spec":{"version":null}});
+    let row = InstalledKindRow {
+        id: 7,
+        user_id: 1,
+        name: "demo".into(),
+        kind: "InstalledPlugin".into(),
+        namespace: "default".into(),
+        is_active: true,
+        json: brz_mysql::Json(brz_json::OpaqueJson::from_serializable(&document)),
+        created_at: Default::default(),
+        updated_at: Default::default(),
+    };
+    let plugin = plugin_payload::prepare(&row, &document, None, false)
+        .render(None)
+        .unwrap();
+    let payload = json!({"scope":"plugins","plugins":[plugin],
+        "plugin_sync":{"version":2,"generation":3,"complete":true}});
+    // PluginSyncSpec defaults the version and the executor serializes Option::None as null.
+    let mut ack = json!({"scope":"plugins","success":true,"plugin_sync":payload["plugin_sync"],
+        "plugins":[{"id":7,"generation":3,"operation":"upsert","status":"synced",
+            "version":"latest","checksum":null}]});
+    assert_eq!(validate_plugin_ack(&payload, &ack), None);
+    for (field, value) in [("version", "other"), ("checksum", "sha256:unexpected")] {
+        let old = ack["plugins"][0][field].take();
+        ack["plugins"][0][field] = json!(value);
+        assert_eq!(
+            validate_plugin_ack(&payload, &ack),
+            Some("Device returned a mismatched plugin package acknowledgement")
+        );
+        ack["plugins"][0][field] = old;
+    }
+}

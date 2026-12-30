@@ -1,31 +1,19 @@
 // @vitest-environment jsdom
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { CollaborationTheme, defaultThemeAppearance } from '../theme'
 import { IssuePropertiesPopover } from './IssuePropertiesPopover'
 import { ScheduleDateRangePicker } from './ScheduleDateRangePicker'
 
 describe('IssuePropertiesPopover', () => {
-  let container: HTMLDivElement
-  let root: Root
 
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot()
 
   async function renderPopover(onClose = vi.fn(), uiFontSize = 14) {
     await act(async () => {
-      root.render(
+      view.root.render(
         <CollaborationTheme mode="dark" appearance={{ ...defaultThemeAppearance, uiFontSize }}>
           <IssuePropertiesPopover label="更多信息" onClose={onClose}>
             <input aria-label="添加标签" />
@@ -33,7 +21,7 @@ describe('IssuePropertiesPopover', () => {
         </CollaborationTheme>
       )
     })
-    const trigger = container.querySelector<HTMLButtonElement>('button')!
+    const trigger = view.container.querySelector<HTMLButtonElement>('button')!
     await act(async () => trigger.click())
     return trigger
   }
@@ -80,7 +68,7 @@ describe('IssuePropertiesPopover', () => {
     const onStartDateChange = vi.fn()
     const onDueDateChange = vi.fn()
     await act(async () => {
-      root.render(
+      view.root.render(
         <ScheduleDateRangePicker
           startDate="2026-12-01"
           dueDate="2026-12-10"
@@ -94,7 +82,7 @@ describe('IssuePropertiesPopover', () => {
         />
       )
     })
-    const dueInput = container.querySelector<HTMLInputElement>('[data-testid="due-date"]')!
+    const dueInput = view.container.querySelector<HTMLInputElement>('[data-testid="due-date"]')!
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
       dueInput.focus()
@@ -110,7 +98,7 @@ describe('IssuePropertiesPopover', () => {
     expect(onDueDateChange).not.toHaveBeenCalled()
     expect(dueInput.value).toBe('2026-12-10')
 
-    const clearFieldButton = container.querySelector<HTMLButtonElement>(
+    const clearFieldButton = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="due-date-field-clear"]'
     )!
     await act(async () => {

@@ -9,6 +9,7 @@ import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
 import {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
   projectRuntimeConversationTurns,
+  runtimeTurnTailRevisionKey,
   sameTurnsBeforeLast,
 } from '@wegent/chat-core/runtime-conversation-turns'
 
@@ -92,21 +93,20 @@ export function isTranscriptOnlyCommandUpdate(previous: Conversation, current: C
   )
 }
 
-function isReasoningUpdate(before: RuntimeConversationTurn, after: RuntimeConversationTurn) {
-  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
-  return before.items.every((item, index) => {
-    const next = after.items[index]
-    return (
-      item === next ||
-      (item.type === 'block' &&
-        next.type === 'block' &&
-        item.block.type === 'thinking' &&
-        next.block.type === 'thinking' &&
-        item.block.status === 'streaming' &&
-        equalExcept(item, next, 'block') &&
-        equalExcept(item.block, next.block, 'content', 'contentOriginalChars', 'contentTruncated'))
-    )
-  })
+function isReasoningUpdate(
+  item: RuntimeConversationItem | undefined,
+  next: RuntimeConversationItem | undefined
+) {
+  return (
+    item === next ||
+    (item?.type === 'block' &&
+      next?.type === 'block' &&
+      item.block.type === 'thinking' &&
+      next.block.type === 'thinking' &&
+      item.block.status === 'streaming' &&
+      equalExcept(item, next, 'block') &&
+      equalExcept(item.block, next.block, 'content', 'contentOriginalChars', 'contentTruncated'))
+  )
 }
 
 /** Updates to an established reply's text or reasoning can leave the pane chrome untouched. */
@@ -118,22 +118,29 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
     !after ||
     before.status !== 'streaming' ||
     !sameTurnsBeforeLast(previous.turns, current.turns) ||
-    before.items.length !== after.items.length
+    before.items.length !== after.items.length ||
+    !equalExcept(before, after, 'items', 'streamingThinkingContent')
   ) {
     return false
   }
-  if (isReasoningUpdate(before, after)) return true
-  if (
-    !equalExcept(before, after, 'items') ||
-    before.items.some(
-      (item, index) => index < before.items.length - 1 && item !== after.items[index]
-    )
-  ) {
-    return false
-  }
-
   const first = before.items.at(-1)
   const next = after.items.at(-1)
+  // The turn reducer shares this key only when all items before the tail are unchanged.
+  const sharedPrefix = runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
+  if (isReasoningUpdate(first, next)) {
+    return (
+      sharedPrefix ||
+      before.items.every((item, index) => isReasoningUpdate(item, after.items[index]))
+    )
+  }
+  if (
+    before.streamingThinkingContent !== after.streamingThinkingContent ||
+    (!sharedPrefix &&
+      before.items.some(
+        (item, index) => index < before.items.length - 1 && item !== after.items[index]
+      ))
+  )
+    return false
   // Authorization is derived from the tail message, including its live text.
   if (latestConnectorAuthMessage(previous.messages) || latestConnectorAuthMessage(current.messages))
     return false

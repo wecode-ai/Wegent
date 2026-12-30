@@ -146,6 +146,14 @@ export class RuntimeStream {
     return (targets.get(deviceId) ?? records.get(deviceId))?.device_type === 'app'
   }
 
+  sameRuntimeDevice(deviceId: string, alias: string): boolean {
+    if (deviceId === alias) return true
+    if (isPhoneLocalDeviceId(deviceId) || isPhoneLocalDeviceId(alias)) return false
+    const { resolve } = this.deviceDirectory()
+    const device = resolve(deviceId)
+    return !!device && resolve(alias) === device
+  }
+
   // An executor can report its installation alias inside a nested workspace reference.
   // Explicit Backend routes always win, including two registrations of one installation.
   resolveFileDeviceId(deviceId: string, selected?: string): string {

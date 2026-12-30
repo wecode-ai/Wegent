@@ -5,10 +5,7 @@ use super::*;
 #[test]
 fn repeated_event_reuses_guidance_receipt_after_the_conversation_is_idle() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -278,27 +275,19 @@ async fn cancel_queued_issue_event(
 #[test]
 fn already_failed_pr_status_starts_one_turn_in_the_original_conversation() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            Value::Null,
-            DeliveryAction::Run,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        Value::Null,
+        DeliveryAction::Run,
+    )));
 }
 
 #[test]
 fn cancelled_event_during_resume_releases_the_conversation_before_turn_start() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            Value::Null,
-            DeliveryAction::CancelResume,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        Value::Null,
+        DeliveryAction::CancelResume,
+    )));
 }
 
 #[test]
@@ -310,14 +299,10 @@ fn personal_issue_conversation_receives_pr_status_in_its_existing_session() {
         "dispatchId": "direct-human:assignment", "roundId": "direct",
         "assignmentId": "assignment", "humanAssignmentId": "human"
     });
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            origin,
-            DeliveryAction::Run,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        origin,
+        DeliveryAction::Run,
+    )));
 }
 
 #[test]
@@ -368,10 +353,7 @@ fn event_targets_follow_owner_binding_changes_across_live_stores() {
         "name":"Org/Repo","profile":"[\"https://github.com\",\"7\"]",
         "monitoredObjects":[{"entityKind":"change_request","number":1}]});
     let id = workbench_control::conversation_id(&owner.device_id, "target");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     for remove in [false, true, false, true] {
         let before = peer
             .store
@@ -508,6 +490,45 @@ async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
         discovered["name"] = json!("other/repo");
         assert!(ci::check_repository(&link, &discovered).is_err());
     }
+    execution.extra.insert(
+        "origin".into(),
+        json!({"initiatedBy":"stand_in","type":"issue_dispatch"}),
+    );
+    std::fs::write(
+        &config,
+        r#"[remote "origin"]
+url = ssh://git@git.example:2222/group/internal.git
+[remote "github"]
+url = https://github.com/org/cleared.git
+[remote "github"]
+url =
+url = https://github.com/org/repo.git
+pushurl = https://github.com/org/push.git
+[remote "github"]
+url = https://github.com/org/secondary.git
+"#,
+    )
+    .unwrap();
+    link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        &config,
+        "[remote \"late\"]\nurl = https://github.com/org/late.git\n",
+    )
+    .unwrap();
+    assert!(ci::check_repository(&link, &source).is_ok());
+    let mut internal = source.clone();
+    internal["providerId"] = json!("@wegent/dsh-connection-git/gitlab");
+    internal["profile"] = json!(json!(["https://git.example", "7"]).to_string());
+    internal["name"] = json!("group/internal");
+    assert!(ci::check_repository(&link, &internal).is_ok());
+    for repo in ["org/cleared", "org/push", "org/secondary", "org/late"] {
+        let mut other = source.clone();
+        other["name"] = json!(repo);
+        assert!(ci::check_repository(&link, &other).is_err());
+    }
     link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(target);
     assert!(ci::check_repository(&link, &source).is_ok());
     let wait = json!({"ci_binding":ci::binding(&link).unwrap()});
@@ -558,13 +579,9 @@ fn verify_delegated_ci(target: Option<&str>, action: DeliveryAction) {
     if let Some(url) = target {
         origin["roleDelegation"][ci::TARGET] = json!(url);
     }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            origin, action,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        origin, action,
+    )));
 }
 
 async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryAction) {
@@ -1265,6 +1282,26 @@ url = git@git.example:other/repo.git
                 .filter(|call| call["method"] == "turn/start")
                 .collect();
             if !starts.is_empty() && !handler.is_busy_local_task("caller") {
+                // ScheduledTurnGuard settles the command asynchronously after the
+                // local turn releases the task. Keep the same completion deadline.
+                if interrupt_receipt {
+                    while handler
+                        .command_journal
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|command| {
+                            command.turn.local_task_id == "caller"
+                                && matches!(
+                                    command.state,
+                                    command_journal::CommandState::Dispatching
+                                        | command_journal::CommandState::Started
+                                )
+                        })
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                }
                 break starts;
             }
             tokio::task::yield_now().await;
@@ -2452,10 +2489,7 @@ async fn verify_reassigned_issue_listing(
 #[test]
 fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -2608,10 +2642,7 @@ fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_contro
         }),
     ];
     for origin in origins {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 Box::pin(verify_preexisting_pr_failure_delivery(origin.clone(), DeliveryAction::Run)).await;
 
@@ -2658,10 +2689,7 @@ fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_contro
 #[test]
 fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_session() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -2816,10 +2844,7 @@ fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_ses
 #[test]
 fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());

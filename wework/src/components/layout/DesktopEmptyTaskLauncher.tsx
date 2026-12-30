@@ -152,6 +152,7 @@ export function DesktopEmptyTaskLauncher({
     [onOpenProjectSelector, projectName, t]
   )
 
+  const contentWidth = 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
   return (
     <section
       ref={attachLauncher}
@@ -165,23 +166,25 @@ export function DesktopEmptyTaskLauncher({
     >
       <ConversationFindBar find={find} />
       {!compact && (
-        <div className="flex min-h-0 flex-1 items-center justify-center pb-8">
-          <DshContributionSlotSurface
-            attachedClassName="w-full"
-            slot={WEWORK_DSH_SLOTS.home}
-            props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
-          />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="my-auto shrink-0 pb-8">
+            <DshContributionSlotSurface
+              attachedClassName="w-full"
+              slot={WEWORK_DSH_SLOTS.home}
+              props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
+            />
+          </div>
+          {visible && (
+            <div className={contentWidth}>
+              <HomeTip />
+            </div>
+          )}
         </div>
       )}
       <div
         data-testid="desktop-empty-composer-dock"
-        className={
-          compact
-            ? 'w-full min-w-0 shrink-0'
-            : 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
-        }
+        className={compact ? 'w-full min-w-0 shrink-0' : contentWidth}
       >
-        {visible && !compact && <HomeTip />}
         {connectorAuthCard}
         {composer}
       </div>

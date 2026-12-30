@@ -298,11 +298,7 @@ async fn roundtrip(cancel_last: bool) {
 
 fn verify_roundtrip(cancel_last: bool) {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(roundtrip(cancel_last));
+    crate::test_env::runtime().block_on(roundtrip(cancel_last));
 }
 
 #[test]

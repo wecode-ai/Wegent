@@ -83,7 +83,7 @@ export function IssueHomeComposer({
   ref,
   value,
   onChange,
-  onDraftProjectChange,
+  onDraftDirtyChange,
   onSubmit,
   pending,
   members,
@@ -107,7 +107,7 @@ export function IssueHomeComposer({
   ref: Ref<ComposerInputHandle>
   value: string
   onChange(value: string): void
-  onDraftProjectChange?(id: string | null): void
+  onDraftDirtyChange?(dirty: boolean): void
   onSubmit(
     content: string,
     owner: IssueHomeOwner | null,
@@ -169,7 +169,7 @@ export function IssueHomeComposer({
   const draftText = draft.external === value ? draft.value : value
   const updateDraftProject = (text: string) => {
     const dirty = Boolean(text || attachmentDraft.getSnapshot().length)
-    if (!dirty || projectId) onDraftProjectChange?.(dirty ? projectId : null)
+    onDraftDirtyChange?.(dirty)
   }
   const addFiles: typeof attachmentDraft.add = input => {
     attachmentDraft.add(input)
@@ -262,7 +262,7 @@ export function IssueHomeComposer({
   }
   const resetDraft = () => {
     attachmentDraft.reset()
-    onDraftProjectChange?.(null)
+    onDraftDirtyChange?.(false)
     setOwnerOverride(null)
     setDraft({ external: value, value: '' })
   }

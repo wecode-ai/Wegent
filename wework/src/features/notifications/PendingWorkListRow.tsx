@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, type Ref } from 'react'
 import { CircleCheck, CircleMinus, X } from 'lucide-react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -22,6 +22,7 @@ export function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label
 }
 
 export const PendingWorkListRow = memo(function PendingWorkListRow({
+  ref,
   id,
   source,
   timestamp,
@@ -50,6 +51,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   | 'projectItem'
   | 'dismissed'
 > & {
+  ref?: Ref<HTMLButtonElement>
   historyLabel: string | null
   draftLabel?: string
   selected: boolean
@@ -68,6 +70,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   return (
     <div className="group relative">
       <ControlButton
+        ref={ref}
         variant="unstyled"
         type="button"
         data-testid="interaction-list-item"
@@ -78,7 +81,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
         data-interaction-id={id}
         aria-pressed={selected}
         className={cn(
-          'mb-0.5 flex min-h-12 w-full items-start rounded-lg px-3 py-1.5 text-left font-normal text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
+          'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
           !history && 'pr-12 md:pr-9',
           selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
         )}
@@ -139,7 +142,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           data-testid="interaction-dismiss"
           aria-label={dismissLabel}
           disabled={dismissDisabled}
-          className="absolute right-1 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           onClick={() => onDismiss(id)}
         >
           <X className="h-4 w-4" aria-hidden="true" />
