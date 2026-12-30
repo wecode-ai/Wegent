@@ -790,14 +790,14 @@ impl RuntimeWorkRpcHandler {
             .read(
                 &actor.local_task_id,
                 "verify_delegated_issue",
-                self.verify_role_issue_parent(
+                Box::pin(self.verify_role_issue_parent(
                     &store,
                     actor,
                     &row,
                     budget,
                     require_cross_device,
                     check,
-                ),
+                )),
             )
             .await
     }
@@ -889,11 +889,12 @@ impl RuntimeWorkRpcHandler {
             Some(self.verify_role_grant_connection(&connection, user).await?)
         };
         let budget = role_issue_budget(None);
+        // Keep the relay future out of the launch and CI timeout/select stack frames.
         budget
             .read(
                 task_id,
                 "verify_saved_issue_role_launch",
-                self.verify_role_issue_parent(&store, &actor, &row, budget, false, check),
+                Box::pin(self.verify_role_issue_parent(&store, &actor, &row, budget, false, check)),
             )
             .await?;
         Ok(VerifiedIssueRoleLaunch {
