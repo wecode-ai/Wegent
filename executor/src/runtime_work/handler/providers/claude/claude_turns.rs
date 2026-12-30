@@ -1173,6 +1173,8 @@ impl RuntimeWorkRpcHandler {
         if let Some(goal) = completed_goal.filter(|_| recorded.is_some()) {
             if sink.runtime == "claude_code" {
                 self.retire_claude_goal_turn(id, launched_goal.as_ref());
+            } else if sink.runtime == "acp" {
+                self.retire_active_goal_turn(id, false);
             }
             super::super::events::emit_shell_response_event(
                 &self.event_tx,

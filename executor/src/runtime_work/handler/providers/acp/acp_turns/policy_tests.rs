@@ -893,6 +893,43 @@ async fn antigravity_acp_goal_lifecycle_succeeds_and_opencode_is_isolated() {
         .unwrap();
     assert_eq!(resumed["goal"]["status"], "active");
 
+    let make_acp_turn = |req: &ExecutionRequest| SpawnTurnRequest {
+        claude_edit: None,
+        scoped_followup: None,
+        platform_command: None,
+        task_kind: None,
+        local_task_id: "agy-goal-task".into(),
+        runtime: "acp".into(),
+        request: req.clone(),
+        send_payload: None,
+        direct_thread_id: None,
+        fork_thread_id: None,
+        fork_thread_path: None,
+        resume_thread_id: None,
+        initial_thread_goal: None,
+    };
+    let goal_turn = make_acp_turn(&request);
+    assert!(
+        handler.turn_runs_active_goal(&goal_turn),
+        "Antigravity /goal turn must be recognized as running an active goal"
+    );
+    let plain_followup = make_acp_turn(&ExecutionRequest {
+        task_id: "agy-goal-task".into(),
+        subtask_id: "turn-plain".into(),
+        prompt: json!("Just a plain follow-up"),
+        ..Default::default()
+    });
+    assert!(
+        !handler.turn_runs_active_goal(&plain_followup),
+        "non-goal ACP follow-up must not claim or overwrite active_goal_turns"
+    );
+    handler
+        .active_goal_turns
+        .lock()
+        .unwrap()
+        .insert("agy-goal-task".into(), goal_turn);
+    handler.set_goal_execution_status("agy-goal-task", Some("running"));
+
     let (cancel, _cancel_rx) = oneshot::channel();
     let (_stopped, stop) = oneshot::channel();
     let execution_id = handler.start_local_task_execution("agy-goal-task".into(), cancel, stop);
@@ -929,6 +966,23 @@ async fn antigravity_acp_goal_lifecycle_succeeds_and_opencode_is_isolated() {
         .await
         .unwrap();
     assert_eq!(completed["goal"]["status"], "complete");
+    assert!(
+        !handler
+            .active_goal_turns
+            .lock()
+            .unwrap()
+            .contains_key("agy-goal-task"),
+        "completing an Antigravity ACP goal must retire active_goal_turns"
+    );
+    assert!(
+        handler
+            .store
+            .get_task("agy-goal-task")
+            .unwrap()
+            .goal_execution_status
+            .is_none(),
+        "completing an Antigravity ACP goal must clear goal_execution_status"
+    );
 
     let mut saw_goal_updated = false;
     while let Ok(event) = receiver.try_recv() {
@@ -963,6 +1017,17 @@ async fn antigravity_acp_goal_lifecycle_succeeds_and_opencode_is_isolated() {
         )
         .await
         .unwrap();
+    let goal_b_turn = make_acp_turn(&ExecutionRequest {
+        task_id: "agy-goal-task".into(),
+        subtask_id: "turn-b".into(),
+        prompt: json!("/goal Goal B"),
+        ..Default::default()
+    });
+    handler
+        .active_goal_turns
+        .lock()
+        .unwrap()
+        .insert("agy-goal-task".into(), goal_b_turn);
     let (cancel_a, _cancel_a_rx) = oneshot::channel();
     let (_stopped_a, stop_a) = oneshot::channel();
     let execution_a = handler.start_local_task_execution("agy-goal-task".into(), cancel_a, stop_a);
@@ -1000,6 +1065,15 @@ async fn antigravity_acp_goal_lifecycle_succeeds_and_opencode_is_isolated() {
         .unwrap();
     assert_eq!(goal_b["goal"]["objective"], "Goal B");
     assert_eq!(goal_b["goal"]["status"], "active");
+    assert!(
+        handler
+            .active_goal_turns
+            .lock()
+            .unwrap()
+            .get("agy-goal-task")
+            .is_some_and(|turn| turn.request.subtask_id == "turn-b"),
+        "stale Goal A completion must not retire Goal B from active_goal_turns"
+    );
     while let Ok(event) = receiver.try_recv() {
         assert_ne!(
             event["event"], "runtime.goal.updated",
