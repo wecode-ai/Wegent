@@ -12,11 +12,15 @@ export function useHarnessAppLaunchInput(
   services: WorkbenchServices,
   t: ReturnType<typeof useTranslation>['t']
 ) {
-  const modelOptions = useMemo(() => listLocalHarnessModelOptions('opencode', models), [models])
+  const launchModels = request ? models : null
+  const modelOptions = useMemo(
+    () => (launchModels ? listLocalHarnessModelOptions('opencode', launchModels) : []),
+    [launchModels]
+  )
   return useMemo(
     () =>
       request
-        ? { ...request, services, projectChat: { isModelCatalogReady }, modelOptions, t }
+        ? () => request.observe({ services, projectChat: { isModelCatalogReady }, modelOptions, t })
         : null,
     [request, services, isModelCatalogReady, modelOptions, t]
   )

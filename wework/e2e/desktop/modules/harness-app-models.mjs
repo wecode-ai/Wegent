@@ -5,14 +5,25 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   createHarnessPackage,
+  dshRequest,
+  waitForDshValue,
+  delay,
   MODEL_LABEL,
   openWorkbenchMenu,
   setExperimentalFeatures,
 } from './harness-app-fixture.mjs'
 import { LOCAL_MODEL_CASES } from './shared.mjs'
+import {
+  harnessAppTabId,
+  closeHarnessAppTab,
+  waitForSelectorGone,
+  openAdditionalHarnessTab,
+  visibleHarnessPage,
+  verifyDetachedHarnessTab,
+  verifyIndependentHarnessTabs,
+} from './harness-app-tabs.mjs'
 import { verifySplitFrame, waitForElementWidth } from './layout-metrics.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
-import { fetchLocalRuntime } from './runtime-request.mjs'
 import {
   readActiveHarnessModelRoutes,
   readPendingHarnessModelRoutes,
@@ -80,6 +91,8 @@ export async function verifyHarnessAppModels(
     INSTALLED_APP_ID,
     30_000
   )
+  await verifyDetachedHarnessTab(control, installation, uiTimeoutMs)
+  const remainingGuest = await verifyIndependentHarnessTabs(control, installation, uiTimeoutMs)
   const instanceDirectory = join(
     electronUserDataDirectory,
     'harness-apps',
@@ -172,9 +185,11 @@ export async function verifyHarnessAppModels(
   // the route used by the selected model.
   const appTabId = await harnessAppTabId(control, INSTALLED_APP_ID)
   await closeHarnessAppTab(control, appTabId, INSTALLED_APP_ID, uiTimeoutMs)
+  await waitForSelectorGone(control, remainingGuest, uiTimeoutMs)
   await waitForReleasedRoutes([defaultRoute, extraRoute], 60_000)
 
   const reopened = await startInstalledHarnessApp(control, INSTALLED_APP_ID, {
+    gates,
     uiTimeoutMs,
     electronUserDataDirectory,
   })
@@ -328,7 +343,22 @@ async function verifyPendingOverSmartApp(control, { panel, appTabId, app, guest,
 
 async function verifySmartAppSidebar(control) {
   const panel = '[data-workspace-tab-content][aria-hidden="false"]'
-  const toggle = '[data-testid="workspace-rail-header"] [data-sidebar-toggle]'
+  const rail = '[data-testid="workspace-rail-header"]'
+  const toggle = `${rail} [data-sidebar-toggle]`
+  const surface = `${rail} .workspace-rail-surface`
+  const verifyFullWidthHeader = async () => {
+    await waitForElementWidth(control, surface, width => width === 0, 'Collapsed titlebar surface')
+    const [background, divider] = await Promise.all([
+      control.command('getComputedStyleValue', rail, { value: 'background-color' }),
+      control.command('getComputedStyleValue', `${rail} + *`, { value: 'box-shadow' }),
+    ])
+    assert.equal(
+      background,
+      'rgba(0, 0, 0, 0)',
+      'The full-width app must share the tab strip background'
+    )
+    assert.equal(divider, 'none', 'A collapsed app sidebar must not leave a header divider')
+  }
   const guest = `[data-wework-browser-webview="smart-app:${INSTALLED_APP_ID}"]:not([aria-hidden="true"])`
   const [bounds] = JSON.parse(await control.command('getElementMetrics', panel))
   const fullWidth = width => Math.abs(width - bounds.width) <= 1
@@ -343,6 +373,7 @@ async function verifySmartAppSidebar(control) {
     'Smart app with the sidebar initially closed'
   )
   const initialLeft = await tabLeft()
+  await verifyFullWidthHeader()
   await control.command('click', '[data-testid="workspace-rail-search"]')
   await control.command('waitFor', '[data-testid="workbench-search-input"]', { visible: true })
   await control.command('click', '[data-testid="workbench-search-close-button"]')
@@ -362,6 +393,12 @@ async function verifySmartAppSidebar(control) {
     'Smart app resized beside the open sidebar'
   )
   assert.ok(Math.abs(app.left - sidebar.right) <= 1, 'The Smart app must start at the sidebar edge')
+  await waitForElementWidth(
+    control,
+    surface,
+    width => Math.abs(width - sidebar.width) <= 1,
+    'Titlebar surface aligned with the open sidebar'
+  )
   await verifySplitFrame(control, guest)
   assert.equal(await tabLeft(), initialLeft, 'Expanding the sidebar must keep the tab in place')
   await verifyPendingOverSmartApp(control, { panel, appTabId, app, guest, toggle })
@@ -396,6 +433,7 @@ async function verifySmartAppSidebar(control) {
   await control.command('waitFor', `${tab}[aria-selected="true"]`, { visible: true })
   await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
   await waitForElementWidth(control, guest, fullWidth, 'Smart app after returning from a new task')
+  await verifyFullWidthHeader()
   assert.equal(
     await tabLeft(),
     initialLeft,
@@ -485,8 +523,11 @@ async function verifyCloseDuringTokenHandoff(
 ) {
   const ids = ['closing-handoff', 'closing-take', 'reopening-start']
   try {
-    await armHostResponse(gates, ids[0], 'smartApps.storeAdditionalProxyTokens')
-    await armHostResponse(gates, ids[1], 'smartApps.takeAdditionalProxyTokens')
+    // The host now retains all model routes in start, before returning the
+    // running installation. Hold its response before the renderer publishes it.
+    await armHostResponse(gates, ids[0], 'smartApps.start')
+    // The host acknowledges stop only after it unregisters every route.
+    await armHostResponse(gates, ids[1], 'smartApps.stop')
     await selectOwnedAppsTab(control, ownedTabId, uiTimeoutMs)
     await control.command(
       'clickWhenEnabled',
@@ -546,6 +587,7 @@ async function verifyCloseDuringTokenHandoff(
     assert.equal(await gates.read(ids[2]), null, 'Reopening raced the old token handoff')
     await gates.release(ids[0])
     await gates.wait(ids[1])
+    await waitForReleasedRoutes(oldRoutes, 60_000)
     assert.equal(await gates.read(ids[2]), null, 'Reopening raced the old route release')
     await gates.release(ids[1])
     await gates.wait(ids[2], undefined, 600_000)
@@ -623,52 +665,57 @@ async function selectHarnessAppModel(control, installationId, label, uiTimeoutMs
   })
 }
 
-async function harnessAppTabId(control, installationId) {
-  const tabId = await control.command(
-    'getAttribute',
-    `[data-testid="app-iframe-harness-${installationId}"]`,
-    { value: 'data-workspace-tab-id' }
-  )
-  assert.ok(tabId, 'Harness app did not expose its workspace tab ID')
-  return tabId
-}
-
-async function closeHarnessAppTab(control, tabId, installationId, uiTimeoutMs) {
-  const tabSelector = `[data-testid="workspace-tab-select-${tabId}"]`
-  await control.command('click', tabSelector)
-  await control.command('waitFor', `${tabSelector}[aria-selected="true"]`, {
-    timeoutMs: uiTimeoutMs,
-  })
-  await control.command('click', `[data-testid="workspace-tab-close-${tabId}"]`)
-  await waitForSelectorGone(control, `[data-testid="app-iframe-harness-${installationId}"]`, 30_000)
-  await waitForSelectorGone(control, `[data-testid="harness-app-launch-${installationId}"]`, 30_000)
-}
-
-async function waitForSelectorGone(control, selector, timeoutMs) {
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < timeoutMs) {
-    if (Number(await control.command('getElementCount', selector)) === 0) return
-    await delay(100)
-  }
-  throw new Error(`Timed out waiting for "${selector}" to disappear`)
-}
-
 async function startInstalledHarnessApp(
   control,
   installationId,
-  { uiTimeoutMs, electronUserDataDirectory }
+  { gates, uiTimeoutMs, electronUserDataDirectory }
 ) {
   await openOwnedApps(control, uiTimeoutMs)
-  await control.command('clickWhenEnabled', `[data-testid="harness-app-start-${installationId}"]`, {
-    timeoutMs: 60_000,
-  })
-  await control.command('waitFor', `[data-testid="harness-app-launch-${installationId}"]`, {
-    timeoutMs: 60_000,
-  })
+  // Hold the existing restart at the real host response, then close its initiating tab.
+  const gate = 'shared-start'
+  const launch = `[data-testid="harness-app-launch-${installationId}"]`
+  let startedUrl
+  let second
+  try {
+    await armHostResponse(gates, gate, 'smartApps.start')
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="harness-app-start-${installationId}"]`,
+      {
+        timeoutMs: 60_000,
+      }
+    )
+    await control.command('waitFor', launch, { timeoutMs: 60_000 })
+    const start = await gates.wait(gate, undefined, 600_000)
+    startedUrl = start.value.result.webUrl
+    const first = await control.command(
+      'getAttribute',
+      `[data-workspace-tab-content]:has(${launch})`,
+      {
+        value: 'data-workspace-tab-content',
+      }
+    )
+    assert.ok(first, 'The starting Smart app was missing its tab')
+    second = await openAdditionalHarnessTab(control, installationId, first)
+    const pending = `[data-workspace-tab-content="${second}"] ${launch}`
+    await control.command('waitFor', pending, { visible: true })
+    await control.command('click', `[data-testid="workspace-tab-close-${first}"]`)
+    await waitForSelectorGone(control, `[data-workspace-tab-content="${first}"]`, uiTimeoutMs)
+    await control.command('waitFor', pending, { visible: true })
+  } finally {
+    await gates.reset()
+  }
   await control.command('waitFor', `[data-testid="app-iframe-harness-${installationId}"]`, {
     timeoutMs: 600_000,
   })
-  return waitForRunningInstallation(electronUserDataDirectory, installationId, 30_000)
+  const running = await waitForRunningInstallation(
+    electronUserDataDirectory,
+    installationId,
+    30_000
+  )
+  assert.equal(running.webUrl, startedUrl, 'Closing the first tab restarted the shared runtime')
+  await visibleHarnessPage(control, running, second, uiTimeoutMs)
+  return running
 }
 
 async function exerciseModelRoutes(
@@ -820,53 +867,6 @@ async function waitForActiveHarnessModelRoutes(instanceDirectory) {
   )
 }
 
-async function dshRequest(control, baseUrl, method, payload) {
-  const response = await fetchLocalRuntime(
-    control,
-    new URL(`api/${method}`, normalizeBaseUrl(baseUrl)),
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        type: 'client-request',
-        rpcId: randomUUID(),
-        method,
-        payload: { args: payload },
-      }),
-      timeoutMs: 60_000,
-    }
-  )
-  assert.equal(response.ok, true, `DSH ${method} returned HTTP ${response.status}`)
-  const message = await response.json()
-  assert.equal(message.type, 'server-response', `DSH ${method} returned an unexpected message`)
-  assert.equal(
-    message.result.ok,
-    true,
-    `DSH ${method} failed: ${JSON.stringify(message.result.error)}`
-  )
-  return message.result.value
-}
-
-function normalizeBaseUrl(baseUrl) {
-  return baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
-}
-
-async function waitForDshValue(read, accept, timeoutMs) {
-  const startedAt = Date.now()
-  let lastError = null
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      const value = await read()
-      if (accept(value)) return value
-    } catch (error) {
-      lastError = error
-    }
-    await delay(200)
-  }
-  if (lastError) throw lastError
-  throw new Error('DSH did not expose the expected model providers')
-}
-
 async function waitForSessionIdle(control, baseUrl, sessionId, timeoutMs) {
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
@@ -958,8 +958,4 @@ async function isHarnessRouteReleased(baseUrl) {
     signal: AbortSignal.timeout(10_000),
   })
   return response.status === 404
-}
-
-function delay(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms))
 }

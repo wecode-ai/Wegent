@@ -51,6 +51,7 @@ export class BrowserTabDirectory {
   foregroundOwner?: string
   private readonly owners = new Map<string, Map<string, BrowserTabRecord>>()
   private readonly guests = new Map<number, BrowserTabRecord>()
+  private readonly visibleApps = new Map<string, Set<BrowserTab>>()
   private readonly temporary = new Map<string, Set<BrowserTabRecord>>()
   private readonly active = new Map<string, string>()
   private readonly selectedBy = new Map<string, Set<string>>()
@@ -111,12 +112,32 @@ export class BrowserTabDirectory {
     tabs.set(tab.nativeLabel, record)
     this.owners.set(owner, tabs)
     this.guests.set(tab.contents.id, record)
+    this.setVisible(tab, tab.visible)
     return record
+  }
+
+  setVisible(tab: BrowserTab, visible: boolean) {
+    const record = this.guests.get(tab.contents.id)
+    if (record?.tab !== tab || !record.owner.startsWith('smart-app:')) return
+    const owner = record.owner
+    const views = this.visibleApps.get(owner)
+    if (visible) {
+      if (views) views.add(tab)
+      else this.visibleApps.set(owner, new Set([tab]))
+    } else if (views?.delete(tab) && !views.size) this.visibleApps.delete(owner)
+  }
+
+  // One host pipe serves the installation. It cannot disambiguate two
+  // simultaneously visible windows and must not guess which page to capture.
+  visibleSmartApp(owner: string): BrowserTab | undefined {
+    const views = this.visibleApps.get(owner)
+    return views?.size === 1 ? views.values().next().value : undefined
   }
 
   remove(tab: BrowserTab) {
     const record = this.guests.get(tab.contents.id)
     if (record?.tab !== tab) return
+    this.setVisible(tab, false)
     this.forgetTemporary(record)
     this.guests.delete(tab.contents.id)
     const tabs = this.owners.get(record.owner)

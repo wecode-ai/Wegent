@@ -288,6 +288,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     get browser(): DesktopPaneBrowserInput {
       return {
         paneKey: paneContext.paneKey,
+        draftStore: paneContext.paneSession.draftStore,
         active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
         visible: paneContext.paneVisible && props.workbenchVisible,
         workspaceTabId: paneContext.workspaceTabId,
@@ -297,7 +298,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           ? JSON.stringify(paneContext.currentRuntimeTask)
           : null,
         pendingBrowserOpenRequest: props.pendingBrowserOpenRequest,
-        services: paneContext.services,
         routeBrowserOpenRequest: browserActions.routeEmbeddedBrowserOpenRequest,
         openBrowserTab: browserActions.openBrowserTab,
         onBrowserPanelShortcut: (action, tab) => {
@@ -1361,8 +1361,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onLocalHarnessSessionClose: props.onLocalHarnessSessionClose,
     paneActive: paneContext.paneActive,
     paneVisible: paneContext.paneVisible,
-    services: paneContext.services,
-    workspaceTabId: paneContext.workspaceTabId,
     t: paneContext.t,
     currentRuntimeTask: paneContext.currentRuntimeTask,
     currentProject: paneContext.currentProject,

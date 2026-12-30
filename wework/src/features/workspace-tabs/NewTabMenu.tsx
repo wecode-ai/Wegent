@@ -1,4 +1,4 @@
-import { memo, useSyncExternalStore } from 'react'
+import { memo, useRef, useSyncExternalStore } from 'react'
 import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Plus } from 'lucide-react'
 import {
   Menu,
@@ -51,10 +51,12 @@ interface NewTabMenuProps {
 export const NewTabMenu = memo(function NewTabMenu(props: NewTabMenuProps) {
   const { t } = useTranslation('common')
   const label = t('workbench.workspace_tab_new')
+  const trigger = useRef<HTMLButtonElement>(null)
   return (
     <Menu itemShortcuts={false}>
       <Tooltip label={label} testId="workspace-tab-add-tooltip">
         <MenuTrigger
+          ref={trigger}
           data-testid="workspace-tab-add"
           aria-label={label}
           className={cn(PANE_HEADER_BUTTON_CLASS, 'ml-1')}
@@ -68,7 +70,8 @@ export const NewTabMenu = memo(function NewTabMenu(props: NewTabMenuProps) {
         aria-label={label}
         side="bottom"
         align="start"
-        className={cn(controlPopup, 'w-56')}
+        finalFocus={() => trigger.current}
+        className={cn(controlPopup, 'max-h-[var(--available-height)] w-56')}
       >
         <NewTabItems {...props} />
       </MenuContent>
@@ -165,10 +168,10 @@ function ToolTabItems({ unified }: { unified: boolean }) {
           {title}
         </MenuItem>
       ))}
-      {!unified && isDesktopRuntime() && (
+      {isDesktopRuntime() && (
         <>
-          <MenuSeparator />
-          <WorkbenchMenuItems />
+          {!unified && <MenuSeparator />}
+          <WorkbenchMenuItems variant={unified ? 'new-tab' : 'compact'} />
         </>
       )}
     </>

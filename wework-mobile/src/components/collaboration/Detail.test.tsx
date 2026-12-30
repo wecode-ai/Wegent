@@ -58,6 +58,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   ActivityIndicator: 'ActivityIndicator',
   Modal: 'Modal',
+  ScrollView: 'ScrollView',
   FlatList: ({
     ListHeaderComponent,
     data,
@@ -111,7 +112,7 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 0.5 },
 }))
 
-async function mountDetail(invited = false) {
+async function mountDetail(invited = false, content = '修复完成') {
   const project = {
     id: 'p',
     name: 'Mobile',
@@ -151,7 +152,7 @@ async function mountDetail(invited = false) {
     metadata: { dispatch_role: 'manager' },
     type: 'text',
     status: 'completed',
-    content: '修复完成',
+    content,
     traceState: 'available',
     runtimeAddress: { deviceId: 'pc', taskId: 't' },
     createdAt: '2026-12-27T04:01:00Z',
@@ -316,6 +317,41 @@ async function mountDetail(invited = false) {
     unsubscribe,
   }
 }
+
+it('extends short Markdown previews and preserves expansion across full-screen reading', async () => {
+  const content = '**修复完成** '.repeat(240).trim()
+  const { renderer, control, press, finishComments } = await mountDetail(false, content)
+  try {
+    await act(async () => finishComments())
+    const initial = control('collab-body-comment-root')
+    expect(initial.markdown.length).toBeLessThan(content.length)
+    await act(async () => initial.onPreviewLayout({ nativeEvent: { height: 0 } }))
+    const comment = control('collab-body-comment-root')
+    expect(comment.markdown.length).toBeGreaterThan(initial.markdown.length)
+    expect(comment.previewLines).toBe(8)
+    await act(async () => comment.onPreviewLayout({ nativeEvent: { height: 182 } }))
+    await press('collab-expand-comment-root')
+    expect(control('collab-expand-comment-root').accessibilityState.expanded).toBe(true)
+    await press('collab-fullscreen-comment-root')
+    expect(control('collab-reader-comment-root').markdown).toBe(content)
+    await press('collab-mode-comment-root')
+    expect(renderer.root.findAllByProps({ testID: 'collab-reader-comment-root' })).toHaveLength(0)
+    await press('collab-close-comment-root')
+    expect(control('collab-expand-comment-root').accessibilityState.expanded).toBe(true)
+    await press('collab-expand-comment-root')
+    expect(control('collab-body-comment-root').markdown).toBe(comment.markdown)
+    await act(async () =>
+      control('collab-body-comment-root').onPreviewLayout({ nativeEvent: { height: 0 } })
+    )
+    expect(control('collab-body-comment-root').markdown).toBe(content)
+    await act(async () =>
+      control('collab-body-comment-root').onPreviewLayout({ nativeEvent: { height: 0 } })
+    )
+    expect(renderer.root.findAllByProps({ testID: 'collab-expand-comment-root' })).toHaveLength(0)
+  } finally {
+    await act(async () => renderer.unmount())
+  }
+})
 
 it('renders provider attachments without exposing metadata, groups Issue discussions and gates task reads and titles', async () => {
   const {

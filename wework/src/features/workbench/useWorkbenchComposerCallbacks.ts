@@ -1,7 +1,13 @@
 import { findFirstSelectableProject, getProjectChatScopeKey } from './workbenchProviderHelpers'
+import {
+  hasPendingSmartAppDevelopmentPreview,
+  queueSmartAppDevelopmentPreview,
+} from '@/features/harness-apps/smartAppDevelopmentPreview'
+import type { ScopedDraftStore } from './scopedDraftStore'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import {
   consumePluginTrial,
+  createPluginTrialInbox,
   dismissTrialGuide,
   FOCUS_PLUGIN_TRIAL_COMPOSER_EVENT,
   shouldShowPluginTrialGuide,
@@ -11,7 +17,7 @@ import type { LocalDeviceApp, PluginPathComponent, User } from '@/types/api'
 import type { WorkbenchState } from '@/types/workbench'
 import { createPluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
 import type { ActionDispatch, Dispatch, SetStateAction } from 'react'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import type { WorkbenchAction } from './workbenchReducer'
 import {
   getDefaultProjectDeviceWorkspaceId,
@@ -259,13 +265,17 @@ export function useApplyQueuedPluginTrial({
 }
 
 export function useApplyQueuedPluginTrialToFreshChat({
-  state,
+  getSnapshot,
+  draftStore,
+  resumeTrials,
   ownershipKey,
   dispatch,
   user,
   applyQueuedPluginTrial,
 }: {
-  state: WorkbenchState
+  getSnapshot: () => { state: WorkbenchState }
+  draftStore: ScopedDraftStore
+  resumeTrials: () => void
   ownershipKey: string
   dispatch: ActionDispatch<[action: WorkbenchAction]>
   user: User
@@ -274,9 +284,10 @@ export function useApplyQueuedPluginTrialToFreshChat({
     trial: NonNullable<ReturnType<typeof consumePluginTrial>>
   ) => void
 }) {
-  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (trial: NonNullable<ReturnType<typeof consumePluginTrial>>) => {
+      // Two launch events may arrive before React renders the first new conversation.
+      const { state } = getSnapshot()
       const nextStandaloneChatKey = state.standaloneChatKey + 1
       const nextScopeKey = getProjectChatScopeKey({
         currentRuntimeTask: null,
@@ -292,6 +303,11 @@ export function useApplyQueuedPluginTrialToFreshChat({
                 ])
               : null))
 
+      if (trial.developmentPreview) {
+        queueSmartAppDevelopmentPreview(draftStore, nextScopeKey, trial.developmentPreview, () => {
+          if (getProjectChatScopeKey(getSnapshot().state) === nextScopeKey) resumeTrials()
+        })
+      }
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
         dispatch({
@@ -308,7 +324,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
           standaloneDeviceId:
             trial.targetDeviceId ??
             trial.targetWorkspace?.deviceId ??
-            getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
+            getRememberedStandaloneDeviceId(user, state.devices, ordinaryStandaloneDeviceId(state)),
           standaloneWorkspacePath: trial.targetWorkspace?.path ?? null,
           startFreshChat: true,
         })
@@ -322,24 +338,15 @@ export function useApplyQueuedPluginTrialToFreshChat({
         })
       )
     },
-    [
-      state.standaloneChatKey,
-      state.currentProject,
-      state.projects,
-      state.runtimeWork,
-      state.devices,
-      ordinaryDeviceId,
-      applyQueuedPluginTrial,
-      ownershipKey,
-      dispatch,
-      user,
-    ]
+    [getSnapshot, draftStore, resumeTrials, applyQueuedPluginTrial, ownershipKey, dispatch, user]
   )
 }
 
 export function useConsumeQueuedPluginTrial({
   applyQueuedPluginTrialToFreshChat,
-  state,
+  getSnapshot,
+  draftStore,
+  resumeTrials,
   applyQueuedPluginTrial,
   dispatch,
   user,
@@ -347,7 +354,9 @@ export function useConsumeQueuedPluginTrial({
   applyQueuedPluginTrialToFreshChat: (
     trial: NonNullable<ReturnType<typeof consumePluginTrial>>
   ) => void
-  state: WorkbenchState
+  getSnapshot: () => { state: WorkbenchState }
+  draftStore: ScopedDraftStore
+  resumeTrials: () => void
   applyQueuedPluginTrial: (
     scopeKey: string,
     trial: NonNullable<ReturnType<typeof consumePluginTrial>>
@@ -355,9 +364,11 @@ export function useConsumeQueuedPluginTrial({
   dispatch: ActionDispatch<[action: WorkbenchAction]>
   user: User
 }) {
-  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
+  const [takeTrial] = useState(createPluginTrialInbox)
   return useCallback(() => {
-    const trial = consumePluginTrial()
+    const { state } = getSnapshot()
+    const busy = hasPendingSmartAppDevelopmentPreview(draftStore, getProjectChatScopeKey(state))
+    const trial = takeTrial(busy, resumeTrials)
     if (!trial) return
     if (trial.openInNewChat) {
       applyQueuedPluginTrialToFreshChat(trial)
@@ -383,6 +394,7 @@ export function useConsumeQueuedPluginTrial({
       currentRuntimeTask: null,
       standaloneChatKey: nextStandaloneChatKey,
     })
+    const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
     dispatch({
       type: 'project_cleared',
       standaloneDeviceId: getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
@@ -400,10 +412,10 @@ export function useConsumeQueuedPluginTrial({
     applyQueuedPluginTrial,
     applyQueuedPluginTrialToFreshChat,
     dispatch,
-    state.currentRuntimeTask,
-    state.devices,
-    state.standaloneChatKey,
-    ordinaryDeviceId,
+    getSnapshot,
+    draftStore,
+    takeTrial,
+    resumeTrials,
     user,
   ])
 }
