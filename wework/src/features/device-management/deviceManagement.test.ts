@@ -1,4 +1,5 @@
 import { createLocalAppServices } from '@/api/local/localServices'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { devicePluginIndex, pluginIndex, resolveDeviceState } from './pluginDeviceStatus'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
@@ -9,7 +10,10 @@ import {
   getPluginMarketplaceCache,
   setPluginMarketplaceCache,
 } from '@/features/plugins/pluginMarketplaceCache'
-import { commitPluginInventoryInstallation } from '@/features/plugins/pluginInventory'
+import {
+  commitPluginInventoryInstallation,
+  writePluginInventory,
+} from '@/features/plugins/pluginInventory'
 import { createDeviceInventory } from './deviceInventorySource'
 import { expect, it, vi } from 'vitest'
 import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
@@ -68,6 +72,49 @@ it('does not use a sibling receipt or an old installed release to confirm a targ
   expect(receiptState(plugin, 'd')).toBe('unknown')
 })
 
+it('keeps a partial remote skill catalog distinct from a complete local inventory', async () => {
+  const remoteSkill = { name: 'cloud', path: '/cloud/SKILL.md' }
+  const services = {
+    deviceApi: { listSkills: async () => [{ name: 'local', path: '/local/SKILL.md' }] },
+    composerCatalogApi: {
+      readCatalog: async () => ({ skills: [remoteSkill], unavailableSources: ['codex-skills'] }),
+    },
+  } as unknown as WorkbenchServices
+  const { skills } = createDeviceInventory(services, 'cloud', 'remote', 'scope', key => key)
+  const stop = skills.subscribe(() => {})
+  try {
+    await vi.waitFor(() => expect(skills.getSnapshot().status).toBe('ready'))
+    expect(skills.getSnapshot().data).toEqual({ items: [remoteSkill], partial: true })
+  } finally {
+    stop()
+  }
+})
+
+it('does not join an outstanding read from a replaced runtime with the same device id', async () => {
+  const previous = Promise.withResolvers<never>()
+  let generation = 1
+  const client = {
+    getCacheScope: () => generation,
+    readInstalledPlugins: () =>
+      generation === 1 ? previous.promise : Promise.resolve({ items: [] }),
+  }
+  const services = { projectDevicePluginApi: () => client } as unknown as WorkbenchServices
+  const open = () => createDeviceInventory(services, 'cloud', 'remote', 'scope', key => key).plugins
+  const first = open()
+  const stop = first.subscribe(() => {})
+  await Promise.resolve()
+  stop()
+  generation++
+  const next = open()
+  const close = next.subscribe(() => {})
+  try {
+    await vi.waitFor(() => expect(next.getSnapshot().status).toBe('ready'))
+  } finally {
+    previous.reject(new Error('Expired runtime'))
+    close()
+  }
+})
+
 it('shares a settled local write with the reopened device and the plugin manager, without touching another device', async () => {
   const cacheKey = 'test-reopened'
   const deviceId = 'here'
@@ -85,8 +132,10 @@ it('shares a settled local write with the reopened device and the plugin manager
   const native = createLocalAppServices({ subscribe: vi.fn() })
   const local = vi
     .spyOn(native.projectDevicePluginApi!(deviceId), 'readInstalledPlugins')
-    .mockResolvedValue({ items: [before] })
-  const remote = { readInstalledPlugins: vi.fn().mockResolvedValue({ items: [] }) }
+    .mockResolvedValue({ items: [before], isCurrent: () => true })
+  const remote = {
+    readInstalledPlugins: vi.fn().mockResolvedValue({ items: [], isCurrent: () => true }),
+  }
   const services = {
     projectDevicePluginApi: (id: string) =>
       id === deviceId ? native.projectDevicePluginApi!(id) : remote,
@@ -117,7 +166,7 @@ it('shares a settled local write with the reopened device and the plugin manager
   try {
     expect(reopened.source.busy()).toBe(true)
     expect(other.source.busy()).toBe(false)
-    local.mockResolvedValue({ items: [after] })
+    local.mockResolvedValue({ items: [after], isCurrent: () => true })
     finish()
     await vi.waitFor(() =>
       expect(getPluginMarketplaceCache(cacheKey)?.installedPlugins[0]?.spec.enabled).toBe(false)
@@ -128,6 +177,97 @@ it('shares a settled local write with the reopened device and the plugin manager
   } finally {
     reopened.close()
     other.close()
+    clearPluginMarketplaceCache()
+  }
+})
+
+it('reuses a local list only while its runtime and synchronization revision are current', async () => {
+  const plugin = installedItem('tool', 'personal', 'tool').raw
+  let current = true
+  const readInstalledPlugins = vi.fn().mockResolvedValue({ items: [], isCurrent: () => current })
+  const services = {
+    projectDevicePluginApi: () => ({ readInstalledPlugins }),
+  } as unknown as WorkbenchServices
+  const source = createDeviceInventory(services, 'here', 'local', 'tab-switch', key => key)
+  const visit = async () => {
+    const stop = source.plugins.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(source.plugins.getSnapshot().status).toBe('ready'))
+      return source.plugins.getSnapshot().data?.items
+    } finally {
+      stop()
+    }
+  }
+  expect(await visit()).toEqual([])
+  expect(await visit()).toEqual([])
+  expect(await visit()).toEqual([])
+  expect(readInstalledPlugins).toHaveBeenCalledTimes(1)
+  current = false
+  readInstalledPlugins.mockResolvedValue({ items: [plugin], isCurrent: () => true })
+  expect(await visit()).toEqual([plugin])
+  expect(readInstalledPlugins).toHaveBeenCalledTimes(2)
+  readInstalledPlugins.mockResolvedValue({ items: [], isCurrent: () => true })
+  source.beginWrite('reconcile')!()
+  expect(await visit()).toEqual([])
+  const detach = source.observe(() => {})
+  const stop = source.plugins.subscribe(() => {})
+  try {
+    readInstalledPlugins.mockResolvedValue({ items: [plugin], isCurrent: () => true })
+    source.beginWrite('reconcile')!()
+    await vi.waitFor(() => expect(source.plugins.getSnapshot().data?.items).toEqual([plugin]))
+  } finally {
+    stop()
+    detach()
+  }
+  expect(await visit()).toEqual([plugin])
+  expect(readInstalledPlugins).toHaveBeenCalledTimes(4)
+})
+
+it('shares the in-flight read after a direct sync with a newly opened installed tab', async () => {
+  const cacheKey = 'direct-account-sync'
+  const plugin = installedItem('tool', 'personal', 'tool').raw
+  const pending = Promise.withResolvers<{ items: InstalledPlugin[]; isCurrent(): boolean }>()
+  const local = { readInstalledPlugins: vi.fn(() => pending.promise) }
+  const services = {
+    projectDevicePluginApi: () => local,
+  } as unknown as WorkbenchServices
+  const source = createDeviceInventory(services, 'here', 'local', cacheKey, key => key)
+  let report = 'pending'
+  const receipts = createAsyncResource('here', async () => report)
+  writePluginInventory(cacheKey, 'here', { installedPlugins: [] })
+  const finish = source.beginWrite('reconcile')!
+  const reopened = createDeviceInventory(services, 'here', 'local', cacheKey, key => key)
+  const stop = reopened.observe(() => {}, receipts)
+  const unsubscribe = receipts.subscribe(() => {})
+  try {
+    await vi.waitFor(() => expect(receipts.getSnapshot().data).toBe('pending'))
+    expect(local.readInstalledPlugins).not.toHaveBeenCalled()
+    report = 'installed'
+    finish()
+    await vi.waitFor(() => expect(receipts.getSnapshot().data).toBe('installed'))
+    expect(local.readInstalledPlugins).toHaveBeenCalledTimes(1)
+    const closeTab = reopened.plugins.subscribe(() => {})
+    try {
+      pending.resolve({ items: [plugin], isCurrent: () => true })
+      await vi.waitFor(() => expect(reopened.plugins.getSnapshot().data?.items).toEqual([plugin]))
+    } finally {
+      closeTab()
+    }
+    await vi.waitFor(() =>
+      expect(getPluginMarketplaceCache(cacheKey)?.installedPlugins).toEqual([plugin])
+    )
+    const revisit = source.plugins.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(source.plugins.getSnapshot().data?.items).toEqual([plugin]))
+    } finally {
+      revisit()
+    }
+    expect(local.readInstalledPlugins).toHaveBeenCalledTimes(1)
+    expect(source.busy()).toBe(false)
+  } finally {
+    unsubscribe()
+    stop()
+    finish()
     clearPluginMarketplaceCache()
   }
 })

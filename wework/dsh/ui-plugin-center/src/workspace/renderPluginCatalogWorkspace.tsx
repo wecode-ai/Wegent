@@ -127,40 +127,27 @@ export function renderPluginCatalogWorkspace({
 
         <header
           data-testid="plugins-topbar"
-          className="plugin-market-header relative flex flex-wrap items-start justify-between gap-3"
+          className="mb-5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
         >
-          <div className="relative min-w-0 flex-1 basis-72">
+          <div className="relative flex min-w-0 flex-1 basis-auto items-center gap-2">
             {!topBarLeftActions ? (
               <div
                 data-testid="plugins-topbar-drag-region"
-                className="pointer-events-none absolute inset-x-0 top-0 hidden min-h-[52px] md:block"
+                className="pointer-events-none absolute inset-0 hidden md:block"
                 aria-hidden="true"
               >
                 <MacOSTitleBarDragRegion className="h-full w-full" />
               </div>
             ) : null}
             <h2 className="sr-only">{t('workbench.plugin_management_tab_plugins', '插件')}</h2>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <h1 className="plugin-market-title text-text-primary">
-                {t('workbench.plugins_marketplace_title', '插件市场')}
-              </h1>
-              <PluginDeviceHeader />
-            </div>
-            <p className="mt-1 max-w-2xl text-sm leading-5 text-text-secondary">
-              {deviceView.remote
-                ? t('workbench.plugin_view_scope')
-                : t(
-                    'workbench.plugins_marketplace_subtitle',
-                    '发现并接入开发工具、企业数据和专业方法。'
-                  )}
-            </p>
-            <span className="sr-only">
-              {t('workbench.plugins_subtitle', '通过插件扩展 WeWork 能力')}
-            </span>
+            <h1 className="heading-base shrink-0 text-text-primary">
+              {t('workbench.plugins_marketplace_title')}
+            </h1>
+            <PluginDeviceHeader />
           </div>
           <div
             data-testid="plugins-topbar-right-actions"
-            className="flex w-full max-w-[420px] shrink-0 flex-col items-end gap-2 sm:w-auto"
+            className="ml-auto flex min-w-0 max-w-full flex-col items-end gap-2"
           >
             <div className="flex items-center gap-2 md:gap-[9px]">
               <ControlButton
@@ -174,7 +161,12 @@ export function renderPluginCatalogWorkspace({
                 data-official-catalog-loading={openAiCatalog.loading}
                 data-official-catalog-view={isOfficialCatalogView}
                 data-reconciliation-revision={reconciliationRevision}
-                aria-label={t('workbench.plugins_refresh_marketplace', '刷新插件市场')}
+                aria-label={t('workbench.plugins_refresh_marketplace')}
+                tooltip={t(
+                  deviceView.remote
+                    ? 'workbench.plugin_view_refresh_all'
+                    : 'workbench.plugins_refresh_marketplace'
+                )}
                 disabled={isCatalogRefreshBusy}
                 className="plugin-market-icon-button hidden disabled:opacity-50 md:inline-flex"
                 onClick={() => {
@@ -187,6 +179,7 @@ export function renderPluginCatalogWorkspace({
                 />
               </ControlButton>
               <PluginCreateMenu
+                showLocalScope={deviceView.remote}
                 isOpen={isCreateMenuOpen}
                 onOpenChange={setIsCreateMenuOpen}
                 onCreatePlugin={openPluginCreator}
